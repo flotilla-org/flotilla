@@ -35,7 +35,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=gperftools");
     let target = |key: &str| env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
-    if target("OS") != "linux" || target("ENV") != "gnu" || env::var_os("CARGO_FEATURE_JEMALLOC").is_some() {
+    if target("OS") != "linux" || target("ENV") != "gnu" {
         return;
     }
     let mut build = cc::Build::new();

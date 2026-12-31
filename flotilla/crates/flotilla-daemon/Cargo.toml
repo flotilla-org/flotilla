@@ -6,8 +6,6 @@ license = "Apache-2.0 OR MIT"
 
 [features]
 default = []
-# Only until the long comparison of #5997 is in.
-jemalloc = ["flotilla-heap/jemalloc"]
 aws-lc-provider = ["flotilla-core/aws-lc-provider", "rigging-tls/aws-lc-provider", "flotilla-credentials/aws-lc-provider", "flotilla-projections/aws-lc-provider"]
 skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-core/skip-no-sandbox-tests", "flotilla-store/skip-no-sandbox-tests", "flotilla-store-testkit/skip-no-sandbox-tests", "flotilla-credentials/skip-no-sandbox-tests", "flotilla-projections/skip-no-sandbox-tests"]
 

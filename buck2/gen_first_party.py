@@ -98,12 +98,6 @@ VARIANTS = {
     "cleat-client": {"no-local-images": {"remove": ["local-images"], "deps": {"cleat-protocol": "no-local-images"}}},
     "cleat-client-web": {"no-local-images": {"deps": {"cleat-client": "no-local-images", "cleat-protocol": "no-local-images"}, "tests": []}},
     "cleat-protocol": {"no-local-images": {"remove": ["local-images"]}},
-    # flotillad and its load test on jemalloc, until the long comparison of #5997 is in.
-    "flotilla-heap": {"jemalloc": {"add": ["jemalloc"], "platforms": ["linux"]}},
-    "flotilla-daemon": {"jemalloc": {"add": ["jemalloc"], "platforms": ["linux"], "tests": ["dummy_fleet_load"],
-                                     "deps": {"flotilla-heap": "jemalloc", "flotilla-daemon-testkit": "jemalloc"}}},
-    "flotilla-daemon-testkit": {"jemalloc": {"platforms": ["linux"], "tests": [], "deps": {"flotilla-daemon": "jemalloc"}}},
-    "flotillad": {"jemalloc": {"add": ["jemalloc"], "platforms": ["linux"], "tests": [], "deps": {"flotilla-daemon": "jemalloc"}}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},

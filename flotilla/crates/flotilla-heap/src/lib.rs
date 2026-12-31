@@ -20,7 +20,7 @@ pub fn heap() -> Option<Heap> {
     linked::heap()
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod linked {
     use super::Heap;
     use std::ffi::{c_char, c_int, c_void, CStr};
@@ -47,45 +47,6 @@ mod linked {
         let addresses = property(c"generic.heap_size")?;
         // Read one after another, while other threads allocate.
         Some(Heap { in_use, free: addresses.saturating_sub(given_back).saturating_sub(in_use) })
-    }
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu", feature = "jemalloc"))]
-mod linked {
-    use super::Heap;
-    use std::{
-        ffi::{c_char, CStr},
-        ptr,
-    };
-
-    /// Read by jemalloc as it starts.
-    #[used]
-    #[export_name = "malloc_conf"]
-    // Safety: the start of a constant C string; jemalloc reads the pointer as `const char *`.
-    static CONF: &c_char = unsafe { &*c"narenas:4,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true".as_ptr() };
-
-    fn figure(name: &CStr) -> Option<u64> {
-        let (mut value, mut size) = (0_usize, size_of::<usize>());
-        // Safety: a C string, and a place and size for the one number written.
-        let error = unsafe { tikv_jemalloc_sys::mallctl(name.as_ptr(), ptr::from_mut(&mut value).cast(), &mut size, ptr::null_mut(), 0) };
-        (error == 0).then_some(value as u64)
-    }
-
-    pub(super) fn heap() -> Option<Heap> {
-        let mut now = 1_u64;
-        // Safety: a C string, and the one number read. The figures below are as of the last of these.
-        unsafe {
-            tikv_jemalloc_sys::mallctl(
-                c"epoch".as_ptr(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::from_mut(&mut now).cast(),
-                size_of::<u64>(),
-            )
-        };
-        let in_use = figure(c"stats.allocated")?;
-        let held = figure(c"stats.resident")?.saturating_sub(figure(c"stats.metadata")?);
-        Some(Heap { in_use, free: held.saturating_sub(in_use) })
     }
 }
 
@@ -117,7 +78,6 @@ mod tests {
         drop((small, large));
         let after = heap().expect("figures");
         assert!(after.in_use < with_small.in_use, "{with_both:?} {after:?}");
-        #[cfg(not(feature = "jemalloc"))]
         assert!(after.free < before.free + (EACH * BLOCKS) as u64, "given back: {before:?} {after:?}");
 
         unsafe extern "C" {

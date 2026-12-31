@@ -498,7 +498,6 @@ tender-types = {path = "rigging/crates/tender-types"}
 terminal-screen = {path = "cleat/crates/terminal-screen"}
 textwrap = "0.16"
 thiserror = "2"
-tikv-jemalloc-sys = {version = "0.8.0", features = ["override_allocator_on_supported_platforms", "stats"]}
 time = "0.3.47"
 tokio = "1"
 tokio-rustls = {version = "0.26", default-features = false}

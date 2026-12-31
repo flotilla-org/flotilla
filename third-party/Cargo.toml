@@ -180,9 +180,6 @@ path = "lib.rs"
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 "zeroize" = {version = "=1.9.2", features = ["derive"]}
 
-[target."cfg(all(target_os = \"linux\", target_env = \"gnu\"))".dependencies]
-"tikv-jemalloc-sys" = {version = "=0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72", features = ["override_allocator_on_supported_platforms", "stats"]}
-
 [target."cfg(any(unix, windows))".dependencies]
 "image-webp" = {version = "=0.2.5"}
 
