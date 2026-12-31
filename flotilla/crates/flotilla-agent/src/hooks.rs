@@ -4,7 +4,7 @@
 //! hook format. This module provides a trait for normalizing native events
 //! into a common `AgentHookEvent`, with parsers for Claude Code and Codex.
 
-use flotilla_protocol::{AgentEventType, AgentHarness};
+use flotilla_protocol::{AgentEventType, AgentHarness, HelperAgent, HookToolCall};
 // Re-export protocol types used by callers of this module.
 pub use flotilla_protocol::{AgentHookEvent, AgentStatus};
 use serde::Deserialize;
@@ -33,6 +33,12 @@ pub struct ParsedHookEvent {
     /// The usage windows the payload reported (#5045): Claude Code's status line input carries
     /// them. Empty for every other hook.
     pub usage: Vec<flotilla_protocol::UsageWindowReport>,
+    /// The helper agent the hook is of (#6005); absent on the main agent's.
+    pub helper: Option<HelperAgent>,
+    /// The tool call the hook is about (#6005), where it names one.
+    pub tool_call: Option<HookToolCall>,
+    /// What still runs in the background as a turn ends (#6005): Claude Code's `Stop`.
+    pub background: Option<Vec<String>>,
 }
 
 // ---------- Claude Code parser ----------
@@ -81,17 +87,26 @@ impl HarnessHookParser for CodexParser {
             stop_notice: None,
             prompt: parsed.prompt.filter(|_| parsed.agent_id.is_none()),
             usage: Vec::new(),
+            helper: None,
+            tool_call: None,
+            background: None,
         })
     }
 }
 
 /// Common fields present in every Claude Code hook stdin payload.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ClaudeCommonPayload {
     #[serde(default)]
     session_id: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    /// The helper agent the hook is of, and its kind: absent on the main agent's hooks. The
+    /// session id is the main agent's either way.
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    agent_type: Option<String>,
 }
 
 /// SessionStart-specific fields.
@@ -138,116 +153,130 @@ impl ClaudeStopFailurePayload {
     }
 }
 
+impl ParsedHookEvent {
+    /// A Claude Code hook that reports `event_type` and only what every hook's payload carries.
+    fn claude(event_type: AgentEventType, common: ClaudeCommonPayload) -> Self {
+        let kind = common.agent_type.filter(|kind| !kind.is_empty());
+        Self {
+            event_type,
+            session_id: common.session_id,
+            model: None,
+            cwd: common.cwd,
+            transcript_path: None,
+            native_codex_hook: false,
+            stop_notice: None,
+            prompt: None,
+            usage: Vec::new(),
+            helper: common.agent_id.map(|id| HelperAgent { id, kind }),
+            tool_call: None,
+            background: None,
+        }
+    }
+}
+
+/// Claude Code's `payload` for its hook `hook`.
+fn claude_payload<'a, T: Deserialize<'a>>(hook: &str, payload: &'a [u8]) -> Result<T, String> {
+    serde_json::from_slice(payload).map_err(|error| format!("failed to parse {hook} payload: {error}"))
+}
+
+/// The tool-specific fields of a Claude Code hook about one call. `PermissionRequest` names no
+/// `tool_use_id`, so the tool and its input are what tell one call's hooks from another's.
+#[derive(Deserialize)]
+struct ClaudeToolPayload {
+    #[serde(flatten)]
+    common: ClaudeCommonPayload,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default)]
+    tool_input: serde_json::Value,
+    // Only explicit abort evidence means Interrupted. Older or ordinary failure payloads must
+    // remain informational.
+    #[serde(default)]
+    is_interrupt: bool,
+}
+
+impl ClaudeToolPayload {
+    /// The call, with what it would do where its permission is `asked`.
+    fn call(&self, asked: bool) -> Option<HookToolCall> {
+        use sha2::Digest;
+        let tool = self.tool_name.as_deref()?;
+        let digest = format!("{:x}", sha2::Sha256::digest(format!("{tool}\n{}", self.tool_input)));
+        Some(HookToolCall { digest, asks: asked.then(|| self.asks(tool)) })
+    }
+
+    /// What the call would do, in a line of bounded length: the tool, and the input that says it best.
+    fn asks(&self, tool: &str) -> String {
+        const ASKS_CHARS: usize = 200;
+        let said = ["command", "file_path", "url", "query", "description"].iter().find_map(|field| self.tool_input.get(field)?.as_str());
+        let said = said.or_else(|| self.tool_input.pointer("/questions/0/question")?.as_str()).unwrap_or_default();
+        let said = said.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        match said.char_indices().nth(ASKS_CHARS) {
+            Some((end, _)) => format!("{tool}: {}…", &said[..end]),
+            None if said.is_empty() => tool.to_owned(),
+            None => format!("{tool}: {said}"),
+        }
+    }
+}
+
+/// Stop-specific fields.
+#[derive(Deserialize)]
+struct ClaudeStopPayload {
+    #[serde(flatten)]
+    common: ClaudeCommonPayload,
+    /// What still runs in the background; a helper's id is its `agent_id`.
+    #[serde(default)]
+    background_tasks: Option<Vec<ClaudeBackgroundTask>>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeBackgroundTask {
+    id: String,
+}
+
 impl HarnessHookParser for ClaudeCodeParser {
     fn parse_event(&self, event_type: &str, payload: &[u8]) -> Result<ParsedHookEvent, String> {
         match event_type {
             "session-start" => {
-                let parsed: ClaudeSessionStartPayload =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse SessionStart payload: {e}"))?;
-                Ok(ParsedHookEvent {
-                    event_type: AgentEventType::Started,
-                    session_id: parsed.common.session_id,
-                    model: parsed.model,
-                    cwd: parsed.common.cwd,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice: None,
-                    prompt: None,
-                    usage: Vec::new(),
-                })
+                let parsed: ClaudeSessionStartPayload = claude_payload("SessionStart", payload)?;
+                Ok(ParsedHookEvent { model: parsed.model, ..ParsedHookEvent::claude(AgentEventType::Started, parsed.common) })
             }
-            "session-end" => {
-                let parsed: ClaudeCommonPayload =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse SessionEnd payload: {e}"))?;
-                Ok(ParsedHookEvent {
-                    event_type: AgentEventType::Ended,
-                    session_id: parsed.session_id,
-                    model: None,
-                    cwd: parsed.cwd,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice: None,
-                    prompt: None,
-                    usage: Vec::new(),
-                })
+            "session-end" => Ok(ParsedHookEvent::claude(AgentEventType::Ended, claude_payload("SessionEnd", payload)?)),
+            "user-prompt-submit" => Ok(ParsedHookEvent::claude(AgentEventType::Active, claude_payload("UserPromptSubmit", payload)?)),
+            "pre-tool-use" | "post-tool-use" | "post-tool-use-failure" | "permission-request" => {
+                let parsed: ClaudeToolPayload = claude_payload("tool hook", payload)?;
+                let asked = event_type == "permission-request";
+                let reports = match event_type {
+                    // Claude Code is about to show the prompt; `Notification` follows some six
+                    // seconds later, and names no agent (CLAUDE_CODE_VERIFIED 2.1.354).
+                    "permission-request" => AgentEventType::WaitingForPermission,
+                    "post-tool-use-failure" if parsed.is_interrupt => AgentEventType::Interrupted,
+                    "post-tool-use-failure" => AgentEventType::NoChange,
+                    _ => AgentEventType::ToolActive,
+                };
+                Ok(ParsedHookEvent { tool_call: parsed.call(asked), ..ParsedHookEvent::claude(reports, parsed.common) })
             }
-            "user-prompt-submit" | "pre-tool-use" | "post-tool-use" => {
-                let parsed: ClaudeCommonPayload =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse UserPromptSubmit payload: {e}"))?;
-                Ok(ParsedHookEvent {
-                    event_type: if event_type == "user-prompt-submit" { AgentEventType::Active } else { AgentEventType::ToolActive },
-                    session_id: parsed.session_id,
-                    model: None,
-                    cwd: parsed.cwd,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice: None,
-                    prompt: None,
-                    usage: Vec::new(),
-                })
-            }
-            "post-tool-use-failure" => {
-                #[derive(Deserialize)]
-                struct Failure {
-                    #[serde(flatten)]
-                    common: ClaudeCommonPayload,
-                    // Only explicit abort evidence means Interrupted. Older or
-                    // ordinary failure payloads must remain informational.
-                    #[serde(default)]
-                    is_interrupt: bool,
-                }
-                let parsed: Failure =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse PostToolUseFailure payload: {e}"))?;
-                Ok(ParsedHookEvent {
-                    event_type: if parsed.is_interrupt { AgentEventType::Interrupted } else { AgentEventType::NoChange },
-                    session_id: parsed.common.session_id,
-                    model: None,
-                    cwd: parsed.common.cwd,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice: None,
-                    prompt: None,
-                    usage: Vec::new(),
-                })
-            }
+            // Every call of one model message has resolved, the refused ones among them: the only
+            // hook a refused helper's call fires (CLAUDE_CODE_VERIFIED 2.1.354).
+            "post-tool-batch" => Ok(ParsedHookEvent::claude(AgentEventType::NoChange, claude_payload("PostToolBatch", payload)?)),
+            // A person ended the main agent's turn, as by refusing its call with Esc: no Stop
+            // follows (CLAUDE_CODE_VERIFIED 2.1.354).
+            "interrupt" => Ok(ParsedHookEvent::claude(AgentEventType::Interrupted, claude_payload("Interrupt", payload)?)),
             "stop" => {
-                let parsed: ClaudeCommonPayload =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse Stop payload: {e}"))?;
-                Ok(ParsedHookEvent {
-                    event_type: AgentEventType::Idle,
-                    session_id: parsed.session_id,
-                    model: None,
-                    cwd: parsed.cwd,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice: None,
-                    prompt: None,
-                    usage: Vec::new(),
-                })
+                let parsed: ClaudeStopPayload = claude_payload("Stop", payload)?;
+                let background = parsed.background_tasks.map(|tasks| tasks.into_iter().map(|task| task.id).collect());
+                Ok(ParsedHookEvent { background, ..ParsedHookEvent::claude(AgentEventType::Idle, parsed.common) })
             }
             "stop-failure" => {
                 // Claude Code fires StopFailure in place of Stop when a turn ends on an API error
                 // (CLAUDE_CODE_VERIFIED 2.1.354, as at 2.1.337): the turn has stopped, so the agent is idle, and
                 // `last_assistant_message` is the notice the harness showed, such as a usage
                 // limit's "You've hit your weekly limit · resets Dec 20, 6pm (UTC)".
-                let parsed: ClaudeStopFailurePayload =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse StopFailure payload: {e}"))?;
+                let parsed: ClaudeStopFailurePayload = claude_payload("StopFailure", payload)?;
                 let stop_notice = Some(parsed.notice());
-                Ok(ParsedHookEvent {
-                    event_type: AgentEventType::Idle,
-                    session_id: parsed.common.session_id,
-                    model: None,
-                    cwd: parsed.common.cwd,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice,
-                    prompt: None,
-                    usage: Vec::new(),
-                })
+                Ok(ParsedHookEvent { stop_notice, ..ParsedHookEvent::claude(AgentEventType::Idle, parsed.common) })
             }
             "notification" => {
-                let parsed: ClaudeNotificationPayload =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse Notification payload: {e}"))?;
+                let parsed: ClaudeNotificationPayload = claude_payload("Notification", payload)?;
                 let event_type = if matches!(
                     parsed.notification_type.as_deref(),
                     Some("permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input")
@@ -256,34 +285,14 @@ impl HarnessHookParser for ClaudeCodeParser {
                 } else {
                     AgentEventType::NoChange
                 };
-                Ok(ParsedHookEvent {
-                    event_type,
-                    session_id: parsed.common.session_id,
-                    model: None,
-                    cwd: parsed.common.cwd,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice: None,
-                    prompt: None,
-                    usage: Vec::new(),
-                })
+                Ok(ParsedHookEvent::claude(event_type, parsed.common))
             }
             CLAUDE_CODE_STATUS_LINE_EVENT => {
                 // The status line's input (#5045): not a hook, and no change to the agent's
                 // activity; only the usage windows it carries are read.
-                let input: serde_json::Value =
-                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse status line input: {e}"))?;
-                Ok(ParsedHookEvent {
-                    event_type: AgentEventType::NoChange,
-                    session_id: None,
-                    model: None,
-                    cwd: None,
-                    transcript_path: None,
-                    native_codex_hook: false,
-                    stop_notice: None,
-                    prompt: None,
-                    usage: crate::usage::claude_code_status_line_usage(&input),
-                })
+                let input: serde_json::Value = claude_payload("status line", payload)?;
+                let usage = crate::usage::claude_code_status_line_usage(&input);
+                Ok(ParsedHookEvent { usage, ..ParsedHookEvent::claude(AgentEventType::NoChange, ClaudeCommonPayload::default()) })
             }
             other => Err(format!("unknown Claude Code event type: {other}")),
         }
@@ -306,6 +315,9 @@ const CLAUDE_CODE_HOOK_SUBSCRIPTIONS: &[ClaudeCodeHookSubscription] = &[
     ClaudeCodeHookSubscription { hook: "PreToolUse", matcher: "", event: "pre-tool-use" },
     ClaudeCodeHookSubscription { hook: "PostToolUse", matcher: "", event: "post-tool-use" },
     ClaudeCodeHookSubscription { hook: "PostToolUseFailure", matcher: "", event: "post-tool-use-failure" },
+    ClaudeCodeHookSubscription { hook: "PermissionRequest", matcher: "", event: "permission-request" },
+    ClaudeCodeHookSubscription { hook: "PostToolBatch", matcher: "", event: "post-tool-batch" },
+    ClaudeCodeHookSubscription { hook: "Interrupt", matcher: "", event: "interrupt" },
     ClaudeCodeHookSubscription { hook: "Stop", matcher: "", event: "stop" },
     ClaudeCodeHookSubscription { hook: "StopFailure", matcher: "", event: "stop-failure" },
     ClaudeCodeHookSubscription { hook: "Notification", matcher: "permission_prompt", event: "notification" },
@@ -476,6 +488,9 @@ pub fn hook_event(
         .maybe_stop_notice(parsed.stop_notice)
         .maybe_prompt(parsed.prompt)
         .usage(parsed.usage)
+        .maybe_helper(parsed.helper)
+        .maybe_tool_call(parsed.tool_call)
+        .maybe_background(parsed.background)
         .maybe_terminal(terminal)
         .build())
 }
@@ -843,12 +858,36 @@ mod tests {
         }
     }
 
+    // What a person is told a call asks is one line of bounded length, and the hooks of one call
+    // share its digest, which is all that ties a prompt to its answer.
+    #[test]
+    fn a_permission_request_says_what_is_asked_and_shares_its_calls_digest() {
+        let parsed = |event: &str, input: serde_json::Value| {
+            let payload = serde_json::json!({ "session_id": "s", "agent_id": "a1", "agent_type": "general-purpose", "tool_name": "Bash", "tool_input": input });
+            ClaudeCodeParser.parse_event(event, payload.to_string().as_bytes()).expect("a tool hook")
+        };
+        let input = serde_json::json!({ "command": "rm -rf \\\n  build\u{7}", "description": "Clean" });
+        let asked = parsed("permission-request", input.clone());
+        assert_eq!(asked.event_type, AgentEventType::WaitingForPermission);
+        assert_eq!(asked.helper, Some(HelperAgent { id: "a1".into(), kind: Some("general-purpose".into()) }));
+        let call = asked.tool_call.expect("its call");
+        assert_eq!(call.asks.as_deref(), Some("Bash: rm -rf \\ build"));
+        let done = parsed("post-tool-use", input).tool_call.expect("its call");
+        assert_eq!((done.digest, done.asks), (call.digest, None));
+
+        let long = parsed("permission-request", serde_json::json!({ "command": "é".repeat(500) })).tool_call.expect("its call");
+        assert_eq!(long.asks.expect("asks").chars().count(), "Bash: ".len() + 201);
+        let question = serde_json::json!({ "questions": [{ "question": "Which file?" }] });
+        assert_eq!(parsed("permission-request", question).tool_call.expect("its call").asks.as_deref(), Some("Bash: Which file?"));
+        assert_eq!(parsed("permission-request", serde_json::json!({})).tool_call.expect("its call").asks.as_deref(), Some("Bash"));
+    }
+
     #[test]
     fn hook_settings_dispatch_every_subscription_through_the_flotilla_cli() {
         let settings = claude_code_hook_settings();
         let hooks = settings["hooks"].as_object().expect("hooks object");
 
-        assert_eq!(hooks.len(), 9);
+        assert_eq!(hooks.len(), 12);
         for subscription in CLAUDE_CODE_HOOK_SUBSCRIPTIONS {
             let entry = hooks[subscription.hook]
                 .as_array()
@@ -897,7 +936,7 @@ mod tests {
         let settings =
             claude_code_hook_settings_over(ClaudeCodeHookTransport::Http { base_url: "http://127.0.0.1:7878/v1/hooks/claude-code/" });
         let hooks = settings["hooks"].as_object().expect("hooks object");
-        assert_eq!(hooks.len(), 9);
+        assert_eq!(hooks.len(), 12);
         for subscription in CLAUDE_CODE_HOOK_SUBSCRIPTIONS {
             let entry = hooks[subscription.hook]
                 .as_array()
