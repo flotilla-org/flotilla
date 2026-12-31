@@ -17,7 +17,6 @@ async-trait.workspace = true
 bon.workspace = true
 tracing.workspace = true
 tracing.default-features = true
-notify = {workspace = true, features = ["macos_kqueue"]}
 tokio.workspace = true
 tokio.features = ["full"]
 serde.workspace = true
@@ -29,6 +28,12 @@ sha2.workspace = true
 uuid = {workspace = true, features = ["v4"]}
 chrono = {workspace = true, features = ["clock"]}
 rigging-tls = {workspace = true}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = {workspace = true, features = ["fs"]}
+
+[target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
+notify = {workspace = true, features = ["macos_kqueue"]}
 
 [target.'cfg(unix)'.dependencies]
 clap = {workspace = true, features = ["derive", "string"]}

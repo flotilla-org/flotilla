@@ -3,6 +3,8 @@
 //! drydock's vessel agent ([`super::FileFollow`]): from an offset, then each append, ending once
 //! the path names another file or nothing, or the file shrinks below what was sent.
 
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
 use std::{
     fs::{File, Metadata},
     io,
@@ -14,8 +16,10 @@ use std::{
 
 use flotilla_provider_runtime::carry;
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use tokio::sync::Notify;
+#[cfg(target_os = "linux")]
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+#[cfg(target_os = "linux")]
+use tokio::io::{unix::AsyncFd, Interest};
 
 use super::{DirEntry, EntryKind, FileFollow};
 
@@ -117,16 +121,53 @@ struct Followed {
     watch: Option<Watch>,
 }
 
-/// Tells of each change to a file and to the names beside it.
-struct Watch {
-    told: Arc<Notify>,
-    _watcher: RecommendedWatcher,
+/// Tells of each change to a file and to the names beside it. Read on the runtime's own reactor, so
+/// a paused clock never passes a change that is already there.
+#[cfg(target_os = "linux")]
+struct Watch(AsyncFd<OwnedFd>);
+
+#[cfg(target_os = "linux")]
+impl Watch {
+    /// Blocking.
+    fn of(path: &Path) -> io::Result<Self> {
+        let told = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+        // ATTRIB tells of the file's name taken from it, by a removal or another renamed over it.
+        inotify::add_watch(&told, path, WatchFlags::MODIFY | WatchFlags::ATTRIB | WatchFlags::MOVE_SELF | WatchFlags::DELETE_SELF)?;
+        // For the path naming another file.
+        if let Some(directory) = path.parent() {
+            let names = WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::MOVED_FROM | WatchFlags::DELETE | WatchFlags::MOVE_SELF;
+            inotify::add_watch(&told, directory, names)?;
+        }
+        // Deprecated for descriptors a caller might close early; the AsyncFd owns this one.
+        #[allow(deprecated)]
+        Ok(Self(AsyncFd::with_interest(told, Interest::READABLE)?))
+    }
+
+    /// Waits until something changed since this was made, or since it last said so.
+    async fn changed(&self) -> io::Result<()> {
+        let mut events = [0u8; 4096];
+        loop {
+            let mut ready = self.0.readable().await?;
+            if let Ok(read) = ready.try_io(|told| Ok(rustix::io::read(told, &mut events)?)) {
+                return read.map(drop);
+            }
+        }
+    }
 }
 
+/// Tells of each change to a file and to the names beside it.
+#[cfg(not(target_os = "linux"))]
+struct Watch {
+    told: Arc<tokio::sync::Notify>,
+    _watcher: notify::RecommendedWatcher,
+}
+
+#[cfg(not(target_os = "linux"))]
 impl Watch {
     /// Blocking.
     fn of(path: &Path) -> notify::Result<Self> {
-        let told = Arc::new(Notify::new());
+        use notify::{RecursiveMode, Watcher};
+        let told = Arc::new(tokio::sync::Notify::new());
         let tell = Arc::clone(&told);
         let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if !event.is_ok_and(|event| event.kind.is_access()) {
@@ -139,6 +180,12 @@ impl Watch {
             watcher.watch(directory, RecursiveMode::NonRecursive)?;
         }
         Ok(Self { told, _watcher: watcher })
+    }
+
+    /// Waits until something changed since this was made, or since it last said so.
+    async fn changed(&self) -> io::Result<()> {
+        self.told.notified().await;
+        Ok(())
     }
 }
 
@@ -163,7 +210,7 @@ impl Followed {
                     return Ok(Some(bytes));
                 }
                 Look::CaughtUp => match &self.watch {
-                    Some(watch) => watch.told.notified().await,
+                    Some(watch) => watch.changed().await?,
                     None => tokio::time::sleep(FOLLOW_POLL).await,
                 },
                 Look::Ended => return Ok(None),
