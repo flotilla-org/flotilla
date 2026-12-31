@@ -4,7 +4,8 @@ How to add a provider module to drydock, as the code stands today. It was
 written while adding the Docker Cloud Sandboxes module
 ([`docker_sandboxes.rs`](../crates/drydock-host/src/docker_sandboxes.rs)), which
 is the worked example throughout; "Docker" below means that module. The
-Runtime, E2B, Tensorlake, Daytona, Sail and Sprites modules in the same directory are the
+Runtime, E2B, Tensorlake, Daytona and Sail modules in the same directory, and the
+[Sprites](../crates/drydock-sprites) one in a crate of its own, are the
 other Rust examples of hosted vendors; Namespace and Modal are the TypeScript
 ones. The Docker Engine module
 ([`docker_engine.rs`](../crates/drydock-host/src/docker_engine.rs)) is the
@@ -82,6 +83,23 @@ Register the module in two places: `pub mod` in
 [`lib.rs`](../crates/drydock-host/src/lib.rs), and `registry.insert` in
 [`main.rs`](../crates/drydock-host/src/main.rs). The registry key is the
 `module` name in drydock's configuration.
+
+A module may also be built as a file that `drydock-host` loads, a native library
+or a WebAssembly component
+([Providers from files](../README.md#providers-from-files)). Its own code is the
+same in all three. To make that possible, give it a crate of its own beside
+[`drydock-sprites`](../crates/drydock-sprites) that depends on
+`drydock-provider` and `drydock-kit` and on nothing that needs a socket, a
+process or a thread: all HTTP and WebSockets go through the `Network` that
+`configure` is given, and tasks start with `drydock_provider::spawn`. Then add
+its shell, one line like
+[`drydock-part-sprites`](../crates/drydock-part-sprites/src/lib.rs), and
+its component to [`targets.bzl`](../targets.bzl). As WebAssembly each relay
+and feed runs in a copy of its own, so a module that keeps more than the vendor
+does in memory hands it over (`Provider::handover`). A change to a verb's
+arguments goes in
+[`provider.wit`](../crates/drydock-part/wit/provider.wit); records need no
+change there.
 
 ### What the module translates
 

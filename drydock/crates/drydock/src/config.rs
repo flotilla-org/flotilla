@@ -449,6 +449,17 @@ settings = {{
     }
     // The shipped targets apply until drydock.toml names its own, list by list.
     #[test]
+    fn a_provider_says_how_it_runs() {
+        let run =
+            |run: &str| Config::parse(&format!("[providers.a]\nmodule='reference'\n{run}\n")).map(|c| c.providers["a"].configuration().run);
+        assert_eq!(run("").unwrap(), Run::Compiled);
+        assert_eq!(run("run={as='native', file='a.so'}").unwrap(), Run::Native { file: "a.so".into() });
+        let wasm = Run::Wasm { file: "a.wasm".into(), reach: Some(vec!["10.0.0.1".into()]), limit_ms: 10_000 };
+        assert_eq!(run("run={as='wasm', file='a.wasm', reach=['10.0.0.1']}").unwrap(), wasm);
+        assert!(run("run={as='native', file='a.so', reach=[]}").is_err());
+        assert!(run("run={as='native'}").is_err());
+    }
+    #[test]
     fn default_destinations_are_shipped_and_overridable() {
         let shipped = Config::parse("").unwrap().destinations;
         assert_eq!(shipped.unlisted.len(), 2);

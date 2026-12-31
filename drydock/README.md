@@ -499,6 +499,55 @@ in the vessel answer 507, `storage_full`.
 
 `scripts/live-disk-space.py` fills a real vessel and checks all of this.
 
+### Providers from files
+
+A provider's module is compiled into `drydock-host` unless its settings say
+otherwise. The same code also builds as a file, which `drydock-host` loads
+beside what it was built with:
+
+```toml
+[providers.sprites]
+module = "sprites"
+# A native library: it can do whatever drydock-host can.
+run = { as = "native", file = "sprites.so" }
+# Or a WebAssembly component:
+# run = { as = "wasm", file = "sprites.wasm", reach = ["api.sprites.dev"], limit_ms = 10000 }
+```
+
+`file` names a file in the folder that `DRYDOCK_PROVIDER_FILES` gives
+`drydock-host` (a managed host has drydockd's environment); it is never a
+path. Whoever can write there runs code as `drydock-host`'s account, so give
+that folder to no one else. Reference and Sprites are built as files so far:
+
+```sh
+buck2 build --out sprites.so   '//drydock:drydock-part-sprites[cdylib]'
+buck2 build --out sprites.wasm  //drydock:drydock-part-sprites-wasm
+```
+
+- **What it agrees with.** A file states the calls and the records it was built
+  for, as hashes, and is refused before its first call when `drydock-host` was
+  built for others: rebuild both from one tree. A file that is refused, absent
+  or of another module shows its reason where refused settings do.
+- **A new version.** Replace the file by renaming a new one over it, and reload
+  drydockd's configuration. New calls go to the new version, and open calls
+  and streams finish in the old one.
+- **A failure.** A panic ends the calls and streams of its copy with the reason,
+  and the next call starts a new copy. What the vendor did for a call that
+  changes something is then unknown, as after a timeout.
+- **As WebAssembly**, each relay and each feed has a copy of its own, and all
+  other calls share one. `reach` lists the hosts it may connect to, wherever
+  they are; without it, any host whose addresses are not private. That is
+  checked as each request starts, by its own lookup, so it guards against a
+  module's mistakes and not against a hostile file. `limit_ms` is how long a
+  copy may run each time it is entered before it is stopped; time spent
+  waiting does not count.
+- **Not carried yet:** the push access and journal ports. A module with
+  either is refused as a file.
+
+`drydock-host` keeps what it makes of the files in its cache directory
+(`provider-files`), which only its account can read: the libraries it has
+loaded, and compiled WebAssembly by wasmtime's exact version.
+
 ### Destination checks
 
 The vessel agent can try a list of destinations from inside the vessel
