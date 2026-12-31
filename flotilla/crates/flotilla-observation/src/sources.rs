@@ -1,18 +1,16 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use flotilla_address::Address;
 use flotilla_change_request::{
     observation::{ChangeRequestKey, ChangeRequestObservationSource},
     BoundObservations, ChangeRequestTracker, ChangedPart, MergeCheck,
 };
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_provider_runtime::ObservationError;
-use flotilla_resources::address::{issue_reference_address, subject_address, GITHUB_FORGE_ID};
+use flotilla_resources::address::{issue_reference_address, GITHUB_FORGE_ID};
 use flotilla_resources::{
-    active_change_request_subjects,
-    convoy_reads::{self, ConvoyRead},
-    lifecycle_reads::LifecycleReads,
-    select_change_requests, ChangeRequest, CredentialConsumer, CredentialSpec, Forge, ObservedChangeRequestState, Repository,
-    RepositorySpec,
+    lifecycle_reads::LifecycleReads, select_change_requests, ChangeRequest, CredentialConsumer, CredentialSpec, Forge,
+    ObservedChangeRequestState, Repository, RepositorySpec,
 };
 use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use std::{
@@ -21,6 +19,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
+
+use crate::change_request_observer::RequestCrews;
 /// Namespace, service, repository and the credential that reads it.
 type ObservationScope = (String, String, String, Option<String>);
 const OBSERVATION_CACHE_FALLBACK_DELAY: Duration = Duration::from_secs(9);
@@ -46,7 +46,8 @@ fn repository_observes_subject(spec: &RepositorySpec, service: &str, scope: &str
 struct CachedObservation {
     begun_at: tokio::time::Instant,
     expires_at: tokio::time::Instant,
-    queried: BTreeSet<u64>,
+    /// What it asked for, by number.
+    queried: BTreeMap<u64, Address>,
     next_history_start: usize,
     result: Result<BoundObservations, ObservationError>,
 }
@@ -65,7 +66,7 @@ impl CachedObservation {
     fn put(&mut self, number: u64, read: &Result<flotilla_resources::ChangeRequestStatus, ObservationError>) {
         let Ok(statuses) = &mut self.result else { return };
         match read {
-            Ok(status) if self.queried.contains(&number) => {
+            Ok(status) if self.queried.contains_key(&number) => {
                 statuses.insert(number, Ok(status.clone()));
             }
             // What was read before the event no longer answers for it.
@@ -135,8 +136,8 @@ fn observation_during_cooldown(
 pub struct ChangeRequestSourceReads {
     pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
     pub repositories: Arc<dyn KindListed<Repository>>,
-    pub convoys: Arc<dyn LifecycleReads>,
-    pub forges: Arc<dyn KindListed<Forge>>,
+    /// The crews on each change request, as the convoy demand watch keeps them.
+    pub crews: Arc<RequestCrews>,
     pub credentials: Arc<dyn KindListed<CredentialSpec>>,
 }
 
@@ -262,35 +263,6 @@ impl ProviderIssueObservationSource {
     }
 }
 
-struct BoundConvoyCredentialRefs {
-    numbers: BTreeSet<u64>,
-    credentials_by_number: BTreeMap<u64, BTreeSet<String>>,
-}
-
-fn convoy_change_request_credential_refs(
-    convoy: &ConvoyRead,
-    requested: &ChangeRequestKey,
-    forges: &[flotilla_resources::ForgeSpec],
-) -> Result<BoundConvoyCredentialRefs, String> {
-    let bound_numbers = active_change_request_subjects(convoy)
-        .into_iter()
-        .filter(|bound| {
-            bound.kind == flotilla_protocol::SubjectKind::ChangeRequest
-                && match subject_address(bound, forges) {
-                    Ok(address) => address.parent() == Some(requested.repository()),
-                    Err(error) => {
-                        tracing::debug!(convoy = %convoy.name(), %error, "bound change request subject has no address; no credentials bound");
-                        false
-                    }
-                }
-        })
-        .filter_map(|bound| bound.id.parse().ok())
-        .collect::<BTreeSet<_>>();
-    let refs = convoy.workflow().vessels.iter().flat_map(|vessel| &vessel.credential_refs).cloned().collect::<BTreeSet<_>>();
-    let by_number = bound_numbers.iter().map(|number| (*number, refs.clone())).collect();
-    Ok(BoundConvoyCredentialRefs { numbers: bound_numbers, credentials_by_number: by_number })
-}
-
 impl ProviderChangeRequestObservationSource {
     pub fn new(reads: ChangeRequestSourceReads, query_port: Arc<dyn ChangeRequestQueryPort>) -> Self {
         Self { reads, query_port, cache: Mutex::new(HashMap::new()), warned_missing_identity: Mutex::new(HashSet::new()) }
@@ -314,6 +286,41 @@ impl ProviderChangeRequestObservationSource {
         self.query(&[], subject, Read::Change(changed)).await
     }
 
+    /// Drops from `requests` those of `scope` whose selected record is merged: a merged one changes
+    /// no more, and `subject`, which this read is for, is known not to be.
+    async fn drop_merged(
+        &self,
+        subject: &ChangeRequestKey,
+        service: &str,
+        scope: &str,
+        requests: &mut BTreeMap<u64, Address>,
+    ) -> Result<(), ObservationError> {
+        let others = requests.keys().filter(|number| **number != subject.number()).map(u64::to_string).collect::<Vec<_>>();
+        if others.is_empty() {
+            return Ok(());
+        }
+        let records = self
+            .reads
+            .change_requests
+            .query(
+                subject.namespace(),
+                &StoreQuery {
+                    fields: BTreeMap::from([("spec.service".into(), service.to_owned()), ("spec.scope".into(), scope.to_owned())]),
+                    field_values: BTreeMap::from([("spec.number".into(), others)]),
+                    include_replicas: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        for record in select_change_requests(records.iter().map(|source| &source.object)).values() {
+            if record.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Merged)) {
+                requests.remove(&record.spec.number);
+            }
+        }
+        Ok(())
+    }
+
     async fn query(
         &self,
         subjects: &[ChangeRequestKey],
@@ -323,8 +330,6 @@ impl ProviderChangeRequestObservationSource {
         let (service, scope) = subject.stored_service_scope();
         let credential = self.query_port.reading_credential(subject.namespace(), &service, &scope).await?;
         let key = (subject.namespace().to_string(), service.clone(), scope.clone(), credential);
-        let mut numbers = subjects.iter().map(ChangeRequestKey::number).collect::<BTreeSet<_>>();
-        numbers.insert(subject.number());
         let records = self
             .reads
             .change_requests
@@ -343,17 +348,14 @@ impl ProviderChangeRequestObservationSource {
             .await
             .map_err(|error| error.to_string())?;
         let selected = select_change_requests(records.iter().map(|source| &source.object));
-        let mut merged_numbers = BTreeSet::new();
         let mut held = None;
-        for record in selected.values().filter(|record| record.spec.service == service && record.spec.scope == scope) {
-            if record.spec.number == subject.number() {
-                held = record.status.clone();
-            }
+        for record in selected
+            .values()
+            .filter(|record| record.spec.service == service && record.spec.scope == scope && record.spec.number == subject.number())
+        {
+            held = record.status.clone();
             if let Some(status) = record.status.as_ref().filter(|status| status.state.value == Some(ObservedChangeRequestState::Merged)) {
-                merged_numbers.insert(record.spec.number);
-                if record.spec.number == subject.number() {
-                    return Ok(status.clone());
-                }
+                return Ok(status.clone());
             }
         }
         let scope_cache = {
@@ -365,10 +367,30 @@ impl ProviderChangeRequestObservationSource {
         let mut cache = scope_cache.lock().await;
         // An event's or a submission's read and a newly admitted subject must respect a forge
         // cooldown too. Check before discovery and regardless of the cached batch.
-        if let Some(entry) = cache.as_ref().filter(|entry| tokio::time::Instant::now() < entry.expires_at) {
+        let unexpired = cache.as_ref().filter(|entry| tokio::time::Instant::now() < entry.expires_at);
+        if let Some(entry) = unexpired {
             if let Some(error) = entry.rate_limit_error() {
                 return observation_during_cooldown(&entry.result, subject.number(), error);
             }
+        }
+        // The change requests this read asks for, by number.
+        let mut requests = BTreeMap::from([(subject.number(), subject.address().clone())]);
+        if let Read::Shared { after } = read {
+            if let Some(entry) =
+                unexpired.filter(|entry| entry.queried.contains_key(&subject.number()) && after.is_none_or(|after| entry.begun_at >= after))
+            {
+                return entry
+                    .result
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .get(&subject.number())
+                    .cloned()
+                    .unwrap_or_else(|| Err(format!("change request {} was not found", subject.number()).into()));
+            }
+            requests.extend(subjects.iter().map(|other| (other.number(), other.address().clone())));
+            // This read takes the held one's place, so it answers for all that one did.
+            requests.extend(unexpired.into_iter().flat_map(|entry| entry.queried.clone()));
+            self.drop_merged(subject, &service, &scope, &mut requests).await?;
         }
 
         let repositories = self.reads.repositories.listed(subject.namespace()).await.map_err(|error| error.to_string())?;
@@ -376,75 +398,13 @@ impl ProviderChangeRequestObservationSource {
             .into_iter()
             .find(|repository| repository_observes_subject(&repository.object.spec, &service, &scope))
             .ok_or_else(|| format!("repository {} has no discovered change request provider", subject.repository()))?;
-        let mut credential_refs_by_number = BTreeMap::<u64, BTreeSet<String>>::new();
-        let convoys = convoy_reads::one_of_each(convoy_reads::live(self.reads.convoys.as_ref())?.convoys);
-        let forges = self.reads.forges.definitions(subject.namespace()).await.map_err(|error| error.to_string())?;
-        let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
-        for convoy in convoys {
-            if let Some(bound) = convoy.launch.change_request().filter(|bound| bound.repository_ref == repository.object.spec.key()) {
-                if let Ok(number) = bound.id.parse() {
-                    numbers.insert(number);
-                }
-            }
-            let bound = match convoy_change_request_credential_refs(&convoy, subject, &forges) {
-                Ok(bound) => bound,
-                Err(error) => {
-                    tracing::warn!(convoy = %convoy.name(), %error, "could not resolve active change request subjects for crew identity");
-                    continue;
-                }
-            };
-            if !bound.numbers.is_empty() {
-                numbers.extend(&bound.numbers);
-                for (number, refs) in bound.credentials_by_number {
-                    credential_refs_by_number.entry(number).or_default().extend(refs);
-                }
-            }
-        }
-        let records = self
-            .reads
-            .change_requests
-            .query(
-                subject.namespace(),
-                &StoreQuery {
-                    fields: BTreeMap::from([("spec.service".into(), service.clone()), ("spec.scope".into(), scope.clone())]),
-                    field_values: BTreeMap::from([("spec.number".into(), numbers.iter().map(u64::to_string).collect())]),
-                    include_replicas: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let selected = select_change_requests(records.iter().map(|source| &source.object));
-        merged_numbers.extend(
-            selected
-                .values()
-                .filter(|record| {
-                    record.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Merged))
-                })
-                .map(|record| record.spec.number),
-        );
-        numbers.retain(|number| !merged_numbers.contains(number));
-        if matches!(read, Read::Change(_)) {
-            numbers.retain(|number| *number == subject.number());
-        }
-        let queried = numbers;
-        if let Read::Shared { after } = read {
-            if let Some(entry) = cache.as_ref() {
-                if tokio::time::Instant::now() < entry.expires_at
-                    && queried.is_subset(&entry.queried)
-                    && after.is_none_or(|after| entry.begun_at >= after)
-                {
-                    return entry
-                        .result
-                        .as_ref()
-                        .map_err(Clone::clone)?
-                        .get(&subject.number())
-                        .cloned()
-                        .unwrap_or_else(|| Err(format!("change request {} was not found", subject.number()).into()));
-                }
-            }
-        }
-        let mut numbers = queried.iter().copied().collect::<Vec<_>>();
+        let credential_refs_by_number = requests
+            .iter()
+            .map(|(number, request)| (*number, self.reads.crews.credentials(request)))
+            .filter(|(_, credentials)| !credentials.is_empty())
+            .collect::<BTreeMap<u64, BTreeSet<String>>>();
+        let queried = requests;
+        let mut numbers = queried.keys().copied().collect::<Vec<_>>();
         // The provider is rediscovered per observation. Keep fair history
         // scheduling with this source's cache rather than on that provider.
         let history_start = cache.as_ref().map_or(0, |cached| cached.next_history_start) % numbers.len().max(1);
@@ -569,4 +529,4 @@ impl ChangeRequestObservationSource for ProviderChangeRequestObservationSource {
 
 #[cfg(test)]
 #[path = "sources_tests.rs"]
-mod tests;
+pub(crate) mod tests;

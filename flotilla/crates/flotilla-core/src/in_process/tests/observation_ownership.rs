@@ -133,6 +133,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
                     change_requests: daemon.resource_reads().listed(),
                     convoys: daemon.lifecycle_reads(),
                     ownership: ownership(daemon),
+                    crews: Arc::default(),
                 },
                 daemon.node_id().to_string(),
                 daemon.change_request_observation_source.clone(),

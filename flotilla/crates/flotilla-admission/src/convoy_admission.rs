@@ -5791,8 +5791,7 @@ fn source_reads(engine: &flotilla_engine_convoys_testkit::EngineHome) -> flotill
     flotilla_observation::sources::ChangeRequestSourceReads {
         change_requests: engine.reads().listed(),
         repositories: engine.reads().listed(),
-        convoys: Arc::clone(engine.convoys.reads()),
-        forges: engine.reads().listed(),
+        crews: Arc::default(),
         credentials: engine.reads().listed(),
     }
 }
