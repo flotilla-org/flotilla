@@ -96,7 +96,9 @@ class Vessel:
         self.api, self.id = api, id
         self.route = f"/v1/providers/{provider}/environments/{id}"
         self.crossings = []
-        self.services = set()
+        # In the order started: one may remove what a later one wrote.
+        self.services = []
+        self.refused = None
         threading.Thread(target=self.follow, daemon=True).start()
 
     def follow(self):
@@ -128,31 +130,36 @@ class Vessel:
         as it does on a full disk where its own records have no space."""
         name = f"check-{uuid.uuid4().hex[:12]}"
         body = {"program": "/bin/sh", "args": ["-c", script, "sh", *args], "output": "discard"}
-        self.services.add(name)
+        self.services.append(name)
         status, said = ask(self.api, "PUT", f"{self.route}/services/{name}", body)
-        if status != 201:
+        self.refused = None if status == 201 else status
+        if self.refused:
             print(f"      not started: {status} {said}")
         return name if status == 201 else None
 
     def stop(self, name):
         status, said = ask(self.api, "DELETE", f"{self.route}/services/{name}?grace_ms=30000")
         assert status in (200, 404), (status, said)
-        self.services.discard(name)
+        self.services.remove(name)
 
     def run(self, script, *args):
         """The script's exit status, or None if it could not be started."""
         name = self.start(script, *args)
         if name is None:
             return None
+        code = self.ended(name)
+        self.stop(name)
+        return code
+
+    def ended(self, name, seconds=60):
+        """The exit status of a service, once it has ended."""
 
         def ended():
             status, said = ask(self.api, "GET", f"{self.route}/services/{name}")
             assert status == 200, (status, said)
             return said if said["state"] != "running" else None
 
-        said = until("the script ends", ended)
-        self.stop(name)
-        return said["status"]["code"]
+        return until("the script ends", ended, seconds)["status"]["code"]
 
     def crossing(self, low, seconds=60):
         def told():
@@ -174,20 +181,38 @@ def main():
     api.parent.mkdir(mode=0o700)
     log = open(scratch / "drydockd.log", "a")
     command = [options.bin / "drydockd", "--config", options.config.resolve(), "--socket", api]
-    daemon = subprocess.Popen(command, env={**os.environ, "HOME": str(scratch)}, stdout=log, stderr=log)
+    # In a session of its own a terminal's Ctrl-C does not end it, for it is
+    # needed to destroy the vessel.
+    daemon = subprocess.Popen(command, start_new_session=True, env={**os.environ, "HOME": str(scratch)}, stdout=log, stderr=log)
     vessel, launching = None, False
     # An interrupted run ends as a failed one does: by cleaning up.
-    for end in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(end, lambda *_: raise_exit())
+    ends = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    interrupted = []
+
+    def interrupt(*_):
+        # While a vessel is made its id is not known, so it could not be
+        # destroyed: the launch is waited for.
+        interrupted.append(True)
+        if launching and not vessel:
+            print("interrupted: it ends once the launch has answered")
+        else:
+            raise SystemExit("interrupted")
+
+    for end in ends:
+        signal.signal(end, interrupt)
     try:
         until("drydockd answers", lambda: ask(api, "GET", "/v1/hello")[0] == 200)
         until(f"{options.provider} is ready", lambda: ready(api, options.provider))
         launching = True
         status, row = ask(api, "POST", f"/v1/providers/{options.provider}/launch", {})
         # A launch that failed may have made a vessel all the same.
-        made = row.get("id") or (row.get("left") or {}).get("id") if isinstance(row, dict) else None
+        row = row if isinstance(row, dict) else {"answer": row}
+        left = row.get("left") or {}
+        made = row.get("id") or (left.get("id") if left.get("kind") == "made" else None)
         if made:
             vessel = Vessel(api, options.provider, made)
+        if interrupted:
+            raise SystemExit("interrupted")
         assert status == 200, (status, row)
         print(f"launched {vessel.id}\n")
         # drydockd keeps a connection, and so hears of the disk, while a
@@ -211,21 +236,28 @@ def main():
         else:
             step("the vessel has reserved space", "path" in reserved, reserved)
 
-        # Each filler keeps its file until it is stopped, and then removes it:
-        # nothing else has to be written on the full disk to empty it.
+        # The first filler waits until it is stopped and then removes every
+        # file: nothing has to be written on the full disk to empty it. The
+        # second ends when nothing more fits, also of what is kept for root.
         fill = f"{before['path'].rstrip('/')}/drydock-fill-{vessel.id}"
-        hold = 'trap \'rm -f "$1" "$1-credential"; exit 0\' TERM; '
-        wait = "; while :; do sleep 1; done"
-        first = vessel.start(hold + 'mkdir -p "$(dirname "$1")"; head -c "$2" /dev/zero > "$1"' + wait, fill, str(free - below // 2))
+        hold = 'trap \'rm -f "$1" "$1-rest" "$1-credential"; exit 0\' TERM; mkdir -p "$(dirname "$1")"; '
+        first = vessel.start(hold + 'head -c "$2" /dev/zero > "$1"; while :; do sleep 1; done', fill, str(free - below // 2))
         low = vessel.crossing(True, 1800)
         step("the warning comes while there is room left", low["free_bytes"] > 0, low)
-        rest = vessel.start(hold + 'cat /dev/zero > "$1"; while echo >> "$1"; do :; done' + wait, f"{fill}-rest")
-        full = until("the disk is full", lambda: (f := vessel.workspace())["free_bytes"] < 64 << 10 and f, 1800)
+        rest = vessel.start('cat /dev/zero > "$1"; while echo >> "$1"; do :; done', f"{fill}-rest")
+        vessel.ended(rest, 1800)
+
+        def filled():
+            row = vessel.workspace() or {}
+            return row if row.get("free_bytes", GIB) < 64 << 10 else None
+
+        full = until("the disk is full", filled)
         step("the disk is full", full["low"], full)
 
         credential = 'umask 077; head -c 131072 /dev/zero > "$1" && test "$(wc -c < "$1")" -eq 131072'
         code = vessel.run(credential, f"{fill}-credential")
-        step("the workspace takes no credential", code != 0, {"exit": code})
+        took = code == 0 or (code is None and vessel.refused != 507)
+        step("the workspace takes no credential", not took, {"exit": code, "refused": vessel.refused})
         if "path" in reserved:
             code = vessel.run(credential + ' && rm "$1"', f"{reserved['path']}/live-check-credential")
             step("the reserved path does", code == 0, {"exit": code, "path": reserved["path"]})
@@ -237,12 +269,12 @@ def main():
         step("each crossing was told once", lows == [True, False], lows)
     finally:
         # A second signal must not end the cleaning up.
-        for end in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for end in ends:
             signal.signal(end, signal.SIG_IGN)
         cleaned = not launching
         if vessel:
             # A `local` vessel's workspace is not removed with it.
-            for name in list(vessel.services):
+            for name in reversed(list(vessel.services)):
                 try:
                     vessel.stop(name)
                 except Exception as error:  # the vessel is destroyed all the same
@@ -273,10 +305,6 @@ def main():
             print(f"logs and the vessel's key: {scratch}")
     print("\nwrong: " + str(step.wrong))
     return step.wrong > 0
-
-
-def raise_exit():
-    raise SystemExit("interrupted")
 
 
 def check_ours(filesystem, most_gib):

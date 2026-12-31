@@ -626,12 +626,10 @@ service logs). The agent reads them with statvfs(2) every five seconds
 (`DISK_PERIOD`) and keeps the last reading in memory:
 
 ```json
-{"read_at_ms": 1765400000000,
- "filesystems": [{"path": "/", "holds": ["root", "workspace", "agent_state"],
+{"filesystems": [{"path": "/", "holds": ["root", "workspace", "agent_state"],
                   "size_bytes": 10737418240, "used_bytes": 9878424780,
                   "free_bytes": 858993460, "low": true, "low_below_bytes": 1073741824}],
- "reserved": {"path": "/run/drydock-reserved",
-              "size_bytes": 8388608, "used_bytes": 4096, "free_bytes": 8384512}}
+ "reserved": {"path": "/run/drydock-reserved"}}
 ```
 
 A filesystem is there once, with everything it `holds`. `free_bytes` is what a
@@ -648,7 +646,9 @@ turn the warning off. The `workspace` is `/workspace` unless stated, and one not
 made yet is read where it would be. A low filesystem stays so until a tenth more
 than the threshold is free, unless the threshold itself changes. Becoming low, and no longer being so, is a
 `disk_space` event with the filesystem as above; an agent that starts on a low
-one says so at once. A reading that fails is no crossing.
+one says so at once. It does not know that the disk was low before, so one with
+up to a tenth more than the threshold free is no longer low to it. A reading that
+fails is no crossing.
 
 #### Reserved space
 

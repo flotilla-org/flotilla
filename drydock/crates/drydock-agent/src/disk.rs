@@ -105,11 +105,13 @@ struct Known {
     report: DiskReport,
     /// Whether each filesystem was low when last read, by path.
     low: BTreeMap<String, bool>,
+    /// The filesystem each path was on when last read.
+    devices: BTreeMap<PathBuf, u64>,
 }
 impl Monitor {
     pub(crate) fn new(events: Arc<Events>, state: PathBuf) -> Self {
         let reserved = Err("none was set up when the agent started".to_owned());
-        let known = Known { watch: DiskWatch::default(), rewatched: false, reserved, report: DiskReport::default(), low: BTreeMap::new() };
+        let known = Known { watch: DiskWatch::default(), rewatched: false, reserved, report: DiskReport::default(), low: BTreeMap::new(), devices: BTreeMap::new() };
         Self { events, state, reading: Mutex::default(), known: Mutex::new(known) }
     }
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
@@ -120,7 +122,7 @@ impl Monitor {
     }
     pub(crate) fn watch(&self, watch: DiskWatch) {
         let mut known = self.known();
-        known.rewatched = known.watch != watch;
+        known.rewatched |= known.watch != watch;
         known.watch = watch;
     }
     pub(crate) fn report(&self) -> DiskReport {
@@ -129,9 +131,9 @@ impl Monitor {
     /// Read every filesystem now. This blocks, for at most about [`ANSWER`].
     pub(crate) fn read(&self) -> DiskReport {
         let mut waiting = self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (watch, rewatched, reserved) = {
+        let (watch, rewatched, reserved, mut devices) = {
             let mut known = self.known();
-            (known.watch.clone(), std::mem::take(&mut known.rewatched), known.reserved.clone())
+            (known.watch.clone(), std::mem::take(&mut known.rewatched), known.reserved.clone(), known.devices.clone())
         };
         let workspace = PathBuf::from(watch.workspace.as_deref().unwrap_or(DiskWatch::WORKSPACE));
         let mut held: Vec<(PathBuf, Vec<Holding>)> = Vec::new();
@@ -146,21 +148,28 @@ impl Monitor {
         let mut filesystems: Vec<(Option<u64>, Filesystem)> = Vec::new();
         let read = spaces(&held.iter().map(|(path, _)| path.as_path()).collect::<Vec<_>>(), &mut waiting);
         for ((path, holds), read) in held.into_iter().zip(read) {
-            if let Ok(space) = &read
-                && let Some((_, shared)) = filesystems.iter_mut().find(|(device, _)| *device == Some(space.device))
-            {
-                shared.holds.extend(holds);
-                continue;
-            }
-            let row = Filesystem { path: path.to_string_lossy().into_owned(), holds, ..Filesystem::default() };
-            filesystems.push(match read {
-                Ok(space) => {
-                    let below = watch.low_below(space.size);
-                    let (size_bytes, used_bytes, free_bytes) = (Some(space.size), Some(space.used), Some(space.free));
-                    (Some(space.device), Filesystem { size_bytes, used_bytes, free_bytes, low_below_bytes: Some(below), ..row })
-                }
-                Err(error) => (None, Filesystem { error: Some(error.to_string()), ..row }),
+            // One that does not answer is still the filesystem it was, so that
+            // another path on it is not taken for one not seen before.
+            let device = match &read {
+                Ok(space) => Some(space.device),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => devices.get(&path).copied(),
+                Err(_) => None,
+            };
+            let at = filesystems.iter().position(|(other, _)| device.is_some() && *other == device).unwrap_or_else(|| {
+                filesystems.push((device, Filesystem { path: path.to_string_lossy().into_owned(), ..Filesystem::default() }));
+                filesystems.len() - 1
             });
+            let row = &mut filesystems[at].1;
+            row.holds.extend(holds);
+            match read {
+                Ok(space) => {
+                    devices.insert(path, space.device);
+                    (row.size_bytes, row.used_bytes, row.free_bytes) = (Some(space.size), Some(space.used), Some(space.free));
+                    (row.low_below_bytes, row.error) = (Some(watch.low_below(space.size)), None);
+                }
+                Err(error) if row.size_bytes.is_none() => row.error = Some(error.to_string()),
+                Err(_) => {}
+            }
         }
         let reserved = reserved_space(reserved, &filesystems);
         let mut known = self.known();
@@ -184,9 +193,8 @@ impl Monitor {
             }
         }
         known.low = low;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok();
+        known.devices = devices;
         known.report = DiskReport {
-            read_at_ms: now.map(|now| now.as_millis() as u64),
             filesystems: filesystems.into_iter().map(|(_, filesystem)| filesystem).collect(),
             reserved: Some(reserved),
         };
@@ -198,18 +206,12 @@ fn reserved_space(reserved: Result<PathBuf, String>, filesystems: &[(Option<u64>
         let space = space(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         match filesystems.iter().find(|(device, _)| *device == Some(space.device)) {
             Some((_, shared)) => Err(format!("{} is on the filesystem of {}, which builds fill", path.display(), shared.path)),
-            None => Ok((path, space)),
+            None => Ok(path),
         }
     });
     match read {
-        Ok((path, space)) => ReservedSpace {
-            path: Some(path.to_string_lossy().into_owned()),
-            size_bytes: Some(space.size),
-            used_bytes: Some(space.used),
-            free_bytes: Some(space.free),
-            reason: None,
-        },
-        Err(reason) => ReservedSpace { reason: Some(reason), ..ReservedSpace::default() },
+        Ok(path) => ReservedSpace { path: Some(path.to_string_lossy().into_owned()), reason: None },
+        Err(reason) => ReservedSpace { path: None, reason: Some(reason) },
     }
 }
 
@@ -506,6 +508,25 @@ mod tests {
         assert_eq!(read[0].as_ref().err().unwrap().kind(), io::ErrorKind::TimedOut);
         assert!(read[1].as_ref().is_ok_and(|space| space.size > 0));
         assert_eq!(waiting.len(), 1, "it is not asked again while it hangs");
+    }
+    // One path of a low filesystem that does not answer is no other
+    // filesystem: what another path on it answers tells no crossing again.
+    #[test]
+    fn a_path_that_hangs_keeps_its_filesystem() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = StandInDisk::new(dir.path(), 1000);
+        let events = Arc::new(Events::new("test".into()));
+        let monitor = Monitor::new(events.clone(), dir.path().join("agent"));
+        let workspace = dir.path().join("work");
+        monitor.watch(DiskWatch { low_percent: Some(10), low_bytes: Some(0), workspace: Some(workspace.to_string_lossy().into()) });
+        disk.fill(950).unwrap();
+        let first = monitor.read();
+        let row = |report: &DiskReport| report.filesystems.iter().find(|f| f.holds.contains(&Holding::AgentState)).unwrap().clone();
+        assert_eq!((row(&first).path, row(&first).low), (workspace.to_string_lossy().into_owned(), Some(true)));
+        let (_answer, never) = mpsc::channel();
+        monitor.reading.lock().unwrap().insert(workspace, never);
+        assert_eq!(row(&monitor.read()), row(&first));
+        assert_eq!(monitor.known().low.len(), first.filesystems.len(), "no filesystem was added");
     }
     // A directory of the agent's own is made and can be entered by all; a
     // symlink in its place is not followed, and one others can fill is refused.

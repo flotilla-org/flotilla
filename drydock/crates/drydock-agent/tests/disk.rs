@@ -88,7 +88,6 @@ async fn sizes_are_those_of_the_real_filesystems() {
     let workspace = h.vessel();
     let watch = DiskWatch { workspace: Some(workspace.to_string_lossy().into()), ..DiskWatch::default() };
     let report = h.client.watch_disk(&watch).await.unwrap();
-    assert!(report.read_at_ms.is_some());
     let stat = rustix::fs::statvfs(&workspace).unwrap();
     assert_eq!(held(&report, Holding::Workspace).size_bytes, Some(stat.f_blocks * stat.f_frsize));
     for holding in [Holding::Root, Holding::Workspace, Holding::AgentState] {

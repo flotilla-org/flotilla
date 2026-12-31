@@ -324,6 +324,29 @@ async fn a_full_disk_does_not_keep_the_credential_out() {
     assert!(!credential.exists());
 }
 
+// Reserved space that is full itself takes no credential, so it goes beside the
+// agent's socket, and the one before it goes from the reserved space.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_the_reserved_space_does_not_take_goes_on_the_disk() {
+    let h = Harness::start().await;
+    let reserved = h.path("vessel/reserved");
+    std::fs::create_dir(&reserved).unwrap();
+    let space = drydock_agent::StandInDisk::new(&reserved, 1 << 20);
+    h.gateway.reserve(&reserved).unwrap();
+    let (listener, captured) = h.capture().await;
+    assert!(captured.ready, "{captured:?}");
+    let credential = reserved.join(drydock_agent::RESERVED_AGENT_DIRECTORY).join("proxy-authorization");
+    assert!(credential.exists());
+    drop(listener);
+    std::fs::remove_file(h.path("proxy.sock")).unwrap();
+
+    space.fill(space.free()).unwrap();
+    let (_listener, captured) = h.capture().await;
+    assert!(captured.ready, "{captured:?}");
+    assert!(contains(&std::fs::read(h.path("vessel/proxy-authorization")).unwrap(), CREDENTIAL.as_bytes()));
+    assert!(!credential.exists(), "one place holds it");
+}
+
 /// The next egress event on the stream.
 async fn next_egress(events: &mut drydock::api::ObservationStream) -> (bool, Option<ExposureError>, bool) {
     use futures::StreamExt;

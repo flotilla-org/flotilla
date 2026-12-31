@@ -109,7 +109,8 @@ impl Services {
             None if Self::running(record) => ServiceState::Running,
             None => ServiceState::Exited { status: None },
         };
-        let log = (record.service.output == ServiceOutput::File).then(|| self.log_path(name));
+        // There is none when the disk had no room for it.
+        let log = (record.service.output == ServiceOutput::File).then(|| self.log_path(name)).filter(|log| log.exists());
         ServiceInfo { name: name.to_owned(), pid: record.pid, service: record.service.clone(), state, log }
     }
     /// Wait until an exit that has happened is recorded, so what follows does
@@ -130,17 +131,26 @@ impl Services {
     }
     pub(crate) fn list(&self) -> Result<Vec<ServiceInfo>, AgentError> {
         let mut names = std::collections::BTreeSet::new();
+        let (mut read, mut failure) = (false, None);
         for dir in self.reserved.iter().chain([&self.dir]) {
             let entries = match std::fs::read_dir(dir) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(AgentError::io("service.list", dir.display(), error)),
+                Err(error) => {
+                    tracing::warn!(%error, directory = %dir.display(), "service records were not listed");
+                    failure = Some(AgentError::io("service.list", dir.display(), error));
+                    continue;
+                }
             };
+            read = true;
             names.extend(
                 entries
                     .filter_map(|entry| entry.ok()?.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
                     .filter(|name| check_name(name).is_ok()),
             );
+        }
+        if let Some(failure) = failure.filter(|_| !read) {
+            return Err(failure);
         }
         Ok(names.iter().filter_map(|name| Some(self.info(name, &self.record(name).ok()??))).collect())
     }
@@ -292,11 +302,18 @@ impl Services {
         if info.state == ServiceState::Running {
             return Err(AgentError::new("service.stop", name, ErrorKind::TimedOut, "the service outlived SIGKILL"));
         }
+        let mut failure = None;
         for path in self.records(name) {
             match std::fs::remove_file(path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(AgentError::io("service.stop", name, error)),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => failure = Some(AgentError::io("service.stop", name, error)),
                 _ => {}
             }
+        }
+        // One that can't be read either is no record.
+        if let Some(failure) = failure
+            && let Ok(Some(_)) = self.record(name)
+        {
+            return Err(failure);
         }
         self.exits.lock().unwrap().remove(&record.pid);
         Ok(info)

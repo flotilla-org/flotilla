@@ -7,10 +7,6 @@ use utoipa::ToSchema;
 /// A vessel's filesystems, as its agent last read them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DiskReport {
-    /// When, in Unix milliseconds by the vessel's clock. Absent before the
-    /// first reading.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_at_ms: Option<u64>,
     /// Each filesystem that matters once, whatever it holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filesystems: Vec<Filesystem>,
@@ -63,12 +59,6 @@ pub struct ReservedSpace {
     /// A directory on it. Absent when the vessel has none; `reason` then says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub free_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

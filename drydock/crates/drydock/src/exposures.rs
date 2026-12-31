@@ -906,7 +906,16 @@ impl Vessel {
                 let pending: Vec<Key> = keys.into_iter().filter(|key| !matches!(state.status.get(key), Some(Ok(())))).collect();
                 let hosts = pending.iter().any(|key| key.0 == Direction::Outward && named(state, &key.1)) || state.record.stale_hosts;
                 let exposures = self.apply_all(shared, state, &client, pending, hosts).await;
-                return exposures.and(self.capture(shared, state, &client).await);
+                let outcome = exposures.and(self.capture(shared, state, &client).await);
+                // The request that connected may have ended before it said so.
+                self.settled.send_if_modified(|settled| {
+                    let new = !settled.as_ref().is_some_and(|settled| Arc::ptr_eq(settled, &client));
+                    if new {
+                        *settled = Some(client.clone());
+                    }
+                    new
+                });
+                return outcome;
             }
             self.disconnect(state);
         }
@@ -1182,7 +1191,6 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
             && authorization != &guest.authorization
         {
             tracing::warn!(%error, "the reserved space takes no proxy credential; it goes beside the agent's socket");
-            let _ = remove_if_there(client, authorization).await;
             authorization = &guest.authorization;
             written = client.write_bytes(authorization, secret.expose().to_owned(), &options).await;
         }
@@ -1198,12 +1206,13 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
         None => error(e.code, format!("{}; put egress again to give the vessel its credential", e.reason)),
         Some(_) => e,
     })?;
-    // One written before there was reserved space, which nothing reads now.
-    if secret.is_some()
-        && authorization != &guest.authorization
-        && let Err(error) = remove_if_there(client, &guest.authorization).await
-    {
-        tracing::warn!(%error, "an earlier copy of the proxy credential stays on the vessel's disk");
+    // An earlier one in the other place, which nothing reads now.
+    if secret.is_some() {
+        for path in reserved.iter().chain([&guest.authorization]).filter(|path| *path != authorization) {
+            if let Err(error) = remove_if_there(client, path).await {
+                tracing::warn!(%error, path = %path.display(), "an earlier copy of the proxy credential stays in the vessel");
+            }
+        }
     }
     Ok(())
 }
@@ -1248,6 +1257,42 @@ async fn prune(client: &drydock_agent::Client, state: &State) {
     }
 }
 
+/// The script that brings the hosts file `$1` to the lines `$2`…, for any POSIX
+/// shell. It writes over the file in place: that keeps its inode, as a
+/// bind-mounted one needs, and on a full disk the lines that are not drydock's,
+/// which come first, stay whatever does not fit.
+fn hosts_script() -> String {
+    format!(
+        r#"f=$1; shift; t=
+if [ -s "$f" ]; then
+  # The x keeps the last blank lines, which the shell would drop.
+  t=$(grep -v '{HOSTS_MARKER}$' "$f"; s=$?; echo x; exit $s); [ $? -le 1 ] || exit 1
+  t=${{t%x}}
+fi
+k=$t
+for l in "$@"; do
+  n=${{l#* }}
+  # A name another line already gives would shadow ours: report it instead.
+  if printf '%s' "$t" | awk -v n="$n" '$1 !~ /^#/ {{ for (i = 2; i <= NF; i++) if ($i == n) found = 1 }} END {{ exit !found }}'; then
+    printf '%s\n' "$n"
+  else
+    t="$t$l{HOSTS_MARKER}
+"
+  fi
+done
+[ -n "$t" ] || [ -s "$f" ] || exit 0
+same() {{ printf '%s' "$t" | cmp -s - "$f"; }}
+end() {{ dd if=/dev/null of="$f" bs=1 count=0 seek=$(($(printf '%s' "$1" | wc -c))) 2>/dev/null; }}
+same && exit
+printf '%s' "$t" 1<> "$f"
+end "$t"
+same && exit
+end "$k"
+echo "it could not be written whole" >&2
+exit 1"#
+    )
+}
+
 /// Make the vessel's hosts file name exactly the current guest names. Only
 /// lines drydock marked are touched, and an unchanged file is not written.
 async fn sync_hosts(client: &drydock_agent::Client, guest: &GuestLayout, record: &Record) -> Result<BTreeSet<String>, ExposureError> {
@@ -1260,28 +1305,7 @@ async fn sync_hosts(client: &drydock_agent::Client, guest: &GuestLayout, record:
             _ => None,
         })
         .collect();
-    // Writing through the file keeps its inode, as a bind-mounted hosts file
-    // needs. The new content is held in the shell: on a full disk a temporary
-    // file would be cut short, and the hosts file replaced with what was left.
-    let script = format!(
-        r#"f=$1; shift; t=
-if [ -s "$f" ]; then
-  t=$(grep -v '{HOSTS_MARKER}$' "$f"); [ $? -le 1 ] || exit 1
-fi
-for l in "$@"; do
-  n=${{l#* }}
-  # A name another line already gives would shadow ours: report it instead.
-  if printf '%s\n' "$t" | awk -v n="$n" '$1 !~ /^#/ {{ for (i = 2; i <= NF; i++) if ($i == n) found = 1 }} END {{ exit !found }}'; then
-    printf '%s\n' "$n"
-  else
-    t="${{t:+$t
-}}$l{HOSTS_MARKER}"
-  fi
-done
-[ -n "$t" ] || {{ [ ! -s "$f" ] || : > "$f"; exit; }}
-printf '%s\n' "$t" | cmp -s - "$f" || printf '%s\n' "$t" > "$f""#
-    );
-    let mut args = vec!["-c".to_owned(), script, "sh".into(), guest.hosts.to_string_lossy().into_owned()];
+    let mut args = vec!["-c".to_owned(), hosts_script(), "sh".into(), guest.hosts.to_string_lossy().into_owned()];
     args.extend(lines);
     let (stdout, stderr, status) = client
         .run(Exec::new("sh", args), 64 * 1024)
@@ -1371,6 +1395,85 @@ mod tests {
             address,
             resolved: None,
             unresolved: None,
+        }
+    }
+
+    /// Run [`hosts_script`] after `limits` in each shell found here that
+    /// vessels use, on a file that is `before`: whether it did, what it said,
+    /// and the file after.
+    #[cfg(unix)]
+    fn sync_in_each_shell(limits: &str, before: &str, lines: &[String], check: impl Fn(&str, bool, &str, &str)) {
+        let mut ran = 0;
+        for shell in [&["dash"][..], &["bash"], &["busybox", "sh"], &["sh"]] {
+            let dir = tempfile::tempdir().unwrap();
+            let hosts = dir.path().join("hosts");
+            std::fs::write(&hosts, before).unwrap();
+            let script = format!("{limits}{}", hosts_script());
+            let mut command = std::process::Command::new(shell[0]);
+            let Ok(output) = command.args(&shell[1..]).args(["-c", &script, "sh"]).arg(&hosts).args(lines).output() else {
+                eprintln!("{} is not here, so not checked", shell[0]);
+                continue;
+            };
+            ran += 1;
+            let after = std::fs::read_to_string(&hosts).unwrap();
+            check(shell[0], output.status.success(), &String::from_utf8_lossy(&output.stdout), &after);
+        }
+        assert!(ran > 0);
+    }
+
+    // Only drydock's own lines change: the others stay, blank ones too, and a
+    // name that one of them gives is reported and not given again.
+    #[cfg(unix)]
+    #[test]
+    fn the_hosts_file_keeps_every_line_that_is_not_drydocks() {
+        let mark = HOSTS_MARKER;
+        let line = |line: &str| line.to_owned();
+        let own = "127.0.0.1 localhost\n\n10.0.0.1 taken.test\n\n\n";
+        let old = format!("127.0.0.1 localhost\n127.77.0.1 a.test{mark}\n\n10.0.0.1 taken.test\n127.77.0.9 stale-and-longer.test{mark}\n\n\n");
+        let new = format!("{own}127.77.0.2 a.test{mark}\n");
+        for (before, lines, said, expected) in [
+            (old.as_str(), vec![line("127.77.0.2 a.test"), line("127.77.0.3 taken.test")], "taken.test\n", new.as_str()),
+            (&old, vec![], "", own),
+            (own, vec![], "", own),
+            (own, vec![line("127.77.0.2 a.test")], "", &new),
+            ("127.0.0.1 localhost", vec![line("127.77.0.2 a.test")], "", &format!("127.0.0.1 localhost\n127.77.0.2 a.test{mark}\n")),
+            ("", vec![line("127.77.0.2 a.test")], "", &format!("127.77.0.2 a.test{mark}\n")),
+            (&format!("127.77.0.2 a.test{mark}\n"), vec![], "", ""),
+        ] {
+            sync_in_each_shell("", before, &lines, |shell, ok, stdout, after| {
+                assert_eq!((ok, stdout, after), (true, said, expected), "{shell} on {before:?}");
+            });
+        }
+    }
+
+    // A file that may not grow stands in for a full disk. What does not fit is
+    // left out whole, and no line that is not drydock's is lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_hosts_file_that_cannot_grow_loses_no_line() {
+        let own = format!("127.0.0.1 localhost\n#{}\n\n", "x".repeat(900));
+        let before = format!("{own}127.77.0.1 old.test{HOSTS_MARKER}\n");
+        let lines: Vec<String> = (1..60).map(|n| format!("127.77.0.{n} name-{n}.test")).collect();
+        // Blocks are of 512 or 1024 bytes, by the shell.
+        sync_in_each_shell("trap '' XFSZ; ulimit -f 2; ", &before, &lines, |shell, ok, _, after| {
+            assert_eq!((ok, after), (false, own.as_str()), "{shell}");
+        });
+        sync_in_each_shell("trap '' XFSZ; ulimit -f 2; ", &before, &[], |shell, ok, _, after| {
+            assert_eq!((ok, after), (true, own.as_str()), "{shell}");
+        });
+    }
+
+    // A directory in the hosts file's place is a failure, and is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_in_place_of_the_hosts_file_is_refused() {
+        for shell in [&["dash"][..], &["bash"], &["busybox", "sh"], &["sh"]] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("kept"), "").unwrap();
+            let mut command = std::process::Command::new(shell[0]);
+            command.args(&shell[1..]).args(["-c", &hosts_script(), "sh"]).arg(dir.path()).arg("127.77.0.2 a.test");
+            let Ok(output) = command.output() else { continue };
+            assert!(!output.status.success() && dir.path().join("kept").exists(), "{shell:?}: {output:?}");
         }
     }
 
