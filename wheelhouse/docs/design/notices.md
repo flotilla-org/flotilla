@@ -101,5 +101,4 @@ Each state in both themes, with a narrow sidebar and a wide one, as
 [its details](notices/4-fleet-lost-details.png),
 [arranging](notices/5-arranging.png), and with the sidebar hidden
 [the count](notices/6-hidden.png) and
-[the fleet not followed](notices/6-hidden-fleet-lost.png), then with another
-notice.
+[the fleet not followed, alone and with another notice](notices/6-hidden-fleet-lost.png).
