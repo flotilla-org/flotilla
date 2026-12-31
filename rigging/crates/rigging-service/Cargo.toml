@@ -1,0 +1,24 @@
+[package]
+name = "rigging-service"
+version = "0.1.0"
+publish = false
+edition = "2024"
+description = "Runs a program for one account as a systemd user unit, a launchd LaunchAgent or a Windows logon task"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+rigging-process = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+tempfile = {workspace = true}
+
+[target.'cfg(unix)'.dependencies]
+libc = {workspace = true}
+
+[dev-dependencies]
+async-trait = {workspace = true}
+hegeltest.workspace = true
+tokio = {workspace = true, features = ["full"]}
+
+[lints.clippy]
+absolute_paths = "warn"

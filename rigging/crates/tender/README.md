@@ -305,6 +305,37 @@ asks for a Binding, and binding never starts anything on either side.
 - Bindings belong to a running daemon: it clears `runtime/b` at start. A
   pipe ends with the daemon that made it.
 
+### Keeping it running
+
+`tender service install` has the system keep this account's daemon running:
+
+| System | What it sets up | Ends by itself |
+|---|---|---|
+| Linux | `tender.service`, a systemd user unit, enabled | started again after a failure |
+| macOS | `~/Library/LaunchAgents/work.flotilla.tender.plist`, logging to `~/Library/Logs/work.flotilla.tender.log` | started again |
+| Windows | the task `Tender-<sid>`, at logon, with no window | started again within a minute |
+
+It runs the `tender` on PATH, such as an installer's launcher, or the one
+`--tender` names. Run it from a login shell: the service gets that shell's
+`PATH` (not on Windows), `TENDER_ROOT` and the XDG directories Tender reads,
+and nothing else of it. A Windows task can hold no variables, so there
+`TENDER_ROOT` must be set for the account (`setx`), not for one shell.
+If the service starts and Tender still does not answer, its log says why:
+`journalctl --user -u tender` or the file above.
+Installing again picks up a changed path or environment; an unchanged service
+is left running.
+
+`tender service status` says whether it is installed and running, and the
+binary it runs. `tender service uninstall` stops and removes it, and keeps
+Tender's identity and trust.
+
+It changes only what it wrote itself. A `tender.service` written by hand, the
+one flotilla's `fleet-install` keeps, or Tender.app's agent is described, and
+the command stops there. A systemd user unit stops when the account's last
+session ends, unless `loginctl enable-linger` is on for it.
+
+The work is `rigging-service`'s, which any daemon can use.
+
 ### The `tender` command
 
 `tender serve` runs the daemon; the other commands are clients of its control
@@ -323,6 +354,7 @@ tender trust list | add <key> [ROUTE] | remove <fingerprint>
                                                # --ssh DEST [--remote-tender CMD]
                                                # [--ssh-key FILE --ssh-host-key KEY]
 tender trust pair <ssh-destination> [--return DEST] [--expect-fingerprint FP] [--remote-tender CMD]
+tender service install [--tender PATH] | uninstall | status
 tender authorized-key <public key> [--name WHOSE] [--tender PATH]
 tender bridge                                  # run by SSH, never by hand
 ```
