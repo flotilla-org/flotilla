@@ -55,8 +55,11 @@ pub struct ChangeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub enum ChangeRequestStatus {
     Open,
+    #[shape(level = "neutral")]
     Draft,
+    #[shape(level = "ok")]
     Merged,
+    #[shape(level = "neutral")]
     Closed,
 }
 
@@ -73,13 +76,16 @@ impl std::fmt::Display for ChangeRequestStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub struct IssueSource {
+    #[shape(title = "Service")]
     pub service: String,
+    #[shape(title = "Repository")]
     pub scope: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub struct IssueRef {
     pub source: IssueSource,
+    #[shape(title = "Issue")]
     pub id: String,
 }
 
@@ -103,14 +109,19 @@ impl IssueRef {
 #[derive(flotilla_schema::Describe, HeapBytes)]
 pub enum IssueState {
     Open,
+    #[shape(level = "neutral")]
     Closed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, HeapBytes)]
 pub struct Issue {
+    #[shape(role = "identity")]
     pub reference: IssueRef,
+    #[shape(title = "Title", role = "caption")]
     pub title: String,
+    #[shape(title = "Body")]
     pub body: Option<String>,
+    #[shape(title = "State", role = "state")]
     pub state: IssueState,
     #[shape(child)]
     pub labels: Vec<String>,
@@ -119,6 +130,7 @@ pub struct Issue {
     #[shape(child)]
     pub assignees: Vec<String>,
     /// When the external source last changed the issue.
+    #[shape(title = "Updated")]
     pub as_of: DateTime<Utc>,
     /// When Flotilla observed this exact snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]

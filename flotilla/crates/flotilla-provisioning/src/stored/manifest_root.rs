@@ -109,6 +109,7 @@ states! {
             source_failed_at: Option<Timestamp>,
         } = "bd",
         /// Its source was removed; its records stay for attribution.
+        #[store(level = "neutral")]
         Retired {
             binding: Option<CharterSource>,
             applied: Option<Text>,

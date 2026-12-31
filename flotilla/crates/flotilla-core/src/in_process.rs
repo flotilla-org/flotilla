@@ -46,6 +46,7 @@ use flotilla_daemon_api::action_events;
 use flotilla_daemon_api::action_namespace;
 mod checkout_providers;
 mod composed_attentions;
+mod convoy_standing;
 mod convoy_table;
 mod crew_changes_count;
 mod crew_table;

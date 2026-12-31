@@ -1,6 +1,6 @@
 //! Parsing `#[store(...)]`: the closed attribute list, and nothing else.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{quote, ToTokens};
 use syn::{
     parenthesized,
@@ -95,6 +95,10 @@ pub(crate) struct FieldAttrs {
     pub domain: Option<LitStr>,
     /// `#[shape(key)]`: the field's columns are its described row's key; storage refuses it.
     pub key: Option<Span>,
+    /// `#[shape(title = "..")]` and `#[shape(role = "..")]`: what a described field's columns are
+    /// called, and mean to a surface; storage refuses both.
+    pub title: Option<LitStr>,
+    pub role: Option<LitStr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +156,9 @@ pub(crate) enum ShapeAttr {
     Flatten,
     Intern(LitStr),
     Code(LitStr),
+    Level(LitStr),
+    Title(LitStr),
+    Role(LitStr),
     Key,
 }
 
@@ -161,6 +168,12 @@ pub(crate) fn validate_shape_attr(attr: &Attribute) -> syn::Result<Vec<ShapeAttr
     attr.parse_nested_meta(|meta| {
         let value = if meta.path.is_ident("code") {
             ShapeAttr::Code(meta.value()?.parse()?)
+        } else if meta.path.is_ident("level") {
+            ShapeAttr::Level(meta.value()?.parse()?)
+        } else if meta.path.is_ident("title") {
+            ShapeAttr::Title(meta.value()?.parse()?)
+        } else if meta.path.is_ident("role") {
+            ShapeAttr::Role(meta.value()?.parse()?)
         } else if meta.path.is_ident("intern") {
             ShapeAttr::Intern(meta.value()?.parse()?)
         } else if meta.path.is_ident("child") || meta.path.is_ident("flatten") || meta.path.is_ident("key") {
@@ -175,7 +188,9 @@ pub(crate) fn validate_shape_attr(attr: &Attribute) -> syn::Result<Vec<ShapeAttr
                 ShapeAttr::Flatten
             }
         } else {
-            return Err(meta.error("shape attributes are child, intern, flatten, key and code; storage attributes belong in #[store(...)]"));
+            return Err(meta.error(
+                "shape attributes are child, intern, flatten, key, title, role, code and level; storage attributes belong in #[store(...)]",
+            ));
         };
         parsed.push(value);
         Ok(())
@@ -289,7 +304,7 @@ pub(crate) fn field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAttrs> {
 
 /// [`field_attrs`] for `#[derive(Describe)]`, which also accepts `#[shape(key)]`.
 pub(crate) fn described_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAttrs> {
-    let mut found = FieldAttrs { shape: None, alias: None, domain: None, key: None };
+    let mut found = FieldAttrs { shape: None, alias: None, domain: None, key: None, title: None, role: None };
     for attr in store_attrs(attrs) {
         attr.parse_nested_meta(|meta| {
             let name = path_name(&meta.path);
@@ -343,6 +358,15 @@ pub(crate) fn described_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAtt
                     FieldAttr::Intern
                 }
                 ShapeAttr::Code(_) => return Err(refuse(attr, "code belongs on enum variants and kinds, not fields")),
+                ShapeAttr::Level(_) => return Err(refuse(attr, "level belongs on enum variants, not fields")),
+                ShapeAttr::Title(title) => {
+                    found.title = Some(title);
+                    continue;
+                }
+                ShapeAttr::Role(role) => {
+                    found.role = Some(role);
+                    continue;
+                }
                 ShapeAttr::Key => {
                     if found.key.replace(attr.span()).is_some() {
                         return Err(syn::Error::new_spanned(attr, "`key` is given twice"));
@@ -388,6 +412,9 @@ pub(crate) fn variant_code(attrs: &[Attribute]) -> syn::Result<Option<(String, S
             if name == "unknown" {
                 return Ok(());
             }
+            if name == "level" {
+                return meta.value()?.parse::<LitStr>().map(drop);
+            }
             if name != "code" {
                 return Err(refuse(&meta.path, format_args!("`{name}` is not a variant attribute")));
             }
@@ -400,8 +427,10 @@ pub(crate) fn variant_code(attrs: &[Attribute]) -> syn::Result<Option<(String, S
     }
     for attr in shape_attrs(attrs) {
         for shape in validate_shape_attr(attr)? {
-            let ShapeAttr::Code(value) = shape else {
-                return Err(refuse(attr, "only code is a variant shape attribute"));
+            let value = match shape {
+                ShapeAttr::Code(value) => value,
+                ShapeAttr::Level(_) => continue,
+                _ => return Err(refuse(attr, "only code and level are variant shape attributes")),
             };
             if code.replace((self::code(&value)?, value.span())).is_some() {
                 return Err(syn::Error::new_spanned(attr, "`code` is given twice"));
@@ -409,6 +438,36 @@ pub(crate) fn variant_code(attrs: &[Attribute]) -> syn::Result<Option<(String, S
         }
     }
     Ok(code)
+}
+
+/// The `flotilla_schema::Level` a variant's `level = ".."` gives it, on `store` or `shape`.
+pub(crate) fn variant_level(attrs: &[Attribute]) -> syn::Result<Option<Ident>> {
+    let mut level: Option<LitStr> = None;
+    for attr in store_attrs(attrs) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("level") {
+                level = Some(meta.value()?.parse()?);
+            } else if meta.input.peek(syn::Token![=]) {
+                meta.value()?.parse::<syn::Lit>()?;
+            }
+            Ok(())
+        })?;
+    }
+    for attr in shape_attrs(attrs) {
+        level = validate_shape_attr(attr)?.into_iter().fold(level, |level, shape| match shape {
+            ShapeAttr::Level(value) => Some(value),
+            _ => level,
+        });
+    }
+    let Some(level) = level else { return Ok(None) };
+    let name = match level.value().as_str() {
+        "ok" => "Ok",
+        "warn" => "Warn",
+        "critical" => "Critical",
+        "neutral" => "Neutral",
+        _ => return Err(syn::Error::new_spanned(level, "a level is ok, warn, critical or neutral")),
+    };
+    Ok(Some(Ident::new(name, level.span())))
 }
 
 /// The longest code, in bytes; `flotilla_schema::Code::MAX` repeats it, and its `const fn new`

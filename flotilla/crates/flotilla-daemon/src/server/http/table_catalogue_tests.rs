@@ -186,7 +186,7 @@ async fn every_declared_link_names_a_served_table_by_fields_that_hold_its_values
 async fn a_records_name_captions_it_unless_it_is_a_subject() {
     let (_directory, router) = every_table().await;
     for (table, captions) in [
-        ("host", vec!["resource.name"]),
+        ("host", vec!["display_name"]),
         ("person", vec!["resource.name"]),
         ("convoy", vec!["named"]),
         ("change_request", vec![]),

@@ -12,6 +12,19 @@ fn shape(field: &syn::Field) -> syn::Result<crate::attrs::FieldAttrs> {
 }
 
 fn field(field: &syn::Field, prefix: TokenStream, fallback: &str) -> syn::Result<TokenStream> {
+    let columns = field_columns(field, prefix, fallback)?;
+    let attrs = shape(field)?;
+    if attrs.title.is_none() && attrs.role.is_none() {
+        return Ok(columns);
+    }
+    let option = |text: Option<LitStr>| {
+        text.map_or_else(|| quote!(::core::option::Option::None), |text| quote!(::core::option::Option::Some(#text)))
+    };
+    let (title, role) = (option(attrs.title), option(attrs.role));
+    Ok(quote!(layout.meaning(#title, #role, |layout| { #columns });))
+}
+
+fn field_columns(field: &syn::Field, prefix: TokenStream, fallback: &str) -> syn::Result<TokenStream> {
     let name = field.ident.as_ref().map(|ident| ident.unraw().to_string()).unwrap_or_else(|| fallback.into());
     let ty = &field.ty;
     let name = quote!(&::flotilla_schema::Layout::join(#prefix, #name));
@@ -95,6 +108,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
             let rename_all = RenameRule::parse(serialization_name(&input.attrs, "rename_all")?)?;
             let mut categories = Vec::new();
+            let mut levels = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
             let mut datums: Vec<(String, syn::Field, String)> = Vec::new();
             let mut carried = Vec::new();
@@ -109,8 +123,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                     if attr.path().is_ident("shape") {
                         for shape in crate::attrs::validate_shape_attr(attr)? {
-                            let crate::attrs::ShapeAttr::Code(code) = shape else {
-                                return Err(syn::Error::new_spanned(attr, "expected code"));
+                            let code = match shape {
+                                crate::attrs::ShapeAttr::Code(code) => code,
+                                crate::attrs::ShapeAttr::Level(_) => continue,
+                                _ => return Err(syn::Error::new_spanned(attr, "expected code or level")),
                             };
                             if code.value() != value {
                                 return Err(syn::Error::new_spanned(
@@ -120,6 +136,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                             }
                         }
                     }
+                }
+                if let Some(level) = crate::attrs::variant_level(&variant.attrs)? {
+                    levels.push(quote!((#label, ::flotilla_schema::Level::#level)));
                 }
                 if !seen.insert(value.clone()) {
                     return Err(syn::Error::new_spanned(variant, "enum values must be distinct"));
@@ -203,6 +222,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 quote! {
                     let tag = if #has_data && name.is_empty() { "tag" } else { name };
                     layout.categories(tag, vec![#(#categories),*], required);
+                    layout.levels(&[#(#levels),*]);
                     let datums = vec![#(#layouts),*];
                     #(#guards)*
                     if !datums.is_empty() { layout.expansion(tag, &datums); }

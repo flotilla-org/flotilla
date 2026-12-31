@@ -66,10 +66,13 @@ pub struct Lifecycle<K: LifecycleKind>(PhantomData<fn() -> K>);
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub enum Ending {
     #[store(code = "rl")]
+    #[store(level = "neutral")]
     Released,
     #[store(code = "lo")]
+    #[store(level = "warn")]
     Lost,
     #[store(code = "fa")]
+    #[store(level = "critical")]
     Failed { reason: Text },
 }
 
@@ -155,9 +158,12 @@ states! {
         /// Its teardown is decided, on its holder's end with nothing live depending on it: it takes
         /// no new dependent, and is live until its teardown completes or it vanishes. `identity`
         /// is the one it was realised under, if it was.
+        #[store(level = "neutral")]
         Releasing { identity: Option<Text> } = "rg",
+        #[store(level = "neutral")]
         Gone { ending: Ending } = "go",
         /// The attempts were spent, the last failing with `cause`.
+        #[store(level = "critical")]
         GaveUp { #[store(flatten)] cause: Cause } = "gu",
     }
 }
