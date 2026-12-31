@@ -145,7 +145,7 @@ impl Unreachable {
 }
 
 // Behaviour (#5986): a landing convoy is not delivered while a message waits for its crew's live session,
-// however long that is. It lands once the crew has taken the message up and worked on it.
+// however long that is.
 #[tokio::test(start_paused = true)]
 async fn a_message_waiting_for_a_live_crew_holds_its_convoys_landing() {
     let hold = DELIVERY_HOLD_FOR.to_std().expect("a hold");
