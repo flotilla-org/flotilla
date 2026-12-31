@@ -93,8 +93,6 @@ fn vessel_nature(environment: &EnvironmentRecord) -> VesselNature {
     let descriptor = environment.launch.as_ref().and_then(|launch| launch.provider_descriptor.as_ref());
     if environment.spec.host_direct.is_some() || descriptor.is_some_and(|provider| provider.capabilities.host_filesystem) {
         VesselNature::Host
-    } else if environment.spec.docker.is_some() {
-        VesselNature::Container
     } else {
         VesselNature::Sandbox
     }

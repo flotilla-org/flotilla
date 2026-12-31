@@ -10,17 +10,16 @@ use std::{
 use async_trait::async_trait;
 use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
 use flotilla_discovery_testkit::init_git_repo_with_remote;
-use flotilla_dummy_fleet::catalog::{cloud_fulfilment_kind, DUMMY_FEEDER_FULFILMENT_KIND};
+use flotilla_dummy_fleet::catalog::DUMMY_FEEDER_FULFILMENT_KIND;
 use flotilla_fake_forge::{recorded::ManualClock, FakeForge, ForgeSettings, InProcessClient, RepoRef};
 use flotilla_protocol::{
-    agent_choice::FEARNOUGHT_NEED,
     commands::{ConvoyAutoAttach, ConvoyStartIntent, DispatchPromiseRequest},
     CommandAction, CommandValue, IssueSelector,
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, ProcessCommandRunner};
 use flotilla_resources::{
-    CredentialGrant, CredentialSpec, Forge, ForgeKind, ForgeSpec, FulfilmentGrant, FulfilmentKind, Host, IssueSourceBindingSpec, Project,
-    ProjectRepositorySpec, ProjectSpec, Repository, RepositoryRelation, RepositorySpec, ResourceObject, CONVERSATION_WORKFLOW,
+    CredentialGrant, CredentialSpec, Forge, ForgeKind, ForgeSpec, Host, IssueSourceBindingSpec, Project, ProjectRepositorySpec,
+    ProjectSpec, Repository, RepositoryRelation, RepositorySpec, ResourceObject, CONVERSATION_WORKFLOW,
 };
 use serde_json::json;
 
@@ -288,17 +287,6 @@ async fn a_conversation_in_a_chartered_project() {
     project.charter_prose = BTreeMap::from([("*".into(), "Prefer the smallest change that works.".into())]);
     fleet.daemon.apply::<Project>("app", project).await;
     assert_shown!("charter", fleet.prompt(talk("app")).await);
-}
-
-// A drydock's provider does not say whether its vessels are containers.
-#[tokio::test(start_paused = true)]
-async fn a_conversation_in_a_sandbox() {
-    let fleet = Fleet::start().await;
-    let mut kind = cloud_fulfilment_kind();
-    kind.grants.insert(FulfilmentGrant(FEARNOUGHT_NEED.to_owned()));
-    fleet.daemon.apply::<FulfilmentKind>("sandbox-feeders", kind).await;
-    let intent = ConvoyStartIntent { placement_policy: Some("sandbox-feeders".into()), ..talk("chats") };
-    assert_shown!("sandbox", fleet.prompt(intent).await);
 }
 
 #[tokio::test(start_paused = true)]

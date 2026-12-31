@@ -43,12 +43,11 @@ impl BriefShape {
     }
 }
 
-/// What a crew's vessel is, as far as its provider says.
+/// What a crew's vessel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VesselNature {
-    Container,
-    /// The crew's own, its provider not saying whether it is a container or a virtual machine.
+    /// The crew's own, apart from its host.
     Sandbox,
     /// The host itself: its processes and its files.
     Host,
