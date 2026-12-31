@@ -282,6 +282,68 @@ class UnreliableTest(Lane):
         self.assertIn("batch-two", comment["body"])
 
 
+class UnfetchableHeadTest(Lane):
+    """#6024: GitHub may list a pull request as open and serve no `refs/pull/<number>/head`."""
+
+    def alone(self, name):
+        self.git("checkout", "-q", "-b", name, "main")
+        self.commit(name, {name: "x\n"})
+        self.push(name)
+        number = self.github.open(name)
+        self.github.check(number)
+        return number
+
+    def lose_head(self, number):
+        self.github.git("update-ref", "-d", f"refs/pull/{number}/head")
+
+    def fetches_of_heads(self):
+        trace = self.root / "trace"
+        lines = trace.read_text().splitlines()
+        trace.unlink()
+        return [line for line in lines if "built-in: git fetch" in line and "refs/lane/pull/" in line]
+
+    def test_a_head_that_cannot_be_fetched_is_left_out_and_the_rest_land(self):
+        self.environment["GIT_TRACE"] = str(self.root / "trace")
+        one, lost, three = (self.alone(name) for name in ("one", "lost", "three"))
+        self.lose_head(lost)
+        output = self.drive()
+        self.assertEqual(self.batches(), [[one, three]])
+        self.assertEqual(self.states(one, lost, three), ["merged", "open", "merged"])
+        reason = f"its head could not be fetched (fatal: couldn't find remote ref refs/pull/{lost}/head)"
+        self.assertIn(f"left out #{lost} ({reason})", output)
+        self.assertEqual(self.entries("batch")[0]["left_out"], [{"number": lost, "reason": reason}])
+        # GitHub shows a commit on each pull request its message names: that is how one left out is told.
+        message = self.github.git("log", "-1", "--format=%B", "staging")
+        self.assertRegex(message, rf"(?m)^Left out: #{lost} \([0-9a-f]{{12}}\): its head could not be fetched")
+        self.assertEqual(len(self.fetches_of_heads()), 4)
+
+        # Once GitHub serves the head, it lands, and a pass takes one fetch again.
+        self.github.pushed("lost")
+        four = self.alone("four")
+        self.drive()
+        self.assertEqual(self.states(lost, four), ["merged", "merged"])
+        self.assertEqual(len(self.fetches_of_heads()), 1)
+
+    def test_a_layer_that_cannot_be_fetched_leaves_out_those_above_it(self):
+        one, two, three = self.stack(*self.THREE)
+        self.lose_head(two)
+        output = self.drive()
+        self.assertEqual(self.batches(), [[one]])
+        self.assertIn(f"left out #{two} (its head could not be fetched", output)
+        self.assertIn(f"left out #{three} (above #{two} in its stack", output)
+
+    def test_a_pass_that_can_fetch_no_head_ends(self):
+        for number in [self.alone("one"), self.alone("two")]:
+            self.lose_head(number)
+        self.github.save()
+        done = subprocess.run([sys.executable, self.root / "lane" / "drive", "--config", self.root / "config.json"], env=self.environment,
+                              capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("no pull request's head could be fetched: fatal: couldn't find remote ref", done.stdout)
+        self.assertFalse((self.root / "state" / "batches.jsonl").exists())
+        self.assertEqual(self.github.tip("staging"), self.github.tip("main"))
+
+
 class ReadyLayersTest(Lane):
     def test_a_batch_takes_the_ready_layers_from_the_bottom_up(self):
         """#5214: a stack enters a batch as far as its layers are ready, and a layer CI skipped a
