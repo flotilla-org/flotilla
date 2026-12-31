@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Read,
+    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
@@ -226,20 +227,127 @@ impl AuthoringLocks {
     }
 }
 
-/// The cache holds Git objects only. No checkout, reset, or fast-forward step
-/// occurs, and all blobs are read at one fetched commit.
-pub async fn read_charter_source(source: &CharterSource, cache: &Path, vcs: Option<&dyn Vcs>) -> Result<CharterSnapshot, String> {
+/// Where a charter source stands, told without reading its files: two that are equal are of the
+/// same contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceHead {
+    /// The commit its branch was fetched at.
+    Commit(String),
+    Directory(DirectoryListing),
+}
+
+/// Every entry below a local directory, as its file system describes it. An entry written to moves
+/// its times, and one replaced has another inode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryListing {
+    entries: BTreeMap<PathBuf, ListedEntry>,
+    settled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListedEntry {
+    kind: std::fs::FileType,
+    size: u64,
+    inode: u64,
+    modified: SystemTime,
+    /// Seconds and nanoseconds of the entry's last change of any kind, which no writer can set.
+    changed: (i64, i64),
+}
+
+/// How long after an entry is written a second write may still leave it the same times: file
+/// systems stamp from a clock that ticks every few milliseconds.
+const FILE_TIME_GRANULARITY: Duration = Duration::from_millis(100);
+
+impl DirectoryListing {
+    /// Lists `root`, leaving out `.git`, whose changes are no charter's. Blocking.
+    pub fn read(root: &Path) -> Result<Self, String> {
+        let mut entries = BTreeMap::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            let failed = |error: std::io::Error| format!("read {}: {error}", directory.display());
+            for entry in std::fs::read_dir(&directory).map_err(failed)? {
+                let entry = entry.map_err(failed)?;
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                let path = entry.path();
+                let metadata = entry.metadata().map_err(|error| format!("inspect {}: {error}", path.display()))?;
+                if metadata.is_dir() {
+                    pending.push(path.clone());
+                }
+                let listed = ListedEntry {
+                    kind: metadata.file_type(),
+                    size: metadata.len(),
+                    inode: metadata.ino(),
+                    modified: metadata.modified().map_err(|error| format!("inspect {}: {error}", path.display()))?,
+                    changed: (metadata.ctime(), metadata.ctime_nsec()),
+                };
+                entries.insert(path, listed);
+            }
+        }
+        let still = SystemTime::now().checked_sub(FILE_TIME_GRANULARITY).unwrap_or(SystemTime::UNIX_EPOCH);
+        Ok(Self { settled: entries.values().all(|entry| entry.modified <= still), entries })
+    }
+}
+
+impl SourceHead {
+    /// Whether any later change to the source gives it another head: a directory written to as it
+    /// was listed may be written again unseen.
+    pub fn tells_changes(&self) -> bool {
+        match self {
+            Self::Commit(_) => true,
+            Self::Directory(listing) => listing.settled,
+        }
+    }
+}
+
+/// Fetches `source`'s branch into `cache`, or lists its directory, reading none of its files.
+pub async fn source_head(source: &CharterSource, cache: &Path, vcs: Option<&dyn Vcs>) -> Result<SourceHead, String> {
     source.validate()?;
     source_read(async {
         match source {
-            CharterSource::Repository { repo, branch, path } => {
+            CharterSource::Repository { repo, branch, .. } => {
                 let vcs = vcs.ok_or("charter VCS provider unavailable")?;
-                let tree = GitRevisionedTree { vcs, cache, repo, limits: SOURCE_LIMITS };
-                let revision = tree.resolve(branch).await?;
-                let files = tree.read_files(&revision, path).await?;
-                Ok(CharterSnapshot { revision, files })
+                GitRevisionedTree { vcs, cache, repo, limits: SOURCE_LIMITS }.resolve(branch).await.map(SourceHead::Commit)
             }
             CharterSource::LocalDirectory { directory } => {
+                let directory = PathBuf::from(directory.as_str());
+                flotilla_provider_runtime::probe::blocking("local charter", flotilla_provider_runtime::probe::PROBE_TIMEOUT, move || {
+                    DirectoryListing::read(&directory)
+                })
+                .await
+                .map(SourceHead::Directory)
+            }
+        }
+    })
+    .await
+}
+
+/// The cache holds Git objects only. No checkout, reset, or fast-forward step
+/// occurs, and all blobs are read at one fetched commit.
+pub async fn read_charter_source(source: &CharterSource, cache: &Path, vcs: Option<&dyn Vcs>) -> Result<CharterSnapshot, String> {
+    read_charter_at(source, &source_head(source, cache, vcs).await?, cache, vcs).await
+}
+
+/// Reads `source` where [`source_head`] found it: a branch at the commit fetched then, a directory
+/// as it is now.
+pub async fn read_charter_at(
+    source: &CharterSource,
+    head: &SourceHead,
+    cache: &Path,
+    vcs: Option<&dyn Vcs>,
+) -> Result<CharterSnapshot, String> {
+    source.validate()?;
+    source_read(async {
+        match (source, head) {
+            (CharterSource::Repository { repo, path, .. }, SourceHead::Commit(revision)) => {
+                let vcs = vcs.ok_or("charter VCS provider unavailable")?;
+                let tree = GitRevisionedTree { vcs, cache, repo, limits: SOURCE_LIMITS };
+                let files = tree.read_files(revision, path).await?;
+                Ok(CharterSnapshot { revision: revision.clone(), files })
+            }
+            (CharterSource::Repository { repo, .. }, SourceHead::Directory(_)) => Err(format!("charter repository {repo} was not fetched")),
+            (CharterSource::LocalDirectory { directory }, _) => {
                 let tree = LocalDirectoryTree::new(PathBuf::from(directory.as_str()));
                 let revision = tree.resolve("").await?;
                 let files = tree.read_files(&revision, ".").await?;
