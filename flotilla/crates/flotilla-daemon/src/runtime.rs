@@ -840,7 +840,6 @@ impl StartupRestoration {
             let metrics = state.controller_metrics.for_kind("CredentialDelivery");
             controller_tasks.push(AbortOnDropHandle::new(tokio::spawn(attributed(Arc::clone(&metrics.reads), delivery.run(metrics)))));
         }
-        controller_tasks.push(AbortOnDropHandle::new(spawn_environment_orphan_sweep_task(Arc::clone(state))));
         controller_tasks.push(AbortOnDropHandle::new(remotes::spawn_remote_probe_task(Arc::clone(state), remotes::REMOTE_PROBE_INTERVAL)));
         if let Some(runtime) = &options.tender_runtime {
             let publisher = Arc::new(cleat_publications::CleatPublisher::new(
@@ -893,6 +892,8 @@ impl StartupRestoration {
             .into_iter()
             .map(AbortOnDropHandle::new),
         );
+        // Once the controllers have set where session logs ship to, which says what a vessel may still hold.
+        controller_tasks.push(AbortOnDropHandle::new(spawn_environment_orphan_sweep_task(Arc::clone(state))));
         // The guards abort all owned controllers when shutdown cancels restoration.
         futures::future::pending::<Result<(), ResourceError>>().await
     }

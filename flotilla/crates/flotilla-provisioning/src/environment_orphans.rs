@@ -65,9 +65,10 @@ impl EnvironmentOrphanSweep {
         self.absent_since.values().min().map(|since| *since + ORPHAN_GRACE)
     }
 
-    /// Whether a backing of `environment` waits out its grace: its record's change may end that.
-    pub fn waits_on(&self, environment: &str) -> bool {
-        self.absent_since.keys().any(|backing| backing.environment_id.as_str() == environment)
+    /// The environments whose backings wait out their grace: a change to one's record, or its
+    /// replacement, may end that.
+    pub fn waiting(&self) -> impl Iterator<Item = &str> {
+        self.absent_since.keys().map(|backing| backing.environment_id.as_str())
     }
 
     /// Those of a shared inventory's `backings` whose environments this home made.
