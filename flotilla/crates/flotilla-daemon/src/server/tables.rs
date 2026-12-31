@@ -23,6 +23,7 @@ pub(crate) use encode::{Carrier, Sent};
 use flotilla_address::Address;
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_engine_store::store::{LogOrder, Positions as LogPositions};
+use flotilla_muster::People;
 use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::engine_records::{LogPosition, Since};
@@ -58,6 +59,8 @@ pub(crate) const ADDRESS: &str = "address";
 /// Who asked for a record of the engine's store: null where flotilla made it itself, or its change is
 /// of a build that did not say.
 pub(crate) const MADE_BY: &str = "made_by";
+/// [`MADE_BY`], a person by the name they go by.
+pub(crate) const MADE_BY_NAME: &str = "made_by_name";
 
 /// The subject tables the kinds' owning crates register (#4355): which table serves each subject
 /// kind, and how its rows find their address. The daemon names no kind.
@@ -692,6 +695,8 @@ pub(crate) struct Catalog {
     pub reads: ResourceReads,
     pub service: Option<Arc<flotilla_engine_store::stream::Service>>,
     pub subjects: SubjectTables,
+    /// The fleet's people, for what each is called.
+    pub people: Arc<People>,
     pub derived: Vec<Arc<DerivedSet>>,
     /// Tables this host serves from its memory.
     pub memory: Vec<Arc<dyn MemoryTable>>,
@@ -712,12 +717,14 @@ impl Catalog {
         service: Option<Arc<flotilla_engine_store::stream::Service>>,
         memory: Vec<Arc<dyn MemoryTable>>,
         subjects: SubjectTables,
+        people: Arc<People>,
         incarnation: String,
     ) -> Self {
         Self {
             reads,
             service,
             subjects,
+            people,
             derived: Vec::new(),
             memory,
             keyed: Vec::new(),
@@ -754,11 +761,11 @@ impl Catalog {
                 }
                 Ok(Held::Here(whole(shape, &Document { document: &copy, subject: subject.as_ref(), shape })?))
             }
-            TableSource::Decided { service, .. } => {
+            TableSource::Decided { service, people, .. } => {
                 let Some(record) = flotilla_address::record_name(address) else { return Ok(Held::Nowhere) };
-                let (shape, address) = (Arc::clone(shape), address.clone());
+                let (shape, address, people) = (Arc::clone(shape), address.clone(), Arc::clone(&people));
                 decided::off_runtime(move || {
-                    let state = decided::State::now(&service)?;
+                    let state = decided::State::now(&service, &people)?;
                     let at = shape.place(ADDRESS).ok_or("a subject's table without its address")?;
                     for (nth, home) in state.homes().into_iter().enumerate() {
                         let mut found = None;
@@ -828,6 +835,7 @@ pub(crate) enum TableSource {
     },
     Decided {
         service: Arc<flotilla_engine_store::stream::Service>,
+        people: Arc<People>,
         name: String,
         subject: Option<SubjectTable>,
     },
@@ -971,7 +979,11 @@ impl TableSource {
         if let Some(source) = query::Source::open(&name, catalog.queries.as_ref()) {
             return Ok(Self::Query(source));
         }
-        catalog.service.clone().map(|service| Self::Decided { service, name, subject }).ok_or_else(|| bad("not_found", "unknown table"))
+        catalog
+            .service
+            .clone()
+            .map(|service| Self::Decided { service, people: Arc::clone(&catalog.people), name, subject })
+            .ok_or_else(|| bad("not_found", "unknown table"))
     }
     /// Reads the named query `query` (JSON text of a query id) instead of the table's default.
     pub(crate) fn with_query(self, query: Option<&str>) -> Result<Self, Failure> {
@@ -1046,7 +1058,7 @@ impl TableSource {
                     shape: Shape::of(table, None),
                 })
             }
-            Self::Decided { service, name, subject } => {
+            Self::Decided { service, name, subject, .. } => {
                 let mut set = decided::kind_of(service, name)?.ok_or_else(|| bad("not_found", "unknown table"))?;
                 if name != decided::UNREADABLE {
                     set.tables.push(set.log_projection());
@@ -1067,6 +1079,9 @@ impl TableSource {
                         let mut made_by = flotilla_schema::ColumnDef::new(MADE_BY, ColumnType::Text, false);
                         made_by.properties.insert("title".into(), json!("Made by"));
                         table.columns.push(made_by);
+                        let mut name = flotilla_schema::ColumnDef::new(MADE_BY_NAME, ColumnType::Text, false);
+                        name.properties.insert("title".into(), json!("Made by (name)"));
+                        table.columns.push(name);
                     }
                 }
                 // The rows wire names enum values; codes stay in storage (ADR 0047: wire only).
@@ -1101,7 +1116,8 @@ impl TableSource {
             return Ok(one_table(set).shape);
         }
         let service = catalog.service.clone().ok_or_else(|| bad("not_found", "no decided store serves engine tables"))?;
-        let source = Self::Decided { service, name: subject.table.to_owned(), subject: Some(*subject) };
+        let source =
+            Self::Decided { service, people: Arc::clone(&catalog.people), name: subject.table.to_owned(), subject: Some(*subject) };
         source.describe_stored().map(|description| description.shape)
     }
     pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
@@ -1156,14 +1172,14 @@ impl TableSource {
                 let documents = self.documents(query, None).await?;
                 Reading { rows: Rows::Documents(documents, *subject), sequence, incarnation }
             }
-            Self::Decided { service, name, .. } => {
-                let (service, name) = (Arc::clone(service), name.clone());
+            Self::Decided { service, name, people, .. } => {
+                let (service, name, people) = (Arc::clone(service), name.clone(), Arc::clone(people));
                 let (stored, filter, limit) = (query.shape.plan.is_some(), query.filter.clone(), query.limit);
                 // A cursor that is not this query's reads the first page, which the answer says.
                 let (order, from) = (query.log_order(), query.log_place().ok().flatten());
                 let read = decided::off_runtime(move || {
                     if stored {
-                        let state = decided::State::now(&service)?;
+                        let state = decided::State::now(&service, &people)?;
                         let sequence = state.positions().values().sum();
                         return Ok((Rows::Held(state), sequence));
                     }
@@ -1257,6 +1273,13 @@ impl TableSource {
     fn service(&self) -> Option<Arc<flotilla_engine_store::stream::Service>> {
         match self {
             Self::Decided { service, .. } => Some(Arc::clone(service)),
+            _ => None,
+        }
+    }
+    /// The people its rows name.
+    fn people(&self) -> Option<&Arc<People>> {
+        match self {
+            Self::Decided { people, .. } => Some(people),
             _ => None,
         }
     }
@@ -1615,7 +1638,12 @@ mod source_contract_tests {
                 run: "run".into(),
                 subject: None,
             },
-            TableSource::Decided { service: service.clone(), name: "feed_sample".into(), subject: None },
+            TableSource::Decided {
+                service: service.clone(),
+                people: Arc::new(People::in_memory()),
+                name: "feed_sample".into(),
+                subject: None,
+            },
         ] {
             let description = source.describe().await.unwrap();
             let query = Query::parse(&[("watch".into(), "true".into())], &description.shape).unwrap();
@@ -1661,7 +1689,7 @@ mod source_contract_tests {
                 write.commit()
             })
             .unwrap();
-        let source = TableSource::Decided { service, name: "frozen_sample".into(), subject: None };
+        let source = TableSource::Decided { service, people: Arc::new(People::in_memory()), name: "frozen_sample".into(), subject: None };
         let messages: Vec<Message> = testing::messages(&source, &[]).await.collect().await;
         let rows = messages.iter().find_map(|message| match message {
             Message::Rows { rows, .. } => Some(rows.as_slice()),
@@ -1702,7 +1730,12 @@ mod source_contract_tests {
                 })
                 .unwrap();
         };
-        let source = TableSource::Decided { service: service.clone(), name: "projected_sample".into(), subject: None };
+        let source = TableSource::Decided {
+            service: service.clone(),
+            people: Arc::new(People::in_memory()),
+            name: "projected_sample".into(),
+            subject: None,
+        };
         let params = [("watch".to_owned(), "true".to_owned()), ("columns".to_owned(), "served".to_owned())];
         let mut messages = testing::messages(&source, &params).await;
         let (_, read) = testing::synced(&mut messages).await;

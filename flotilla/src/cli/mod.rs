@@ -2,6 +2,7 @@ mod daemon;
 mod fleet;
 mod image;
 mod mcp;
+mod people;
 mod resource;
 mod sibling;
 mod store;
@@ -20,6 +21,7 @@ pub(crate) use flotilla_cli::frontend::manifest::{run_manifest_command, run_reco
 pub(crate) use flotilla_cli::frontend::memory::run_memory_command;
 pub(crate) use image::run_image_command;
 pub(crate) use mcp::run_mcp_command;
+pub(crate) use people::run_people;
 pub(crate) use resource::{run_artifact_command, run_control_command, run_domain_command, run_resource_command};
 pub(crate) use sibling::handoff_exit_status;
 pub(crate) use store::run_store_command;

@@ -23,6 +23,7 @@ use std::{
 
 use async_trait::async_trait;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use muster::Unsigned;
 use rand_core::{OsRng, RngCore};
 #[cfg(unix)]
 use rigging_ssh::UnixForward;
@@ -124,6 +125,12 @@ impl Identity {
 
     pub fn public_key(&self) -> PublicKey {
         PublicKey::from_bytes(&self.0.verifying_key().to_bytes())
+    }
+
+    /// Signs what [`Unsigned::of_device`] read. A DSSE message starts with `DSSEv1`, which none of
+    /// Tender's own do, so this signature stands for nothing between Tenders.
+    pub(crate) fn sign_device(&self, draft: &Unsigned) -> [u8; 64] {
+        self.0.sign(&draft.message()).to_bytes()
     }
 }
 

@@ -21,6 +21,10 @@ impl DeviceNode {
         self.adds.iter().any(|(device, _)| device.key == *key)
     }
 
+    pub fn devices(&self) -> impl Iterator<Item = &Device> {
+        self.adds.iter().map(|(device, _)| device)
+    }
+
     fn removes(&self) -> Option<&Key> {
         match &self.change.action {
             DeviceAction::RemoveDevice { device } => Some(device),

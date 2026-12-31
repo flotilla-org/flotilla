@@ -8,7 +8,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     ChangeId, Device, DeviceAction, DeviceChange, FleetId, Key, Membership, Offer, OfferedThing, PersonId, Record, Refusal, RosterAction,
-    RosterChange, Signed, Unsigned, Worker, envelope::Content, ids::is_lower_hex, rules::person_worked_for,
+    RosterChange, Signed, Unsigned, Worker,
+    envelope::{Content, LIMITS},
+    ids::is_lower_hex,
+    rules::person_worked_for,
 };
 
 pub(crate) const DEVICE_CHANGE: &str = "application/vnd.muster.device-change.v1+cbor";
@@ -194,6 +197,64 @@ fn worker_signers(worker: &Worker) -> Result<Vec<Key>, Refusal> {
     distinct(&worker.keys)?;
     person_worked_for(worker)?;
     Ok(worker.keys.clone())
+}
+
+/// What a change is about, as the change alone says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct About {
+    pub id: ChangeId,
+    pub record: Record,
+    /// The person a roster's change brings in, or settles on: whose device list judging it needs.
+    pub person: Option<PersonId>,
+    /// The label a roster's first change gives its fleet.
+    pub label: Option<String>,
+}
+
+impl Signed {
+    /// What this change is about, once its own signatures and contents are found good. Whether a
+    /// keeper would take it rests on what the keeper holds.
+    pub fn about(&self) -> Result<About, Refusal> {
+        let Opened { id, record, body, .. } = open(self.clone())?;
+        let (person, label) = match body {
+            Body::Roster(change, offer) => match (change.action, offer) {
+                (RosterAction::Begin { first, label, .. }, _) => (Some(first.person), Some(label)),
+                (RosterAction::Settle { person, .. }, _) => (Some(person), None),
+                (_, Some(RosterOffer::Person(offer, _))) => (Some(offer.offer.person), None),
+                _ => (None, None),
+            },
+            Body::Device(..) => (None, None),
+        };
+        Ok(About { id, record, person, label })
+    }
+}
+
+impl Unsigned {
+    /// Reads what a device asks one of its other keys to sign: its person's first change, or an
+    /// offer of itself. Anything else is refused, so whoever holds that key, such as Tender, signs
+    /// nothing a device could sign alone, and signs only for a device that lists the key.
+    pub fn of_device(payload_type: &str, payload: &[u8]) -> Result<(Self, Device), Refusal> {
+        let (draft, device) = match payload_type {
+            DEVICE_CHANGE => {
+                let change: DeviceChange = read(payload)?;
+                let signers = device_change_signers(&change)?;
+                let draft = Self::new(DEVICE_CHANGE, &change, signers)?;
+                let DeviceAction::Begin { device, .. } = change.action else {
+                    return Err(Refusal::MisplacedBeginning);
+                };
+                (draft, device)
+            }
+            OFFER => {
+                let offer: Offer<Device> = read(payload)?;
+                (offer.draft()?, offer.offer)
+            }
+            other => return Err(Refusal::PayloadType(other.to_owned())),
+        };
+        if draft.payload() == payload { Ok((draft, device)) } else { Err(Refusal::OddlyEncoded) }
+    }
+}
+
+fn read<T: DeserializeOwned>(payload: &[u8]) -> Result<T, Refusal> {
+    flotilla_cbor::from_slice(payload, &LIMITS).map_err(|error| Refusal::Unreadable(error.to_string()))
 }
 
 impl OfferedThing {

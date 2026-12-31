@@ -1036,7 +1036,7 @@ async fn escalation_resolution_error_is_not_a_receiver_refusal() {
         .escalate_stall(
             "flotilla",
             &before,
-            ("person:alice", &crate::leaf_engine::Party::Person(Some("alice".into()))),
+            ("person:alice", &crate::leaf_engine::Party::Named("alice".into())),
             "handle this",
             "work",
             "coder",
