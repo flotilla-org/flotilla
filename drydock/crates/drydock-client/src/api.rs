@@ -557,7 +557,7 @@ async fn provider(Api(api): Api, ApiPath(p): ApiPath<String>) -> ApiResult<Json<
 #[utoipa::path(put, tag = "server", path = "/v1/providers/{provider}",
 params(("provider" = String, Path, description = "Carried instance name: 1 to 64 of A-Z, a-z, 0-9, _, . and -, starting with a letter or digit")),
 request_body(content = Carry, description = "A failure partway also says what it left, as `left`, as a failed provision does"),
-responses((status = 201, description = "Carried", body = ProviderDeclaration), (status = 200, description = "Already carried from the same body", body = ProviderDeclaration), ErrorResponses)
+responses((status = 201, description = "Carried", body = ProviderDeclaration), (status = 200, description = "Already carried from the same body", body = ProviderDeclaration), (status = 507, description = "The parent environment's disk is full", body = ProtocolError), ErrorResponses)
 )]
 async fn put_provider(
     api: Result<Api, ApiError>,
@@ -584,7 +584,7 @@ async fn service(Api(api): Api, ApiPath((p, id, name)): ApiPath<(String, String,
 #[utoipa::path(put, tag = "server", path = "/v1/providers/{provider}/environments/{id}/services/{name}",
 params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id"),("name" = String, Path, description = "Service name: 1 to 64 of A-Z, a-z, 0-9, _, . and -, starting with a letter or digit")),
 request_body = Service,
-responses((status = 201, description = "Started", body = ServiceInfo), (status = 200, description = "Already running from the same body", body = ServiceInfo), ErrorResponses)
+responses((status = 201, description = "Started", body = ServiceInfo), (status = 200, description = "Already running from the same body", body = ServiceInfo), (status = 507, description = "The vessel's disk is full", body = ProtocolError), ErrorResponses)
 )]
 async fn put_service(
     Api(api): Api,

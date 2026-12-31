@@ -198,6 +198,14 @@ impl Helper {
     }
 }
 
+/// Ends a helper that outlived its owner, and what it started: `pid` is any process of it. That
+/// happens on Unix when its guardian is killed before the owner is. The caller knows that the
+/// owner is gone; a process of the caller's own group is refused.
+#[cfg(unix)]
+pub async fn end_left(pid: i32) -> std::io::Result<()> {
+    process::end_left(pid).await
+}
+
 /// Each run of a helper in turn.
 pub struct Runs(mpsc::UnboundedReceiver<Result<Run, Ended>>);
 

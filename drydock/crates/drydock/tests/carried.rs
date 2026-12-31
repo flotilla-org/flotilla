@@ -345,6 +345,22 @@ async fn destroying_the_parent_environment_takes_the_carried_instance() {
     assert!(matches!(h.api.provider("inner").await, Err(Error::Protocol(ProtocolError::NotFound { .. }))));
 }
 
+// #6042: a service whose record the vessel's full disk does not take answers as the
+// agent does, 507, and starts once there is room.
+#[tokio::test]
+async fn a_full_disk_answers_507() {
+    let h = Harness::start().await;
+    let disk = drydock_agent::StandInDisk::new(h._dir.path().join("vessel"), 4 << 20);
+    disk.fill(disk.free()).unwrap();
+    let service = serde_json::json!({"program": "sleep", "args": ["600"], "output": "discard"});
+    let route = ["v1", "providers", PARENT, "environments", &h.id, "services", "sleeper"];
+    let start = async || h.api.wire(reqwest::Method::PUT, &route, &[], Some(&service)).await.unwrap();
+    let (status, refused) = start().await;
+    assert_eq!((status, &refused["kind"]), (507, &"storage_full".into()), "{refused}");
+    disk.empty(4 << 20);
+    assert_eq!(start().await.0, 201);
+}
+
 // A vessel's services pass through drydockd to its agent: started once,
 // found running from the same body, read, listed and stopped.
 #[tokio::test]

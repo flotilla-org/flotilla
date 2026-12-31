@@ -33,7 +33,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ENGINE: Vendor = Vendor("Docker Engine");
 /// The API version every request names: Engine 25 and later.
@@ -50,6 +50,17 @@ const CPU_SHARES: std::ops::RangeInclusive<u64> = 2..=262_144;
 const ARCHIVE_HEAD: u64 = 8 << 10;
 /// The events that change a container's state.
 const FOLLOWED: [&str; 6] = ["create", "start", "pause", "unpause", "die", "destroy"];
+/// Makes the directory `$1` and says where it is, links followed.
+const DIRECTORY: &str = r#"mkdir -p -- "$1" && cd -- "$1" && pwd -P"#;
+/// Puts the `$3` bytes of its stdin at `$1` with mode `$2`, whole or not at all.
+const RECEIVE: &str = r#"exec 2>&1
+[ ! -d "$1" ] || { echo "$1 is a directory"; exit 1; }
+part="$1.part.$$"
+trap 'rm -f "$part"' EXIT
+umask 077
+head -c "$3" > "$part" || exit 1
+[ "$(wc -c < "$part")" -eq "$3" ] || { echo "$1 did not arrive whole"; exit 1; }
+chmod "$2" "$part" && mv -f "$part" "$1""#;
 /// How many times an exec's exit is asked for once its stream ends.
 const EXIT_POLLS: usize = 10;
 /// The exit code of a process a SIGKILL ended.
@@ -1107,14 +1118,33 @@ impl VendorEvents for DockerEngine {
 
 impl DockerEngine {
     /// The engine's exec takes an argv, env and user; its output is read until
-    /// the process ends or `exec_seconds` pass, then its exit code is read.
-    async fn run_as(&self, id: &str, argv: &[String], env: BTreeMap<&str, String>, user: &str, c: &Credentials) -> Result<GuestOutput> {
-        let exec = self.exec_create(id, argv, env, false, user, c).await?;
+    /// the process ends or `exec_seconds` pass, then its exit code is read. A
+    /// process given `input` on its stdin says nothing on stderr.
+    async fn run_as(
+        &self,
+        id: &str,
+        argv: &[String],
+        env: BTreeMap<&str, String>,
+        user: &str,
+        input: Option<&[u8]>,
+        c: &Credentials,
+    ) -> Result<GuestOutput> {
+        let exec = self.exec_create(id, argv, env, input.is_some(), user, c).await?;
         let deadline = Duration::from_secs(self.settings.exec_seconds);
         let mut output = GuestOutput::default();
         let read = async {
-            let stream = self.exec_start(&exec).await?;
-            read_output(stream, &mut output.chunks).await.map_err(|error| ProtocolError::Unavailable {
+            let (from, mut to) = tokio::io::split(self.exec_start(&exec).await?);
+            let write = async {
+                // A process that ends without reading it all says why by its exit.
+                let _ = to.write_all(input.unwrap_or_default()).await;
+                let _ = to.flush().await;
+                std::future::pending::<()>().await
+            };
+            let read = tokio::select! {
+                read = read_output(from, &mut output.chunks) => read,
+                () = write => Ok(()),
+            };
+            read.map_err(|error| ProtocolError::Unavailable {
                 reason: "Docker Engine exec stream failed".into(),
                 retry_after: None,
                 provider_error: Some(error.to_string()),
@@ -1148,19 +1178,21 @@ impl Guest for DockerEngine {
         self.run_argv(id, &["sh".into(), "-c".into(), script.into()], env, c).await
     }
     async fn run_argv(&self, id: &str, argv: &[String], env: BTreeMap<&str, String>, c: &Credentials) -> Result<GuestOutput> {
-        self.run_as(id, argv, env, "0", c).await
+        self.run_as(id, argv, env, "0", None, c).await
     }
 }
 #[async_trait]
 impl Exec for DockerEngine {
     async fn exec(&self, id: &str, r: ExecRequest, c: &Credentials) -> Result<ByteStream> {
         let user = r.user.map_or_else(|| "0".to_owned(), String::from);
-        Ok(self.run_as(id, &r.command, BTreeMap::new(), &user, c).await?.success(ENGINE)?.into_stream())
+        Ok(self.run_as(id, &r.command, BTreeMap::new(), &user, None, c).await?.success(ENGINE)?.into_stream())
     }
 }
 
 /// The archive call makes no directories, so the file's directory is made
 /// through exec first; the file goes in a tar holding it alone, owned by root.
+/// The archive call writes underneath a tmpfs, which only the container's
+/// processes see: a file for the reserved space goes through exec whole.
 #[async_trait]
 impl GuestFiles for DockerEngine {
     async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
@@ -1171,8 +1203,14 @@ impl GuestFiles for DockerEngine {
         let (Some(parent), Some(name)) = (path.parent().and_then(|p| p.to_str()), path.file_name()) else {
             return Err(refused(format!("{} names no file", file.path)));
         };
-        let mkdir = ["mkdir", "-p", "--", parent].map(str::to_owned);
-        self.run_argv(id, &mkdir, BTreeMap::new(), c).await?.success(ENGINE)?;
+        let made = self.run_argv(id, &["sh", "-c", DIRECTORY, "sh", parent].map(str::to_owned), BTreeMap::new(), c).await?;
+        let made = made.success(ENGINE)?.stdout();
+        if std::path::Path::new(String::from_utf8_lossy(&made).trim_end_matches('\n')).starts_with(ReservedSpace::PATH) {
+            let (mode, size) = (format!("{:o}", file.mode), bytes.len().to_string());
+            let receive = ["sh", "-c", RECEIVE, "sh", &file.path, &mode, &size].map(str::to_owned);
+            self.run_as(id, &receive, BTreeMap::new(), "0", Some(&bytes), c).await?.success(ENGINE)?;
+            return Ok(());
+        }
         let mut header = tar::Header::new_gnu();
         header.set_size(bytes.len() as u64);
         header.set_mode(file.mode);
@@ -1218,6 +1256,146 @@ impl QuotaOperation for DockerEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An engine with one container, whose processes run here for real. The
+    /// container's reserved space is `reserved` in this folder, and what the
+    /// archive call puts there lands in `underneath`, as beneath a tmpfs.
+    #[cfg(unix)]
+    struct StandIn {
+        dir: tempfile::TempDir,
+        execs: Mutex<Vec<(serde_json::Value, Option<i32>)>>,
+    }
+    #[cfg(unix)]
+    impl StandIn {
+        async fn start() -> (Arc<Self>, Arc<dyn Provider>) {
+            let dir = tempfile::tempdir().unwrap();
+            for name in ["reserved", "underneath"] {
+                std::fs::create_dir(dir.path().join(name)).unwrap();
+            }
+            let socket = dir.path().join("engine.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let container = Arc::new(Self { dir, execs: Mutex::default() });
+            let answering = container.clone();
+            let app = axum::Router::new().fallback(move |request: axum::extract::Request| answering.clone().answer(request));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let config = ProviderConfiguration {
+                module: "docker_engine".into(),
+                settings: serde_json::from_value(json!({"endpoint": format!("unix://{}", socket.display())})).unwrap(),
+                ..Default::default()
+            };
+            let http = Arc::new(Endpoint::new(ENGINE, "unix:///nonexistent", None).unwrap());
+            let engine = DockerEngineModule::default().configure("engine", &config, http).await.unwrap();
+            (container, engine)
+        }
+        fn path(&self, name: &str) -> PathBuf {
+            // Resolved, as `pwd -P` says it.
+            self.dir.path().canonicalize().unwrap().join(name)
+        }
+        async fn answer(self: Arc<Self>, mut request: axum::extract::Request) -> axum::response::Response {
+            use axum::{http::StatusCode, response::IntoResponse};
+            let route = request.uri().path().trim_start_matches("/v1.44/").to_owned();
+            let upgrade = request.headers().contains_key("upgrade").then(|| hyper::upgrade::on(&mut request));
+            let query = request.uri().query().unwrap_or_default().to_owned();
+            let body = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
+            match route.split('/').collect::<Vec<_>>()[..] {
+                ["containers", "c", "exec"] => {
+                    let mut execs = self.execs.lock().unwrap();
+                    execs.push((serde_json::from_slice(&body).unwrap(), None));
+                    axum::Json(json!({"Id": (execs.len() - 1).to_string()})).into_response()
+                }
+                ["exec", n, "start"] => {
+                    let n = n.parse().unwrap();
+                    tokio::spawn(async move {
+                        self.run(n, hyper_util::rt::TokioIo::new(upgrade.unwrap().await.unwrap())).await;
+                    });
+                    (StatusCode::SWITCHING_PROTOCOLS, [("connection", "upgrade"), ("upgrade", "tcp")]).into_response()
+                }
+                ["exec", n, "json"] => {
+                    let exit = self.execs.lock().unwrap()[n.parse::<usize>().unwrap()].1;
+                    axum::Json(json!({"Running": exit.is_none(), "ExitCode": exit})).into_response()
+                }
+                ["containers", "c", "archive"] => {
+                    let at = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "path").unwrap().1.into_owned();
+                    let at = if at.starts_with(ReservedSpace::PATH) { self.path("underneath") } else { at.into() };
+                    tar::Archive::new(&body[..]).unpack(at).unwrap();
+                    StatusCode::OK.into_response()
+                }
+                _ => panic!("the engine was asked {route}"),
+            }
+        }
+        /// Runs an exec's process, its output framed as the engine frames it.
+        async fn run(&self, n: usize, stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static) {
+            use std::process::Stdio;
+            let asked = self.execs.lock().unwrap()[n].0.clone();
+            let reserved = self.path("reserved").to_str().unwrap().to_owned();
+            let argv: Vec<String> =
+                asked["Cmd"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().replace(ReservedSpace::PATH, &reserved)).collect();
+            let mut process = tokio::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .stdin(if asked["AttachStdin"] == true { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let (mut from, mut to) = tokio::io::split(stream);
+            let input = process.stdin.take();
+            let feeding = tokio::spawn({
+                let (mut sent, mut input) = (vec![0; 1 << 16], input);
+                async move {
+                    while let Some(input) = &mut input {
+                        match from.read(&mut sent).await {
+                            Ok(read @ 1..) if input.write_all(&sent[..read]).await.is_ok() => {}
+                            _ => break,
+                        }
+                    }
+                }
+            });
+            let ended = process.wait_with_output().await.unwrap();
+            feeding.abort();
+            let said = String::from_utf8(ended.stdout).unwrap().replace(&reserved, ReservedSpace::PATH);
+            self.execs.lock().unwrap()[n].1 = ended.status.code();
+            to.write_all(&[&[1, 0, 0, 0][..], &(said.len() as u32).to_be_bytes(), said.as_bytes()].concat()).await.unwrap();
+            to.shutdown().await.unwrap();
+        }
+    }
+
+    // #6042: a file for the reserved space, also by a link to it, is where the
+    // container's processes see it, whole and with its mode, replacing one
+    // there; one that can't be is refused. Any other goes by the archive call.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_for_the_reserved_space_arrives_in_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (container, engine) = StandIn::start().await;
+        let put = async |path: &str, mode: u32, bytes: &[u8]| {
+            let file = GuestFile { path: path.into(), mode };
+            engine.operations().files.unwrap().put("c", file, Bytes::copy_from_slice(bytes), &Credentials::default()).await
+        };
+        std::os::unix::fs::symlink(container.path("reserved"), container.path("link")).unwrap();
+        let link = container.path("link").join("crew/token");
+        let token = container.path("reserved/crew/token");
+        let long = vec![0xa5; 300_000];
+        for (path, mode, bytes) in [
+            (format!("{}/crew/token", ReservedSpace::PATH), 0o600, b"secret\n\0".as_slice()),
+            (link.to_str().unwrap().into(), 0o640, &long),
+            (format!("{}/crew/token", ReservedSpace::PATH), 0o444, b""),
+        ] {
+            put(&path, mode, bytes).await.unwrap();
+            assert!(std::fs::read(&token).unwrap() == bytes, "{path}");
+            assert_eq!(token.metadata().unwrap().permissions().mode() & 0o777, mode);
+        }
+        assert_eq!(container.path("reserved/crew").read_dir().unwrap().count(), 1, "nothing is left beside it");
+
+        let refused = put(&format!("{}/crew", ReservedSpace::PATH), 0o600, b"x").await.unwrap_err();
+        assert!(
+            matches!(&refused, ProtocolError::CommandFailed { output, .. } if output.expose().contains("is a directory")),
+            "{refused:?}"
+        );
+
+        let tool = container.path("opt/tool");
+        put(tool.to_str().unwrap(), 0o755, b"tool").await.unwrap();
+        assert_eq!(std::fs::read(&tool).unwrap(), b"tool");
+        assert_eq!(container.path("underneath").read_dir().unwrap().count(), 0);
+    }
 
     // The engine's zero time is a time it does not state.
     #[test]
