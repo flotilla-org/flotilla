@@ -1076,7 +1076,9 @@ relaunch those vessels to acquire the generation parent mount.
 
 Vessels are turned over eight at a time, so one that does not answer does not hold up
 the others. A vessel released meanwhile is reported as gone, not as a failed
-handover. The command waits for the report however long the vessels take.
+handover. The command waits for the report however long the vessels take. Cleat tries
+a terminal again whose move was held up, and within two minutes reports which ones have
+not moved; those are named here with the reason.
 
 After each post-install, local pruning checks host kernel file identities across
 process executables, mapped libraries, and open descriptors for the host UID
