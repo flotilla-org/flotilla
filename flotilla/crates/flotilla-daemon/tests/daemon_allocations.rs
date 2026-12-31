@@ -172,30 +172,8 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
 
 // glibc exposes allocator-held free bytes separately from Rust's requested
 // live bytes. This host-side measurement uses no daemon sockets/live hosts.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn allocator_stats(n: usize) {
-    #[repr(C)]
-    struct MallInfo {
-        arena: usize,
-        ordblks: usize,
-        smblks: usize,
-        hblks: usize,
-        hblkhd: usize,
-        usmblks: usize,
-        fsmblks: usize,
-        uordblks: usize,
-        fordblks: usize,
-        keepcost: usize,
+    if let Some(heap) = flotilla_heap::heap() {
+        eprintln!("N={n} allocator_used={} allocator_free={}", heap.in_use, heap.free);
     }
-    unsafe extern "C" {
-        fn mallinfo2() -> MallInfo;
-    }
-    // mallinfo2 returns process-wide counters and requires no ownership input.
-    let info = unsafe { mallinfo2() };
-    eprintln!(
-        "N={n} allocator_arena={} allocator_used={} allocator_free={} mmap={}",
-        info.arena, info.uordblks, info.fordblks, info.hblkhd
-    );
 }
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn allocator_stats(_n: usize) {}

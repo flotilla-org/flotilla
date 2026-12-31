@@ -1,0 +1,3 @@
+# jemalloc, for the long comparison of #5997. Its build script asks for what Cargo would set.
+[buildscript.run]
+env = { NUM_JOBS = "8", OPT_LEVEL = "3" }

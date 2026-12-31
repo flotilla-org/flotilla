@@ -1,0 +1,19 @@
+[package]
+name = "flotilla-heap"
+description = "The allocator flotillad runs on, and what it says of itself"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[features]
+# Only until the long comparison of #5997 is in: jemalloc in tcmalloc's place.
+jemalloc = ["dep:tikv-jemalloc-sys"]
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+tikv-jemalloc-sys = {workspace = true, optional = true}
+
+[build-dependencies]
+cc = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

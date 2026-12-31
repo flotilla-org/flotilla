@@ -18,6 +18,7 @@ pub mod busy;
 #[cfg(any(unix, windows))]
 pub mod helper;
 pub mod lines;
+pub mod own_thread;
 pub mod probe;
 pub mod rewrite;
 pub mod running;

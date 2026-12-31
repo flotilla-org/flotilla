@@ -3682,6 +3682,7 @@ dependencies = [
  "flotilla-forge-github",
  "flotilla-forgejo-providers",
  "flotilla-github-providers",
+ "flotilla-heap",
  "flotilla-inbox",
  "flotilla-issue-tracker",
  "flotilla-load-driver",
@@ -4146,6 +4147,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "rand_core 0.9.5",
  "rigging-alloc",
+ "rigging-process",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4430,6 +4432,14 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
+]
+
+[[package]]
+name = "flotilla-heap"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]
@@ -10944,6 +10954,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tikv-jemalloc-sys"
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0252802f9e9ec5523cf1d5c0c961757c30782f53f96f5828c874690ec93f1a05"
+dependencies = [
+ "cc",
+ "libc",
 ]
 
 [[package]]

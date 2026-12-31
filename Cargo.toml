@@ -70,6 +70,7 @@ members = [
     "flotilla/crates/flotilla-forge-github",
     "flotilla/crates/flotilla-forgejo-providers",
     "flotilla/crates/flotilla-github-providers",
+    "flotilla/crates/flotilla-heap",
     "flotilla/crates/flotilla-inbox",
     "flotilla/crates/flotilla-inbox-testkit",
     "flotilla/crates/flotilla-issue-tracker",
@@ -282,6 +283,7 @@ flotilla-forge-forgejo = {path = "flotilla/crates/flotilla-forge-forgejo"}
 flotilla-forge-github = {path = "flotilla/crates/flotilla-forge-github"}
 flotilla-forgejo-providers = {path = "flotilla/crates/flotilla-forgejo-providers"}
 flotilla-github-providers = {path = "flotilla/crates/flotilla-github-providers"}
+flotilla-heap = {path = "flotilla/crates/flotilla-heap"}
 flotilla-inbox = {path = "flotilla/crates/flotilla-inbox"}
 flotilla-inbox-testkit = {path = "flotilla/crates/flotilla-inbox-testkit"}
 flotilla-issue-tracker = {path = "flotilla/crates/flotilla-issue-tracker"}
@@ -496,6 +498,7 @@ tender-types = {path = "rigging/crates/tender-types"}
 terminal-screen = {path = "cleat/crates/terminal-screen"}
 textwrap = "0.16"
 thiserror = "2"
+tikv-jemalloc-sys = {version = "0.8.0", features = ["override_allocator_on_supported_platforms", "stats"]}
 time = "0.3.47"
 tokio = "1"
 tokio-rustls = {version = "0.26", default-features = false}

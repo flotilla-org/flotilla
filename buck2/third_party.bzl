@@ -38,11 +38,12 @@ def _rust_binary(platform = {}, **kwargs):
 # (`cargo:rustc-link-lib`), which the prelude drops unless asked: macOS's
 # SystemConfiguration, which hyper-util's proxy lookup calls, and winapi's
 # Windows import libraries (user32 for crossterm) (#5004).
-LINK_LIB_FROM_BUILDSCRIPT = ["system-configuration-sys", "winapi"]
+LINK_LIB_FROM_BUILDSCRIPT = ["system-configuration-sys", "tikv-jemalloc-sys", "winapi"]
 
 def _buildscript(platform = {}, **kwargs):
     if kwargs.get("package_name") in LINK_LIB_FROM_BUILDSCRIPT:
         kwargs["rustc_link_lib"] = True
+        kwargs["rustc_link_search"] = True
     _buildscript_run(platform = platform, target_compatible_with = _compatible(platform), **kwargs)
 
 # Fixups' preprocessor flags that only POSIX C libraries provide, dropped on

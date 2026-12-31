@@ -6,6 +6,8 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [features]
+# Only until the long comparison of #5997 is in.
+jemalloc = ["flotilla-daemon/jemalloc"]
 aws-lc-provider = ["flotilla-core/aws-lc-provider", "flotilla-daemon/aws-lc-provider"]
 
 # New external crates also belong in clippy.toml's absolute-paths-allowed-crates.

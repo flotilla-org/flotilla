@@ -114,7 +114,7 @@ struct Counters {
     /// What allocated less freed bytes comes to when nothing of the thread's [`Stretch`] is held.
     /// It wraps, as they may.
     floor: AtomicU64,
-    /// The most bytes held at once: inside, in the stretch the thread is in; outside, in any.
+    /// The most bytes held at once in the stretch the thread is in, or was last in on this half.
     most_held: AtomicU64,
 }
 
@@ -396,8 +396,7 @@ pub struct Stretch {
 }
 
 /// Ends the stretch this thread was in and starts one that holds `held` bytes already, counted
-/// inside or outside as [`set_inside`] has it. `most_held` of a stretch outside is that of every
-/// one so far in this thread's slot. Without a slot a thread's stretches are not measured.
+/// inside or outside as [`set_inside`] has it. Without a slot a thread's stretches are not measured.
 pub fn start_stretch(inside: bool, held: u64) -> Stretch {
     LOCAL.with(|local| {
         if local.holding.get() == Holding::Nothing {
@@ -408,28 +407,19 @@ pub fn start_stretch(inside: bool, held: u64) -> Stretch {
         // SAFETY: with a slot, the pointer is to one of its halves, which are static.
         let counters = unsafe { &*local.counters.get() };
         let ended = Stretch { held: counters.held() as u64, most_held: counters.most_held.load(Ordering::Relaxed) };
-        slot.inside.most_held.store(if inside { held } else { 0 }, Ordering::Relaxed);
+        slot.inside.most_held.store(0, Ordering::Relaxed);
         let counters = if inside { &slot.inside } else { &slot.outside };
         counters.hold(held);
+        counters.most_held.store(held, Ordering::Relaxed);
         local.counters.set(counters);
         ended
     })
 }
 
-/// The most bytes one thread held at once, by the half it counted in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MostHeld {
-    /// In the stretches threads are in now.
-    pub inside: u64,
-    /// In any stretch so far.
-    pub outside: u64,
-}
-
-pub fn most_held() -> MostHeld {
-    TABLE.iter().fold(MostHeld::default(), |most, slot| MostHeld {
-        inside: most.inside.max(slot.inside.most_held.load(Ordering::Relaxed)),
-        outside: most.outside.max(slot.outside.most_held.load(Ordering::Relaxed)),
-    })
+/// The most bytes one thread held at once in the stretch it is in now, of the stretches inside. One
+/// outside may never end, and would add up all that its thread hands on to others.
+pub fn most_held() -> u64 {
+    TABLE.iter().map(|slot| slot.inside.most_held.load(Ordering::Relaxed)).max().unwrap_or_default()
 }
 
 /// What every thread so far has counted, ended ones included.
