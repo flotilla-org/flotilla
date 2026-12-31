@@ -3,7 +3,7 @@
 //! each asks for, and the few that fit under one text box as buttons.
 //! Nothing here knows a verb: all of it comes from the catalogue.
 use binnacle_core::{ActionMark, Availability, Grid, Key, ParamValue};
-use binnacle_described::{decoded, VerbTarget};
+use binnacle_described::VerbTarget;
 use binnacle_memory::PumpSource;
 use rigging_verbs::{confirm_text, Catalogue, Effect, Fields, Param, Picks, Verb};
 
@@ -250,23 +250,10 @@ impl Described {
     }
 }
 
-/// What `verb` asks before it runs on `target`. Its template names columns of
-/// its subject's table, so a row only *about* that subject holds none of them,
-/// or its own of the same name: there the address gives the name, and a
-/// template naming anything else gives way to a plain question.
+/// What `verb` asks before it runs on `target`, for row `row`; empty for
+/// nothing.
 pub(crate) fn confirm(verb: &Verb, target: &VerbTarget, row: &Fields) -> String {
-    if !target.about {
-        return confirm_text(verb, row).unwrap_or_default();
-    }
-    let Some(template) = &verb.confirm else { return String::new() };
-    let last = target.address.rsplit('/').next().unwrap_or_default();
-    let value = last.split_once(':').map_or(last, |(_, value)| value);
-    let name = decoded(value).unwrap_or_else(|| value.to_owned());
-    let asks = ["{metadata.name}", "{name}"].iter().fold(template.clone(), |asks, column| asks.replace(column, &name));
-    if asks.contains('{') {
-        return format!("{} {name}?", verb.label);
-    }
-    asks
+    target.question(verb).or_else(|| confirm_text(verb, row)).unwrap_or_default()
 }
 
 pub(crate) fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availability, confirm: String, given: impl Fn(&Param) -> bool) -> Act {

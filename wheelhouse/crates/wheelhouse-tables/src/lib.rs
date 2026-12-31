@@ -440,6 +440,10 @@ impl<S: PumpSource + ?Sized> PumpSource for Recording<'_, S> {
     fn row_subject(&mut self, row: Key) -> Option<String> {
         self.source.row_subject(row)
     }
+    fn row_questions(&mut self, row: Key) -> Vec<(String, String)> {
+        self.source.row_questions(row)
+    }
+
     fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
         self.source.facet_routes(row)
     }

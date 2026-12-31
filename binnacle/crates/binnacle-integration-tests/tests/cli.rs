@@ -13,7 +13,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use binnacle_core::{Axis, Key};
-use binnacle_described::{Decoder, DescribedSource, Encoding, Message, Received, Wire};
+use binnacle_described::{
+    Decoder, DescribedSource, Encoding, Message, Received, Scope, Verbs, Wire,
+};
 use binnacle_described_http::{Event as Wired, Unserved};
 use binnacle_format::Timestamp;
 use binnacle_layout::view::{
@@ -29,7 +31,7 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use serde_json::json;
-use support::replay;
+use support::{decode, replay};
 
 /// The crews table with three more rows: wide characters (CJK and emoji),
 /// a multi-line note, and nulls.
@@ -1741,4 +1743,125 @@ fn a_verbs_result_or_an_opening_says_one_line_on_the_status_line() {
         opening: FacetOpening::Command(vec!["true".into()]),
     };
     assert_eq!(said(facet).as_deref(), Some("open terminal of agent:s1"));
+}
+
+/// Notes, each with a name of its own, about a convoy, whose verbs name
+/// columns of the convoys' table when they ask.
+fn notes() -> DescribedSource {
+    let stream = |messages: &[serde_json::Value]| -> Vec<Message> {
+        let text: String = messages.iter().map(|m| format!("{m}\n")).collect();
+        decode(Encoding::Ndjson, text.as_bytes())
+    };
+    let field = |name: &str| json!({"name": name, "type": "string"});
+    let verb = |name: &str, key: &str, label: &str, confirm: &str| {
+        json!({"name": name, "subject": name.split('.').next(), "label": label, "key": key,
+            "default": false, "effect": "destructive", "idempotent": false, "picks": "each",
+            "when": [], "confirm": confirm, "reads": [], "source": "builtin"})
+    };
+    let verbs = Verbs::new(Scope::new("flotilla"));
+    for message in stream(&[
+        json!({"type": "table", "table": "verbs",
+            "schema": {"fields": [field("name")], "primaryKey": ["name"]}}),
+        json!({"type": "rows", "rows": [
+            verb("convoy.end", "e", "End convoy", "End {metadata.name}?"),
+            verb("convoy.sink", "k", "Sink", "Sink {name}? {metadata.name} is lost."),
+            verb("convoy.sell", "l", "Sell", "Sell {name}, now {phase}?"),
+            verb("note.burn", "b", "Burn", "Burn {name}, now {phase}?"),
+        ]}),
+        json!({"type": "synced"}),
+    ]) {
+        verbs.receive("verbs", message);
+    }
+    for message in stream(&[
+        json!({"type": "table", "table": "verbs_params",
+            "schema": {"fields": [field("verb"), field("name")], "primaryKey": ["verb", "name"]}}),
+        json!({"type": "rows", "rows": [
+            {"verb": "convoy.sell", "name": "price", "position": 0, "label": "Price",
+             "type": "integer", "required": false},
+        ]}),
+        json!({"type": "synced"}),
+    ]) {
+        verbs.receive("verbs_params", message);
+    }
+    let mut source = DescribedSource::new("notes", Scope::new("flotilla")).verbs(verbs);
+    let note = |name: &str, convoy: &str| json!({"name": name, "phase": "unread", "address": format!("note:{name}"), "convoy": convoy});
+    for message in stream(&[
+        json!({"type": "table", "table": "notes", "schema": {
+            "fields": [field("name"), field("phase"), field("address"), field("convoy")],
+            "primaryKey": ["name"],
+            "subject": {"kind": "note", "field": "address"},
+            "about": [{"kind": "convoy", "field": "convoy"}],
+        }}),
+        json!({"type": "rows", "rows": [
+            note("first", "project:p/convoy:sea%20star"),
+            note("second", "convoy:moon/about:repairs"),
+        ]}),
+        json!({"type": "synced"}),
+    ]) {
+        source.receive(message);
+    }
+    source
+}
+
+/// What the terminal table asks when `verb`'s key is pressed in the row
+/// menu, `before` pressed first: each line of the prompt but its keys.
+fn asked(before: &[KeyCode], verb: char, form: bool) -> Vec<String> {
+    let mut keys = before.to_vec();
+    keys.extend([KeyCode::Char('x'), KeyCode::Char(verb)]);
+    if form {
+        keys.push(KeyCode::Enter);
+    }
+    let events = keys.into_iter().map(key).chain([None]).collect();
+    let (frames, _) = inline(&mut notes(), &Layout::default(), events, 80, 20);
+    // The last frame is after exit.
+    let prompt = (frames.iter().rev())
+        .find(|frame| frame.contains("y confirm"))
+        .unwrap_or_else(|| panic!("no prompt:\n{}", frames.join("\n---\n")));
+    // The scrollbar runs down the last column.
+    let lines: Vec<&str> = (prompt.lines())
+        .map(|l| l.trim_end_matches('█').trim())
+        .collect();
+    let keys = lines.iter().position(|l| l.contains("y confirm")).unwrap();
+    let from = (lines[..keys].iter())
+        .rposition(|l| {
+            ["End convoy", "Sink", "Sell", "Burn"]
+                .iter()
+                .any(|v| l.starts_with(v))
+        })
+        .unwrap();
+    // Several targets' lines each start with the verb too, under the count.
+    let from = lines[..keys]
+        .iter()
+        .position(|l| l.contains(" rows"))
+        .unwrap_or(from);
+    lines[from..keys].iter().map(|l| (*l).to_owned()).collect()
+}
+
+#[test]
+fn a_verb_of_what_a_row_is_about_asks_by_that_subjects_name() {
+    assert_eq!(asked(&[], 'e', false), ["End convoy End sea star?"]);
+    assert_eq!(
+        asked(&[], 'k', false),
+        ["Sink Sink sea star? sea star is lost."],
+        "the row's own name is another thing's"
+    );
+    assert_eq!(
+        asked(&[], 'l', true),
+        ["Sell Sell sea star?"],
+        "the row's own phase is not the convoy's; asked after the form"
+    );
+    assert_eq!(
+        asked(&[], 'b', false),
+        ["Burn Burn first, now unread?"],
+        "the row's own verb reads its own cells"
+    );
+}
+
+#[test]
+fn each_pick_asks_by_the_name_of_what_it_is_about() {
+    let pick = [KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' ')];
+    assert_eq!(
+        asked(&pick, 'e', false),
+        ["End convoy 2 rows", "End sea star?", "End moon?"]
+    );
 }

@@ -2314,6 +2314,23 @@ impl PumpSource for DescribedSource {
         actions
     }
 
+    /// What each verb of what else the row is about asks: the row's own
+    /// cells can't fill its template.
+    fn row_questions(&mut self, row: Key) -> Vec<(String, String)> {
+        let questions = self.verbs.as_ref().and_then(|verbs| {
+            verbs.read(|catalogue, _| {
+                (self.schema.iter().flat_map(|schema| &schema.about))
+                    .flat_map(|about| catalogue.verbs_for(&about.kind))
+                    .filter_map(|verb| {
+                        let question = self.target(catalogue, verb, row)?.question(verb)?;
+                        Some((verb.name.clone(), question))
+                    })
+                    .collect()
+            })
+        });
+        questions.unwrap_or_default()
+    }
+
     /// Each reachable presentation's first reachable route.
     fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
         (self.row_facet_groups(row).into_iter())

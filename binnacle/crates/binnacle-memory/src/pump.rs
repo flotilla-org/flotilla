@@ -163,6 +163,14 @@ pub trait PumpSource {
     fn facet_routes(&mut self, _row: Key) -> Vec<(String, FacetRoute)> {
         Vec::new()
     }
+
+    /// What the Table Source's actions ask on the row with `row` before
+    /// they run, by action id, where that is not their confirm template
+    /// filled from the row's own cells. [`pump`] gives it to the Grid ahead
+    /// of [`PumpSource::row_actions`]. The default gives none.
+    fn row_questions(&mut self, _row: Key) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Has `grid` forget the Keys it holds state on that `source` retired.
@@ -215,8 +223,8 @@ pub fn answer_move(
 /// `Locate` with `located`, `MoveRequested` as [`answer_move`] does, and
 /// `FindStepRequested` with `find_stepped` (`find_stepped_within` where
 /// the match has ancestors), and `RowActionsRequested` with the Table
-/// Source's part through `facet_routes_answered` and
-/// `row_actions_answered` (the host answers its own part, from `seen`).
+/// Source's part through `facet_routes_answered`,
+/// `row_questions_answered` and `row_actions_answered` (the host answers its own part, from `seen`).
 /// Answers can queue more Effects, which the same loop drains. Movability
 /// is declared from [`PumpSource::movable`] before draining and after each
 /// answer. `seen` gets every Effect drained, in order, after the pump has
@@ -260,6 +268,7 @@ pub fn pump(
             Effect::RowActionsRequested { rows } => {
                 for &row in rows {
                     grid.facet_routes_answered(row, source.facet_routes(row));
+                    grid.row_questions_answered(row, source.row_questions(row));
                     if let Some(subject) = source.row_subject(row) {
                         grid.row_subject_answered(row, subject);
                     }
