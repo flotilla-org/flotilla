@@ -289,6 +289,77 @@ fn claude_composer_inspect_end_to_end() {
     assert_eq!(result["nodes"][0]["attributes"]["value"], "Describe the throwaway file.");
 }
 
+// flotilla-org/flotilla#5917: Claude Code answers typed spaces by moving the cursor and drawing
+// nothing. The child replays the recorded prompt, waits for the spaces, then replays the answer.
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn a_send_guarded_on_an_empty_composer_is_refused_after_only_the_cursor_moved() {
+    use std::io::BufRead;
+    let f = Fixture::new();
+    let cast = include_str!("../../../recognizers/fixtures/claude-code/crew-cursor-shown-2.1.354-200x50.cast");
+    let (mut prompt, mut answer, mut marker) = (String::new(), String::new(), String::new());
+    for line in cast.lines().skip(1) {
+        let event: Value = serde_json::from_str(line).unwrap();
+        let data = event[2].as_str().unwrap();
+        match event[1].as_str().unwrap() {
+            "m" if data == "draft-space" => break,
+            "m" => marker = data.into(),
+            "o" if marker == "cleared" => answer.push_str(data),
+            "o" => prompt.push_str(data),
+            _ => {}
+        }
+    }
+    assert_eq!(answer, "\x1b[?2026h\x1b[?25l\x1b[3C\x1b[?25h\x1b[?2026l");
+    let path = |name: &str| f.temp.path().join(name).display().to_string();
+    std::fs::write(path("prompt"), prompt).unwrap();
+    std::fs::write(path("answer"), answer).unwrap();
+    nix::unistd::mkfifo(path("steps").as_str(), nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR).unwrap();
+    let (step, steps) = std::sync::mpsc::channel();
+    let fifo = path("steps");
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(std::fs::File::open(fifo).unwrap()).lines() {
+            let _ = step.send(line.unwrap());
+        }
+    });
+    // The answer to a cursor-position query, which ends in `R`, says Cleat has read all before it.
+    let script = format!(
+        "stty raw -echo; exec 3>'{}'; \
+         seen() {{ printf '\\033[6n'; while [ \"$(dd bs=1 count=1 2>/dev/null)\" != R ]; do :; done; echo \"$1\" >&3; }}; \
+         cat '{}'; seen prompt; dd bs=1 count=3 >/dev/null 2>&1; cat '{}'; seen answer; sleep 120",
+        path("steps"),
+        path("prompt"),
+        path("answer")
+    );
+    f.service
+        .create_with_options(
+            Some("screen".into()),
+            Some(VtEngineKind::Ghostty),
+            None,
+            Some(script),
+            cleat::session::SessionStartOptions {
+                initial_size: TerminalSize { cols: 200, rows: 50 },
+                tags: vec!["recognizer:claude-code".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let await_step = |name: &str| assert_eq!(steps.recv_timeout(Duration::from_secs(20)).as_deref(), Ok(name));
+    let composer = || {
+        let output = f.cli(&["inspect", "screen", "--screen", "--select", "composer"]);
+        let screen: Value = serde_json::from_slice(&output.stdout).unwrap();
+        screen["nodes"][0]["attributes"]["value"].as_str().map(str::to_owned)
+    };
+    await_step("prompt");
+    assert_eq!(composer().as_deref(), Some(""));
+    assert!(f.cli(&["send", "screen", "--no-enter", "   "]).status.success());
+    await_step("answer");
+    let sent = f.cli(&["send", "screen", "--submit", "--if", "composer[value='']", "too early"]);
+    let refusal = String::from_utf8_lossy(&sent.stderr);
+    assert_eq!(sent.status.code(), Some(1), "{refusal}");
+    assert!(refusal.contains("not-matched"), "{refusal}");
+    assert_eq!(composer().as_deref(), Some("   "));
+}
+
 // #352: public CLI selectors observe the Codex composer in a replayed session,
 // and the empty-composer wait matches the recorded empty checkpoint.
 #[cfg(feature = "ghostty-vt")]
