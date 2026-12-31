@@ -705,6 +705,27 @@ impl AccountRecords for EngineAccounts {
         Ok(limits)
     }
 
+    async fn newest_open(
+        &self,
+        _namespace: &str,
+        credentials: &BTreeSet<CredentialName>,
+    ) -> Result<BTreeMap<CredentialName, Timestamp>, String> {
+        let read = self.reads.viewed()?;
+        let mut newest = BTreeMap::new();
+        for credential in credentials {
+            for binding in read.in_place().walk(BindingSpec::open_by_credential(credential)).map_err(in_place_error)? {
+                let binding = binding.map_err(in_place_error)?;
+                if read.unreadable(BINDING, binding.name(), binding.home()).is_some() {
+                    continue;
+                }
+                let opened = binding.get(BindingSpec::OPENED_AT).map_err(in_place_error)?;
+                let held = newest.entry(credential.clone()).or_insert(opened);
+                *held = opened.max(*held);
+            }
+        }
+        Ok(newest)
+    }
+
     /// Closes the requester's open binding and opens the next in one write, which checks that no
     /// other binding of the requirement is open. A requester with none open is bound by the create
     /// alone.
