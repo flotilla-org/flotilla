@@ -1,0 +1,53 @@
+<!doctype html><meta charset=utf-8><title>Settings and Home, first pass</title><style>
+*{box-sizing:border-box;margin:0}
+body{background:#fff;color:#111;font:14px/1.45 Inter,-apple-system,sans-serif;width:1320px;padding:26px}
+.cap{margin:0 0 12px}.cap b{font-size:18px}.cap div{color:#555}
+.w{border-radius:12px;overflow:hidden;color:var(--t);background:var(--g);font-size:13.5px;margin-bottom:34px;display:flex;border:1px solid #0002;position:relative}
+.light{--g:#e6e2d2;--p:#f8f3e2;--c:#fdf9ec;--e:#0000001a;--t:#43565c;--m:#7b8685;--a:#2474b5;--sel:#d8d3c0;--good:#5f7d00;--warn:#a06a00;--bad:#c23a30}
+.dark{--g:#151413;--p:#1e1d1b;--c:#272523;--e:#ffffff1c;--t:#ecebe8;--m:#a39e95;--a:#d98e5f;--sel:#302d2a;--good:#6fc48a;--warn:#e3b05c;--bad:#ec8573}
+.nav{width:226px;padding:14px 10px;flex:none}.nav h6{font-size:11px;font-weight:600;color:var(--m);padding:14px 10px 5px}
+.n{padding:5px 10px;border-radius:7px}.n.on{background:var(--sel);font-weight:600}.in{padding-left:24px}
+.srch{border:1px solid var(--e);background:var(--p);border-radius:8px;padding:6px 10px;color:var(--m);margin-bottom:4px}
+.main{flex:1;background:var(--p);border-radius:10px;margin:10px 10px 10px 0;padding:26px 34px;min-width:0}
+h2{font-size:21px;font-weight:650;margin-bottom:3px}.m{color:var(--m)}.sec{font-weight:600;margin:20px 0 8px}
+.card{background:var(--c);border:1px solid var(--e);border-radius:11px}
+.r{display:flex;align-items:center;gap:14px;padding:10px 15px;border-top:1px solid var(--e);min-height:50px}.r:first-child{border:0}
+.r>div:first-child{flex:1}.r small{display:block;color:var(--m);font-size:12px}
+.src{color:var(--m);font-size:12px;text-align:right}.src u{color:var(--a);text-decoration:none}
+.sw{width:34px;height:20px;border-radius:99px;background:var(--a);position:relative;flex:none}.sw:after{content:"";position:absolute;right:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff}.sw.off{background:var(--sel)}.sw.off:after{right:16px}
+.sl{width:130px;height:4px;border-radius:9px;background:linear-gradient(90deg,var(--a) var(--v),var(--sel) var(--v));position:relative;flex:none}.sl:after{content:"";position:absolute;left:calc(var(--v) - 7px);top:-5px;width:14px;height:14px;border-radius:50%;background:#fff;border:1px solid #0004}
+.ch{border:1px solid var(--e);border-radius:99px;padding:4px 12px;white-space:nowrap}
+.themes{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+.th{border-radius:10px;height:92px;padding:9px;border:1px solid var(--e);display:flex;gap:6px}.th i{border-radius:4px;flex:none}.on2{outline:2px solid var(--a);outline-offset:2px}
+.sws{display:flex;gap:7px}.sws i{width:24px;height:24px;border-radius:6px;border:1px solid #0002}
+.menu{position:absolute;background:var(--p);border:1px solid var(--e);border-radius:10px;box-shadow:0 12px 34px #0004;padding:5px;width:216px}.menu div{padding:6px 11px;border-radius:7px}.menu .h{background:var(--sel)}
+.box{padding:15px 16px}.box p{color:var(--m);min-height:38px;font-size:15px}.chips{display:flex;gap:7px;align-items:center}.go{margin-left:auto;background:var(--a);color:#fff;border-radius:99px;padding:5px 15px;font-weight:600}
+.pill{font-size:11.5px;padding:1px 8px;border:1px solid var(--e);border-radius:99px;white-space:nowrap}.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.g3 .card{padding:12px 14px}.g3 b{display:block;margin-bottom:3px}.g3 .f{display:flex;gap:6px;margin-top:9px}
+.pair{display:grid;grid-template-columns:330px 1fr;gap:34px}
+.phone{width:310px;border-radius:34px;padding:26px 14px;display:block;height:640px}.phone .card{margin-bottom:9px}.phone .r{padding:9px 13px}
+.tag{font-size:11px;color:var(--m);font-weight:400}
+</style><body><script>
+const R=(t,d,x,s='')=>`<div class=r><div>${t}<small>${d}</small></div><div class=src>${s}</div>${x}</div>`
+const on='<div class=sw></div>',off='<div class="sw off"></div>',sl=v=>`<div class=sl style="--v:${v}%"></div>`,ch=t=>`<div class=ch>${t} ▾</div>`
+const nav=o=>`<div class=nav><div class=srch>Search all settings</div><h6>You</h6>${['Theme','Text','Window and panels','Sidebar and tabs','Terminal','Keys','Overview','Privacy and access'].map(n=>`<div class="n ${n==o?'on':''}">${n}</div>`).join('')}<h6>Fleets</h6><div class=n>lab <span class=tag>later</span></div><h6>Projects</h6>${['flotilla','wheelhouse','katzensteg'].map(n=>`<div class=n>${n}</div>`).join('')}</div>`
+const th=(n,g,p,a,t,sel='')=>`<div><div class="th ${sel}" style="background:${g}"><i style="width:26%;background:${t}33"></i><i style="flex:1;background:${p};padding:8px"><i style="display:block;height:5px;width:70%;background:${t};margin-bottom:6px"></i><i style="display:block;height:5px;width:45%;background:${t}88;margin-bottom:6px"></i><i style="display:block;height:5px;width:30%;background:${a}"></i></i></div><div style="padding:6px 2px">${n}</div></div>`
+const cap=(t,d)=>`<div class=cap><b>${t}</b><div>${d}</div></div>`
+const crew=(t,l,p,c,x)=>`<div class=card><b>${t}</b><div class=m>${l}</div><div class=f><span class="pill ${c}">${p}</span>${x?`<span class=pill>${x}</span>`:''}</div></div>`
+const wait=(t,d,b)=>`<div class=r><div>${t}<small>${d}</small></div><div class=ch>${b}</div></div>`
+const start=`<div class="card box"><p>What needs doing?</p><div class=chips><span class=ch>flotilla ▾</span><span class=ch>Code ▾</span><span class=ch>…</span><span class=go>Start</span></div></div>`
+const w1=wait('PR #6007 waits for a comparison','flotilla · Which memory allocator to keep','Answer'),w2=wait('The porthole governor has old settings','porthole · Relaunch it, or leave it as it is','Relaunch'),w3=wait('Web terminal: look at the pictures','wheelhouse · draft #6029','Open')
+const c1=crew('Load parts as native libraries','Reading how rigging loads a part','Working','good',''),c2=crew('A home without gh says so','Checks are running','Working','good','#6043'),c3=crew('Menu for Inbox messages','Writing the row menu','Working','good','')
+const d1=wait('Light theme fixes','wheelhouse · merged into main','Open'),d2=wait('opencode-first','flotilla · <span class=bad>failed: opencode is missing from the image</span>','Open')
+document.body.innerHTML=
+cap('1. Settings: Theme','Choosing one changes the app at once, so the app is the preview. Changing a colour makes a copy that is yours; Undo takes back the last change.')
++`<div class="w light">${nav('Theme')}<div class=main><h2>Theme</h2><div class=m>Colours and shape, on every device of yours</div><div class=sec>Themes</div><div class=themes>${th('Default (Light)','#ececea','#fff','#2f6fdd','#333')}${th('Default (Dark)','#151413','#22201e','#d98e5f','#e8e6e2')}${th('Solarized (Light)','#e6e2d2','#f8f3e2','#2474b5','#43565c','on2')}${th('Solarized (Dark)','#00252e','#07313b','#2aa198','#a9b7b8')}${th('Far Manager','#00005c','#00008b','#ffff55','#7ff')}</div>
+<div class=sec>Colours</div><div class=card>${R('Background, text and accent','What everything else is worked out from',`<div class=sws><i style="background:#f8f3e2"></i><i style="background:#43565c"></i><i style="background:#2474b5"></i></div>`)}${R('Good, warning and bad','Checks, crews and messages',`<div class=sws><i style="background:#859900"></i><i style="background:#b58900"></i><i style="background:#dc322f"></i></div>`)}${R('Every colour','Named parts, such as the selected tab','<div class=ch>Show</div>')}</div>
+<div class=sec>Shape</div><div class=card>${R('Space between panels','0 joins them with one line',sl(65),'You · <u>Undo</u>')}${R('Panel border','',sl(45),'You · <u>Undo</u>')}${R('Rounded corners','',sl(40),'From the theme')}${R('Tabs','How the selected tab is drawn',ch('Opens into the panel'),'From the theme')}</div></div></div>`
++cap('2. Settings: Sidebar and tabs','Each row says where its value comes from. A row’s ⋯ menu lets this device differ, or match the others again.')
++`<div class="w light">${nav('Sidebar and tabs')}<div class=main><h2>Sidebar and tabs</h2><div class=sec>Sidebar</div><div class=card>${R('Small buttons','How strongly + and ⋯ show until you point at them',sl(50),'From the theme')}${R('Hover cards beside the sidebar','Off, they open over it',on+'<b>⋯</b>','You · <u>Undo</u>')}${R('Row spacing','',sl(20),'<b>Only on this device</b>')}</div><div class=sec>Tabs</div><div class=card>${R('Space between tabs','',sl(40),'Default')}${R('Tabs in the title bar','The top row of panels',off,'Default')}${R('Tool strip','Icons at the workspace’s left edge',on,'Default')}</div><div style="height:22px"></div></div><div class=menu style="right:56px;top:232px"><div class=h>Only on this device</div><div>Put back to default</div><div>Copy its name</div></div></div>`
++cap('3. Home','Where the app opens. Each part is an ordinary linked view, so the layout is data and can be swapped or rearranged.')
++`<div class="w dark"><div class=main style="margin:10px;padding:30px 90px">${start}<div class=sec>Waiting for you <span class=m>3</span></div><div class=card>${w1+w2+w3}</div><div class=sec>Running now <span class=m>14</span></div><div class=g3>${c1+c2+c3}</div><div class=m style="padding:9px 2px">Show all 14</div><div class=sec>Finished since you last looked</div><div class=card>${d1+d2}</div></div></div>`
++`<div class=pair><div>${cap('4. Home on a phone','The same parts in one column.')}<div class="w dark phone">${start.replace('<span class=ch>…</span>','')}<div class=sec>Waiting for you</div><div class=card>${w1+w3}</div><div class=sec>Running now</div>${crew('Load parts as native libraries','Reading how rigging loads a part','Working','good','').replace('class=card','class=card style="padding:12px 14px"')}</div></div>
+<div>${cap('5. Another layout of the same parts','For a big screen that stays open: what is running fills it, and the rest is down the side.')}<div class="w dark" style="height:640px"><div class=main style="margin:10px 0 10px 10px;padding:22px"><div class=sec style="margin-top:0">Running now</div><div class=g3 style="grid-template-columns:1fr 1fr">${c1+c2+c3+crew('Captured sandboxes','Waiting for a review','Waiting','warn','#6050')+crew('Four small drydock faults','Checks passed','Ready','good','#6044')+crew('A replaced vessel is removed','Fixing a review comment','Working','good','#6054')}</div></div><div style="width:330px;padding:24px 14px">${start.replace('<span class=ch>…</span>','')}<div class=sec>Waiting for you</div><div class=card>${w1+w2}</div><div class=sec>Finished</div><div class=card>${d1}</div></div></div></div></div>`
+</script>
