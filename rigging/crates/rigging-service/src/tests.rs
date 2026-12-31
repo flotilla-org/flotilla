@@ -195,7 +195,7 @@ fn program(path: &str) -> Program {
 }
 
 // Installed, running, stopped and removed, on every platform.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_service_comes_and_goes() {
     for index in 0..3 {
         let host = Host::new();

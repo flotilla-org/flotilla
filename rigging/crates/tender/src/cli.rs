@@ -8,7 +8,6 @@ use std::{
     path::{Path, PathBuf, absolute},
     process::exit,
     sync::Arc,
-    time::Duration,
 };
 
 use clap::{Args, Parser, Subcommand};
@@ -21,10 +20,7 @@ use rigging_service::{Installed, Manager, Program, Service};
 use rigging_ssh::{DEFAULT_CONNECT_TIMEOUT, OpenSsh, SshSession, Target};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_slice, to_string, to_string_pretty, to_vec};
-use tokio::{
-    io::join,
-    time::{Instant, sleep},
-};
+use tokio::io::join;
 
 use crate::{
     BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed,
@@ -321,9 +317,6 @@ pub async fn main() -> Result<(), String> {
 const SERVICE: Service =
     Service { unit: "tender", label: "work.flotilla.tender", task: "Tender", description: "Tender daemon", command: "tender service" };
 
-/// How long a daemon just started may take to answer.
-const START_TIMEOUT: Duration = Duration::from_secs(15);
-
 async fn service(control: &Control, json: bool, command: ServiceCommand) -> Result<(), String> {
     let manager = Manager::for_this_account(Arc::new(ProcessCommandRunner), &ProcessEnvVars)?;
     match command {
@@ -337,16 +330,7 @@ async fn service(control: &Control, json: bool, command: ServiceCommand) -> Resu
             if before.installed != Installed::ByAnother && !before.running && control.get::<Instance>(api::IDENTITY).await.is_ok() {
                 return Err("a Tender that is not this service already runs for this account. Stop it, then install the service".into());
             }
-            manager.install(&SERVICE, &program).await?;
-            let deadline = Instant::now() + START_TIMEOUT;
-            while let Err(error) = control.get::<Instance>(api::IDENTITY).await {
-                if Instant::now() >= deadline {
-                    return Err(format!("the service is installed, but its Tender does not answer: {error}\n{}", manager.logs(&SERVICE)));
-                }
-                sleep(Duration::from_millis(200)).await;
-            }
-            // A service manager may say it started a program before it has.
-            let status = manager.status(&SERVICE).await?;
+            let status = manager.install(&SERVICE, &program).await?;
             show(json, &status, || status.to_string())
         }
         ServiceCommand::Uninstall => {

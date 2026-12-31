@@ -12,6 +12,8 @@ use crate::{Installed, Manager, Program, Service, Status, between, read, same_fi
 /// `launchctl print`'s exit codes for a domain that is not there, as when the
 /// account is not logged in at the screen, and for a label it does not hold.
 const NOT_LOADED: [i32; 2] = [112, 113];
+/// `launchctl bootout`'s exit code when the job is told to stop and has not yet.
+const STILL_ENDING: i32 = 36;
 
 pub(crate) fn plist(service: &Service, home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents").join(format!("{}.plist", service.label))
@@ -91,9 +93,15 @@ impl Manager {
         }
         // launchd remembers a disabled label, and would not load it.
         self.ask("launchctl", &["enable", &target]).await?;
-        if self.launchd_job(service, uid).await?.is_none() {
+        // An old one still ending is there yet, and refuses this: better said than missed.
+        if changed || self.launchd_job(service, uid).await?.is_none() {
             let loaded = self.ask("launchctl", &["bootstrap", &format!("gui/{uid}"), &file.to_string_lossy()]).await;
-            loaded.map_err(|error| format!("{error}\nlaunchd loads an agent only while its account is logged in at the screen"))?;
+            loaded.map_err(|error| {
+                format!(
+                    "{error}\nThe agent is written. launchd loads it only while its account is logged in at the screen and once an \
+                     earlier one has ended: then install again"
+                )
+            })?;
         } else if !before.running {
             self.ask("launchctl", &["kickstart", &target]).await?;
         }
@@ -106,18 +114,17 @@ impl Manager {
         fs::remove_file(&file).map_err(|error| format!("{}: {error}", file.display()))
     }
 
-    /// Has launchd stop the job and forget it. `bootout` may return, even with
-    /// an error, while the job is still ending: loading it again then fails.
+    /// Has launchd stop the job and forget it.
     async fn launchd_unload(&self, service: &Service, uid: u32) -> Result<(), String> {
         if self.launchd_job(service, uid).await?.is_none() {
             return Ok(());
         }
-        let bootout = self.ask("launchctl", &["bootout", &target(service, uid)]).await;
-        // Only a loaded job has a state other than this one.
-        if self.until(service, |status| status.state.as_deref().is_none_or(|state| state == "not loaded")).await? {
+        let target = target(service, uid);
+        let output = self.call("launchctl", &["bootout", &target]).await?;
+        if output.exit_code == Some(STILL_ENDING) {
             return Ok(());
         }
-        Err(bootout.err().unwrap_or_else(|| format!("launchd still holds {} after being told to stop it", service.label)))
+        output.into_result(&format!("launchctl bootout {target}")).map(drop)
     }
 }
 

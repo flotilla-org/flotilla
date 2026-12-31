@@ -70,8 +70,9 @@ impl Manager {
         // Task Scheduler rewrites a definition its own way, so what it runs is
         // compared, not the whole. Replacing a task does not stop its program.
         let runs = |xml: &str| ["Arguments", "Documentation"].map(|name| element(xml, name));
-        if before.running && self.task(&name).await?.is_none_or(|(_, held)| runs(&held) != runs(&xml)) {
-            self.task_stop(service, &name).await?;
+        let stop = before.running && self.task(&name).await?.is_none_or(|(_, held)| runs(&held) != runs(&xml));
+        if stop {
+            self.task_stop(&name).await?;
         }
         // Closed before schtasks opens it, as Windows shares no file held for writing.
         let file =
@@ -79,7 +80,8 @@ impl Manager {
         let utf16: Vec<u8> = "\u{feff}".encode_utf16().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
         fs::write(&file, utf16).map_err(|error| format!("{}: {error}", file.display()))?;
         self.ask("schtasks.exe", &["/Create", "/TN", &name, "/XML", &file.to_string_lossy(), "/F"]).await?;
-        if !self.task_status(service, sid).await?.running {
+        // If the old one is still ending this does nothing, and the next minute starts it.
+        if stop || !before.running {
             self.ask("schtasks.exe", &["/Run", "/TN", &name]).await?;
         }
         Ok(())
@@ -88,17 +90,17 @@ impl Manager {
     pub(crate) async fn task_uninstall(&self, service: &Service, sid: &str, before: &Status) -> Result<(), String> {
         let name = task_name(service, sid);
         if before.running {
-            self.task_stop(service, &name).await?;
+            self.task_stop(&name).await?;
         }
         self.ask("schtasks.exe", &["/Delete", "/TN", &name, "/F"]).await?;
         Ok(())
     }
 
     /// Disabled first, or its next minute would start it again.
-    async fn task_stop(&self, service: &Service, name: &str) -> Result<(), String> {
+    async fn task_stop(&self, name: &str) -> Result<(), String> {
         self.ask("schtasks.exe", &["/Change", "/TN", name, "/DISABLE"]).await?;
         self.ask("schtasks.exe", &["/End", "/TN", name]).await?;
-        if self.until(service, |status| !status.running).await? { Ok(()) } else { Err(format!("the task {name} did not stop")) }
+        Ok(())
     }
 
     /// Fails unless the account's own variables, which are all a task gets,

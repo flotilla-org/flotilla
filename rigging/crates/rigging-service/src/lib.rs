@@ -23,16 +23,10 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use rigging_process::{CommandOutput, CommandRunner, EnvVars, command_channel_label};
 use serde::Serialize;
-use tokio::time::{Instant, sleep};
-
-/// How long a stopped service may take to end.
-const STOP_TIMEOUT: Duration = Duration::from_secs(30);
-const POLL: Duration = Duration::from_millis(200);
 
 /// What a service is called. These never change once installed: they are how
 /// it is found again.
@@ -203,15 +197,6 @@ impl Manager {
         Ok(true)
     }
 
-    /// Where to read why the service does not run.
-    pub fn logs(&self, service: &Service) -> String {
-        match &self.platform {
-            Platform::Systemd => format!("see `journalctl --user -u {}.service`", service.unit),
-            Platform::Launchd { home, .. } => format!("see {}", launchd::log(service, home).display()),
-            Platform::TaskScheduler { .. } => "a logon task keeps no output: run its program in a terminal to see why".into(),
-        }
-    }
-
     /// The service's status, unless something else holds its name.
     async fn ours(&self, service: &Service) -> Result<Status, String> {
         let status = self.status(service).await?;
@@ -235,20 +220,6 @@ impl Manager {
     /// The command's stdout, if it succeeds.
     async fn ask(&self, command: &str, args: &[&str]) -> Result<String, String> {
         self.call(command, args).await?.into_result(&format!("{command} {}", args.join(" ")))
-    }
-
-    /// Waits until `status` satisfies `done`, or for [`STOP_TIMEOUT`]. True if it did.
-    async fn until(&self, service: &Service, done: impl Fn(&Status) -> bool) -> Result<bool, String> {
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        loop {
-            if done(&self.status(service).await?) {
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            sleep(POLL).await;
-        }
     }
 }
 

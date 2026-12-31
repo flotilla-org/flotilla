@@ -11,7 +11,6 @@ repository = "https://github.com/flotilla-org/rigging"
 rigging-process = {workspace = true}
 serde = {workspace = true, features = ["derive"]}
 tempfile = {workspace = true}
-tokio = {workspace = true, features = ["full"]}
 
 [target.'cfg(unix)'.dependencies]
 libc = {workspace = true}
@@ -19,7 +18,7 @@ libc = {workspace = true}
 [dev-dependencies]
 async-trait = {workspace = true}
 hegeltest.workspace = true
-tokio = {workspace = true, features = ["full", "test-util"]}
+tokio = {workspace = true, features = ["full"]}
 
 [lints.clippy]
 absolute_paths = "warn"

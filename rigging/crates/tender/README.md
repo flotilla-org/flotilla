@@ -320,6 +320,8 @@ It runs the `tender` on PATH, such as an installer's launcher, or the one
 `PATH` (not on Windows), `TENDER_ROOT` and the XDG directories Tender reads,
 and nothing else of it. A Windows task can hold no variables, so there
 `TENDER_ROOT` must be set for the account (`setx`), not for one shell.
+If the service starts and Tender still does not answer, its log says why:
+`journalctl --user -u tender` or the file above.
 Installing again picks up a changed path or environment; an unchanged service
 is left running.
 
