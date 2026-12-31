@@ -204,6 +204,7 @@ refused. Forward IDs are one percent-encoded route segment.
 | PUT | `/processes/{id}/stdin` | Stream the body to stdin, then close it |
 | POST | `/processes/{id}/signals` | `{ "signal": N }` to the process group |
 | GET | `/activity` | The latest sample of process activity, as `Activity` |
+| GET | `/devices` | The graphics cards the vessel sees, as `Device`s: each one's memory, and whether the vessel's control group limits its use |
 | GET | `/services` | Every service the agent has a record of, as `ServiceInfo` |
 | GET / PUT / DELETE | `/services/{name}` | `ServiceInfo` / start a `Service` unless it already runs (201 or 200) / stop it and forget it |
 | GET / HEAD / PUT | `/files/{path}` | Stream a file (Range, `ETag`, `If-Match`; `?follow=true` stays open for appends) / its size / an atomic streamed write |
