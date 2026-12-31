@@ -829,8 +829,8 @@ pub const WHEELHOUSE_EFFECT_INSPECT: u32 = 2;
 pub const WHEELHOUSE_EFFECT_OPEN_URL: u32 = 3;
 /// Copy the URL in recipe; needs no completion.
 pub const WHEELHOUSE_EFFECT_COPY_URL: u32 = 4;
-/// Make a workspace with workspace_id, named name, with default panels, and
-/// show it; needs no completion.
+/// Make a workspace with workspace_id, named name, and show it, with default
+/// panels unless it is arranged; needs no completion.
 pub const WHEELHOUSE_EFFECT_OPEN_WORKSPACE: u32 = 5;
 /// Close workspace_id: keep its layout when kept (a Kept Workspace), else
 /// discard it; needs no completion.
@@ -846,6 +846,8 @@ pub const WHEELHOUSE_EFFECT_SAY: u32 = 10;
 /// (wheelhouse_tables_provider_read_state of its provider), then
 /// wheelhouse_complete_outcome with it.
 pub const WHEELHOUSE_EFFECT_READ_OUTCOME: u32 = 11;
+/// Reopen the Kept Workspace workspace_id and show it; needs no completion.
+pub const WHEELHOUSE_EFFECT_REOPEN_WORKSPACE: u32 = 12;
 
 /// A placement key as hosts see it ([`PlacementKey::encode`]).
 pub(crate) fn encode_key(key: &PlacementKey) -> String {
@@ -1364,14 +1366,16 @@ pub struct EffectView {
     /// WHEELHOUSE_EFFECT_*.
     pub kind: u32,
     pub request_id: u64,
-    /// A FOCUS, OPEN_WORKSPACE, CLOSE_WORKSPACE or SHOW_WORKSPACE effect's
-    /// workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
+    /// A FOCUS, OPEN_WORKSPACE, REOPEN_WORKSPACE, CLOSE_WORKSPACE or
+    /// SHOW_WORKSPACE effect's workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
     /// zeroes otherwise.
     pub workspace_id: WorkspaceIdView,
     /// CLOSE_WORKSPACE: the workspace is kept. MATERIALIZE: its subject has a
     /// Kept Workspace, workspace_id, which the host reopens and completes
     /// with rather than making a new one.
     pub kept: u32,
+    /// OPEN_WORKSPACE: its slots and arrangement are the core's already.
+    pub arranged: u32,
     /// A MATERIALIZE, INSPECT, OPEN_IN_SPLIT or READ_OUTCOME effect's entity; empty otherwise.
     pub entity: EntityView,
     /// The workspace's name.
@@ -1407,6 +1411,7 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
         request_id: 0,
         workspace_id: workspace_view(None),
         kept: 0,
+        arranged: 0,
         entity: EntityView::empty(),
         name: Text::borrowed(""),
         recipe: Text::borrowed(""),
@@ -1435,9 +1440,14 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
             v.workspace_id = workspace_view(*kept);
             v.kept = kept.is_some() as u32;
         }
-        HostEffect::OpenWorkspace { workspace, name } => {
+        HostEffect::ReopenWorkspace { workspace } => {
+            v.kind = WHEELHOUSE_EFFECT_REOPEN_WORKSPACE;
+            v.workspace_id = (*workspace).into();
+        }
+        HostEffect::OpenWorkspace { workspace, name, arranged } => {
             v.kind = WHEELHOUSE_EFFECT_OPEN_WORKSPACE;
             v.workspace_id = (*workspace).into();
+            v.arranged = *arranged as u32;
             v.name = Text::borrowed(name);
         }
         HostEffect::CloseWorkspace { workspace, kept } => {

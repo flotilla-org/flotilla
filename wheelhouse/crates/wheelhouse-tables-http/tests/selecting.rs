@@ -5,8 +5,8 @@ mod served;
 
 use std::sync::Arc;
 
-use binnacle_core::{Action, Axis, FocusStep};
-use binnacle_described::{Listing, Row, Schema, Wire};
+use binnacle_core::{Action, Axis, Edge, FocusStep, SortColumn, SortSpec, ViewSpec};
+use binnacle_described::{encoded, Listing, Row, Schema, Wire};
 use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{fetch, FakeTable, FakeTables, Running, Step};
 use serde_json::json;
@@ -113,6 +113,37 @@ fn after_an_item_is_dealt_with_the_next_is_selected() {
 
 /// Quays, and the berths at them: a server's own names, none of them known
 /// here. A berth's `quay` is a quay's `code`.
+// Behaviour: a table narrowed by a variable shows the rows of what it holds,
+// and every row while it holds nothing, sorted as the person sorted it and
+// with what they selected still selected.
+#[test]
+fn a_table_is_narrowed_by_a_variable_in_place() {
+    let rows = [("a", "Running"), ("b", "Landing"), ("c", "Running")].map(|(name, phase)| convoy(name, phase, "")).to_vec();
+    let fake = server(convoys().with_rows(rows));
+    let scope = encoded(r#"status.phase == bind.phase && name != "c""#);
+    let url = format!("{}/tables/convoys?namespace=flotilla&scope={scope}", fake.url().unwrap());
+    let mut host = Host::open_link(&ServedLink::parse(&url).unwrap());
+    host.table.select(&address("b"));
+    host.until("the rows no variable narrows", |h| polled(h) && h.grid.snapshot().count(Axis::Rows) == 2);
+    let name = host.grid.snapshot().pinned(Axis::Cols, Edge::Leading)[0].key.unwrap();
+    host.grid.request_view(ViewSpec::default().with_sort(Axis::Rows, SortSpec::new(vec![SortColumn::descending(name)])));
+    host.frame();
+    host.frame();
+    let shown = |h: &mut Host| -> Vec<String> {
+        let rows: Vec<_> = h.grid.snapshot().strip(Axis::Rows).iter().filter_map(|row| row.key).collect();
+        rows.into_iter().map(|row| h.table.cell(row, name).text).collect()
+    };
+    assert_eq!(shown(&mut host), ["b", "a"]);
+    for (phase, narrowed) in [(Some("Running"), vec!["a"]), (Some("Landing"), vec!["b"]), (None, vec!["b", "a"])] {
+        host.table.bind(|name| phase.filter(|_| name == "phase"));
+        host.until("its rows", |h| {
+            assert!(!polled(h), "only a person selects");
+            shown(h) == narrowed
+        });
+        assert_eq!(selected(&host), Some(address("b")));
+    }
+}
+
 fn harbour() -> Running {
     let row =
         |fields: serde_json::Value| -> Row { fields.as_object().unwrap().iter().map(|(k, v)| (k.clone(), Wire::from_json(v))).collect() };

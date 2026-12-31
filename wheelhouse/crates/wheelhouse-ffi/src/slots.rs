@@ -128,6 +128,9 @@ pub struct ViewSpecView {
     /// WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
     /// WHEELHOUSE_SLOT_SELECTION: the name of the variable it shows.
     pub relative_to: Text,
+    /// WHEELHOUSE_SLOT_SELECTION: the Facet of what the item is about to show
+    /// before what it opens on; empty for none.
+    pub prefer: Text,
     /// WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
     /// document's key, such as "checklist".
     pub document_key: Text,
@@ -166,6 +169,7 @@ impl ViewSpecView {
             agent_transport: Text::borrowed(""),
             agent_host: Text::borrowed(""),
             relative_to: Text::borrowed(""),
+            prefer: Text::borrowed(""),
             document_key: Text::borrowed(""),
             text: Text::borrowed(""),
         }
@@ -217,7 +221,10 @@ impl ViewSpecView {
             WHEELHOUSE_SLOT_HOST_DOCUMENT => {
                 Content::HostDocument { relative_to: self.relative_to.read()?, key: self.document_key.read()? }
             }
-            WHEELHOUSE_SLOT_SELECTION => Content::Variable { name: self.relative_to.read()?, prefer: None },
+            WHEELHOUSE_SLOT_SELECTION => {
+                let prefer = Some(self.prefer.read()?).filter(|prefer| !prefer.is_empty());
+                Content::Variable { name: self.relative_to.read()?, prefer }
+            }
             WHEELHOUSE_SLOT_TEXT => Content::Local(LocalRecipe::Text { markdown: self.text.read()? }),
             WHEELHOUSE_SLOT_AGENT_DOCUMENT => {
                 let (thread, key) = (self.agent_thread.read()?, self.document_key.read()?);
@@ -372,9 +379,10 @@ fn spec_view(spec: &ViewSpec) -> (ViewSpecView, SpecStorage) {
             SpecStorage::default()
         }
         Content::Local(recipe) => recipe_view(recipe, &mut out),
-        Content::Variable { name, .. } => {
+        Content::Variable { name, prefer } => {
             out.content = WHEELHOUSE_SLOT_SELECTION;
             out.relative_to = Text::borrowed(name);
+            out.prefer = Text::borrowed(prefer.as_deref().unwrap_or_default());
             SpecStorage::default()
         }
         Content::HostDocument { relative_to, key } => {

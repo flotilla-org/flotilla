@@ -37,8 +37,7 @@ use crate::{
     state::{ControllerState, ControllerTab, EntityActivation, LevelOffers, RevisionEvaluation, KEY_SUBJECT_STATE},
     stream::{self, SidebarDelta, SubscriptionId, UnknownSubscription},
     suggested_layout::{
-        AgentOpensAs, Content, Facet, PrimarySlot, RebindPolicy, Slot, SlotResolution, SuggestedLayout, ViewSpec,
-        PRIMARY_SLOT,
+        AgentOpensAs, Content, Facet, PrimarySlot, RebindPolicy, Slot, SlotResolution, SuggestedLayout, ViewSpec, PRIMARY_SLOT,
     },
     target_resolution::{PortableResolution, SavedResolution},
     template_config::{parse_template_config_kdl, TemplateConfigCatalog},
@@ -1030,8 +1029,9 @@ impl Sidebar {
         if self.state.workspace_template(template, &self.state.entity_facts(&subject)).is_none() {
             return Err(format!("no workspace template is for {template:?}"));
         }
+        let (open, _) = self.observed_order();
         if let Some((&workspace, entry)) = self.workspaces.iter_mut().find(|(_, entry)| entry.record.subject() == Some(&subject)) {
-            if entry.record.life.get().kept != Some(true) {
+            if open.contains(&workspace) {
                 return Ok(vec![HostEffect::ShowWorkspace { workspace }]);
             }
             entry.record.life.follow(&mut self.clock, |life| life.kept = Some(false));
@@ -1796,8 +1796,9 @@ impl Sidebar {
                 })
                 .collect()
         };
-        // No provider publishes what a template workspace was opened on.
-        for (_, entry) in self.workspaces.iter().filter(|(id, _)| open.contains(id)) {
+        // No provider publishes what a template workspace was opened on. A
+        // host restarting builds its Views before it says which are open.
+        for entry in self.workspaces.values().filter(|entry| entry.record.life.get().kept != Some(true)) {
             let unpublished = |subject: &&EntityRef| subject.provider == LOCAL_PROVIDER && !self.managed.has_published(subject);
             entities.extend(entry.record.subject().filter(unpublished).cloned());
         }
@@ -2062,7 +2063,12 @@ impl Sidebar {
 
     /// The slot that last set variable `name`, or the first that could, and
     /// what the variable holds. Allocates nothing.
-    fn variable_set<'a>(&'a self, workspace: WorkspaceId, entry: &'a WorkspaceEntry, name: &str) -> Option<(&'a str, Option<&'a Selected>)> {
+    fn variable_set<'a>(
+        &'a self,
+        workspace: WorkspaceId,
+        entry: &'a WorkspaceEntry,
+        name: &str,
+    ) -> Option<(&'a str, Option<&'a Selected>)> {
         let mut last: Option<(u64, &str, &str)> = None;
         for (slot, output) in entry.setters(name) {
             let at = self.following.set_at(workspace, slot, output).unwrap_or(0);
@@ -2085,7 +2091,9 @@ impl Sidebar {
     pub fn choosing_slot(&self, workspace: WorkspaceId) -> Option<String> {
         let entry = self.workspaces.get(&workspace)?;
         let slots = entry.record.slots.get();
-        let sets = |key: &str| [&entry.template_variables, &slots.variables].into_iter().any(|set| set.values().any(|v| v.set_by.contains_key(key)));
+        let sets = |key: &str| {
+            [&entry.template_variables, &slots.variables].into_iter().any(|set| set.values().any(|v| v.set_by.contains_key(key)))
+        };
         slots.slots().into_iter().map(|slot| slot.key).find(|key| sets(key))
     }
 

@@ -608,6 +608,7 @@ uishell_store_spec_from_core(Arena *arena, WheelhouseViewSpec *s)
   spec.agent_host = uishell_sidebar_string(s->agent_host);
   spec.relative_to = uishell_sidebar_string(s->relative_to);
   spec.document_key = uishell_sidebar_string(s->document_key);
+  spec.prefer = uishell_sidebar_string(s->prefer);
   spec.text = uishell_sidebar_string(s->text);
   return spec;
 }
@@ -640,6 +641,7 @@ uishell_store_core_spec(UIShell_ViewSpec *spec)
   s.agent_transport = uishell_sidebar_text(spec->agent_transport);
   s.agent_host = uishell_sidebar_text(spec->agent_host);
   s.relative_to = uishell_sidebar_text(spec->relative_to);
+  s.prefer = uishell_sidebar_text(spec->prefer);
   s.document_key = uishell_sidebar_text(spec->document_key);
   s.text = uishell_sidebar_text(spec->text);
   return s;
@@ -660,7 +662,7 @@ uishell_store_spec_match(UIShell_ViewSpec *a, UIShell_ViewSpec *b)
           str8_match(a->cleat_session, b->cleat_session, 0) && str8_match(a->agent_thread, b->agent_thread, 0) &&
           str8_match(a->agent_transport, b->agent_transport, 0) && str8_match(a->agent_host, b->agent_host, 0) &&
           str8_match(a->relative_to, b->relative_to, 0) && str8_match(a->document_key, b->document_key, 0) &&
-          str8_match(a->text, b->text, 0));
+          str8_match(a->prefer, b->prefer, 0) && str8_match(a->text, b->text, 0));
 }
 
 internal U64
@@ -693,6 +695,7 @@ uishell_store_spec_hash(U64 hash, UIShell_ViewSpec *spec)
     hash = uishell_store_hash_text(hash, spec->relative_to);
     hash = uishell_store_hash_text(hash, spec->document_key);
   }
+  if(spec->prefer.size) { hash = uishell_store_hash_text(hash, spec->prefer); }
   if(spec->text.size) { hash = uishell_store_hash_text(hash, spec->text); }
   return hash*33 + spec->has_cwd;
 }
@@ -1471,7 +1474,7 @@ uishell_store_noted(WheelhouseWorkspaceArrangement *a, U32 kind, String8 key)
 // (`current`), else a new one from its slot's spec, with this device's
 // settings for it (`device`).
 internal CFG_Node *
-uishell_store_tab_view(Arena *arena, CFG_Node *owner, CFG_Node *device, WheelhouseWorkspaceArrangement *stored, WheelhouseSlots *slots,
+uishell_store_tab_view(Arena *arena, UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *device, WheelhouseWorkspaceArrangement *stored, WheelhouseSlots *slots,
                        UIShell_StoreDoc *current, String8 key)
 {
   B32 gone = uishell_store_noted(stored, WHEELHOUSE_NOTE_GONE, key);
@@ -1484,7 +1487,15 @@ uishell_store_tab_view(Arena *arena, CFG_Node *owner, CFG_Node *device, Wheelhou
   {
     UIShell_ViewSpec spec = {0};
     if(known) { spec = uishell_store_spec_from_core(arena, &slot.spec); }
+    // A Facet that is a page already is made as one, as this device's
+    // settings for it are a page's; its first plan finds it shown.
+    WheelhouseSlotContent *plan = known && spec.content == WHEELHOUSE_SLOT_FACET ?
+      UIShell_StoreCall(state, wheelhouse_slot_plan(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(owner)),
+                                                    uishell_sidebar_text(key), (WheelhouseText){0}, 0)) : 0;
+    if(plan && plan->state == WHEELHOUSE_CONTENT_UPDATING && plan->recipe.content == WHEELHOUSE_SLOT_URL)
+    { spec = uishell_store_spec_from_core(arena, &plan->recipe); }
     view = uishell_store_view_from_spec(owner, key, known ? &spec : 0);
+    if(plan) { wheelhouse_slot_plan_free(plan); }
     // This device's part of its logical settings (a daemon session the core
     // hasn't saved, the daemon hosting it). Its Presentation State is its
     // owner's (rd_view_presentation_from_view).
@@ -1515,7 +1526,7 @@ uishell_store_tab_view(Arena *arena, CFG_Node *owner, CFG_Node *device, Wheelhou
 // told their home (`dock_home`). A live dock the document no longer has is
 // emptied. Returns them all, `main` first, to set together.
 internal U64
-uishell_store_follow_docks(Arena *arena, CFG_Node *owner, UIShell_WorkspaceId id, CFG_Node *device, WheelhouseWorkspaceArrangement *stored,
+uishell_store_follow_docks(Arena *arena, UIShell_SidebarState *state, CFG_Node *owner, UIShell_WorkspaceId id, CFG_Node *device, WheelhouseWorkspaceArrangement *stored,
                            WheelhouseSlots *slots, UIShell_StoreDoc *current, UIShell_DocShape *shape, U64 *root_of,
                            RD_Arrangement *main, RD_Arrangement ***out)
 {
@@ -1574,7 +1585,7 @@ uishell_store_follow_docks(Arena *arena, CFG_Node *owner, UIShell_WorkspaceId id
         RD_ViewAddress prev = rd_nil_view_address, selected = rd_nil_view_address;
         for(U64 t = 0; t < src->tab_count; t++)
         {
-          CFG_Node *view = uishell_store_tab_view(arena, owner, device, stored, slots, current, uishell_sidebar_string(src->tabs[t]));
+          CFG_Node *view = uishell_store_tab_view(arena, state, owner, device, stored, slots, current, uishell_sidebar_string(src->tabs[t]));
           RD_ViewAddress address = rd_view_address_from_cfg(view);
           rd_arrangement_insert_tab(a, address, wanted, prev, 0);
           if(t == src->selected) { selected = address; }
@@ -1728,7 +1739,7 @@ uishell_store_follow(UIShell_SidebarState *state, CFG_Node *owner, UIShell_Works
       for(U64 t = 0; t < src->tab_count; t++)
       {
         String8 key = uishell_sidebar_string(src->tabs[t]);
-        CFG_Node *view = uishell_store_tab_view(arena, owner, device, stored, slots, &current, key);
+        CFG_Node *view = uishell_store_tab_view(arena, state, owner, device, stored, slots, &current, key);
         RD_ViewAddress address = rd_view_address_from_cfg(view);
         rd_arrangement_insert_tab(a, address, wanted, prev, 0);
         if(t == src->selected) { selected = address; }
@@ -1759,7 +1770,7 @@ uishell_store_follow(UIShell_SidebarState *state, CFG_Node *owner, UIShell_Works
     // The main panels and the docks are set together, so a View the document
     // moved between them is kept.
     RD_Arrangement **trees = 0;
-    U64 tree_count = uishell_store_follow_docks(arena, owner, id, device, stored, slots, &current, &shape, root_of, a, &trees);
+    U64 tree_count = uishell_store_follow_docks(arena, state, owner, id, device, stored, slots, &current, &shape, root_of, a, &trees);
     rd_arrangements_set(trees, tree_count);
     // A kept previous instance whose Slot the document no longer tabs goes.
     for(CFG_NodePtrNode *p = restored.first; p; p = p->next)
@@ -2111,12 +2122,12 @@ uishell_store_plan_owner(UIShell_SidebarState *state, CFG_Node *owner)
     String8 applied = push_str8_copy(arena, uishell_store_setting(view, str8_lit("applied")));
     String8 facet = str8_zero(), facets = str8_zero(), label = str8_zero();
     uishell_store_facets(arena, state, workspace, key, &facet, &facets, &label);
-    // A View that follows a selection is named by the item it shows. Saved
-    // Views come back without either.
+    // A View that follows a selection is named by the item it shows. Which
+    // Slot it follows is the one that set the variable last.
     WheelhouseFollowed followed = {0};
     if(wheelhouse_followed(state->core, workspace, uishell_sidebar_text(key), &followed))
     {
-      if(!uishell_store_setting(view, str8_lit("follows")).size) { uishell_store_set_setting(view, str8_lit("follows"), uishell_sidebar_string(followed.of)); }
+      if(!str8_match(uishell_store_setting(view, str8_lit("follows")), uishell_sidebar_string(followed.of), 0)) { uishell_store_set_setting(view, str8_lit("follows"), uishell_sidebar_string(followed.of)); }
       label = push_str8_copy(arena, uishell_sidebar_string(followed.title));
     }
     String8 shown_facet = uishell_store_setting(view, str8_lit("facet"));

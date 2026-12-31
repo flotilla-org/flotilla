@@ -8,7 +8,7 @@ mod served;
 
 use std::time::Duration;
 
-use binnacle_core::{Action, Viewport};
+use binnacle_core::{Action, Axis, Viewport};
 use binnacle_described::Schema;
 use binnacle_testkit::fake_tables::{FakeTable, Step};
 use rigging_alloc::allocations;
@@ -75,6 +75,29 @@ fn a_busy_frames_cost_does_not_grow() {
     // cost one more than another; it never climbs.
     let (first, last) = busy.split_at(busy.len() / 2);
     assert!(last.iter().max() <= first.iter().max(), "a busy frame's cost grew: {busy:?}");
+}
+
+#[test]
+fn a_table_narrowed_by_an_unchanged_variable_costs_an_idle_frame_nothing() {
+    let fake = server(convoys().with_rows(vec![convoy("a", "Running", ""), convoy("b", "Landing", "")]));
+    let url = format!("{}/tables/convoys?namespace=flotilla&scope=status.phase+==+bind.phase", fake.url().unwrap());
+    let mut host = Host::open_link(&ServedLink::parse(&url).unwrap());
+    let narrowed = |host: &mut Host, phase| {
+        host.table.bind(|_| Some(phase));
+        frame(host);
+    };
+    host.until("the row of the first", |host| {
+        narrowed(host, "Running");
+        host.grid.snapshot().count(Axis::Rows) == 1
+    });
+    host.settled(&fake);
+    for _ in 0..3 {
+        narrowed(&mut host, "Running");
+    }
+    let idle: Vec<u64> = (0..200).map(|_| allocations(|| narrowed(&mut host, "Running"))).collect();
+    let busy = allocations(|| host.table.bind(|_| Some("Landing")));
+    eprintln!("a narrowed table: idle frames {:?} allocations each, a changed variable {busy}", idle.iter().max());
+    assert!(idle.iter().all(|&n| n == 0) && busy > 0, "{idle:?}, {busy}");
 }
 
 /// What a list's page, the buttons under its item and a summary of it read

@@ -1,7 +1,7 @@
 //! A workspace's variables as it saves them
 //! (docs/core/sidebar-design/following-panels.md). What one holds is the
 //! device's and is never here.
-use std::{borrow::Cow, collections::BTreeMap, ops::Range};
+use std::{borrow::Cow, collections::BTreeMap, iter, ops::Range};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -35,31 +35,73 @@ impl VariableType {
     }
 }
 
-/// Every `bind.<name>` in `clause`, a condition as tables take one, that is
-/// not within a text or a quoted field.
-fn bindings(clause: &str) -> Vec<(Range<usize>, &str)> {
-    const PREFIX: &str = "bind.";
-    let named = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-';
-    let mut found = Vec::new();
+/// The characters of `clause`, a condition as tables take one, that are not
+/// within a text or a quoted field.
+fn unquoted(clause: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     let mut quote = None;
-    let mut before = ' ';
     let mut chars = clause.char_indices();
-    while let Some((at, c)) = chars.next() {
+    iter::from_fn(move || loop {
+        let (at, c) = chars.next()?;
         match quote {
             Some(_) if c == '\\' => drop(chars.next()),
             Some(open) if c == open => quote = None,
             Some(_) => {}
             None if matches!(c, '"' | '\'' | '`') => quote = Some(c),
-            None if clause[at..].starts_with(PREFIX) && !named(before) && before != '.' && !before.is_ascii_uppercase() => {
-                let name = &clause[at + PREFIX.len()..];
-                let name = &name[..name.find(|c| !named(c)).unwrap_or(name.len())];
-                found.push((at..at + PREFIX.len() + name.len(), name));
-            }
-            None => {}
+            None => return Some((at, c)),
         }
-        before = c;
+    })
+}
+
+/// Every `bind.<name>` in `clause`.
+fn bindings(clause: &str) -> Vec<(Range<usize>, &str)> {
+    const PREFIX: &str = "bind.";
+    let named = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-';
+    let mut found = Vec::new();
+    for (at, _) in unquoted(clause) {
+        let within = clause[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        if let Some(name) = clause[at..].strip_prefix(PREFIX).filter(|_| !within) {
+            let name = &name[..name.find(|c| !named(c)).unwrap_or(name.len())];
+            found.push((at..at + PREFIX.len() + name.len(), name));
+        }
     }
     found
+}
+
+/// The conditions `clause` joins with `&&`, so that one naming a variable
+/// that holds nothing leaves the others in force. Each is spelt as a server
+/// takes it alone: without parentheses around all of it.
+pub fn conjuncts(clause: &str) -> Vec<&str> {
+    parted(clause).into_iter().map(unwrapped).collect()
+}
+
+fn unwrapped(condition: &str) -> &str {
+    let mut depth = 0;
+    let close = unquoted(condition).find(|&(_, c)| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        depth == 0
+    });
+    match close {
+        Some((at, ')')) if at + 1 == condition.len() => unwrapped(condition[1..at].trim()),
+        _ => condition,
+    }
+}
+
+fn parted(clause: &str) -> Vec<&str> {
+    let (mut parts, mut from, mut depth) = (Vec::new(), 0, 0);
+    for (at, c) in unquoted(clause) {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '|' if depth == 0 => return vec![clause.trim()],
+            '&' if depth == 0 && clause[at..].starts_with("&&") => {
+                parts.push(clause[from..at].trim());
+                from = at + 2;
+            }
+            _ => {}
+        }
+    }
+    parts.push(clause[from..].trim());
+    parts
 }
 
 /// The variables `clause` names as `bind.<name>`.
@@ -134,4 +176,25 @@ fn convert_spec(spec: Option<&mut Value>, followed: &mut Vec<String>) {
         followed.len() - 1
     });
     *content = json!({"Variable": {"name": name_at(at), "prefer": CONVERSATION_FACET}});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clause_names_variables_outside_its_texts() {
+        let clause = r#"home == bind.harbour && title != "bind.boat \" bind.boat" && `bind.x` == x.bind.y && !(a == bind.b-2)"#;
+        assert_eq!(bound(clause).collect::<Vec<_>>(), ["harbour", "b-2"]);
+        let value = |name: &str| (name == "harbour").then_some(r#"le"ith"#);
+        assert_eq!(bind("home == bind.harbour", value).as_deref(), Some(r#"home == "le\"ith""#));
+        assert_eq!(bind("home == bind.boat", value), None);
+    }
+
+    #[test]
+    fn a_clause_parts_where_each_condition_must_hold() {
+        assert_eq!(conjuncts(r#"a == "x && y" && (b || c && d) && e in ["f"]"#), [r#"a == "x && y""#, "b || c && d", r#"e in ["f"]"#]);
+        assert_eq!(conjuncts("a && b || c"), ["a && b || c"]);
+        assert_eq!(conjuncts("(a || b) && !(c || d)"), ["a || b", "!(c || d)"]);
+    }
 }

@@ -508,11 +508,7 @@ pub fn template_slots(subject: &EntityRef, slots: &[TemplateSlot], facts: &FactM
             };
             Slot {
                 key: slot.key(),
-                spec: ViewSpec {
-                    content,
-                    presentation: slot.presentation.clone(),
-                    role: slot.role.clone(),
-                },
+                spec: ViewSpec { content, presentation: slot.presentation.clone(), role: slot.role.clone() },
                 rebind: RebindPolicy::Replace,
                 resolution,
             }
@@ -672,7 +668,13 @@ fn parse_slot(node: &KdlNode) -> Result<TemplateSlot, TemplateConfigError> {
         if let Some(child) = children.first() {
             return Err(invalid(format!("template slot {name} shows a variable and takes no {}", child.name().value())));
         }
-        return Ok(TemplateSlot { name, role, presentation, recipe: RecipeTemplate::Variable { name: shown, prefer: text("prefer")? }, sets });
+        return Ok(TemplateSlot {
+            name,
+            role,
+            presentation,
+            recipe: RecipeTemplate::Variable { name: shown, prefer: text("prefer")? },
+            sets,
+        });
     }
     if text("prefer")?.is_some() {
         return Err(invalid(format!("template slot {name} takes prefer only with show")));

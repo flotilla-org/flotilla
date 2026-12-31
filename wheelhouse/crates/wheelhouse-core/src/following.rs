@@ -48,9 +48,9 @@ impl Selected {
     /// The first thing it is about that opens, and the Facet to show: the one
     /// its reader prefers where it has that, else what it opens on.
     pub fn opens<'a>(&'a self, managed: &ManagedContent, prefer: Option<&'a str>) -> Option<(&'a EntityRef, &'a str)> {
-        self.about.iter().find_map(|entity| {
-            prefer.into_iter().chain([PRIMARY_SLOT]).find(|slot| managed.ready(entity, slot)).map(|slot| (entity, slot))
-        })
+        self.about
+            .iter()
+            .find_map(|entity| prefer.into_iter().chain([PRIMARY_SLOT]).find(|slot| managed.ready(entity, slot)).map(|slot| (entity, slot)))
     }
 
     pub(crate) fn source(&self, managed: &ManagedContent, prefer: Option<&str>) -> SlotSource {

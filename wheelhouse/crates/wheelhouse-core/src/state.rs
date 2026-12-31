@@ -2461,9 +2461,11 @@ impl ControllerState {
             let live = match state {
                 PresentationState::Live { workspace_id, .. } => {
                     let of_template = LiveWorkspace { subject: self.template_workspaces.contains(workspace_id), subject_ended: false };
-                    Some(subjects.get(workspace_id).map_or(of_template, |subject| {
-                        LiveWorkspace { subject: true, subject_ended: self.subject_ended(subject) }
-                    }))
+                    Some(
+                        subjects
+                            .get(workspace_id)
+                            .map_or(of_template, |subject| LiveWorkspace { subject: true, subject_ended: self.subject_ended(subject) }),
+                    )
                 }
                 _ => None,
             };

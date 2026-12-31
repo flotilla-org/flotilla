@@ -68,9 +68,9 @@ struct UIShell_SidebarNode
   uint32_t revealed;
   uint32_t open_line;
   // The link of the table whose rows a section lists in place of nodes, and
-  // what choosing one opens (WHEELHOUSE_OPENS_*).
+  // the workspace template choosing one opens.
   WheelhouseText table;
-  uint32_t opens;
+  WheelhouseText opens;
 };
 
 // What a click asks of the core: an intent on a node's key or entity
@@ -1104,10 +1104,10 @@ internal WheelhouseTable *uishell_section_table(String8 link);
 global U64 uishell_section_table_canned;
 internal WheelhouseTableLine *uishell_section_table_lines(Arena *arena, String8 link, U64 first, U64 room, U64 *count);
 internal U64 uishell_section_table_total(String8 link);
-internal void uishell_section_table_open(CFG_Node *window, U32 opens, String8 address);
+internal void uishell_section_table_open(CFG_Node *window, String8 opens, String8 address);
 
-// Inboxes (uishell_inbox.c).
-internal void uishell_inbox_open_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label);
+// Someone else's inbox (uishell_template.c).
+internal void uishell_template_open_inbox_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label);
 
 // Ask the core for an intent: 1 when it accepts it. Its effects are queued
 // for uishell_sidebar_effects, and what it changed arrives by the stream. No
@@ -2082,7 +2082,9 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
     // A lifecycle intent's (uishell_workspace_lifecycle.c); they need no
     // completion.
     if(effect.kind == WHEELHOUSE_EFFECT_OPEN_WORKSPACE)
-    { uishell_workspace_open(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id), uishell_sidebar_string(effect.name)); continue; }
+    { uishell_workspace_open(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id), uishell_sidebar_string(effect.name), effect.arranged); continue; }
+    if(effect.kind == WHEELHOUSE_EFFECT_REOPEN_WORKSPACE)
+    { uishell_workspace_reopen(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id)); continue; }
     if(effect.kind == WHEELHOUSE_EFFECT_CLOSE_WORKSPACE)
     { uishell_workspace_close_node(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id), effect.kept); continue; }
     if(effect.kind == WHEELHOUSE_EFFECT_SHOW_WORKSPACE)
@@ -4114,7 +4116,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   // consumed after all Views finish rendering, including later pinned areas.
   UIShell_SidebarIntent action = {0};
   // What choosing a table section or a row of it opens, and which row.
-  U32 opened = WHEELHOUSE_OPENS_NONE;
+  WheelhouseText opened = {0};
   String8 opened_row = {0};
   Temp scratch = scratch_begin(0, 0);
   F32 em = ui_top_font_size(), row_height = uishell_sidebar_row_height();
@@ -4512,7 +4514,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         // A table section's opens what it lists, and its indicator collapses it.
         if(list_sig.clicked == sel && !rd_drag_is_active())
         {
-          if(section_node->opens != WHEELHOUSE_OPENS_NONE) { opened = section_node->opens; }
+          if(section_node->opens.len) { opened = section_node->opens; }
           else { toggle = 1; }
         }
         else if(list_sig.clicked < tl->count && !rd_drag_is_active()) { uishell_sidebar_header_select(tabs.panel, tabs.v[list_sig.clicked]); }
@@ -5331,7 +5333,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   }
   state->placement_region = str8_zero();
   scratch_end(scratch);
-  uishell_section_table_open(split->owner_cfg, opened, opened_row);
+  uishell_section_table_open(split->owner_cfg, uishell_sidebar_string(opened), opened_row);
   // Intents go after the rows are built, before topology mutations.
   if(state->core != 0)
   {

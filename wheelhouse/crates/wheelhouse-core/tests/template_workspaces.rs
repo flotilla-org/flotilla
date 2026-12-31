@@ -68,7 +68,9 @@ fn shown(sidebar: &mut Sidebar, key: &str) -> Option<String> {
 fn tabs(sidebar: &Sidebar) -> Vec<(f64, Vec<String>)> {
     fn doc(doc: &ArrangementDoc) -> Vec<(f64, Vec<String>)> {
         let panels = doc.panels().into_iter();
-        panels.filter_map(|panel| if let PanelNode::Tabs { tabs, .. } = &panel.node { Some((panel.weight, tabs.clone())) } else { None }).collect()
+        panels
+            .filter_map(|panel| if let PanelNode::Tabs { tabs, .. } = &panel.node { Some((panel.weight, tabs.clone())) } else { None })
+            .collect()
     }
     doc(&sidebar.arrangement(worker()).unwrap().doc)
 }
@@ -138,7 +140,8 @@ fn a_changed_template_reaches_an_open_workspace_under_its_edits() {
 fn a_closed_template_workspace_opens_again_as_it_was_left() {
     let mut sidebar = opened(HARBOURS);
     let row = |node: &PlacementNode| node.close;
-    let closes: Vec<_> = common::nodes(&sidebar.snapshot().surface).into_iter().filter(|node| node.entity.kind == ".workspace").map(row).collect();
+    let closes: Vec<_> =
+        common::nodes(&sidebar.snapshot().surface).into_iter().filter(|node| node.entity.kind == ".workspace").map(row).collect();
     assert_eq!(closes, [Some(CloseKind::Detach)], "one row, whose close keeps it");
     sidebar.remove_slot(worker(), "t:boats").unwrap();
     let left = tabs(&sidebar);

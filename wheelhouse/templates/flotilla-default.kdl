@@ -186,7 +186,7 @@ workspace kind="inbox" name="Inbox" {
     };
   }
 }
-workspace kind="inbox-of" {
+workspace kind="inbox-of" name="Inbox" {
   slot "list" kind="table" link="flotilla:/tables/inbox?namespace=flotilla&rows=list&sort=-state,-at&tab=state%3AWaiting%3Awaiting&tab=state%3ASet%20aside%3Aset%20aside&tab=state%3AEverything%3A" scope="to == {id}" { sets "message" from="row"; }
   slot "item" show="message" prefer="conversation"
   layout "beside" {
