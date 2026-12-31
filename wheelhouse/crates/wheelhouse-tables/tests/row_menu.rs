@@ -4,13 +4,15 @@ mod support;
 
 use std::time::Duration;
 
+use binnacle_core::Grid;
 use binnacle_described::{Event, VerbRequest};
+use binnacle_format::Timestamp;
 use serde_json::{json, Value as Json};
 use support::*;
 use wheelhouse_core::item_actions::MenuAction;
 use wheelhouse_core::presentation::VerbRun;
 use wheelhouse_core::{EntityRef, Sidebar};
-use wheelhouse_tables::{Act, Ask, Came, Provider, Reads, RowMenu, Slot};
+use wheelhouse_tables::{Act, Ask, Came, Ended, Link, Metrics, Owner, Provider, Reads, RowMenu, Slot, Subject, Table};
 
 /// A fleet with convoys, and berths, a kind nothing in Wheelhouse names.
 struct Fleet {
@@ -70,13 +72,13 @@ impl Fleet {
         let entity = self.entity(kind, label);
         self.provider.read_verbs();
         let mut menu = RowMenu::open(&self.sidebar, &entity);
-        menu.read(&self.sidebar, Some(&self.provider));
+        menu.read(&self.sidebar, Owner::Fleet(Some(&self.provider)));
         if !menu.wait().is_empty() {
             assert!(menu.acts().is_empty());
             self.turn();
             serve_verbs(&mut self.provider, &self.asked);
             self.turn();
-            assert!(menu.read(&self.sidebar, Some(&self.provider)));
+            assert!(menu.read(&self.sidebar, Owner::Fleet(Some(&self.provider))));
         }
         assert_eq!(menu.wait(), "");
         menu
@@ -168,7 +170,7 @@ fn no_menu_no_catalogue() {
     fleet.provider.read_verbs();
     fleet.turn();
     assert_eq!(watches(&fleet.asked), 2);
-    menu.read(&fleet.sidebar, Some(&fleet.provider));
+    menu.read(&fleet.sidebar, Owner::Fleet(Some(&fleet.provider)));
     assert_eq!((labels(&menu), menu.wait()), (vec!["Open", "Open in split"], "Reading what can be done…"));
     let asked = std::mem::take(&mut fleet.asked);
     serve_verbs(&mut fleet.provider, &asked);
@@ -191,8 +193,8 @@ fn a_kind_nothing_here_names_has_its_own_verbs() {
     let mut open = free;
     let (slot, _) = fleet.run(&open, "Dredge", &[]).map(|(slot, run)| (slot, run.name)).unwrap();
     assert!(slot > 0);
-    assert!(open.read(&fleet.sidebar, Some(&fleet.provider)), "its row waits for it");
-    assert!(!open.read(&fleet.sidebar, Some(&fleet.provider)));
+    assert!(open.read(&fleet.sidebar, Owner::Fleet(Some(&fleet.provider))), "its row waits for it");
+    assert!(!open.read(&fleet.sidebar, Owner::Fleet(Some(&fleet.provider))));
 }
 
 #[test]
@@ -257,5 +259,174 @@ fn a_refusal_outlives_its_row() {
             fleet.sidebar.complete(1, Err("silted up".into()));
         }
         assert_eq!(errors(&fleet), ["silted up"], "answered first: {answered_first}");
+    }
+}
+
+/// A table a section lists, served by the test, whose rows are of `kind`.
+struct Listed {
+    table: Table,
+    grid: Grid,
+    sidebar: Sidebar,
+    kind: &'static str,
+    now: Duration,
+    asked: Vec<(Slot, Ask)>,
+}
+
+const WINDOW: u64 = 7;
+
+/// A row about a convoy, whose verbs are not its own.
+fn listed(kind: &str, name: &str, state: &str) -> Json {
+    json!({"address": format!("{kind}:{name}"), "caption": format!("About {name}"), "state": state, "convoy": "project:p/convoy:c"})
+}
+
+impl Listed {
+    fn new(kind: &'static str, verbs: Vec<Json>, params: Vec<Json>, rows: Vec<Json>) -> Listed {
+        let link = Link::read("/tables/listed?rows=list", None).unwrap();
+        let (table, grid) = Table::open_described(&link, Metrics { line: 20.0, digit: 8.0 }, 0, random);
+        let mut listed = Listed { table, grid, sidebar: Sidebar::new(TEMPLATE).unwrap(), kind, now: Duration::ZERO, asked: vec![] };
+        listed.turn();
+        let field = |name: &str, roles: &[&str]| json!({"name": name, "type": "string", "roles": roles});
+        let schema = json!({
+            "fields": [field("address", &[]), field("caption", &["caption"]), field("state", &[]), field("convoy", &[])],
+            "primaryKey": ["address"],
+            "subject": {"kind": kind, "field": "address"},
+            "about": [{"kind": "convoy", "field": "convoy"}],
+        });
+        let asked = std::mem::take(&mut listed.asked);
+        give(&mut listed.table, watch_of(&asked, "listed"), opened(schema, rows));
+        give_verbs(&mut listed.table, &asked, verbs, params);
+        listed.turn();
+        listed
+    }
+
+    fn turn(&mut self) {
+        self.now += Duration::from_millis(16);
+        self.table.tick(&mut self.grid, self.now, Timestamp::from_unix_nanos(0));
+        self.table.pump(&mut self.grid, |_| ());
+        self.asked.extend(asks(&mut self.table));
+    }
+
+    fn menu(&self, name: &str) -> RowMenu {
+        let subject = Subject { kind: self.kind.into(), address: format!("{}:{name}", self.kind) };
+        let mut menu = RowMenu::open_in_table(subject, true);
+        assert!(menu.read(&self.sidebar, Owner::Table(Some(&self.table))));
+        menu
+    }
+
+    fn run(&mut self, menu: &RowMenu, label: &str, given: &[&str]) -> Result<(), String> {
+        let drafts = given.iter().map(|_| "words".to_owned()).collect();
+        menu.run_in_table(&mut self.table, &mut self.grid, WINDOW, act(menu, label), given, drafts)?;
+        self.turn();
+        Ok(())
+    }
+
+    /// Answers the one run sent since the last.
+    fn answer(&mut self, outcome: Json) -> VerbRequest {
+        let (slot, run) = verb_run(std::mem::take(&mut self.asked));
+        let mut whole = json!({"subject": run.subjects[0]});
+        whole.as_object_mut().unwrap().extend(outcome.as_object().unwrap().clone());
+        let body = json!({"invocation": run.invocation, "outcomes": [whole]}).to_string().into_bytes();
+        self.table.receive(slot, Came::Event(Event::Answered { invocation: run.invocation.clone(), status: 200, body }));
+        self.turn();
+        run
+    }
+
+    fn says(&mut self, name: &str) -> String {
+        let address = format!("{}:{name}", self.kind);
+        format!("{:?}", self.table.acting_on(&mut self.grid, &address))
+    }
+
+    fn refusals(&mut self) -> Vec<(u64, String, String)> {
+        let count = self.table.read_refusals(&mut self.grid);
+        let read = |at| self.table.refusal(&mut self.grid, at).map(|r| (r.position, r.address.to_owned(), r.why.to_owned()));
+        (0..count).map_while(read).collect()
+    }
+
+    fn leave(&mut self, name: &str) {
+        let gone = message(json!({"type": "delete", "key": [format!("{}:{name}", self.kind)]}));
+        let watch = 0;
+        give(&mut self.table, watch, vec![gone]);
+        self.turn();
+    }
+}
+
+fn letters(rows: Vec<Json>) -> Listed {
+    let verbs = vec![
+        verb("letter.reply", "Reply", "write", json!({"person_when": [".state == waiting"]})),
+        verb("letter.file", "File", "write", json!({})),
+        verb("letter.resend", "Resend", "write", json!({"when": [".state == lost"]})),
+        verb("letter.sort", "Sort", "write", json!({"unlisted": true})),
+        verb("convoy.abandon", "Abandon", "destructive", json!({})),
+    ];
+    Listed::new("letter", verbs, vec![param("letter.reply", "words", "What to say", "text")], rows)
+}
+
+#[test]
+fn a_tables_row_has_its_own_verbs_and_not_those_of_what_it_is_about() {
+    let mut list = letters(vec![listed("letter", "a", "waiting"), listed("letter", "b", "lost")]);
+    assert_eq!(labels(&list.menu("a")), ["Open", "File", "Reply…"]);
+    assert_eq!(labels(&list.menu("b")), ["Open", "File", "Resend"]);
+    assert_eq!(list.table.selected_row(), None, "reading them selects nothing");
+    let kinds: Vec<_> = list.table.lines(0..9).iter().map(|line| line.kind.clone()).collect();
+    assert_eq!(kinds, ["letter", "letter"]);
+    // Another table, of something else.
+    let moorings = Listed::new("mooring", vec![verb("mooring.slip", "Slip", "write", json!({}))], vec![], vec![listed("mooring", "a", "")]);
+    assert_eq!(labels(&moorings.menu("a")), ["Open", "Slip"]);
+    let mut unopened = RowMenu::open_in_table(Subject { kind: "mooring".into(), address: "mooring:a".into() }, false);
+    unopened.read(&moorings.sidebar, Owner::Table(Some(&moorings.table)));
+    assert_eq!(labels(&unopened), ["Slip"], "a row whose click does nothing has no Open");
+}
+
+#[test]
+fn a_tables_row_runs_an_act_once_and_says_how_it_goes() {
+    let mut list = letters(vec![listed("letter", "a", "waiting"), listed("letter", "b", "waiting")]);
+    let menu = list.menu("b");
+    assert_eq!(list.run(&menu, "Reply…", &[" "]).unwrap_err(), "What to say is needed");
+    list.run(&menu, "Reply…", &["Heave to"]).unwrap();
+    assert!(list.run(&menu, "Reply…", &["Heave to"]).is_err(), "asked twice, it is sent once");
+    assert_eq!((list.says("a"), list.says("b")), ("Some(Idle)".into(), "Some(Pending)".into()));
+    assert_eq!(list.table.ended(&mut list.grid, WINDOW), None);
+    let run = list.answer(json!({"status": "refused", "reason": "the ink is wet"}));
+    assert_eq!(
+        (run.name.as_str(), &run.subjects[..], json!(run.params)),
+        ("letter.reply", &["letter:b".to_owned()][..], json!({"words": "Heave to"}))
+    );
+    assert_eq!(list.refusals(), [(1, "letter:b".to_owned(), "the ink is wet".to_owned())]);
+    assert_eq!(list.table.ended(&mut list.grid, WINDOW), None, "its row says it");
+
+    list.table.clear_refusal(&mut list.grid, "letter:b");
+    assert_eq!((list.refusals(), list.says("b")), (vec![], "Some(Idle)".to_owned()));
+    assert_eq!(list.table.ended(&mut list.grid, WINDOW), None, "read, it was still not done: what was typed stays");
+
+    list.run(&menu, "Reply…", &["Heave to"]).unwrap();
+    list.answer(done());
+    assert_eq!(list.table.ended(&mut list.grid, WINDOW + 1), None, "another window's");
+    assert_eq!(list.table.ended(&mut list.grid, WINDOW), Some(Ended::Done { drafts: vec!["words".into()] }));
+    assert_eq!(list.table.ended(&mut list.grid, WINDOW), None);
+}
+
+#[test]
+fn a_tables_row_that_leaves_keeps_an_open_forms_act_and_tells_its_refusal() {
+    for answered_first in [true, false] {
+        let mut list = letters(vec![listed("letter", "a", "waiting"), listed("letter", "b", "waiting")]);
+        let mut menu = list.menu("a");
+        list.run(&menu, "Reply…", &["Aye"]).unwrap();
+        let refused = json!({"status": "refused", "reason": "too late"});
+        if answered_first {
+            list.answer(refused);
+            list.leave("a");
+        } else {
+            list.leave("a");
+            list.answer(refused);
+        }
+        let subject = Subject { kind: "letter".into(), address: "letter:a".into() };
+        assert_eq!(list.table.ended(&mut list.grid, WINDOW), Some(Ended::Refused { subject, why: "too late".into() }), "{answered_first}");
+        assert_eq!(list.refusals(), []);
+
+        assert!(menu.read(&list.sidebar, Owner::Table(Some(&list.table))));
+        assert_eq!(labels(&menu), ["Open"]);
+        let reply = menu.acts().iter().position(|act| act.verb == "letter.reply").expect("its form can stay open");
+        let refused = menu.run_in_table(&mut list.table, &mut list.grid, WINDOW, reply, &["Aye"], vec![]);
+        assert_eq!(refused.unwrap_err(), "It can't be done any more");
     }
 }

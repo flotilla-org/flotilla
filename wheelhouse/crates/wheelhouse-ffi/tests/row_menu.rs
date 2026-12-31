@@ -38,7 +38,7 @@ unsafe fn sidebar() -> *mut WheelhouseCore {
 
 unsafe fn frame(menu: *mut WheelhouseRowMenu, h: *mut WheelhouseCore, provider: *const WheelhouseTablesProvider) -> WheelhouseRowMenuView {
     let mut view = MaybeUninit::uninit();
-    assert_eq!(wheelhouse_row_menu_read(menu, h, provider, view.as_mut_ptr()), 1);
+    assert_eq!(wheelhouse_row_menu_read(menu, h, provider, 0, ptr::null_mut(), view.as_mut_ptr()), 1);
     view.assume_init()
 }
 
@@ -84,7 +84,11 @@ fn an_open_menu_allocates_only_when_something_changed() {
         assert!(busy.iter().all(|frame| *frame <= busy[0]), "it grew: {busy:?}");
 
         let mut out = VerbAnswerView { window: 0, request: 0, done: 0, why: text("") };
-        assert_eq!(wheelhouse_row_menu_run(menu, h, provider, 0, ptr::null(), 0, ptr::null(), 0, 7, &mut error), 0, "it offers no act");
+        assert_eq!(
+            wheelhouse_row_menu_run(menu, h, provider, 0, ptr::null_mut(), 0, ptr::null(), 0, ptr::null(), 0, 7, &mut error),
+            0,
+            "it offers no act"
+        );
         assert!(!error.is_null());
         wheelhouse_string_free(error);
         let none = allocations(|| (0..100).for_each(|_| assert_eq!(wheelhouse_tables_provider_answer(provider, 0, &mut out), 0)));

@@ -1906,6 +1906,40 @@ state_row(RD_WindowState *ws, char *kind, char *id)
   return node;
 }
 
+// The box of a section's row at `address` whose key starts with `id`, or nil
+// where that row isn't built.
+internal UI_Box *
+state_table_row_box(RD_WindowState *ws, char *id, char *address)
+{
+  Temp scratch = scratch_begin(0, 0);
+  ui_select_state(ws->ui);
+  String8 part = push_str8f(scratch.arena, "###%s_%s", id, address);
+  UI_Box *root = ui_root_from_state(ws->ui), *found = &ui_nil_box;
+  for(UI_Box *box = root; !ui_box_is_nil(box) && ui_box_is_nil(found); box = ui_box_rec_df_pre(box, root).next)
+  { if(!ui_box_is_nil(box->parent) && ui_key_match(box->key, ui_key_from_string(box->parent->key, part))) { found = box; } }
+  scratch_end(scratch);
+  return found;
+}
+
+// Opens the menu of a section's row by a right click on it or, `more`, by its ⋯.
+internal void
+state_table_row_menu(RD_WindowState *ws, char *address, B32 more)
+{
+  UI_Box *entry = state_table_row_box(ws, "entry", address);
+  StateCheck(!ui_box_is_nil(entry));
+  StateCheck(ui_box_is_nil(state_table_row_box(ws, "more", address)));
+  wm_stub_mouse = center_2f32(entry->rect);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  UI_Box *dots = state_table_row_box(ws, "more", address);
+  StateCheck(!ui_box_is_nil(dots));
+  if(more) { wm_stub_mouse = center_2f32(dots->rect); }
+  UI_EventKind kinds[] = {UI_EventKind_Press, UI_EventKind_Release};
+  for EachElement(i, kinds)
+  { state_event(ws, (UI_Event){.kind = kinds[i], .key = more ? WM_Key_LeftMouseButton : WM_Key_RightMouseButton, .pos = wm_stub_mouse}); }
+  StateCheck(ws->sidebar->row_menu.menu != 0 && str8_match(uishell_sidebar_string(ws->sidebar->row_menu.key), str8_cstring(address), 0));
+}
+
 internal void
 state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
 {
@@ -2038,6 +2072,83 @@ state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
   state_menu_choose(ws, "Cancel");
   MenuClosed();
 
+  //- A section that lists a table: its rows' menus have the verbs of what they
+  // list, and not those of the convoy it is about. The section is short, and
+  // scrolled.
+  {
+    MenuWaitFor(!ui_box_is_nil(state_table_row_box(ws, "entry", "message:q01")) || !ui_box_is_nil(state_table_row_box(ws, "entry", "message:q14")));
+    Rng2F32 first = {0};
+    state_inbox_rows(scratch.arena, ws, &first);
+    F32 row = dim_2f32(first).y;
+    state_scroll(ws, center_2f32(first), 5.5f*row);
+    wm_stub_focused = 1;
+    // Two rows in the middle of those in view.
+    char *all[] = {"message:q01", "message:q02", "message:q03", "message:q04", "message:q05", "message:q06", "message:q07", "message:q08",
+                   "message:q09", "message:q10", "message:q11", "message:q12", "message:q13", "message:q14"};
+    char *shown[ArrayCount(all)] = {0};
+    U64 count = 0;
+    for EachElement(i, all)
+    {
+      UI_Box *entry = state_table_row_box(ws, "entry", all[i]);
+      if(!ui_box_is_nil(entry) && entry->rect.y0 > first.y0 + row) { shown[count++] = all[i]; }
+    }
+    StateCheck(count >= 3 && count < ArrayCount(all));
+    char *asked = shown[0], *other = shown[1];
+    if(state_table_row_box(ws, "entry", asked)->rect.y0 > state_table_row_box(ws, "entry", other)->rect.y0) { Swap(char *, asked, other); }
+    CFG_ID home = ws->root_controlled_split_selected_workspace_id;
+
+    state_table_row_menu(ws, other, 1);
+    MenuShows("Open;- Answer…;Shred;");
+    // Right-aligned to its ⋯.
+    StateCheck(abs_f32(ws->ui->ctx_menu_root->rect.x1 - state_table_row_box(ws, "more", other)->rect.x1) <= 1.f);
+    state_event(ws, (UI_Event){.kind = UI_EventKind_Press, .slot = UI_EventActionSlot_Cancel, .key = WM_Key_Esc});
+    MenuClosed();
+    StateCheck(ws->root_controlled_split_selected_workspace_id == home);
+
+    // Refused, its row says why under it, and the next row is moved down.
+    state_table_row_menu(ws, asked, 0);
+    MenuShows("Open;- Answer…;Shred;");
+    state_menu_choose(ws, "Answer…");
+    MenuShows(";Cancel;Answer;");
+    StateCheck(state_menu_says(ws, "Your answer") && state_menu_says(ws, "Says what you decided") && state_menu_says(ws, "Question "));
+    state_window_frame(ws);
+    state_type(ws, "The blue one");
+    state_menu_choose(ws, "Answer");
+    MenuClosed();
+    MenuWaitFor(!ui_box_is_nil(state_box_labelled(ws, str8_lit("nobody waits for it"))));
+    state_window_frame(ws);
+    Rng2F32 said = state_box_labelled(ws, str8_lit("nobody waits for it"))->rect;
+    StateCheck(said.y0 >= state_table_row_box(ws, "entry", asked)->rect.y1 && said.y1 <= state_table_row_box(ws, "entry", other)->rect.y0);
+    // Its form has it, and what was typed.
+    state_table_row_menu(ws, asked, 1);
+    state_menu_choose(ws, "Answer…");
+    MenuShows(";Cancel;Answer;");
+    StateCheck(state_menu_says(ws, "nobody waits for it"));
+    StateCheck(str8_match(uishell_text_box_text(&ws->sidebar->row_menu.acts.boxes[0]), str8_lit("The blue one"), 0));
+    state_menu_choose(ws, "Cancel");
+    MenuClosed();
+    state_press(ws, center_2f32(state_table_row_box(ws, "said_read", asked)->rect));
+    wm_stub_focused = 1;
+    MenuWaitFor(ui_box_is_nil(state_box_labelled(ws, str8_lit("nobody waits for it"))));
+
+    // One that asks nothing runs at once.
+    state_table_row_menu(ws, asked, 0);
+    state_menu_choose(ws, "Shred");
+    MenuClosed();
+    UIShell_SectionTable *table = uishell_section_tables;
+    MenuWaitFor(wheelhouse_table_acting(table->table, uishell_sidebar_text(str8_cstring(asked)), 0) == WHEELHOUSE_ACTING_IDLE);
+    StateCheck(ui_box_is_nil(state_table_row_box(ws, "said", asked)));
+
+    // Open does what a click on the row does.
+    state_table_row_menu(ws, other, 0);
+    state_menu_choose(ws, "Open");
+    MenuClosed();
+    CFG_Node *opened = state_workspace_labelled(window, str8_lit("Inbox"));
+    StateCheck(opened != &cfg_nil_node && ws->root_controlled_split_selected_workspace_id == opened->id);
+    uishell_cmd("select_workspace", .window = window->id, .cfg = home);
+    state_window_frame(ws);
+  }
+
   //- With its fleet away the menu still opens, and what it runs is refused on
   // the row.
   state_open_subject(ws, str8_lit("convoy"), str8_cstring(going));
@@ -2050,12 +2161,32 @@ state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
   RowIs("berth", berth, WHEELHOUSE_ACTING_FAILED);
   StateCheck(state_row(ws, "berth", berth).refusal.len != 0);
 
+  // A form is open on a message that will be gone when the fleet is back.
+  {
+    ui_select_state(ws->ui);
+    Rng2F32 heading = ui_box_from_key(state_heading_key(str8_lit("inbox")))->rect;
+    Vec2F32 at = v2f32(center_2f32(heading).x, heading.y1 + dim_2f32(heading).y);
+    state_scroll(ws, at, -1000);
+    if(ui_box_is_nil(state_table_row_box(ws, "entry", "message:q14"))) { state_scroll(ws, at, 1000); }
+  }
+  wm_stub_focused = 1;
+  state_table_row_menu(ws, "message:q14", 0);
+  state_menu_choose(ws, "Answer…");
+  MenuShows(";Cancel;Answer;");
+  state_window_frame(ws);
+  state_type(ws, "Neither");
+
   //- Back, the convoy has landed: its workspace keeps its row, which can go.
   daemon = state_flotillad_start(cmd_line_string(cmdline, str8_lit("later_flotillad")), socket);
   // Its streams wait up to ten seconds between tries, which a person needn't.
   while(access((char *)socket.str, F_OK) != 0 && waitpid(daemon, 0, WNOHANG) == 0) { sleep_ms(5); }
   uishell_cmd("retry_subscriptions", .window = window->id);
   MenuWaitFor(!uishell_subscriptions.first->stale);
+  MenuWaitFor(state_menu_says(ws, "It can't be done any more"));
+  StateCheck(ui_box_is_nil(state_table_row_box(ws, "entry", "message:q14")));
+  StateCheck(str8_match(uishell_text_box_text(&ws->sidebar->row_menu.acts.boxes[0]), str8_lit("Neither"), 0));
+  state_menu_choose(ws, "Cancel");
+  MenuClosed();
   state_row_menu(ws, "convoy", going);
   MenuShows("Open;Open in split;- Remove from sidebar;");
   state_menu_choose(ws, "Remove from sidebar");
