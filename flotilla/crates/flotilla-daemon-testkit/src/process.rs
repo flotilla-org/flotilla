@@ -18,7 +18,6 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, EnvironmentId};
 use flotilla_provider_runtime::{execution_context::AccountState, CommandRunner};
 use flotilla_terminal::{
-    feed::{FindSocket, SessionFeed},
     DraftClear, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionTag, TerminalSize, TerminalSubmission,
 };
 use tokio::sync::watch;
@@ -117,12 +116,8 @@ impl TerminalPool for Pool {
         self.1.run(self.0.listing()).await
     }
 
-    async fn follow(&self, find: FindSocket) -> Option<SessionFeed> {
-        self.0.follow(find).await
-    }
-
-    async fn set_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
-        self.1.run(self.0.set_recognizer(session, harness)).await
+    async fn ensure_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
+        self.1.run(self.0.ensure_recognizer(session, harness)).await
     }
 
     async fn abandoned_draft(&self, session: &str) -> Result<Option<String>, String> {

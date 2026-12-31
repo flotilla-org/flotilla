@@ -3,7 +3,7 @@
 //! leaves the text only here, in memory: a person's half-written input is not replicated state.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -21,8 +21,6 @@ const TURN_LEAVES_COMPOSER: Duration = Duration::from_secs(1);
 pub struct ComposerDrafts {
     /// Drafts cleared by a pool that cannot keep them, and not yet typed back.
     held: Mutex<HashMap<String, Vec<String>>>,
-    /// The sessions whose pool holds drafts set aside for a turn, not typed back yet.
-    set_aside: Mutex<HashSet<String>>,
     /// Held for each session whose composer is being written: a turn sent while a draft is typed back
     /// could still read the composer as empty, and submit both.
     writing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -72,44 +70,18 @@ impl ComposerDrafts {
         }
         let submission = pool.guarded_deliver(session, text, key).await;
         if set_aside {
-            self.type_back(pool, session, TURN_LEAVES_COMPOSER).await;
+            restore_set_aside(pool, session, TURN_LEAVES_COMPOSER).await;
         }
         self.restore(pool, session).await;
         submission
     }
 
-    /// The pool holds drafts set aside for `session`.
-    pub fn is_set_aside(&self, session: &str) {
-        self.set_aside().insert(session.to_owned());
-    }
-
-    /// Type back what the pool has set aside for `session`, if it has, unless a turn is being
-    /// submitted to it, which does so itself.
+    /// Type back what the pool has set aside for `session`, unless a turn is being submitted to it,
+    /// which does so itself.
     pub async fn restore_set_aside(&self, pool: &dyn TerminalPool, session: &str) {
-        if !self.set_aside().contains(session) {
-            return;
-        }
         if let Ok(_writing) = self.writing(session).try_lock_owned() {
-            self.type_back(pool, session, Duration::ZERO).await;
+            restore_set_aside(pool, session, Duration::ZERO).await;
         }
-    }
-
-    async fn type_back(&self, pool: &dyn TerminalPool, session: &str, settle: Duration) {
-        match pool.restore_drafts(session, settle).await {
-            Ok(()) => {
-                self.set_aside().remove(session);
-                info!(%session, "composer drafts set aside for a turn typed back");
-            }
-            // Expected for as long as someone uses the composer.
-            Err(error) => {
-                self.set_aside().insert(session.to_owned());
-                debug!(%session, %error, "composer drafts not typed back; they stay set aside");
-            }
-        }
-    }
-
-    fn set_aside(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.set_aside.lock().expect("drafts set aside lock poisoned")
     }
 
     fn writing(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -153,6 +125,14 @@ impl ComposerDrafts {
                 }
             }
         }
+    }
+}
+
+async fn restore_set_aside(pool: &dyn TerminalPool, session: &str, settle: Duration) {
+    match pool.restore_drafts(session, settle).await {
+        Ok(()) => info!(%session, "composer drafts set aside for a turn typed back"),
+        // Expected for as long as someone uses the composer.
+        Err(error) => debug!(%session, %error, "composer drafts not typed back; they stay set aside"),
     }
 }
 

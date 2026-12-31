@@ -11,10 +11,8 @@ use flotilla_protocol::result_set::CleatEndpoint;
 use serde::Deserialize;
 
 use super::{
-    environment::ControlledTerminalEnvironment,
-    feed::{self, FindSocket, SessionFeed},
-    DraftClear, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSize,
-    TerminalSubmission,
+    environment::ControlledTerminalEnvironment, DraftClear, ScreenActivity, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession,
+    TerminalSessionLiveness, TerminalSessionTag, TerminalSize, TerminalSubmission,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::run;
@@ -73,6 +71,7 @@ struct SessionInfo {
     id: String,
     cwd: Option<std::path::PathBuf>,
     status: SessionStatus,
+    screen_activity: Option<ScreenActivityWire>,
     #[serde(default)]
     error: Option<String>,
     /// Where cleat keeps the session (cleat#4374's cleat change); absent from an older cleat.
@@ -97,6 +96,13 @@ enum SessionStatus {
     Detached,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScreenActivityWire {
+    Active,
+    Stable,
+}
+
 /// The shell a declared session's script runs in: `sh -c`, which reads no
 /// profile. An absolute path, because the child's declared `PATH` is searched.
 const DECLARED_SHELL: &str = "/bin/sh";
@@ -116,6 +122,10 @@ pub struct CleatTerminalPool {
     environment: ControlledTerminalEnvironment,
     endpoint_cache: tokio::sync::Mutex<Option<EndpointCache>>,
     last_recording_prune: tokio::sync::Mutex<Instant>,
+    /// The harness whose recognizer each session is known to run. Forgotten once the session is no
+    /// longer listed. A turn reads the screen by it, and inspects the session first
+    /// ([`TerminalPool::abandoned_draft`]): one lost since is set again there.
+    recognizers: std::sync::Mutex<HashMap<String, String>>,
 }
 
 struct EndpointCache {
@@ -133,6 +143,7 @@ impl CleatTerminalPool {
             environment,
             endpoint_cache: tokio::sync::Mutex::new(None),
             last_recording_prune: tokio::sync::Mutex::new(Instant::now()),
+            recognizers: Default::default(),
         }
     }
 
@@ -267,6 +278,10 @@ impl CleatTerminalPool {
         serde_json::from_str(json).map_err(|err| format!("parse session list: {err}"))
     }
 
+    fn recognizers(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.recognizers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The sessions cleat lists: one with an error has no process, and one it does not list its
     /// daemon does not have.
     async fn listed(&self) -> Result<SessionListing, String> {
@@ -284,9 +299,14 @@ impl CleatTerminalPool {
                     SessionStatus::Detached => flotilla_protocol::TerminalStatus::Disconnected,
                 },
                 working_directory: session.cwd.map(ExecutionEnvironmentPath::new),
+                screen_activity: session.screen_activity.map(|activity| match activity {
+                    ScreenActivityWire::Active => ScreenActivity::Active,
+                    ScreenActivityWire::Stable => ScreenActivity::Stable,
+                }),
                 draft_set_aside: session.draft_set_aside,
             });
         }
+        self.recognizers().retain(|session, _| listing.session(session).is_some());
         Ok(listing)
     }
 
@@ -339,6 +359,12 @@ impl CleatTerminalPool {
         run!(self.runner, &self.binary, &args, Path::new("/"))?;
         Ok(())
     }
+}
+
+/// Whether the session inspected runs `harness`'s recognizer, without an error.
+fn recognizes(inspection: &serde_json::Value, harness: &str) -> bool {
+    inspection.pointer("/recognizer/id").and_then(|id| id.as_str()) == Some(harness)
+        && inspection.pointer("/recognizer/error").is_none_or(|error| error.is_null())
 }
 
 /// Shim `cleat-draft-set-aside`: whether cleat refused `clear-composer --set-aside`, before writing
@@ -450,17 +476,26 @@ impl TerminalPool for CleatTerminalPool {
         Ok(())
     }
 
-    async fn follow(&self, find: FindSocket) -> Option<SessionFeed> {
-        Some(feed::follow_cleat(find))
-    }
-
-    async fn set_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
-        run!(self.runner, &self.binary, &["recognizer", "set", session, harness], Path::new("/")).map(drop)
+    async fn ensure_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
+        if self.recognizers().get(session).is_some_and(|known| known == harness) {
+            return Ok(());
+        }
+        let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
+        let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        if !recognizes(&inspection, harness) {
+            run!(self.runner, &self.binary, &["recognizer", "set", session, harness], Path::new("/"))?;
+        }
+        self.recognizers().insert(session.to_owned(), harness.to_owned());
+        Ok(())
     }
 
     async fn abandoned_draft(&self, session: &str) -> Result<Option<String>, String> {
         let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
         let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let known = self.recognizers().get(session).cloned();
+        if let Some(harness) = known.filter(|harness| !recognizes(&inspection, harness)) {
+            run!(self.runner, &self.binary, &["recognizer", "set", session, &harness], Path::new("/"))?;
+        }
         // No controller history also means quiet. Cleat rechecks this predicate
         // together with the exact draft when clearing, closing this read/write race.
         if inspection["last_controller_input_at"].as_i64().is_some_and(|at| {
@@ -812,8 +847,8 @@ mod tests {
     #[tokio::test]
     async fn list_sessions_parses_json() {
         let json = r#"[
-            {"id":"sess-1","cwd":"/repo","cmd":"bash","status":"Attached"},
-            {"id":"sess-2","cwd":"/other","cmd":null,"status":"Detached"}
+            {"id":"sess-1","cwd":"/repo","cmd":"bash","status":"Attached","screen_activity":"active"},
+            {"id":"sess-2","cwd":"/other","cmd":null,"status":"Detached","screen_activity":"stable"}
         ]"#;
         let pool = test_pool(Arc::new(MockRunner::new(vec![Ok(json.into())])), "cleat");
 
@@ -823,9 +858,11 @@ mod tests {
         assert_eq!(sessions[0].session_name, "sess-1");
         assert_eq!(sessions[0].status, flotilla_protocol::TerminalStatus::Running);
         assert_eq!(sessions[0].working_directory.as_ref().map(|p| p.as_path()), Some(Path::new("/repo")));
+        assert_eq!(sessions[0].screen_activity, Some(ScreenActivity::Active));
         assert_eq!(sessions[1].session_name, "sess-2");
         assert_eq!(sessions[1].status, flotilla_protocol::TerminalStatus::Disconnected);
         assert_eq!(sessions[1].working_directory.as_ref().map(|p| p.as_path()), Some(Path::new("/other")));
+        assert_eq!(sessions[1].screen_activity, Some(ScreenActivity::Stable));
     }
 
     // One listing tells the sessions that run from those cleat holds without a process and those
@@ -1293,18 +1330,46 @@ mod tests {
         }
     }
 
-    // A crew's session is launched under its harness's recognizer, and one that runs another is given it.
+    // Glue: launch selects the declared harness; a roll installs a missing live
+    // recognizer, and one known to run is not asked about again until the session is not listed.
+    // One lost since is set again before a turn reads the screen by it.
     #[tokio::test]
-    async fn a_crew_session_runs_its_harnesss_recognizer() {
+    async fn crew_recognizer_is_selected_at_launch_and_repaired_live() {
         for harness in ["codex", "claude-code"] {
-            let runner = Arc::new(MockRunner::new(vec![Ok("[]".into()), Ok(String::new()), Ok(String::new())]));
+            let runner = Arc::new(MockRunner::new(vec![
+                Ok("[]".into()),
+                Ok(String::new()),
+                Ok("{\"recognizer\":null}".into()),
+                Ok(String::new()),
+                Ok(format!("{{\"recognizer\":{{\"id\":\"{harness}\",\"error\":\"rules lost\"}}}}")),
+                Ok(String::new()),
+                Ok("[]".into()),
+                Ok(format!("{{\"recognizer\":{{\"id\":\"{harness}\"}}}}")),
+            ]));
             let pool = test_pool(runner.clone(), "cleat");
-            let tags = [TerminalSessionTag::new("recognizer", harness)];
-            pool.ensure_session("agent", "harness", &ExecutionEnvironmentPath::new("/workspace"), &vec![], &tags).await.unwrap();
-            pool.set_recognizer("agent", harness).await.unwrap();
+            pool.ensure_session(
+                "agent",
+                "harness",
+                &ExecutionEnvironmentPath::new("/workspace"),
+                &vec![],
+                &[TerminalSessionTag::new("recognizer", harness)],
+            )
+            .await
+            .unwrap();
+            pool.ensure_recognizer("agent", harness).await.unwrap();
+            pool.ensure_recognizer("agent", harness).await.unwrap();
             let calls = logical_calls(&runner);
             assert!(calls[1].1.windows(2).any(|pair| pair == ["--recognizer", harness]));
-            assert_eq!(calls[2].1, ["recognizer", "set", "agent", harness]);
+            assert_eq!(calls[3].1, ["recognizer", "set", "agent", harness]);
+            assert_eq!(calls.len(), 4, "a recognizer known to run is not asked about");
+
+            assert_eq!(pool.abandoned_draft("agent").await.unwrap(), None);
+            pool.ensure_recognizer("agent", harness).await.unwrap();
+            assert!(pool.list_sessions().await.unwrap().is_empty());
+            pool.ensure_recognizer("agent", harness).await.unwrap();
+            pool.ensure_recognizer("agent", harness).await.unwrap();
+            let verbs = logical_calls(&runner)[4..].iter().map(|call| call.1[0].clone()).collect::<Vec<_>>();
+            assert_eq!(verbs, ["inspect", "recognizer", "list", "inspect"]);
         }
     }
 

@@ -22,8 +22,8 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_terminal::{
-    feed::{AgentSight, FindSocket, HostedSessions, SessionFeed, SessionSight},
-    SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSubmission,
+    ScreenActivity, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag,
+    TerminalSubmission,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -46,8 +46,6 @@ pub(crate) struct DummySession {
     command: String,
     cwd: ExecutionEnvironmentPath,
     working: AtomicBool,
-    /// Its environment's sessions, as its pool tells of them.
-    told: Arc<HostedSessions>,
     /// Whether its harness has submitted its launch prompt: until then it shows an empty composer
     /// and drops what is typed to it, as Claude Code does (#5489).
     briefed: AtomicBool,
@@ -85,14 +83,7 @@ pub(crate) struct DeliveredTurn {
 }
 
 impl DummySession {
-    fn new(
-        name: &str,
-        environment: &str,
-        command: String,
-        cwd: ExecutionEnvironmentPath,
-        launched: Option<LaunchedCrew>,
-        told: Arc<HostedSessions>,
-    ) -> Self {
+    fn new(name: &str, environment: &str, command: String, cwd: ExecutionEnvironmentPath, launched: Option<LaunchedCrew>) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
         Self {
             name: name.into(),
@@ -103,7 +94,6 @@ impl DummySession {
             cwd,
             // A launched crew works on its launch prompt before it first idles.
             working: AtomicBool::new(launched.is_some()),
-            told,
             briefed: AtomicBool::new(false),
             limited: AtomicBool::new(false),
             turns: launched.is_some().then_some(sender),
@@ -151,13 +141,6 @@ impl DummySession {
 
     pub(crate) fn set_working(&self, working: bool) {
         self.working.store(working, Ordering::Release);
-        self.show();
-    }
-
-    /// Tells its pool's followers what it shows: only whether its screen changes, which is not read.
-    fn show(&self) {
-        let agent = if self.working() { AgentSight::Working } else { AgentSight::Idle };
-        self.told.show(&self.name, SessionSight { of_agent: false, ..SessionSight::of(agent) });
     }
 
     pub(crate) fn take_input(&self) {
@@ -204,24 +187,15 @@ pub(crate) struct DummySessions {
     destroyed: Mutex<HashSet<String>>,
     /// The sessions their pool lost: cleat's daemon reports each absent, not exited.
     lost: Mutex<HashSet<String>>,
-    /// What is told of the sessions of each environment.
-    told: Mutex<HashMap<String, Arc<HostedSessions>>>,
 }
 
 impl DummySessions {
-    /// What is told of `environment`'s sessions.
-    fn told(&self, environment: &str) -> Arc<HostedSessions> {
-        let mut told = self.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(told.entry(environment.to_owned()).or_default())
-    }
-
     pub(crate) fn destroy_environment(&self, fleet: &DummyFleet, environment: &str) {
         fleet.record(&Event::SessionsDestroyed { environment: environment.into() });
         self.destroyed(environment);
         self.lock().retain(|_, session| {
             if session.environment == environment {
                 session.stop();
-                session.told.end(&session.name);
                 false
             } else {
                 true
@@ -269,9 +243,8 @@ impl DummySessions {
         cwd: ExecutionEnvironmentPath,
         crew: Option<LaunchedCrew>,
     ) {
-        let session = DummySession::new(&name, &environment, command, cwd, crew, self.told(&environment));
+        let session = DummySession::new(&name, &environment, command, cwd, crew);
         session.take_input();
-        session.show();
         self.lock().insert(name, Arc::new(session));
     }
 
@@ -364,17 +337,15 @@ impl DummySessions {
     pub(crate) fn end_crew(&self, fleet: &DummyFleet, convoy: &str, role: &str) -> Option<String> {
         let session = self.take_crew(convoy, role)?;
         session.leave_exit_receipt(fleet, 1);
-        session.told.end(&session.name);
         Some(session.name.clone())
     }
 
     /// Lose the session of `role`'s crew in convoy `convoy` from its pool, as a cleat daemon that
     /// no longer has it does, returning its name.
     pub(crate) fn lose_crew(&self, convoy: &str, role: &str) -> Option<String> {
-        let session = self.take_crew(convoy, role)?;
-        self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(session.name.clone());
-        session.told.end(&session.name);
-        Some(session.name.clone())
+        let name = self.take_crew(convoy, role)?.name.clone();
+        self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.clone());
+        Some(name)
     }
 }
 
@@ -470,19 +441,11 @@ impl DummyTerminalPool {
             cwd: cwd.clone(),
             crew: launched.clone().map(Box::new),
         });
-        let session = Arc::new(DummySession::new(
-            name,
-            &self.environment,
-            command.into(),
-            cwd.clone(),
-            launched,
-            self.fleet.sessions.told(&self.environment),
-        ));
+        let session = Arc::new(DummySession::new(name, &self.environment, command.into(), cwd.clone(), launched));
         self.fleet.sessions.lock().insert(name.into(), Arc::clone(&session));
         if self.fleet.config.agent.exits_at_launch.is_some() {
             session.leave_exit_receipt(&self.fleet, 1);
         } else {
-            session.show();
             session.run_crew(&self.fleet)?;
         }
         self.fleet.count(Counter::SessionsLaunched);
@@ -504,10 +467,6 @@ impl TerminalPool for DummyTerminalPool {
         true
     }
 
-    async fn follow(&self, _find: FindSocket) -> Option<SessionFeed> {
-        Some(self.fleet.sessions.told(&self.environment).follow())
-    }
-
     /// A session that ended reads as stopped, as an exited process does; one its pool lost reads
     /// as absent, as cleat reports a session its daemon no longer has.
     async fn listing(&self) -> Result<SessionListing, String> {
@@ -527,6 +486,7 @@ impl TerminalPool for DummyTerminalPool {
                     .session_name(name.clone())
                     .status(TerminalStatus::Running)
                     .working_directory(session.cwd.clone())
+                    .screen_activity(if session.working() { ScreenActivity::Active } else { ScreenActivity::Stable })
                     .build()
             })
             .collect())
@@ -568,7 +528,6 @@ impl TerminalPool for DummyTerminalPool {
         if let Some(session) = killed {
             self.fleet.record(&Event::Killed { session: session_name.into() });
             session.stop();
-            session.told.end(session_name);
         }
         Ok(())
     }

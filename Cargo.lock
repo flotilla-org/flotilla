@@ -3436,6 +3436,7 @@ dependencies = [
  "flotilla-log-testkit",
  "flotilla-manifest",
  "flotilla-messaging",
+ "flotilla-muster",
  "flotilla-observation",
  "flotilla-paths",
  "flotilla-projections",
@@ -3688,9 +3689,11 @@ dependencies = [
  "flotilla-log-testkit",
  "flotilla-mcp",
  "flotilla-messaging",
+ "flotilla-muster",
  "flotilla-observation",
  "flotilla-orchestration-testkit",
  "flotilla-paths",
+ "flotilla-people",
  "flotilla-projections",
  "flotilla-protocol",
  "flotilla-protocol-testkit",
@@ -3742,6 +3745,7 @@ dependencies = [
  "rigging-process",
  "rigging-relay-protocol",
  "rigging-replay-testkit",
+ "rigging-stream",
  "rigging-tls",
  "rigging-verbs",
  "rusqlite",
@@ -3908,7 +3912,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "cleat-protocol",
  "flotilla-change-request",
  "flotilla-config",
  "flotilla-discovery",
@@ -3923,7 +3926,6 @@ dependencies = [
  "flotilla-terminal",
  "flotilla-vcs",
  "libc",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4625,6 +4627,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flotilla-muster"
+version = "0.1.0"
+dependencies = [
+ "flotilla-cbor",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "muster",
+ "muster-sqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "flotilla-observation"
 version = "0.1.0"
 dependencies = [
@@ -4725,6 +4743,45 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-protocol",
+ "tokio",
+]
+
+[[package]]
+name = "flotilla-people"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "color-eyre",
+ "flotilla-build-features",
+ "flotilla-build-features-async",
+ "flotilla-build-features-base",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-http",
+ "flotilla-build-features-logging",
+ "flotilla-build-features-os",
+ "flotilla-build-features-time",
+ "flotilla-build-features-tracing",
+ "flotilla-build-features-types",
+ "flotilla-cbor",
+ "flotilla-client",
+ "flotilla-daemon-api",
+ "flotilla-daemon-testkit",
+ "flotilla-muster",
+ "flotilla-paths",
+ "flotilla-protocol",
+ "flotilla-resources",
+ "getrandom 0.3.4",
+ "libc",
+ "rigging-http-client",
+ "rigging-process",
+ "rigging-stream",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tender-client",
+ "tender-types",
  "tokio",
 ]
 
@@ -5396,8 +5453,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bon",
- "cleat-client",
- "cleat-protocol",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
@@ -7378,6 +7433,17 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "muster-sqlite"
+version = "0.1.0"
+dependencies = [
+ "flotilla-cbor",
+ "muster",
+ "rigging-sqlite",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -10746,6 +10812,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "muster",
  "rand_core 0.6.4",
  "reqwest 0.13.5",
  "rigging-http-client",

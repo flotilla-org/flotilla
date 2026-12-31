@@ -87,7 +87,7 @@ use flotilla_resources::{
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 // Some of these leave socket aliases and read-only trees, which a `tempfile` directory would not remove.
 use flotilla_terminal::{
-    TerminalEnvVars, TerminalPool, TerminalSession as ProviderTerminalSession, TerminalSessionLiveness, TerminalSessionTag,
+    ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession as ProviderTerminalSession, TerminalSessionLiveness, TerminalSessionTag,
 };
 use flotilla_test_support::TestDir as TempDir;
 use futures::StreamExt;

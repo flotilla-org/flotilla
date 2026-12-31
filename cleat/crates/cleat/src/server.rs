@@ -274,14 +274,14 @@ impl SessionService {
         // Only a process of this layout reports its number.
         let replaced = before.pid.is_none() || !is_installed(&before);
         if replaced {
-            crate::platform::daemon::spawn_daemon_process(self.layout.root(), self.layout.daemon_name(), true)?;
+            let successor = crate::platform::daemon::spawn_daemon_process(self.layout.root(), self.layout.daemon_name(), true)?;
             deadline::unsettled(true);
-            self.wait_for_successor(before.pid, is_installed)?;
+            self.wait_for_successor(before.pid, successor, is_installed)?;
         }
         let update = |drop_incompatible| -> Result<http_uds::UpdateReport, String> {
             let body = serde_json::to_vec(&http_uds::UpdateRequest { drop_incompatible }).map_err(|err| err.to_string())?;
-            // The daemon bounds every move, and answers when all have ended.
-            deadline::allow(crate::session::update_allowance(before.session_count));
+            // The daemon answers when every move has ended, or at this limit.
+            deadline::allow(crate::session::UPDATE_LIMIT);
             let response = self.daemon_exchange(Method::POST, "/update", &body)?;
             if response.status != StatusCode::OK {
                 return Err(http_error_message(response));
@@ -311,19 +311,26 @@ impl SessionService {
     fn wait_for_successor(
         &self,
         before: Option<u32>,
+        mut successor: crate::platform::daemon::Spawned,
         is_installed: impl Fn(&crate::build_info::DaemonBuildStatus) -> bool,
     ) -> Result<(), String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        const LIMIT: Duration = Duration::from_secs(30);
+        let name = self.layout.daemon_name();
+        let deadline = Instant::now() + LIMIT;
         loop {
+            let ended = successor.has_ended();
             let status = self.daemon_build_status();
             if status.as_ref().is_ok_and(|status| status.pid.is_some() && status.pid != before && is_installed(status)) {
                 return Ok(());
             }
             deadline::remaining().map_err(|err| err.to_string())?;
+            if ended {
+                return Err(format!("the new process of daemon {name} did not start; the one before it still serves"));
+            }
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "the new process of daemon {} did not start; the one before it still serves",
-                    self.layout.daemon_name()
+                    "the new process of daemon {name} has not answered within {} seconds; it moves the sessions when it runs. Run this again to see how that went",
+                    LIMIT.as_secs()
                 ));
             }
             thread::sleep(Duration::from_millis(20));
@@ -331,14 +338,25 @@ impl SessionService {
     }
 
     fn daemon_exchange(&self, method: Method, path: &str, body: &[u8]) -> Result<http_uds::HttpResponse, String> {
-        let mut stream =
-            try_connect_session_stream(&self.layout.socket_path()).map(Bounded).map_err(|err| format!("connect daemon: {err}"))?;
         let changes = deadline::changes(&method, path);
-        if changes {
-            deadline::unsettled(true);
-        }
-        http_uds::write_request(&mut stream, method, path, body).map_err(|err| format!("write daemon request: {err}"))?;
-        let response = http_uds::read_response(&mut stream).map_err(|err| format!("read daemon response: {err}"))?;
+        let mut tries = 1;
+        let response = loop {
+            let mut stream =
+                try_connect_session_stream(&self.layout.socket_path()).map(Bounded).map_err(|err| format!("connect daemon: {err}"))?;
+            if changes {
+                deadline::unsettled(true);
+            }
+            let answer = match http_uds::write_request(&mut stream, method.clone(), path, body) {
+                Ok(()) => http_uds::read_response(&mut stream).map_err(|err| ("read daemon response", err)),
+                Err(err) => Err(("write daemon request", err)),
+            };
+            match answer {
+                Ok(response) => break response,
+                // A daemon that was held up may close a connection unanswered.
+                Err((_, err)) if !changes && http_uds::was_cut(&err) && tries < http_uds::TRIES => tries += 1,
+                Err((step, err)) => return Err(format!("{step}: {err}")),
+            }
+        };
         if changes {
             deadline::unsettled(false);
         }

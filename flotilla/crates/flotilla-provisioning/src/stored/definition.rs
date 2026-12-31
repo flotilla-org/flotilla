@@ -74,6 +74,11 @@ pub struct FleetDesignationDefinition {
     /// The fleet's people, by name, each with the Tender instances that act for them (#4981).
     #[store(child)]
     pub people: BTreeMap<Text, FleetPersonDefinition>,
+    /// The Muster roster that holds the fleet's people, in place of `people` (#5370).
+    pub roster: Option<Text>,
+    /// Whom the names in records from before the roster meant: each name's Muster id.
+    #[store(child)]
+    pub names_before: BTreeMap<Text, Text>,
 }
 
 impl FleetDesignationDefinition {
@@ -107,6 +112,8 @@ impl FleetDesignationDefinition {
                     (Text::from(&person.name), FleetPersonDefinition { instances: person.instances.iter().map(Text::from).collect() })
                 })
                 .collect(),
+            roster: spec.roster.as_deref().map(Text::from),
+            names_before: spec.names_before.iter().map(|(name, id)| (Text::from(name), Text::from(id))).collect(),
         }
     }
 
@@ -124,6 +131,8 @@ impl FleetDesignationDefinition {
                     instances: person.instances.iter().map(Text::to_string).collect(),
                 })
                 .collect(),
+            roster: self.roster.as_deref().map(String::from),
+            names_before: self.names_before.iter().map(|(name, id)| (name.to_string(), id.to_string())).collect(),
         }
     }
 }

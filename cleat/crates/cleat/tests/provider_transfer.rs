@@ -82,7 +82,6 @@ impl Fixture {
                     }
                 }
             }
-            cleat_session_mark_observed(self.session, update.render_generation);
             cleat_session_release_render_update(self.session, &mut update);
             text.contains(expected)
         });
@@ -377,7 +376,6 @@ fn image_bytes_and_placement_survive_both_hosting_changes() {
                     }
                 }
             }
-            cleat_session_mark_observed(session, update.render_generation);
             cleat_session_release_render_update(session, &mut update);
             found
         }
@@ -391,4 +389,53 @@ fn image_bytes_and_placement_survive_both_hosting_changes() {
         assert!(cleat_session_adopt(fixture.session), "{}", fixture.error());
     }
     wait(|| image_present(fixture.session));
+}
+
+/// The views of an attachment that has no default view move with it too.
+#[test]
+fn views_opened_on_a_viewless_attachment_move_with_the_session() {
+    const COMMAND: &[u8] = b"sh -c 'seq 1 300; exec cat'";
+    let fixture = Fixture::new(false);
+    unsafe {
+        let session = cleat_session_create(
+            fixture.provider,
+            &CleatSessionDesc {
+                cols: 80,
+                rows: 24,
+                command: COMMAND.as_ptr(),
+                command_len: COMMAND.len(),
+                role: CLEAT_ROLE_NO_VIEW,
+                ..Default::default()
+            },
+        );
+        let open = |role| cleat_session_open_view(session, &CleatViewDesc { cols: 80, rows: 24, role, ..Default::default() });
+        let (driver, watcher) = (open(CLEAT_ROLE_CONTROLLER), open(CLEAT_ROLE_WATCHER));
+        let roles = || (cleat_view_role(driver), cleat_view_role(watcher));
+        let settled = || {
+            wait(|| roles() == (CLEAT_ROLE_CONTROLLER, CLEAT_ROLE_WATCHER));
+            for view in [driver, watcher] {
+                wait(|| {
+                    let mut update = CleatRenderUpdate::default();
+                    let drawn = cleat_view_render_update(view, &mut update);
+                    if drawn {
+                        cleat_view_release_render_update(view, &mut update);
+                    }
+                    drawn
+                });
+            }
+        };
+        settled();
+        std::thread::sleep(Duration::from_millis(300));
+        let up = CleatViewportCommand { kind: CLEAT_VIEWPORT_COMMAND_DELTA_ROWS, delta_rows: -50 };
+        let mut scrolled = CleatViewportCommandResult::default();
+        assert!(cleat_view_scroll_viewport(watcher, &up, &mut scrolled));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(cleat_session_transfer(session, b"default".as_ptr(), 7));
+        settled();
+        assert!(cleat_session_adopt(session));
+        settled();
+        cleat_view_destroy(driver);
+        cleat_view_destroy(watcher);
+        cleat_session_destroy(session);
+    }
 }

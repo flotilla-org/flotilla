@@ -1,6 +1,7 @@
 use super::*;
-use crate::testkits::engine::request_session;
+use crate::testkits::engine::{engine, request_session};
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
+use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_orchestration_testkit::InProcessDiscoveryExt;
 
 #[test]
@@ -165,6 +166,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
         session_name: session_name.to_string(),
         status: flotilla_protocol::TerminalStatus::Running,
         working_directory: Some(ExecutionEnvironmentPath::new("/repo")),
+        screen_activity: None,
         draft_set_aside: false,
     }])
     .await;
@@ -276,6 +278,223 @@ async fn terminal_teardown_kills_a_persisted_session_after_runtime_restart() {
 
     assert_eq!(pool.killed.lock().await.as_slice(), &[session_name.to_string()]);
     assert!(!logs.text().contains("terminal session"), "routine teardown warned: {}", logs.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn codex_interactive_prompt_is_observed_as_needing_input() {
+    use flotilla_state_machines::machines::agent_session::Activity;
+
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("config");
+    std::fs::create_dir_all(&config_path).expect("config dir");
+    std::fs::write(config_path.join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(config_path));
+    let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
+    let local_registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry").0;
+    let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
+    engine_environments(&daemon);
+    let runtime = TerminalControllerRuntime {
+        state: Arc::new(ControllerRuntimeState::new(
+            Arc::clone(&daemon),
+            config,
+            local_registry,
+            None,
+            profile.host_id.clone(),
+            profile.host_direct_environment_name(),
+        )),
+    };
+    let session_name = "terminal-demo-work-coder";
+    pool.add_sessions(vec![flotilla_terminal::TerminalSession {
+        session_name: session_name.to_string(),
+        status: TerminalStatus::Running,
+        working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
+        screen_activity: Some(ScreenActivity::Stable),
+        draft_set_aside: false,
+    }])
+    .await;
+    pool.set_captured_screen(
+        session_name,
+        "  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit",
+    )
+    .await;
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-implement-coder".into(),
+        environment: profile.host_direct_environment_name(),
+        vessel: Some("demo-work".to_string()),
+        role: "coder".to_string(),
+        pool: "fake-terminals".to_string(),
+        cwd: "/workspace".to_string(),
+        env: Default::default(),
+        source: TerminalLaunchSource::Agent {
+            capability: "coding".into(),
+            adapter: None,
+            model: None,
+            brief: flotilla_resources::TerminalBrief {
+                artifact_digest: None,
+                path: ".flotilla/briefs/coder.md".to_string(),
+                content: "Implement the issue.".to_string(),
+                copies: Vec::new(),
+            },
+        },
+    };
+    // The adapter's screen reading is the agent's activity, recorded on the AgentSession the
+    // session's launch names; the pool's screen motion is not.
+    let service = daemon.decided_store();
+    let primitives = daemon.message_primitives();
+    let record = "codex-crew#1";
+    primitives.sessions().ensure(record, agent_session_request(), flotilla_schema::Timestamp(0)).expect("session");
+    let agent_activity = || {
+        primitives
+            .sessions()
+            .get(record)
+            .expect("the log reads")
+            .and_then(|session| session.state().observation())
+            .map(|observation| observation.activity)
+    };
+    // As the actuator hands the launch over: named for its agent session.
+    let launch = TerminalRecord { agent_session: Some(record.to_owned()), ..requested(&spec) };
+    // Crew attention reads the agent from its AgentSession (#3108): the screen read that
+    // recorded it is what a reader of the running session sees.
+    let reads = flotilla_core::in_process::DecidedAgentSessions::new(
+        Arc::clone(&service),
+        Arc::new(flotilla_store_testkit::PausedClock::start()),
+        Arc::new(flotilla_resources::agent_activity::ProgressFacts::new(flotilla_resources::clock::now())),
+    );
+    let crew_attention = |observation: &flotilla_provisioning::engine::terminal_actuator::ScreenReading| {
+        use flotilla_resources::agent_activity::AgentSessionReads as _;
+        let observed = flotilla_resources::terminal_records::TerminalObservation {
+            attention: observation.attention.clone(),
+            screen_obstruction: observation.obstruction.clone(),
+            ..Default::default()
+        };
+        let running = TerminalRecord { reading: LifecycleReading::Ready { identity: session_name.into() }, ..launch.clone() };
+        let session = CrewSession::builder().launch(running).here(true).observation(observed).build();
+        session.attention(reads.read(record, None).expect("read AgentSession").as_ref())
+    };
+
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe prompt")
+        .expect("attention observation");
+    assert_eq!(agent_activity(), Some(Activity::NeedsInput));
+    assert_eq!(crew_attention(&observation), Some(flotilla_protocol::CrewAttention::NeedsInput));
+    assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::NeedsInput);
+
+    // #3724: a hook review is a prompt too, and Codex's hooks never report it.
+    pool.set_captured_screen(session_name, include_str!("../../../../flotilla-agent/src/fixtures/codex-3724/review-events.txt")).await;
+    let observation =
+        runtime.observe_attention(session_name, &launch, &Default::default()).await.expect("observe hook review").expect("observation");
+    assert_eq!(observation.obstruction, Some(flotilla_resources::ScreenObstruction::HookReview));
+    assert_eq!(crew_attention(&observation), Some(flotilla_protocol::CrewAttention::NeedsInput));
+
+    pool.set_captured_screen(session_name, "› Ask Codex to do anything\n\ngpt-5.6-sol high · /workspace").await;
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe normal composer")
+        .expect("attention observation");
+    assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Idle);
+    assert_eq!(agent_activity(), Some(Activity::Idle));
+
+    // #2560: stable pixels alone do not end a Codex turn. An interrupt
+    // returning to the composer is a boundary even without a notify hook.
+    pool.set_captured_screen(session_name, "• Working (2h 12m • esc to interrupt)\n\n› Ask Codex to do anything").await;
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe quiet working turn")
+        .expect("observation");
+    assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Working);
+    assert_eq!(agent_activity(), Some(Activity::Working));
+    pool.set_captured_screen(session_name, "■ Conversation interrupted\n\n› Ask Codex to do anything").await;
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe interrupted prompt")
+        .expect("observation");
+    assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Idle);
+    assert_eq!(agent_activity(), Some(Activity::Idle));
+    pool.set_captured_screen(session_name, "Loading unknown screen").await;
+    let observation =
+        runtime.observe_attention(session_name, &launch, &Default::default()).await.expect("observe unknown screen").expect("observation");
+    assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Unobservable);
+    assert_eq!(agent_activity(), Some(Activity::Idle), "an unreadable screen shows no activity, so the last reading stands");
+
+    pool.set_captured_screen(
+        session_name,
+        "codex_apps failed: HTTP 401 token_expired\nYour access token could not be refreshed. Please log out and sign in again.",
+    )
+    .await;
+    let failure = runtime
+        .observe_failure(session_name, &launch, &Default::default())
+        .await
+        .expect("observe auth failure")
+        .expect("fatal auth failure");
+    assert!(failure.contains("token_expired"));
+    assert!(failure.contains("selected credential"), "the refusal must not guess which account supplied the credential: {failure}");
+}
+
+// Claude Code reports through its hooks, so its screen tells flotilla nothing and is not captured;
+// Codex's is.
+#[tokio::test(start_paused = true)]
+async fn only_a_harness_whose_screen_is_read_has_it_captured() {
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
+    let registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry").0;
+    let profile = build_local_profile(&daemon, &registry).await.expect("local profile");
+    let environment = profile.host_direct_environment_name();
+    engine_environments(&daemon);
+    let runtime = TerminalControllerRuntime {
+        state: Arc::new(ControllerRuntimeState::new(
+            Arc::clone(&daemon),
+            config,
+            registry,
+            None,
+            profile.host_id.clone(),
+            environment.clone(),
+        )),
+    };
+    let session = "terminal-demo-work-coder";
+    pool.add_sessions(vec![flotilla_terminal::TerminalSession {
+        session_name: session.into(),
+        status: TerminalStatus::Running,
+        working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
+        screen_activity: Some(ScreenActivity::Stable),
+        draft_set_aside: false,
+    }])
+    .await;
+    pool.set_captured_screen(session, "› Ask Codex to do anything\n\ngpt-5.6-sol high · /workspace").await;
+    for (harness, captures) in [("claude-code", 0), ("codex", 2)] {
+        let launch = requested(&TerminalLaunchRequest {
+            session: "terminal-demo-implement-coder".into(),
+            environment: environment.clone(),
+            vessel: Some("demo-work".into()),
+            role: "coder".into(),
+            pool: "fake-terminals".into(),
+            cwd: "/workspace".into(),
+            env: Default::default(),
+            source: TerminalLaunchSource::Agent {
+                capability: "coding".into(),
+                adapter: Some(harness.into()),
+                model: None,
+                brief: flotilla_resources::TerminalBrief {
+                    artifact_digest: None,
+                    path: ".flotilla/briefs/coder.md".into(),
+                    content: "Implement the issue.".into(),
+                    copies: Vec::new(),
+                },
+            },
+        });
+        let captured = || pool.captures.load(std::sync::atomic::Ordering::Relaxed);
+        let before = captured();
+        let reading = runtime.observe_attention(session, &launch, &Default::default()).await.expect("read").expect("a session");
+        assert_eq!(reading.attention.expect("attention").state, TerminalAttentionState::Idle, "{harness}");
+        assert_eq!(runtime.observe_failure(session, &launch, &Default::default()).await.expect("read"), None);
+        assert_eq!(captured() - before, captures, "{harness}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -633,4 +852,66 @@ async fn claude_shell_is_declared_from_the_session_path() {
     let mut missing = vec![("PATH".to_string(), without_bash.path().display().to_string())];
     super::terminal::declare_claude_shell(&runner, &mut missing, "session").await;
     assert!(shell(&missing).is_empty(), "no bash leaves the shell to Claude Code");
+}
+
+// A pass of the terminal check asks each pool for its sessions once, however many it looks at, and
+// the next pass asks again: an earlier pass's listing does not serve it.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_check_lists_each_pool_once_a_pass() {
+    use flotilla_provisioning::engine::terminal_actuator::TerminalProbe;
+
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
+    let registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry").0;
+    let profile = build_local_profile(&daemon, &registry).await.expect("local profile");
+    let environment = profile.host_direct_environment_name();
+    let engine = engine(&daemon);
+    let runtime = TerminalControllerRuntime {
+        state: Arc::new(ControllerRuntimeState::new(
+            Arc::clone(&daemon),
+            config,
+            registry,
+            None,
+            profile.host_id.clone(),
+            environment.clone(),
+        )),
+    };
+    let names = ["first", "second", "third"];
+    let mut launches = Vec::new();
+    for name in names {
+        let launch = engine.terminals.request(&TerminalLaunchRequest {
+            session: name.into(),
+            environment: environment.clone(),
+            vessel: None,
+            role: "shell".into(),
+            pool: "fake-terminals".into(),
+            cwd: "/repo".into(),
+            env: Default::default(),
+            source: TerminalLaunchSource::Tool { command: "sh".into() },
+        });
+        engine.terminals.ready(&launch, name, &Default::default());
+        launches.push(launch);
+    }
+    pool.add_sessions(
+        names
+            .map(|name| flotilla_terminal::TerminalSession::builder().session_name(name.into()).status(TerminalStatus::Running).build())
+            .into(),
+    )
+    .await;
+    let (backings, mut ended) = tokio::sync::mpsc::channel(8);
+    let probe = TerminalProbe::new(Arc::new(runtime), Arc::clone(&engine.terminals.terminals) as _, backings);
+    let listed = || pool.listings.load(std::sync::atomic::Ordering::Relaxed);
+
+    let before = listed();
+    assert!(probe.pass().await);
+    assert_eq!(listed() - before, 1, "one listing serves every session of the pool");
+    assert!(ended.try_recv().is_err(), "every session runs");
+
+    pool.remove_session("second").await;
+    assert!(probe.pass().await);
+    assert_eq!(listed() - before, 2, "the next pass lists it again");
+    assert_eq!(ended.try_recv().expect("the session that ended").name, launches[1]);
+    assert!(ended.try_recv().is_err(), "the others run");
 }

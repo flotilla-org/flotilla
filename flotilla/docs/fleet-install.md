@@ -272,6 +272,7 @@ allowlisted sibling whose crate has landed:
 | --- | --- | --- |
 | `flotilla-table` | `flotilla table` | shipped |
 | `flotilla-mcp` | `flotilla mcp` | shipped |
+| `flotilla-people` | `flotilla people` | shipped |
 | `flotilla-tui` | `flotilla` with no subcommand, `flotilla view` (and the hidden `flotilla tui` the checks below run) | shipped |
 
 The candidate build reads the allowlist from that file, builds the siblings with
@@ -289,7 +290,8 @@ A failure names the sibling and leaves the generation active; reinstall it.
 
 Vessels and the crew image get `flotilla-table` and `flotilla-mcp` beside their
 CLI through the `table` and `mcp` members of the guest tool composition
-(`stdlib/guest-layers`), and never `flotilla-tui`.
+(`stdlib/guest-layers`), and never `flotilla-tui` or
+`flotilla-people`: a person acts from a device of theirs.
 
 The first generation carrying a sibling was a payload-boundary crossing: an
 installed validator older than it refused `bin/flotilla-table` as an unexpected
@@ -1074,7 +1076,9 @@ relaunch those vessels to acquire the generation parent mount.
 
 Vessels are turned over eight at a time, so one that does not answer does not hold up
 the others. A vessel released meanwhile is reported as gone, not as a failed
-handover. The command waits for the report however long the vessels take.
+handover. The command waits for the report however long the vessels take. Cleat tries
+a terminal again whose move was held up, and within two minutes reports which ones have
+not moved; those are named here with the reason.
 
 After each post-install, local pruning checks host kernel file identities across
 process executables, mapped libraries, and open descriptors for the host UID

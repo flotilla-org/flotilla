@@ -211,8 +211,8 @@ impl TerminalsOnly {
     pub const POOL_DAEMONS: Self = Self("the daemons terminals run in");
     /// The hooks a harness in a terminal calls, and the tokens they call with.
     pub const HOOKS: Self = Self("the hooks of a harness in a terminal");
-    /// What this home's terminals show, and whether they still run.
-    pub const FOLLOWING: Self = Self("what terminals show");
+    /// The receipts a terminal's process leaves as it exits.
+    pub const EXIT_RECEIPTS: Self = Self("the exit receipts of terminals' processes");
     /// The turns typed into a terminal, which its harness's transcript confirms.
     pub const TYPED_TURNS: Self = Self("the turns typed into terminals");
 }
