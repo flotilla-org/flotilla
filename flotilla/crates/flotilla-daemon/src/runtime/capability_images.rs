@@ -183,6 +183,9 @@ mod tests {
         async fn inventory(&self) -> Result<BTreeSet<String>, String> {
             Ok(BTreeSet::new())
         }
+        async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, String> {
+            Ok(Box::pin(futures::stream::pending()))
+        }
         async fn remove(&self, _: &str) -> Result<(), String> {
             Ok(())
         }

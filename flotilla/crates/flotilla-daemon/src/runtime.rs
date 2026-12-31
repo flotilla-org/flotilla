@@ -1315,6 +1315,7 @@ fn spawn_clone_controller(state: &Arc<ControllerRuntimeState>, engine: &Provisio
 fn spawn_image_inventory(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("image inventory"), async move {
         let images = state.images_once(|images| Some(images.clone())).await;
+        let store = Arc::clone(&images.cache);
         let distributor = flotilla_provisioning::image_inventory::ImageInventoryPublisher::builder()
             .io(Arc::new(ports::HostImageIo::builder().cache(images.cache).build()))
             .hosts(state.daemon.resource_reads().keyed())
@@ -1324,17 +1325,24 @@ fn spawn_image_inventory(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
             .provider_instance(images.instance)
             .build();
         let reads = state.daemon.lifecycle_reads();
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        loop {
-            interval.tick().await;
-            match distributor.refresh().await {
-                Err(reason) if own_unreadable(reads.as_ref(), &reason) => {
-                    tracing::debug!(%reason, "this host's record does not read; its images are not published");
+        let distributor = Arc::new(distributor);
+        let publish = || {
+            let (distributor, reads) = (Arc::clone(&distributor), Arc::clone(&reads));
+            async move {
+                match distributor.refresh().await {
+                    Err(reason) if own_unreadable(reads.as_ref(), &reason) => {
+                        tracing::debug!(%reason, "this host's record does not read; its images are not published");
+                        Ok(())
+                    }
+                    published => published,
                 }
-                Err(reason) => tracing::warn!(%reason, "image availability refresh failed"),
-                Ok(_) => {}
             }
-        }
+        };
+        let follow = || {
+            let store = Arc::clone(&store);
+            async move { Ok(futures::StreamExt::ready_chunks(store.changes().await?, 64)) }
+        };
+        tasks::pass_on_followed("image availability refresh", follow, publish).await;
     }))
 }
 

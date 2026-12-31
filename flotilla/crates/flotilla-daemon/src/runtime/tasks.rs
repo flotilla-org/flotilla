@@ -1030,6 +1030,33 @@ pub(super) async fn pass_on_changes<T, Pass: Future<Output = Result<(), String>>
     }
 }
 
+/// Makes a `pass` as [`pass_on_changes`] does after each change `follow` follows, and follows them
+/// anew once they end or cannot be followed, on [`LOCAL_RETRY_BACKOFF`]: a pass then takes afresh
+/// what went untold.
+pub(super) async fn pass_on_followed<Changes, Follow, Pass>(what: &str, follow: impl Fn() -> Follow, pass: impl Fn() -> Pass)
+where
+    Changes: futures::Stream + Unpin,
+    Follow: Future<Output = Result<Changes, String>>,
+    Pass: Future<Output = Result<(), String>>,
+{
+    let mut failures = 0;
+    loop {
+        let begun = tokio::time::Instant::now();
+        match follow().await {
+            Ok(changes) => pass_on_changes(what, changes, &pass).await,
+            Err(error) => {
+                warn!(%error, "{what}: its changes cannot be followed");
+                if let Err(error) = pass().await {
+                    warn!(%error, "{what} failed");
+                }
+            }
+        }
+        // One followed for a while was refused by no one.
+        failures = if begun.elapsed() > LOCAL_RETRY_BACKOFF.maximum { 1 } else { failures + 1 };
+        tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)).await;
+    }
+}
+
 /// Projects the host descriptions on each change of a Host record, or of the environments this host
 /// describes itself with, as [`pass_on_changes`] does. The watch ends only with its store; one it
 /// cannot make stops it, with the reason.

@@ -884,6 +884,10 @@ impl LocalImageCache for DummyImageCache {
         Ok(BTreeSet::new())
     }
 
+    async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, String> {
+        Ok(Box::pin(futures::stream::pending()))
+    }
+
     async fn remove(&self, _digest: &str) -> Result<(), String> {
         Ok(())
     }

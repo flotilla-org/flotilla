@@ -6,15 +6,27 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_resources::is_image_digest;
+use futures::StreamExt as _;
 use hegel::generators as gs;
 
 use super::{docker_image::DockerImageCache, LocalImageCache};
 use flotilla_provider_runtime::ChannelLabel;
+use flotilla_provider_runtime::CommandLines;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 
 fn digest(index: usize) -> String {
     format!("sha256:{index:064x}")
+}
+
+/// Events the engine tells, last first, before it stops.
+struct Events(Vec<&'static str>);
+
+#[async_trait]
+impl CommandLines for Events {
+    async fn next_line(&mut self) -> Result<Option<String>, String> {
+        self.0.pop().map(|event| Some(event.to_owned())).ok_or_else(|| "the engine stopped".to_owned())
+    }
 }
 
 // Subprocess boundary stand-in. Enforces Docker's cache argv contract; two
@@ -37,6 +49,11 @@ impl CommandRunner for DockerStandIn {
     }
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         self.run(cmd, args, cwd, label).await.map(|stdout| CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+    }
+    async fn stream_lines(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
+        assert_eq!((cmd, args[0]), ("docker", "events"));
+        assert!(args.windows(2).any(|pair| pair == ["--filter", "type=image"]), "{args:?}");
+        Ok(Box::new(Events(vec!["delete", "pull"])))
     }
     async fn run(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
         assert_eq!(cmd, "docker");
@@ -273,4 +290,11 @@ fn reference_observation_contract(tc: hegel::TestCase) {
         assert_eq!(cache.registry_available("crew:test").await.is_ok(), registry);
         assert!(cache.inspect("crew:test").await.is_err(), "typed digest inspection still refuses tags");
     });
+}
+
+// Each image event is a change, and a store that stops saying ends them, to be asked anew.
+#[tokio::test]
+async fn an_image_stores_changes_are_its_events_until_it_stops() {
+    let cache = DockerImageCache::new(Arc::new(DockerStandIn::default()));
+    assert_eq!(cache.changes().await.expect("followed").count().await, 2);
 }
