@@ -425,7 +425,13 @@ impl Connection {
         served
     }
 
-    fn read_stream(&self, opener: &dyn Open, reader: &mut dyn Read, writer: Box<dyn Write + Send>, mut wire: Wire) -> Result<(), HandshakeError> {
+    fn read_stream(
+        &self,
+        opener: &dyn Open,
+        reader: &mut dyn Read,
+        writer: Box<dyn Write + Send>,
+        mut wire: Wire,
+    ) -> Result<(), HandshakeError> {
         let mut writer = Some(writer);
         let mut buffer = vec![0; 64 * 1024];
         loop {

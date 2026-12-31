@@ -4,9 +4,9 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::{io::Write, os::unix::net::UnixStream, sync::Arc};
 
-use cleat_client::ffi::{read_optional_utf8, str_to_ffi, CleatSession, CleatStr};
 #[cfg(unix)]
 use cleat_client::connection::Connection;
+use cleat_client::ffi::{read_optional_utf8, str_to_ffi, CleatSession, CleatStr};
 
 use super::{managed_layout, Hosting};
 #[cfg(unix)]
@@ -170,11 +170,7 @@ fn transfer_session(session: &mut CleatSession, name: String) -> Result<(), Stri
 /// Hand the session of `embedded` to a daemon. `held` is what an
 /// earlier adoption still holds.
 #[cfg(unix)]
-fn move_to_daemon(
-    embedded: &SessionActor,
-    held: Option<&Holder>,
-    layout: &RuntimeLayout,
-) -> Result<(), String> {
+fn move_to_daemon(embedded: &SessionActor, held: Option<&Holder>, layout: &RuntimeLayout) -> Result<(), String> {
     let _limit = deadline::begin(format!("moving a session to daemon {}", layout.daemon_name()), deadline::limit());
     let mut stream = stream(layout)?;
     stream.write_all(b"POST /transfer/embedded HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: cleat-transfer/1\r\nContent-Length: 0\r\n\r\n").map_err(|err| err.to_string())?;

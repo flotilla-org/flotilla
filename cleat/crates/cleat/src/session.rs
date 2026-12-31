@@ -22,9 +22,9 @@ use cleat_protocol::{
         Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
         ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, OpenChannel, PacketFrame, PacketSubscribeRequest,
         RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
-        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_SNAPSHOT,
-        MSG_CONTROL_ERROR, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT,
-        MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
+        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_HELLO,
+        MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
+        MSG_SESSION_VIEWPORT,
     },
     protocol::{AttachmentIdentity, ChildExit, Frame, RecordingState, SeatState},
     provider::{DirtyState, TerminalInputEvent, TerminalMouseEventKind, TerminalRenderUpdate},
@@ -3439,9 +3439,17 @@ fn broadcast_directory_upsert(entry: DirectoryEntry, packet_clients: &mut Vec<Pa
     for client in packet_clients {
         if directory_entry_matches_selectors(&entry, &client.selectors) {
             client.known_directory_sessions.insert(entry.session_id.clone());
-            client.send(DaemonMessage::DirectoryChanged(DirectoryDelta { daemon: None, upserted: vec![entry.clone()], removed_session_ids: Vec::new() }))?;
+            client.send(DaemonMessage::DirectoryChanged(DirectoryDelta {
+                daemon: None,
+                upserted: vec![entry.clone()],
+                removed_session_ids: Vec::new(),
+            }))?;
         } else if client.known_directory_sessions.remove(&entry.session_id) {
-            client.send(DaemonMessage::DirectoryChanged(DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec![entry.session_id.clone()] }))?;
+            client.send(DaemonMessage::DirectoryChanged(DirectoryDelta {
+                daemon: None,
+                upserted: Vec::new(),
+                removed_session_ids: vec![entry.session_id.clone()],
+            }))?;
         }
     }
     Ok(())
@@ -3450,7 +3458,11 @@ fn broadcast_directory_upsert(entry: DirectoryEntry, packet_clients: &mut Vec<Pa
 fn broadcast_directory_remove(session_id: &str, packet_clients: &mut Vec<PacketClient>) -> Result<(), String> {
     for client in packet_clients {
         if client.known_directory_sessions.remove(session_id) {
-            client.send(DaemonMessage::DirectoryChanged(DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec![session_id.to_string()] }))?;
+            client.send(DaemonMessage::DirectoryChanged(DirectoryDelta {
+                daemon: None,
+                upserted: Vec::new(),
+                removed_session_ids: vec![session_id.to_string()],
+            }))?;
         }
     }
     Ok(())
@@ -5334,7 +5346,8 @@ impl PacketClient {
         output_context: crate::output_admission::OutputContext,
     ) -> Result<Self, String> {
         let input_reader = ActiveClientReader::new(&stream)?;
-        let line = StreamLine { stream, pending_output: PendingOutput::new(), input_reader, input_buffer: Vec::new(), image_output_cursor: 0 };
+        let line =
+            StreamLine { stream, pending_output: PendingOutput::new(), input_reader, input_buffer: Vec::new(), image_output_cursor: 0 };
         let mut client = Self::on(id, Line::Stream(line), selectors, output_context);
         client.screen_activity_stable_ms = screen_activity_stable_ms;
         client.known_activity_sessions = initial_activity
@@ -5538,10 +5551,7 @@ impl PacketClient {
         let mut visited = false;
         // Always allow one frame, even if scheduling or sorting exhausted the
         // soft time budget, so repeated preemption cannot prevent progress.
-        while idle < channels.len()
-            && queued(self) < IMAGE_OUTPUT_HIGH_WATER
-            && (!visited || elapsed() < PACKET_OUTPUT_TIME_BUDGET)
-        {
+        while idle < channels.len() && queued(self) < IMAGE_OUTPUT_HIGH_WATER && (!visited || elapsed() < PACKET_OUTPUT_TIME_BUDGET) {
             visited = true;
             let id = channels[index];
             index = (index + 1) % channels.len();
@@ -6007,13 +6017,7 @@ fn handle_view_input(
             if local_wheel {
                 let delta = if event.wheel_delta_y.is_finite() { (event.wheel_delta_y.round() as i64).saturating_neg() } else { 0 };
                 if delta != 0 {
-                    move_packet_view(
-                        hosted,
-                        packet_clients,
-                        index,
-                        key,
-                        cleat_protocol::provider::ViewportCommand::DeltaRows(delta),
-                    )?;
+                    move_packet_view(hosted, packet_clients, index, key, cleat_protocol::provider::ViewportCommand::DeltaRows(delta))?;
                 }
             } else if !history
                 && role == ChannelRole::Controller
@@ -6025,10 +6029,8 @@ fn handle_view_input(
                 let source = hosted.packet_control.cell_size(key);
                 event.x_px = event.x_px / source.0 as f32 * hosted.applied_cell_size.0 as f32;
                 event.y_px = event.y_px / source.1 as f32 * hosted.applied_cell_size.1 as f32;
-                event.x_px =
-                    event.x_px.clamp(0.0, (f32::from(hosted.applied_size.0) * hosted.applied_cell_size.0 as f32 - 1.0).max(0.0));
-                event.y_px =
-                    event.y_px.clamp(0.0, (f32::from(hosted.applied_size.1) * hosted.applied_cell_size.1 as f32 - 1.0).max(0.0));
+                event.x_px = event.x_px.clamp(0.0, (f32::from(hosted.applied_size.0) * hosted.applied_cell_size.0 as f32 - 1.0).max(0.0));
+                event.y_px = event.y_px.clamp(0.0, (f32::from(hosted.applied_size.1) * hosted.applied_cell_size.1 as f32 - 1.0).max(0.0));
                 if let Err(message) = route_packet_input_event(&hosted.actor, key.view_id(), TerminalInputEvent::Mouse(event)) {
                     packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel, message }))?;
                 }
@@ -6152,7 +6154,10 @@ fn open_packet_channel(
 ) -> Result<(), String> {
     let WaitingOpen { mut open, default_view, mut admission, .. } = requested;
     if open.channel == CHANNEL_CONTROL {
-        packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel: open.channel, message: "session channel must be non-zero".to_string() }))?;
+        packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
+            channel: open.channel,
+            message: "session channel must be non-zero".to_string(),
+        }))?;
         return Ok(());
     }
     if packet_clients[index].channels.contains_key(&open.channel) {
@@ -6160,14 +6165,20 @@ fn open_packet_channel(
     }
     open.identity = normalize_attachment_identity(open.identity);
     let Some(hosted) = sessions.get_mut(&open.session_id) else {
-        packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel: open.channel, message: format!("unknown session {}", open.session_id) }))?;
+        packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
+            channel: open.channel,
+            message: format!("unknown session {}", open.session_id),
+        }))?;
         return Ok(());
     };
     if hosted.exit_finalized {
         if let Some(exit) = hosted.actor.observation().exit() {
             packet_clients[index].send(DaemonMessage::Exited(ChannelExit { channel: open.channel, exit_code: exit.code() }))?;
         }
-        packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel: open.channel, message: format!("session {} has exited", open.session_id) }))?;
+        packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
+            channel: open.channel,
+            message: format!("session {} has exited", open.session_id),
+        }))?;
         return Ok(());
     }
     if hosted.transferring {
@@ -6204,7 +6215,10 @@ fn open_packet_channel(
     let (update, fresh) = match rendered {
         Ok(rendered) => rendered,
         Err(err) => {
-            packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel: open.channel, message: format!("open channel for session {}: {err}", open.session_id) }))?;
+            packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
+                channel: open.channel,
+                message: format!("open channel for session {}: {err}", open.session_id),
+            }))?;
             return Ok(());
         }
     };
@@ -7278,7 +7292,8 @@ mod tests {
             cells: vec![cleat_protocol::provider::TerminalRenderCell {
                 graphemes: text.chars().map(u32::from).collect(),
                 ..Default::default()
-            }].into(),
+            }]
+            .into(),
             ..Default::default()
         }
     }
@@ -7877,7 +7892,8 @@ mod tests {
                         TerminalRenderCell { graphemes: vec!['X' as u32], ..Default::default() },
                         wide,
                         tail,
-                    ].into(),
+                    ]
+                    .into(),
                     ..Default::default()
                 }],
                 ..Default::default()

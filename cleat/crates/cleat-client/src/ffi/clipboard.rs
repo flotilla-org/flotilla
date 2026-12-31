@@ -79,6 +79,5 @@ pub unsafe extern "C" fn cleat_clipboard_event_release(event: *const CleatClipbo
 /// `session` must be null or a live session handle.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_clipboard_dropped(session: *const CleatSession) -> u64 {
-    unsafe { session.as_ref() }
-        .map_or(0, |session| session.attached().view.read(|client, channel, _| client.clipboard_dropped(channel)))
+    unsafe { session.as_ref() }.map_or(0, |session| session.attached().view.read(|client, channel, _| client.clipboard_dropped(channel)))
 }

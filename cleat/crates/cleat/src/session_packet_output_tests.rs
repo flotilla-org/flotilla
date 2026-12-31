@@ -192,7 +192,9 @@ fn image_prefetch_is_bounded_and_rotates_across_service_passes() {
     let mut counts = HashMap::<u32, usize>::new();
     for _ in 0..10 {
         client.queue_image_frames(|| Duration::ZERO).unwrap();
-        assert!(client.stream_line().pending_output.len() <= IMAGE_OUTPUT_HIGH_WATER + cleat_protocol::image_delivery::IMAGE_CHUNK_BYTES + 64);
+        assert!(
+            client.stream_line().pending_output.len() <= IMAGE_OUTPUT_HIGH_WATER + cleat_protocol::image_delivery::IMAGE_CHUNK_BYTES + 64
+        );
         let mut bytes = client.stream_line().pending_output.as_slice().to_vec();
         client.stream_line().pending_output = PendingOutput::new();
         while let Some(frame) = PacketFrame::read_from_buffer(&mut bytes).unwrap() {
@@ -259,7 +261,10 @@ fn ready_assets_remain_writable_work_but_file_ack_waits_do_not() {
         .unwrap();
     assert!(client.has_pending_output());
     client.queue_image_frames(|| Duration::ZERO).unwrap();
-    assert_eq!(PacketFrame::read(&mut std::io::Cursor::new(client.stream_line().pending_output.as_slice())).unwrap().msg_type, MSG_SESSION_RENDER);
+    assert_eq!(
+        PacketFrame::read(&mut std::io::Cursor::new(client.stream_line().pending_output.as_slice())).unwrap().msg_type,
+        MSG_SESSION_RENDER
+    );
     client.stream_line().pending_output = PendingOutput::new();
     assert!(!client.has_pending_output());
 }

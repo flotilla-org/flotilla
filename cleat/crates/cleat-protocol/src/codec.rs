@@ -6,11 +6,11 @@ use std::io::{Error, ErrorKind, Result};
 use crate::{
     message::{ClientMessage, DaemonMessage},
     packet::{
-        Ack, CloseView, Input, PacketFrame, RenderPacket, RoleRequest, ViewFrame, Viewport, CHANNEL_CONTROL, DEFAULT_VIEW, MSG_CONTROL_CLOSE_CHANNEL,
-        MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_OPEN_ATTACHMENT,
-        MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT, MSG_SESSION_ACK, MSG_SESSION_CLIPBOARD, MSG_SESSION_CLIPBOARD_LOSS,
-        MSG_SESSION_CLOSE_VIEW, MSG_SESSION_IMAGE, MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE_FILE_RESULT, MSG_SESSION_INPUT,
-        MSG_SESSION_OPEN_VIEW, MSG_SESSION_RENDER, MSG_SESSION_RENDER_VIRTUAL, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
+        Ack, CloseView, Input, PacketFrame, RenderPacket, RoleRequest, ViewFrame, Viewport, CHANNEL_CONTROL, DEFAULT_VIEW,
+        MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
+        MSG_CONTROL_OPEN_ATTACHMENT, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT, MSG_SESSION_ACK, MSG_SESSION_CLIPBOARD,
+        MSG_SESSION_CLIPBOARD_LOSS, MSG_SESSION_CLOSE_VIEW, MSG_SESSION_IMAGE, MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE_FILE_RESULT,
+        MSG_SESSION_INPUT, MSG_SESSION_OPEN_VIEW, MSG_SESSION_RENDER, MSG_SESSION_RENDER_VIRTUAL, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
         MSG_SESSION_SIZE_POLICY, MSG_SESSION_VIEW, MSG_SESSION_VIEWPORT, MSG_SESSION_VIEW_STATE,
     },
 };
@@ -161,9 +161,7 @@ pub fn encode_daemon(message: &DaemonMessage, views: bool) -> Result<PacketFrame
         DaemonMessage::DirectoryChanged(delta) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_DELTA, delta),
         DaemonMessage::Exited(exit) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_EXIT, exit),
         DaemonMessage::ChannelError(error) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, error),
-        DaemonMessage::ViewState { channel, view, state } => {
-            for_view(*view, PacketFrame::new(*channel, MSG_SESSION_VIEW_STATE, state)?)
-        }
+        DaemonMessage::ViewState { channel, view, state } => for_view(*view, PacketFrame::new(*channel, MSG_SESSION_VIEW_STATE, state)?),
         DaemonMessage::Role { channel, view, state } => for_view(*view, PacketFrame::new(*channel, MSG_SESSION_ROLE, state)?),
         // It names its view itself.
         DaemonMessage::ViewRefused { channel, view } => PacketFrame::new(*channel, MSG_SESSION_CLOSE_VIEW, &CloseView { view: *view }),

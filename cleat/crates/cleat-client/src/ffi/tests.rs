@@ -88,7 +88,8 @@ impl Drop for Fixture {
     }
 }
 
-const ENTER: CleatInputEvent = CleatInputEvent { kind: CLEAT_INPUT_KEY, key_kind: CLEAT_KEY_NAMED, key_code: CLEAT_KEY_ENTER, ..no_input() };
+const ENTER: CleatInputEvent =
+    CleatInputEvent { kind: CLEAT_INPUT_KEY, key_kind: CLEAT_KEY_NAMED, key_code: CLEAT_KEY_ENTER, ..no_input() };
 
 const fn no_input() -> CleatInputEvent {
     // Every field is a number or a pointer.

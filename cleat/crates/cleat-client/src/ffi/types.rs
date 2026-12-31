@@ -4,8 +4,7 @@ use std::{ffi::c_void, ptr};
 
 use cleat_protocol::{
     provider::{
-        RowCells,
-        DirtyState, TerminalCellWidth, TerminalCursor, TerminalCursorStyle, TerminalGeometry, TerminalImagePlacement,
+        DirtyState, RowCells, TerminalCellWidth, TerminalCursor, TerminalCursorStyle, TerminalGeometry, TerminalImagePlacement,
         TerminalImageResource, TerminalRenderUpdate, TerminalRenderUpdateOpKind, TerminalRgb, TerminalScrollbackExtent,
         TerminalScrollbarState, TerminalStyleColor, TerminalStyleColorTag, TerminalViewportKind, TerminalVirtualPlacement, ViewportCommand,
         ViewportCommandOutcome, TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
@@ -963,7 +962,8 @@ mod tests {
                             has_styling: true,
                             style_id: 9,
                         },
-                    }].into(),
+                    }]
+                    .into(),
                     wrap: true,
                     has_graphemes: true,
                     has_styling: true,

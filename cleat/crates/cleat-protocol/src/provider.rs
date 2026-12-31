@@ -1061,7 +1061,8 @@ mod tests {
                             has_styling: true,
                             style_id: 6,
                         },
-                    }].into(),
+                    }]
+                    .into(),
                     wrap: true,
                     wrap_continuation: true,
                     has_graphemes: true,

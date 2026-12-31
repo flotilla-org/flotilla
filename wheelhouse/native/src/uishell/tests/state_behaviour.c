@@ -856,6 +856,16 @@ state_terminal_release(void *data)
   uishell_terminal_runtime_release(data);
 }
 
+// Runs `command` in this process, in the View's terminal.
+internal void
+state_terminal_start(UIShell_TerminalViewState *tv, String8 command)
+{
+  cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
+    .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size};
+  UIShell_CleatAttachment *attachment = uishell_cleat_session_start(sd);
+  tv->shared = attachment ? uishell_cleat_view_acquire(attachment, 80, 24, 8, 16) : 0;
+}
+
 internal UIShell_TerminalViewState *
 state_terminal(CFG_Node *view)
 {
@@ -876,12 +886,7 @@ state_terminal(CFG_Node *view)
     }
     else
     {
-      cleat_provider_desc pd = {.abi_version = CLEAT_PROVIDER_ABI_VERSION, .backend = CLEAT_PROVIDER_BACKEND_IN_PROCESS};
-      tv->provider = cleat_provider_open(&pd);
-      String8 command = str8_lit("/bin/sh -c 'sleep 60'");
-      cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
-        .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
-      tv->session = tv->provider ? cleat_session_create(tv->provider, &sd) : 0;
+      state_terminal_start(tv, str8_lit("/bin/sh -c 'sleep 60'"));
     }
   }
   scratch_end(scratch);
@@ -893,7 +898,7 @@ internal B32
 state_terminal_running(UIShell_TerminalViewState *tv)
 {
   cleat_str hosting = {0};
-  return tv->session != 0 && cleat_session_hosting(tv->session, &hosting) &&
+  return uishell_terminal_session(tv) != 0 && cleat_session_hosting(uishell_terminal_session(tv), &hosting) &&
     str8_match(str8((U8 *)hosting.ptr, hosting.len), str8_lit("in_process"), 0);
 }
 
@@ -4213,7 +4218,7 @@ entry_point(CmdLine *cmdline)
     state_attached = str8_zero();
     UIShell_TerminalViewState *tvs[3] = {0};
     for(U64 i = 0; i < ArrayCount(terminals); i++) { tvs[i] = state_terminal(terminals[i]); }
-    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && tvs[0]->session == 0);
+    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && uishell_terminal_session(tvs[0]) == 0);
     for(U64 i = 1; i < ArrayCount(tvs); i++) { StateCheck(state_terminal_running(tvs[i])); }
 
     // A terminal's shell, and a command the app starts, have the default
@@ -4225,7 +4230,7 @@ entry_point(CmdLine *cmdline)
       String8 command = push_str8f(scratch.arena, script, paths[0]);
       cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
         .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
-      cleat_session *session = cleat_session_create(tvs[1]->provider, &sd);
+      cleat_session *session = cleat_session_create(tvs[1]->shared->attachment->connection->provider, &sd);
       StateCheck(session != 0);
       char *argv[] = {"/bin/sh", "-c", (char *)push_str8f(scratch.arena, script, paths[1]).str, 0};
       pid_t pid = 0;
@@ -4276,7 +4281,7 @@ entry_point(CmdLine *cmdline)
       StateCheck(cfg_node_from_id(terminals[i]->id) == terminals[i] && !state_has_view_state(rd_view_address_from_cfg(terminals[i])));
       tvs[i] = state_terminal(terminals[i]);
     }
-    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && tvs[0]->session == 0);
+    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && uishell_terminal_session(tvs[0]) == 0);
     for(U64 i = 1; i < ArrayCount(tvs); i++) { StateCheck(state_terminal_running(tvs[i])); }
 
     // Closing a tab releases its runtime; closing the workspace, the rest.
@@ -4294,10 +4299,8 @@ entry_point(CmdLine *cmdline)
     uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_view(attached_address), .tab = attached_address);
     String8 stop = push_str8f(scratch.arena, "%S/stop_terminal", dir);
     String8 command = push_str8f(scratch.arena, "/bin/sh -c 'until [ -e \"%S\" ]; do sleep 0.05; done'", stop);
-    cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
-      .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
-    cleat_session_destroy(tvs[2]->session);
-    tvs[2]->session = cleat_session_create(tvs[2]->provider, &sd);
+    uishell_cleat_view_release(tvs[2]->shared);
+    state_terminal_start(tvs[2], command);
     state_multi_state = "Landed";
     state_producer(ws->sidebar);
     uishell_cmd("select_workspace", .window = window->id, .cfg = other);

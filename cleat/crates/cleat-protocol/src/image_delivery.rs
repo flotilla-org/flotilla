@@ -93,12 +93,7 @@ pub fn missing(
 ) -> Result<(RenderPacket, VecDeque<Image>), String> {
     if !virtual_placements {
         bundle.packet.update.image_resources.retain(|resource| {
-            !bundle
-                .packet
-                .update
-                .virtual_placements
-                .iter()
-                .any(|p| p.image_id == resource.image_id && p.generation == resource.generation)
+            !bundle.packet.update.virtual_placements.iter().any(|p| p.image_id == resource.image_id && p.generation == resource.generation)
                 || bundle
                     .packet
                     .update

@@ -72,7 +72,8 @@ impl InAppHost {
     /// lists those with every tag in `selectors`.
     pub(crate) fn open(layout: RuntimeLayout, selectors: Vec<String>, wake: &Wake) -> Arc<Connection> {
         let host = Arc::new(Self { inbox: Arc::default(), thread: Mutex::default() });
-        let connection = Connection::join(Arc::clone(&host) as Arc<dyn Host>, DirectorySnapshot { daemon: None, sessions: Vec::new() }, wake.callback());
+        let connection =
+            Connection::join(Arc::clone(&host) as Arc<dyn Host>, DirectorySnapshot { daemon: None, sessions: Vec::new() }, wake.callback());
         let (inbox, client) = (Arc::clone(&host.inbox), Arc::downgrade(&connection));
         let thread = thread::Builder::new()
             .name("cleat-in-app-host".into())
@@ -213,7 +214,8 @@ impl Sessions {
             return;
         }
         let client = &mut self.clients[CLIENT];
-        let channels: Vec<u32> = client.channels.iter().filter(|(_, channel)| channel.session_id == id).map(|(channel, _)| *channel).collect();
+        let channels: Vec<u32> =
+            client.channels.iter().filter(|(_, channel)| channel.session_id == id).map(|(channel, _)| *channel).collect();
         for channel in channels {
             client.channels.remove(&channel);
             self.told_exit.remove(&channel);
@@ -257,8 +259,9 @@ impl Sessions {
         let mut look_again: Option<Instant> = None;
         let mut failed = Vec::new();
         for (id, hosted) in &mut self.hosted {
-            let pushed =
-                contain_session_unwind(id, || push_due_packet_renders(id, &hosted.actor, &mut self.clients, &mut hosted.packet_render_cache));
+            let pushed = contain_session_unwind(id, || {
+                push_due_packet_renders(id, &hosted.actor, &mut self.clients, &mut hosted.packet_render_cache)
+            });
             if pushed.is_none() || hosted.actor.worker_finished() {
                 failed.push(id.clone());
                 continue;
@@ -268,7 +271,8 @@ impl Sessions {
             if let Some(exit) = hosted.actor.observation().exit() {
                 let client = &mut self.clients[CLIENT];
                 let told = &mut self.told_exit;
-                let untold: Vec<u32> = client.channels.iter().filter(|(_, c)| c.session_id == *id).map(|(c, _)| *c).filter(|c| told.insert(*c)).collect();
+                let untold: Vec<u32> =
+                    client.channels.iter().filter(|(_, c)| c.session_id == *id).map(|(c, _)| *c).filter(|c| told.insert(*c)).collect();
                 for channel in untold {
                     let _ = client.send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
                 }

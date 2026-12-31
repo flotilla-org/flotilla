@@ -27,12 +27,7 @@ impl PacketRenderCache {
         }) {
             let blank: crate::provider::RowCells = vec![Default::default(); update.cols as usize].into();
             self.rows = (0..update.rows)
-                .map(|row| crate::provider::TerminalRenderRow {
-                    row,
-                    col_count: update.cols,
-                    cells: blank.clone(),
-                    ..Default::default()
-                })
+                .map(|row| crate::provider::TerminalRenderRow { row, col_count: update.cols, cells: blank.clone(), ..Default::default() })
                 .collect();
             self.row_generations = vec![generation; update.rows as usize];
             self.reset_generation = generation;

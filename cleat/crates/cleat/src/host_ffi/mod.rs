@@ -13,8 +13,8 @@ use cleat_protocol::{
 
 use crate::{
     daemon_connection::RuntimeDaemon,
-    proxy_command::ProxyTarget,
     host::actor::SessionActor,
+    proxy_command::ProxyTarget,
     runtime::{validate_program, ChildEnvironmentPolicy, RuntimeLayout, TerminalSize},
     server::SessionService,
     session::{ensure_session_started, in_app::InAppHost, SessionStartOptions},
@@ -433,8 +433,8 @@ fn end_session(session: &mut CleatSession, role: u32) -> Result<(), String> {
     if let Some(host) = connection.joined::<InAppHost>() {
         return host.run(move |sessions| sessions.end(&id))?;
     }
-    let layout = managed_layout(&connection)
-        .ok_or("ending sessions over a remote transport is unsupported; end them on the daemon's host")?;
+    let layout =
+        managed_layout(&connection).ok_or("ending sessions over a remote transport is unsupported; end them on the daemon's host")?;
     SessionService::new(layout.clone()).request_end(&id)
 }
 
