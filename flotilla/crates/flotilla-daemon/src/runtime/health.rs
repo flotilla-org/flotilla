@@ -111,7 +111,7 @@ impl HostObservations {
         // A scope that does not resolve now is the instance's unmet fact, which placement refuses on.
         for capture in providers.iter_mut().filter_map(|provider| provider.capture.as_mut()).filter(|capture| capture.unmet.is_none()) {
             capture.unmet = match self.purser.get() {
-                Some(purser) => purser.resolve(&capture.purser).await.err(),
+                Some(purser) => purser.resolve(&capture.purser).await.err().map(String::from),
                 None => Some(format!("purser scope `{}` does not resolve: this daemon controls no purser", capture.purser)),
             };
         }
