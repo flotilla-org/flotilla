@@ -71,6 +71,12 @@ fn at_operator(stall: &StalledCondition) -> bool {
     stall.rung == StallRung::Operator && stall.supervisor.is_none()
 }
 
+/// Whether `stall` is of the prompt that `evidence`, as now judged, tells of: a stall's own may go on
+/// to say why it came to a person.
+fn same_prompt(stall: &StalledCondition, evidence: &str) -> bool {
+    stall.at_prompt() && stall_evidence::asked(evidence).is_some() && stall.evidence.starts_with(evidence)
+}
+
 /// The convoy role a person is told `stall` is about; none for a stall about no seat.
 fn told_role(stall: &StalledCondition) -> Option<String> {
     stalled_source_actor(stall).map(|(_, role)| role.to_owned())
@@ -1131,18 +1137,21 @@ impl ReconcilerWake {
             let spent = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(convoy.phase));
             let spent = spent.filter(|held| same(held));
             // An answer in the inbox takes the entry there and leaves the prompt open (#6051).
-            let taken = match spent.filter(|held| at_operator(held) && held.at_prompt()) {
-                Some(held) => self.subscriptions.entry_taken(tick.namespace, convoy, held).await?,
-                None => false,
-            };
-            if let Some(held) = spent.filter(|_| !taken) {
+            let taken =
+                match held.filter(|held| at_operator(held) && cause.as_ref().is_some_and(|cause| same_prompt(held, &cause.evidence))) {
+                    Some(held) if self.subscriptions.entry_taken(tick.namespace, convoy, held).await? => Some(held),
+                    _ => None,
+                };
+            if let Some(held) = spent.filter(|_| taken.is_none()) {
                 next.set(held.clone());
                 continue;
             }
             let routes = tick.inputs.routes(tick.namespace).await?;
             let policy = super::supervision::supervision_policy(routes, convoy, &projects.items, held.and_then(|held| held.seat()))?;
-            if let Some(held) = spent {
+            if let Some(held) = taken {
                 self.tell_operator(tick, convoy, held, policy.iter().rev().find_map(named_person)).await;
+            }
+            if let Some(held) = spent {
                 next.set(held.clone());
                 continue;
             }
@@ -1935,6 +1944,8 @@ impl ReconcilerWake {
             None => (Vec::new(), None, empty_row_evidence(convoy), StallEvidenceSource::LeafEngine),
         };
         let prior = held.filter(|prior| prior.leaves == leaves && prior.maker == maker);
+        // Another prompt is another stall: a person who set the last one aside has not seen it (#6051).
+        let begun = prior.filter(|prior| stall_evidence::asked(&evidence).is_none() || !prior.at_prompt() || same_prompt(prior, &evidence));
         let nudge_history = obligations
             .iter()
             .find(|obligation| Some(&obligation.maker) == maker.as_ref() && obligation.leaves == leaves)
@@ -1945,7 +1956,7 @@ impl ReconcilerWake {
             evidence,
             source,
             cause: None,
-            began_at: prior.map_or(now, |stalled| stalled.began_at),
+            began_at: begun.map_or(now, |stalled| stalled.began_at),
             rung: StallRung::Operator,
             supervisor: None,
             supervision_message: None,
