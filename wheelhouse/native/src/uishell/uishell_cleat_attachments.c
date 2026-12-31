@@ -93,8 +93,6 @@ struct UIShell_CleatAttachment
   // daemon, as the Views that saved it there do.
   UIShell_CleatRoute route;
   cleat_session *session;
-  // The session is Wheelhouse's own, to move between this process and a daemon.
-  B32 movable;
   // Times it has attached: once, and again with each reopen of its connection.
   U64 attaches;
   UIShell_CleatViewRef *first_ref, *last_ref;
@@ -506,7 +504,6 @@ uishell_cleat_session_start(UIShell_CleatRoute route, cleat_session_desc desc)
   }
   UIShell_CleatAttachment *attachment = uishell_cleat_attachment_alloc(connection, str8((U8 *)id.ptr, id.len));
   attachment->session = session;
-  attachment->movable = 1;
   attachment->attaches = 1;
   uishell_terminal_automation_touch();
   return attachment;

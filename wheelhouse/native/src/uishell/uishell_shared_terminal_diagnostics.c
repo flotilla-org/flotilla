@@ -481,7 +481,9 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
     RD_ViewAddress opened = rd_view_address_from_cfg(pair[1]);
     SharedCheck(pair[1] != &cfg_nil_node && str8_match(pair[1]->string, str8_lit("terminal"), 0), "the command opens a tab beside the terminal's");
     UIShell_TerminalViewState *history = uishell_shared_diag_state(&d, pair[1]);
-    SharedWait(pair, 2, uishell_shared_diag_streaming(history) && history->cell_cache.cells != 0);
+    // A View can draw before it hears its role.
+    SharedWait(pair, 2, uishell_shared_diag_streaming(history) && history->cell_cache.cells != 0 &&
+               uishell_shared_diag_role(live) == CLEAT_ROLE_CONTROLLER && uishell_shared_diag_role(history) == CLEAT_ROLE_WATCHER);
     SharedCheck(live->shared && history->shared && live->shared->attachment == history->shared->attachment && live->shared->view != history->shared->view &&
                 uishell_cleat_attachment_count() == 1, "a terminal this process runs shows in two Views");
     SharedCheck(uishell_shared_diag_role(live) == CLEAT_ROLE_CONTROLLER && uishell_shared_diag_role(history) == CLEAT_ROLE_WATCHER,
@@ -599,6 +601,20 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
     SharedWait(pair, 2, uishell_shared_diag_streaming(first) && uishell_shared_diag_streaming(second));
     SharedCheck(uishell_shared_diag_streaming(first) && uishell_shared_diag_streaming(second) && !uishell_shared_diag_on_daemon(first) &&
                 uishell_cleat_attachment_count() == 1, "adopted from one View, the other follows");
+
+    // An endpoint of the same session shares the attachment, and leaves moving
+    // it to the Views whose own it is.
+    uishell_shared_diag_move(&d, pair[0], 0);
+    CFG_Node *endpoint = uishell_shared_diag_view(&d, local, uishell_store_setting(pair[0], str8_lit("session")), str8_zero());
+    uishell_store_drop_setting(endpoint, str8_lit("cleat_runtime_root"));
+    UIShell_TerminalViewState *direct = uishell_shared_diag_state(&d, endpoint);
+    CFG_Node *three_views[3] = {pair[0], pair[1], endpoint};
+    SharedWait(three_views, 3, uishell_shared_diag_streaming(first) && uishell_shared_diag_streaming(direct));
+    String8 offered = uishell_runtime_setting(scratch.arena, endpoint, str8_lit("terminal_hosting")).command;
+    String8 own = uishell_runtime_setting(scratch.arena, pair[0], str8_lit("terminal_hosting")).command;
+    SharedCheck(uishell_shared_diag_streaming(direct) && uishell_cleat_attachment_count() == 1 && offered.size == 0 &&
+                str8_match(own, str8_lit("terminal_adopt"), 0), "a direct endpoint beside them shares it, and doesn't offer to move it");
+    uishell_shared_diag_release(&d, endpoint);
     uishell_shared_diag_release(&d, pair[0]);
     uishell_shared_diag_release(&d, pair[1]);
     uishell_shared_diag_end_frame();

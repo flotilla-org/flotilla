@@ -60,6 +60,8 @@ struct UIShell_TerminalViewState
   // with its own Cleat view (uishell_cleat_attachments.c). Its connection owns
   // reconnecting. 0 until it starts, and when it couldn't.
   UIShell_CleatViewRef *shared;
+  // It attached a Cleat endpoint (`cleat_session`) directly.
+  B32 endpoint;
   // A remote Cleat endpoint (a Tender Binding, cleat_transport "ssh", or one
   // this build doesn't know). One with no connection (an unknown transport) re-reads its
   // settings when asked (remote_reconnect).
@@ -2372,12 +2374,12 @@ uishell_terminal_rgb_from_linear_rgba(Vec4F32 linear)
   return result;
 }
 
-// Whether the View may move its session between this process and a daemon: a
-// session only attached directly is other clients' to host.
+// Whether the View may move its session between this process and a daemon: an
+// endpoint's is other clients' to host.
 internal B32
 uishell_terminal_movable(UIShell_TerminalViewState *tv)
 {
-  return tv->shared != 0 && tv->shared->attachment->movable;
+  return tv->shared != 0 && !tv->endpoint;
 }
 
 // Opens a tab beside `view`'s that shows the same live terminal, with a role,
@@ -2645,6 +2647,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     }
     B32 daemon_backend = (attach_session_id.size != 0 || wh_view_setting_b32(ctx, str8_lit("daemon")));
     tv->daemon_backend = daemon_backend;
+    tv->endpoint = endpoint_session.size != 0;
     tv->remote_backend = remote_backend;
     cleat_session_colors session_colors =
     {
@@ -2678,10 +2681,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     // A session saved when it was handed to a daemon, or opened from the
     // Sessions View: shared with its other Views too, wherever it is now.
     else if(attach_session_id.size != 0)
-    {
-      attachment = uishell_cleat_attachment_acquire((UIShell_CleatRoute){.daemon = daemon_name}, attach_session_id);
-      attachment->movable = 1;
-    }
+    { attachment = uishell_cleat_attachment_acquire((UIShell_CleatRoute){.daemon = daemon_name}, attach_session_id); }
     // the terminal view's expression is the command its session runs (empty ->
     // the default shell), which makes commands part of the workspace config:
     // reproducible layouts (e.g. perf workloads) & a step toward recreation
