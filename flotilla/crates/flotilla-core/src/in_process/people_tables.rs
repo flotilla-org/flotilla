@@ -62,7 +62,10 @@ impl MemoryTable for PeopleTable {
         let mut set = layout(PEOPLE, ID, PERSON_COLUMNS, &[ADDRESS]).finish();
         set.kind = "FleetPerson".into();
         set.tables[0].described.extend([
-            Described::Titled { title: "People", holds: "Who is in this fleet, by the id records say them by and the name they go by." },
+            Described::Titled {
+                title: "Fleet people",
+                holds: "Who is in this fleet, by the id records say them by and the name they go by.",
+            },
             Described::Role { column: NAME, role: "caption" },
         ]);
         set

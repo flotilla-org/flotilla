@@ -198,9 +198,9 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
 /// Completion offers nothing where another command would refuse.
 async fn find_fleet(cli: &mut Cli, command: &SubCommand) -> Result<()> {
     if !command.acts_on_a_fleet() {
-        // The dashboard's process reads the same arguments and finds it.
-        let dashboard = matches!(command, SubCommand::View(_) | SubCommand::Tui(_));
-        return match cli.fleet.as_ref().filter(|_| !dashboard) {
+        // The dashboard's process reads the same arguments and finds it, and flotilla-people is told it.
+        let finds_it = matches!(command, SubCommand::View(_) | SubCommand::Tui(_) | SubCommand::People(_));
+        return match cli.fleet.as_ref().filter(|_| !finds_it) {
             Some(fleet) => Err(color_eyre::eyre::eyre!("this command acts on this machine, not on a fleet; drop --fleet {fleet}")),
             None => Ok(()),
         };

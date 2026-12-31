@@ -214,6 +214,18 @@ async fn a_moved_fleet_admits_at_every_home_whoever_its_roster_has() {
         }
     }
 
+    // A server she uses is her too, and keeps nothing it could sign with.
+    let server = Device::start(dir.path(), "server").await;
+    let offer = server.machine.offer_device(&ada.person.to_string(), "server", true).await.expect("an offer");
+    kiwi.machine.add_device(offer).await.expect("the server is hers");
+    kiwi.give(&link).await;
+    server.tender.trust(&one, "first").await;
+    server.write(&one, "from-the-server").await;
+    assert_eq!(writer(&first, "from-the-server").await, as_ada);
+    let there = server.meet(&one).await;
+    assert!(!dir.path().join("server-state").join("device.key").exists());
+    assert!(server.machine.remove(&there, "sam").await.expect_err("it approves nothing").contains("--server"));
+
     // Both are cut off at both homes at once.
     let link = kiwi.meet(&one).await;
     kiwi.machine.remove(&link, "sam").await.expect("sam is removed");
@@ -283,6 +295,16 @@ async fn a_moved_fleets_charters_name_people_and_a_name_nobody_has_is_reported()
     kiwi.machine.begin("kiwi").await.expect("a new person");
     let link = kiwi.meet(&one).await;
     let roster = kiwi.machine.start(&link, "ada").await.expect("the fleet's first roster").to_string();
+    // A home takes no charter that names a roster it doesn't hold, and says so.
+    let document = serde_json::json!({
+        "apiVersion": "flotilla.work/v1",
+        "kind": "FleetDesignation",
+        "metadata": { "name": FLEET_DESIGNATION_NAME, "namespace": NAMESPACE },
+        "spec": FleetDesignationSpec { roster: Some(roster.clone()), ..designation(&[&one]) },
+    });
+    let early = home.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    let CommandValue::Error { message } = early else { panic!("the charter was taken before its roster: {early:?}") };
+    assert!(message.contains(&roster), "{message}");
     kiwi.give(&link).await;
 
     let mut project = home.get::<Project>(catalog::FLEET_PROJECT).await.expect("the fleet's project").spec;
