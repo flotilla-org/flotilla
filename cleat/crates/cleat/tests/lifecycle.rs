@@ -5768,6 +5768,29 @@ fn an_observing_client_follows_a_session_nobody_is_attached_to() {
     assert!(observer.connection.read(|client| client.observations().sessions.is_empty()));
 }
 
+// Its status outlives the program, and the session with it: a client that was away when the
+// program ended hears of it, as the one that watched does.
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn an_observing_client_that_was_away_hears_of_the_exit() {
+    use cleat_protocol::protocol::ChildExit;
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let service = service_for(temp.path());
+    let command = r#"sh -c 'printf "\033]7501;state=done:id=task\007"; read line; exit 7'"#;
+    service.create(Some("crew".into()), Some(VtEngineKind::Ghostty), None, Some(command.into()), false).unwrap();
+    let exits = |observer: &Observer| observer.wait("the exit", |client| Some(client.take_exits()).filter(|exits| !exits.is_empty()));
+    let watched = Observer::open(session_socket_path(temp.path(), "crew"));
+    watched.observed("the status", "crew", |session| !session.program_status.is_empty());
+    service.send_keys("crew", b"\n").unwrap();
+    let expected = [("crew".to_string(), ChildExit::Code(7))];
+    assert_eq!(exits(&watched), expected);
+
+    let late = Observer::open(session_socket_path(temp.path(), "crew"));
+    assert_eq!(exits(&late), expected);
+    assert!(watched.connection.update(|client| client.take_exits()).is_empty(), "it is told once");
+}
+
 // The public HTTP and CLI contracts distinguish unsupported, malformed and refused
 // guards, and every rejected request leaves the optional recording marker absent.
 #[test]
