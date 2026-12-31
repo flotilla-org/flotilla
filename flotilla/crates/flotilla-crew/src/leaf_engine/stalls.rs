@@ -767,8 +767,9 @@ fn stall_causes<'a>(
     let mut causes = BTreeMap::new();
     for (row, evidence, source) in unable {
         let crew = source == StallEvidenceSource::Crew;
-        // Only a person can move this seat, whatever the convoy's others do meanwhile (#6005).
-        let person = stall_evidence::asked(&evidence).is_some() || stall_evidence::refused(&evidence).is_some();
+        // Only a person can move a seat at a permission prompt, or one that refuses its turns, whatever
+        // the convoy's others do meanwhile (#6005).
+        let person = stall_evidence::asked(&evidence).flatten().is_some() || stall_evidence::refused(&evidence).is_some();
         let seat_owes = seats_stuck && matches!(row.maker, LeafMaker::Actor { .. });
         if !(stuck || seat_owes || (holding && (crew || person))) {
             continue;
