@@ -1,0 +1,2 @@
+# It writes the target into host.rs.
+buildscript.run = true
