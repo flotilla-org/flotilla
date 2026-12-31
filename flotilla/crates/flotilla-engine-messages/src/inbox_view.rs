@@ -532,7 +532,8 @@ impl<'a> Reader<'a> {
             match line::stop(&said) {
                 Stop::Said(reason) => reason.to_owned(),
                 Stop::Idle => format!("Stopped without finishing {}", work()),
-                Stop::NeedsInput => format!("Waiting for input in {}", work()),
+                Stop::NeedsInput(None) => format!("Waiting for input in {}", work()),
+                Stop::NeedsInput(Some(asked)) => format!("Waiting for input in {}: {asked}", work()),
                 Stop::SessionEnded(why) => format!("Session ended in {}: {why}", work()),
             }
         } else {

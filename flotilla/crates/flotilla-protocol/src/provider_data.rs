@@ -281,6 +281,37 @@ pub struct AgentHookEvent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[builder(default)]
     pub usage: Vec<UsageWindowReport>,
+    /// The helper agent (subagent) the event is of (#6005): Claude Code's `agent_id`. Absent on the
+    /// main agent's own hooks, and from an older hook client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<HelperAgent>,
+    /// The tool call the event is about (#6005), where the harness names one. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call: Option<HookToolCall>,
+    /// What still runs in the background as the main agent's turn ends (#6005), by id, helpers
+    /// among them: Claude Code's `Stop`. Absent on every other hook, and where the harness does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Vec<String>>,
+}
+
+/// A helper agent an agent started, as its harness names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperAgent {
+    pub id: String,
+    /// What kind of agent it is, such as `general-purpose`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// A tool call as a hook tells of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookToolCall {
+    /// A digest of the tool and its input: the hooks of one call share it.
+    pub digest: String,
+    /// What the call would do, in a line for a person. Present only on the hook that says its
+    /// permission is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
 }
 
 /// One usage window as a harness reported it (#5045): the vendor's own window name and figures,

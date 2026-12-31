@@ -2,6 +2,8 @@
 //! what is asked, or why the crew stopped. It reads back what flotilla itself wrote around a
 //! crew's words, so that no client has to.
 
+use flotilla_resources::stall_evidence;
+
 /// How much of a line is shown.
 const LINE_CHARS: usize = 120;
 
@@ -21,7 +23,8 @@ pub(crate) enum Stop<'a> {
     Said(&'a str),
     /// It went idle and said nothing.
     Idle,
-    NeedsInput,
+    /// It waits for a person at a prompt, which asks this, where that is known.
+    NeedsInput(Option<&'a str>),
     SessionEnded(&'a str),
 }
 
@@ -39,9 +42,11 @@ pub(crate) fn stop(body: &str) -> Stop<'_> {
         _ => body,
     };
     let reason = unrouted(first(reason));
+    if let Some(asked) = stall_evidence::asked(reason) {
+        return Stop::NeedsInput(asked);
+    }
     match reason {
         "idle" => Stop::Idle,
-        "NeedsInput" => Stop::NeedsInput,
         // The crew was idle; that it could not be nudged is why a person hears of it.
         _ if reason.starts_with("nudge delivery failed: ") => Stop::Idle,
         _ => reason.strip_prefix("session dead: ").map_or(Stop::Said(reason), Stop::SessionEnded),
@@ -101,7 +106,8 @@ mod tests {
         for (evidence, said) in [
             (asked, Stop::Said(asked)),
             ("idle", Stop::Idle),
-            ("NeedsInput", Stop::NeedsInput),
+            ("NeedsInput", Stop::NeedsInput(None)),
+            ("NeedsInput: its agent asks permission for Bash: ls", Stop::NeedsInput(Some("its agent asks permission for Bash: ls"))),
             ("session dead: exited", Stop::SessionEnded("exited")),
             ("nudge delivery failed: no socket", Stop::Idle),
         ] {
