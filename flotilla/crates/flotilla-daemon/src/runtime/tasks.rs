@@ -30,6 +30,7 @@ use flotilla_projections::aggregator_projection::AggregatorProjectionState;
 use flotilla_protocol::{DaemonEvent, QueryId};
 use flotilla_provisioning::checkout_runtime::sweep_host_empty_convoy_directories;
 
+use flotilla_charter::charter_heads::Reader;
 use flotilla_credentials::CredentialStore;
 use flotilla_discovery::registry::command_provider_registry;
 use flotilla_environment::environment::EnvironmentInput;
@@ -75,13 +76,21 @@ use crate::{
     supervisor::{supervise, ControllerSupervision},
 };
 
-pub(super) const MANIFEST_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
-
-/// How often the heads of the charter sources this host reads are fetched: the provider edge
-/// charter reconciliation wakes on.
+/// How often the branches this host's charters and manifests are read from are fetched: the
+/// provider edge their reconciliation wakes on, since a remote tells nothing.
 pub(super) const CHARTER_HEAD_POLL: Duration = Duration::from_secs(5);
 
-/// Fetches the followed charter heads every [`CHARTER_HEAD_POLL`].
+/// Watches the followed local charter directories.
+pub(super) fn spawn_charter_directory_watch_task(daemon: &InProcessDaemon) -> JoinHandle<()> {
+    let heads = Arc::clone(daemon.charter_heads());
+    tokio::spawn(async move {
+        heads
+            .watch_local(|head, error| warn!(%head, %error, "a charter source cannot be watched; its changes are not seen until it can"))
+            .await;
+    })
+}
+
+/// Fetches the followed charter branches every [`CHARTER_HEAD_POLL`].
 pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
     spawn_periodic_task("charter heads", CHARTER_HEAD_POLL, PeriodicTaskStart::AfterInterval, move || {
         let daemon = Arc::clone(&daemon);
@@ -94,7 +103,7 @@ pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> 
 /// watches end only with their store; ones it cannot make stop it, with the reason.
 pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("charter manifests"), async move {
-        let mut moved = daemon.charter_heads_moved();
+        let mut moves = daemon.charter_heads().moves(Reader::Projects);
         let reads = daemon.resource_reads();
         let watches = async {
             let projects = reads.listed::<flotilla_resources::Project>().watch(&namespace).await?;
@@ -119,10 +128,10 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                 tokio::select! {
                     // A home answers that may hold other than its projects' git last said (#5633).
                     () = daemon.standing_roles_due() => daemon.send_standing_roles_due().await,
-                    head = moved.recv() => match head {
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    },
+                    () = moves.next() => {
+                        moves.gathered().await;
+                        break;
+                    }
                     event = projects.next() => match event {
                         Some(Ok(event)) => {
                             daemon.project_home_seen(&namespace, project_name(&event)).await;
@@ -502,7 +511,6 @@ pub(super) fn spawn_manifest_reconciler_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     source: ManifestSource,
-    interval: Duration,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {
@@ -530,8 +538,9 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_follow_cache(follow_cache)
                     .with_fleet(fleet)
                     .with_people(Arc::clone(daemon.fleet_people()))
+                    .with_heads(Arc::clone(daemon.charter_heads()))
                     .with_project_operations(daemon)
-                    .run(interval)
+                    .run()
                     .await
             }
         })

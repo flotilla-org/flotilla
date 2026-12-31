@@ -4195,13 +4195,12 @@ impl InProcessDaemon {
         self.config.state_dir().join("charter-stores").into_path_buf()
     }
 
-    /// Each charter source head this host's reconciliation follows that moved.
-    pub fn charter_heads_moved(&self) -> tokio::sync::broadcast::Receiver<flotilla_charter::charter_heads::Head> {
-        self.charter_heads.subscribe()
+    /// The heads of the sources this host's charters and manifests are read from.
+    pub fn charter_heads(&self) -> &Arc<flotilla_charter::charter_heads::CharterHeads> {
+        &self.charter_heads
     }
 
-    /// Fetches each followed charter source's head once, telling each one that moved: the
-    /// provider edge charter reconciliation wakes on.
+    /// Fetches each followed branch once, telling each one that moved.
     pub async fn observe_charter_heads(&self) {
         let Some(runner) = self.local_command_runner() else { return };
         let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(runner).with_tokens(self.charter_git_tokens.clone());
@@ -4218,7 +4217,7 @@ impl InProcessDaemon {
         }
         // A pass that read everything says which heads are still read.
         if charters.is_ok() && layers.is_ok() {
-            self.charter_heads.settle();
+            self.charter_heads.settle(flotilla_charter::charter_heads::Reader::Projects);
         }
         // Cache retention is housekeeping and never fails the sweep.
         match ProjectOperations::repository_inspector(self).await {
