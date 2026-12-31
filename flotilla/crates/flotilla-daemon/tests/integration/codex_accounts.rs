@@ -47,6 +47,19 @@ async fn wait_held(fleet: &TestDaemon, login: &str, held: bool) {
     fleet.wait("what the host holds", says).await;
 }
 
+/// Declares `logins` with live files, grants them to the fleet's project, and waits until the host
+/// holds them.
+pub(crate) async fn log_in(fleet: &TestDaemon, logins: &[&str]) {
+    for login in logins {
+        write_login(fleet, login, 200);
+        declare(fleet, login).await;
+    }
+    grant(fleet, logins).await;
+    for login in logins {
+        wait_held(fleet, login, true).await;
+    }
+}
+
 /// A dummy fleet whose crews need a Codex login, configured by `accounts`, with none declared.
 async fn bare_fleet(accounts: &str) -> TestDaemon {
     let agent = format!("account_access = \"codex:login\"\nsession_start_delay_ms = 60000\n{accounts}");
@@ -59,15 +72,8 @@ async fn bare_fleet(accounts: &str) -> TestDaemon {
 /// [`bare_fleet`] with the logins `codex-a` and `codex-b`, granted and held, drawn by `weights`.
 async fn fleet(accounts: &str, weights: DispatchWeightsSpec) -> TestDaemon {
     let fleet = bare_fleet(accounts).await;
-    for login in ["codex-a", "codex-b"] {
-        write_login(&fleet, login, 200);
-        declare(&fleet, login).await;
-    }
-    grant(&fleet, &["codex-a", "codex-b"]).await;
+    log_in(&fleet, &["codex-a", "codex-b"]).await;
     fleet.apply::<DispatchWeights>(FLEET_WEIGHTS, weights).await;
-    for login in ["codex-a", "codex-b"] {
-        wait_held(&fleet, login, true).await;
-    }
     fleet
 }
 
