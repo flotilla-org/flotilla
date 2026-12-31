@@ -46,6 +46,7 @@ fn lay(items: &[Item], room: usize) -> Vec<Vec<Bit>> {
                 out.push(row);
             }
         };
+        let titled = at > 0 && items[at - 1].kind == ItemKind::Text && items[at - 1].text == item.label;
         match item.kind {
             ItemKind::Row => beside = Some((item.depth, 0)),
             ItemKind::Column => {}
@@ -78,7 +79,7 @@ fn lay(items: &[Item], room: usize) -> Vec<Vec<Bit>> {
                 }
             }
             ItemKind::Picker => {
-                if !item.label.is_empty() {
+                if !item.label.is_empty() && !titled {
                     lines(&mut out, "", &item.label, STRONG, None);
                 }
             }
@@ -96,7 +97,7 @@ fn lay(items: &[Item], room: usize) -> Vec<Vec<Bit>> {
                 }
             }
             ItemKind::TextField => {
-                if !item.label.is_empty() {
+                if !item.label.is_empty() && !titled {
                     lines(&mut out, "", &item.label, STRONG, None);
                 }
                 let (text, style) = match item.text.is_empty() {
