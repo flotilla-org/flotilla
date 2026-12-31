@@ -35,9 +35,13 @@ system_cxx_toolchain(
     }),
     # wasm32: rustc's rust-lld, through toolchains/wasm32/wasm-ld (tree-
     # relative: actions run from the root; link_flags makes it their input).
+    # wasm32-wasip3: rustc's wasm-component-ld, likewise.
     linker = select({
         "DEFAULT": "/usr/bin/g++",
-        "prelude//cpu:wasm32": "toolchains/wasm32/wasm-ld",
+        "prelude//cpu:wasm32": select({
+            "DEFAULT": "toolchains/wasm32/wasm-ld",
+            "prelude//os:wasi": "toolchains/wasip3/wasm-component-ld",
+        }),
         "prelude//os:macos": "/usr/bin/clang++",
         "prelude//os:windows": None,
     }),
@@ -58,7 +62,10 @@ system_cxx_toolchain(
     link_flags = select({
         "DEFAULT": ["-fuse-ld=bfd"],
         # Only so that the script is an input: it drops the flag itself.
-        "prelude//cpu:wasm32": ["-fuse-ld=$(location toolchains//wasm32:wasm-ld)"],
+        "prelude//cpu:wasm32": select({
+            "DEFAULT": ["-fuse-ld=$(location toolchains//wasm32:wasm-ld)"],
+            "prelude//os:wasi": ["-fuse-ld=$(location toolchains//wasip3:wasm-component-ld)"],
+        }),
         "prelude//os:macos": [],
         "prelude//os:windows": [],
     }),
@@ -105,7 +112,13 @@ system_rust_toolchain(
             "-Copt-level=3",
             "-Cdebug-assertions=on",
             "-Coverflow-checks=on",
-        ],
+        ] + select({
+            "DEFAULT": [],
+            "prelude//os:wasi": [
+                "-L$(location toolchains//wasip3:rust-std)",
+                "-L$(location toolchains//wasip3:rust-std)/self-contained",
+            ],
+        }),
         "prelude//os:iphoneos": ["-L$(location toolchains//ios:rust-std)/lib/rustlib/aarch64-apple-ios-sim/lib"],
     }) + select({
         "DEFAULT": [],

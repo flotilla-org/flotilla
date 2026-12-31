@@ -9,6 +9,7 @@ drydock-provider = {workspace = true}
 drydock-protocol = {workspace = true}
 rigging-http-client.workspace = true
 rigging-http-client.default-features = true
+rigging-process.workspace = true
 rigging-stream.workspace = true
 rigging-tls.workspace = true
 serde.workspace = true
@@ -21,7 +22,9 @@ reqwest = {workspace = true, features = ["json", "stream", "query"]}
 http.workspace = true
 bytes = {workspace = true}
 futures = {workspace = true}
-tokio = {workspace = true, features = ["sync", "time", "io-util"]}
+tokio = {workspace = true, features = ["sync", "time", "io-util", "rt"]}
+hyper = {workspace = true}
+hyper-util = {workspace = true, features = ["tokio"]}
 thiserror = {workspace = true}
 json-patch = {workspace = true}
 axum = {workspace = true, default-features = true}

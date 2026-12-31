@@ -20,28 +20,26 @@
 //! `drydock.provider:<instance>`, each value encoded, among them, and reads
 //! them back as tags. Sprites' list ignores a label filter, so drydockd
 //! filters by tag; its changefeed honours one.
-use crate::{
-    kit::{
-        self, GIB, LABEL_TAG, StateTable, Vendor,
-        api::{Api, Auth, Body, EXPLANATION_CHARS, Failure, Next, Paging, Text, cut, operation},
-        guest::{Guest, GuestOutput},
-        image::{check_prepare, check_prepared},
-        image_user::{self, ImageUsers},
-        relay::{BinaryFraming, Frame, binary},
-    },
-    module::*,
-};
 use async_trait::async_trait;
+use drydock_kit::{
+    self as kit, GIB, LABEL_TAG, StateTable, Vendor,
+    api::{Api, Auth, Body, EXPLANATION_CHARS, Failure, Next, Paging, Text, cut, operation},
+    guest::{Guest, GuestOutput},
+    image::{check_prepare, check_prepared},
+    image_user::{self, ImageUsers},
+    relay::{BinaryFraming, Frame, binary},
+};
 use drydock_protocol::*;
-use drydock_transport::websocket::{DialError, TlsDialer, WebSocketDialer, tungstenite::http::HeaderMap};
+use drydock_provider::*;
 use futures::{StreamExt, TryStreamExt};
-use reqwest::{
+use http::{
     Method,
-    header::{HeaderName, HeaderValue},
+    header::{HeaderMap, HeaderName, HeaderValue},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::io::AsyncReadExt;
 
 const SPRITES: Vendor = Vendor("Sprites");
 const AGENT: &str = "/opt/drydock/drydock-agent";
@@ -172,17 +170,7 @@ enum Line {
     Other,
 }
 
-pub struct SpritesModule {
-    dialer: Arc<dyn WebSocketDialer>,
-}
-impl SpritesModule {
-    pub fn new() -> std::io::Result<Self> {
-        Ok(Self::with_dialer(Arc::new(TlsDialer::new()?)))
-    }
-    pub fn with_dialer(dialer: Arc<dyn WebSocketDialer>) -> Self {
-        Self { dialer }
-    }
-}
+pub struct SpritesModule;
 
 /// Every key has a default.
 #[derive(Deserialize)]
@@ -229,7 +217,7 @@ impl Module for SpritesModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(GIB) }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, network: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(json!(config.settings)).map_err(|e| refused(format!("invalid Sprites settings: {e}")))?;
         if [settings.create_seconds, settings.lifecycle_seconds, settings.exec_seconds, settings.upload_seconds].contains(&0) {
@@ -242,13 +230,14 @@ impl Module for SpritesModule {
             return Err(refused("Sprites' init is auto, systemd or none: write init = \"systemd\", or leave it out"));
         }
         let beta = HeaderValue::from_str(&settings.beta).map_err(|_| refused("Sprites' beta setting is not a header value"))?;
-        let api = Api::new(SPRITES, &settings.api_url, Auth::Bearer, http)?.classify(classify).header(HeaderName::from_static(BETA), beta);
+        let api =
+            Api::new(SPRITES, &settings.api_url, Auth::Bearer, network)?.classify(classify).header(HeaderName::from_static(BETA), beta);
         let owner = match config.ownership {
             Ownership::SharedAccount => Some(label(OWNER, name)?),
             Ownership::OwnedAccount => None,
         };
-        let image_users = ImageUsers::new(api.http().clone());
-        Ok(Arc::new(Sprites { name: name.to_owned(), owner, settings, api, image_users, dialer: self.dialer.clone() }))
+        let image_users = ImageUsers::new(api.network().clone());
+        Ok(Arc::new(Sprites { name: name.to_owned(), owner, settings, api, image_users }))
     }
 }
 
@@ -259,7 +248,6 @@ pub struct Sprites {
     settings: Settings,
     api: Api,
     image_users: ImageUsers,
-    dialer: Arc<dyn WebSocketDialer>,
 }
 
 /// Sprites' errors: `{"error": {"code", "message"}}` or `{"error": "message"}`
@@ -341,7 +329,7 @@ fn rules(request: &EgressRequest) -> Result<Option<Vec<Value>>> {
             Destination::HostPort { port, .. } if port.get() == 53 => {
                 return Err(refused("Sprites' address rules cannot name port 53: Sprites answers DNS itself"));
             }
-            Destination::HostPort { host, port } if !kit::egress::ipv6(host.as_str()) => {
+            Destination::HostPort { host, port } if !egress::ipv6(host.as_str()) => {
                 json!({"address": host.as_str(), "protocol": "tcp", "port": port.get()})
             }
             Destination::HostPort { .. } => return Err(refused("Sprites does not support IPv6 egress")),
@@ -430,7 +418,7 @@ fn label(key: &str, value: &str) -> Result<String> {
 }
 
 impl Sprites {
-    fn sprite_url(&self, name: &str, rest: &[&str]) -> Result<reqwest::Url> {
+    fn sprite_url(&self, name: &str, rest: &[&str]) -> Result<url::Url> {
         if name.is_empty() || name == "." || name == ".." {
             return Err(ProtocolError::not_found("not a Sprite name"));
         }
@@ -442,7 +430,7 @@ impl Sprites {
     }
     /// One call that answers with a stream of lines, read to its end: an
     /// `error` line is the call's error, whatever the status said.
-    async fn stream(&self, method: Method, url: reqwest::Url, body: Body, c: &Credentials, seconds: u64) -> Result<Vec<Line>> {
+    async fn stream(&self, method: Method, url: url::Url, body: Body, c: &Credentials, seconds: u64) -> Result<Vec<Line>> {
         let operation = operation(&method, &url);
         let response = self.api.send_within(method, url, body, c, true, &[], Some(Duration::from_secs(seconds))).await?;
         if !response.status().is_success() {
@@ -769,14 +757,14 @@ impl Provider for Sprites {
         url.set_scheme("wss").map_err(|_| SPRITES.bad_response())?;
         let mut headers = HeaderMap::from_iter([(http::header::AUTHORIZATION, self.api.key(c)?)]);
         headers.extend(self.api.headers().iter().cloned());
-        let socket = self.dialer.dial(url.as_str(), headers).await.map_err(|error| match error {
+        let socket = self.api.network().websocket(&url, headers).await.map_err(|error| match error {
             DialError::Refused { status, body } => {
                 classify(&Failure { vendor: SPRITES, operation: "exec WebSocket", status, body: body.as_bytes(), retry_after: None })
             }
             DialError::Io(error) => ProtocolError::Unavailable {
                 reason: "Sprites exec WebSocket transport failed".into(),
                 retry_after: None,
-                provider_error: Some(error.to_string()),
+                provider_error: Some(error),
             },
         })?;
         Ok(binary(socket, FRAMING))
@@ -956,13 +944,12 @@ impl VendorFeed for Sprites {
             url.query_pairs_mut().append_pair("label", &owner);
         }
         let operation = operation(&Method::GET, &url);
-        let mut request = reqwest::Request::new(Method::GET, url);
+        let mut request = Request::new(Method::GET, url);
         // The client's own deadline would end the stream: Sprites ends it within the hour.
         *request.timeout_mut() = Some(FEED);
         request.headers_mut().insert(http::header::AUTHORIZATION, self.api.key(c)?);
         request.headers_mut().extend(self.api.headers().iter().cloned());
-        let label = rigging_http_client::http_channel_label(request.method().as_str(), request.url().as_str());
-        let response = self.api.http().execute_streaming(request, &label).await.map_err(|error| ProtocolError::Unavailable {
+        let response = self.api.network().open(request).await.map_err(|error| ProtocolError::Unavailable {
             reason: format!("{SPRITES} {operation} transport failed"),
             retry_after: None,
             provider_error: Some(error),
@@ -970,16 +957,12 @@ impl VendorFeed for Sprites {
         let (head, mut body) = response.into_parts();
         if !head.status.is_success() {
             let mut text = Vec::new();
-            while let Ok(Some(chunk)) = body.chunk().await {
-                text.extend_from_slice(&chunk);
-                if text.len() > 64 << 10 {
-                    break;
-                }
-            }
+            // What arrived before a failure still explains the refusal.
+            let _ = (&mut body).take(64 << 10).read_to_end(&mut text).await;
             let failure = Failure { vendor: SPRITES, operation: &operation, status: head.status.as_u16(), body: &text, retry_after: None };
             return Err(classify(&failure));
         }
-        Ok(kit::feed::body(body))
+        Ok(body)
     }
 }
 

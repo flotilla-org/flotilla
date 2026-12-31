@@ -1,0 +1,30 @@
+[package]
+name = "drydock-kit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drydock-oci = {workspace = true}
+drydock-protocol = {workspace = true}
+drydock-provider = {workspace = true}
+async-trait = {workspace = true}
+bytes = {workspace = true}
+futures = {workspace = true}
+http.workspace = true
+serde.workspace = true
+serde.features = ["derive"]
+serde_json.workspace = true
+serde_json.features = ["raw_value"]
+sha2.workspace = true
+tokio = {workspace = true, features = ["io-util", "macros"]}
+tracing = {workspace = true, default-features = true}
+url = {workspace = true}
+
+[dev-dependencies]
+hegeltest = {workspace = true}
+tokio = {workspace = true, features = ["rt"]}
+
+[features]
+# A registry for tests of modules that read an image's config.
+testing = []

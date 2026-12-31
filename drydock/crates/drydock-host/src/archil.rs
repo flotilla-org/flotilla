@@ -164,7 +164,12 @@ impl Module for ArchilModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: CPUS.0 as f64, memory_bytes: MEMORY_MIB.0 * MIB, disk_bytes: None }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(
+        &self,
+        name: &str,
+        config: &ProviderConfiguration,
+        http: Arc<dyn crate::module::Network>,
+    ) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(json!(config.settings)).map_err(|e| refused(format!("invalid Archil settings: {e}")))?;
         if [settings.poll_seconds, settings.exec_seconds, settings.upload_seconds].contains(&0) {
@@ -174,7 +179,7 @@ impl Module for ArchilModule {
             label_value(name, "instance name")?;
         }
         let api = Api::new(ARCHIL, &settings.api_url, Auth::Bearer, http)?.classify(classify);
-        let image_users = ImageUsers::new(api.http().clone());
+        let image_users = ImageUsers::new(api.network().clone());
         Ok(Arc::new(Archil { name: name.to_owned(), ownership: config.ownership, settings, api, image_users, dialer: self.dialer.clone() }))
     }
 }

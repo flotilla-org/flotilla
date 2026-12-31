@@ -13,7 +13,7 @@ use drydock::{
 };
 use drydock_host::{
     local::LocalModule,
-    module::{Credentials, HttpClient, Module, Provider, Provisioned},
+    module::{Credentials, Module, Network, Provider, Provisioned, Request},
 };
 use drydock_protocol::*;
 use std::{
@@ -45,8 +45,8 @@ impl Drop for Root {
 
 struct NoHttp;
 #[async_trait::async_trait]
-impl HttpClient for NoHttp {
-    async fn execute(&self, _: reqwest::Request, _: &rigging_http_client::ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
+impl Network for NoHttp {
+    async fn fetch(&self, _: Request) -> Result<http::Response<bytes::Bytes>, String> {
         Err("local makes no HTTP calls".into())
     }
 }

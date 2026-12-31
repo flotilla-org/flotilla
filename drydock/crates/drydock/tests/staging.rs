@@ -12,7 +12,7 @@ use drydock::{
     daemon::{Daemon, HostOption, ProviderApi, Seams},
     staging::{CHUNK_BYTES, Transfer},
 };
-use drydock_host::module::{ByteStream, Credentials, HttpClient, Module, Provider, Result as ModuleResult};
+use drydock_host::module::{ByteStream, Credentials, Module, Network, Provider, Request, Result as ModuleResult};
 use drydock_protocol::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -93,15 +93,15 @@ struct Oci {
 #[derive(Default, Clone)]
 struct Registries(Arc<Mutex<Oci>>);
 #[async_trait]
-impl HttpClient for Registries {
-    async fn execute(&self, request: reqwest::Request, _: &rigging_http_client::ChannelLabel) -> Result<http::Response<Bytes>, String> {
+impl Network for Registries {
+    async fn fetch(&self, request: Request) -> Result<http::Response<Bytes>, String> {
         // Every registry call yields, as a network call would, so concurrent
         // prepares interleave between calls.
         tokio::task::yield_now().await;
         Ok(respond(&mut self.0.lock().unwrap(), &request))
     }
 }
-fn respond(s: &mut Oci, request: &reqwest::Request) -> http::Response<Bytes> {
+fn respond(s: &mut Oci, request: &Request) -> http::Response<Bytes> {
     let reply = |status: u16, headers: &[(&str, String)], body: Bytes| {
         let mut response = http::Response::builder().status(status);
         for (name, value) in headers {
@@ -137,7 +137,7 @@ fn respond(s: &mut Oci, request: &reqwest::Request) -> http::Response<Bytes> {
     if !granted.is_some_and(|(h, push)| *h == host && (*push || !writes)) {
         return reply(401, &[("www-authenticate", format!(r#"Bearer realm="https://{host}/token",service="{host}""#))], Bytes::new());
     }
-    let body = request.body().and_then(|b| b.as_bytes()).map(Bytes::copy_from_slice).unwrap_or_default();
+    let body = request.body().cloned().unwrap_or_default();
     let rest = path.strip_prefix("/v2/").unwrap_or_default().to_owned();
     if let Some((repository, reference)) = rest.rsplit_once("/manifests/") {
         if method == "PUT" {
@@ -296,7 +296,7 @@ impl Module for Pulling {
     fn version(&self) -> &str {
         "test"
     }
-    async fn configure(&self, name: &str, c: &ProviderConfiguration, _: Arc<dyn HttpClient>) -> ModuleResult<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, c: &ProviderConfiguration, _: Arc<dyn Network>) -> ModuleResult<Arc<dyn Provider>> {
         let settings = serde_json::to_value(&c.settings).unwrap();
         Ok(Arc::new(PullingProvider { name: name.into(), seen: self.0.clone(), mints: self.1.clone(), settings }))
     }

@@ -41,7 +41,7 @@ impl drydock_host::module::Module for Diskless {
         &self,
         name: &str,
         c: &ProviderConfiguration,
-        http: Arc<dyn drydock_host::module::HttpClient>,
+        http: Arc<dyn drydock_host::module::Network>,
     ) -> Result<Arc<dyn drydock_host::module::Provider>, ProtocolError> {
         drydock_host::reference::ReferenceModule.configure(name, c, http).await
     }

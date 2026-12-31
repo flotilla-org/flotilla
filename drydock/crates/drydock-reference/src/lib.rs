@@ -1,12 +1,20 @@
 //! In-memory conformance module. Relay echoes (or reaches a configured agent socket); exec supports cat/echo without a subprocess.
-use crate::{RecoverLock, module::*};
 use async_trait::async_trait;
 use drydock_protocol::*;
+use drydock_provider::*;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 use tokio::io::AsyncWriteExt;
+trait RecoverLock<T> {
+    fn recover(&self) -> std::sync::MutexGuard<'_, T>;
+}
+impl<T> RecoverLock<T> for Mutex<T> {
+    fn recover(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 pub fn registry() -> Registry {
     BTreeMap::from([("reference".into(), Arc::new(ReferenceModule) as Arc<dyn Module>)])
 }
@@ -16,7 +24,7 @@ impl Module for ReferenceModule {
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
     }
-    async fn configure(&self, name: &str, c: &ProviderConfiguration, _http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, c: &ProviderConfiguration, _: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: ReferenceSettings = serde_json::from_value(serde_json::to_value(&c.settings).expect("settings map"))
             .map_err(|_| refused("invalid reference settings"))?;
         if settings.unavailable_to_configure {
@@ -38,8 +46,8 @@ impl Module for CarriedReference {
     fn recipe(&self) -> Option<Recipe> {
         Some(self.0.clone())
     }
-    async fn configure(&self, name: &str, c: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
-        ReferenceModule.configure(name, c, http).await
+    async fn configure(&self, name: &str, c: &ProviderConfiguration, network: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
+        ReferenceModule.configure(name, c, network).await
     }
 }
 #[derive(serde::Deserialize)]
@@ -457,7 +465,7 @@ impl Provider for Reference {
         }
         let (client, mut server) = tokio::io::duplex(65536);
         let corrupt = self.settings.fixture && self.settings.fixture_bad_relay;
-        tokio::spawn(async move {
+        spawn(async move {
             use tokio::io::AsyncReadExt;
             let (mut r, mut w) = tokio::io::split(&mut server);
             let mut bytes = [0; 4096];
@@ -577,7 +585,7 @@ impl Exec for Reference {
             };
             let bytes = serde_json::to_vec(&value).expect("fixture value");
             let (client, mut server) = tokio::io::duplex(65536);
-            tokio::spawn(async move {
+            spawn(async move {
                 let _ = server.write_all(&bytes).await;
             });
             return Ok(Box::new(client));
@@ -592,7 +600,7 @@ impl Exec for Reference {
         }
         let bytes = format!("{}\n", r.command[1..].join(" ")).into_bytes();
         let (client, mut server) = tokio::io::duplex(65536);
-        tokio::spawn(async move {
+        spawn(async move {
             let _ = server.write_all(&bytes).await;
             let _ = server.shutdown().await;
         });

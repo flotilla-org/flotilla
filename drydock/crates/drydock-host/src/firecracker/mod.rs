@@ -128,7 +128,7 @@ impl Module for FirecrackerModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: 128 * MIB, disk_bytes: Some(64 * MIB) }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: Settings = serde_json::from_value(json!(config.settings)).map_err(settings_error)?;
         let (Some(cache), Some(firecracker), Some(kernel_setting)) = (&settings.cache, &settings.firecracker, &settings.kernel) else {
             return Err(settings_error("cache, firecracker and kernel are required"));
@@ -202,7 +202,7 @@ pub struct Firecracker {
     kernel: PathBuf,
     kernel_identity: String,
     settings: Settings,
-    http: Arc<dyn HttpClient>,
+    http: Arc<dyn Network>,
     image_users: ImageUsers,
     systemd: tokio::sync::OnceCell<Systemd>,
     readiness: Mutex<Readiness>,

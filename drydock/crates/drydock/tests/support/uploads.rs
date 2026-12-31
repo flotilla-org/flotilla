@@ -4,7 +4,7 @@
 //! writes in place with its mode set first, and ends even when its caller has
 //! gone, as a vendor's may.
 use crate::drydockd::BUILD;
-use drydock_host::module::{ByteStream, Credentials, Exec, GuestFiles, HttpClient, Module, Operations, Provider, ProvisionResult, Result};
+use drydock_host::module::{ByteStream, Credentials, Exec, GuestFiles, Module, Network, Operations, Provider, ProvisionResult, Result};
 use drydock_protocol::*;
 use std::{
     io::Write,
@@ -70,7 +70,7 @@ impl Module for Uploads {
     fn version(&self) -> &str {
         "test"
     }
-    async fn configure(&self, name: &str, c: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, c: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let inner = drydock_host::reference::ReferenceModule.configure(name, c, http).await?;
         Ok(Arc::new(Uploading { inner, uploads: self.clone() }))
     }

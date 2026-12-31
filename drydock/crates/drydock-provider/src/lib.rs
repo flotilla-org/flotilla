@@ -1,11 +1,13 @@
-//! Compiled Rust provider interface. Shared methods permit independent concurrent calls.
-pub mod agent_build;
+//! The Rust provider interface, for a provider compiled into `drydock-host` and for one it loads from
+//! a file, so it builds for WASM too. Shared methods permit independent concurrent calls.
+mod chunks;
 pub mod egress;
-pub mod rest;
+mod network;
 use async_trait::async_trait;
 pub use bytes::Bytes;
+pub use chunks::chunks;
 use drydock_protocol::*;
-pub use rigging_http_client::HttpClient;
+pub use network::*;
 pub use rigging_stream::ByteStream;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -13,6 +15,14 @@ use std::{collections::BTreeMap, sync::Arc};
 /// The main server masks configured credential values in public diagnostics.
 /// Credentials, tokens and reach recipes still use Secret fields.
 pub type Result<T> = std::result::Result<T, ProtocolError>;
+/// Runs `task` beside the call that starts it: how a provider keeps a stream going after it has
+/// answered. The task ends itself when its stream's far end is dropped.
+pub fn spawn(task: impl Future<Output = ()> + Send + 'static) {
+    #[cfg(not(target_family = "wasm"))]
+    tokio::spawn(task);
+    #[cfg(target_family = "wasm")]
+    wit_bindgen::spawn_local(task);
+}
 /// A provision's result: a failure says what it left at the vendor.
 pub type ProvisionResult = std::result::Result<Provisioned, ProvisionFailure>;
 pub fn refused(reason: impl Into<String>) -> ProtocolError {
@@ -112,7 +122,7 @@ pub trait Module: Send + Sync {
     }
     /// Cancelled when the host stops. Dropping the future must release uncommitted
     /// resources; factories must yield while waiting on external work.
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>>;
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, network: Arc<dyn Network>) -> Result<Arc<dyn Provider>>;
 }
 /// The credential for one call: the request's `Drydock-Credential`, if any.
 #[derive(Clone, Default)]

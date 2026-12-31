@@ -14,10 +14,10 @@ pub use drydock_provider as module;
 pub mod local;
 pub use drydock_oci as oci;
 pub mod archil;
-pub mod reference;
+pub use drydock_reference as reference;
 pub mod runtime;
 pub mod sail;
-pub mod sprites;
+pub use drydock_sprites as sprites;
 /// Host-direct vessels over OpenSSH, which forwards the agent's Unix socket.
 #[cfg(unix)]
 pub mod ssh_host;
@@ -28,22 +28,12 @@ use drydock_client::{
     Error,
     api::{ConfigUpdate, ProviderApi, router},
 };
+use drydock_network::HostNetwork;
 use drydock_protocol::*;
 use module::*;
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{RwLock, watch};
-trait RecoverLock<T> {
-    fn recover(&self) -> std::sync::MutexGuard<'_, T>;
-}
-impl<T> RecoverLock<T> for Mutex<T> {
-    fn recover(&self) -> std::sync::MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
 struct Binding {
     config: ProviderConfiguration,
     provider: Arc<dyn Provider>,
@@ -215,9 +205,8 @@ impl ProviderApi for Host {
                 Some(provider) => provider,
                 None => {
                     let module = self.registry.get(&config.module).ok_or_else(|| refused("unknown module"))?;
-                    let http = rigging_http_client::ReqwestHttpClient::restricted(None, None)
-                        .map_err(|error| refused(format!("invalid HTTP transport configuration: {error}")))?;
-                    module.configure(&name, &config, Arc::new(http)).await?
+                    let network = HostNetwork::new().map_err(|error| refused(format!("invalid HTTP transport configuration: {error}")))?;
+                    module.configure(&name, &config, Arc::new(network)).await?
                 }
             };
             bindings.insert(name, Binding { config, provider });

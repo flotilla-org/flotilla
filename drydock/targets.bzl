@@ -75,7 +75,17 @@ STATIC_PROGRAMS = {
     "tools-probe-static": ":drydock-agent-example-tools_probe",
 }
 
+def wasip3(name, actual):
+    """`actual` configured for wasm32-wasip3 (toolchains/wasip3/BUCK)."""
+    native.configured_alias(
+        name = name,
+        actual = actual,
+        platform = "toolchains//wasip3:wasip3",
+    )
+
 def targets():
+    wasip3(name = "drydock-reference-wasm", actual = ":drydock-reference")
+    wasip3(name = "drydock-sprites-wasm", actual = ":drydock-sprites")
     for name, program in STATIC_PROGRAMS.items():
         native.configured_alias(
             name = name,

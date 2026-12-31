@@ -19,9 +19,13 @@ members = [
     "drydock/crates/drydock-client",
     "drydock/crates/drydock-host",
     "drydock/crates/drydock-init",
+    "drydock/crates/drydock-kit",
+    "drydock/crates/drydock-network",
     "drydock/crates/drydock-oci",
     "drydock/crates/drydock-protocol",
     "drydock/crates/drydock-provider",
+    "drydock/crates/drydock-reference",
+    "drydock/crates/drydock-sprites",
     "drydock/crates/drydock-transport",
     "fearnought/crates/conversation-events",
     "fearnought/crates/fearnought",
@@ -230,10 +234,14 @@ drydock = {path = "drydock/crates/drydock"}
 drydock-agent = {path = "drydock/crates/drydock-agent"}
 drydock-client = {path = "drydock/crates/drydock-client"}
 drydock-host = {path = "drydock/crates/drydock-host"}
+drydock-kit = {path = "drydock/crates/drydock-kit"}
+drydock-network = {path = "drydock/crates/drydock-network"}
 drydock-init = {path = "drydock/crates/drydock-init"}
 drydock-oci = {path = "drydock/crates/drydock-oci"}
 drydock-protocol = {path = "drydock/crates/drydock-protocol"}
 drydock-provider = {path = "drydock/crates/drydock-provider"}
+drydock-reference = {path = "drydock/crates/drydock-reference"}
+drydock-sprites = {path = "drydock/crates/drydock-sprites"}
 drydock-transport = {path = "drydock/crates/drydock-transport"}
 ed25519 = {version = "2", default-features = false}
 ed25519-dalek = "2"
@@ -558,6 +566,8 @@ visibility = "0.1.1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3"
+wasmtime = {version = "52.0.1", default-features = false}
+wasmtime-wasi = {version = "52.0.1", default-features = false}
 webpki-root-certs = "1"
 webpki-roots = "1"
 wheelhouse-core = {path = "wheelhouse/crates/wheelhouse-core"}
@@ -570,6 +580,7 @@ wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}
 windows = "0.62.2"
 windows-core = "0.62.2"
 windows-sys = "0.61.2"
+wit-bindgen = {version = "0.64.1", features = ["async-spawn"]}
 winnow = "1"
 worker = "0.9.0"
 xa11y-core = {version = "=0.17.2", default-features = false}

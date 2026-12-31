@@ -29433,6 +29433,7 @@ genrule(
         "//cleat:cleat-protocol-srcs",
         "//drydock:drydock-agent-srcs",
         "//drydock:drydock-client-srcs",
+        "//drydock:drydock-network-srcs",
         "//drydock:drydock-oci-srcs",
         "//drydock:drydock-protocol-srcs",
         "//drydock:drydock-provider-srcs",

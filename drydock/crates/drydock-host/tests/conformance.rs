@@ -414,7 +414,7 @@ struct AuthenticationPort {
     status: u16,
 }
 #[async_trait::async_trait]
-impl drydock_host::module::HttpClient for AuthenticationPort {
+impl rigging_http_client::HttpClient for AuthenticationPort {
     async fn execute(&self, _: reqwest::Request, _: &rigging_http_client::ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.pending {

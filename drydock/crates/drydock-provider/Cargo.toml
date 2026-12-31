@@ -3,24 +3,20 @@ name = "drydock-provider"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+# Everything here builds for wasm32-wasip3 (//drydock:drydock-reference-wasm).
 [dependencies]
 drydock-protocol = {workspace = true}
 async-trait = {workspace = true}
 bytes = {workspace = true}
-rigging-http-client.workspace = true
-rigging-http-client.default-features = true
-rigging-process.workspace = true
+futures-util = {workspace = true, features = ["sink"]}
+http.workspace = true
 rigging-stream.workspace = true
 serde.workspace = true
 serde.features = ["derive"]
-tokio = {workspace = true, features = ["sync", "rt", "io-util"]}
-axum = {workspace = true, default-features = true}
-hyper = {workspace = true}
-hyper-util = {workspace = true, features = ["tokio"]}
-serde_json.workspace = true
-serde_json.features = ["raw_value"]
-serde_path_to_error = {workspace = true}
-tracing = {workspace = true, default-features = true}
+tokio = {workspace = true, features = ["io-util", "rt"]}
+tokio-util = {workspace = true, features = ["io"]}
+url = {workspace = true}
 
-[dev-dependencies]
-tempfile = {workspace = true}
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = {workspace = true}

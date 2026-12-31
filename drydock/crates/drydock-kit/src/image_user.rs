@@ -5,7 +5,7 @@
 //! recorded or reported, and nothing fails for it.
 use drydock_oci::{ImageRef, Registry};
 use drydock_protocol::*;
-use rigging_http_client::HttpClient;
+use drydock_provider::Network;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError},
@@ -20,13 +20,13 @@ const NONE: &str = "_";
 
 /// The users images declare, each read from its registry once.
 pub struct ImageUsers {
-    http: Arc<dyn HttpClient>,
+    network: Arc<dyn Network>,
     /// By pinned reference and platform: content that cannot change.
     known: Mutex<BTreeMap<(String, String), String>>,
 }
 impl ImageUsers {
-    pub fn new(http: Arc<dyn HttpClient>) -> Self {
-        Self { http, known: Mutex::default() }
+    pub fn new(network: Arc<dyn Network>) -> Self {
+        Self { network, known: Mutex::default() }
     }
     /// Whether [`Self::read`] would answer without a read.
     pub fn knows(&self, reference: &str, platform: &Platform) -> bool {
@@ -54,7 +54,7 @@ impl ImageUsers {
     }
     async fn config_user(&self, reference: &str, platform: &Platform, pull: Option<RegistryCredential>) -> drydock_oci::Result<String> {
         let image = ImageRef::parse(reference)?;
-        let registry = Registry::new(self.http.clone(), &image.registry, pull, None)?;
+        let registry = Registry::new(self.network.clone(), &image.registry, pull, None)?;
         let manifest = registry.platform_manifest(&image, platform).await?;
         let config = registry.config(&image.repository, &manifest).await?;
         declared(&config).ok_or_else(|| ProtocolError::Internal {
@@ -95,11 +95,11 @@ pub fn tagged(tags: Option<&BTreeMap<String, String>>) -> Option<String> {
 }
 
 /// A registry for tests that read an image's config.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use async_trait::async_trait;
     use bytes::Bytes;
-    use rigging_http_client::HttpClient;
+    use drydock_provider::{Network, Request};
     use serde_json::{Value, json};
     use std::{collections::BTreeMap, sync::Mutex};
 
@@ -139,8 +139,8 @@ pub mod testing {
         }
     }
     #[async_trait]
-    impl HttpClient for Content {
-        async fn execute(&self, request: reqwest::Request, _: &rigging_http_client::ChannelLabel) -> Result<http::Response<Bytes>, String> {
+    impl Network for Content {
+        async fn fetch(&self, request: Request) -> Result<http::Response<Bytes>, String> {
             *self.requests.lock().unwrap() += 1;
             let reply = http::Response::builder();
             let signed_in = request.headers().get("authorization").is_some_and(|sent| sent == PULL);

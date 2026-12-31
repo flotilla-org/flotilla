@@ -4,8 +4,7 @@
 //! [`Framing`]), or a connection the vendor's server took over, stdin
 //! unframed and output in multiplexed frames ([`multiplexed`]).
 use super::Vendor;
-use crate::module::ByteStream;
-use drydock_transport::websocket::{WebSocket, tungstenite::Message};
+use drydock_provider::{ByteStream, Message, WebSocket, spawn};
 use futures::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -42,9 +41,9 @@ pub struct BinaryFraming {
 /// stream's end.
 pub fn relay<T: DeserializeOwned + Send + 'static>(socket: WebSocket, framing: Framing<T>) -> ByteStream {
     let vendor = framing.vendor;
-    let stdin = move |bytes: &[u8]| Message::text((framing.stdin)(bytes).to_string());
+    let stdin = move |bytes: &[u8]| Message::Text((framing.stdin)(bytes).to_string());
     let output = move |message: Message| match message {
-        Message::Text(text) => serde_json::from_str::<T>(text.as_str()).ok().and_then(framing.output),
+        Message::Text(text) => serde_json::from_str::<T>(&text).ok().and_then(framing.output),
         _ => {
             tracing::debug!("{vendor} sent a frame that is not text; the relay ends");
             None
@@ -57,7 +56,7 @@ pub fn relay<T: DeserializeOwned + Send + 'static>(socket: WebSocket, framing: F
 /// carries nothing of the process's.
 pub fn binary(socket: WebSocket, framing: BinaryFraming) -> ByteStream {
     let vendor = framing.vendor;
-    let stdin = move |bytes: &[u8]| Message::binary((framing.stdin)(bytes));
+    let stdin = move |bytes: &[u8]| Message::Binary((framing.stdin)(bytes).into());
     let output = move |message: Message| match message {
         Message::Binary(bytes) => (framing.output)(&bytes),
         Message::Text(_) => Some(Frame::Other),
@@ -89,10 +88,8 @@ fn carry(
     };
     let output = async move {
         while let Some(Ok(message)) = frames_in.next().await {
-            match message {
-                Message::Ping(_) | Message::Pong(_) => continue,
-                Message::Close(_) => break,
-                _ => {}
+            if message == Message::Close {
+                break;
             }
             match output(message) {
                 Some(Frame::Stdout(bytes)) if writer.write_all(&bytes).await.is_ok() => {}
@@ -106,7 +103,7 @@ fn carry(
         }
         let _ = writer.shutdown().await;
     };
-    tokio::spawn(async move {
+    spawn(async move {
         tokio::select! {
             () = input => {}
             () = output => {}
@@ -212,7 +209,7 @@ pub fn multiplexed(vendor: Vendor, connection: ByteStream) -> ByteStream {
         }
         let _ = writer.shutdown().await;
     };
-    tokio::spawn(async move {
+    spawn(async move {
         tokio::select! {
             () = input => {}
             () = output => {}

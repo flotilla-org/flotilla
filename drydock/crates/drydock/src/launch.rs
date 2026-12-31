@@ -65,14 +65,14 @@ pub trait ImageResolver: Send + Sync {
 /// maps Docker Hub's `docker.io` to its registry host and follows redirects.
 /// Tokens are held in memory and never logged.
 pub struct RegistryResolver {
-    http: Arc<dyn rigging_http_client::HttpClient>,
+    network: Arc<dyn drydock_provider::Network>,
 }
 impl RegistryResolver {
     pub fn new() -> Result<Self, Error> {
-        Ok(Self { http: Arc::new(rigging_http_client::ReqwestHttpClient::restricted(None, None).map_err(Error::Transport)?) })
+        Ok(Self { network: Arc::new(drydock_network::HostNetwork::new().map_err(Error::Transport)?) })
     }
-    pub fn with_http(mut self, http: Arc<dyn rigging_http_client::HttpClient>) -> Self {
-        self.http = http;
+    pub fn with_network(mut self, network: Arc<dyn drydock_provider::Network>) -> Self {
+        self.network = network;
         self
     }
 }
@@ -83,7 +83,7 @@ impl ImageResolver for RegistryResolver {
         if let Some(digest) = &reference.digest {
             return Ok(format!("{}@{digest}", reference.name));
         }
-        let registry = drydock_oci::Registry::new(self.http.clone(), &reference.registry, None, None)?;
+        let registry = drydock_oci::Registry::new(self.network.clone(), &reference.registry, None, None)?;
         let digest = registry.tag_digest(&reference.repository, &reference.tag).await?;
         Ok(format!("{}@{digest}", reference.name))
     }
@@ -300,12 +300,8 @@ mod tests {
     }
     const MANIFEST: &[u8] = br#"{"schemaVersion":2,"manifests":[]}"#;
     #[async_trait::async_trait]
-    impl rigging_http_client::HttpClient for Registry {
-        async fn execute(
-            &self,
-            request: reqwest::Request,
-            _: &rigging_http_client::ChannelLabel,
-        ) -> Result<http::Response<bytes::Bytes>, String> {
+    impl drydock_provider::Network for Registry {
+        async fn fetch(&self, request: drydock_provider::Request) -> Result<http::Response<bytes::Bytes>, String> {
             assert_eq!(request.method(), reqwest::Method::GET);
             self.calls.fetch_add(1, Ordering::SeqCst);
             let url = request.url();
@@ -351,7 +347,7 @@ mod tests {
         for image in ["docker.io/library/debian:bookworm-slim", "debian:bookworm-slim"] {
             for corrupt in [false, true] {
                 let registry = Arc::new(Registry { calls: AtomicUsize::new(0), corrupt });
-                let resolver = RegistryResolver::new().unwrap().with_http(registry.clone());
+                let resolver = RegistryResolver::new().unwrap().with_network(registry.clone());
                 let result = resolver.resolve(image).await;
                 if corrupt {
                     assert!(matches!(result, Err(Error::Protocol(ProtocolError::Internal { .. }))), "{result:?}");
@@ -369,7 +365,7 @@ mod tests {
     // so a caller can tell a typo from a registry that turned it away.
     #[tokio::test]
     async fn a_missing_tag_is_not_found() {
-        let resolver = RegistryResolver::new().unwrap().with_http(Arc::new(Registry { calls: AtomicUsize::new(0), corrupt: false }));
+        let resolver = RegistryResolver::new().unwrap().with_network(Arc::new(Registry { calls: AtomicUsize::new(0), corrupt: false }));
         let result = resolver.resolve("docker.io/library/debian:no-such-tag").await;
         assert!(matches!(result, Err(Error::Protocol(ProtocolError::NotFound { .. }))), "{result:?}");
     }
@@ -383,7 +379,7 @@ mod tests {
         let input = format!("registry.example:5000/team/image{}@sha256:{digest}", if tagged { ":tag" } else { "" });
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let registry = Arc::new(Registry { calls: AtomicUsize::new(0), corrupt: false });
-        let resolver = RegistryResolver::new().unwrap().with_http(registry.clone());
+        let resolver = RegistryResolver::new().unwrap().with_network(registry.clone());
         assert_eq!(runtime.block_on(resolver.resolve(&input)).unwrap(), format!("registry.example:5000/team/image@sha256:{digest}"));
         assert_eq!(registry.calls.load(Ordering::SeqCst), 0);
     }

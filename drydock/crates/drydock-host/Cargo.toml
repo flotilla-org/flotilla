@@ -7,6 +7,10 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 drydock-provider = {workspace = true}
 drydock-oci = {workspace = true}
+drydock-kit = {workspace = true}
+drydock-network = {workspace = true}
+drydock-reference = {workspace = true}
+drydock-sprites = {workspace = true}
 drydock-transport = {workspace = true, features = ["websocket"]}
 reqwest = {workspace = true, features = ["json", "query"]}
 sha2.workspace = true
@@ -68,6 +72,7 @@ zbus = {version = "6", default-features = false, features = ["tokio", "proxy"]}
 [dev-dependencies]
 base64 = {workspace = true}
 drydock = {workspace = true}
+drydock-kit = {workspace = true, features = ["testing"]}
 tokio = {workspace = true, features = ["process", "test-util"]}
 rigging-tls.workspace = true
 rigging-replay-testkit.workspace = true

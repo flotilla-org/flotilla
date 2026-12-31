@@ -23,7 +23,7 @@ mod lifecycle {
             fn version(&self) -> &str {
                 "test"
             }
-            async fn configure(&self, _: &str, _: &ProviderConfiguration, _: Arc<dyn module::HttpClient>) -> Result<Arc<dyn Provider>> {
+            async fn configure(&self, _: &str, _: &ProviderConfiguration, _: Arc<dyn module::Network>) -> Result<Arc<dyn Provider>> {
                 self.0.notify_one();
                 std::future::pending().await
             }
@@ -218,7 +218,7 @@ mod operation_tests {
         fn version(&self) -> &str {
             "test"
         }
-        async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+        async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
             Ok(Arc::new(Basic(reference::ReferenceModule.configure(name, config, http).await?, self.0)))
         }
     }
@@ -662,7 +662,7 @@ mod operation_tests {
             fn version(&self) -> &str {
                 "test"
             }
-            async fn configure(&self, _: &str, _: &ProviderConfiguration, _: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+            async fn configure(&self, _: &str, _: &ProviderConfiguration, _: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
                 Err(ProtocolError::Internal { reason: "configure-secret rejected".into(), provider_error: "configure-secret body".into() })
             }
         }
@@ -820,7 +820,7 @@ mod semantics_layer {
         fn version(&self) -> &str {
             "test"
         }
-        async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+        async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
             Ok(Arc::new(Configured(reference::ReferenceModule.configure(name, config, http).await?, self.0.clone())))
         }
     }
@@ -1400,7 +1400,7 @@ mod feed {
         fn version(&self) -> &str {
             "test"
         }
-        async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+        async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
             Ok(Arc::new(Fed {
                 inner: reference::ReferenceModule.configure(name, config, http).await?,
                 heartbeat_ms: self.heartbeat_ms,
