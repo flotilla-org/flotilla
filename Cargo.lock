@@ -3908,6 +3908,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "cleat-protocol",
  "flotilla-change-request",
  "flotilla-config",
  "flotilla-discovery",
@@ -3922,6 +3923,7 @@ dependencies = [
  "flotilla-terminal",
  "flotilla-vcs",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -5394,6 +5396,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bon",
+ "cleat-client",
+ "cleat-protocol",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",

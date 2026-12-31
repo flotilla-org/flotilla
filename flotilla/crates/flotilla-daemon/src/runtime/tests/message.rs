@@ -1,117 +1,77 @@
 use super::*;
 use crate::runtime::primitives::{turn_key, type_turn, typed_together, Typed, Waited};
-use flotilla_terminal::drafts::ComposerDrafts;
+use flotilla_terminal::{
+    drafts::ComposerDrafts,
+    feed::{AgentSight, SessionSight},
+};
 
-// A permission prompt after submission proves the turn was accepted;
-// retrying would interrupt that new turn and duplicate its text.
-#[tokio::test(start_paused = true)]
-async fn hookless_submission_needing_permission_is_confirmed_without_retry() {
-    let pool = HooklessComposerPool {
-        inner: FakeTerminalPool::new(),
-        submitted_screen: "Would you like to run the following command?\n› 1. Yes\n  2. No",
-    };
-    pool.inner
-        .add_sessions(vec![ProviderTerminalSession::builder()
-            .session_name("agent".into())
-            .status(TerminalStatus::Running)
-            .screen_activity(ScreenActivity::Stable)
-            .build()])
-        .await;
-    pool.inner.set_captured_screen("agent", "› Ask Codex to do anything").await;
-    let adapters = AgentAdapterRegistry::discover(
-        &EnvironmentBag::new().with(EnvironmentAssertion::binary("codex", "/tools/codex")),
-        Arc::new(DiscoveryMockRunner::builder().build()),
-    );
-    let outcome =
-        submit_and_confirm(&pool, &ComposerDrafts::default(), adapters.get("codex").map(|a| &**a), "agent", "review wake", "turn:k")
-            .await
-            .expect("submit");
-    assert_eq!(outcome, TerminalDeliveryOutcome::Confirmed);
-    assert_eq!(pool.inner.delivered.lock().await.len(), 1);
+/// A pool with a crew's session `agent`, which shows `sight`.
+async fn shows(sight: AgentSight) -> Arc<FakeTerminalPool> {
+    let pool = Arc::new(FakeTerminalPool::new());
+    pool.add_sessions(vec![ProviderTerminalSession::builder().session_name("agent".into()).status(TerminalStatus::Running).build()]).await;
+    pool.shown.show("agent", SessionSight::of(sight));
+    pool
 }
 
-// A new turn may retain its idle composer and active redraws briefly after
-// submission. Working evidence within the grace window confirms it once.
-#[tokio::test(start_paused = true)]
-async fn hookless_submission_waits_for_delayed_working_evidence_with_composer_visible() {
-    let pool = Arc::new(HooklessComposerPool { inner: FakeTerminalPool::new(), submitted_screen: "› Ask Codex to do anything" });
-    pool.inner
-        .add_sessions(vec![ProviderTerminalSession::builder()
-            .session_name("agent".into())
-            .status(TerminalStatus::Running)
-            .screen_activity(ScreenActivity::Active)
-            .build()])
-        .await;
-    pool.inner.set_captured_screen("agent", "› Ask Codex to do anything").await;
-    let adapters = AgentAdapterRegistry::discover(
-        &EnvironmentBag::new().with(EnvironmentAssertion::binary("codex", "/tools/codex")),
-        Arc::new(DiscoveryMockRunner::builder().build()),
-    );
-    let adapter = adapters.get("codex").expect("adapter").clone();
-    let submit_pool = pool.clone();
+/// Submits a turn to `pool`'s session, whose agent then shows each of `after`, as long as it says.
+async fn submitted(pool: &Arc<FakeTerminalPool>, after: &[(AgentSight, u64)]) -> TerminalDeliveryOutcome {
+    let submitting = Arc::clone(pool);
     let submit = tokio::spawn(async move {
-        submit_and_confirm(&*submit_pool, &ComposerDrafts::default(), Some(&*adapter), "agent", "review wake", "turn:k").await
+        let feed = Some(submitting.shown.follow());
+        submit_and_confirm(&*submitting, &ComposerDrafts::default(), feed, "agent", "review wake", "turn:k").await
     });
     tokio::task::yield_now().await;
-    assert_eq!(pool.inner.delivered.lock().await.len(), 1);
-    tokio::time::advance(Duration::from_millis(1900)).await;
-    assert!(!submit.is_finished());
-    assert_eq!(pool.inner.delivered.lock().await.len(), 1);
-    pool.inner.set_captured_screen("agent", "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
-    tokio::time::advance(Duration::from_millis(100)).await;
-    assert_eq!(submit.await.expect("task").expect("delivery"), TerminalDeliveryOutcome::Confirmed);
-    assert_eq!(pool.inner.delivered.lock().await.len(), 1);
+    for (sight, for_ms) in after {
+        pool.shown.show("agent", SessionSight::of(*sight));
+        tokio::time::sleep(Duration::from_millis(*for_ms)).await;
+    }
+    let outcome = submit.await.expect("task").expect("delivery");
+    assert_eq!(pool.delivered.lock().await.len(), 1, "typed once, whatever follows");
+    outcome
 }
 
-// #2705: isolated redraws and short Working/Idle runs, each with and without a
-// submission error, through the real Codex adapter and terminal-pool boundary.
-// No flicker permits a second write; only a full stable second confirms the
-// queued submission.
+// A turn is confirmed by its agent working, or asking a person, for a whole second within the grace,
+// however long it stays idle first. A redraw's moment of either does not confirm it (#2705), nor does
+// an agent that stays idle or cannot be seen: none of these is typed again.
 #[tokio::test(start_paused = true)]
-async fn flickering_codex_confirmation_never_resends() {
-    for run_length in 1..=3usize {
-        for accepted_then_error in [false, true] {
-            let mut pool = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
-            pool.submission_error = accepted_then_error;
-            pool.screens.push("› Ask Codex to do anything".into());
-            for index in 0..24 {
-                pool.screens.push(if (index / run_length).is_multiple_of(2) {
-                    "• Working (10m • esc to interrupt)\n› Ask Codex to do anything".into()
-                } else {
-                    "› Ask Codex to do anything".into()
-                });
-            }
-            let adapters = AgentAdapterRegistry::discover(
-                &EnvironmentBag::new().with(EnvironmentAssertion::binary("codex", "/tools/codex")),
-                Arc::new(DiscoveryMockRunner::builder().build()),
-            );
-            let outcome = submit_and_confirm(
-                &pool,
-                &ComposerDrafts::default(),
-                adapters.get("codex").map(|adapter| &**adapter),
-                "agent",
-                "wake",
-                "turn:k",
-            )
-            .await
-            .expect("uncertain submission");
-            let failure =
-                if accepted_then_error { TerminalDeliveryFailure::WriteUnanswered } else { TerminalDeliveryFailure::SubmissionUnconfirmed };
-            assert_eq!(outcome, TerminalDeliveryOutcome::Unconfirmed(failure));
-            assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
-            assert_eq!(pool.retries.load(Ordering::SeqCst), 0);
-        }
+async fn a_submission_is_confirmed_by_a_whole_second_of_work() {
+    use AgentSight::{Idle, NeedsInput, Unknown, Working};
+    let unconfirmed = TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed);
+    let flicker = |ms: u64| [(Working, ms), (Idle, 200)].repeat(8);
+    for (after, outcome) in [
+        (vec![(NeedsInput, 1000)], TerminalDeliveryOutcome::Confirmed),
+        (vec![(Idle, 1900), (Working, 1100)], TerminalDeliveryOutcome::Confirmed),
+        (vec![(Working, 500), (NeedsInput, 600)], TerminalDeliveryOutcome::Confirmed),
+        (flicker(200), unconfirmed.clone()),
+        (flicker(800), unconfirmed.clone()),
+        (vec![], unconfirmed.clone()),
+        (vec![(Unknown, 0)], unconfirmed),
+    ] {
+        let pool = shows(Idle).await;
+        assert_eq!(submitted(&pool, &after).await, outcome, "{after:?}");
     }
 }
 
+// A session no longer seen after a turn was typed to it does not confirm the turn.
 #[tokio::test(start_paused = true)]
-async fn accepted_but_unconfirmed_delivery_is_never_retyped() {
-    let pool = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
+async fn a_submission_to_a_session_lost_from_sight_is_unconfirmed() {
+    let pool = shows(AgentSight::Idle).await;
+    let hidden = Arc::clone(&pool);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        hidden.shown.hide("the daemon went");
+    });
+    let unconfirmed = TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed);
+    assert_eq!(submitted(&pool, &[(AgentSight::Working, 0)]).await, unconfirmed);
+}
 
-    let outcome =
-        submit_and_confirm(&pool, &ComposerDrafts::default(), None, "agent", "stuck handoff", "turn:k").await.expect("delivery outcome");
-
-    assert_eq!(outcome, TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed));
+// A write the pool failed may have been typed or not: it is held, not typed again.
+#[tokio::test(start_paused = true)]
+async fn a_failed_write_is_held_as_unanswered() {
+    let mut pool = DeliveryProbePool::new();
+    pool.submission_error = true;
+    let outcome = submit_and_confirm(&pool, &ComposerDrafts::default(), None, "agent", "wake", "turn:k").await.expect("an outcome");
+    assert_eq!(outcome, TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::WriteUnanswered));
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
     assert_eq!(pool.retries.load(Ordering::SeqCst), 0);
 }
@@ -136,11 +96,7 @@ async fn a_keyed_turn_is_typed_once_unless_it_was_judged_lost() {
         let _logging = tracing::dispatcher::set_default(&logging);
         let pool = KeyedPool { inner: FakeTerminalPool::new(), accepted: std::sync::Mutex::new([(key.clone(), accepted_at)].into()) };
         pool.inner
-            .add_sessions(vec![ProviderTerminalSession::builder()
-                .session_name("agent".into())
-                .status(TerminalStatus::Running)
-                .screen_activity(ScreenActivity::Stable)
-                .build()])
+            .add_sessions(vec![ProviderTerminalSession::builder().session_name("agent".into()).status(TerminalStatus::Running).build()])
             .await;
         let turn = Typed { text: "review", messages: &messages, prompt: None, hold_over: false, hooked, all_wait };
         let outcome = type_turn(&pool, &ComposerDrafts::default(), None, "agent", turn, now).await.expect("an outcome");

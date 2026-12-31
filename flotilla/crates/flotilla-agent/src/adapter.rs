@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId, TUI_SHAPE};
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
 use flotilla_protocol::arg::shell_quote;
-use flotilla_resources::{convoy_records::ConvoyRecord, FulfilmentGrant, TerminalAttentionState, TerminalBrief};
+use flotilla_resources::{convoy_records::ConvoyRecord, FulfilmentGrant, TerminalBrief};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use toml_edit::{value, DocumentMut, Item, Table};
@@ -865,14 +865,6 @@ pub trait AgentAdapter: Send + Sync {
             }
         }
     }
-    /// Whether this harness's screens tell anything: where not, the readings below are all none, and
-    /// no screen is captured for them.
-    fn reads_screens(&self) -> bool {
-        false
-    }
-    fn classify_screen_attention(&self, _screen: &str) -> Option<TerminalAttentionState> {
-        None
-    }
     /// Whether this harness reports through Claude Code's hooks, and so takes a launch's hook
     /// URL and token (`FLOTILLA_HOOK_URL`, `FLOTILLA_HOOK_TOKEN`) to post them over HTTP.
     fn posts_claude_code_hooks(&self) -> bool {
@@ -882,19 +874,6 @@ pub trait AgentAdapter: Send + Sync {
     /// gives: what the launch records for the session-log shipper.
     fn harness_home(&self, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {
         flotilla_protocol::agent_choice::harness_home(self.id(), environment)
-    }
-    /// Why a screen that reads `Unobservable` shows an agent that is idle but
-    /// cannot take a turn, so attention can name it (#3460). Never changes the
-    /// attention state: delivery still refuses.
-    fn classify_screen_obstruction(&self, _screen: &str) -> Option<flotilla_resources::ScreenObstruction> {
-        None
-    }
-    /// Optional meaningful-output fingerprint, excluding harness animation.
-    fn screen_output_digest(&self, _screen: &str) -> Option<String> {
-        None
-    }
-    fn classify_screen_failure(&self, _screen: &str) -> Option<&'static str> {
-        None
     }
     fn launch(&self, request: &AgentLaunchRequest) -> Result<AgentLaunchPlan, String>;
 }
@@ -1178,50 +1157,6 @@ impl AgentAdapter for CliAgentAdapter {
         matches!(self.flavor, AdapterFlavor::ClaudeCode { .. })
     }
 
-    fn reads_screens(&self) -> bool {
-        matches!(self.flavor, AdapterFlavor::Codex { .. })
-    }
-
-    fn classify_screen_attention(&self, screen: &str) -> Option<TerminalAttentionState> {
-        match &self.flavor {
-            // Claude Code reports its own permission prompts through the hook
-            // path, which is more precise than matching rendered text.
-            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
-            AdapterFlavor::Codex { .. } => Some(if codex_screen_needs_input(screen) {
-                TerminalAttentionState::NeedsInput
-            } else if screen.lines().any(codex_working_line) || codex_streaming_hint(screen) {
-                TerminalAttentionState::Working
-            } else if codex_composer_visible(screen) {
-                TerminalAttentionState::Idle
-            } else {
-                TerminalAttentionState::Unobservable
-            }),
-        }
-    }
-
-    fn classify_screen_obstruction(&self, screen: &str) -> Option<flotilla_resources::ScreenObstruction> {
-        match &self.flavor {
-            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
-            AdapterFlavor::Codex { .. } => {
-                if codex_hook_review(screen) {
-                    return Some(flotilla_resources::ScreenObstruction::HookReview);
-                }
-                (self.classify_screen_attention(screen) == Some(TerminalAttentionState::Unobservable)).then(|| codex_obstruction(screen))?
-            }
-        }
-    }
-
-    fn screen_output_digest(&self, screen: &str) -> Option<String> {
-        use sha2::{Digest, Sha256};
-        match self.flavor {
-            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
-            AdapterFlavor::Codex { .. } => {
-                let output = screen.lines().filter(|line| !codex_working_line(line)).collect::<Vec<_>>().join("\n");
-                Some(format!("{:x}", Sha256::digest(output.as_bytes())))
-            }
-        }
-    }
-
     fn classify_exit_failure(&self, exit_code: i32, screen: &str) -> Option<String> {
         if exit_code == 0 {
             return None;
@@ -1249,13 +1184,6 @@ impl AgentAdapter for CliAgentAdapter {
             AdapterFlavor::Codex { .. } if exit_code == 1 => codex_auth_failure(screen)
                 .map(|reason| format!("Codex authentication refused at launch: {reason}; check the selected credential")),
             _ => None,
-        }
-    }
-
-    fn classify_screen_failure(&self, screen: &str) -> Option<&'static str> {
-        match &self.flavor {
-            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
-            AdapterFlavor::Codex { .. } => codex_auth_failure(screen),
         }
     }
 
@@ -1377,135 +1305,6 @@ impl CliAgentAdapter {
         self.runner.write_file(&cwd.as_path().join(&brief.path), &brief.content).await?;
         Ok(())
     }
-}
-
-fn codex_working_line(line: &str) -> bool {
-    line.trim_start().trim_start_matches('•').trim_start().starts_with("Working (") && line.contains("esc to interrupt")
-}
-
-// Codex [`CODEX_VERIFIED`] tui/src/bottom_pane/chat_composer/passive_hints.rs: while a
-// reply streams with the status indicator hidden, the footer's bottom row names the
-// interrupt key where the shortcuts hint was.
-fn codex_streaming_hint(screen: &str) -> bool {
-    screen
-        .lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty())
-        .map(|line| line.strip_prefix("tab to queue message · ").unwrap_or(line))
-        .is_some_and(|line| line.starts_with("esc to interrupt") || line.starts_with("esc twice to interrupt"))
-}
-
-// Codex [`CODEX_VERIFIED`]: codex-rs/tui/src/chatwidget.rs, PLACEHOLDER and
-// SIDE_PLACEHOLDER (selected by chatwidget/side.rs). The cleat capture path
-// supplies plain text, not cells or the dim attribute used for placeholders.
-const CODEX_COMPOSER_PLACEHOLDERS: &[&str] = &["Ask Codex to do anything", "Ask a follow-up question"];
-
-fn codex_composer_visible(screen: &str) -> bool {
-    let lines = screen.lines().map(str::trim).collect::<Vec<_>>();
-    if lines.iter().any(|line| line.starts_with("Select ") || line.starts_with("Choose ")) {
-        return false;
-    }
-    // Submitted prompts remain visible above the composer. An attach can
-    // resize the VT and expose more of that history; inspect the last row.
-    let mut rows = lines.iter().enumerate().rev().filter_map(|(index, line)| line.strip_prefix('›').map(|text| (index, text.trim())));
-    let Some((index, text)) = rows.next() else { return false };
-    if text.starts_with(|character: char| character.is_ascii_digit()) {
-        return false;
-    }
-    let trailing = &lines[index + 1..];
-    // The model footer (`model · /path …` or `model · ~/path …`) delimits the
-    // composer. Rows below it are chrome: wrapped status items, the
-    // `? for shortcuts` hint, and right-aligned warnings. Only rows between the
-    // composer row and the footer can hold wrapped or multiline draft text.
-    let footer = trailing
-        .iter()
-        .rposition(|line| !line.is_empty() && !codex_footer_chrome(line))
-        .filter(|&index| trailing[index].contains(" · /") || trailing[index].contains(" · ~"));
-    if trailing[..footer.unwrap_or(trailing.len())].iter().any(|line| !line.is_empty() && !codex_background_terminal_footer(line)) {
-        return false;
-    }
-    // A footer identifies a live blank composer, but never makes draft text
-    // idle. Exact known placeholders also work on captures cropped above it.
-    let idle = (text.is_empty() && footer.is_some()) || CODEX_COMPOSER_PLACEHOLDERS.contains(&text);
-    if !idle && !text.is_empty() {
-        tracing::debug!(codex_verified = CODEX_VERIFIED, "unrecognised Codex composer text; delivery remains blocked");
-    }
-    idle
-}
-
-/// Names why an `Unobservable` Codex screen cannot take a turn (#3460). A
-/// scrolled-back transcript ("↓ Back to bottom") comes first: its composer
-/// may not be the last prompt row. Otherwise the live composer's draft text,
-/// except a selection row, is named with whether it looks like a stray
-/// terminal reply.
-///
-/// Precondition: the caller has already classified `screen` as
-/// `Unobservable`. The "Back to bottom" and last-`›`-row checks would match
-/// transcript text on screens the attention classifier reads otherwise.
-fn codex_obstruction(screen: &str) -> Option<flotilla_resources::ScreenObstruction> {
-    let lines = screen.lines().map(str::trim).collect::<Vec<_>>();
-    if lines.iter().any(|line| line.contains("Back to bottom")) {
-        return Some(flotilla_resources::ScreenObstruction::ScrolledBack);
-    }
-    if lines.iter().any(|line| line.starts_with("Select ") || line.starts_with("Choose ")) {
-        return None;
-    }
-    let text = lines.iter().rev().find_map(|line| line.strip_prefix('›')).map(str::trim)?;
-    // A selection row is a digit run then ". " (`› 1. Yes`), not a draft that starts with a number.
-    let digits = text.chars().take_while(char::is_ascii_digit).count();
-    if text.is_empty() || (digits > 0 && text[digits..].starts_with(". ")) || CODEX_COMPOSER_PLACEHOLDERS.contains(&text) {
-        return None;
-    }
-    Some(flotilla_resources::ScreenObstruction::ComposerText {
-        reply: flotilla_resources::looks_like_terminal_reply(text).then(|| text.to_string()),
-        chars: text.chars().count(),
-    })
-}
-
-fn codex_footer_chrome(line: &str) -> bool {
-    // Codex [`CODEX_VERIFIED`] rows beneath the model footer: the shortcuts hint
-    // (bottom_pane/chat_composer/passive_hints.rs), which may
-    // share its row with a right-aligned warning, and wrapped warning rows.
-    // #2927 captured scrollback footer: keep the complete hint so a draft
-    // beginning with "New activity" cannot be mistaken for footer chrome.
-    line.starts_with("? for shortcuts") || line.starts_with('⚠') || line == "New activity · enter/esc latest · ? shortcuts"
-}
-
-fn codex_background_terminal_footer(line: &str) -> bool {
-    // Codex [`CODEX_VERIFIED`]: bottom_pane/unified_exec_footer.rs. Background sessions
-    // render above the model footer and do not make the foreground turn busy.
-    let Some((count, status)) = line.split_once(' ') else { return false };
-    !count.is_empty()
-        && count.chars().all(|character| character.is_ascii_digit())
-        && (status.starts_with("background terminal running · /ps") || status.starts_with("background terminals running · /ps"))
-}
-
-// Codex [`CODEX_VERIFIED`] tui/src/startup_hooks_review.rs and
-// tui/src/bottom_pane/hooks_browser_view.rs. Match visible headings with
-// interactive footer chrome so quoted hook output does not become a prompt.
-fn codex_hook_review(screen: &str) -> bool {
-    let lines = screen.lines().map(str::trim).collect::<Vec<_>>();
-    (lines.contains(&"Hooks need review") && screen.contains("Review hooks") && screen.contains("Trust all and continue"))
-        || (lines.iter().any(|line| *line == "Hooks" || line.ends_with(" hooks"))
-            && lines.iter().any(|line| line.contains("enter review · esc close") || line.ends_with("esc back")))
-}
-
-// Codex [`CODEX_VERIFIED`]: tui/src/onboarding/trust_directory.rs and the
-// approval titles in tui/src/bottom_pane/approval_overlay.rs.
-fn codex_screen_needs_input(screen: &str) -> bool {
-    let approval_prompt = [
-        "Trust this folder? Codex can read",
-        "Would you like to send input to ",
-        "Would you like to run the following command?",
-        "Do you want to approve network access to ",
-        "Would you like to grant these permissions?",
-        "Would you like to make the following edits?",
-        "Codex cannot display this form from ",
-    ]
-    .iter()
-    .any(|prompt| screen.contains(prompt));
-    let user_question = screen.contains("Question ") && (screen.contains(" to submit answer") || screen.contains(" to submit all"));
-    codex_hook_review(screen) || approval_prompt || user_question
 }
 
 fn codex_auth_failure(screen: &str) -> Option<&'static str> {
@@ -1850,8 +1649,7 @@ mod tests {
     use flotilla_protocol::{IssueRef, IssueSource, IssueState};
     use flotilla_resources::{
         convoy_records::ConvoyRecord, single_agent_workflow_spec, AdmissionDocument, ClaimExit, ConvoyIssue, ConvoyRepositorySpec,
-        ConvoySpec, CrewSource, ExitDeclaration, IssueSnapshot, RepositoryKey, TerminalAttentionState, TerminalCrewContext,
-        WorkflowSnapshot,
+        ConvoySpec, CrewSource, ExitDeclaration, IssueSnapshot, RepositoryKey, TerminalCrewContext, WorkflowSnapshot,
     };
     use toml_edit::DocumentMut;
 
@@ -3619,15 +3417,6 @@ mod tests {
         assert!(plan.env.iter().all(|(name, _)| name != "CLAUDE_CODE_OAUTH_TOKEN"));
     }
 
-    #[test]
-    fn claude_leaves_screen_classification_to_its_hook_path() {
-        let registry = discovered_registry();
-        let claude = registry.get("claude-code").expect("claude adapter");
-
-        // Codex's prompt vocabulary must not be matched against Claude screens.
-        assert_eq!(claude.classify_screen_attention("Do you trust the contents of this directory?"), None);
-    }
-
     #[tokio::test]
     async fn codex_prepare_preserves_config_while_trusting_the_canonical_workspace() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3872,303 +3661,18 @@ mod tests {
         }
     }
 
-    // Issue #3724: hook trust dialogs and each review screen require operator input.
-    // Recorded dialog plus CODEX_VERIFIED's rendered browser snapshots cover both levels.
-    #[test]
-    fn codex_hook_review_needs_input() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        for screen in [
-            include_str!("fixtures/codex-3724/trust-dialog.txt"),
-            include_str!("fixtures/codex-3724/review-events.txt"),
-            include_str!("fixtures/codex-3724/review-handler.txt"),
-            include_str!("fixtures/codex-3724/review-untrusted.txt"),
-            include_str!("fixtures/codex-3724/review-modified.txt"),
-            include_str!("fixtures/codex-3724/review-managed.txt"),
-        ] {
-            assert_eq!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::NeedsInput), "{screen}");
-            assert_eq!(codex.classify_screen_obstruction(screen), Some(flotilla_resources::ScreenObstruction::HookReview), "{screen}");
-        }
-        // Empty/ordinary transcript text must not look like an interactive dialog.
-        for screen in ["", "Hooks need review", "Hooks\nExample hook output", "Modified since last trusted"] {
-            assert_ne!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::NeedsInput), "{screen}");
-            assert_eq!(codex.classify_screen_obstruction(screen), None, "{screen}");
-        }
-    }
-
-    #[test]
-    fn codex_classifies_interactive_trust_and_approval_prompts_as_needing_input() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-
-        for screen in [
-            "  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit",
-            "Would you like to run the following command?\n\n$ cargo test\n\n› 1. Yes, proceed\n  2. No, tell Codex what to do differently",
-            "Do you want to approve network access to \"github.com\"?\n\n› 1. Approve once\n  2. Deny",
-            "Would you like to grant these permissions?\n\n› 1. Yes\n  2. No",
-            "Would you like to make the following edits?\n\n› 1. Yes\n  2. No",
-            "Codex cannot display this form from github.\n\n› 1. Approve\n  2. Deny",
-            "Would you like to send input to terminal 3?\n\n› 1. Yes, proceed\n  2. No",
-            "Question 1/2 (2 unanswered)\n\nWhich environment?\n\n› 1. Staging\n  2. Production\n\nenter to submit answer",
-        ] {
-            assert_eq!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::NeedsInput), "{screen}");
-        }
-    }
-
-    #[test]
-    fn codex_does_not_treat_its_normal_composer_as_an_interactive_prompt() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        let screen = "• Working (57s • esc to interrupt)\n\n› Run /review on my current changes\n\ngpt-5.6-sol high · /workspace";
-
-        assert_eq!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::Working));
-    }
-
-    // CODEX_VERIFIED streams a reply with the status indicator hidden and names the
-    // interrupt key in the footer's bottom row (chatwidget/snapshots/
-    // codex_tui__chatwidget__tests__streaming_interrupt_hint.snap).
-    #[test]
-    fn codex_streaming_interrupt_hint_is_working() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        let footer = "\n\n  gpt-6.1-sol default · /workspace\n";
-        for (composer, hint) in [
-            ("› Ask Codex to do anything", "  esc to interrupt"),
-            ("› also check the docs", "  tab to queue message · esc to interrupt"),
-            ("› Ask Codex to do anything", "  esc twice to interrupt                        Vim: Insert"),
-        ] {
-            let screen = format!("• The reply so far\n\n{composer}{footer}{hint}\n");
-            assert_eq!(codex.classify_screen_attention(&screen), Some(TerminalAttentionState::Working), "{screen}");
-        }
-        let quoted = format!("esc to interrupt\n\n› Ask Codex to do anything{footer}  ? for shortcuts\n");
-        assert_eq!(codex.classify_screen_attention(&quoted), Some(TerminalAttentionState::Idle), "{quoted}");
-    }
-
-    // #2599: previous submitted prompts remain on screen, especially after a
-    // principal attach resizes the terminal. Only the bottom composer is live.
-    #[hegel::test]
-    fn codex_idle_composer_survives_visible_prompt_history(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        // Generate empty through eight submitted prompts, including a numeric
-        // submitted prompt. Only the final live composer determines readiness.
-        let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        let mut screen = (0..count).map(|n| format!("› {n} submitted prompt\nresponse\n")).collect::<String>();
-        // Background terminals are independent of the foreground Codex turn.
-        let background_count = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
-        let plural = if background_count == 1 { "" } else { "s" };
-        screen.push_str(&format!(
-            "Worked for 10m 43s • 3:56 PM\n\n› Ask Codex to do anything\n\n  \
-             {background_count} background terminal{plural} running · /ps\n\ngpt-6.1-sol · /workspace"
-        ));
-        assert_eq!(codex.classify_screen_attention(&screen), Some(TerminalAttentionState::Idle));
-    }
-
-    // #2648: every empty-composer placeholder shipped by CODEX_VERIFIED must
-    // remain idle, including a cropped capture without the status footer.
-    // Live r531 screen (2026-10-05): the shortcuts hint follows the model footer.
-    #[test]
-    fn codex_idle_composer_with_shortcuts_hint_is_idle() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        let footer = "\n\n  GPT-6.1-Sol default · /workspace · Read the crew brief\n  ? for shortcuts\n";
-        let live = format!("• Implemented in PR #2670.\n\n  Worked for 39m 18s • 1:29 PM\n\n\n› Ask Codex to do anything{footer}");
-        assert_eq!(codex.classify_screen_attention(&live), Some(TerminalAttentionState::Idle), "{live}");
-        let blank = format!("› {footer}");
-        assert_eq!(codex.classify_screen_attention(&blank), Some(TerminalAttentionState::Idle), "{blank}");
-        let draft = format!("› fix the flaky test{footer}");
-        assert_ne!(codex.classify_screen_attention(&draft), Some(TerminalAttentionState::Idle), "{draft}");
-        // Live host-direct screens (kiwi): a wide status footer, and the hint
-        // sharing its row with a right-aligned warning.
-        let host_footer = "\n\n  GPT-6.1-Sol high · ~/dev/flotilla-repos/convoy-9f0a/issue-13-snapshot-arena · Read and follow crew brief · kiwi · Ready · Context 80% left · weekly 88% left · 421K used\n  ? for shortcuts                                                       ⚠ 1 warning · f2 to view";
-        let host_idle = format!("› Ask Codex to do anything{host_footer}");
-        assert_eq!(codex.classify_screen_attention(&host_idle), Some(TerminalAttentionState::Idle), "{host_idle}");
-        let wrapped = "› Ask Codex to do anything\n\n  GPT-6.1-Sol high · ~/dev/flotilla-repos/convoy-5015/166-hover-card-detach · Read the coder brief · kiwi · Ready · Context 69% left · weekly…\n                                                                 ⚠ 1 warning · f2 to view";
-        assert_eq!(codex.classify_screen_attention(wrapped), Some(TerminalAttentionState::Idle), "{wrapped}");
-        let host_draft = format!("› i think{host_footer}");
-        assert_ne!(codex.classify_screen_attention(&host_draft), Some(TerminalAttentionState::Idle), "{host_draft}");
-    }
-
-    // #3460: an idle Codex that cannot take a turn stays Unobservable, so
-    // delivery still refuses, but the screen names why: a stray terminal
-    // reply or a person's draft in the composer, or a scrolled-back view.
-    // Idle, working and selection screens name nothing.
-    #[test]
-    fn codex_names_why_an_idle_screen_cannot_take_a_turn() {
-        use flotilla_resources::ScreenObstruction;
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        let stray = include_str!("fixtures/codex-3460/stray-cell-size-reply.txt");
-        assert_eq!(codex.classify_screen_attention(stray), Some(TerminalAttentionState::Unobservable));
-        assert_eq!(
-            codex.classify_screen_obstruction(stray),
-            Some(ScreenObstruction::ComposerText { reply: Some("6;24;9t".into()), chars: 7 })
-        );
-        // A person's draft is counted, never copied, including one that starts
-        // with a number like a selection row does.
-        for (draft, chars) in [("please also check the docs", 26), ("3 tests fail. please fix", 24), ("12.5% slower", 12)] {
-            let screen = stray.replace("› 6;24;9t", &format!("› {draft}"));
-            assert_eq!(codex.classify_screen_obstruction(&screen), Some(ScreenObstruction::ComposerText { reply: None, chars }), "{draft}");
-        }
-        let hidden = include_str!("fixtures/codex-3460/scrolled-back-composer-hidden.txt");
-        assert_eq!(codex.classify_screen_attention(hidden), Some(TerminalAttentionState::Unobservable));
-        assert_eq!(codex.classify_screen_obstruction(hidden), Some(ScreenObstruction::ScrolledBack));
-        for screen in [
-            stray.replace("› 6;24;9t", "› Ask Codex to do anything"),
-            include_str!("fixtures/codex-2927/scrolled-back.txt").to_string(),
-            include_str!("fixtures/codex-2927/working-after-release.txt").to_string(),
-            "Select reasoning effort\n› 1. High\n  2. Low".to_string(),
-            "  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit".to_string(),
-        ] {
-            assert_eq!(codex.classify_screen_obstruction(&screen), None, "{screen}");
-        }
-        let claude = registry.get("claude-code").expect("claude adapter");
-        assert_eq!(claude.classify_screen_obstruction(stray), None);
-    }
-
-    // #2927: scrolling an attached transcript must not hide the idle composer
-    // or block delivery. These screens were captured from the real cleat cast.
-    #[test]
-    fn codex_captured_scrollback_remains_deliverable() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        assert_eq!(
-            codex.classify_screen_attention(include_str!("fixtures/codex-2927/scrolled-back.txt")),
-            Some(TerminalAttentionState::Idle)
-        );
-        let draft = include_str!("fixtures/codex-2927/scrolled-back.txt").replace("› Ask Codex to do anything", "› operator draft");
-        assert_eq!(codex.classify_screen_attention(&draft), Some(TerminalAttentionState::Unobservable));
-        assert_eq!(
-            codex.classify_screen_attention(include_str!("fixtures/codex-2927/working-after-release.txt")),
-            Some(TerminalAttentionState::Working)
-        );
-    }
-
-    #[test]
-    fn codex_pinned_placeholders_are_idle() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        // Independent source oracle: chatwidget.rs PLACEHOLDER and SIDE_PLACEHOLDER.
-        for placeholder in ["Ask Codex to do anything", "Ask a follow-up question"] {
-            for footer in ["", "\n\ngpt-6.1-sol · /workspace", "\n\ngpt-6.1-sol · ~/workspace"] {
-                let screen = format!("› {placeholder}{footer}");
-                assert_eq!(codex.classify_screen_attention(&screen), Some(TerminalAttentionState::Idle), "{screen}");
-            }
-        }
-    }
-
-    // A genuinely blank composer is idle only when the footer identifies it;
-    // a cropped blank prompt row alone cannot prove a live composer exists.
-    #[test]
-    fn codex_blank_composer_requires_footer() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        assert_eq!(codex.classify_screen_attention("›   \n\ngpt-6.1-sol · /workspace"), Some(TerminalAttentionState::Idle));
-        assert_eq!(codex.classify_screen_attention("›   "), Some(TerminalAttentionState::Unobservable));
-    }
-
-    // #2648: unknown composer text must block delivery, even with a footer or
-    // when it begins with words from a placeholder. History must not mask it.
-    #[hegel::test]
-    fn codex_drafts_are_not_idle(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        // Generate zero through eight duplicate history rows and extensions of
-        // 1..128 characters. Each run covers every named draft and footer shape.
-        let drafts = [
-            "please fix this",
-            "1 typed draft",
-            "Ask Codex",
-            "Ask Codex to do something",
-            "Ask Codex to do anything after checking with me",
-            "Ask a follow-up question about my draft",
-            "Run /review on my current changes",
-            "Run /review after I finish typing",
-            "unrecognised future placeholder",
-            "Ask Codex to do anything\n  but wait for me",
-            "\n  a draft with a blank first line",
-            "Ask Codex to do anything\n  foo · /bar\n  still typing",
-            "\n  foo · ~/bar\n  still typing",
-        ];
-        let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
-        let suffix = "x".repeat(tc.draw(gs::integers::<usize>().min_value(1).max_value(128)));
-        let extended = format!("Ask Codex to do anything{suffix}");
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        for draft in drafts.into_iter().chain(std::iter::once(extended.as_str())) {
-            for footer in ["", "\n\ngpt-6.1-sol · /workspace", "\n\ngpt-6.1-sol · ~/workspace"] {
-                let history = "› Ask Codex to do anything\nprevious response\n".repeat(count);
-                let screen = format!("{history}› {draft}{footer}");
-                assert_eq!(codex.classify_screen_attention(&screen), Some(TerminalAttentionState::Unobservable), "{screen}");
-            }
-        }
-    }
-
-    // #2560: elapsed-time spinner redraws are not output progress, but actual
-    // screen content changes are. Cover varied turn ages with explicit generation.
-    #[hegel::test]
-    fn codex_output_digest_ignores_spinner_age(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        let age = tc.draw(gs::integers::<u64>());
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        let first = "tool output\n• Working (1s • esc to interrupt)\n› Ask Codex";
-        let redraw = format!("tool output\n• Working ({age}s • esc to interrupt)\n› Ask Codex");
-        assert_eq!(codex.screen_output_digest(first), codex.screen_output_digest(&redraw));
-        assert_ne!(codex.screen_output_digest(first), codex.screen_output_digest(&format!("new tool output\n{redraw}")));
-    }
-
-    // A Codex selection row is not the composer; tool output mentioning the
-    // interrupt shortcut must not override a real idle composer.
-    #[test]
-    fn codex_selection_rows_are_not_turn_boundaries() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        for screen in ["Select a model\n› gpt-6.1-sol (current)\n  gpt-6-astra", "Select reasoning effort\n› 1. High\n  2. Low"] {
-            assert_eq!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::Unobservable));
-        }
-        assert_eq!(
-            codex.classify_screen_attention("tool output: esc to interrupt\n\n› Ask Codex to do anything\n\ngpt-6.1-sol · /workspace"),
-            Some(TerminalAttentionState::Idle)
-        );
-    }
-
-    // #2560: interrupt returns to the composer without emitting a notify hook.
-    #[test]
-    fn codex_interrupted_composer_is_a_turn_boundary() {
-        let registry = discovered_registry();
-        let codex = registry.get("codex").expect("codex adapter");
-        assert_eq!(
-            codex.classify_screen_attention(
-                "■ Conversation interrupted
-
-› Ask Codex to do anything
-
-gpt-6.1-sol · /workspace"
-            ),
-            Some(TerminalAttentionState::Idle)
-        );
-        assert_eq!(
-            codex.classify_screen_attention(
-                "• Working (2h • esc to interrupt)
-
-› Ask Codex to do anything"
-            ),
-            Some(TerminalAttentionState::Working)
-        );
-    }
-
     #[test]
     fn codex_classifies_expired_and_unrefreshable_tokens_as_fatal() {
         let registry = discovered_registry();
         let codex = registry.get("codex").expect("codex adapter");
 
-        assert_eq!(codex.classify_screen_failure("codex_apps: HTTP 401 TOKEN_EXPIRED"), Some("token_expired"));
-        assert_eq!(
-            codex.classify_screen_failure("Your access token could not be refreshed. Please log out and sign in again."),
-            Some("access token could not be refreshed")
-        );
-        assert_eq!(codex.classify_screen_failure("› Ask Codex to do anything"), None);
+        for (screen, reason) in [
+            ("codex_apps: HTTP 401 TOKEN_EXPIRED", "token_expired"),
+            ("Your access token could not be refreshed. Please log out and sign in again.", "access token could not be refreshed"),
+        ] {
+            assert!(codex.classify_exit_failure(1, screen).is_some_and(|failure| failure.contains(reason)), "{screen}");
+        }
+        assert_eq!(codex.classify_exit_failure(1, "› Ask Codex to do anything"), None);
     }
 
     // Real Git must ignore runtime files even with an unterminated existing
