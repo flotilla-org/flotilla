@@ -357,6 +357,12 @@ impl Feeders {
             (Serves::Control, "GET", ["feeders"]) => {
                 Ok(Value::from(self.entries().iter().enumerate().map(|(index, feeder)| feeder.entry(index + 1)).collect::<Vec<_>>()))
             }
+            (Serves::Control, "GET", ["feeders", id]) => {
+                let index = id.parse::<usize>().ok().and_then(|id| id.checked_sub(1));
+                let entries = self.entries();
+                let feeder = index.and_then(|index| Some(entries.get(index)?.entry(index + 1)));
+                feeder.ok_or_else(|| format!("no feeder {id}"))
+            }
             (Serves::Control, "POST", ["feeders"]) => self.start(body),
             (Serves::Control, "DELETE", ["feeders", id]) => self.stop(id),
             (Serves::Conversations, "POST", ["threads", thread, "run"]) => self.run(thread, body),
@@ -441,7 +447,7 @@ async fn serve(feeders: Weak<Feeders>, serves: Serves, stream: UnixStream) {
         (Serves::Conversations, "GET", ["threads", thread, "events"]) => feeders.page(thread, query),
         _ => None,
     };
-    let (status, answer) = page.map_or_else(|| feeders.answer(serves, method, path, &body), |page| (200, page));
+    let (status, answer) = page.map_or_else(|| feeders.answer(serves, method, route, &body), |page| (200, page));
     let asked = match (serves, method, route.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
         (Serves::Control, "POST", ["feeders"]) => Some(LaunchAnswer::Started),
         (Serves::Conversations, "POST", ["threads", _, "run"]) => Some(LaunchAnswer::Briefed),

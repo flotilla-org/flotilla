@@ -24,7 +24,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -87,10 +86,6 @@ const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// The kind of the artifact a stopped server's log is kept as, and for how long.
 const SERVER_LOG: &str = "server-log";
 const SERVER_LOG_KEPT_DAYS: i64 = 30;
-
-/// How long a feeder whose start was not answered is looked at until it has declared its thread.
-const DECLARED_WITHIN: Duration = Duration::from_secs(30);
-const DECLARED_POLL: Duration = Duration::from_millis(200);
 
 /// What a feeder's server says of it, from `GET /feeders`.
 #[derive(Clone, Debug, Deserialize)]
@@ -660,7 +655,10 @@ impl FearnoughtServers {
         let Some(resumed) = home.resume.take() else { return Err(error) };
         let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
-        self.start_feeder(record, &mut rebuilt, link).await
+        match self.start_feeder(record, &mut rebuilt, link).await {
+            Ok(launched) => Ok(launched),
+            Err(error) => Err(self.after_failure(record, link, error).await),
+        }
     }
 
     /// [`after_failure`], of `record`'s launch over `link`.
@@ -681,26 +679,17 @@ impl FearnoughtServers {
             .filter(|other| other.name != record.name)
             .filter_map(|other| other.feeder_id().map(str::to_owned))
             .collect();
-        let deadline = tokio::time::Instant::now() + DECLARED_WITHIN;
-        let found = loop {
-            let entries = match place.feeders(record).await {
-                Ok(entries) => entries,
-                Err(ControlError::Older(older)) => return Err(older.into()),
-                Err(ControlError::Failed(error)) => match place.running().await? {
-                    true => return Err(error.into()),
-                    // The server went, and its feeders with it.
-                    false => Vec::new(),
-                },
-            };
-            let found =
-                entries.into_iter().find(|entry| entry.id > ask.after && entry.argv == ask.argv && !others.contains(&entry.id.to_string()));
-            match &found {
-                Some(FeederEntry { state: FeederState::Starting, .. }) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(DECLARED_POLL).await;
-                }
-                _ => break found,
-            }
+        let entries = match place.feeders(record).await {
+            Ok(entries) => entries,
+            Err(ControlError::Older(older)) => return Err(older.into()),
+            Err(ControlError::Failed(error)) => match place.running().await? {
+                true => return Err(error.into()),
+                // The server went, and its feeders with it.
+                false => Vec::new(),
+            },
         };
+        let found =
+            entries.into_iter().find(|entry| entry.id > ask.after && entry.argv == ask.argv && !others.contains(&entry.id.to_string()));
         drop(held);
         let Some(entry) = found else {
             self.state.feeder_asks.forget(&record.name);
@@ -711,6 +700,10 @@ impl FearnoughtServers {
                 format!("feeder {} was started without an answer, as another alike was: which is whose is not known", entry.id).into()
             );
         }
+        // As its start's answer would have, this waits for its thread or its exit.
+        let path = format!("/feeders/{}?until=declared", entry.id);
+        let entry = place.control(record, Method::GET, &path, None).await.map_err(String::from)?;
+        let entry: FeederEntry = read_json(&path, &entry)?;
         // A resume that failed is followed by a new thread, as where its answer came.
         if ask.resumed && !entry.live() {
             self.state.feeder_asks.forget(&record.name);
@@ -1064,8 +1057,7 @@ impl FeederProvider for FearnoughtServers {
             let link = Link { vessel, before };
             let failure = match self.start_continued(record, &link).await {
                 Ok(started) => return Ok(started),
-                // One whose environment went, or whose agent fell silent, under it waits for it.
-                Err(failure) => self.after_failure(record, &link, failure).await,
+                Err(failure) => failure,
             };
             // One that goes on may have its feeder running already.
             if failure.next == AfterFailure::GiveUp || self.state.feeder_asks.of(&record.name).is_none() {
