@@ -16,16 +16,26 @@ use flotilla_relay_store_testkit::Relay;
 use http::StatusCode;
 use http_body_util::BodyExt;
 use object_store::client::{HttpRequestBody, HttpService};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio_util::task::AbortOnDropHandle;
 
-use super::{github, Edges};
+use super::{
+    github,
+    relay::{Events, Run},
+    script::{self, Change, Playing},
+    Edges,
+};
 use crate::env_or;
 
 const DIRECTORY: &str = "FLOTILLA_LOAD_OUTSIDE";
 const READY: &str = "ready";
 const DID: &str = "did.json";
+/// What the script's run has to tell, a [`Told`].
+const TOLD: &str = "told.json";
+/// The file that has the script begin.
+const BEGIN: &str = "begin";
 /// The agent's executable, which the client compares with the one it runs. Docker's vessels share
 /// one copy of the real one's bytes; each of these has one of its own, so it is kept small.
 const AGENT: &[u8] = b"a stand-in for drydock-agent\n";
@@ -53,6 +63,37 @@ pub(super) fn projects(vessel: &Path) -> PathBuf {
 /// What the process outside has done, by name; it says so each second.
 pub(super) fn did(directory: &Path) -> BTreeMap<String, u64> {
     std::fs::read(directory.join(DID)).ok().and_then(|did| serde_json::from_slice(&did).ok()).unwrap_or_default()
+}
+
+/// What the process outside has to tell of the script's run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Told {
+    /// The changes made that a record is to show, in turn.
+    pub(crate) changes: Vec<Change>,
+    /// How many seconds after the relay went away flotillad gave its connection up.
+    pub(crate) noticed_after: Option<f64>,
+}
+
+/// Leaves `what` as the file `name`: whole, for whoever reads it meanwhile.
+fn leave(directory: &Path, name: &str, what: &[u8]) {
+    let new = directory.join(format!("{name}.new"));
+    std::fs::write(&new, what).expect("what was counted");
+    std::fs::rename(new, directory.join(name)).expect("what was counted");
+}
+
+fn tell(directory: &Path, told: &Mutex<Told>) {
+    let told = told.lock().expect("what is told");
+    leave(directory, TOLD, &serde_json::to_vec(&*told).expect("JSON"));
+}
+
+/// Has the script begin.
+pub(super) fn begin(directory: &Path) {
+    std::fs::write(directory.join(BEGIN), "").expect("the script's beginning");
+}
+
+/// What the script's run has to tell so far.
+pub(super) fn told(directory: &Path) -> Told {
+    std::fs::read(directory.join(TOLD)).ok().and_then(|told| serde_json::from_slice(&told).ok()).unwrap_or_default()
 }
 
 /// The process outside.
@@ -87,9 +128,9 @@ impl Drop for Outside {
     }
 }
 
-type Counts = Arc<Mutex<BTreeMap<String, u64>>>;
+pub(super) type Counts = Arc<Mutex<BTreeMap<String, u64>>>;
 
-fn count(did: &Counts, what: &str, more: usize) {
+pub(super) fn count(did: &Counts, what: &str, more: usize) {
     *did.lock().expect("counts").entry(what.to_owned()).or_default() += more as u64;
 }
 
@@ -99,7 +140,7 @@ fn count(did: &Counts, what: &str, more: usize) {
 async fn stand_ins() {
     let Some(directory) = std::env::var_os(DIRECTORY).map(PathBuf::from) else { return };
     let edges = Edges::chosen();
-    let did = Counts::default();
+    let (did, told) = (Counts::default(), Arc::new(Mutex::new(Told::default())));
     let mut serving = Vec::new();
     if edges.session_logs {
         serving.push(relay(&directory, &did).await);
@@ -109,7 +150,7 @@ async fn stand_ins() {
         })));
     }
     if edges.github {
-        serving.extend(forge(&directory, &did));
+        serving.extend(forge(&directory, &did, &told).await);
     }
     if edges.vessels {
         serving.push(AbortOnDropHandle::new(tokio::spawn(agents(directory.clone(), Arc::clone(&did)))));
@@ -118,10 +159,9 @@ async fn stand_ins() {
     serving.push(AbortOnDropHandle::new(tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let did = did.lock().expect("counts").clone();
-            // Whole, for whoever reads it meanwhile.
-            std::fs::write(counted.join("did.new"), serde_json::to_vec(&did).expect("counts")).expect("counts");
-            std::fs::rename(counted.join("did.new"), counted.join(DID)).expect("counts");
+            let did = serde_json::to_vec(&*did.lock().expect("counts")).expect("counts");
+            leave(&counted, DID, &did);
+            tell(&counted, &told);
         }
     })));
     std::fs::write(directory.join(READY), "").expect("ready");
@@ -156,15 +196,14 @@ async fn relay(directory: &Path, did: &Counts) -> AbortOnDropHandle<()> {
     }))
 }
 
-/// GitHub behind `gh`, and what goes on there.
-fn forge(directory: &Path, did: &Counts) -> [AbortOnDropHandle<()>; 2] {
-    let forge = Arc::new(FakeForge::new("https://github.com", Arc::new(SystemClock)));
+/// Puts the load's repository on `forge`, with so many pull requests and then issues, and says which
+/// it is and the number of its first issue.
+pub(super) fn seeded(forge: &FakeForge, pulls: u64, issues: u64) -> (RepoRef, u64) {
     forge.add_forge("github", ForgeSettings { token: "unused".into(), login: "flotilla-crew[bot]".into() }).expect("a forge");
     let repository = RepoRef::new("github", github::OWNER, github::NAME);
     forge.seed_repository(&repository, "main").expect("a repository");
     // At the sizes of flotilla's own: what each says is about 3.6 KB.
     let text = |of: &str| words(3_600, Sha256::digest(of.as_bytes())[0].into());
-    let (pulls, issues) = (env_or("FLOTILLA_LOAD_PULLS", github::PULLS), env_or("FLOTILLA_LOAD_ISSUES", 200u64));
     for number in 1..=pulls {
         let title = format!("Change {number}");
         let pull = NewPull { head: format!("work-{number}"), base: "main".into(), body: text(&title), title, user: None, draft: false };
@@ -178,7 +217,31 @@ fn forge(directory: &Path, did: &Counts) -> [AbortOnDropHandle<()>; 2] {
         let issue = NewIssue { body: text(&title), title, labels: vec!["ready".into()], assignees: vec!["crew".into()], user: None };
         forge.create_issue(&repository, issue).expect("an issue");
     }
+    (repository, pulls + 1)
+}
+
+/// GitHub behind `gh`, and what goes on there: the script, where this run has it.
+async fn forge(directory: &Path, did: &Counts, told: &Arc<Mutex<Told>>) -> [AbortOnDropHandle<()>; 2] {
+    let forge = Arc::new(FakeForge::new("https://github.com", Arc::new(SystemClock)));
+    let (pulls, issues) = (env_or("FLOTILLA_LOAD_PULLS", github::PULLS), env_or("FLOTILLA_LOAD_ISSUES", 200u64));
+    let (repository, first_issue) = seeded(&forge, pulls, issues);
     let github = Arc::new(GitHub::new(Arc::clone(&forge), "github"));
+    let goes_on = match Run::chosen() {
+        Some(run) => {
+            let events = match run {
+                Run::Off => None,
+                _ => Some(Events::begin(run, directory, did, told).await),
+            };
+            let github = Arc::clone(&github);
+            tokio::spawn(play(
+                Playing { forge, github, repository, first_issue, opened: Vec::new() },
+                events,
+                directory.to_owned(),
+                Arc::clone(told),
+            ))
+        }
+        None => tokio::spawn(edit_issues(forge, repository, first_issue, issues)),
+    };
     let did = Arc::clone(did);
     let answer = move |request: Request| {
         let (github, did) = (Arc::clone(&github), Arc::clone(&did));
@@ -201,17 +264,42 @@ fn forge(directory: &Path, did: &Counts) -> [AbortOnDropHandle<()>; 2] {
     let serving = tokio::spawn(async move {
         axum::serve(listener, Router::new().fallback(answer)).await.expect("the forge serves");
     });
-    // People and crews edit an issue every 20 s; what is read and has not changed is answered 304.
-    let editing = tokio::spawn(async move {
-        let mut turn = 0;
-        loop {
-            turn += 1;
-            tokio::time::sleep(Duration::from_secs(20)).await;
-            let edit = ItemEdit { title: Some(format!("Edited {turn} times")), ..ItemEdit::default() };
-            forge.edit(&repository, pulls + turn % issues.max(1) + 1, edit).expect("an edit");
+    [serving, goes_on].map(AbortOnDropHandle::new)
+}
+
+/// People and crews edit an issue every 20 s; what is read and has not changed is answered 304.
+async fn edit_issues(forge: Arc<FakeForge>, repository: RepoRef, first_issue: u64, issues: u64) {
+    let mut turn = 0;
+    loop {
+        turn += 1;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let edit = ItemEdit { title: Some(format!("Edited {turn} times")), ..ItemEdit::default() };
+        forge.edit(&repository, first_issue + turn % issues.max(1), edit).expect("an edit");
+    }
+}
+
+/// Makes the script's changes at their times, from when it is told to begin, and sends the events of
+/// each where there is a relay.
+async fn play(mut github: Playing, events: Option<Events>, directory: PathBuf, told: Arc<Mutex<Told>>) {
+    while !directory.join(BEGIN).exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let began = tokio::time::Instant::now();
+    let _faults = events.as_ref().and_then(Events::faults);
+    for step in script::steps() {
+        tokio::time::sleep_until(began + step.at).await;
+        let (webhook, change) = github.play(step);
+        if change.is_some() {
+            told.lock().expect("what is told").changes.extend(change);
+            // At once: a crew submits a pull request as soon as it is merged.
+            tell(&directory, &told);
         }
-    });
-    [serving, editing].map(AbortOnDropHandle::new)
+        if let Some(events) = &events {
+            events.send(webhook, step.to_string());
+        }
+    }
+    // The relay is read until the run ends.
+    std::future::pending::<()>().await;
 }
 
 /// Serves drydock's agent in each vessel's directory while it is there.

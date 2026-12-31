@@ -3,7 +3,9 @@
 
 use std::{
     collections::BTreeMap,
-    process::{Child, Command, Stdio},
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -17,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     count_operations, crews_of,
-    edges::{NAMES, SETTING},
-    env_or, record_held, trace_if_asked, write_held, InProcessFleet,
+    edges::{relay::Run as Relayed, NAMES, SETTING},
+    env_or, record_held, relay_costs, trace_if_asked, write_held, InProcessFleet,
 };
 
 /// The file one run leaves its figures in.
@@ -26,11 +28,11 @@ const FIGURES: &str = "FLOTILLA_LOAD_EDGE_FIGURES";
 
 /// What the process holds, in bytes. The allocation recording's own tables are left out.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Held {
+pub(crate) struct Held {
     parts: BTreeMap<String, i64>,
-    unnamed: i64,
+    pub(crate) unnamed: i64,
     /// Freed, and not given back by the allocator.
-    kept: i64,
+    pub(crate) kept: i64,
 }
 
 impl Held {
@@ -41,7 +43,7 @@ impl Held {
         Self { parts: parts.map(|part| (part.name, part.bytes)).collect(), unnamed, kept: kept() }
     }
 
-    fn named(&self) -> i64 {
+    pub(crate) fn named(&self) -> i64 {
         self.parts.values().sum()
     }
 
@@ -76,21 +78,23 @@ fn kept() -> i64 {
 
 /// One run's figures.
 #[derive(Debug, Serialize, Deserialize)]
-struct Figures {
-    crews: usize,
+pub(crate) struct Figures {
+    pub(crate) crews: usize,
     /// Before any crew was asked for.
     before: Held,
-    running: Held,
+    pub(crate) running: Held,
     after: Held,
-    allocated: Allocated,
+    pub(crate) allocated: Allocated,
     /// What the edges did in all.
     did: BTreeMap<String, u64>,
+    /// What a run of the script found.
+    pub(crate) relay: Option<relay_costs::Figures>,
 }
 
 /// What is allocated in a second.
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct Allocated {
-    bytes: f64,
+pub(crate) struct Allocated {
+    pub(crate) bytes: f64,
     allocations: f64,
     /// The bytes by operation, as `flotilla allocations` names them.
     by_operation: BTreeMap<String, f64>,
@@ -125,7 +129,7 @@ async fn sampled(window: Duration) -> (Held, Allocated) {
     (Held::mean(&samples), allocated)
 }
 
-/// Runs the crews with the edges chosen, then ends them.
+/// Runs the crews with the edges chosen, through the script where a run of it is, then ends them.
 async fn measured() -> Figures {
     match std::env::var_os("FLOTILLA_LOAD_TRACE") {
         Some(_) => trace_if_asked(),
@@ -165,12 +169,28 @@ async fn measured() -> Figures {
     tokio::time::sleep(seconds("FLOTILLA_LOAD_SETTLE_SECS", 15)).await;
     let caught_up = tokio::time::timeout(Duration::from_secs(180), home.edges.caught_up(crews)).await;
     caught_up.expect("the transcripts' first part is shipped and read");
-    let (running, allocated) = sampled(seconds("FLOTILLA_LOAD_WINDOW_SECS", 20)).await;
-    assert_eq!(live().0, crews, "the crews ran throughout");
+    let (running, allocated, relay) = match Relayed::chosen() {
+        None => {
+            let (running, allocated) = sampled(seconds("FLOTILLA_LOAD_WINDOW_SECS", 20)).await;
+            assert_eq!(live().0, crews, "the crews ran throughout");
+            (running, allocated, None)
+        }
+        Some(run) => {
+            assert!(convoys >= relay_costs::CONVOYS, "the script needs {} convoys", relay_costs::CONVOYS);
+            let script = relay_costs::Running::begin(run, home, &names).await;
+            let (running, allocated) = tokio::select! {
+                sampled = sampled(relay_costs::window()) => sampled,
+                () = relay_costs::Running::refused(home) => unreachable!("it does not return"),
+            };
+            (running, allocated, Some(script.end(home)))
+        }
+    };
     if let Some(report) = stacks.clone().filter(|_| !once_ended) {
         write_held(report);
     }
-    for name in &names {
+    let ended = |name: &String| home.view.convoys.lock().expect("convoys").get(name).is_some_and(|(_, convoy)| convoy.state.ended());
+    // A convoy whose change request the script merged may have ended by itself.
+    for name in names.iter().filter(|name| relay.is_none() || !ended(name)) {
         fleet.abandon(0, name, "the measurement is done").await.expect("abandoned");
     }
     until(&fleet, "every crew has ended", || live().1 <= 1).await;
@@ -180,7 +200,7 @@ async fn measured() -> Figures {
     if let Some(report) = stacks.filter(|_| once_ended) {
         write_held(report);
     }
-    Figures { crews, before, running, after, allocated, did }
+    Figures { crews, before, running, after, allocated, did, relay }
 }
 
 async fn until(fleet: &InProcessFleet, what: &str, done: impl Fn() -> bool) {
@@ -195,7 +215,7 @@ async fn until(fleet: &InProcessFleet, what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn mb(bytes: i64) -> String {
+pub(crate) fn mb(bytes: i64) -> String {
     format!("{:.1}", bytes as f64 / 1e6)
 }
 
@@ -249,42 +269,27 @@ fn operations(figures: &Figures, plain: &Figures) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "measurement: starts the dummy fleet"]
 async fn load_edges() {
+    if is_beside() {
+        run_and_leave_figures().await;
+        return;
+    }
     let chosen = std::env::var(SETTING).unwrap_or_default();
-    let file = std::env::var_os(FIGURES);
-    if file.is_some() || !chosen.is_empty() {
+    if !chosen.is_empty() {
         let figures = measured().await;
-        match file {
-            Some(file) => std::fs::write(file, serde_json::to_vec_pretty(&figures).expect("JSON")).expect("the figures"),
-            None => println!(
-                "{} crews, in MB:\n\n{HEAD}\n{}",
-                figures.crews,
-                row(&chosen, &figures, None) + &format!("\n\nIt did: {:?}", figures.did)
-            ),
-        }
+        let row = row(&chosen, &figures, None);
+        println!("{} crews, in MB:\n\n{HEAD}\n{row}\n\nIt did: {:?}", figures.crews, figures.did);
         return;
     }
     let directory = tempfile::tempdir().expect("a directory");
     // Twice with none: how far two runs alike differ is how little an edge's figure can say.
     let runs = ["", ""].into_iter().chain(NAMES).enumerate().map(|(run, edge)| {
-        let (figures, log) = (directory.path().join(format!("{run}.json")), directory.path().join(format!("{run}.log")));
-        let output = std::fs::File::create(&log).expect("a log");
-        let child = Command::new(std::env::current_exe().expect("this program"))
-            .args(["edge_costs::load_edges", "--exact", "--ignored", "--nocapture"])
-            .env(SETTING, edge)
-            .env(FIGURES, &figures)
-            .stdout(output.try_clone().expect("a log"))
-            .stderr(output)
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("a run");
-        (edge, Run(child), figures, log)
+        let beside = Beside::start(directory.path(), &run.to_string(), "edge_costs::load_edges", &[(SETTING, edge)]);
+        (edge, beside)
     });
     let mut plain = None;
     let mut told = Vec::new();
-    for (edge, mut run, figures, log) in runs.collect::<Vec<_>>() {
-        let ended = tokio::task::spawn_blocking(move || run.0.wait()).await.expect("waited").expect("a run's end");
-        assert!(ended.success(), "the run with `{edge}` failed:\n{}", std::fs::read_to_string(log).unwrap_or_default());
-        let figures: Figures = serde_json::from_slice(&std::fs::read(figures).expect("its figures")).expect("its figures");
+    for (edge, beside) in runs.collect::<Vec<_>>() {
+        let figures = beside.figures().await;
         let Some(plain) = &plain else {
             println!("{} crews, in MB. The other rows are what each run adds to the first.\n\n{HEAD}", figures.crews);
             println!("{}", row("none", &figures, None));
@@ -306,12 +311,66 @@ async fn load_edges() {
     println!("{}", told.join("\n"));
 }
 
-/// Ended with the test, if that fails first.
-struct Run(Child);
+/// A run in a process of its own, beside others: this test binary again, with one test. It ends with
+/// this one, if that ends first.
+pub(crate) struct Beside {
+    name: String,
+    /// None once it is waited for.
+    child: Option<Child>,
+    /// Open while this process has it: the run ends when it closes.
+    _stdin: Option<ChildStdin>,
+    figures: PathBuf,
+    log: PathBuf,
+}
 
-impl Drop for Run {
+/// Whether this process is such a run.
+pub(crate) fn is_beside() -> bool {
+    std::env::var_os(FIGURES).is_some()
+}
+
+/// What such a run does.
+pub(crate) async fn run_and_leave_figures() {
+    // The process that started this one holds the other end.
+    std::thread::spawn(|| {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        std::process::exit(1);
+    });
+    let file = std::env::var_os(FIGURES).expect("where to leave them");
+    std::fs::write(file, serde_json::to_vec_pretty(&measured().await).expect("JSON")).expect("the figures");
+}
+
+impl Beside {
+    /// Starts `test` with `settings`. All it writes is in `directory`.
+    pub(crate) fn start(directory: &Path, name: &str, test: &str, settings: &[(&str, &str)]) -> Self {
+        let (figures, log) = (directory.join(format!("{name}.json")), directory.join(format!("{name}.log")));
+        let output = std::fs::File::create(&log).expect("a log");
+        let mut child = Command::new(std::env::current_exe().expect("this program"))
+            .args([test, "--exact", "--ignored", "--nocapture"])
+            .envs(settings.iter().copied())
+            .env(FIGURES, &figures)
+            .env("TMPDIR", directory)
+            .stdout(output.try_clone().expect("a log"))
+            .stderr(output)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("a run");
+        Self { name: name.to_owned(), _stdin: child.stdin.take(), child: Some(child), figures, log }
+    }
+
+    /// Waits until it has ended, and reads what it found.
+    pub(crate) async fn figures(mut self) -> Figures {
+        let mut child = self.child.take().expect("a run is waited for once");
+        let ended = tokio::task::spawn_blocking(move || child.wait()).await.expect("the wait").expect("a run's state");
+        assert!(ended.success(), "the run `{}` failed:\n{}", self.name, std::fs::read_to_string(&self.log).unwrap_or_default());
+        serde_json::from_slice(&std::fs::read(&self.figures).expect("its figures")).expect("its figures")
+    }
+}
+
+impl Drop for Beside {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }

@@ -44,6 +44,9 @@
 //! buck2 run -c flotilla.release=true //flotilla:flotilla-daemon-test-dummy_fleet_load -- load_edges --ignored --nocapture
 //! ```
 //!
+//! `load_relay` compares what flotillad asks of GitHub, and how soon it knows of a change, with
+//! flotilla.work's relay and without it, in 25 minutes (see [`relay_costs`]).
+//!
 //! Each home seeds the designated fleet project its roles live under. Turn
 //! delivery is timed from each engine Message's creation entry to the
 //! AgentSession receipt edge about it, followed on the decided store's log.
@@ -66,6 +69,7 @@
 
 mod edge_costs;
 mod edges;
+mod relay_costs;
 
 use edges::Installed;
 use flotilla_resources::convoy_reads::ConvoyRead;
@@ -243,12 +247,12 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
     let config_dir = root.join(format!("home-{index}"));
     std::fs::create_dir_all(&config_dir).expect("config dir");
     let cap = std::env::var("FLOTILLA_LOAD_MAX_VESSELS").map(|cap| format!("max_vessels = {cap}\n")).unwrap_or_default();
-    std::fs::write(config_dir.join("daemon.toml"), format!("machine_id = \"load-{index}\"\n{cap}\n[dummy_fleet]\n{dummy_fleet}"))
-        .expect("daemon.toml");
-    let config = Arc::new(ConfigStore::with_base(config_dir.clone()));
-    let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
     let mut discovery = fake_discovery_with_host_directories(&config_dir);
     let edges = Installed::begin(&config_dir, &mut discovery);
+    let settings = format!("machine_id = \"load-{index}\"\n{cap}\n[dummy_fleet]\n{dummy_fleet}\n{}", edges.configuration());
+    std::fs::write(config_dir.join("daemon.toml"), settings).expect("daemon.toml");
+    let config = Arc::new(ConfigStore::with_base(config_dir.clone()));
+    let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
     let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
         .expect("dummy fleet state")
         .expect("dummy fleet configured");
