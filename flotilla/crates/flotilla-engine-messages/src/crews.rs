@@ -398,8 +398,8 @@ impl MessagePrimitives {
                 carriable.push(Carriable { message: waiting.clone(), sent, until: None, waits: true });
                 continue;
             }
-            let resource = match read.get::<Resource<Message>>(&message.name, &message.home) {
-                Ok(Some(held)) => Arc::unwrap_or_clone(held),
+            let (resource, made_by) = match read.found::<Resource<Message>>(&message.name, &message.home) {
+                Ok(Some(held)) => (Arc::unwrap_or_clone(held.value), held.made_by),
                 Ok(None) | Err(StoreError::Unreadable { .. }) => continue,
                 Err(error) => return Err(error.to_string()),
             };
@@ -408,7 +408,7 @@ impl MessagePrimitives {
                 continue;
             }
             let until = ended.and_then(|ended| ended.to_datetime());
-            carriable.push(Carriable { message: Waiting { message, resource }, sent, until, waits: false });
+            carriable.push(Carriable { message: Waiting { message, resource, made_by }, sent, until, waits: false });
         }
         Ok(carriable)
     }

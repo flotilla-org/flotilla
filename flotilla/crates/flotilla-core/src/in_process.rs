@@ -5904,9 +5904,7 @@ impl InProcessDaemon {
             CommandAction::ResourceManifestResolve { .. } => {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
-            CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => {
-                return boxed_action!(self.run_admitting(id, &command))
-            }
+            CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => return boxed_action!(self.run_admitting(id, &command)),
             CommandAction::StandingRolesDeclare { .. } => {
                 return boxed_action!(admission.execute_action_standing_roles_declare(id, &command, &self.standing))
             }
