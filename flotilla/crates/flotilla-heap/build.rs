@@ -1,5 +1,6 @@
 //! Builds the part of gperftools that is its `libtcmalloc_minimal` (`gperftools/README.md`), and
-//! links it and the C++ library it needs into whatever uses this crate.
+//! links it and the C++ library it needs into whatever uses this crate. Buck does the same with a
+//! library of its own (`tcmalloc-minimal` in `flotilla/targets.bzl`), and does not run this.
 use std::{env, fs, path::PathBuf};
 
 const SOURCES: [&str; 23] = [
@@ -66,7 +67,6 @@ fn main() {
     let found = build.get_compiler().to_command().arg("-print-file-name=libstdc++.a").output().expect("run the C++ compiler");
     let library = PathBuf::from(String::from_utf8(found.stdout).expect("a path").trim());
     assert!(library.is_absolute(), "the C++ compiler has no static libstdc++");
-    // Buck takes a search path only inside this directory.
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     fs::copy(&library, out.join("libstdc++.a")).expect("copy libstdc++.a");
     println!("cargo:rustc-link-search=native={}", out.display());

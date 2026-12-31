@@ -16117,75 +16117,6 @@ export_file(
     mode = "reference",
 )
 
-rust_binary(
-    name = "flotilla-heap-build-script-build",
-    srcs = glob(["crates/flotilla-heap/**"], exclude = ["crates/flotilla-heap/target/**", "crates/flotilla-heap/**/node_modules/**", "crates/flotilla-heap/tests/**", "crates/flotilla-heap/benches/**"]),
-    crate = "build_script_build",
-    crate_root = "crates/flotilla-heap/build.rs",
-    edition = "2021",
-    features = [],
-    env = {
-        "CARGO_MANIFEST_DIR": "$(location :flotilla-heap.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "The allocator flotillad runs on, and what it says of itself",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
-        "CARGO_PKG_NAME": "flotilla-heap",
-        "CARGO_PKG_REPOSITORY": "",
-        "CARGO_PKG_RUST_VERSION": "",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    rustc_flags = [
-        "-Wclippy::absolute_paths",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
-    ],
-    clippy_configuration = ":clippy-toml",
-    deps = [
-        "//third-party:cc",
-    ],
-    named_deps = {},
-)
-
-# Runs the script in its crate's directory, within a tree of its declared
-# inputs only.
-command_alias(
-    name = "flotilla-heap-build-script-in-crate",
-    exe = "//buck2:in-crate",
-    args = ["flotilla/crates/flotilla-heap", "$(exe :flotilla-heap-build-script-build)"],
-    # buildscript_run takes the script as one path: a trampoline.
-    run_using_single_arg = True,
-)
-
-buildscript_run(
-    name = "flotilla-heap-build-script-run",
-    package_name = "flotilla-heap",
-    buildscript_rule = ":flotilla-heap-build-script-in-crate",
-    manifest_files = {"flotilla/crates/flotilla-heap/" + f.removeprefix("crates/flotilla-heap/"): f for f in glob(["crates/flotilla-heap/**"], exclude = ["crates/flotilla-heap/target/**", "crates/flotilla-heap/**/node_modules/**", "crates/flotilla-heap/tests/**", "crates/flotilla-heap/benches/**"])},
-    features = [],
-    env = {
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "The allocator flotillad runs on, and what it says of itself",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
-        "CARGO_PKG_NAME": "flotilla-heap",
-        "CARGO_PKG_REPOSITORY": "",
-        "CARGO_PKG_RUST_VERSION": "",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    version = "0.1.0",
-    rustc_link_lib = True,
-    rustc_link_search = True,
-)
-
 rust_library(
     name = "flotilla-heap",
     srcs = glob(["crates/flotilla-heap/**"], exclude = ["crates/flotilla-heap/target/**", "crates/flotilla-heap/**/node_modules/**", "crates/flotilla-heap/tests/**", "crates/flotilla-heap/benches/**"]),
@@ -16208,15 +16139,19 @@ rust_library(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
-        "OUT_DIR": "$(location :flotilla-heap-build-script-run[out_dir])",
     },
     rustc_flags = [
-        "@$(location :flotilla-heap-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values())",
     ],
-    deps = [],
+    deps = select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//flotilla:tcmalloc-minimal",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
@@ -16247,15 +16182,19 @@ rust_test(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
-        "OUT_DIR": "$(location :flotilla-heap-build-script-run[out_dir])",
     },
     rustc_flags = [
-        "@$(location :flotilla-heap-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values())",
     ],
-    deps = [],
+    deps = select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//flotilla:tcmalloc-minimal",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental("flotilla-heap"),

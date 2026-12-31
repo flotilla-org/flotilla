@@ -197,6 +197,11 @@ only `.exe` files on `PATH`, so a batch refusal there would never run: Cargo is 
 `sh_binary` as a batch file, and cmd.exe cannot read a shell script. A script that needs another value
 from Cargo or Git takes it as a declared input, as those above do.
 
+`flotilla-heap`'s script only compiles C++ (tcmalloc), so Buck does not run it and builds
+`//flotilla:tcmalloc-minimal` instead (`BUILDSCRIPT_BY_BUCK` in the generator, which checks that the
+two agree). The prelude's wrapper of a build script's C compiler needs Python 3.12; fleet releases
+build on Debian 12, which has 3.11.
+
 ## Tests
 
 `buck2 test` runs a target's tests with the standard harness. Unlike Cargo, a test runs from
