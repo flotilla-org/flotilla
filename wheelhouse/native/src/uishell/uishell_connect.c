@@ -64,6 +64,10 @@ uishell_connect_advice(UIShell_ConnectFleet *fleet)
       return str8_lit("No permission yet: the fleet is there, and hasn't let this machine in. Send its owner the identity above. If they have added it, "
                       "check the publication with them.");
     }
+    case WHEELHOUSE_STANDING_MISNAMED:
+    {
+      return str8_lit("Wrong publication: its host is reached, and offers this machine a different one, named below. Remove this one and connect to that.");
+    }
     case WHEELHOUSE_STANDING_REFUSED: { return str8_lit("The fleet answers, and refuses something the sidebar reads, so its work isn't being followed."); }
   }
 }

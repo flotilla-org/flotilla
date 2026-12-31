@@ -1442,6 +1442,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 // read: the fleet isn't followed.
 #define WHEELHOUSE_STANDING_REFUSED 4
 
+// The host is reached, and offers this machine another front door than the
+// publication, which the status names.
+#define WHEELHOUSE_STANDING_MISNAMED 5
+
 #define WH_TEXT_FAMILY_MAIN 0
 
 #define WH_TEXT_FAMILY_CODE 1

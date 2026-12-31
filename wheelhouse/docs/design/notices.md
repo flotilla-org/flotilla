@@ -24,8 +24,9 @@ They come in three ways:
   until it has gone and come back.
 - **A fleet**: whether each fleet the Dashboard reads is followed, and why not.
   It isn't while there is no route to it, it hasn't let this machine in, its
-  list of tables can't be read, or it refuses a table the sidebar reads. One
-  not followed for more than five seconds is the one failure that takes over.
+  host offers a different publication, its list of tables can't be read, or it
+  refuses a table the sidebar reads. One not followed for more than five
+  seconds is the one failure that takes over.
 
 Who gives them (`native/src/uishell/uishell_notices.c`):
 
