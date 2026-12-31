@@ -354,16 +354,19 @@ impl Provider for Added {
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.inner.rate_limits()
     }
+    fn devices(&self) -> Vec<OfferedDevice> {
+        self.inner.devices()
+    }
     fn time_limits(&self) -> Vec<TimeLimit> {
         // What drydockd waits for once the module has answered is time the operation takes too.
         let mut limits = self.inner.time_limits();
         if self.settle {
-            for limit in limits.iter_mut().filter(|limit| matches!(limit.operation.as_str(), "provision" | "suspend" | "pause" | "resume"))
-            {
+            use Operation::*;
+            for limit in limits.iter_mut().filter(|limit| matches!(limit.operation, Provision | Suspend | Pause | Resume)) {
                 limit.seconds = limit.seconds.saturating_add(self.wait.as_secs());
             }
             if self.stops_first {
-                limits.push(TimeLimit::new("destroy", self.wait.as_secs()));
+                limits.push(TimeLimit::new(Operation::Destroy, self.wait.as_secs()));
             }
         }
         limits

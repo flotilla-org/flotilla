@@ -302,6 +302,7 @@ impl Daytona {
             timestamp: v.updated_at.or(v.created_at).map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.error_reason, tags: v.labels }),
             mounts: None,
+            devices: vec![],
         })
     }
     /// A route on the region's toolbox.
@@ -530,7 +531,7 @@ impl Provider for Daytona {
         }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![TimeLimit::new("files", self.settings.upload_seconds)]
+        vec![TimeLimit::new(Operation::Files, self.settings.upload_seconds)]
     }
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.settings.rate_limits.clone()

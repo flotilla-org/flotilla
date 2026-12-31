@@ -28,6 +28,7 @@ use std::{
 use tokio::sync::Mutex;
 
 mod carried;
+mod devices;
 mod memory;
 #[cfg(unix)]
 mod publication;
@@ -590,6 +591,15 @@ impl Daemon {
         let declaration = status.providers.iter().find(|p| p.provider == name)?;
         self.config.pull_contradiction(name, &declaration.capabilities).map(|reason| crate::configuration_refused(&reason))
     }
+    /// Adds what its host does not know of the memory its environments share:
+    /// what the instance's configuration chooses, and what vessels have read.
+    fn state_choices(&self, declaration: &mut ProviderDeclaration) {
+        self.state_devices(declaration);
+        let configured = self.config.providers.get(&declaration.provider);
+        let lends = !declaration.devices.is_empty();
+        declaration.device_choices = lends.then(|| configured.map(|c| c.devices.choices()).unwrap_or_default());
+        declaration.overcommit = configured.filter(|_| declaration.capabilities.machine_memory).map(|c| c.overcommit.choice());
+    }
     /// Adds the time drydockd's own long steps around an operation may take to
     /// what its host's provider declares: staging an image before a prepare,
     /// and putting the agent in a vessel after a provision or a resume.
@@ -598,13 +608,13 @@ impl Daemon {
             self.config.providers.get(&declaration.provider).is_some_and(|p| !p.pull_from.is_empty()) || declaration.ports.push_access;
         let staging = if staged { LONG_OPERATION_SECONDS } else { 0 };
         let upload = match self.uploads(&declaration.provider) {
-            true => time_limit(&declaration.time_limits, "files").map_or(0, |limit| limit.as_secs()),
+            true => time_limit(&declaration.time_limits, Operation::Files).map_or(0, |limit| limit.as_secs()),
             false => 0,
         };
         for limit in &mut declaration.time_limits {
-            let own = match limit.operation.as_str() {
-                "prepare" => staging,
-                "provision" | "resume" => upload,
+            let own = match limit.operation {
+                Operation::Prepare => staging,
+                Operation::Provision | Operation::Resume => upload,
                 _ => 0,
             };
             limit.seconds = limit.seconds.saturating_add(own);
@@ -635,6 +645,9 @@ impl Daemon {
                 endpoint: None,
                 parent: None,
                 storage_host: None,
+                devices: vec![],
+                device_choices: None,
+                overcommit: None,
             });
         declaration.endpoint = carrier.map(|c| c.local());
         declaration.parent = parent;
@@ -644,6 +657,7 @@ impl Daemon {
             declaration.capabilities.quota = true;
             declaration.ports.quota = true;
         }
+        self.state_choices(&mut declaration);
         self.allow_own_steps(&mut declaration);
         if let Some(readiness) = self.unavailable.get(name) {
             declaration.readiness = readiness.clone();
@@ -827,6 +841,8 @@ impl Daemon {
             ssh_public_key: Some(public),
             mounts: vec![],
             caller: Some(caller),
+            devices: vec![],
+            overcommit: None,
         };
         // Retain key and the resolved digests even on an ambiguous provision error.
         // This is launch evidence and key ownership, never desired-state reconciliation.
@@ -841,6 +857,7 @@ impl Daemon {
         // Find the agent build for the prepared platform before creating anything.
         let agent_build = if agent { Some(self.agent_build(&platform).await?) } else { None };
         let client = host.handle.client.credentialed(self.credential.clone());
+        let request = self.chosen(provider, &request)?;
         let _reserved = self.fits(provider, &request).await?;
         let provisioned = self.invalidating(provider, client.provision(provider, &request).await).await?;
         if let Some(build) = agent_build {
@@ -1065,6 +1082,7 @@ impl ProviderApi for Daemon {
     async fn provider(&self, p: &str) -> Result<ProviderDeclaration, Error> {
         if self.credential.is_some() {
             let mut declaration = self.runtime(p)?.provider(p).await?;
+            self.state_choices(&mut declaration);
             self.allow_own_steps(&mut declaration);
             return Ok(declaration);
         }
@@ -1090,6 +1108,7 @@ impl ProviderApi for Daemon {
             true => Some(self.bootstrapping.hold(format!("{p}\0{}", request.holder())).await),
             false => None,
         };
+        let request = &self.chosen(p, request)?;
         let _reserved = self.fits(p, request).await?;
         let keyed = self.keyed(p, request).await?;
         let provisioned = self.invalidating(p, self.runtime(p)?.provision(p, keyed.as_ref().unwrap_or(request)).await).await?;
@@ -1099,23 +1118,30 @@ impl ProviderApi for Daemon {
             let build = self.build_for(environment, Some(&request.prepared.platform)).await.map_err(left)?;
             self.bootstrap(&self.runtime(p).map_err(left)?, p, &provisioned, build).await.map_err(left)?;
         }
-        Ok(provisioned)
+        use crate::api::Provisioned::{Created, Existing};
+        Ok(match provisioned {
+            Created(row) => Created(self.seen(p, row).await),
+            Existing(row) => Existing(self.seen(p, row).await),
+        })
     }
     async fn list(&self, p: &str) -> Result<Vec<Environment>, Error> {
-        if self.credential.is_some() {
-            return self.runtime(p)?.list(p).await;
-        }
-        self.cache(p).await?.list(p).await
+        let rows = match self.credential {
+            Some(_) => self.runtime(p)?.list(p).await?,
+            None => self.cache(p).await?.list(p).await?,
+        };
+        Ok(rows.into_iter().map(|row| self.with_devices(p, row)).collect())
     }
     async fn inspect(&self, p: &str, id: &str) -> Result<Environment, Error> {
-        if self.credential.is_some() {
-            return Ok(self.killed(p, environment(self.runtime(p)?.inspect(p, id).await)?).await);
-        }
-        Ok(self.killed(p, environment(self.cache(p).await?.inspect(p, id).await)?).await)
+        let row = match self.credential {
+            Some(_) => self.runtime(p)?.inspect(p, id).await,
+            None => self.cache(p).await?.inspect(p, id).await,
+        };
+        Ok(self.seen(p, self.killed(p, environment(row)?).await).await)
     }
     async fn destroy(&self, p: &str, id: &str) -> Result<(), Error> {
         environment(self.invalidating(p, self.runtime(p)?.destroy(p, id).await).await)?;
         self.exposures.forget(p, id).await;
+        self.forget_devices(p, id);
         self.parent_gone(p, id).await;
         Ok(())
     }
@@ -1497,6 +1523,7 @@ mod tests {
             vendor: None,
             mounts: None,
             image_user: None,
+            devices: vec![],
         };
         assert_eq!(vessel_platform(None, &environment, std::slice::from_ref(&amd)), Some(amd.clone()));
         assert_eq!(vessel_platform(None, &environment, &[amd.clone(), arm.clone()]), None);

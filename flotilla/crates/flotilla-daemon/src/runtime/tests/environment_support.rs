@@ -684,40 +684,6 @@ impl EnvironmentProvider for CapturingFailingEnvironmentProvider {
     }
 }
 
-#[derive(Default)]
-pub(super) struct RejectingRegistryRunner {
-    pub(super) calls: AtomicUsize,
-}
-
-#[async_trait]
-impl CommandRunner for RejectingRegistryRunner {
-    async fn run(&self, _cmd: &str, _args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<String, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err("registry preflight must not run while waiting for agent material".to_string())
-    }
-
-    async fn run_output(&self, _cmd: &str, _args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err("registry preflight must not run while waiting for agent material".to_string())
-    }
-
-    async fn run_with_input(
-        &self,
-        _cmd: &str,
-        _args: &[&str],
-        _cwd: &Path,
-        _label: &ChannelLabel,
-        _input: &[u8],
-    ) -> Result<String, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err("registry preflight must not run while waiting for agent material".to_string())
-    }
-
-    async fn exists(&self, _cmd: &str, _args: &[&str]) -> bool {
-        false
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RegistryPreflightOutcome {
     Success,

@@ -232,6 +232,8 @@ async fn routing_environment(daemon: &Daemon, socket: &std::path::Path) -> Envir
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
+            devices: vec![],
+            overcommit: None,
         },
     )
     .await
@@ -373,6 +375,8 @@ fn generated_provider_lifecycle(tc: hegel::TestCase) {
                         egress: EgressRequest::default(),
                         ssh_public_key: None,
                         mounts: vec![],
+                        devices: vec![],
+                        overcommit: None,
                     };
                     let env = api.provision(provider, &request).await.unwrap().into_inner();
                     if let Some(previous) = model.insert((p, label), env.clone()) {

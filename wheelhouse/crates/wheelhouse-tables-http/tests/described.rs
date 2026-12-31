@@ -3,7 +3,7 @@
 //! under their described headers and wake the host, once until it looks;
 //! live changes apply in place under the sort; an unknown table says so;
 //! and a stream that ends is read again.
-use binnacle_core::{Axis, Edge, Key, SortColumn, SortSpec, ViewSpec, Viewport};
+use binnacle_core::{Axis, Condition, ConditionState, Edge, Key, SortColumn, SortSpec, Value as Listed, ViewSpec, Viewport};
 use binnacle_described::{Field, Schema, Wire};
 use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Running, Step};
@@ -426,4 +426,26 @@ fn grouped_rows_copy_led_by_their_labels() {
             false => assert!(summaries.contains(&line[0]) || line[0] == (i + 1).to_string(), "line {i} of {copied}"),
         }
     }
+}
+
+/// flotillad restarts without the column a person filtered by: the rows
+/// follow, and the filter is said not to apply (wheelhouse#994).
+#[test]
+fn a_filter_on_a_column_a_restart_removed_is_not_applied_and_the_rows_follow() {
+    let fake = fake();
+    let mut host = Host::open(&link(&fake, "crews"));
+    host.until("the rows", |h| h.ids().len() == 10);
+    let phase = host.column("Phase");
+    let running = Condition::one_of(phase, vec![Listed::Text("Running".into())]).not(true);
+    host.grid.add_condition(Axis::Rows, running.clone());
+    host.until("the rows kept", |h| h.ids().len() < 10 && h.table.status().is_none());
+    fake.push(Step::End);
+    fake.push(Step::RemoveField { table: "crews".into(), name: "phase".into() });
+    fake.push(Step::Delete { table: "crews".into(), key: vec![Wire::Int(3.into())] });
+    host.until("every row there is", |h| h.ids().len() == 9 && !h.headers().contains(&"Phase".to_owned()));
+    let says = "The filter on phase isn't applied: the table no longer has that column";
+    host.until("the filter not applied", |h| h.table.status().as_deref() == Some(says));
+    assert_eq!(host.grid.snapshot().conditions(Axis::Rows), [(running, ConditionState::NotApplied)]);
+    fake.push(Step::Upsert { table: "crews".into(), row: row(42, "late") });
+    host.until("a change since", |h| h.ids().len() == 10);
 }

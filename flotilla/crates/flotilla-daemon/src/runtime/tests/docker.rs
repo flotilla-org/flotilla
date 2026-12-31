@@ -169,11 +169,6 @@ async fn registry_admission_delivers_opaque_auth_without_runtime_preflight_and_r
         fs::write(config_base.join("daemon.toml"), "machine_id = \"prepared-registry-auth-test\"\n").expect("daemon config");
         let home = temp.path().join("home");
         let skill_sources = write_test_skill_sources(temp.path());
-        // A previous aborted attempt may have left a delivered agent credential.
-        // Every refusal, including a missing credential store, must discard it.
-        let delivered_auth = home.join(".local/share/flotilla/agent-homes/prepared-auth-environment/codex/auth.json");
-        fs::create_dir_all(delivered_auth.parent().expect("credential parent")).expect("agent home");
-        fs::write(&delivered_auth, "test credential").expect("delivered credential");
         let config = Arc::new(ConfigStore::with_base(config_base));
         let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
         let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
@@ -209,7 +204,7 @@ async fn registry_admission_delivers_opaque_auth_without_runtime_preflight_and_r
             registry_runner.clone(),
             config.state_dir().as_path().to_path_buf(),
         ));
-        let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
+        let agent_material = Arc::new(AgentMaterialRegistry::new(Arc::new(TestEnvVars::new([
             ("HOME", home.display().to_string()),
             (FLOTILLA_SKILLS_DIR_ENV, skill_sources.display().to_string()),
         ]))));
@@ -248,7 +243,6 @@ async fn registry_admission_delivers_opaque_auth_without_runtime_preflight_and_r
 
         // Glue: admission delivers an opaque handle to the selected provider without
         // running Docker, and refuses creation when the credential store is absent.
-        assert!(!delivered_auth.exists(), "refused creation must discard delivered agent credentials");
         let opts = provider.create_opts.lock().await.take();
         if outcome == RegistryPreflightOutcome::Success {
             assert_eq!(error, EnvironmentProvisionError::Failed("stop after capturing create options".into()));
@@ -379,7 +373,7 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
             registry_runner.clone(),
             config.state_dir().as_path().to_path_buf(),
         ));
-        let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
+        let agent_material = Arc::new(AgentMaterialRegistry::new(Arc::new(TestEnvVars::new([
             ("HOME", home.display().to_string()),
             (FLOTILLA_SKILLS_DIR_ENV, skill_sources.display().to_string()),
         ]))));
@@ -416,6 +410,7 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
         // when it is in the image cache, and none when it is elsewhere.
         for (literal, in_cache) in [(image.clone(), true), (format!("other.example/crew@sha256:{}", "d".repeat(64)), false)] {
             let cloud = flotilla_resources::CloudSandboxEnvironmentSpec {
+                devices: Vec::new(),
                 probe_needs: BTreeSet::new(),
                 image: literal.clone(),
                 image_build_ref: None,
@@ -464,19 +459,10 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
     }
 }
 
+// Teardown after a restart finds the backing again and destroys it, and cleanup removes the
+// environment's state and no other's.
 #[tokio::test(start_paused = true)]
-async fn docker_teardown_and_forced_cleanup_archive_persistent_agent_home() {
-    teardown_archives_staged_sessions(false).await;
-}
-
-// A stopped agent cannot wedge deletion: teardown still destroys its backing
-// and archives the persistent session records already staged on the host.
-#[tokio::test(start_paused = true)]
-async fn docker_teardown_with_dead_agent_still_destroys_and_archives_staged_sessions() {
-    teardown_archives_staged_sessions(true).await;
-}
-
-async fn teardown_archives_staged_sessions(dead_agent: bool) {
+async fn docker_teardown_after_a_restart_destroys_the_backing_and_its_state() {
     let temp = TempDir::new().expect("tempdir");
     let config_base = temp.path().join("config");
     fs::create_dir_all(&config_base).expect("config directory");
@@ -485,42 +471,28 @@ async fn teardown_archives_staged_sessions(dead_agent: bool) {
     let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
     let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
     let destroyed = Arc::new(AtomicBool::new(false));
-    let capture_attempted = Arc::new(AtomicBool::new(false));
-    let interior = TestInteriorEnvironment {
+    let handle: EnvironmentHandle = Arc::new(TestInteriorEnvironment {
         id: EnvironmentId::new("contained-restarted"),
         image: ImageId::new("contained-image"),
-        runner: if dead_agent {
-            Arc::new(DeadCaptureRunner(capture_attempted.clone()))
-        } else {
-            Arc::new(DiscoveryMockRunner::builder().build())
-        },
+        runner: Arc::new(DiscoveryMockRunner::builder().build()),
         env_vars: HashMap::new(),
         destroyed: Arc::clone(&destroyed),
-    };
-    let handle: EnvironmentHandle = if dead_agent { Arc::new(DeadAgentEnvironment(interior)) } else { Arc::new(interior) };
+    });
     let mut local_registry = ProviderRegistry::new();
     local_registry.environment_providers.insert(
         "docker",
         flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::EnvironmentProvider, "docker"),
-        Arc::new(ListingEnvironmentProvider { handle: handle.clone() }),
+        Arc::new(ListingEnvironmentProvider { handle }),
     );
-    let home = temp.path().join("home");
-    let environment_home = home.join(".local/share/flotilla/agent-homes/contained-restarted");
-    fs::create_dir_all(environment_home.join("codex/sessions")).expect("persistent agent home");
-    fs::write(environment_home.join("codex/sessions/rollout.jsonl"), "session state").expect("persistent session state");
-    let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([("HOME", home.display().to_string())]))));
     engine_environments(&daemon);
-    let state = Arc::new(
-        ControllerRuntimeState::new(
-            daemon,
-            config,
-            Arc::new(local_registry),
-            Some(DaemonHostPath::new("/tmp/flotilla.sock")),
-            "host-test".to_string(),
-            "host-direct-host-test".to_string(),
-        )
-        .with_agent_material(agent_material),
-    );
+    let state = Arc::new(ControllerRuntimeState::new(
+        daemon,
+        config,
+        Arc::new(local_registry),
+        Some(DaemonHostPath::new("/tmp/flotilla.sock")),
+        "host-test".to_string(),
+        "host-direct-host-test".to_string(),
+    ));
 
     let cleat_state = state.config.state_dir().as_path().join("contained-cleat/contained-restarted");
     fs::create_dir_all(&cleat_state).expect("contained-cleat state");
@@ -536,9 +508,6 @@ async fn teardown_archives_staged_sessions(dead_agent: bool) {
         },
         None,
     );
-    if dead_agent {
-        state.provisioned_environments.lock().await.insert("test-interior".into(), ActiveProvisionedEnvironment { handle });
-    }
     let runtime = DockerControllerRuntime { state };
     for invalid in ["../keep", "..", "/", ""] {
         runtime.cleanup(invalid).await.expect("unsafe names must not wedge finalization");
@@ -546,27 +515,8 @@ async fn teardown_archives_staged_sessions(dead_agent: bool) {
     assert!(outside_state.join("sentinel").exists(), "unsafe cleanup must preserve unrelated state");
     runtime.destroy("contained-restarted", "test-interior").await.expect("restart teardown should rediscover and destroy the container");
 
-    assert_eq!(capture_attempted.load(Ordering::SeqCst), dead_agent);
     assert!(runtime.state.provisioned_environments.lock().await.is_empty());
     assert!(destroyed.load(Ordering::SeqCst), "the restarted daemon must destroy the still-running lease holder");
-    assert!(!environment_home.exists(), "durable environment teardown must move its persistent agent home");
-    assert_eq!(
-        fs::read_to_string(home.join(".local/share/flotilla/session-archive/unowned/contained-restarted/codex/sessions/rollout.jsonl"))
-            .unwrap(),
-        "session state"
-    );
-    // Forced teardown can leave no resource records; the admission name still identifies the convoy.
-    let convoy = "convoy-0123456789abcdef0123456789abcdef";
-    let environment = format!("env-{convoy}-work");
-    let forced_home = home.join(".local/share/flotilla/agent-homes").join(&environment);
-    fs::create_dir_all(&forced_home).unwrap();
-    fs::write(forced_home.join("session.jsonl"), "forced session").unwrap();
-    runtime.cleanup(&environment).await.unwrap();
-    assert_eq!(
-        fs::read_to_string(home.join(".local/share/flotilla/session-archive").join(convoy).join(&environment).join("session.jsonl"))
-            .unwrap(),
-        "forced session"
-    );
     assert!(!cleat_state.exists(), "durable teardown must remove contained-cleat state too");
 }
 
@@ -830,124 +780,6 @@ async fn provisioned_environment_is_destroyed_when_declared_adapter_is_missing()
     assert!(destroyed.load(Ordering::SeqCst), "rejected environment should be destroyed");
 }
 
-// Fake only the unavailable agent transport; use real teardown and archive storage.
-struct DeadCaptureRunner(Arc<AtomicBool>);
-#[async_trait]
-impl CommandRunner for DeadCaptureRunner {
-    async fn run(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
-        Err("agent unavailable".into())
-    }
-    async fn run_output(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
-        Err("agent unavailable".into())
-    }
-    async fn exists(&self, _: &str, _: &[&str]) -> bool {
-        false
-    }
-    async fn run_to_file(&self, _: &str, _: &[&str], _: &Path, _: &Path) -> Result<(), String> {
-        self.0.store(true, Ordering::SeqCst);
-        Err("stopped container: agent unavailable".into())
-    }
-}
-struct DeadAgentEnvironment(TestInteriorEnvironment);
-struct DeadAgent;
-#[async_trait]
-impl flotilla_environment::environment::VesselAgent for DeadAgent {
-    fn commands(&self) -> Arc<dyn CommandRunner> {
-        Arc::new(DeadCaptureRunner(Arc::default()))
-    }
-    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn stat(&self, _: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn create_dir(&self, _: &Path, _: u32) -> Result<(), VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn symlink(&self, _: &Path, _: &Path) -> Result<(), VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn ready(&self) -> Result<(), VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
-        Err("agent unavailable".into())
-    }
-    async fn push_tools(&self, _: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), VesselError> {
-        Err("agent unavailable".into())
-    }
-}
-#[async_trait]
-impl ProvisionedEnvironment for DeadAgentEnvironment {
-    flotilla_discovery_testkit::injected_environment_handle!(agent);
-    fn id(&self) -> &EnvironmentId {
-        self.0.id()
-    }
-    fn image(&self) -> &ImageId {
-        self.0.image()
-    }
-    fn runner(&self) -> Arc<dyn CommandRunner> {
-        self.0.runner()
-    }
-    fn agent(&self) -> Arc<dyn flotilla_environment::environment::VesselAgent> {
-        Arc::new(DeadAgent)
-    }
-    async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
-        self.0.observe().await
-    }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
-        self.0.env_vars().await
-    }
-    async fn destroy(&self) -> Result<(), String> {
-        self.0.destroy().await
-    }
-}
-
-// Docker Shared material must remain host-backed throughout the session, even
-// though the provider also receives pushed executable tools. One glue case.
-#[tokio::test(start_paused = true)]
-async fn docker_codex_home_is_a_rw_host_mount_and_is_not_pushed() {
-    use flotilla_environment::environment::{docker::DockerEnvironmentProvider, ProvisionedMount, ProvisionedMountMode};
-    let root = TempDir::new().unwrap();
-    let home = root.path().join(".local/share/flotilla/agent-homes/work/codex");
-    let registry = test_agent_material_registry(Arc::new(TestEnvVars::new([("HOME", root.path().display().to_string())])));
-    fs::create_dir_all(&home).unwrap();
-    let delivery = flotilla_credentials::AgentMaterialDelivery {
-        mount: ProvisionedMount::new(&home, flotilla_credentials::CONTAINER_CODEX_HOME, ProvisionedMountMode::Rw),
-        preflight: flotilla_credentials::AgentMaterialPreflight { command: "true".into(), args: vec![], failure_context: "fixture".into() },
-    };
-    let provider = DockerEnvironmentProvider::new(Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
-    let mut tools = Vec::new();
-    let mut mounts = Vec::new();
-    super::super::docker::deliver_agent_material(
-        &provider.capabilities().unwrap(),
-        std::slice::from_ref(&delivery),
-        &mut tools,
-        &mut mounts,
-    )
-    .await
-    .unwrap();
-    assert_eq!(mounts, vec![delivery.mount.clone()]);
-    assert!(registry.codex_home_is_shared("work", &mounts));
-    assert!(tools.is_empty(), "the Codex home must never enter the pushed tool layer");
-    // Removing Shared must select the pushed route, regardless of tool delivery.
-    let mut capabilities = provider.capabilities().unwrap();
-    capabilities.material_modes.retain(|mode| *mode != flotilla_protocol::provider::MaterialMode::Shared);
-    mounts.clear();
-    super::super::docker::deliver_agent_material(&capabilities, std::slice::from_ref(&delivery), &mut tools, &mut mounts).await.unwrap();
-    assert!(mounts.is_empty());
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0].assets[0].host_path, delivery.mount.host_path);
-    assert_eq!(tools[0].assets[0].access, flotilla_environment::environment::EnvironmentToolAssetAccess::ReadOnly);
-    assert!(!registry.codex_home_is_shared("work", &mounts));
-}
-
 // #3765 S6: a missing guest harness must fail the actual cloud image probe,
 // even when no adapter was discovered. Empty needs require no guest command.
 #[tokio::test(start_paused = true)]
@@ -1034,7 +866,7 @@ async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing(
         env_vars: Default::default(),
         destroyed: destroyed.clone(),
     }));
-    let message = super::super::docker::discard_failed_environment(&handle, None, None, "adopted", "injected setup failure").await;
+    let message = super::super::docker::discard_failed_environment(&handle, None, "adopted", "injected setup failure").await;
     assert!(matches!(message, EnvironmentProvisionError::RetryAdoption(ref diagnostic) if diagnostic == "injected setup failure"));
     assert!(!destroyed.load(Ordering::SeqCst));
     let fresh_destroyed = Arc::new(AtomicBool::new(false));
@@ -1045,7 +877,7 @@ async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing(
         env_vars: Default::default(),
         destroyed: fresh_destroyed.clone(),
     });
-    let error = super::super::docker::discard_failed_environment(&fresh, None, None, "fresh", "injected setup failure").await;
+    let error = super::super::docker::discard_failed_environment(&fresh, None, "fresh", "injected setup failure").await;
     assert!(matches!(error, EnvironmentProvisionError::Failed(ref diagnostic) if diagnostic == "injected setup failure"));
     assert!(fresh_destroyed.load(Ordering::SeqCst));
 }

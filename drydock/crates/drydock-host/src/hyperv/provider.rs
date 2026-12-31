@@ -410,6 +410,7 @@ impl HyperV {
             mounts: None,
             resources: None,
             image_user: record.image_user,
+            devices: vec![],
         }
     }
     async fn find(&self, id: &str) -> Result<Environment> {
@@ -724,10 +725,10 @@ impl Provider for HyperV {
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
         vec![
-            TimeLimit::new("prepare", self.settings.build_seconds),
-            TimeLimit::new("provision", self.settings.start_seconds),
-            TimeLimit::new("suspend", self.settings.save_seconds),
-            TimeLimit::new("resume", self.settings.start_seconds),
+            TimeLimit::new(Operation::Prepare, self.settings.build_seconds),
+            TimeLimit::new(Operation::Provision, self.settings.start_seconds),
+            TimeLimit::new(Operation::Suspend, self.settings.save_seconds),
+            TimeLimit::new(Operation::Resume, self.settings.start_seconds),
         ]
     }
     fn ways_in(&self) -> Vec<WayIn> {

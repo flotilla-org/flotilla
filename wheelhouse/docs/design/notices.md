@@ -1,8 +1,8 @@
 # Notices and the sidebar's footer
 
 What Wheelhouse has to tell a person: an error a command logged, what the core
-or the sidebar refused, a table a fleet wouldn't give, or that the fleet is out
-of reach. All of it goes through one store (flotilla-org/wheelhouse#110).
+or the sidebar refused, a table a fleet wouldn't give, or that the fleet isn't
+being followed. All of it goes through one store (flotilla-org/wheelhouse#110).
 
 ## The store
 
@@ -22,8 +22,10 @@ They come in three ways:
 - **Held**: something is so. Its source gives everything it has to say each
   time, and what it no longer says goes. One dismissed meanwhile stays away
   until it has gone and come back.
-- **A fleet**: whether each fleet the Dashboard reads is connected. A fleet gone
-  for more than five seconds is the one failure that takes over.
+- **A fleet**: whether each fleet the Dashboard reads is followed, and why not.
+  It isn't while there is no route to it, it hasn't let this machine in, its
+  list of tables can't be read, or it refuses a table the sidebar reads. One
+  not followed for more than five seconds is the one failure that takes over.
 
 Who gives them (`native/src/uishell/uishell_notices.c`):
 
@@ -34,7 +36,7 @@ Who gives them (`native/src/uishell/uishell_notices.c`):
 | The sidebar's `uishell_sidebar_say` and `uishell_sidebar_set_error` | Posted |
 | The core's diagnostics | Held |
 | A View's update that failed | Held, until the update succeeds |
-| What a connected subscription says, such as a table it refused | Held |
+| What a connected subscription says | Held |
 | A subscription's connection | A fleet |
 
 A log scope inside the frame's keeps its errors to itself unless its end passes
@@ -56,16 +58,22 @@ there, and Dismiss.
 an activation refused, a word from the sidebar. It comes up from the count's
 corner, stays seven seconds (longer under the pointer), and shrinks into the
 count. A newer one takes its place. Try again runs the command again, for the
-last command that failed. It doesn't cover a failure that takes over. What the app does by itself (saving its
+last command that failed. What the app does by itself (saving its
 files) and what an automation client asks for are only listed.
 
-**A failure that takes over** is said in words above the footer until it is
-over, or across the top of the window with the sidebar hidden. It has no
-Dismiss, isn't counted, and no other notice hides it: the pop-up and the list
-open beside it. The sidebar's rows from a fleet out of reach are dimmed
-meanwhile. Details opens the list, which then begins with why. Across the
-window it lies between the title bar and the panels, so tabs in the title bar
-are drawn on their panels until it is over. Losing the fleet is the only one today.
+**A failure that takes over** is a pop-up like any other, from the same corner,
+until it is over: since when the fleet isn't followed, and that what is shown
+may be out of date. It differs in what it is, not in how it is drawn: it has a
+red mark, no Dismiss and no time-out, and it isn't counted. It shows in every
+window, and a pop-up that comes meanwhile floats past it, so neither hides the
+other. Like them it moves nothing, in the sidebar or the window. Try again
+reads what was refused again, for every fleet. Details opens the list beside
+it, which then begins with why. The sidebar's rows from a fleet not followed
+are dimmed meanwhile. Not following the fleet is the only one today.
+
+A pop-up is no wider than the sidebar where that is wide enough to read it in,
+so that one that stays up is not over the workspace. Over a narrow sidebar it
+reaches past it.
 
 ## Time
 
@@ -88,7 +96,9 @@ Each state in both themes, with a narrow sidebar and a wide one, as
 `--notices_diagnostics --notices_screenshots:DIR` draws them:
 [nothing to read](notices/1-quiet.png), [the list](notices/2-list.png),
 [something just failed](notices/3-just-failed.png),
-[the fleet is lost](notices/4-fleet-lost.png),
+[the fleet isn't followed](notices/4-fleet-lost.png), with
+[another notice](notices/4-fleet-lost-and-another.png) and
+[its details](notices/4-fleet-lost-details.png),
 [arranging](notices/5-arranging.png), and with the sidebar hidden
 [the count](notices/6-hidden.png) and
-[the fleet lost](notices/6-hidden-fleet-lost.png).
+[the fleet not followed, alone and with another notice](notices/6-hidden-fleet-lost.png).

@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::{
-    catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND},
+    catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
     DUMMY_CREW_BINARY,
 };
 use flotilla_environment::environment::dummy::DUMMY_DEVICE_PROBE;
-use flotilla_protocol::{CommandAction, CommandValue, ConvoyExplanation};
+use flotilla_protocol::{CommandAction, CommandValue, ConvoyExplanation, ConvoyPreview};
 use flotilla_resources::{
     resolve_image, FulfilmentGrant, FulfilmentKind, FulfilmentRealisation, ImageCatalogue, ImageLayer, ImageRequest, VesselRequirement,
     WorkflowTemplate, WorkflowTemplateSpec,
@@ -212,4 +212,101 @@ async fn only_a_crew_that_holds_the_unit_is_given_its_device() {
     let weaver = started(&daemon, "weaver", &[WEAVE]).await;
     wait_running(&daemon, &weaver).await;
     assert_eq!(daemon.counts().devices_given, 1);
+}
+
+/// A drydock that lends `devices`, for crews that weave on a loom it lends, which `probe` finds.
+async fn weaving_in_a_drydock(devices: &str, probe: &str, environment: &str) -> TestDaemon {
+    let looms = format!(
+        "{LOOM}: {{met_by: [host], takes: {LOOM}, devices: [example/loom=0]}}\n\
+         {WEAVE}: {{met_by: [host], takes: {LOOM}, probe: [{probe}]}}\n"
+    );
+    let environment = format!("devices = [{devices}]\n{environment}");
+    TestDaemon::builder().capabilities(&looms).environment(&environment).agent("turn_delay_ms = 86400000").start().await
+}
+
+fn in_a_drydock(name: &str, needs: &[&str]) -> CommandAction {
+    let mut start = catalog::dispatch(name, CrewMix::Coder.workflow_name(), DUMMY_CLOUD_FULFILMENT_KIND);
+    let CommandAction::ConvoyStart { intent } = &mut start else { panic!("a dispatch starts a convoy") };
+    intent.needs = needs.iter().map(ToString::to_string).collect();
+    start
+}
+
+/// Why a preview rules the drydock's kind out for weaving; empty where it does not.
+async fn ruled_out(daemon: &TestDaemon) -> String {
+    let CommandAction::ConvoyStart { intent } = in_a_drydock("weaver", &[WEAVE]) else { panic!("a start") };
+    let previewed = daemon.execute(CommandAction::ConvoyPreview { intent }).await;
+    let CommandValue::ConvoyPreviewed { preview } = previewed else { panic!("a preview: {previewed:?}") };
+    let preview: ConvoyPreview = serde_json::from_value(preview).expect("a preview");
+    assert_eq!(preview.ready, preview.refusals.is_empty(), "{preview:?}");
+    preview.refusals.into_iter().map(|refusal| refusal.reason).collect()
+}
+
+// A drydock's kind has a unit's device where its drydock offers it, and takes work that needs what
+// the device can do only once a look in a vessel of that drydock found it. Until then, a preview
+// and a start say why not, as they do of a Docker kind.
+#[tokio::test(start_paused = true)]
+async fn a_drydocks_kind_takes_work_for_a_device_once_a_look_found_what_it_can_do() {
+    const DEVICE: &str = "\"example/loom=0\"";
+    for (devices, probe, environment, why) in [
+        ("", DUMMY_DEVICE_PROBE, "", "no device example/loom=0"),
+        (DEVICE, "absent-loom", "", "absent-loom: not present"),
+        (DEVICE, DUMMY_DEVICE_PROBE, "realise_delay_ms = 86400000", "being looked at"),
+    ] {
+        let daemon = weaving_in_a_drydock(devices, probe, environment).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let reason = ruled_out(&daemon).await;
+        assert!(reason.contains(WEAVE) && reason.contains(why), "{why}: {reason}");
+        let refused = daemon.execute(in_a_drydock("weaver", &[WEAVE])).await;
+        assert!(matches!(&refused, CommandValue::Error { message } if message.contains(why)), "{refused:?}");
+    }
+}
+
+// The vessel whose lease holds the unit is given its device, and no other. While it holds it a
+// later look is refused, and what was found stands: the next crew is placed, waits for the unit and
+// starts once it is free.
+#[tokio::test(start_paused = true)]
+async fn a_drydocks_device_goes_to_the_crew_that_holds_its_unit() {
+    let daemon = weaving_in_a_drydock("\"example/loom=0\"", DUMMY_DEVICE_PROBE, "").await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(ruled_out(&daemon).await, "");
+    let mut names = Vec::new();
+    for (role, needs) in [("plain", &[][..]), ("first", &[WEAVE])] {
+        let started = daemon.execute(in_a_drydock(role, needs)).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+        let name = daemon.convoy_of(role).launch.name.clone();
+        wait_running(&daemon, &name).await;
+        names.push(name);
+    }
+    let mut given = Vec::new();
+    for row in daemon.rows("environment", "").await {
+        given.extend(daemon.vendor().devices(text(&row, "resource.name")).into_iter().map(|_| text(&row, "resource.name").to_owned()));
+    }
+    let [holder] = &given[..] else { panic!("one vessel has the device: {given:?}") };
+    let (first, _) = names[1].split_once('#').expect("a numbered convoy");
+    assert!(holder.contains(first), "{holder} is not {}'s", names[1]);
+
+    tokio::time::sleep(Duration::from_secs(900)).await;
+    let started = daemon.execute(in_a_drydock("second", &[WEAVE])).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let second = daemon.convoy_of("second").launch.name.clone();
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    let waiting = explain(&daemon, &second).await.waiting_vessels;
+    assert!(waiting.values().any(|reason| reason.contains(LOOM)), "{waiting:?}");
+    daemon.execute(CommandAction::ConvoyAbandon { namespace: None, name: names[1].clone(), reason: "done".into() }).await;
+    wait_running(&daemon, &second).await;
+}
+
+// A look whose vessel ends as it is made says so and leaves none behind, which would hold the
+// device from every later look: the next finds what is there.
+#[tokio::test(start_paused = true)]
+async fn a_look_whose_vessel_ends_as_it_is_made_leaves_none_behind() {
+    let daemon = weaving_in_a_drydock("\"example/loom=0\"", DUMMY_DEVICE_PROBE, "").await;
+    daemon.vendor().exit_agents(Some("no such library"));
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    let reason = ruled_out(&daemon).await;
+    assert!(reason.contains("no such library"), "{reason}");
+    assert_eq!(daemon.counts().live_environments, 0);
+    daemon.vendor().exit_agents(None);
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    assert_eq!(ruled_out(&daemon).await, "");
 }

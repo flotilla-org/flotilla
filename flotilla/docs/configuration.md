@@ -529,6 +529,51 @@ weighted versions; `fleet.drop` removes a cell, one version (`spelling`) or a
 row; and `fleet.surface` sets the default surface. Set `reserve_percent` and
 `at_limit` with `flotilla manifest apply`, which also creates the first record.
 
+### Codex logins
+
+A Codex crew runs on an account its project is granted, wherever it is placed. An
+account's ChatGPT login is declared by a credential that names the login's file:
+
+```yaml
+apiVersion: flotilla.work/v1
+kind: CredentialSpec
+metadata: { name: codex-someone }
+spec:
+  consumer: { adapter: codex-oauth, account_email: someone@example.com }
+  source: { kind: file, path: ~/.config/flotilla/credentials/codex-central/auth.json }
+  lifecycle: refreshable
+```
+
+The file is the `auth.json` that `codex login` writes. Log in with a Codex home of
+its own, on each host that is to hold the login, then apply the credential and a
+grant of it to the projects that may use it:
+
+```bash
+CODEX_HOME=~/.config/flotilla/credentials/codex-central codex login --device-auth
+flotilla manifest apply codex-someone.yaml
+```
+
+The path may be any path. An API key in a `codex` credential supplies Codex too,
+with no account named.
+
+- The daemon of each host whose file is there refreshes it, halfway through its
+  access token's life, and is the only one that writes it. A crew gets a read-only
+  copy without the refresh token, so it can never refresh the login itself.
+- **One login file must never be on two hosts, nor be used by a Codex of your own.**
+  A refresh token works once: the second to use it loses the login. To use one
+  account on several hosts, log in separately on each. Each login is its own file,
+  and one credential whose path is the same on every host covers them all.
+- A refreshed login, or a new one written to the file, reaches the running crews
+  bound to it. So does a change of the credential's path.
+- A login whose access token has expired and could not be refreshed is not used: the
+  host no longer holds the credential, and starts that would need it are refused.
+  Log in again to the same file, and it is held again.
+- With no usable login the draw leaves Codex out, and a start that names it is
+  refused. A Codex login already on a host is never used.
+- A placement whose provider captures its vessels' requests takes no Codex crew yet.
+- Declare a `codex-oauth` credential only once every host runs a build that knows it:
+  an older build cannot read the record.
+
 ### Accounts on a dummy fleet
 
 A `[dummy_fleet]` host can run all of the above with placeholder credentials and
@@ -755,12 +800,16 @@ reboot clears and the next launch fills again (#4012):
   A launch without a binding is refused: no OpenCode login or key already on the
   host is used. Every host needs a build that knows `agent-service-key` before
   one is declared.
-- In a captured vessel neither harness's file holds the account's credential, only
-  a placeholder. Purser writes the credential on the vessel's requests to
-  `api.anthropic.com` for Claude Code, and to `opencode.ai` for OpenCode.
-- Codex uses `<base>/agent-homes/<environment>/codex`, or a delivered Codex key's
-  home. Workspace trust is seeded in that home's `config.toml`, and the host's
-  existing Codex login (`auth.json`) is linked into it.
+- Codex runs in its requester's bound home likewise, under `codex`, its
+  `CODEX_HOME`. Workspace trust is seeded in that home's `config.toml`, and its
+  `auth.json` is a link to the bound login's read-only copy in the requester's
+  material directory. A Codex crew needs a binding as Claude's does: see
+  [Codex logins](#codex-logins).
+- In a captured vessel neither Claude Code's file nor OpenCode's holds the account's
+  credential, only a placeholder. Purser writes the credential on the vessel's
+  requests to `api.anthropic.com` for Claude Code, and to `opencode.ai` for
+  OpenCode. A Codex login cannot be written so, and a Codex start on a captured
+  kind is refused.
 - The harness itself is the stdlib layer's pin, delivered into the home
   (`.flotilla/harness`), never a `claude` or `codex` the host has installed.
   Admission and observation read the same pin (#4093): the host offers each
@@ -770,9 +819,8 @@ reboot clears and the next launch fills again (#4012):
   `DISABLE_INSTALLATION_CHECKS`, `GH_NO_UPDATE_NOTIFIER`, `LANG`), read from the
   stdlib image layers.
 
-Flotilla never writes the login user's `~/.claude`, `~/.claude.json` or
-`~/.codex/config.toml`. The linked Codex `auth.json` is the exception by
-design: a crew that refreshes its token updates the host's one login file.
+Flotilla never reads or writes the login user's `~/.claude`, `~/.claude.json` or
+`~/.codex`.
 Skills are not staged on SSH hosts yet.
 
 #### Host supplies
@@ -950,8 +998,8 @@ gpu:vulkan`, or a workflow role's needs. `gpu` alone asks for a card, whether or
 Either is placed only on a host where a card that can draw was found, and holds the unit
 `hardware:gpu` there.
 
-No one declares a card. Each host looks for one (`/dev/nvidiactl`), and where there is one it runs
-`vulkaninfo` in a crew container that has the card. A Vulkan device that isn't software is a card
+No one declares a card. For kinds of its own Docker, each host looks for one (`/dev/nvidiactl`), and
+where there is one it runs `vulkaninfo` in a crew container that has the card. A Vulkan device that isn't software is a card
 that can draw. The image for that is the installation's default with the `gpu-vulkan` layer, which
 the host builds by itself, once for each version of its layers. Until it is built, work that needs
 the card is refused with that reason. `flotilla convoy preview --need gpu:vulkan` says why each
@@ -959,7 +1007,15 @@ environment was ruled out, and `flotilla convoy <name> explain` what a waiting v
 
 The card reaches a container only when its vessel's lease holds the unit. The host's Docker needs
 the CDI specification of the NVIDIA container toolkit, which names the card `nvidia.com/gpu=0`: only
-the first card of a host is lent. A drydock kind says nothing of a card yet, so it takes no such work.
+the first card of a host is lent.
+
+A drydock kind's card is what its drydockd offers: a provider instance lists the devices it lends
+(`drydock/README.md`, "Devices"), and a kind whose instance offers `nvidia.com/gpu=0` has the unit: that is enough for
+`gpu`, and `gpu:vulkan` needs the card to have been seen to draw. flotillad finds out whether the card can draw in a short vessel of that instance, which has the
+card, runs the same `vulkaninfo` and is destroyed. It looks again when the finding is five minutes
+old; while a crew holds the card, what was found before stands. The kind reads its image from the
+fleet image cache, as its crews do. A crew asks for the whole card. Where the instance holds
+amounts to a hard limit, it asks by the card's whole memory, so that its vessel is limited too.
 
 What gives a capability, how it is found and what it takes is declared in
 `stdlib/capabilities.yaml`, shipped with the build.

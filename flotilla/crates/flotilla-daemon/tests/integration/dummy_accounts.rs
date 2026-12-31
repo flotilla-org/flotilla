@@ -27,7 +27,7 @@ pub(crate) const ACCOUNTS: [&str; 3] = ["claude-a", "claude-b", "claude-c"];
 pub(crate) const NOTICE: &str = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)";
 
 /// The setting that has crews on `account` stop at [`NOTICE`].
-fn limited(account: &str) -> String {
+pub(crate) fn limited(account: &str) -> String {
     format!("[accounts.{account}]\nusage_limit = \"{NOTICE}\"\n")
 }
 
@@ -112,7 +112,7 @@ pub(crate) async fn rebind(fleet: &TestDaemon, convoy: &str, account: Option<&st
 }
 
 /// The coder's bindings, as `flotilla convoy explain` shows them.
-async fn bindings(fleet: &TestDaemon, convoy: &str) -> Vec<ExplainedAccountBinding> {
+pub(crate) async fn bindings(fleet: &TestDaemon, convoy: &str) -> Vec<ExplainedAccountBinding> {
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy.to_owned() };
     match fleet.execute(explain).await {
         CommandValue::ConvoyExplanation(explanation) => explanation.account_bindings,
@@ -127,7 +127,7 @@ pub(crate) async fn account(fleet: &TestDaemon, convoy: &str) -> String {
     <[String; 1]>::try_from(open).unwrap_or_else(|_| panic!("one open binding: {bindings:?}")).concat()
 }
 
-async fn landed(fleet: &TestDaemon, convoy: &str) {
+pub(crate) async fn landed(fleet: &TestDaemon, convoy: &str) {
     let done = |found: &ConvoyRead| found.phase == ConvoyPhase::Landed;
     fleet.wait_convoy_named(convoy, "the convoy landed", done).await;
 }
@@ -243,7 +243,7 @@ async fn a_crew_moves_at_each_limit_and_asks_once_no_account_is_left() {
 }
 
 /// `/metrics`, as a scraper on this host reads it.
-async fn metrics(fleet: &TestDaemon) -> String {
+pub(crate) async fn metrics(fleet: &TestDaemon) -> String {
     let sockets = tempfile::Builder::new().prefix("da-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");
     let _serving = fleet.serve_socket(&socket);

@@ -203,6 +203,7 @@ async fn seed_host_capacity(daemon: &Arc<InProcessDaemon>, free_bytes: u64, floo
                         serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
                     ),
                     (AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!(["codex"])),
+                    (flotilla_resources::HELD_CREDENTIALS_CAPABILITY.to_string(), serde_json::json!(["codex-a"])),
                 ]
                 .into_iter()
                 .collect(),
@@ -382,6 +383,13 @@ async fn wait_for_host_resource_visibility(hosts: &[Arc<InProcessDaemon>], name:
     .await;
 }
 
+/// [`seed_trusted_remote_convoy_project`], granted a Codex login for its crew to run on.
+async fn seed_codex_project(daemon: &InProcessDaemon, namespace: &str) {
+    seed_trusted_remote_convoy_project(daemon, namespace).await;
+    let reads = daemon.resource_reads();
+    flotilla_store_testkit::fixtures::codex_login((&*reads.keyed(), &*reads.keyed()), namespace, "flotilla").await;
+}
+
 /// How many hosts' copies of project `flotilla` `host` holds: a host resolves the project's home
 /// from every copy it holds.
 async fn project_copies(host: &InProcessDaemon) -> usize {
@@ -403,10 +411,10 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
         .await
         .expect("pair kind");
     // The home's Project copy is the earliest, so the home is the project's home, where it admits.
-    seed_trusted_remote_convoy_project(&mesh.hosts[home_index], "flotilla").await;
+    seed_codex_project(&mesh.hosts[home_index], "flotilla").await;
     tokio::time::advance(Duration::from_secs(1)).await;
     for (_, host) in mesh.hosts.iter().enumerate().filter(|(index, _)| *index != home_index) {
-        seed_trusted_remote_convoy_project(host, "flotilla").await;
+        seed_codex_project(host, "flotilla").await;
     }
     eventually(Duration::from_secs(5), Duration::from_millis(10), "pair placement visible", || async {
         let issuer = mesh.hosts[issuer_index].resource_reads();
@@ -525,6 +533,8 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
         other => panic!("resource deletion failed: {other:?}"),
     };
     trace.push(format!("resource-deleted:{}:{}:{}", deleted.kind, deleted.namespace, deleted.value["metadata"]["name"]));
+    // No controller runs here to close the crew's account binding, which holds its convoy.
+    home.admission().reconcile_convoy_accounts("flotilla", &name).await.expect("the ended convoy's bindings close");
     // The abandoned convoy's retirement follows its end at its home, nothing holding it; the
     // count is read once it has.
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the abandoned convoy retires at its home", || async {
@@ -820,7 +830,7 @@ async fn codex_version_admission_row(issuer_index: usize, minor: u32) {
     // The project is defined at the home alone, so the home is the project's home, where it admits.
     {
         let host = &home;
-        seed_trusted_remote_convoy_project(host, "flotilla").await;
+        seed_codex_project(host, "flotilla").await;
         let workflows = host.resource_reads().listed::<WorkflowTemplate>();
         let mut workflow = workflows.get("flotilla", "remote-workflow").await.expect("workflow");
         workflow.spec.vessels[0].crew = vec![flotilla_resources::CrewSpec::builder()
@@ -923,7 +933,7 @@ fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase)
         // The project is defined at one host, its home, which admits and homes its convoys
         // wherever they are placed and whichever host the start is typed at.
         let home = Arc::clone(&mesh.hosts[home_index]);
-        seed_trusted_remote_convoy_project(&home, "flotilla").await;
+        seed_codex_project(&home, "flotilla").await;
         eventually(Duration::from_secs(5), Duration::from_millis(10), "issuer sees placement and project", || async {
             let issuer = mesh.hosts[issuing_index].resource_reads();
             issuer.keyed::<Host>().get_read("flotilla", &host_id).await.is_ok()
@@ -1074,6 +1084,8 @@ async fn router_duplicate_create_scenarios_admit_one_generation_at_the_requested
             .expect("workflow at create host");
         flotilla_store_testkit::fixtures::project(&*home.resource_reads().keyed::<flotilla_resources::Project>(), "flotilla", "flotilla")
             .await;
+        let reads = home.resource_reads();
+        flotilla_store_testkit::fixtures::codex_login((&*reads.keyed(), &*reads.keyed()), "flotilla", "flotilla").await;
         if !remote {
             seed_local_host_direct_kind(home).await;
         }
@@ -1393,6 +1405,8 @@ async fn convoy_creation_attribution_scenario() {
         .expect("create workflow");
     flotilla_store_testkit::fixtures::project(&*leader.resource_reads().keyed::<flotilla_resources::Project>(), "flotilla", "flotilla")
         .await;
+    let reads = leader.resource_reads();
+    flotilla_store_testkit::fixtures::codex_login((&*reads.keyed(), &*reads.keyed()), "flotilla", "flotilla").await;
     let follower = empty_daemon_named("follower").await;
     seed_host_capacity(&follower, 2 * 1024 * 1024 * 1024, 1024 * 1024 * 1024).await;
     let follower_host_id = follower.local_host_id().expect("follower host identity").to_string();
@@ -2682,7 +2696,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     await_host_capacity(&topology.leader, &remote_host_id).await;
     // The project is defined at feta alone, so feta is its home: a start typed at kiwi is admitted
     // there, for its caller.
-    seed_trusted_remote_convoy_project(&topology.follower, namespace).await;
+    seed_codex_project(&topology.follower, namespace).await;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "kiwi holds the project", || async {
         project_copies(&topology.leader).await == 1
     })
@@ -2820,7 +2834,7 @@ fn remote_provider_refusals_fail_closed(tc: hegel::TestCase) {
 async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
     let daemon = empty_daemon_named("leader").await;
     let namespace = "flotilla";
-    seed_trusted_remote_convoy_project(&daemon, namespace).await;
+    seed_codex_project(&daemon, namespace).await;
 
     // The remote Docker host is homed at its own daemon; its record arrives here as its home's
     // log would. It is ready and heard, without known room.

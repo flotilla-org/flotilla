@@ -131,6 +131,7 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
     spec.host_direct = None;
     spec.provider_address = Some("account:dummy-cloud/provider:dummy-cloud".parse().expect("provider"));
     spec.cloud_sandbox = Some(CloudSandboxEnvironmentSpec {
+        devices: Vec::new(),
         probe_needs: probe_needs.clone(),
         image: reference.into(),
         image_build_ref: built.then(|| "image-00-amd64".into()),
@@ -167,6 +168,7 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
     assert_eq!(
         read.cloud_sandbox,
         Some(CloudSandboxEnvironmentSpec {
+            devices: Vec::new(),
             probe_needs,
             // A built image's digest is its build's, read at launch.
             image: if built { String::new() } else { reference.into() },

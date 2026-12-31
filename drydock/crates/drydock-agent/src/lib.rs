@@ -7,6 +7,7 @@ mod artifacts;
 #[cfg(unix)]
 mod caller;
 mod client;
+mod devices;
 #[cfg(unix)]
 mod durable;
 #[cfg(unix)]
@@ -47,6 +48,7 @@ pub mod upgrade;
 #[cfg(unix)]
 pub use artifacts::{Collected, collect};
 pub use client::{Client, Download, ExecOutput, Process};
+pub use devices::Device;
 pub use drydock_protocol::service::{ExitStatus, Service, ServiceInfo, ServiceOutput, ServiceState};
 use drydock_transport::ByteStream;
 #[cfg(unix)]
@@ -69,6 +71,7 @@ pub const FEATURES: &[&str] = &[
     "destinations",
     "services",
     "activity",
+    "devices",
 ];
 /// How long an outward connection waits to be claimed before it is closed.
 pub const CLAIM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);

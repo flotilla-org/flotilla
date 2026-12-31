@@ -1811,6 +1811,7 @@ fn cloud_environment_spec(
     Ok(EnvironmentSpec {
         provider_address: Some(address),
         cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+            devices: Vec::new(),
             image,
             image_build_ref,
             size,

@@ -18,7 +18,7 @@ use std::{
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate,
-    ObservationState, PrepareOpts, StoppedCause, VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
+    ObservationState, PrepareOpts, ProvisionOpts, StoppedCause, VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
 };
 use flotilla_protocol::{EnvironmentExitCause, EnvironmentId};
 use flotilla_provider_runtime::execution_context::{AccountVariables, BaseLayer, ObservationContext, LOCALE_VARIABLES};
@@ -131,7 +131,8 @@ async fn set_up(
     };
     let prepared = provider.prepare(spec, &PrepareOpts { prepared_auth, ..Default::default() }).await?;
     let id = EnvironmentId::new(name);
-    let handle = provider.provision(id.clone(), &prepared, Default::default()).await?;
+    let devices = spec.cloud_sandbox.as_ref().map(|cloud| cloud.devices.clone()).unwrap_or_default();
+    let handle = provider.provision(id.clone(), &prepared, ProvisionOpts { devices, ..Default::default() }).await?;
     // A captured vessel's egress goes through its purser before anything in it reaches out:
     // its pre-session clone included. A purser it cannot use fails it; it never runs open.
     if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {
@@ -262,7 +263,7 @@ async fn discard(
     if handle.provider_descriptor().is_some() && matches!(stop(state, name, handle).await, Some(Stop::FromOutside)) {
         return EnvironmentProvisionError::RetryAdoption(error);
     }
-    let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
+    let error = discard_failed_environment(handle, state.credential_store.as_deref(), name, error).await;
     if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
         if let Err(released) = purser.release(name).await {
             return format!("{message}; additionally failed to release its purser client: {released}").into();

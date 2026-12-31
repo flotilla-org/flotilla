@@ -148,6 +148,7 @@ pub fn spec_of(request: &EnvironmentRequest) -> Result<EnvironmentSpec, String> 
         }
         RecipeOf::Cloud(recipe) => {
             spec.cloud_sandbox = Some(CloudSandboxEnvironmentSpec {
+                devices: Vec::new(),
                 probe_needs: recipe.probe_needs,
                 image: reference(&recipe.image),
                 image_build_ref: image_build_ref.map(String::from),
