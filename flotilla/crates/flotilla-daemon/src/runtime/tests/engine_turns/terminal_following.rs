@@ -185,6 +185,8 @@ async fn no_end_is_lost() {
     followed.leaves_receipt(3);
     followed.pool.remove_session("agent").await;
     exited(followed.end().await, "code 3");
+    // The controller may not have been able to record it: it is told until the launch reads ended.
+    exited(followed.end().await, "code 3");
 
     let mut followed = Followed::start("codex").await;
     followed.pool.shown.show("agent", SessionSight::of(AgentSight::Idle));
@@ -283,5 +285,22 @@ async fn a_crew_is_followed_through_its_cleat_daemon() {
         engine(&followed.crew.daemon).terminals.exited(&followed.crew.launch, "it ended");
         let left = tokio::time::timeout(Duration::from_secs(60), cleat.left()).await;
         left.expect("the daemon whose last crew ended is connected to no more");
+    }
+}
+
+// Behaviour (#6027): an exit is found though the crew's Cleat daemon was never seen: one that ended with
+// its only session before it was reached, and one that takes the connection and says nothing.
+#[tokio::test]
+async fn an_exit_under_a_daemon_never_seen_is_found() {
+    for answers in [false, true] {
+        let root = TempDir::new().expect("a runtime root");
+        fs::create_dir(root.path().join("default")).expect("the daemon's directory");
+        let _silent = answers.then(|| std::os::unix::net::UnixListener::bind(root.path().join("default/socket")).expect("bind"));
+        let program = Arc::new(Program { root, runs: AtomicBool::new(true), commands: AtomicUsize::new(0) });
+        let pool = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(program, "cleat", &EnvironmentBag::new()));
+        let mut followed = Followed::through("codex", pool, Arc::new(FakeTerminalPool::new())).await;
+        followed.leaves_receipt(6);
+        let ended = followed.end().await;
+        assert!(matches!(&ended, Some(Backing::Absent { reason: Some(reason) }) if reason.contains("code 6")), "{answers}: {ended:?}");
     }
 }

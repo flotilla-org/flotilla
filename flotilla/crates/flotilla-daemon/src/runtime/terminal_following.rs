@@ -194,6 +194,8 @@ struct Last {
 /// What a feed says of one session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PoolSightOf {
+    /// The pool is being reached for the first time.
+    Connecting,
     Unseen,
     /// The pool is seen, and does not show the session running.
     Gone,
@@ -227,8 +229,8 @@ impl Eyes {
             self.taken.retain(|launch, _| records.iter().any(|record| record.name == *launch));
             let runs = |session: &str| records.iter().any(|record| record.session_id() == Some(session));
             self.provider.state.terminal_feeds.keep(&self.look, runs);
-            if self.feed.is_none() && !self.reach(&records).await {
-                return;
+            if self.feed.is_none() {
+                self.reach(&records).await;
             }
             let sight = self.feed.as_mut().map(|feed| feed.borrow_and_update().clone());
             let waits_until = match self.take(&records, sight).await {
@@ -256,22 +258,17 @@ impl Eyes {
         }
     }
 
-    /// Follows the pool the launches run in, if it can be reached now. False where it cannot tell
-    /// of its sessions.
-    async fn reach(&mut self, records: &[TerminalRecord]) -> bool {
-        let Some(record) = records.first() else { return true };
+    /// Follows the pool the launches run in, if it can be reached now.
+    async fn reach(&mut self, records: &[TerminalRecord]) {
+        let Some(record) = records.first() else { return };
         let pool = match self.provider.pool_for_launch(record).await {
             Ok(pool) => pool,
             Err(error) => {
                 debug!(environment = self.place.environment, %error, "a terminal pool cannot be followed yet");
-                return true;
+                return;
             }
         };
-        self.feed = pool.follow(self.find(record.clone(), Arc::clone(&pool))).await;
-        if self.feed.is_none() {
-            debug!(pool = self.place.pool, "a terminal pool does not tell what it sees of its sessions");
-        }
-        self.feed.is_some()
+        self.feed = Some(pool.follow(self.find(record.clone(), Arc::clone(&pool))).await);
     }
 
     fn find(&self, record: TerminalRecord, pool: Arc<dyn TerminalPool>) -> FindSocket {
@@ -308,7 +305,7 @@ impl Eyes {
                 self.provider.state.terminal_feeds.follow(&self.look, session, feed.clone());
             }
             let seen = match &sight {
-                Some(PoolSight::Connecting) => continue,
+                Some(PoolSight::Connecting) => PoolSightOf::Connecting,
                 None | Some(PoolSight::Unseen(_)) => PoolSightOf::Unseen,
                 Some(PoolSight::Seen(sessions)) => sessions.get(session).cloned().map_or(PoolSightOf::Gone, PoolSightOf::Seen),
             };
@@ -318,15 +315,19 @@ impl Eyes {
                 Some(observed.screen_waits_until()? + HOOK_TOLD_WITHIN)
             };
             let last = self.taken.get(&record.name);
-            let connected = !matches!(last, Some(last) if last.sight != PoolSightOf::Unseen);
+            let connected = !matches!(last, Some(Last { sight: PoolSightOf::Gone | PoolSightOf::Seen(_), .. }));
             let recognizer_set = !connected && last.is_some_and(|last| last.recognizer_set);
             let overdue = matches!(seen, PoolSightOf::Seen(_)) && stands().is_some_and(|at| at <= flotilla_resources::clock::now());
             let mut again = last.is_some_and(|last| last.again);
             let mut set = recognizer_set;
-            if overdue || last.is_none_or(|last| last.sight != seen || last.again && due) {
+            let new = last.is_none_or(|last| last.sight != seen);
+            if new && seen == PoolSightOf::Connecting {
+                // It is likely to be seen in a moment, and is looked at without being seen if it is not.
+                again = true;
+            } else if overdue || new || again && due {
                 again = false;
                 let sight = match &seen {
-                    PoolSightOf::Unseen | PoolSightOf::Gone => TerminalSight::Unseen,
+                    PoolSightOf::Connecting | PoolSightOf::Unseen | PoolSightOf::Gone => TerminalSight::Unseen,
                     PoolSightOf::Seen(sight) => {
                         set |= self.provider.look_after(record, session, sight, connected, recognizer_set).await;
                         TerminalSight::Seen(reading(record, sight))

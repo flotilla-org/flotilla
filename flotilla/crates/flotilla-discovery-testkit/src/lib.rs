@@ -327,19 +327,8 @@ impl CommandRunner for DiscoveryMockRunner {
             self.files.lock().expect("lock poisoned").insert(cwd.join(".git/info/exclude"), ".flotilla/\n".into());
             return Ok(String::new());
         }
-        if cmd == "sh" && args.get(2) == Some(&"flotilla-agent-exits") {
-            let files = self.files.lock().expect("lock poisoned");
-            return Ok(args[3..]
-                .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    let value = files.get(Path::new(path)).map_or_else(
-                        || "-".to_string(),
-                        |value| value.trim().parse::<i32>().map_or_else(|_| "E".to_string(), |value| value.to_string()),
-                    );
-                    format!("{index}\t{value}\n")
-                })
-                .collect());
+        if let ("sh", ["-c", _, "flotilla-agent-exit", receipt]) = (cmd, args) {
+            return Ok(self.files.lock().expect("lock poisoned").get(Path::new(receipt)).cloned().unwrap_or_default());
         }
         if cmd == "rm" && args.starts_with(&["-f", "--"]) {
             let mut files = self.files.lock().expect("lock poisoned");
@@ -977,8 +966,8 @@ impl FakeTerminalPool {
 
 #[async_trait::async_trait]
 impl TerminalPool for FakeTerminalPool {
-    async fn follow(&self, _find: flotilla_terminal::feed::FindSocket) -> Option<flotilla_terminal::feed::SessionFeed> {
-        Some(self.shown.follow())
+    async fn follow(&self, _find: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        self.shown.follow()
     }
 
     async fn listing(&self) -> Result<flotilla_terminal::SessionListing, String> {

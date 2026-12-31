@@ -329,6 +329,16 @@ mod tests {
         SessionSight { obstruction, recognizer: Some("codex".into()), ..SessionSight::of(agent) }
     }
 
+    // Behaviour (#6027): that a daemon cannot be reached is told though none ever was, as when it ended with
+    // its only session before anyone connected.
+    #[tokio::test]
+    async fn a_daemon_that_was_never_reached_is_told_as_unseen() {
+        let root = tempfile::tempdir().expect("a runtime root");
+        let mut feed = follow(root.path().join("socket"));
+        let unseen = feed.wait_for(|sight| matches!(sight, PoolSight::Unseen(_)));
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(20), unseen).await.is_ok(), "{:?}", *feed.borrow());
+    }
+
     // Behaviour: each thing a daemon observes of a session is told as what the agent is doing and what
     // stands in its way, whatever the harness says of itself: an open dialog needs a person though it
     // calls itself idle, a scrolled-back view over an empty composer still takes a turn (#2927), and

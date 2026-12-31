@@ -117,7 +117,7 @@ impl TerminalPool for Pool {
         self.1.run(self.0.listing()).await
     }
 
-    async fn follow(&self, find: FindSocket) -> Option<SessionFeed> {
+    async fn follow(&self, find: FindSocket) -> SessionFeed {
         self.0.follow(find).await
     }
 

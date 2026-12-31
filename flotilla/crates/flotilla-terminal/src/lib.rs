@@ -143,10 +143,8 @@ pub trait TerminalPool: Send + Sync {
     }
 
     /// What the pool sees of its sessions, told as it changes, through the local socket `find` finds
-    /// its daemon at; none for a pool that cannot tell.
-    async fn follow(&self, _find: feed::FindSocket) -> Option<feed::SessionFeed> {
-        None
-    }
+    /// its daemon at. A session's end is heard of nowhere else, so every pool tells.
+    async fn follow(&self, find: feed::FindSocket) -> feed::SessionFeed;
 
     /// Install the harness recognizer on an existing crew session.
     async fn set_recognizer(&self, _session: &str, _harness: &str) -> Result<(), String> {

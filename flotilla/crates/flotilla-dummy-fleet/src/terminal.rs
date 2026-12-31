@@ -504,8 +504,8 @@ impl TerminalPool for DummyTerminalPool {
         true
     }
 
-    async fn follow(&self, _find: FindSocket) -> Option<SessionFeed> {
-        Some(self.fleet.sessions.told(&self.environment).follow())
+    async fn follow(&self, _find: FindSocket) -> SessionFeed {
+        self.fleet.sessions.told(&self.environment).follow()
     }
 
     /// A session that ended reads as stopped, as an exited process does; one its pool lost reads

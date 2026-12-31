@@ -413,7 +413,7 @@ async fn followed_session_contract() {
         let socket = socket.clone();
         Box::pin(async move { Ok(socket) })
     });
-    let mut feed = pool.follow(find).await.expect("a feed");
+    let mut feed = pool.follow(Arc::clone(&find)).await;
     shows(&mut feed, "at work", only("first", AgentSight::Working)).await;
     tell("first", "ask");
     shows(&mut feed, "a prompt", only("first", AgentSight::NeedsInput)).await;
@@ -426,11 +426,26 @@ async fn followed_session_contract() {
     shows(&mut feed, "the next daemon", only("second", AgentSight::Working)).await;
     tell("second", "end");
     tell("second", "ask");
-    shows(&mut feed, "the program's end", |sight| matches!(sight, PoolSight::Seen(seen) if seen.is_empty())).await;
+    let none = |sight: &PoolSight| matches!(sight, PoolSight::Seen(seen) if seen.is_empty());
+    shows(&mut feed, "the program's end", none).await;
+    // One that ended before anyone connected.
+    pool.ensure_declared_session("third", "exit 3", &ExecutionEnvironmentPath::new("/"), &declared, &[], None).await.expect("launch");
+    wait_until_ended(&pool, "third").await;
+    let mut late = pool.follow(find).await;
+    shows(&mut late, "a session that ended before", none).await;
+    assert_eq!(*feed.borrow_and_update(), *late.borrow());
 
     let pids = harness.daemon_pids.lock().expect("daemon PIDs").clone();
     drop(harness);
     assert_daemons_stopped(&pids).await;
+}
+
+async fn wait_until_ended(pool: &CleatTerminalPool, session: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while matches!(pool.session_liveness(session).await, Ok(crate::TerminalSessionLiveness::Running)) {
+        assert!(tokio::time::Instant::now() < deadline, "{session} did not end");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 // #4173: a declared session runs its script with exactly the declared

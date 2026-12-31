@@ -450,8 +450,8 @@ impl TerminalPool for CleatTerminalPool {
         Ok(())
     }
 
-    async fn follow(&self, find: FindSocket) -> Option<SessionFeed> {
-        Some(feed::follow_cleat(find))
+    async fn follow(&self, find: FindSocket) -> SessionFeed {
+        feed::follow_cleat(find)
     }
 
     async fn set_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {

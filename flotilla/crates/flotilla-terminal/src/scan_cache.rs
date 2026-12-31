@@ -98,7 +98,7 @@ impl TerminalPool for SharedTerminalPool {
         self.inner.cleat_endpoint(session_id).await
     }
 
-    async fn follow(&self, find: FindSocket) -> Option<SessionFeed> {
+    async fn follow(&self, find: FindSocket) -> SessionFeed {
         self.inner.follow(find).await
     }
 

@@ -35,6 +35,10 @@ impl DeliveryProbePool {
 
 #[async_trait]
 impl TerminalPool for DeliveryProbePool {
+    async fn follow(&self, _: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        unreachable!("its session is shown through the crew's feed")
+    }
+
     fn tracks_session_liveness(&self) -> bool {
         true
     }
@@ -100,6 +104,10 @@ pub(super) struct KeyedPool {
 
 #[async_trait]
 impl TerminalPool for KeyedPool {
+    async fn follow(&self, find: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        self.inner.follow(find).await
+    }
+
     async fn list_sessions(&self) -> Result<Vec<ProviderTerminalSession>, String> {
         self.inner.list_sessions().await
     }
@@ -153,6 +161,10 @@ pub(super) struct AttachableToolPool(pub(super) FakeTerminalPool);
 
 #[async_trait]
 impl TerminalPool for AttachableToolPool {
+    async fn follow(&self, find: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        self.0.follow(find).await
+    }
+
     fn tracks_session_liveness(&self) -> bool {
         true
     }

@@ -178,6 +178,9 @@ mod tests {
 
     #[async_trait]
     impl TerminalPool for Composer {
+        async fn follow(&self, _find: crate::feed::FindSocket) -> crate::feed::SessionFeed {
+            unreachable!("only its composer is used")
+        }
         async fn abandoned_draft(&self, _session: &str) -> Result<Option<String>, String> {
             let value = self.value.lock().unwrap().clone();
             Ok((!value.is_empty()).then_some(value))

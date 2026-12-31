@@ -736,3 +736,15 @@ fn an_older_daemons_activity_events_make_partial_observations() {
     client.received(DaemonMessage::DirectoryChanged(delta));
     assert!(client.observations().sessions.is_empty());
 }
+
+/// Who waits for a change hears why a daemon cannot be reached, though none ever was: once, however
+/// often it is tried for the same reason.
+#[test]
+fn a_failure_to_connect_is_a_change() {
+    let mut client = Client::new(Retry::Always);
+    client.take_changed();
+    for (reason, news) in [("refused", true), ("refused", false), ("no such socket", true)] {
+        client.connect_failed(NOW, reason.into());
+        assert_eq!((client.take_changed(), client.status().error.as_deref()), (news, Some(reason)));
+    }
+}

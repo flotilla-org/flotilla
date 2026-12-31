@@ -136,7 +136,7 @@ impl Cleat {
         let directory = runtime_root.path().join(DUMMY_CLEAT_DAEMON);
         std::fs::create_dir(&directory).expect("the daemon's directory");
         let in_process = Arc::new(|| Box::pin(async { Err("told in this process".to_owned()) }) as _);
-        let feed = sessions.follow(in_process).await.expect("the dummy tells of its sessions");
+        let feed = sessions.follow(in_process).await;
         let daemon = AbortOnDropHandle::new(tokio::spawn(tell(CleatConnect::listen(&directory.join("socket")), feed)));
         Arc::new(Self { sessions, launched: Mutex::default(), did, runtime_root, _daemon: daemon })
     }
