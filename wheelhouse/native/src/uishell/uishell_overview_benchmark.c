@@ -512,7 +512,7 @@ uishell_overview_benchmark_end(void)
         B32 matches = 1;
         for(U32 col = 0; col < marker.size; col += 1)
         {
-          cleat_cell *cell = &cache->cells[row*cache->cols+col];
+          UIShell_TerminalCell *cell = &cache->cells[row*cache->cols+col];
           matches = matches && cell->grapheme_count != 0 && cell->graphemes[0] == marker.str[col];
         }
         if(matches)

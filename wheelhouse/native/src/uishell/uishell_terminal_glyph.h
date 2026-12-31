@@ -82,12 +82,23 @@ struct UIShell_TerminalRowWrap
   B32 wrap_continuation;
 };
 
+typedef struct UIShell_TerminalCell UIShell_TerminalCell;
+struct UIShell_TerminalCell
+{
+  U32 const *graphemes;
+  U64 grapheme_count;
+  cleat_rgb fg;
+  cleat_rgb bg;
+  U32 flags;
+  U32 width; // CLEAT_CELL_WIDTH_*
+};
+
 typedef struct UIShell_TerminalCellFeed UIShell_TerminalCellFeed;
 struct UIShell_TerminalCellFeed
 {
   U16 cols;
   U16 rows;
-  cleat_cell const *cells;
+  UIShell_TerminalCell const *cells;
   UIShell_TerminalRowWrap const *row_wraps; // nullable: legacy feeds have hard boundaries
   U64 const *row_generations; // nullable: names each row's cells (see UIShell_TerminalCellCache)
   U64 cell_count;
@@ -100,7 +111,7 @@ struct UIShell_TerminalCellCache
   Arena *arena;
   U16 cols;
   U16 rows;
-  cleat_cell *cells;
+  UIShell_TerminalCell *cells;
   UIShell_TerminalRowWrap *row_wraps; // arena-owned, follows row operations
   String8 *hyperlinks; // arena-owned, follows the same cell operations
   // Arena-owned, one per row: names the row's cells. A row whose cells are
@@ -217,11 +228,10 @@ internal void uishell_terminal_font_set_push_color_emoji_static_data(UIShell_Ter
 internal void uishell_terminal_font_set_push_fallback_paths(Arena *scratch_arena, UIShell_TerminalFontSet *font_set, String8 fallback_setting);
 internal UIShell_TerminalFontSet uishell_terminal_font_set_from_fonts(Arena *scratch_arena, FNT_Tag primary_font, FNT_RasterFlags raster_flags, F32 font_size, FNT_Tag main_fallback_font, String8 fallback_setting, String8 **embedded_color_emoji_data, U64 embedded_color_emoji_count, String8 **embedded_fallback_data, U64 embedded_fallback_count);
 internal void uishell_terminal_sync_font_cache(UIShell_TerminalGlyphCache *cache, UIShell_TerminalFontSet *font_set);
-internal cleat_snapshot uishell_terminal_fixture_snapshot(Arena *arena, U16 cols, U16 rows);
+internal UIShell_TerminalCellFeed uishell_terminal_fixture_feed(Arena *arena, U16 cols, U16 rows);
 internal UIShell_TerminalCursorArray uishell_terminal_fixture_cursor_array(Arena *arena, U16 cols, U16 rows);
-internal UIShell_TerminalCellFeed uishell_terminal_cell_feed_from_cleat_snapshot(cleat_snapshot const *snapshot);
 internal UIShell_TerminalCellFeed uishell_terminal_cell_feed_from_cache(UIShell_TerminalCellCache *cache);
-internal cleat_rgb uishell_terminal_edge_background(cleat_cell const *cells, U64 cols, U64 rows);
+internal cleat_rgb uishell_terminal_edge_background(UIShell_TerminalCell const *cells, U64 cols, U64 rows);
 internal void uishell_terminal_cell_cache_apply_render_update(UIShell_TerminalCellCache *cache, cleat_render_update const *update);
 internal void uishell_terminal_image_cache_apply_render_update(UIShell_TerminalImageCache *cache, cleat_session *session, cleat_view *view, cleat_render_update const *update);
 internal B32 uishell_terminal_write_fixture_ppm(String8 path, FNT_Tag primary_font, FNT_Tag main_fallback_font, F32 font_size, FNT_RasterFlags raster_flags, String8 **embedded_color_emoji_data, U64 embedded_color_emoji_count, String8 **embedded_fallback_data, U64 embedded_fallback_count);
@@ -230,7 +240,5 @@ internal void uishell_terminal_glyph_renderer_draw_cell_feed_with_cursors(Arena 
 internal void uishell_terminal_glyph_renderer_draw_cell_feed(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalDrawParams *params, UIShell_TerminalCellFeed const *feed);
 internal void uishell_terminal_glyph_renderer_draw_cell_feed_rows(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalDrawParams *params, UIShell_TerminalCellFeed const *feed, UIShell_TerminalCursorArray cursors, UIShell_TerminalRowCache *row_cache, U64 style_key);
 internal void uishell_terminal_row_cache_release(UIShell_TerminalRowCache *row_cache);
-internal void uishell_terminal_glyph_renderer_draw_snapshot_with_cursors(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalDrawParams *params, cleat_snapshot const *snapshot, UIShell_TerminalCursorArray cursors);
-internal void uishell_terminal_glyph_renderer_draw_snapshot(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalDrawParams *params, cleat_snapshot const *snapshot);
 
 #endif // UISHELL_TERMINAL_GLYPH_H

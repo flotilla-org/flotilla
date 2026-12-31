@@ -587,9 +587,13 @@ before restarting with the same path.
 
 ### Moving a live terminal session
 
+**Open Another View of Terminal**, in the command palette, opens a tab that shows
+the same live terminal with its own scroll position. A terminal Wheelhouse runs
+itself ends when its last View closes.
+
 The hosting pill in each terminal view shows `in_process` or `daemon:<name>`.
 Click **Hand to daemon** or **Adopt**, or run **Hand Terminal to Daemon** / **Adopt Terminal**
-from the command palette. The view, selection, session handle, and wake callback stay in place.
+from the command palette. Every view of the terminal stays in place and moves with it.
 Handing off uses the view's `daemon_name` setting, or `default`; start that daemon first.
 Failures appear as non-modal notices and leave the prior hosting usable. Windows reports
 that transfer is unsupported.

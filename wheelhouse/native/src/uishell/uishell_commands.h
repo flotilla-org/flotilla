@@ -109,6 +109,7 @@ read_only global UIShell_CmdInfo uishell_app_viewer_cmd_info_table[] =
   UISHELL_CMD_IN("panel", "open_url", "Open URL", Window, "Opens a web page tab at an address.", "web,browser,page,url,open", UISHELL_CMD_FLAG_UI, UISHELL_Q_STRING),
   UISHELL_CMD_IN("view", "terminal_scroll_page_up", "Scroll Terminal View Up", Machine, "Scrolls the outer terminal document up one visible page without child input.", "terminal,scroll,page", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "terminal_scroll_page_down", "Scroll Terminal View Down", Machine, "Scrolls the outer terminal document down one visible page without child input.", "terminal,scroll,page", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
+  UISHELL_CMD_IN("view", "terminal_open_view", "Open Another View of Terminal", Duplicate, "Opens a tab that shows this live terminal too, with a scroll position of its own.", "terminal,view,split,duplicate,scroll", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "terminal_transfer", "Hand Terminal to Daemon", Machine, "Moves this live terminal to its configured daemon (default if unset).", "terminal,transfer,daemon", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "terminal_adopt", "Adopt Terminal", Machine, "Moves this live terminal into Wheelhouse without replacing its view.", "terminal,adopt,hosting", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD("terminal_fixture", "Terminal Fixture", Machine, "Opens a deterministic terminal glyph fixture tab.", "tab,terminal,glyph,fixture", UISHELL_CMD_FLAG_TAB, UISHELL_Q_NONE),

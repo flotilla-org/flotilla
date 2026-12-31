@@ -396,7 +396,8 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
   }
 
   //- 7. With Direct Cleat Attach off, a subject's terminal opens through its
-  // attach command (the recipe path): one process per View, no attachment.
+  // attach command (the recipe path): one process per View, each attached to
+  // on its own.
   {
     CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
     CFG_Node *setting = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("direct_cleat_attach"));
@@ -427,12 +428,71 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
       if((pids[0].size != 0 && pids[1].size != 0) || now_time_us() > deadline) { break; }
       sleep_ms(20);
     }
-    SharedCheck(first->shared == 0 && second->shared == 0 && uishell_cleat_attachment_count() == 0, "the recipe path holds no shared attachment");
-    SharedCheck(first->session && second->session && first->session != second->session && first->provider != second->provider,
+    SharedCheck(first->shared && second->shared && first->shared->attachment != second->shared->attachment && uishell_cleat_attachment_count() == 2,
                 "each recipe View has its own session");
     SharedCheck(pids[0].size != 0 && pids[1].size != 0 && !str8_match(pids[0], pids[1], 0), "each recipe View runs its own process");
     uishell_shared_diag_release(&d, pair[0]);
     uishell_shared_diag_release(&d, pair[1]);
+    uishell_shared_diag_end_frame();
+  }
+
+  //- 8. A terminal this process runs shows in a second View, opened by the
+  // command, with a scroll position of its own; both move to a daemon and back
+  // with it, and it ends with the last of them.
+  {
+    CFG_Node *pair[2] = {uishell_shared_diag_view(&d, str8_zero(), str8_zero(), str8_lit("sh -c 'seq 1 300; exec cat'")), 0};
+    UIShell_TerminalViewState *live = uishell_shared_diag_state(&d, pair[0]);
+    SharedWait(pair, 1, uishell_shared_diag_role(live) == CLEAT_ROLE_CONTROLLER &&
+               live->cell_cache.scrollbar.total_rows > live->cell_cache.scrollbar.viewport_rows + 100);
+    RD_ViewAddress source = rd_view_address_from_cfg(pair[0]);
+    UIShell_RegsScope(.window = ws->cfg_id, .panel = d.panel, .tab = source, .view = source) { uishell_terminal_open_view(source); }
+    RD_ViewAddress opened = {0};
+    RD_PanelTree tree = rd_panel_tree_from_arrangement(scratch.arena, d.panel.owner, rd_arrangement_from_panel_owner(scratch.arena, d.panel.owner));
+    for(RD_ViewAddressNode *n = tree.root->tabs.first; n != 0; n = n->next)
+    { if(rd_view_address_match(n->v, source) && n->next != 0) { opened = n->next->v; } }
+    pair[1] = rd_cfg_from_view(opened);
+    SharedCheck(pair[1] != &cfg_nil_node && str8_match(pair[1]->string, str8_lit("terminal"), 0), "the command opens a tab beside the terminal's");
+    UIShell_TerminalViewState *history = uishell_shared_diag_state(&d, pair[1]);
+    SharedWait(pair, 2, uishell_shared_diag_streaming(history) && history->cell_cache.cells != 0);
+    SharedCheck(live->shared && history->shared && live->shared->attachment == history->shared->attachment && live->shared->view != history->shared->view &&
+                uishell_cleat_attachment_count() == 1, "a terminal this process runs shows in two Views");
+    SharedCheck(uishell_shared_diag_role(live) == CLEAT_ROLE_CONTROLLER && uishell_shared_diag_role(history) == CLEAT_ROLE_WATCHER,
+                "one of them drives");
+    uishell_terminal_scroll_rows(history, -50);
+    SharedWait(pair, 2, history->selection_viewport_kind == CLEAT_VIEWPORT_NORMAL_SCROLLBACK);
+    String8 line = str8_lit("WH-IN-APP\r");
+    if(live->shared && live->shared->view) { cleat_view_write_bytes(live->shared->view, line.str, line.size); }
+    SharedCheck(uishell_terminal_session_shows(uishell_terminal_session(live), str8_lit("WH-IN-APP"), 5*Million(1)), "it takes input");
+    U64 top = history->cell_cache.scrollbar.viewport_top_row;
+    for(U64 i = 0; i < 10; i++) { uishell_shared_diag_frame(&d, pair, 2); sleep_ms(20); }
+    SharedCheck(live->selection_viewport_kind == CLEAT_VIEWPORT_LIVE_NORMAL && history->selection_viewport_kind == CLEAT_VIEWPORT_NORMAL_SCROLLBACK &&
+                history->cell_cache.scrollbar.viewport_top_row == top &&
+                top + history->cell_cache.scrollbar.viewport_rows + 40 < live->cell_cache.scrollbar.viewport_top_row + live->cell_cache.scrollbar.viewport_rows,
+                "the two Views keep separate scroll positions");
+    // The daemon it moves to is the script's, which CLEAT_RUNTIME_DIR names.
+    cleat_session *session = uishell_terminal_session(live);
+    for(U64 adopt = 0; adopt < 2; adopt++)
+    {
+      UIShell_RegsScope(.window = ws->cfg_id, .panel = d.panel, .tab = source, .view = source) { uishell_terminal_move(live, (B32)adopt); }
+      cleat_str hosting = {0};
+      cleat_session_hosting(uishell_terminal_session(live), &hosting);
+      SharedCheck(uishell_terminal_hosting_is_daemon(str8((U8 *)hosting.ptr, hosting.len)) == !adopt, adopt ? "the daemon gives it back" : "it moves to a daemon");
+      String8 after = adopt ? str8_lit("WH-BACK\r") : str8_lit("WH-MOVED\r");
+      SharedWait(pair, 2, uishell_shared_diag_role(live) == CLEAT_ROLE_CONTROLLER && uishell_shared_diag_streaming(history));
+      if(live->shared->view) { cleat_view_write_bytes(live->shared->view, after.str, after.size); }
+      SharedCheck(uishell_terminal_session(live) == session && uishell_terminal_session(history) == session &&
+                  uishell_terminal_session_shows(session, str8_chop(after, 1), 5*Million(1)), "both Views move with it, and it takes input");
+      uishell_shared_diag_frame(&d, pair, 2);
+    }
+    SharedCheck(rd_view_setting_from_view(source, str8_lit("session")).size != 0 && rd_view_setting_from_view(opened, str8_lit("session")).size != 0,
+                "each View remembers the daemon's session");
+    uishell_shared_diag_release(&d, pair[0]);
+    uishell_shared_diag_end_frame();
+    SharedWait(&pair[1], 1, uishell_shared_diag_role(history) == CLEAT_ROLE_CONTROLLER);
+    SharedCheck(uishell_cleat_attachment_count() == 1 && uishell_shared_diag_role(history) == CLEAT_ROLE_CONTROLLER, "the View left keeps it, and drives");
+    uishell_shared_diag_release(&d, pair[1]);
+    uishell_shared_diag_end_frame();
+    SharedCheck(uishell_cleat_attachment_count() == 0, "it ends with its last View");
   }
 
   ui_select_state(saved_ui);

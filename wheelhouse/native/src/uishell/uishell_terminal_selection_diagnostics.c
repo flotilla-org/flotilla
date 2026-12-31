@@ -740,27 +740,34 @@ uishell_terminal_override_ui_diagnostics(RD_WindowState *ws)
   return ok;
 }
 
-#if OS_MAC
+// Whether `text` appears on a session's screen within `limit_us`, watched
+// through a view of its own.
 internal B32
-uishell_terminal_snapshot_contains(cleat_session *session, String8 text)
+uishell_terminal_session_shows(cleat_session *session, String8 text, U64 limit_us)
 {
-  cleat_snapshot snapshot = {0}; B32 found = 0;
-  if(cleat_session_snapshot(session, &snapshot))
+  if(session == 0) { return 0; }
+  cleat_view *view = cleat_session_open_view(session, &(cleat_view_desc){.cols = 80, .rows = 24, .role = CLEAT_ROLE_WATCHER});
+  UIShell_TerminalCellCache cache = {0};
+  B32 found = 0;
+  for(U64 deadline = now_time_us() + limit_us; view != 0 && !found && now_time_us() < deadline;)
   {
-    for(U64 start = 0; start+text.size <= snapshot.cell_count && !found; start++)
-    {
-      found = 1;
-      for(U64 n = 0; n < text.size; n++)
-      {
-        cleat_cell const *cell = &snapshot.cells[start+n];
-        if(cell->grapheme_count != 1 || cell->graphemes[0] != text.str[n]) { found = 0; break; }
-      }
-    }
-    cleat_session_release_snapshot(session, &snapshot);
+    cleat_render_update update = {0};
+    if(!cleat_view_render_update(view, &update)) { sleep_ms(10); continue; }
+    uishell_terminal_cell_cache_apply_render_update(&cache, &update);
+    cleat_view_release_render_update(view, &update);
+    Temp scratch = scratch_begin(0, 0);
+    UIShell_TerminalCellFeed feed = uishell_terminal_cell_feed_from_cache(&cache);
+    String8 screen = cache.cells == 0 ? str8_zero() :
+      uishell_terminal_selection_text_from_feed(scratch.arena, &feed, txt_pt(0, 0), txt_pt(cache.rows-1, cache.cols-1), 0);
+    found = str8_find_needle(screen, 0, text, 0) < screen.size;
+    scratch_end(scratch);
   }
+  if(view != 0) { cleat_view_destroy(view); }
+  if(cache.arena != 0) { arena_release(cache.arena); }
   return found;
 }
 
+#if OS_MAC
 // Native CI evidence: AppKit scroll conversion and Cleat's real PTY paste
 // encoder. Physical mouse/trackpad and nested attach acceptance remain separate.
 internal B32
@@ -830,16 +837,14 @@ uishell_terminal_override_appkit_diagnostics(void)
   B32 ready = 0, wrapped = 0;
   if(session)
   {
-    for(U32 n = 0; n < 300 && !ready; n++)
-    { ready = uishell_terminal_snapshot_contains(session, str8_lit("READY")); if(!ready) { sleep_ms(10); } }
+    ready = uishell_terminal_session_shows(session, str8_lit("READY"), 3*Million(1));
     UIShell_TerminalViewState tv = {.session = session, .mouse_tracking_mode = CLEAT_MOUSE_TRACKING_NORMAL};
     UI_Event middle = {.kind = UI_EventKind_Press, .key = WM_Key_MiddleMouseButton, .modifiers = WM_Modifier_Shift};
     UIShell_TerminalMouseResult result = uishell_terminal_mouse_event(&tv, &middle, r2f32p(0, 0, 800, 80), 10, 10);
     if(ready && result.paste_selection) { uishell_terminal_paste_selection(&tv, wm_get_selection_text(scratch.arena)); }
     middle.kind = UI_EventKind_Release; middle.modifiers = 0;
     uishell_terminal_mouse_event(&tv, &middle, r2f32p(0, 0, 800, 80), 10, 10);
-    for(U32 n = 0; n < 300 && !wrapped; n++)
-    { wrapped = uishell_terminal_snapshot_contains(session, str8_lit("1b5b3230307e70617374651b5b3230317e")); if(!wrapped) { sleep_ms(10); } }
+    wrapped = uishell_terminal_session_shows(session, str8_lit("1b5b3230307e70617374651b5b3230317e"), 3*Million(1));
     cleat_session_destroy(session);
   }
   if(provider) { cleat_provider_close(provider); }

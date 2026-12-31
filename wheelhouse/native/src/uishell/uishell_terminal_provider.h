@@ -8,8 +8,8 @@
 
 #include "cleat_host.h"
 
-#if CLEAT_PROVIDER_ABI_VERSION != 13u
-# error "Wheelhouse requires Cleat provider ABI 13: build against the tree's Cleat (../cleat)"
+#if CLEAT_PROVIDER_ABI_VERSION != 14u
+# error "Wheelhouse requires Cleat provider ABI 14: build against the tree's Cleat (../cleat)"
 #endif
 
 // Views within an attachment (cleat#399, packet protocol 16): one attachment

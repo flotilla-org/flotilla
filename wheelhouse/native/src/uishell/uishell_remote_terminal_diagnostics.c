@@ -47,7 +47,7 @@ uishell_remote_diag_frame_has(UIShell_TerminalCellCache *cache, String8 needle)
   U8 *text = push_array(scratch.arena, U8, cache->cell_count);
   for(U64 i = 0; i < cache->cell_count; i++)
   {
-    cleat_cell *cell = &cache->cells[i];
+    UIShell_TerminalCell *cell = &cache->cells[i];
     text[i] = cell->grapheme_count != 0 && cell->graphemes[0] < 128 ? (U8)cell->graphemes[0] : ' ';
   }
   B32 found = str8_find_needle(str8(text, cache->cell_count), 0, needle, 0) < cache->cell_count;

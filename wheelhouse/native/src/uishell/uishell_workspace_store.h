@@ -5,6 +5,10 @@
 #ifndef UISHELL_WORKSPACE_STORE_H
 #define UISHELL_WORKSPACE_STORE_H
 
+// A View's setting, by its key.
+internal void uishell_store_set_setting(CFG_Node *node, String8 key, String8 value);
+internal void uishell_store_drop_setting(CFG_Node *node, String8 key);
+
 // `window` as this device saves it in the Dashboard's presentation file: each
 // workspace whose arrangement the core keeps loses its panel tree and keeps
 // only what is this device's (uishell_workspace_store.c, "Device-local"),

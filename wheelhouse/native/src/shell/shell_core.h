@@ -1651,6 +1651,7 @@ internal B32 rd_dock_return(RD_ViewAddress view);
 internal B32 rd_dock_hosted_by(RD_PanelOwner owner, RD_ViewAddress view);
 internal B32 rd_view_has_dock(RD_ViewAddress view);
 internal RD_ViewAddress rd_view_dock_host(RD_ViewAddress view);
+internal RD_ViewAddress rd_tab_duplicate(RD_ViewAddress tab);
 internal B32 rd_view_dock_collapsed(RD_ViewAddress host);
 internal void rd_view_dock_set_collapsed(RD_ViewAddress host, B32 collapsed);
 internal String8List rd_view_facets(Arena *arena, RD_ViewAddress host);

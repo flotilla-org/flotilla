@@ -31,7 +31,6 @@ static void poll_view(cleat_session *session, Counts *counts) {
       counts->lookups += cleat_session_with_image_resource_data(
           session, resource->image_id, resource->generation, bytes, counts);
     }
-    cleat_session_mark_observed(session, update.render_generation);
     cleat_session_release_render_update(session, &update);
   }
 }

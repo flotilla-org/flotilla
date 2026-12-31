@@ -19,7 +19,7 @@ uishell_terminal_rgb_match(cleat_rgb a, cleat_rgb b)
 }
 
 internal String8
-uishell_terminal_string_from_cell(Arena *arena, cleat_cell const *cell)
+uishell_terminal_string_from_cell(Arena *arena, UIShell_TerminalCell const *cell)
 {
   U8 *buffer = push_array(arena, U8, cell->grapheme_count*4 + 1);
   U64 size = 0;
@@ -32,21 +32,21 @@ uishell_terminal_string_from_cell(Arena *arena, cleat_cell const *cell)
 }
 
 internal cleat_rgb
-uishell_terminal_cell_fg(cleat_cell const *cell)
+uishell_terminal_cell_fg(UIShell_TerminalCell const *cell)
 {
   cleat_rgb result = (cell->flags & CLEAT_CELL_FLAG_INVERSE) ? cell->bg : cell->fg;
   return result;
 }
 
 internal cleat_rgb
-uishell_terminal_cell_bg(cleat_cell const *cell)
+uishell_terminal_cell_bg(UIShell_TerminalCell const *cell)
 {
   cleat_rgb result = (cell->flags & CLEAT_CELL_FLAG_INVERSE) ? cell->fg : cell->bg;
   return result;
 }
 
 internal Vec4F32
-uishell_terminal_text_color_from_cell(cleat_cell const *cell)
+uishell_terminal_text_color_from_cell(UIShell_TerminalCell const *cell)
 {
   Vec4F32 result = uishell_terminal_rgba_from_rgb(uishell_terminal_cell_fg(cell));
   if(cell->flags & CLEAT_CELL_FLAG_FAINT)
@@ -57,7 +57,7 @@ uishell_terminal_text_color_from_cell(cleat_cell const *cell)
 }
 
 internal B32
-uishell_terminal_cell_is_spacer(cleat_cell const *cell)
+uishell_terminal_cell_is_spacer(UIShell_TerminalCell const *cell)
 {
   B32 result = (cell->width == CLEAT_CELL_WIDTH_SPACER_HEAD ||
                 cell->width == CLEAT_CELL_WIDTH_SPACER_TAIL);
@@ -70,7 +70,7 @@ uishell_terminal_cell_is_spacer(cleat_cell const *cell)
 // otherwise the placeholder tofu draws over the image.
 #define UISHELL_TERMINAL_KITTY_PLACEHOLDER_CODEPOINT 0x10EEEE
 internal B32
-uishell_terminal_cell_is_kitty_placeholder(cleat_cell const *cell)
+uishell_terminal_cell_is_kitty_placeholder(UIShell_TerminalCell const *cell)
 {
   B32 result = (cell->grapheme_count >= 1 &&
                 cell->graphemes[0] == UISHELL_TERMINAL_KITTY_PLACEHOLDER_CODEPOINT);
@@ -111,7 +111,7 @@ uishell_terminal_selection_text_from_feed(Arena *arena, UIShell_TerminalCellFeed
     String8List cells = {0};
     for(S64 c = columns.min; c < columns.max; c += 1)
     {
-      cleat_cell const *cell = &feed->cells[r*(S64)feed->cols + c];
+      UIShell_TerminalCell const *cell = &feed->cells[r*(S64)feed->cols + c];
       B32 spacer = uishell_terminal_cell_is_spacer(cell);
       B32 placeholder = uishell_terminal_cell_is_kitty_placeholder(cell);
       if(rectangular && cell->width == CLEAT_CELL_WIDTH_SPACER_TAIL && c > columns.min &&
@@ -159,7 +159,7 @@ internal B32
 uishell_terminal_selection_diagnostics(void)
 {
   Temp scratch = scratch_begin(0, 0);
-  cleat_cell cells[18] = {0};
+  UIShell_TerminalCell cells[18] = {0};
   U32 graphemes[18] = {0};
   for(U64 i = 0; i < ArrayCount(cells); i += 1)
   {
@@ -228,7 +228,7 @@ uishell_terminal_selection_diagnostics(void)
   // What surrounds the cells takes the color most of the edge has: a status
   // line along the foot doesn't change it, nor does the middle.
   {
-    cleat_cell edge[5*4] = {0};
+    UIShell_TerminalCell edge[5*4] = {0};
     cleat_rgb page = {40, 42, 54}, line = {200, 0, 0}, middle = {0, 0, 200};
     for EachElement(i, edge) { edge[i].bg = i >= 15 ? line : (i%5 > 0 && i%5 < 4 && i/5 > 0) ? middle : page; }
     cleat_rgb found = uishell_terminal_edge_background(edge, 5, 4);
@@ -375,7 +375,7 @@ uishell_terminal_selection_diagnostics(void)
 }
 
 internal U64
-uishell_terminal_cell_display_cols(cleat_cell const *cell)
+uishell_terminal_cell_display_cols(UIShell_TerminalCell const *cell)
 {
   U64 result = 1;
   if(cell->width == CLEAT_CELL_WIDTH_WIDE)
@@ -5163,7 +5163,7 @@ uishell_terminal_glyph_key_from_codepoints(U32 const *codepoints, U64 count, U32
 }
 
 internal UIShell_TerminalGlyphKey
-uishell_terminal_glyph_key_from_cell(cleat_cell const *cell)
+uishell_terminal_glyph_key_from_cell(UIShell_TerminalCell const *cell)
 {
   UIShell_TerminalGlyphKey result = uishell_terminal_glyph_key_from_codepoints(cell->graphemes, cell->grapheme_count, cell->flags, cell->width);
   return result;
@@ -5338,7 +5338,7 @@ uishell_terminal_font_from_glyph_key(UIShell_TerminalGlyphRenderer *renderer, UI
 }
 
 internal FNT_Tag
-uishell_terminal_font_from_cell(UIShell_TerminalGlyphRenderer *renderer, cleat_cell const *cell)
+uishell_terminal_font_from_cell(UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalCell const *cell)
 {
   FNT_Tag result = renderer->font_set.primary_font;
   if(cell->grapheme_count != 0)
@@ -5377,24 +5377,10 @@ uishell_terminal_cursor_is_filled_block(cleat_cursor cursor)
   return result;
 }
 
-internal UIShell_TerminalCellFeed
-uishell_terminal_cell_feed_from_cleat_snapshot(cleat_snapshot const *snapshot)
-{
-  UIShell_TerminalCellFeed result =
-  {
-    .cols = snapshot->cols,
-    .rows = snapshot->rows,
-    .cells = snapshot->cells,
-    .cell_count = snapshot->cell_count,
-    .cursor = snapshot->cursor,
-  };
-  return result;
-}
-
 internal void
-uishell_terminal_cell_copy_from_cleat_cell(Arena *arena, cleat_cell *dst, cleat_cell const *src)
+uishell_terminal_cell_copy_from_cleat_cell(Arena *arena, UIShell_TerminalCell *dst, UIShell_TerminalCell const *src)
 {
-  cleat_cell source = *src; // self-copy must retain the original grapheme pointer
+  UIShell_TerminalCell source = *src; // self-copy must retain the original grapheme pointer
   src = &source;
   *dst = *src;
   if(src->grapheme_count != 0 && src->graphemes != 0)
@@ -5405,7 +5391,7 @@ uishell_terminal_cell_copy_from_cleat_cell(Arena *arena, cleat_cell *dst, cleat_
 }
 
 internal void
-uishell_terminal_cell_copy_from_render_cell(Arena *arena, cleat_cell *dst, cleat_render_cell const *src)
+uishell_terminal_cell_copy_from_render_cell(Arena *arena, UIShell_TerminalCell *dst, cleat_render_cell const *src)
 {
   MemoryZeroStruct(dst);
   dst->fg = src->style.fg;
@@ -5468,7 +5454,7 @@ uishell_terminal_cell_feed_from_cache(UIShell_TerminalCellCache *cache)
 
 // The background that most of the cells along the four edges have.
 internal cleat_rgb
-uishell_terminal_edge_background(cleat_cell const *cells, U64 cols, U64 rows)
+uishell_terminal_edge_background(UIShell_TerminalCell const *cells, U64 cols, U64 rows)
 {
   // More colors than this along the edge, and the later ones don't count.
   struct { cleat_rgb color; U64 count; } seen[8] = {0};
@@ -5508,7 +5494,7 @@ uishell_terminal_cell_cache_apply_render_update(UIShell_TerminalCellCache *cache
 
     Arena *new_arena = arena_alloc(.name = "terminal cell cache");
     U64 cell_count = (U64)update->cols*(U64)update->rows;
-    cleat_cell *new_cells = push_array(new_arena, cleat_cell, cell_count);
+    UIShell_TerminalCell *new_cells = push_array(new_arena, UIShell_TerminalCell, cell_count);
     String8 *new_links = push_array(new_arena, String8, cell_count);
     UIShell_TerminalRowWrap *new_wraps = push_array(new_arena, UIShell_TerminalRowWrap, update->rows);
     U64 *new_row_gens = push_array(new_arena, U64, update->rows);
@@ -5992,7 +5978,7 @@ uishell_terminal_cursor_cols(UIShell_TerminalCellFeed const *feed, U64 cell_coun
     U64 cell_idx = (U64)cursor.row*(U64)feed->cols + cursor.col;
     if(cell_idx < cell_count)
     {
-      cleat_cell const *cell = &feed->cells[cell_idx];
+      UIShell_TerminalCell const *cell = &feed->cells[cell_idx];
       result = uishell_terminal_cell_display_cols(cell);
       if(cursor.wide_tail || cell->width == CLEAT_CELL_WIDTH_SPACER_TAIL)
       {
@@ -6058,7 +6044,7 @@ uishell_terminal_draw_cursor_overlay(UIShell_TerminalCellFeed const *feed, U64 c
     U64 cell_idx = (U64)cursor.row*(U64)feed->cols + cursor.col;
     if(cell_idx < cell_count)
     {
-      cleat_cell const *cell = &feed->cells[cell_idx];
+      UIShell_TerminalCell const *cell = &feed->cells[cell_idx];
       Vec4F32 cursor_color = uishell_terminal_text_color_from_cell(cell);
       U64 cursor_cols = uishell_terminal_cursor_cols(feed, cell_count, cursor);
       Rng2F32 cell_rect =
@@ -6834,7 +6820,7 @@ uishell_terminal_dr_text_piece_dst(Vec2F32 text_p, FNT_Piece *piece, F32 advance
 }
 
 internal String8
-uishell_terminal_trace_codepoints_string(Arena *arena, cleat_cell const *cell)
+uishell_terminal_trace_codepoints_string(Arena *arena, UIShell_TerminalCell const *cell)
 {
   String8List list = {0};
   for(U64 idx = 0; idx < cell->grapheme_count; idx += 1)
@@ -6979,7 +6965,7 @@ uishell_terminal_trace_font_role_string(UIShell_TerminalGlyphRenderer *renderer,
 }
 
 internal void
-uishell_terminal_trace_run(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, String8 label, U64 row_idx, U64 col_start, U64 col_opl, cleat_cell const *cell, UIShell_TerminalCellTextPath path, FNT_Tag font, FNT_RasterFlags raster_flags, String8 string, FNT_Run run, Vec2F32 text_p, F32 row_descent, Vec4F32 color)
+uishell_terminal_trace_run(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, String8 label, U64 row_idx, U64 col_start, U64 col_opl, UIShell_TerminalCell const *cell, UIShell_TerminalCellTextPath path, FNT_Tag font, FNT_RasterFlags raster_flags, String8 string, FNT_Run run, Vec2F32 text_p, F32 row_descent, Vec4F32 color)
 {
   Temp scratch = scratch_begin(&arena, 1);
   String8 codepoints = str8_lit("-");
@@ -7062,7 +7048,7 @@ uishell_terminal_trace_run(Arena *arena, UIShell_TerminalGlyphRenderer *renderer
 }
 
 internal UIShell_TerminalCellTextDecision
-uishell_terminal_cell_text_decision_from_cell(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, cleat_cell const *cell)
+uishell_terminal_cell_text_decision_from_cell(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalCell const *cell)
 {
   UIShell_TerminalCellTextDecision result = {0};
   result.path = UIShell_TerminalCellTextPath_Missing;
@@ -7235,17 +7221,17 @@ uishell_terminal_diagnostic_check_normal_text_decision(UIShell_TerminalCellTextD
 internal String8
 uishell_terminal_diagnostic_string_from_codepoints(Arena *arena, U32 *codepoints, U64 count)
 {
-  cleat_cell cell = {0};
+  UIShell_TerminalCell cell = {0};
   cell.graphemes = codepoints;
   cell.grapheme_count = count;
   String8 result = uishell_terminal_string_from_cell(arena, &cell);
   return result;
 }
 
-internal cleat_cell
+internal UIShell_TerminalCell
 uishell_terminal_diagnostic_cell_from_codepoints(U32 *codepoints, U64 count, U32 flags, U32 width)
 {
-  cleat_cell result = {0};
+  UIShell_TerminalCell result = {0};
   cleat_rgb fg = {188, 209, 191};
   cleat_rgb bg = {4, 4, 4};
   result.graphemes = codepoints;
@@ -7258,7 +7244,7 @@ uishell_terminal_diagnostic_cell_from_codepoints(U32 *codepoints, U64 count, U32
 }
 
 internal void
-uishell_terminal_diagnostic_put_ascii_string(Arena *arena, cleat_cell *cells, U64 cell_count, U64 col, String8 string, cleat_rgb fg, cleat_rgb bg, U32 flags)
+uishell_terminal_diagnostic_put_ascii_string(Arena *arena, UIShell_TerminalCell *cells, U64 cell_count, U64 col, String8 string, cleat_rgb fg, cleat_rgb bg, U32 flags)
 {
   for(U64 byte_idx = 0; byte_idx < string.size && col < cell_count; byte_idx += 1, col += 1)
   {
@@ -7796,7 +7782,7 @@ uishell_terminal_write_fixture_ppm(String8 path, FNT_Tag primary_font, FNT_Tag m
       .font_set = font_set,
       .cache = &cache,
     };
-    cleat_snapshot fixture = uishell_terminal_fixture_snapshot(scratch.arena, 80, 24);
+    UIShell_TerminalCellFeed fixture = uishell_terminal_fixture_feed(scratch.arena, 80, 24);
     FNT_Metrics metrics = fnt_metrics_from_tag_size(primary_font, font_size);
     // The PPM validators divide this fixture into an integer 80x24 cell grid.
     F32 cell_width = Max(1.f, ceil_f32(fnt_dim_from_tag_size_string(primary_font, font_size, 0, 0, str8_lit("H")).x));
@@ -7813,7 +7799,7 @@ uishell_terminal_write_fixture_ppm(String8 path, FNT_Tag primary_font, FNT_Tag m
     DR_Bucket *bucket = dr_bucket_make();
     DR_BucketScope(bucket)
     {
-      uishell_terminal_glyph_renderer_draw_snapshot_with_cursors(scratch.arena, &renderer, &draw_params, &fixture, cursors);
+      uishell_terminal_glyph_renderer_draw_cell_feed_with_cursors(scratch.arena, &renderer, &draw_params, &fixture, cursors);
     }
     Vec2S32 readback_size = v2s32((S32)ceil_f32(draw_params.canvas_rect.x1 - draw_params.canvas_rect.x0),
                                   (S32)ceil_f32(draw_params.canvas_rect.y1 - draw_params.canvas_rect.y0));
@@ -7927,7 +7913,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       F32 saved_scale = dr_raster_scale();
       dr_set_raster_scale(1.f);
       F32 w = tall ? 19.f : 12.f, h = tall ? 43.f : 24.f;
-      cleat_cell cells[2] = {0};
+      UIShell_TerminalCell cells[2] = {0};
       cleat_rgb white = {255,255,255}, black = {0,0,0};
       B32 left = cp == 0xE0B2 || cp == 0xE0B6;
       U32 space = ' ';
@@ -7995,7 +7981,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
         dr_set_raster_scale((F32)scale);
         renderer.font_set.font_size = (F32)probe_size;
         enum { Cols = 16 };
-        cleat_cell cells[Cols] = {0};
+        UIShell_TerminalCell cells[Cols] = {0};
         cleat_rgb fg = {220, 220, 220}, bg = {4, 4, 4};
         uishell_terminal_diagnostic_put_ascii_string(scratch.arena, cells, Cols, 0, str8_lit("dddddddddddddddd"), fg, bg, 0);
         UIShell_TerminalCellFeed feed = {.cols=Cols, .rows=1, .cells=cells, .cell_count=Cols};
@@ -8051,7 +8037,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       for EachElement(case_idx, policy_cases)
       {
         PresentationPolicyCase *policy_case = &policy_cases[case_idx];
-        cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(policy_case->codepoints, policy_case->codepoint_count, 0, CLEAT_CELL_WIDTH_NARROW);
+        UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(policy_case->codepoints, policy_case->codepoint_count, 0, CLEAT_CELL_WIDTH_NARROW);
         UIShell_TerminalGlyphKey key = uishell_terminal_glyph_key_from_cell(&cell);
         B32 wants_source_color = uishell_terminal_glyph_key_wants_color_emoji(key, cell.graphemes);
         if(wants_source_color != policy_case->expect_wants_source_color)
@@ -8110,7 +8096,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
     for EachElement(case_idx, styled_cases)
     {
       U32 codepoints[] = {'o'};
-      cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), styled_cases[case_idx].flags, CLEAT_CELL_WIDTH_NARROW);
+      UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), styled_cases[case_idx].flags, CLEAT_CELL_WIDTH_NARROW);
       UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
       if(!uishell_terminal_diagnostic_check_normal_text_decision(decision, styled_cases[case_idx].label))
       {
@@ -8122,7 +8108,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       Vec4F32 probe_color = v4f32(0.25f, 0.60f, 0.85f, 0.70f);
       Vec4F32 source_color_piece_color = v4f32(1.f, 1.f, 1.f, probe_color.w);
       U32 codepoints[] = {'o'};
-      cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+      UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
       UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
       if(!uishell_terminal_diagnostic_check_draw_command_color(decision, probe_color, probe_color, str8_lit("normal mask text draw command color")))
       {
@@ -8142,7 +8128,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
 
     {
       U32 text_presentation_codepoints[] = {0x263A, 0xFE0E};
-      cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(text_presentation_codepoints, ArrayCount(text_presentation_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+      UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(text_presentation_codepoints, ArrayCount(text_presentation_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
       UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
       if(!uishell_terminal_diagnostic_check_normal_text_decision(decision, str8_lit("text-presentation emoji")))
       {
@@ -8152,7 +8138,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
 
     {
       U32 combining_codepoints[] = {'e', 0x0301};
-      cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(combining_codepoints, ArrayCount(combining_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+      UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(combining_codepoints, ArrayCount(combining_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
       UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
       if(!(decision.raster_flags & FNT_RasterFlag_SinglePiece))
       {
@@ -8167,7 +8153,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
 
     {
       U32 longer_combining_codepoints[] = {'a', 0x0301, 0x0327};
-      cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(longer_combining_codepoints, ArrayCount(longer_combining_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+      UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(longer_combining_codepoints, ArrayCount(longer_combining_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
       UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
       if(!(decision.raster_flags & FNT_RasterFlag_SinglePiece))
       {
@@ -8183,7 +8169,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
     {
       U32 cell0_codepoints[] = {'a'};
       U32 cell1_codepoints[] = {'b'};
-      cleat_cell cells[2] =
+      UIShell_TerminalCell cells[2] =
       {
         uishell_terminal_diagnostic_cell_from_codepoints(cell0_codepoints, ArrayCount(cell0_codepoints), 0, CLEAT_CELL_WIDTH_NARROW),
         uishell_terminal_diagnostic_cell_from_codepoints(cell1_codepoints, ArrayCount(cell1_codepoints), 0, CLEAT_CELL_WIDTH_NARROW),
@@ -8232,7 +8218,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       for EachElement(candidate_idx, fallback_candidates)
       {
         U32 codepoints[] = {fallback_candidates[candidate_idx]};
-        cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+        UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
         UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
         if(decision.path == UIShell_TerminalCellTextPath_NormalMask && !fnt_tag_match(decision.font, primary_font))
         {
@@ -8246,7 +8232,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
             result = 0;
           }
           U32 cluster_codepoints[] = {fallback_candidates[candidate_idx], 0xFE0E};
-          cleat_cell cluster_cell = uishell_terminal_diagnostic_cell_from_codepoints(cluster_codepoints, ArrayCount(cluster_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+          UIShell_TerminalCell cluster_cell = uishell_terminal_diagnostic_cell_from_codepoints(cluster_codepoints, ArrayCount(cluster_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
           UIShell_TerminalCellTextDecision cluster_decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cluster_cell);
           if(cluster_decision.path != UIShell_TerminalCellTextPath_Missing && !fnt_tag_match(cluster_decision.font, primary_font))
           {
@@ -8280,7 +8266,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       }
       {
         U32 shaped_cluster_codepoints[] = {0x2388, 0x0301};
-        cleat_cell shaped_cluster_cell = uishell_terminal_diagnostic_cell_from_codepoints(shaped_cluster_codepoints, ArrayCount(shaped_cluster_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+        UIShell_TerminalCell shaped_cluster_cell = uishell_terminal_diagnostic_cell_from_codepoints(shaped_cluster_codepoints, ArrayCount(shaped_cluster_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
         UIShell_TerminalCellTextDecision shaped_cluster_decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &shaped_cluster_cell);
         if(shaped_cluster_decision.path != UIShell_TerminalCellTextPath_Missing && !fnt_tag_match(shaped_cluster_decision.font, primary_font))
         {
@@ -8360,7 +8346,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
           {
             continue;
           }
-          cleat_cell complex_cell = uishell_terminal_diagnostic_cell_from_codepoints(complex_case->codepoints, complex_case->codepoint_count, 0, CLEAT_CELL_WIDTH_NARROW);
+          UIShell_TerminalCell complex_cell = uishell_terminal_diagnostic_cell_from_codepoints(complex_case->codepoints, complex_case->codepoint_count, 0, CLEAT_CELL_WIDTH_NARROW);
           UIShell_TerminalCellTextDecision complex_decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &complex_cell);
           if(complex_decision.path != UIShell_TerminalCellTextPath_Missing && !fnt_tag_match(complex_decision.font, primary_font))
           {
@@ -8434,7 +8420,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
           break;
         }
       }
-      cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(smile_codepoints, ArrayCount(smile_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
+      UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(smile_codepoints, ArrayCount(smile_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
       UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
       if(!decision.wants_source_color_cell)
       {
@@ -8488,7 +8474,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       }
 
       U32 cloud_codepoints[] = {0x2601, 0xFE0F};
-      cleat_cell cloud_cell = uishell_terminal_diagnostic_cell_from_codepoints(cloud_codepoints, ArrayCount(cloud_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
+      UIShell_TerminalCell cloud_cell = uishell_terminal_diagnostic_cell_from_codepoints(cloud_codepoints, ArrayCount(cloud_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
       UIShell_TerminalCellTextDecision cloud_decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cloud_cell);
       if(!cloud_decision.wants_source_color_cell)
       {
@@ -8517,7 +8503,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
 
     {
       U32 mixed_probe_codepoints[] = {0x1F642, 'x'};
-      cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(mixed_probe_codepoints, ArrayCount(mixed_probe_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
+      UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(mixed_probe_codepoints, ArrayCount(mixed_probe_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
       UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
       if(decision.path == UIShell_TerminalCellTextPath_SourceColor &&
          uishell_terminal_run_has_source_color(decision.run) &&
@@ -8545,8 +8531,8 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
     {
       U32 normal_codepoints[] = {'o'};
       U32 emoji_codepoints[] = {0x1F642};
-      cleat_cell normal_cell = uishell_terminal_diagnostic_cell_from_codepoints(normal_codepoints, ArrayCount(normal_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
-      cleat_cell emoji_cell = uishell_terminal_diagnostic_cell_from_codepoints(emoji_codepoints, ArrayCount(emoji_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
+      UIShell_TerminalCell normal_cell = uishell_terminal_diagnostic_cell_from_codepoints(normal_codepoints, ArrayCount(normal_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+      UIShell_TerminalCell emoji_cell = uishell_terminal_diagnostic_cell_from_codepoints(emoji_codepoints, ArrayCount(emoji_codepoints), 0, CLEAT_CELL_WIDTH_WIDE);
       UIShell_TerminalCellTextDecision normal_decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &normal_cell);
       UIShell_TerminalCellTextDecision emoji_decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &emoji_cell);
       if(normal_decision.path == UIShell_TerminalCellTextPath_NormalMask &&
@@ -8592,7 +8578,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
     {
       enum { MixedRowCols = 16 };
       U32 invisible_space[] = {' '};
-      cleat_cell cells[MixedRowCols] = {0};
+      UIShell_TerminalCell cells[MixedRowCols] = {0};
       for(U64 idx = 0; idx < ArrayCount(cells); idx += 1)
       {
         cells[idx] = uishell_terminal_diagnostic_cell_from_codepoints(invisible_space, ArrayCount(invisible_space), CLEAT_CELL_FLAG_INVISIBLE, CLEAT_CELL_WIDTH_NARROW);
@@ -8620,7 +8606,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       for EachElement(candidate_idx, fallback_candidates)
       {
         U32 codepoints[] = {fallback_candidates[candidate_idx]};
-        cleat_cell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
+        UIShell_TerminalCell cell = uishell_terminal_diagnostic_cell_from_codepoints(codepoints, ArrayCount(codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
         UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, &cell);
         if(decision.path == UIShell_TerminalCellTextPath_NormalMask && !fnt_tag_match(decision.font, primary_font))
         {
@@ -8838,7 +8824,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
     {
       enum { SegmentCols = 58, SegmentGroupCount = 2 };
       U32 invisible_space[] = {' '};
-      cleat_cell cells[SegmentCols] = {0};
+      UIShell_TerminalCell cells[SegmentCols] = {0};
       for(U64 idx = 0; idx < ArrayCount(cells); idx += 1)
       {
         cells[idx] = uishell_terminal_diagnostic_cell_from_codepoints(invisible_space, ArrayCount(invisible_space), CLEAT_CELL_FLAG_INVISIBLE, CLEAT_CELL_WIDTH_NARROW);
@@ -8954,7 +8940,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
     }
 
     {
-      cleat_snapshot fixture = uishell_terminal_fixture_snapshot(scratch.arena, 80, 24);
+      UIShell_TerminalCellFeed fixture = uishell_terminal_fixture_feed(scratch.arena, 80, 24);
       struct FixtureSemanticCase
       {
         U64 row;
@@ -8987,7 +8973,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
           result = 0;
           continue;
         }
-        cleat_cell const *cell = &fixture.cells[cell_idx];
+        UIShell_TerminalCell const *cell = &fixture.cells[cell_idx];
         UIShell_TerminalCellTextDecision decision = uishell_terminal_cell_text_decision_from_cell(scratch.arena, &renderer, cell);
         if(decision.wants_source_color_cell != semantic_case->expect_wants_source_color)
         {
@@ -9015,7 +9001,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
     }
 
     {
-      cleat_snapshot fixture = uishell_terminal_fixture_snapshot(scratch.arena, 80, 24);
+      UIShell_TerminalCellFeed fixture = uishell_terminal_fixture_feed(scratch.arena, 80, 24);
       FNT_Metrics metrics = fnt_metrics_from_tag_size(primary_font, font_size);
       F32 cell_width = Max(1.f, fnt_dim_from_tag_size_string(primary_font, font_size, 0, 0, str8_lit("H")).x);
       F32 cell_height = ceil_f32(ClampBot(1.f, fnt_line_height_from_metrics(&metrics)*1.2f));
@@ -9031,7 +9017,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       DR_Bucket *bucket = dr_bucket_make();
       DR_BucketScope(bucket)
       {
-        uishell_terminal_glyph_renderer_draw_snapshot_with_cursors(scratch.arena, &renderer, &draw_params, &fixture, cursors);
+        uishell_terminal_glyph_renderer_draw_cell_feed_with_cursors(scratch.arena, &renderer, &draw_params, &fixture, cursors);
       }
       UIShell_TerminalRenderBucketStats stats = uishell_terminal_render_bucket_stats_from_bucket(bucket);
       U64 total_inst_count = stats.rect_inst_count + stats.textured_inst_count;
@@ -9171,7 +9157,7 @@ uishell_terminal_cell_text_run_info(Arena *arena, UIShell_TerminalGlyphRenderer 
   U64 cell_idx = row_idx*(U64)feed->cols + col_idx;
   if(cell_idx < cell_count)
   {
-    cleat_cell const *cell = &feed->cells[cell_idx];
+    UIShell_TerminalCell const *cell = &feed->cells[cell_idx];
     if(cell->width == CLEAT_CELL_WIDTH_NARROW &&
        cell->grapheme_count == 1 &&
        uishell_terminal_codepoint_is_simple_text_run(cell->graphemes[0]) &&
@@ -9208,9 +9194,9 @@ enum
 };
 
 internal void
-uishell_terminal_fixture_clear(cleat_snapshot *snapshot, cleat_cell *cells, U32 *graphemes)
+uishell_terminal_fixture_clear(UIShell_TerminalCellFeed *feed, UIShell_TerminalCell *cells, U32 *graphemes)
 {
-  U64 cell_count = (U64)snapshot->cols*(U64)snapshot->rows;
+  U64 cell_count = (U64)feed->cols*(U64)feed->rows;
   cleat_rgb fg = uishell_terminal_fixture_rgb(188, 209, 191);
   cleat_rgb bg = uishell_terminal_fixture_rgb(4, 4, 4);
   for(U64 idx = 0; idx < cell_count; idx += 1)
@@ -9231,11 +9217,11 @@ uishell_terminal_fixture_clear(cleat_snapshot *snapshot, cleat_cell *cells, U32 
 }
 
 internal void
-uishell_terminal_fixture_put_cell(cleat_snapshot *snapshot, cleat_cell *cells, U32 *graphemes, U64 row, U64 col, U32 *codepoints, U64 codepoint_count, cleat_rgb fg, cleat_rgb bg, U32 flags, U32 width)
+uishell_terminal_fixture_put_cell(UIShell_TerminalCellFeed *feed, UIShell_TerminalCell *cells, U32 *graphemes, U64 row, U64 col, U32 *codepoints, U64 codepoint_count, cleat_rgb fg, cleat_rgb bg, U32 flags, U32 width)
 {
-  if(row < snapshot->rows && col < snapshot->cols)
+  if(row < feed->rows && col < feed->cols)
   {
-    U64 cell_idx = row*(U64)snapshot->cols + col;
+    U64 cell_idx = row*(U64)feed->cols + col;
     U32 *cell_graphemes = graphemes + cell_idx*UIShell_TerminalFixtureGraphemeCap;
     U64 capped_count = Clamp(1, codepoint_count, UIShell_TerminalFixtureGraphemeCap);
     for(U64 idx = 0; idx < capped_count; idx += 1)
@@ -9256,17 +9242,17 @@ uishell_terminal_fixture_put_cell(cleat_snapshot *snapshot, cleat_cell *cells, U
 }
 
 internal void
-uishell_terminal_fixture_put_cp(cleat_snapshot *snapshot, cleat_cell *cells, U32 *graphemes, U64 row, U64 col, U32 codepoint, cleat_rgb fg, cleat_rgb bg, U32 flags)
+uishell_terminal_fixture_put_cp(UIShell_TerminalCellFeed *feed, UIShell_TerminalCell *cells, U32 *graphemes, U64 row, U64 col, U32 codepoint, cleat_rgb fg, cleat_rgb bg, U32 flags)
 {
   U32 codepoints[1] = {codepoint};
-  uishell_terminal_fixture_put_cell(snapshot, cells, graphemes, row, col, codepoints, 1, fg, bg, flags, CLEAT_CELL_WIDTH_NARROW);
+  uishell_terminal_fixture_put_cell(feed, cells, graphemes, row, col, codepoints, 1, fg, bg, flags, CLEAT_CELL_WIDTH_NARROW);
 }
 
 internal U64
-uishell_terminal_fixture_put_string(cleat_snapshot *snapshot, cleat_cell *cells, U32 *graphemes, U64 row, U64 col, String8 string, cleat_rgb fg, cleat_rgb bg, U32 flags)
+uishell_terminal_fixture_put_string(UIShell_TerminalCellFeed *feed, UIShell_TerminalCell *cells, U32 *graphemes, U64 row, U64 col, String8 string, cleat_rgb fg, cleat_rgb bg, U32 flags)
 {
   U64 x = col;
-  for(U64 idx = 0; idx < string.size && x < snapshot->cols;)
+  for(U64 idx = 0; idx < string.size && x < feed->cols;)
   {
     UnicodeDecode decode = utf8_decode(string.str + idx, string.size - idx);
     U32 codepoint = decode.codepoint;
@@ -9276,18 +9262,18 @@ uishell_terminal_fixture_put_string(cleat_snapshot *snapshot, cleat_cell *cells,
     {
       codepoint = '?';
     }
-    uishell_terminal_fixture_put_cp(snapshot, cells, graphemes, row, x, codepoint, fg, bg, flags);
+    uishell_terminal_fixture_put_cp(feed, cells, graphemes, row, x, codepoint, fg, bg, flags);
     x += 1;
   }
   return x;
 }
 
 internal void
-uishell_terminal_fixture_put_codepoints(cleat_snapshot *snapshot, cleat_cell *cells, U32 *graphemes, U64 row, U64 col, U32 *codepoints, U64 codepoint_count, cleat_rgb fg, cleat_rgb bg, U32 flags)
+uishell_terminal_fixture_put_codepoints(UIShell_TerminalCellFeed *feed, UIShell_TerminalCell *cells, U32 *graphemes, U64 row, U64 col, U32 *codepoints, U64 codepoint_count, cleat_rgb fg, cleat_rgb bg, U32 flags)
 {
-  for(U64 idx = 0; idx < codepoint_count && col + idx < snapshot->cols; idx += 1)
+  for(U64 idx = 0; idx < codepoint_count && col + idx < feed->cols; idx += 1)
   {
-    uishell_terminal_fixture_put_cp(snapshot, cells, graphemes, row, col + idx, codepoints[idx], fg, bg, flags);
+    uishell_terminal_fixture_put_cp(feed, cells, graphemes, row, col + idx, codepoints[idx], fg, bg, flags);
   }
 }
 
@@ -9320,15 +9306,15 @@ uishell_terminal_fixture_cursor_array(Arena *arena, U16 cols, U16 rows)
   return result;
 }
 
-internal cleat_snapshot
-uishell_terminal_fixture_snapshot(Arena *arena, U16 cols, U16 rows)
+internal UIShell_TerminalCellFeed
+uishell_terminal_fixture_feed(Arena *arena, U16 cols, U16 rows)
 {
   cols = ClampBot(1, cols);
   rows = ClampBot(1, rows);
   U64 cell_count = (U64)cols*(U64)rows;
-  cleat_cell *cells = push_array(arena, cleat_cell, cell_count);
+  UIShell_TerminalCell *cells = push_array(arena, UIShell_TerminalCell, cell_count);
   U32 *graphemes = push_array(arena, U32, cell_count*UIShell_TerminalFixtureGraphemeCap);
-  cleat_snapshot snapshot =
+  UIShell_TerminalCellFeed feed =
   {
     .cols = cols,
     .rows = rows,
@@ -9339,9 +9325,8 @@ uishell_terminal_fixture_snapshot(Arena *arena, U16 cols, U16 rows)
       .visible = 0,
       .style = CLEAT_CURSOR_STYLE_BLOCK,
     },
-    .dirty = CLEAT_DIRTY_FULL,
   };
-  uishell_terminal_fixture_clear(&snapshot, cells, graphemes);
+  uishell_terminal_fixture_clear(&feed, cells, graphemes);
 
   cleat_rgb fg = uishell_terminal_fixture_rgb(188, 209, 191);
   cleat_rgb dim = uishell_terminal_fixture_rgb(122, 143, 132);
@@ -9352,143 +9337,143 @@ uishell_terminal_fixture_snapshot(Arena *arena, U16 cols, U16 rows)
   cleat_rgb bg = uishell_terminal_fixture_rgb(4, 4, 4);
   cleat_rgb alt_bg = uishell_terminal_fixture_rgb(30, 35, 42);
 
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 0, 0, str8_lit("UIShell terminal glyph fixture"), accent, bg, CLEAT_CELL_FLAG_BOLD);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 1, 0, str8_lit("ASCII run: abcdefghijklmnopqrstuvwxyz 0123456789"), fg, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 2, 0, str8_lit("Styles: bold faint inverse underline strike overline"), dim, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 3, 0, str8_lit("bold"), fg, bg, CLEAT_CELL_FLAG_BOLD);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 3, 8, str8_lit("faint"), fg, bg, CLEAT_CELL_FLAG_FAINT);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 3, 16, str8_lit("inverse"), fg, alt_bg, CLEAT_CELL_FLAG_INVERSE);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 3, 28, str8_lit("underline"), fg, bg, CLEAT_CELL_FLAG_UNDERLINE);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 3, 42, str8_lit("strike"), fg, bg, CLEAT_CELL_FLAG_STRIKETHROUGH);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 3, 52, str8_lit("overline"), fg, bg, CLEAT_CELL_FLAG_OVERLINE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 0, 0, str8_lit("UIShell terminal glyph fixture"), accent, bg, CLEAT_CELL_FLAG_BOLD);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 1, 0, str8_lit("ASCII run: abcdefghijklmnopqrstuvwxyz 0123456789"), fg, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 2, 0, str8_lit("Styles: bold faint inverse underline strike overline"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 3, 0, str8_lit("bold"), fg, bg, CLEAT_CELL_FLAG_BOLD);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 3, 8, str8_lit("faint"), fg, bg, CLEAT_CELL_FLAG_FAINT);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 3, 16, str8_lit("inverse"), fg, alt_bg, CLEAT_CELL_FLAG_INVERSE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 3, 28, str8_lit("underline"), fg, bg, CLEAT_CELL_FLAG_UNDERLINE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 3, 42, str8_lit("strike"), fg, bg, CLEAT_CELL_FLAG_STRIKETHROUGH);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 3, 52, str8_lit("overline"), fg, bg, CLEAT_CELL_FLAG_OVERLINE);
 
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 4, 0, str8_lit("Align:"), dim, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 4, 8, str8_lit("oooo"), fg, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 4, 16, str8_lit("oooo"), accent, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 4, 24, str8_lit("oooo"), fg, bg, CLEAT_CELL_FLAG_BOLD);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 4, 32, str8_lit("oooo"), fg, bg, CLEAT_CELL_FLAG_FAINT);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 4, 0, str8_lit("Align:"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 4, 8, str8_lit("oooo"), fg, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 4, 16, str8_lit("oooo"), accent, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 4, 24, str8_lit("oooo"), fg, bg, CLEAT_CELL_FLAG_BOLD);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 4, 32, str8_lit("oooo"), fg, bg, CLEAT_CELL_FLAG_FAINT);
 
   U32 box_top[] = {0x250C, 0x2500, 0x2500, 0x252C, 0x2500, 0x2500, 0x2510, ' ', 0x2554, 0x2550, 0x2550, 0x2566, 0x2550, 0x2550, 0x2557};
   U32 box_mid[] = {0x251C, 0x2500, 0x2500, 0x253C, 0x2500, 0x2500, 0x2524, ' ', 0x2560, 0x2550, 0x2550, 0x256C, 0x2550, 0x2550, 0x2563};
   U32 box_bot[] = {0x2514, 0x2500, 0x2500, 0x2534, 0x2500, 0x2500, 0x2518, ' ', 0x255A, 0x2550, 0x2550, 0x2569, 0x2550, 0x2550, 0x255D};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 5, 0, str8_lit("Box:"), gold, bg, 0);
-  uishell_terminal_fixture_put_codepoints(&snapshot, cells, graphemes, 5, 6, box_top, ArrayCount(box_top), gold, bg, 0);
-  uishell_terminal_fixture_put_codepoints(&snapshot, cells, graphemes, 6, 6, box_mid, ArrayCount(box_mid), gold, bg, 0);
-  uishell_terminal_fixture_put_codepoints(&snapshot, cells, graphemes, 7, 6, box_bot, ArrayCount(box_bot), gold, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 5, 0, str8_lit("Box:"), gold, bg, 0);
+  uishell_terminal_fixture_put_codepoints(&feed, cells, graphemes, 5, 6, box_top, ArrayCount(box_top), gold, bg, 0);
+  uishell_terminal_fixture_put_codepoints(&feed, cells, graphemes, 6, 6, box_mid, ArrayCount(box_mid), gold, bg, 0);
+  uishell_terminal_fixture_put_codepoints(&feed, cells, graphemes, 7, 6, box_bot, ArrayCount(box_bot), gold, bg, 0);
 
   U32 blocks[] = {0x2581, 0x2582, 0x2583, 0x2584, 0x2585, 0x2586, 0x2587, 0x2588, ' ', 0x258F, 0x258E, 0x258D, 0x258C, 0x258B, 0x258A, 0x2589, ' ', 0x2596, 0x2597, 0x2598, 0x259D, 0x259A, 0x259E};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 9, 0, str8_lit("Blocks:"), green, bg, 0);
-  uishell_terminal_fixture_put_codepoints(&snapshot, cells, graphemes, 9, 8, blocks, ArrayCount(blocks), green, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 9, 0, str8_lit("Blocks:"), green, bg, 0);
+  uishell_terminal_fixture_put_codepoints(&feed, cells, graphemes, 9, 8, blocks, ArrayCount(blocks), green, bg, 0);
 
   U32 braille[] = {0x2801, 0x2803, 0x2807, 0x280F, 0x281F, 0x283F, 0x287F, 0x28FF, ' ', 0x2849, 0x2924, 0x28A5, 0x2852};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 10, 0, str8_lit("Braille:"), accent, bg, 0);
-  uishell_terminal_fixture_put_codepoints(&snapshot, cells, graphemes, 10, 9, braille, ArrayCount(braille), accent, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 10, 0, str8_lit("Braille:"), accent, bg, 0);
+  uishell_terminal_fixture_put_codepoints(&feed, cells, graphemes, 10, 9, braille, ArrayCount(braille), accent, bg, 0);
 
   U32 fallback[] = {0x03BB, ' ', 0x2713, ' ', 0x2605, ' ', 0x2190, 0x2191, 0x2192, 0x2193, ' ', 0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3, 0xE0B4, 0xE0B6};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 12, 0, str8_lit("Fallback/PUA:"), fg, bg, 0);
-  uishell_terminal_fixture_put_codepoints(&snapshot, cells, graphemes, 12, 14, fallback, ArrayCount(fallback), fg, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 12, 0, str8_lit("Fallback/PUA:"), fg, bg, 0);
+  uishell_terminal_fixture_put_codepoints(&feed, cells, graphemes, 12, 14, fallback, ArrayCount(fallback), fg, bg, 0);
 
   U32 combining[] = {'e', 0x0301};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 13, 0, str8_lit("Combining:"), fg, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 13, 12, combining, ArrayCount(combining), fg, bg, 0, CLEAT_CELL_WIDTH_NARROW);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 13, 14, str8_lit("single cell e + U+0301"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 13, 0, str8_lit("Combining:"), fg, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 13, 12, combining, ArrayCount(combining), fg, bg, 0, CLEAT_CELL_WIDTH_NARROW);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 13, 14, str8_lit("single cell e + U+0301"), dim, bg, 0);
 
   U32 emoji[] = {0x1F642};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 14, 0, str8_lit("Wide/emoji:"), fg, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 14, 12, emoji, ArrayCount(emoji), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 14, 0, str8_lit("Wide/emoji:"), fg, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 14, 12, emoji, ArrayCount(emoji), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(14 < rows && 13 < cols)
   {
     cells[14*(U64)cols + 13].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 14, 15, str8_lit("wide cell plus spacer tail"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 14, 15, str8_lit("wide cell plus spacer tail"), dim, bg, 0);
 
   U32 presentation_default[] = {0x263A};
   U32 presentation_text[] = {0x263A, 0xFE0E};
   U32 presentation_emoji[] = {0x263A, 0xFE0F};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 15, 0, str8_lit("Presentation:"), fg, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 15, 14, presentation_default, ArrayCount(presentation_default), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 15, 0, str8_lit("Presentation:"), fg, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 15, 14, presentation_default, ArrayCount(presentation_default), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(15 < rows && 15 < cols)
   {
     cells[15*(U64)cols + 15].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 15, 17, str8_lit("default"), dim, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 15, 27, presentation_text, ArrayCount(presentation_text), fg, bg, 0, CLEAT_CELL_WIDTH_NARROW);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 15, 29, str8_lit("text"), dim, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 15, 38, presentation_emoji, ArrayCount(presentation_emoji), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 15, 17, str8_lit("default"), dim, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 15, 27, presentation_text, ArrayCount(presentation_text), fg, bg, 0, CLEAT_CELL_WIDTH_NARROW);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 15, 29, str8_lit("text"), dim, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 15, 38, presentation_emoji, ArrayCount(presentation_emoji), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(15 < rows && 39 < cols)
   {
     cells[15*(U64)cols + 39].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 15, 41, str8_lit("emoji"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 15, 41, str8_lit("emoji"), dim, bg, 0);
 
   U32 unimplemented[] = {0x256D, 0x256E, 0x256F, 0x2570, ' ', 0x2571, 0x2572, 0x2573};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 16, 0, str8_lit("Text fallback sprites:"), red, bg, 0);
-  uishell_terminal_fixture_put_codepoints(&snapshot, cells, graphemes, 16, 23, unimplemented, ArrayCount(unimplemented), red, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 16, 0, str8_lit("Text fallback sprites:"), red, bg, 0);
+  uishell_terminal_fixture_put_codepoints(&feed, cells, graphemes, 16, 23, unimplemented, ArrayCount(unimplemented), red, bg, 0);
 
   U32 zwj_cluster[] = {0x1F469, 0x200D, 0x1F4BB};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 17, 0, str8_lit("ZWJ cluster:"), fg, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 17, 13, zwj_cluster, ArrayCount(zwj_cluster), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 17, 0, str8_lit("ZWJ cluster:"), fg, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 17, 13, zwj_cluster, ArrayCount(zwj_cluster), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(17 < rows && 14 < cols)
   {
     cells[17*(U64)cols + 14].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 17, 16, str8_lit("single cell U+1F469 ZWJ U+1F4BB"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 17, 16, str8_lit("single cell U+1F469 ZWJ U+1F4BB"), dim, bg, 0);
 
   U32 zwj_family[] = {0x1F469, 0x200D, 0x1F469, 0x200D, 0x1F467, 0x200D, 0x1F466};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 18, 0, str8_lit("ZWJ family:"), fg, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 18, 13, zwj_family, ArrayCount(zwj_family), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 18, 0, str8_lit("ZWJ family:"), fg, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 18, 13, zwj_family, ArrayCount(zwj_family), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(18 < rows && 14 < cols)
   {
     cells[18*(U64)cols + 14].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 18, 16, str8_lit("7 scalars in one cell"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 18, 16, str8_lit("7 scalars in one cell"), dim, bg, 0);
 
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 19, 0, str8_lit("Cursors:"), fg, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 19, 10, str8_lit("block"), dim, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 19, 20, str8_lit("bar"), dim, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 19, 34, str8_lit("underline"), dim, bg, 0);
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 19, 48, str8_lit("hollow"), dim, bg, 0);
-  uishell_terminal_fixture_put_cp(&snapshot, cells, graphemes, 20, 10, '@', fg, bg, 0);
-  uishell_terminal_fixture_put_cp(&snapshot, cells, graphemes, 20, 20, '@', fg, bg, 0);
-  uishell_terminal_fixture_put_cp(&snapshot, cells, graphemes, 20, 34, '@', fg, bg, 0);
-  uishell_terminal_fixture_put_cp(&snapshot, cells, graphemes, 20, 48, '@', fg, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 19, 0, str8_lit("Cursors:"), fg, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 19, 10, str8_lit("block"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 19, 20, str8_lit("bar"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 19, 34, str8_lit("underline"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 19, 48, str8_lit("hollow"), dim, bg, 0);
+  uishell_terminal_fixture_put_cp(&feed, cells, graphemes, 20, 10, '@', fg, bg, 0);
+  uishell_terminal_fixture_put_cp(&feed, cells, graphemes, 20, 20, '@', fg, bg, 0);
+  uishell_terminal_fixture_put_cp(&feed, cells, graphemes, 20, 34, '@', fg, bg, 0);
+  uishell_terminal_fixture_put_cp(&feed, cells, graphemes, 20, 48, '@', fg, bg, 0);
 
   U32 keycap_sequence[] = {'1', 0xFE0F, 0x20E3};
   U32 flag_sequence[] = {0x1F1EC, 0x1F1E7};
   U32 modifier_sequence[] = {0x1F44B, 0x1F3FB};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 21, 0, str8_lit("Emoji seq:"), fg, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 21, 12, keycap_sequence, ArrayCount(keycap_sequence), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 21, 0, str8_lit("Emoji seq:"), fg, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 21, 12, keycap_sequence, ArrayCount(keycap_sequence), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(21 < rows && 13 < cols)
   {
     cells[21*(U64)cols + 13].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 21, 16, flag_sequence, ArrayCount(flag_sequence), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 21, 16, flag_sequence, ArrayCount(flag_sequence), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(21 < rows && 17 < cols)
   {
     cells[21*(U64)cols + 17].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 21, 20, modifier_sequence, ArrayCount(modifier_sequence), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 21, 20, modifier_sequence, ArrayCount(modifier_sequence), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(21 < rows && 21 < cols)
   {
     cells[21*(U64)cols + 21].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 21, 24, str8_lit("keycap / flag / modifier"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 21, 24, str8_lit("keycap / flag / modifier"), dim, bg, 0);
 
   U32 wide_cursor_sample[] = {0x25A0};
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 22, 0, str8_lit("Wide cursors:"), fg, bg, 0);
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 22, 12, wide_cursor_sample, ArrayCount(wide_cursor_sample), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 22, 0, str8_lit("Wide cursors:"), fg, bg, 0);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 22, 12, wide_cursor_sample, ArrayCount(wide_cursor_sample), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(22 < rows && 13 < cols)
   {
     cells[22*(U64)cols + 13].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_cell(&snapshot, cells, graphemes, 22, 15, wide_cursor_sample, ArrayCount(wide_cursor_sample), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
+  uishell_terminal_fixture_put_cell(&feed, cells, graphemes, 22, 15, wide_cursor_sample, ArrayCount(wide_cursor_sample), fg, bg, 0, CLEAT_CELL_WIDTH_WIDE);
   if(22 < rows && 16 < cols)
   {
     cells[22*(U64)cols + 16].width = CLEAT_CELL_WIDTH_SPACER_TAIL;
   }
-  uishell_terminal_fixture_put_string(&snapshot, cells, graphemes, 22, 18, str8_lit("block head / bar tail"), dim, bg, 0);
+  uishell_terminal_fixture_put_string(&feed, cells, graphemes, 22, 18, str8_lit("block head / bar tail"), dim, bg, 0);
 
-  return snapshot;
+  return feed;
 }
 
 // Draw order: lower z first; ties broken by lower image_id, then stable
@@ -9618,7 +9603,7 @@ uishell_terminal_draw_row_backgrounds(UIShell_TerminalDrawParams const *params, 
     {
       break;
     }
-    cleat_cell const *cell = &feed->cells[cell_idx];
+    UIShell_TerminalCell const *cell = &feed->cells[cell_idx];
     cleat_rgb bg = uishell_terminal_cell_bg(cell);
     if(uishell_terminal_cursor_array_cell_is_filled(feed, cell_count, cursors, row_idx, col_start))
     {
@@ -9632,7 +9617,7 @@ uishell_terminal_draw_row_backgrounds(UIShell_TerminalDrawParams const *params, 
       {
         break;
       }
-      cleat_cell const *run_cell = &feed->cells[run_cell_idx];
+      UIShell_TerminalCell const *run_cell = &feed->cells[run_cell_idx];
       cleat_rgb run_bg = uishell_terminal_cell_bg(run_cell);
       if(uishell_terminal_cursor_array_cell_is_filled(feed, cell_count, cursors, row_idx, col_opl))
       {
@@ -9678,7 +9663,7 @@ uishell_terminal_draw_row_text(Arena *arena, UIShell_TerminalGlyphRenderer *rend
     {
       break;
     }
-    cleat_cell const *cell = &feed->cells[cell_idx];
+    UIShell_TerminalCell const *cell = &feed->cells[cell_idx];
     U64 cell_cols = uishell_terminal_cell_display_cols(cell);
     cell_cols = Min(cell_cols, (U64)feed->cols - col_idx);
     FNT_Tag run_font = {0};
@@ -9999,18 +9984,4 @@ uishell_terminal_glyph_renderer_draw_cell_feed_rows(Arena *arena, UIShell_Termin
   uishell_terminal_draw_image_plane(arena, params, 0);
   uishell_terminal_draw_cursor_overlay(feed, cell_count, cursors, canvas_rect, params->cell_width_px, cell_height_px);
   scratch_end(scratch);
-}
-
-internal void
-uishell_terminal_glyph_renderer_draw_snapshot_with_cursors(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalDrawParams *params, cleat_snapshot const *snapshot, UIShell_TerminalCursorArray cursors)
-{
-  UIShell_TerminalCellFeed feed = uishell_terminal_cell_feed_from_cleat_snapshot(snapshot);
-  uishell_terminal_glyph_renderer_draw_cell_feed_with_cursors(arena, renderer, params, &feed, cursors);
-}
-
-internal void
-uishell_terminal_glyph_renderer_draw_snapshot(Arena *arena, UIShell_TerminalGlyphRenderer *renderer, UIShell_TerminalDrawParams *params, cleat_snapshot const *snapshot)
-{
-  UIShell_TerminalCellFeed feed = uishell_terminal_cell_feed_from_cleat_snapshot(snapshot);
-  uishell_terminal_glyph_renderer_draw_cell_feed(arena, renderer, params, &feed);
 }

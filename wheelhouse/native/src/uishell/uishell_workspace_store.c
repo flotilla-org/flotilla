@@ -230,6 +230,9 @@ read_only global String8 uishell_store_runtime_keys[] =
   // The Slot whose selection it shows, by key, and an item's own text.
   str8_lit_comp("follows"),
   str8_lit_comp("markdown"),
+  // The terminal this process runs that it starts as another View of
+  // (`terminal_open_view`).
+  str8_lit_comp("shows_session"),
   // It is one of a View and its follower that don't both fit.
   str8_lit_comp("fills_room"),
 };
@@ -1953,7 +1956,7 @@ uishell_store_apply(UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *view
   ok = ok && UIShell_StoreCall(state, wheelhouse_slot_valid(state->core, workspace, uishell_sidebar_text(key), content->token, &error));
   wheelhouse_string_free(error);
   CFG_Node *result = &cfg_nil_node;
-  if(!ok) { uishell_managed_discard(&prepared); }
+  if(!ok) {}
   else if(shows) { result = view; }
   else if(in_place)
   {
