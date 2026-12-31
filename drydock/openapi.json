@@ -4030,6 +4030,39 @@
           "outward"
         ]
       },
+      "DiskReport": {
+        "type": "object",
+        "description": "A vessel's filesystems, as its agent last read them.",
+        "properties": {
+          "filesystems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Filesystem"
+            },
+            "description": "Each filesystem that matters once, whatever it holds."
+          },
+          "read_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When, in Unix milliseconds by the vessel's clock. Absent before the\nfirst reading.",
+            "minimum": 0
+          },
+          "reserved": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReservedSpace",
+                "description": "The space kept for the system's own writes, or why there is none."
+              }
+            ]
+          }
+        }
+      },
       "EgressCapability": {
         "type": "object",
         "required": [
@@ -4315,6 +4348,17 @@
               "$ref": "#/components/schemas/GivenDevice"
             },
             "description": "The devices it was given."
+          },
+          "disk": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DiskReport",
+                "description": "The room on its filesystems, as its agent last said. Server only, and\nabsent while the server holds no connection to that agent: it holds one\nto a vessel with a standing exposure or captured egress."
+              }
+            ]
           },
           "egress": {
             "$ref": "#/components/schemas/Enforcement"
@@ -4730,6 +4774,24 @@
                 "type": "boolean"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Server only: one of the vessel's filesystems became low on space, or\nstopped being so; its `low` says which. Sent for the vessels whose\n[`Environment::disk`] is stated. Live only, as an exposure's is: read\nthat for the current state.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "filesystem": {
+                "$ref": "#/components/schemas/Filesystem"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "disk_space"
+                ]
+              }
+            }
           }
         ]
       },
@@ -4866,6 +4928,69 @@
         "type": "string",
         "format": "binary",
         "description": "A file's raw bytes, as the files route takes them."
+      },
+      "Filesystem": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "What a user other than root can still write. A filesystem that keeps\nblocks back for root has less of it than size less used.",
+            "minimum": 0
+          },
+          "holds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Holding"
+            }
+          },
+          "low": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether it is low on space. Absent when that is not known."
+          },
+          "low_below_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "It is low once `free_bytes` is below this.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "The path it was read at: that of the first thing it `holds`."
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Absent when it could not be read; `error` then says why.",
+            "minimum": 0
+          },
+          "used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "GivenDevice": {
         "type": "object",
@@ -5154,6 +5279,15 @@
           }
         ],
         "description": "A choice as an instance's configuration sets it: the one value every\nrequest gets, or a default and what a request may ask for instead."
+      },
+      "Holding": {
+        "type": "string",
+        "description": "What makes a filesystem matter.",
+        "enum": [
+          "root",
+          "workspace",
+          "agent_state"
+        ]
       },
       "HostAddress": {
         "type": "string",
@@ -7339,6 +7473,49 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "ReservedSpace": {
+        "type": "object",
+        "description": "A small filesystem that a vessel's builds do not write to, for what must\nbe written even when its disks are full: credentials, and the state of the\nagent and of its clients.",
+        "properties": {
+          "free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A directory on it. Absent when the vessel has none; `reason` then says why."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

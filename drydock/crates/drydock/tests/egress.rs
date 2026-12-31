@@ -297,6 +297,33 @@ async fn a_host_that_is_away_is_not_a_provider_that_cannot_capture() {
     assert!(matches!(exposed, Err(drydock::client::Error::NotReady(_))), "{exposed:?}");
 }
 
+// In a vessel with space reserved for the system's writes the credential goes
+// there, so capture is set, and set anew, while the vessel's disk is full.
+// Turned off, it leaves no credential in either place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_does_not_keep_the_credential_out() {
+    let h = Harness::start().await;
+    let (vessel, reserved) = (h.path("vessel"), h.path("vessel/reserved"));
+    std::fs::create_dir(&reserved).unwrap();
+    let disk = drydock_agent::StandInDisk::new(&vessel, 4 << 20);
+    let _space = drydock_agent::StandInDisk::new(&reserved, 1 << 20);
+    let (listener, _) = h.capture().await;
+    let on_disk = vessel.join("proxy-authorization");
+    assert!(on_disk.exists(), "without reserved space it is beside the agent's socket");
+    drop(listener);
+    std::fs::remove_file(h.path("proxy.sock")).unwrap();
+
+    h.gateway.reserve(&reserved).unwrap();
+    disk.fill(disk.free()).unwrap();
+    let (_listener, captured) = h.capture().await;
+    assert!(captured.ready, "{captured:?}");
+    let credential = reserved.join(drydock_agent::RESERVED_AGENT_DIRECTORY).join("proxy-authorization");
+    assert!(contains(&std::fs::read(&credential).unwrap(), CREDENTIAL.as_bytes()));
+    assert!(!on_disk.exists(), "the earlier one is gone");
+    h.api.remove_egress(PROVIDER, &h.id).await.unwrap();
+    assert!(!credential.exists());
+}
+
 /// The next egress event on the stream.
 async fn next_egress(events: &mut drydock::api::ObservationStream) -> (bool, Option<ExposureError>, bool) {
     use futures::StreamExt;

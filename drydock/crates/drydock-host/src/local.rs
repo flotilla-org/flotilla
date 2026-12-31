@@ -52,6 +52,9 @@ struct Settings {
     root: Option<PathBuf>,
     /// The `drydock-agent` to run, instead of the installed build.
     agent: Option<PathBuf>,
+    /// A directory on a small tmpfs, where each vessel's agent is given one of
+    /// its own for the system's writes. Without it a vessel has none.
+    reserved_root: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -61,7 +64,7 @@ impl Module for LocalModule {
     }
     async fn configure(&self, name: &str, c: &ProviderConfiguration, _http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
         let settings: Settings = serde_json::from_value(serde_json::to_value(&c.settings).expect("settings map"))
-            .map_err(|e| refused(format!("invalid local settings (optional `root` and `agent` paths): {e}")))?;
+            .map_err(|e| refused(format!("invalid local settings (optional `root`, `agent` and `reserved_root` paths): {e}")))?;
         let root = match settings.root {
             Some(root) => root,
             None => default_root()?,
@@ -69,7 +72,11 @@ impl Module for LocalModule {
         if !root.is_absolute() {
             return Err(refused("local root must be an absolute path"));
         }
-        Ok(Arc::new(Vessels::new(name, Local { root, agent: settings.agent, journalctl: self.journalctl.clone() })))
+        if settings.reserved_root.as_ref().is_some_and(|reserved| !reserved.is_absolute()) {
+            return Err(refused("local reserved_root must be an absolute path"));
+        }
+        let (agent, reserved_root) = (settings.agent, settings.reserved_root);
+        Ok(Arc::new(Vessels::new(name, Local { root, agent, reserved_root, journalctl: self.journalctl.clone() })))
     }
 }
 
@@ -92,12 +99,16 @@ fn agent_build(configured: Option<&Path>) -> std::result::Result<PathBuf, String
 struct Local {
     root: PathBuf,
     agent: Option<PathBuf>,
+    reserved_root: Option<PathBuf>,
     journalctl: Option<PathBuf>,
 }
 
 impl Local {
     fn dir(&self, id: &str) -> PathBuf {
         self.root.join(id)
+    }
+    fn reserved(&self, id: &str) -> Option<PathBuf> {
+        self.reserved_root.as_ref().map(|root| root.join(id))
     }
     fn socket(&self, id: &str) -> PathBuf {
         self.dir(id).join(SOCKET)
@@ -205,6 +216,10 @@ impl Machine for Local {
         // A socket left by a dead agent would only be unlinked by the new one after a probe.
         let _ = tokio::fs::remove_file(&socket).await;
         let mut command = tokio::process::Command::new(dir.join(AGENT));
+        // The agent makes the directory, and refuses one that is no space of its own.
+        if let Some(reserved) = self.reserved(id) {
+            command.arg("--reserved").arg(reserved);
+        }
         command
             .arg("--socket")
             .arg(&socket)
@@ -274,6 +289,12 @@ impl Machine for Local {
         tokio::task::spawn_blocking(move || owner_writable(&writable))
             .await
             .map_err(|e| internal(format!("make environment directory writable: {e}")))?;
+        if let Some(gone) = self.reserved(id) {
+            match tokio::fs::remove_dir_all(gone).await {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(unavailable(format!("remove reserved directory: {e}"))),
+                _ => {}
+            }
+        }
         match tokio::fs::remove_dir_all(&dir).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -506,7 +527,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("agent");
         std::fs::write(&agent, "#!/bin/sh\nhead -c 9000 /dev/zero | tr '\\0' x\necho 'the token file is missing' >&2\nexit 1\n").unwrap();
-        let machine = || Local { root: dir.path().join("vessels"), agent: Some(agent.clone()), journalctl: None };
+        let machine = || Local { root: dir.path().join("vessels"), agent: Some(agent.clone()), reserved_root: None, journalctl: None };
         let id = vessels::environment_id("local", "failing");
         let record = serde_json::from_str("{}").unwrap();
         machine().create(&id, &record, &Credentials::default()).await.unwrap();

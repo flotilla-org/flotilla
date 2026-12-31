@@ -99,7 +99,7 @@ impl Harness {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let text = format!(
-            "[providers.{PROVIDER}]\nmodule='reference'\ncredential={{env='PATH'}}\nimage='image@sha256:{}'\n\
+            "[providers.{PROVIDER}]\nmodule='reference'\ncredential={{env='PATH'}}\nimage='image@sha256:{}'\ndisk_low={{percent=20, free='1MiB'}}\n\
              settings={{agent=true, poll_interval_ms=10, reach={{kind='ssh', endpoint='gateway.test:22', user='minted', host_key='ssh-ed25519 AAAA'}}}}\n\
              [providers.{PLAIN}]\nmodule='reference'\ncredential={{env='PATH'}}\nimage='image@sha256:{}'\nsettings={{poll_interval_ms=10}}\n",
             "a".repeat(64),
@@ -145,6 +145,72 @@ impl Harness {
     async fn events(&self) -> drydock::api::ObservationStream {
         ProviderApi::observe(&self.api, None).await.unwrap()
     }
+}
+
+/// The next event on the stream of the filesystem at `path`.
+async fn next_disk(events: &mut drydock::api::ObservationStream, path: &Path) -> Filesystem {
+    use futures::StreamExt;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let ObserveRecord::Event { event } = events.next().await.unwrap().unwrap()
+                && let EventKind::DiskSpace { filesystem } = event.event
+                && Path::new(&filesystem.path) == path
+            {
+                return filesystem;
+            }
+        }
+    })
+    .await
+    .expect("a disk event")
+}
+
+// The room on a connected vessel's filesystems is read with the environment,
+// and each crossing of the instance's threshold is one event: a new
+// connection to a vessel still low tells nothing again, and a size nobody
+// can read is absent. Without a connection nothing is stated.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vessels_disk_is_read_with_it_and_warns_before_it_is_full() {
+    const MIB: u64 = 1 << 20;
+    let mut h = Harness::start().await;
+    let vessel = h.path("vessel");
+    let disk = drydock_agent::StandInDisk::new(&vessel, 100 * MIB);
+    assert_eq!(h.api.inspect(PROVIDER, &h.id).await.unwrap().disk, None, "no connection is held yet");
+    let mut events = h.events().await;
+    let target = InwardRequest { target: InwardTarget::Unix("/nonexistent".into()) };
+    h.api.put_inward(PROVIDER, &h.id, "crew", &target).await.unwrap();
+
+    let stated = async |h: &Harness| -> Option<Filesystem> {
+        let report = h.api.inspect(PROVIDER, &h.id).await.unwrap().disk?;
+        assert!(report.reserved.is_some_and(|reserved| reserved.path.is_none() && reserved.reason.is_some()));
+        report.filesystems.into_iter().find(|f| Path::new(&f.path) == vessel)
+    };
+    eventually(async || stated(&h).await.is_some_and(|f| f.low == Some(false))).await;
+    let row = stated(&h).await.unwrap();
+    assert_eq!((row.size_bytes, row.low_below_bytes), (Some(100 * MIB), Some(20 * MIB)), "the instance's threshold is used");
+    let listed = h.api.list(PROVIDER).await.unwrap();
+    assert!(listed.iter().any(|row| row.id == h.id && row.disk.is_some()));
+
+    disk.fill(85 * MIB).unwrap();
+    let low = next_disk(&mut events, &vessel).await;
+    assert_eq!((low.low, low.free_bytes), (Some(true), Some(15 * MIB)));
+    assert!(low.holds.contains(&Holding::AgentState));
+
+    // Another agent process tells of the low disk again, to drydock alone.
+    h.gateway.restart().unwrap();
+    disk.set_readable(false);
+    eventually(async || stated(&h).await.is_some_and(|f| f.error.is_some())).await;
+    let unknown = stated(&h).await.unwrap();
+    assert_eq!((unknown.size_bytes, unknown.used_bytes, unknown.free_bytes, unknown.low), (None, None, None, None));
+    disk.set_readable(true);
+    eventually(async || stated(&h).await.is_some_and(|f| f.low == Some(true))).await;
+    disk.empty(50 * MIB);
+    assert_eq!(next_disk(&mut events, &vessel).await.low, Some(false), "nothing was told between");
+
+    // A drydock that starts anew has no memory of it, and learns it again.
+    h.restart_daemon().await;
+    eventually(async || stated(&h).await.is_some()).await;
+    h.gateway.stop();
+    eventually(async || stated(&h).await.is_none()).await;
 }
 
 /// The next exposure event on the stream.

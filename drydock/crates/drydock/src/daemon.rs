@@ -621,6 +621,16 @@ impl Daemon {
         }
     }
     /// What the provider's host declares, or why there is no declaration.
+    /// What the agents of `provider`'s vessels are to watch their disks for.
+    pub(crate) fn disk_watch(&self, provider: &str) -> DiskWatch {
+        let root = self.declared(provider, &self.statuses()).capabilities.workspace_root;
+        let low = self.config.providers.get(provider).map(|p| p.disk_low.clone()).unwrap_or_default();
+        DiskWatch {
+            workspace: Some(root).filter(|root| root.starts_with('/')),
+            low_percent: low.percent,
+            low_bytes: low.free.and_then(|free| free.bytes().ok()),
+        }
+    }
     fn declared(&self, name: &str, statuses: &[crate::HostStatus]) -> ProviderDeclaration {
         let carrier = self.carrier(name);
         let carriage = carrier.as_ref().and_then(|c| c.carriage.clone());
@@ -1129,7 +1139,7 @@ impl ProviderApi for Daemon {
             Some(_) => self.runtime(p)?.list(p).await?,
             None => self.cache(p).await?.list(p).await?,
         };
-        Ok(rows.into_iter().map(|row| self.with_devices(p, row)).collect())
+        Ok(rows.into_iter().map(|row| self.stated(p, row)).collect())
     }
     async fn inspect(&self, p: &str, id: &str) -> Result<Environment, Error> {
         let row = match self.credential {
@@ -1524,6 +1534,7 @@ mod tests {
             mounts: None,
             image_user: None,
             devices: vec![],
+            disk: None,
         };
         assert_eq!(vessel_platform(None, &environment, std::slice::from_ref(&amd)), Some(amd.clone()));
         assert_eq!(vessel_platform(None, &environment, &[amd.clone(), arm.clone()]), None);

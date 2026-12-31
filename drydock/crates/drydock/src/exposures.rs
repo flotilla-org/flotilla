@@ -13,6 +13,9 @@
 //! the vessel's connections and the supervisor splices each to the caller's
 //! proxy. The proxy's client credential lives only in this process's memory
 //! and in a file in the vessel only the agent can read.
+//!
+//! While it is connected it also keeps what the agent says of the room on the
+//! vessel's filesystems, in memory alone, and tells of each that becomes low.
 use crate::{api::ProviderApi, client::Error, daemon::Daemon};
 use drydock_agent::{Endpoint, Exec, FileOptions, InwardForward, OutwardForward};
 use drydock_protocol::*;
@@ -36,7 +39,8 @@ pub struct GuestLayout {
     pub hosts: PathBuf,
     /// The vessel directory for the Unix listeners behind guest names.
     pub sockets: PathBuf,
-    /// The file holding egress capture's proxy credential, in a directory
+    /// The file holding egress capture's proxy credential, where the agent
+    /// reports no space reserved for the system's writes: in a directory
     /// only the agent's user can enter: the agent's socket directory, which
     /// the agent makes mode 0700 when it starts. drydock never creates it.
     pub authorization: PathBuf,
@@ -205,6 +209,11 @@ impl Exposures {
                 Err(error) => eprintln!("unreadable exposures record {}: {error}", file.display()),
             }
         }
+    }
+
+    /// The room on a vessel's filesystems, while its agent is connected.
+    pub(crate) fn disk(&self, provider: &str, id: &str) -> Option<DiskReport> {
+        self.find(provider, id)?.disk.lock().unwrap().clone()
     }
 
     fn find(&self, provider: &str, id: &str) -> Option<Arc<Vessel>> {
@@ -552,6 +561,8 @@ struct Vessel {
     local: PathBuf,
     state: tokio::sync::Mutex<State>,
     agent: watch::Sender<Option<Arc<drydock_agent::Client>>>,
+    /// The room on its filesystems, as the connected agent last said.
+    disk: Mutex<Option<DiskReport>>,
     poke: Notify,
     task: Mutex<Option<tokio::task::AbortHandle>>,
 }
@@ -627,6 +638,7 @@ impl Vessel {
                 egress: EgressState::default(),
             }),
             agent: watch::channel(None).0,
+            disk: Mutex::default(),
             poke: Notify::new(),
             task: Mutex::new(None),
         });
@@ -803,6 +815,41 @@ impl Vessel {
     fn disconnect(&self, state: &mut State) {
         state.connected = None;
         self.agent.send_replace(None);
+        *self.disk.lock().unwrap() = None;
+    }
+
+    /// Keep what the agent says of its filesystems, telling of each that is
+    /// low now and was not when last known, or the other way round.
+    async fn read_disk(&self, shared: &Shared, client: &drydock_agent::Client, reading: &mut DiskReading) {
+        if !client.hello().features.iter().any(|feature| feature == "disk") {
+            return;
+        }
+        let boot = &client.hello().boot_id;
+        let asked = async {
+            if reading.watched.as_ref() == Some(boot) {
+                return client.disk().await;
+            }
+            let watch = shared.daemon().map(|daemon| daemon.disk_watch(&self.provider)).unwrap_or_default();
+            client.watch_disk(&watch).await
+        };
+        let report = match tokio::time::timeout(shared.timing.connect, asked).await {
+            Ok(Ok(report)) => report,
+            Ok(Err(error)) => return tracing::warn!(%error, provider = %self.provider, id = %self.id, "the vessel's disks were not read"),
+            Err(_) => return tracing::warn!(provider = %self.provider, id = %self.id, "the vessel's disks were not read in time"),
+        };
+        reading.watched = Some(boot.clone());
+        for filesystem in &report.filesystems {
+            // One the agent can't read is as it was.
+            let Some(low) = filesystem.low else { continue };
+            if reading.low.insert(filesystem.path.clone(), low).unwrap_or(false) != low {
+                self.send(shared, EventKind::DiskSpace { filesystem: filesystem.clone() });
+            }
+        }
+        // Not kept for a connection that ended meanwhile.
+        let agent = self.agent.borrow();
+        if agent.as_ref().is_some_and(|current| std::ptr::eq(&**current, client)) {
+            *self.disk.lock().unwrap() = Some(report);
+        }
     }
 
     /// Set one exposure up within a request, as the supervisor would: on the
@@ -952,6 +999,15 @@ impl Vessel {
     }
 }
 
+/// What the supervisor knows of the vessel's disks between readings.
+#[derive(Default)]
+struct DiskReading {
+    /// The agent process that was told what to watch.
+    watched: Option<String>,
+    /// Whether each filesystem was low when last known, by path.
+    low: BTreeMap<String, bool>,
+}
+
 /// What a reconcile found.
 #[derive(PartialEq, Clone, Copy)]
 enum Outcome {
@@ -974,6 +1030,7 @@ impl Outcome {
 
 /// Re-establish the vessel's exposures whenever they need it, until it is forgotten.
 async fn supervise(vessel: Weak<Vessel>, shared: Arc<Shared>) {
+    let mut disk = DiskReading::default();
     loop {
         let Some(current) = vessel.upgrade() else { return };
         let outcome = {
@@ -992,17 +1049,36 @@ async fn supervise(vessel: Weak<Vessel>, shared: Arc<Shared>) {
         // The agent's connection ending is how a new agent process is noticed
         // (its hello brings a new boot ID), so its exposures and capture are
         // put again at once.
-        let connected = current.state.lock().await.connected.clone();
-        let closed = async {
-            match &connected {
-                Some(client) => client.closed().await,
-                None => std::future::pending().await,
+        let mut agent = current.agent.subscribe();
+        let wait = tokio::time::sleep(wait);
+        tokio::pin!(wait);
+        loop {
+            // A request may connect while this waits, so the connection is
+            // read anew each time.
+            let connected = agent.borrow_and_update().clone();
+            let closed = async {
+                match &connected {
+                    Some(client) => client.closed().await,
+                    None => std::future::pending().await,
+                }
+            };
+            // Given up for whatever else comes: the next pass reads anew.
+            let crossed = async {
+                let Some(client) = &connected else { return std::future::pending().await };
+                // Taken before the reading, so that no crossing falls between.
+                let mut crossings = client.disk_crossings();
+                current.read_disk(&shared, client, &mut disk).await;
+                if crossings.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                _ = current.poke.notified() => break,
+                _ = &mut wait => break,
+                _ = closed => break,
+                _ = crossed => {}
+                _ = agent.changed() => {}
             }
-        };
-        tokio::select! {
-            _ = current.poke.notified() => {}
-            _ = tokio::time::sleep(wait) => {}
-            _ = closed => {}
         }
     }
 }
@@ -1083,18 +1159,28 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
     // Left registered if what follows fails: the agent only uses it once
     // configured, and the next pass registers it again.
     client.register_shared_host_endpoint(EGRESS_ID.into(), upstream).map_err(agent_failure)?;
+    let reserved = reserved_authorization(client).await.map_err(agent_failure)?;
+    // Without the credential, whichever file an earlier drydock wrote.
+    let authorization = match &reserved {
+        Some(path) if secret.is_some() || client.stat(path).await.is_ok() => path,
+        _ => &guest.authorization,
+    };
     if let Some(secret) = secret {
         // No parents: the directory is the agent's private one, which a
         // directory made here (mode 0755) would not be.
         let options = FileOptions { mode: Some(0o600), ..FileOptions::default() };
         client
-            .write_bytes(&guest.authorization, secret.expose().to_owned(), &options)
+            .write_bytes(authorization, secret.expose().to_owned(), &options)
             .await
             .map_err(agent_failure)
             .map_err(|e| error(e.code, format!("write the proxy credential: {}", e.reason)))?;
+        if authorization != &guest.authorization {
+            // One written before there was reserved space.
+            remove_if_there(client, &guest.authorization).await.map_err(agent_failure)?;
+        }
     }
     let part = drydock_agent::EgressConfiguration {
-        egress: Some(drydock_agent::Egress { upstream: EGRESS_ID.into(), authorization: Some(guest.authorization.clone()) }),
+        egress: Some(drydock_agent::Egress { upstream: EGRESS_ID.into(), authorization: Some(authorization.clone()) }),
         ca: entry.ca_pem.clone(),
     };
     client.configure_egress(&part).await.map_err(agent_failure).map_err(|e| match secret {
@@ -1109,10 +1195,25 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
 async fn release(client: &drydock_agent::Client, guest: &GuestLayout) -> io::Result<()> {
     client.configure_egress(&drydock_agent::EgressConfiguration::default()).await?;
     client.release_host_endpoint(EGRESS_ID);
-    match client.remove(&guest.authorization, false).await {
+    if let Some(reserved) = reserved_authorization(client).await? {
+        remove_if_there(client, &reserved).await?;
+    }
+    remove_if_there(client, &guest.authorization).await
+}
+async fn remove_if_there(client: &drydock_agent::Client, path: &Path) -> io::Result<()> {
+    match client.remove(path, false).await {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+/// The credential's file in the space the agent reserves for the system's
+/// writes, which a full disk does not refuse, if the vessel has any.
+async fn reserved_authorization(client: &drydock_agent::Client) -> io::Result<Option<PathBuf>> {
+    if !client.hello().features.iter().any(|feature| feature == "disk") {
+        return Ok(None);
+    }
+    let reserved = client.disk().await?.reserved.and_then(|reserved| reserved.path);
+    Ok(reserved.map(|path| Path::new(&path).join(drydock_agent::RESERVED_AGENT_DIRECTORY).join("proxy-authorization")))
 }
 
 /// Remove forwards an earlier drydock left for exposures that no longer exist.

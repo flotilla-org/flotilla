@@ -36,6 +36,8 @@ pub struct Gateway {
     platform: Platform,
     /// The agent's own environment, where it is not this test's.
     environment: Option<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
+    /// The space its agent keeps for the system's writes.
+    reserved: Mutex<Option<PathBuf>>,
     dials: AtomicUsize,
     agent: Mutex<Option<JoinHandle<()>>>,
     /// Bumped when the agent dies, cutting every connection it served.
@@ -88,6 +90,7 @@ impl Gateway {
             fingerprint: format!("{:x}", Sha256::digest(build)),
             platform,
             environment,
+            reserved: Mutex::default(),
             dials: AtomicUsize::new(0),
             agent: Mutex::default(),
             cut: tokio::sync::watch::channel(0).0,
@@ -99,6 +102,14 @@ impl Gateway {
         }
         gateway.restart()?;
         Ok(gateway)
+    }
+
+    /// Restart the agent with `directory` for the system's own writes. It is
+    /// used only while a [`drydock_agent::StandInDisk`] there sets it apart
+    /// from the vessel's other disks.
+    pub fn reserve(&self, directory: &Path) -> io::Result<()> {
+        *self.reserved.lock().unwrap() = Some(directory.to_owned());
+        self.restart()
     }
 
     /// The agent dies, closing every connection; its socket refuses new ones.
@@ -121,7 +132,11 @@ impl Gateway {
         let mut agent = drydock_agent::Agent::new(listener, self.fingerprint.clone(), self.executable.clone())
             .with_platform(self.platform.clone())
             .with_capture_system(self.nft.clone(), self.agent_socket.with_file_name("ca.pem"))
-            .with_capture_ports(self.ports);
+            .with_capture_ports(self.ports)
+            .with_disk_period(std::time::Duration::from_millis(50));
+        if let Some(reserved) = self.reserved.lock().unwrap().clone() {
+            agent = agent.with_reserved(Ok(reserved));
+        }
         if let Some(environment) = &self.environment {
             agent = agent.with_environment(environment.iter().cloned());
         }

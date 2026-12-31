@@ -393,6 +393,7 @@ impl Provider for Reference {
             mounts: None,
             image_user: self.settings.image_user.clone(),
             devices: r.devices.into_iter().map(|d| GivenDevice { name: d.name, memory_bytes: d.memory_bytes, limited: false }).collect(),
+            disk: None,
         };
         state.running_since.insert(s.id.clone(), chrono::Utc::now());
         state.environments.insert(s.id.clone(), s.clone());

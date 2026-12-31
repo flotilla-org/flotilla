@@ -204,6 +204,8 @@ refused. Forward IDs are one percent-encoded route segment.
 | PUT | `/processes/{id}/stdin` | Stream the body to stdin, then close it |
 | POST | `/processes/{id}/signals` | `{ "signal": N }` to the process group |
 | GET | `/activity` | The latest sample of process activity, as `Activity` |
+| GET | `/disk` | The room on the vessel's filesystems, as `DiskReport`: size, used and free bytes, and the space reserved for the system's own writes |
+| PUT | `/disk/watch` | `DiskWatch { workspace, low_percent, low_bytes }`: where the vessel's work is and when space is low; answers with a new `DiskReport` |
 | GET | `/devices` | The graphics cards the vessel sees, as `Device`s: each one's memory, and whether the vessel's control group limits its use |
 | GET | `/services` | Every service the agent has a record of, as `ServiceInfo` |
 | GET / PUT / DELETE | `/services/{name}` | `ServiceInfo` / start a `Service` unless it already runs (201 or 200) / stop it and forget it |
@@ -544,7 +546,10 @@ vessel's root. That may be tmpfs: an `ssh_host` vessel lives under
 `$XDG_RUNTIME_DIR`, so its logs use memory, bounded by rotation at about
 128 MiB per service. Each
 service has a record there, `<name>.json`, holding its body, PID and the
-process's start time. The agent finds its services again from these records: a
+process's start time. Where the vessel has [reserved space](#reserved-space) the
+record is written there too, and read there first, so a service can be started,
+found and stopped while the disk is full; a copy the disk has no room for is
+removed, not left as it was. The agent finds its services again from these records: a
 record whose PID still names a process started at that time is running; any
 other has exited. So a record left by an earlier boot reads as exited, and a
 reused PID never passes for the service. An unreadable record is ignored with
@@ -612,6 +617,63 @@ Only Linux is observed, from `/proc`. Elsewhere, and on Linux whenever
 `/proc` does not show the agent itself, `observed` is false and `trees` is
 empty, which then says nothing about what runs.
 
+### Disk space
+
+`GET /disk` says how much room the filesystems that matter have: the root's,
+the workspace's and that of the agent's own state (its executable, store and
+service logs). The agent reads them with statvfs(2) every five seconds
+(`DISK_PERIOD`) and keeps the last reading in memory:
+
+```json
+{"read_at_ms": 1765400000000,
+ "filesystems": [{"path": "/", "holds": ["root", "workspace", "agent_state"],
+                  "size_bytes": 10737418240, "used_bytes": 9878424780,
+                  "free_bytes": 858993460, "low": true, "low_below_bytes": 1073741824}],
+ "reserved": {"path": "/run/drydock-reserved",
+              "size_bytes": 8388608, "used_bytes": 4096, "free_bytes": 8384512}}
+```
+
+A filesystem is there once, with everything it `holds`. `free_bytes` is what a
+user other than root can still write. A size that can't be read is absent, with
+the `error`, and never zero; `low` is then absent too. A filesystem whose
+server is away can hold a reading up, so an old `read_at_ms` says the report is
+stale.
+
+A filesystem is low when less is free than `low_percent` of its size or than
+`low_bytes`, whichever is more: 10 and 512 MiB unless `PUT /disk/watch` says
+otherwise, which it does until the agent process ends. `low_bytes` counts for at
+most half of a filesystem, so that a small one is not low when empty; both zero
+turn the warning off. The `workspace` is `/workspace` unless stated, and one not
+made yet is read where it would be. A low filesystem stays so until a tenth more
+than the threshold is free. Becoming low, and no longer being so, is a
+`disk_space` event with the filesystem as above; an agent that starts on a low
+one says so at once. A reading that fails is no crossing.
+
+#### Reserved space
+
+`reserved.path` is a directory on a small tmpfs apart from the disks above, for
+what must be written even when they are full. The agent looks for it when it
+starts, and the first of these it can use is the one:
+
+1. the directory `--reserved DIR` names, if that is given; then no other is tried.
+2. `/run/drydock-reserved`, for an agent that serves `/run/drydock/agent.sock`
+   and so has its vessel to itself: the tmpfs a provider mounted there, a
+   directory on `/run` where that is a tmpfs, or a tmpfs of 8 MiB that the agent
+   mounts, for which it needs `CAP_SYS_ADMIN`.
+3. `reserved` beside its socket, if that is on a tmpfs.
+
+A tmpfs that any user can write to, as `/dev/shm` is, is refused, and so is a
+directory on the filesystem of the root, workspace or agent state. With none,
+`path` is absent and `reason` says why. Only Linux has any.
+
+The directory is the agent's user's, and every user can enter it, so a client may
+put a file there for another user, unless it is beside the socket, whose directory
+is private. `agent/` in it (`RESERVED_AGENT_DIRECTORY`) is for the agent's user
+alone: it holds the service records and drydockd's proxy credential. The space is
+memory and is empty after a reboot. It is kept from builds by its size and
+permissions alone: a build that runs as the agent's user can fill it. The store,
+service logs, upgrades and the agent's executable do not fit and stay on disk.
+
 ### Configuration, forwards and restarts
 
 `Configuration` replaces egress, CA, enabled features and process environment
@@ -659,6 +721,7 @@ own `/v1/events` does. Events are tagged by `kind`:
 {"cursor":"<boot>:18","event":{"kind":"process_exited","id":"3-812","status":{"code":0,"signal":null,"timed_out":false}}}
 {"cursor":"<boot>:19","event":{"kind":"forward_failed","forward":"crew","reason":"connection 5 was not claimed within 30s"}}
 {"cursor":"<boot>:20","event":{"kind":"service_exited","name":"dockerd","pid":812,"status":null}}
+{"cursor":"<boot>:21","event":{"kind":"disk_space","filesystem":{"path":"/","holds":["root","workspace"],"free_bytes":858993460,"low":true,…}}}
 ```
 
 A cursor is `<boot_id>:<serial>`. `?since=` resumes after that event while
@@ -753,8 +816,10 @@ other types get NODATA. DNS-over-TCP is also captured. Existing TCP sessions
 survive lease expiry.
 
 `Egress.authorization` names a file holding the upstream's client credential
-as one `user:secret` line; drydockd puts it at `/run/drydock/proxy-authorization`
-(`AUTHORIZATION_PATH`), in the agent's private socket directory, mode 0600. The
+as one `user:secret` line; drydockd puts it at `agent/proxy-authorization` in the
+[reserved space](#reserved-space), or, in a vessel without any, at
+`/run/drydock/proxy-authorization` (`AUTHORIZATION_PATH`), in the agent's private
+socket directory, mode 0600. The
 agent reads it for every upstream CONNECT (so a replaced file applies to the
 next connection) and adds `Proxy-Authorization: Basic <base64(user:secret)>`:
 on captured connections, on its own fetches, and on the explicit proxy, where
@@ -931,7 +996,9 @@ reattach and bounded output (`tests/processes.rs`); services with unread
 output, log rotation, idempotent starts, stops escalating to SIGKILL, and
 status, stop and the exit event across a re-exec (`tests/services.rs`);
 CPU in the window for a busy tree and none for a sleeping one, and trees for a
-service and a detached process (`tests/activity.rs`); file operations, ranges,
+service and a detached process (`tests/activity.rs`); filesystem sizes, the
+low-space events, and writes to reserved space while the workspace is full, on
+stand-in disks that fill (`tests/disk.rs`); file operations, ranges,
 modes, digests, resumable uploads and tree unpacks (`tests/files.rs`);
 following a growing file from an offset to its replacement or truncation
 (`tests/follow.rs`);

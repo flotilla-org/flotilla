@@ -525,6 +525,10 @@ pub enum EventKind {
     Exposure {
         name: String,
     },
+    /// One this client does not read, such as `egress` and `disk_space`: the
+    /// stream goes on past it.
+    #[serde(other)]
+    Other,
 }
 
 /// The kind of a vessel's reach. Its endpoint and secret stay with drydock.

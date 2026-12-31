@@ -46,6 +46,9 @@ struct Live {
 
 pub(crate) struct Services {
     dir: PathBuf,
+    /// Where records are kept first, if there is space the services can't
+    /// fill. It may be gone after a reboot, so `dir` has them too.
+    pub(crate) reserved: Option<PathBuf>,
     events: Arc<crate::events::Events>,
     /// Starts, stops and rotations of one name never interleave.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -55,31 +58,39 @@ pub(crate) struct Services {
 }
 impl Services {
     pub(crate) fn new(dir: PathBuf, events: Arc<crate::events::Events>) -> Self {
-        Self { dir, events, locks: Mutex::default(), exits: Arc::default(), inherited: None }
+        Self { dir, reserved: None, events, locks: Mutex::default(), exits: Arc::default(), inherited: None }
     }
     fn lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks.lock().unwrap().entry(name.to_owned()).or_default().clone()
     }
-    fn record_path(&self, name: &str) -> PathBuf {
-        self.dir.join(format!("{name}.json"))
+    /// Where a record is kept, the copy to believe first.
+    fn records(&self, name: &str) -> Vec<PathBuf> {
+        self.reserved.iter().chain([&self.dir]).map(|dir| dir.join(format!("{name}.json"))).collect()
+    }
+    /// Write every copy that can be written; one is enough. A copy that can't
+    /// be written goes, for it is of an earlier service.
+    fn write_record(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if let Some(reserved) = &self.reserved {
+            crate::socket::private_directory(reserved)?;
+        }
+        let (mut written, mut failure) = (false, None);
+        for path in self.records(name) {
+            match crate::durable::replace(&path, bytes, 0o600) {
+                Ok(()) => written = true,
+                Err(error) => {
+                    tracing::warn!(%error, service = name, path = %path.display(), "a service record was not written");
+                    let _ = std::fs::remove_file(&path);
+                    failure = Some(error);
+                }
+            }
+        }
+        if written { Ok(()) } else { Err(failure.expect("a record has a place")) }
     }
     fn log_path(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.log"))
     }
     fn record(&self, name: &str) -> Result<Option<Record>, AgentError> {
-        match std::fs::read(self.record_path(name)) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(record) => Ok(Some(record)),
-                // Records are replaced atomically, so this is damage from outside.
-                // Read as absent, the next start replaces it.
-                Err(error) => {
-                    tracing::warn!(%error, service = name, "ignoring an unreadable service record");
-                    Ok(None)
-                }
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(AgentError::io("service.record", name, error)),
-        }
+        read_record(&self.records(name), name)
     }
     fn running(record: &Record) -> bool {
         live(record.pid).is_some_and(|live| live.started == record.started)
@@ -111,16 +122,19 @@ impl Services {
         Ok(self.info(name, &record))
     }
     pub(crate) fn list(&self) -> Result<Vec<ServiceInfo>, AgentError> {
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(AgentError::io("service.list", self.dir.display(), error)),
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|entry| entry.ok()?.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
-            .filter(|name| check_name(name).is_ok())
-            .collect();
-        names.sort();
+        let mut names = std::collections::BTreeSet::new();
+        for dir in self.reserved.iter().chain([&self.dir]) {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(AgentError::io("service.list", dir.display(), error)),
+            };
+            names.extend(
+                entries
+                    .filter_map(|entry| entry.ok()?.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
+                    .filter(|name| check_name(name).is_ok()),
+            );
+        }
         Ok(names.iter().filter_map(|name| Some(self.info(name, &self.record(name).ok()??))).collect())
     }
     /// Start the service unless it already runs from the same request.
@@ -205,9 +219,7 @@ impl Services {
         // A service that has already exited has no start time: recorded as 0,
         // no live process matches it.
         let record = Record { service, pid, started: live(pid).map_or(0, |live| live.started) };
-        let written = serde_json::to_vec(&record)
-            .map_err(io::Error::other)
-            .and_then(|bytes| crate::durable::replace(&self.record_path(name), &bytes, 0o600));
+        let written = serde_json::to_vec(&record).map_err(io::Error::other).and_then(|bytes| self.write_record(name, &bytes));
         if let Err(error) = written {
             // Unrecorded, it could never be found or stopped again.
             let _ = rustix::process::Pid::from_raw(pid as i32)
@@ -262,7 +274,12 @@ impl Services {
         if info.state == ServiceState::Running {
             return Err(AgentError::new("service.stop", name, ErrorKind::TimedOut, "the service outlived SIGKILL"));
         }
-        std::fs::remove_file(self.record_path(name)).map_err(|e| AgentError::io("service.stop", name, e))?;
+        for path in self.records(name) {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(AgentError::io("service.stop", name, error)),
+                _ => {}
+            }
+        }
         self.exits.lock().unwrap().remove(&record.pid);
         Ok(info)
     }
@@ -298,12 +315,12 @@ impl Services {
                 // the AsyncFd owns this one (as in process.rs).
                 #[allow(deprecated)]
                 let Ok(pidfd) = tokio::io::unix::AsyncFd::with_interest(pidfd, tokio::io::Interest::READABLE) else { continue };
-                let (exits, events, record) = (self.exits.clone(), self.events.clone(), self.record_path(&info.name));
+                let (exits, events, record) = (self.exits.clone(), self.events.clone(), self.records(&info.name));
                 tokio::spawn(async move {
                     let _ = pidfd.readable().await;
                     // A service already stopped and forgotten, or started again,
                     // leaves nothing to record.
-                    let current = std::fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
+                    let current = read_record(&record, &info.name).ok().flatten();
                     if current.is_some_and(|current| current.pid == info.pid) {
                         exits.lock().unwrap().insert(info.pid, Exit::Seen(None));
                     }
@@ -336,6 +353,22 @@ impl Services {
             }
         }
     }
+}
+/// The first readable record at `paths`.
+fn read_record(paths: &[PathBuf], name: &str) -> Result<Option<Record>, AgentError> {
+    for path in paths {
+        match std::fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(record) => return Ok(Some(record)),
+                // Records are replaced atomically, so this is damage from outside.
+                // Read as absent, the next start replaces it.
+                Err(error) => tracing::warn!(%error, service = name, "ignoring an unreadable service record"),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(AgentError::io("service.record", name, error)),
+        }
+    }
+    Ok(None)
 }
 fn full(log: &Path) -> bool {
     std::fs::metadata(log).is_ok_and(|m| m.len() > LOG_LIMIT)

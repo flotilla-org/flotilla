@@ -32,8 +32,13 @@ impl Daemon {
             (device.memory_bytes, device.limits) = (read.memory_bytes, read.limits);
         }
     }
+    /// `row` with what drydockd holds in memory of its vessel.
+    pub(super) fn stated(&self, provider: &str, row: Environment) -> Environment {
+        let disk = self.exposures.disk(provider, &row.id);
+        Environment { disk, ..self.with_devices(provider, row) }
+    }
     /// `row`, saying whether its vessel was limited when it looked.
-    pub(super) fn with_devices(&self, provider: &str, mut row: Environment) -> Environment {
+    fn with_devices(&self, provider: &str, mut row: Environment) -> Environment {
         if !row.devices.is_empty() {
             let learned = self.machines.devices.lock().unwrap();
             let limited = learned.vessels.get(&(provider.to_owned(), row.id.clone())).copied().unwrap_or_default();
@@ -162,7 +167,7 @@ impl Daemon {
     pub(super) async fn seen(&self, provider: &str, row: Environment) -> Environment {
         let read = self.machines.devices.lock().unwrap().vessels.contains_key(&(provider.to_owned(), row.id.clone()));
         if row.devices.is_empty() || read || row.state != Observation::Running {
-            return self.with_devices(provider, row);
+            return self.stated(provider, row);
         }
         match self.ask_devices(provider, &row).await {
             Ok(devices) => self.learn(provider, &row, &devices),
@@ -171,7 +176,7 @@ impl Daemon {
                 self.learn(provider, &row, &[]);
             }
         }
-        self.with_devices(provider, row)
+        self.stated(provider, row)
     }
     async fn ask_devices(&self, provider: &str, row: &Environment) -> Result<Vec<drydock_agent::Device>, Error> {
         let own = Self::from_inner(self.inner.clone());

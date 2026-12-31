@@ -47,7 +47,7 @@ url = {workspace = true}
 webpki-root-certs = {workspace = true}
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = {workspace = true, features = ["param", "thread", "time"]}
+rustix = {workspace = true, features = ["mount", "param", "thread", "time"]}
 tokio-vsock = {workspace = true}
 
 [target.'cfg(target_os = "macos")'.dependencies]
