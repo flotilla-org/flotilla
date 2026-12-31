@@ -26,7 +26,7 @@ use flotilla_state_machines::{
 
 use super::{
     attention::{convoy_of, Attention, Cause, Read},
-    keyed_reads::HeldConvoy,
+    keyed_reads::{party_called, HeldConvoy},
     moot,
     roles::FleetRoles,
     sweep::already_ended,
@@ -350,19 +350,10 @@ impl MessagePrimitives {
         Ok((Attention { cause, reason: attention.told(Some(&convoy.convoy.launch)) }, inbox))
     }
 
-    /// What a person calls the party at `address`: a convoy's crew by [`ConvoyRecord::crew_called`],
-    /// any other by its role.
-    ///
-    /// [`ConvoyRecord::crew_called`]: flotilla_resources::convoy_records::ConvoyRecord::crew_called
+    /// [`party_called`], read off the async workers.
     pub(crate) async fn party_called(&self, address: &Address) -> Result<String, String> {
-        let Some(at) = convoy_of(address) else { return Ok(address.name().to_owned()) };
-        let held = self.keyed_reads().convoy(&self.convoy_record(&at).await?).await?;
-        Ok(match held {
-            Some(held) if address.kind() == Kind::Convoy => held.convoy.launch.called(),
-            Some(held) => held.convoy.launch.crew_called(address.name()),
-            // Its record is gone: nothing says what it was called.
-            None => format!("{} in a convoy no longer held here", address.name()),
-        })
+        let address = address.clone();
+        self.keyed_reads().blocking(move |reads| party_called(reads, &address)).await
     }
 
     /// Convoy `name` as this home reads it, and its address at that revision.

@@ -50,7 +50,8 @@ def main():
     if args.mode == "hold":
         assert len(holds) == 1, "expected one exercised hold"
         signals = [row for row in snapshots["message"] if row["sender"].endswith("/role:turn-rules")
-                   and row["body"].get("tx", "").startswith(f"Automatic turn delivery is held for {args.convoy}/")]
+                   and row["body"].get("tx", "").startswith("Automatic messages to ")
+                   and f" in convoy {args.convoy}." in row["body"]["tx"]]
         assert len(signals) == 1, "expected one supervisor signal"
         assert signals[0]["relation"] == "System"
         assert signals[0]["expectation"] == "Nothing"

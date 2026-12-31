@@ -28,7 +28,7 @@ use flotilla_engine_store::{
 use flotilla_protocol::table::Row;
 use flotilla_resources::{
     convoy::engine::{convoy_records, launch_address},
-    convoy_records::{called, crew_called, ConvoyMemory},
+    convoy_records::{called, ConvoyMemory},
     engine_records::UnloggedRead,
     lifecycle_reads::LifecycleReads,
 };
@@ -267,11 +267,6 @@ impl Launch {
     /// What people call it ([`called`]).
     fn called(&self) -> Option<&str> {
         called(self.title.as_deref(), self.role.as_deref())
-    }
-
-    /// What a sentence to a person calls its crew member `role`.
-    pub(crate) fn crew_called(&self, role: &str) -> Option<String> {
-        self.called().map(|convoy| crew_called(convoy, role, self.seats))
     }
 }
 

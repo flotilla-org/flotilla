@@ -31,7 +31,9 @@ pub(crate) fn escalates(body: &str) -> bool {
 
 /// Why the crew stopped, of the `body` of a message about a stall.
 pub(crate) fn stop(body: &str) -> Stop<'_> {
-    let body = attentions::reason_of(body.trim_start()).trim_start();
+    let body = body.trim_start();
+    // An escalation's first line may be its supervisor's words.
+    let body = if escalates(body) { body } else { attentions::reason_of(body).trim_start() };
     let reason = match body.strip_prefix("Escalated by ").and_then(|by| by.split_once(": ")) {
         Some((_, message)) if !message.trim_start().starts_with(REQUEST) => return Stop::Said(first(message)),
         _ if escalates(body) => evidence(body).unwrap_or(body),
@@ -111,5 +113,8 @@ mod tests {
         let escalated =
             format!("Escalated by project:flotilla/role:governor: Rebase or drop it?\nI can't tell.\n\n{}", request("idle", ""));
         assert_eq!(stop(&escalated), Stop::Said("Rebase or drop it?"));
+        let escalated = format!("Escalated by project:flotilla/role:governor: The migration failed\n\n{}", request("idle", ""));
+        assert_eq!(stop(&escalated), Stop::Said("The migration failed"));
+        assert_eq!(stop(&format!("coder in Fix the parser stopped and needs you\n\n{escalated}")), Stop::Said("The migration failed"));
     }
 }

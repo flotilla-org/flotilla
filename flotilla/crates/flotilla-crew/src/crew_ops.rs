@@ -2625,7 +2625,7 @@ impl CrewService {
             return reason;
         }
         let to = self.convoy(&request.convoy).map(|convoy| convoy.launch.crew_called(&request.role));
-        let to = to.unwrap_or_else(|_| format!("{} in a convoy no longer held here", request.role));
+        let to = to.unwrap_or_else(|_| format!("{} in a convoy that can't be read here", request.role));
         let evidence = format!("A message to {to} cannot be delivered.\n\nIts `{}` turn: {reason}", request.source);
         if let Party::Seat { convoy, role, .. } = &request.sender {
             match self.stall_sender_seat(&request.namespace, convoy, role, &evidence).await {
