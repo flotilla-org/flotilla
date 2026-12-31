@@ -18,6 +18,7 @@ use conversation_events::{
     ToolKind, ToolStatus, Truncated, ANSI, COMPACTION, DIFF, PLAIN, STATUS, STATUS_IDLE, STATUS_RUNNING,
 };
 use flotilla_agent_connector::{shorten, Conversation, Start, ThreadId, Translate, OUTPUT_CAP};
+use rigging_alloc::held::HeapBytes;
 use serde::{
     de::{MapAccess, Visitor},
     Deserialize, Deserializer,
@@ -183,6 +184,13 @@ impl Translate for Thread {
         self.finish_run();
         self.status(false);
         std::mem::take(&mut self.events)
+    }
+
+    /// But for a compaction's boundary, held for one line.
+    fn held(&self) -> usize {
+        let run = if let Run::Open(run) = &self.run { run.capacity() } else { 0 };
+        let seen = self.calls.heap_bytes() + self.blocks.heap_bytes();
+        size_of::<Self>() + self.id.capacity() + run + seen + self.events.capacity() * size_of::<Event>()
     }
 }
 

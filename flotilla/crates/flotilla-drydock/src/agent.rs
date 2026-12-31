@@ -308,6 +308,9 @@ fn entry_kind(kind: drydock_agent::EntryKind) -> EntryKind {
         drydock_agent::EntryKind::Other => EntryKind::Other,
     }
 }
+fn dir_entry(entry: drydock_agent::Entry) -> DirEntry {
+    DirEntry { name: entry.name, kind: entry_kind(entry.kind), size: entry.size, modified_ns: entry.modified_ns }
+}
 fn collected((stdout, stderr, exit): (Vec<u8>, Vec<u8>, drydock_agent::ExitStatus)) -> Output {
     (stdout, stderr, status(exit))
 }
@@ -357,8 +360,8 @@ impl AgentClient for DrydockClient {
             Some((event, Some(output)))
         })))
     }
-    async fn stat(&self, path: &Path) -> io::Result<EntryKind> {
-        Ok(entry_kind(self.0.stat(path).await.map_err(told)?.kind))
+    async fn stat(&self, path: &Path) -> io::Result<DirEntry> {
+        self.0.stat(path).await.map(dir_entry).map_err(told)
     }
     async fn read_link(&self, path: &Path) -> io::Result<std::path::PathBuf> {
         let target = self.0.stat(path).await.map_err(told)?.target;
@@ -371,10 +374,13 @@ impl AgentClient for DrydockClient {
         self.0.read_bytes(path, limit).await.map_err(told)
     }
     async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        let entries = self.0.list(path).await.map_err(told)?.into_iter();
-        Ok(entries
-            .map(|entry| DirEntry { name: entry.name, kind: entry_kind(entry.kind), size: entry.size, modified_ns: entry.modified_ns })
-            .collect())
+        Ok(self.0.list(path).await.map_err(told)?.into_iter().map(dir_entry).collect())
+    }
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> io::Result<Vec<u8>> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        self.0.read_range(path, start, Some(len as u64), None).await.map_err(told)?.bytes().await.map_err(told)
     }
     async fn follow_file(&self, path: &Path, start: u64) -> io::Result<FileFollow> {
         let download = self.0.follow_file(path, start, None).await.map_err(told)?;

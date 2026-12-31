@@ -27,7 +27,7 @@ use flotilla_protocol::agent_choice;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_resources::{crew_sessions, lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
 use flotilla_schema::reads::carry;
-use flotilla_session_log_shipper::{newest_memory, restore_set, summary, ByteSource, Follow, MemoryFile, Restored};
+use flotilla_session_log_shipper::{newest_memory, restore_set, summary, ByteSource, MemoryFile, Restored, VesselTranscript};
 use flotilla_state_machines::machines::convoy::ConvoyId;
 use futures::StreamExt;
 use object_store::ObjectStore;
@@ -319,7 +319,7 @@ impl Home<'_> {
         if self.agent.stat(path).await?.is_none() {
             return Ok(None);
         }
-        let follow = Follow::new(Arc::new(AgentFiles(Arc::clone(&self.agent))), path, log.files(), thread.clone());
+        let follow = VesselTranscript::new(Arc::new(AgentFiles(Arc::clone(&self.agent))), path, log.files(), thread.clone());
         Ok(follow.transcript().await.map_err(|error| error.to_string())?.map(|file| file.path))
     }
 
@@ -331,7 +331,7 @@ impl Home<'_> {
         if self.agent.follows_files() != Ok(true) {
             return Err("the vessel's agent lists no files".into());
         }
-        let follow = Follow::new(Arc::new(AgentFiles(Arc::clone(&self.agent))), path, log.files(), thread.clone());
+        let follow = VesselTranscript::new(Arc::new(AgentFiles(Arc::clone(&self.agent))), path, log.files(), thread.clone());
         let file = follow.transcript().await.map_err(|error| error.to_string())?.ok_or("the home has no transcript of it")?;
         let (mut reading, mut held) = (Reading::default(), false);
         let holds = |prompt: PromptRecord| matches!(prompt.fate, PromptFate::TakenUp { .. }) && prompt.holds(brief);

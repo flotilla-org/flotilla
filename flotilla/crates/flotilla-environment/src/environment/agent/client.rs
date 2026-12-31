@@ -16,7 +16,7 @@ pub use rigging_stream::ByteStream;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use super::super::power::{Activity, ProcessTree};
-use super::super::{DirEntry, EntryKind, FileFollow};
+use super::super::{DirEntry, FileFollow};
 pub use crate::platform::Platform;
 
 /// The agent's configuration. A configure replaces the whole document.
@@ -143,13 +143,16 @@ pub trait AgentClient: Send + Sync {
     /// exit without reading all of it.
     async fn run_with_input(&self, exec: Exec, input: Vec<u8>, limit: usize) -> io::Result<Output>;
     async fn exec(&self, exec: Exec) -> io::Result<ExecEvents>;
-    async fn stat(&self, path: &Path) -> io::Result<EntryKind>;
+    /// What is at `path`, never following a final symbolic link.
+    async fn stat(&self, path: &Path) -> io::Result<DirEntry>;
     /// What the link at `path` names; an error for anything else there.
     async fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     async fn create_dir(&self, path: &Path, options: &FileOptions) -> io::Result<()>;
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>>;
     /// The entries of the directory at `path`.
     async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
+    /// Up to `len` bytes of the file at `path` from `start`, fewer only where the file ends.
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> io::Result<Vec<u8>>;
     /// The file at `path` from `start`, then each append as it lands.
     async fn follow_file(&self, path: &Path, start: u64) -> io::Result<FileFollow>;
     /// Copy the file at `path` into `destination`.

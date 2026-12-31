@@ -18,7 +18,7 @@
 //!   restart it carries on without a duplicate or a gap. A racing writer's chunk is kept.
 //!
 //! The bytes come through a [`ByteSource`], so where the file lives is the source's business, not
-//! the shipper's. [`Follow`] reads a home in a vessel through the vessel's agent.
+//! the shipper's. [`VesselTranscript`] reads a home in a vessel through the vessel's agent.
 //!
 //! A harness's memory files ship beside the streams, as whole-file versions under the
 //! conversation's [`MemoryKey`] ([`Memory`]). A launch in a new home takes both back:
@@ -37,7 +37,7 @@ mod source;
 mod stream;
 
 pub use flotilla_agent_connector::{MemoryKey, StreamKey};
-pub use follow::{transcripts, Follow, Followed, Listed, ListedKind, VesselFiles};
+pub use follow::{transcripts, Followed, Listed, ListedKind, VesselFiles, VesselTranscript};
 pub use memory::{newest_memory, Memory, MemoryFile};
 pub use page::{list, read_page, summary, Cursor, Page, Part, StreamSummary};
 pub use read::{read, Generation, ReadError};

@@ -266,6 +266,14 @@ impl super::VesselAgent for HostVesselAgent {
         Ok(super::host_files::list_dir(path).await?)
     }
     #[cfg(unix)]
+    async fn entry(&self, path: &std::path::Path) -> Result<Option<super::DirEntry>, VesselError> {
+        Ok(super::host_files::entry(path).await?)
+    }
+    #[cfg(unix)]
+    async fn read_range(&self, path: &std::path::Path, start: u64, len: usize) -> Result<Vec<u8>, VesselError> {
+        Ok(super::host_files::read_range(path, start, len).await?)
+    }
+    #[cfg(unix)]
     async fn follow_file(&self, path: &std::path::Path, start: u64) -> Result<super::FileFollow, VesselError> {
         Ok(super::host_files::follow_file(path, start).await?)
     }

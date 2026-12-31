@@ -41,7 +41,7 @@ use flotilla_agent_connector::{MemoryKey, SessionLog, StreamKey, ThreadId};
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_core::in_process::{RecentTurn, RecentTurns, SessionLogReads};
 use flotilla_engine_messages::SessionObserved;
-use flotilla_environment::environment::{EntryKind, VesselAgent};
+use flotilla_environment::environment::{DirEntry, EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
 use flotilla_protocol::{SessionLogListing, SessionLogPage, SessionLogPart, SessionLogUnsaved};
 use flotilla_resources::{
@@ -55,8 +55,8 @@ use flotilla_schema::{
     Describe, Described, RowWriter, TableSet,
 };
 use flotilla_session_log_shipper::{
-    read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError,
-    Settings, Shipping, Stream, StreamSummary, VesselFiles,
+    read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError, Settings,
+    Shipping, Stream, StreamSummary, VesselFiles, VesselTranscript,
 };
 use flotilla_state_machines::machines::agent_session::{Activity, AgentSessionState};
 use futures::{future::join_all, StreamExt};
@@ -1027,7 +1027,8 @@ impl Shippers {
         for (store, objects) in missing {
             match Stream::open(objects, key.clone(), &crew.session, self.settings.chunk_bytes).await {
                 Ok(stream) => {
-                    let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), crew.thread.clone());
+                    let follow =
+                        VesselTranscript::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), crew.thread.clone());
                     let shipping = spawn(stream, Arc::new(follow), self.settings.clone());
                     self.table.shipping(&crew, &store, shipping.progress());
                     info!(launch = %launch.name, session = %crew.session, %store, "session log: shipping");
@@ -1275,7 +1276,7 @@ async fn unreadable(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch, th
         }
     };
     let source = Source::of(launch, agent);
-    let follow = Follow::new(source.files, source.home, source.log.files(), thread);
+    let follow = VesselTranscript::new(source.files, source.home, source.log.files(), thread);
     let file = match follow.transcript().await {
         Ok(file) => file?,
         Err(error) => return Some(error.to_string()),
@@ -1460,32 +1461,35 @@ impl MemoryTable for SessionLogTable {
 
 const SESSION_LOGS: &str = "session_logs";
 
-/// A vessel's files as its agent lists and follows them.
+fn listed(entry: DirEntry) -> Entry {
+    let kind = match entry.kind {
+        EntryKind::File => ListedKind::File,
+        EntryKind::Directory => ListedKind::Directory,
+        EntryKind::Symlink | EntryKind::Other => ListedKind::Other,
+    };
+    Entry { name: entry.name, kind, size: entry.size, modified_ns: entry.modified_ns }
+}
+
+/// A vessel's files as its agent lists, reads and follows them.
 pub(super) struct AgentFiles(pub(super) Arc<dyn VesselAgent>);
 
 #[async_trait]
 impl VesselFiles for AgentFiles {
     async fn list(&self, path: &Path) -> io::Result<Option<Vec<Entry>>> {
         let entries = self.0.list_dir(path).await.map_err(io::Error::other)?;
-        Ok(entries.map(|entries| {
-            entries
-                .into_iter()
-                .map(|entry| Entry {
-                    name: entry.name,
-                    kind: match entry.kind {
-                        EntryKind::File => ListedKind::File,
-                        EntryKind::Directory => ListedKind::Directory,
-                        EntryKind::Symlink | EntryKind::Other => ListedKind::Other,
-                    },
-                    size: entry.size,
-                    modified_ns: entry.modified_ns,
-                })
-                .collect()
-        }))
+        Ok(entries.map(|entries| entries.into_iter().map(listed).collect()))
+    }
+
+    async fn entry(&self, path: &Path) -> io::Result<Option<Entry>> {
+        Ok(self.0.entry(path).await.map_err(io::Error::other)?.map(listed))
+    }
+
+    async fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        self.0.read_range(path, offset, len).await.map_err(io::Error::other)
     }
 
     async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed> {
-        Ok(self.0.follow_file(path, offset).await.map_err(io::Error::other)?.boxed())
+        Ok(self.0.follow_file(path, offset).await.map_err(io::Error::other)?)
     }
 
     async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -1751,7 +1755,7 @@ impl SessionLogReader {
         .map_err(|error| error.to_string())??;
         let Some(launch) = launch else { return Ok(None) };
         let Some(source) = crew_source(&state, &launch).await? else { return Ok(None) };
-        let follow = Follow::new(source.files, source.home, source.log.files(), ThreadId::new(seat.thread.as_str())?);
+        let follow = VesselTranscript::new(source.files, source.home, source.log.files(), ThreadId::new(seat.thread.as_str())?);
         let Some(file) = follow.transcript().await.map_err(|error| error.to_string())? else { return Ok(Some(Vec::new())) };
         let offset = file.len.saturating_sub(LIVE_TAIL_BYTES);
         let mut bytes = follow.read(&file, offset, (file.len - offset) as usize).await.map_err(|error| error.to_string())?;
