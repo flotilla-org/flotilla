@@ -598,7 +598,8 @@ Handing off uses the view's `daemon_name` setting, or `default`; start that daem
 Failures appear as non-modal notices and leave the prior hosting usable. Windows reports
 that transfer is unsupported.
 
-A handed-off session survives Wheelhouse closing. An adopted session leaves its recording
+A handed-off session survives Wheelhouse closing, and every View of it, drawn or not,
+reattaches to it when Wheelhouse starts again. An adopted session leaves its recording
 with the daemon, which marks it hosted elsewhere until Wheelhouse releases it or exits;
 then `cleat attach` can recreate it from that recording.
 

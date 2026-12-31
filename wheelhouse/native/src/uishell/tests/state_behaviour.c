@@ -862,7 +862,7 @@ state_terminal_start(UIShell_TerminalViewState *tv, String8 command)
 {
   cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
     .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size};
-  UIShell_CleatAttachment *attachment = uishell_cleat_session_start(sd);
+  UIShell_CleatAttachment *attachment = uishell_cleat_session_start((UIShell_CleatRoute){.in_process = 1}, sd);
   tv->shared = attachment ? uishell_cleat_view_acquire(attachment, 80, 24, 8, 16) : 0;
 }
 

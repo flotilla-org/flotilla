@@ -832,19 +832,24 @@ uishell_terminal_override_appkit_diagnostics(void)
   // bytes. The 17-byte read cannot complete if Paste is sent as ordinary text.
   String8 command = str8_lit("/bin/sh -c \"stty raw -echo; printf '\\033[?2004h\\033[?1000hREADY'; dd bs=1 count=17 2>/dev/null | od -An -tx1 | tr -d ' \\n'\"");
   cleat_session_desc desc = {.cols = 80, .rows = 8, .cell_width_px = 10, .cell_height_px = 10,
-    .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size};
+    .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size, .role = CLEAT_ROLE_NO_VIEW};
   cleat_session *session = provider ? cleat_session_create(provider, &desc) : 0;
   B32 ready = 0, wrapped = 0;
   if(session)
   {
     ready = uishell_terminal_session_shows(session, str8_lit("READY"), 3*Million(1));
-    UIShell_TerminalViewState tv = {.session = session, .mouse_tracking_mode = CLEAT_MOUSE_TRACKING_NORMAL};
+    cleat_view_desc view_desc = {.cols = 80, .rows = 8, .cell_width_px = 10, .cell_height_px = 10, .role = CLEAT_ROLE_CONTROLLER};
+    UIShell_CleatAttachment attachment = {.session = session};
+    UIShell_CleatViewRef ref = {.attachment = &attachment, .view = cleat_session_open_view(session, &view_desc)};
+    for(U64 deadline = now_time_us()+3*Million(1); ref.view && cleat_view_role(ref.view) != CLEAT_ROLE_CONTROLLER && now_time_us() < deadline;) { sleep_ms(5); }
+    UIShell_TerminalViewState tv = {.shared = &ref, .mouse_tracking_mode = CLEAT_MOUSE_TRACKING_NORMAL};
     UI_Event middle = {.kind = UI_EventKind_Press, .key = WM_Key_MiddleMouseButton, .modifiers = WM_Modifier_Shift};
     UIShell_TerminalMouseResult result = uishell_terminal_mouse_event(&tv, &middle, r2f32p(0, 0, 800, 80), 10, 10);
     if(ready && result.paste_selection) { uishell_terminal_paste_selection(&tv, wm_get_selection_text(scratch.arena)); }
     middle.kind = UI_EventKind_Release; middle.modifiers = 0;
     uishell_terminal_mouse_event(&tv, &middle, r2f32p(0, 0, 800, 80), 10, 10);
     wrapped = uishell_terminal_session_shows(session, str8_lit("1b5b3230307e70617374651b5b3230317e"), 3*Million(1));
+    if(ref.view) { cleat_view_destroy(ref.view); }
     cleat_session_destroy(session);
   }
   if(provider) { cleat_provider_close(provider); }

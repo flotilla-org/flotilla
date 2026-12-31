@@ -35,7 +35,7 @@ uishell_managed_prepare(UIShell_TerminalViewState *tv, String8 command, B32 has_
   out->rows = Max(tv->rows, 1);
   out->cell_width_px = tv->cell_width_px;
   out->cell_height_px = tv->cell_height_px;
-  out->attachment = uishell_cleat_session_start((cleat_session_desc){.cols = out->cols, .rows = out->rows,
+  out->attachment = uishell_cleat_session_start((UIShell_CleatRoute){.in_process = 1}, (cleat_session_desc){.cols = out->cols, .rows = out->rows,
     .cell_width_px = out->cell_width_px, .cell_height_px = out->cell_height_px,
     .colors = &out->colors, .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size,
     .cwd = has_cwd ? cwd.str : 0, .cwd_len = has_cwd ? cwd.size : 0});

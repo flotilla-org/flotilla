@@ -103,6 +103,38 @@ uishell_shared_diag_release(UIShell_SharedDiag *d, CFG_Node *view)
   { rd_view_states_release_view(rd_view_address_from_cfg(view)); }
 }
 
+// Runs the command Open Another View of Terminal on `view`: its new tab.
+internal CFG_Node *
+uishell_shared_diag_open(UIShell_SharedDiag *d, CFG_Node *view)
+{
+  Temp scratch = scratch_begin(0, 0);
+  RD_ViewAddress source = rd_view_address_from_cfg(view), opened = {0};
+  UIShell_RegsScope(.window = d->ws->cfg_id, .panel = d->panel, .tab = source, .view = source) { uishell_terminal_open_view(source); }
+  RD_PanelTree tree = rd_panel_tree_from_arrangement(scratch.arena, d->panel.owner, rd_arrangement_from_panel_owner(scratch.arena, d->panel.owner));
+  for(RD_ViewAddressNode *n = tree.root->tabs.first; n != 0; n = n->next)
+  { if(rd_view_address_match(n->v, source) && n->next != 0) { opened = n->next->v; } }
+  scratch_end(scratch);
+  return rd_cfg_from_view(opened);
+}
+
+// Hands `view`'s terminal to the daemon CLEAT_RUNTIME_DIR names (the script's),
+// or adopts it.
+internal void
+uishell_shared_diag_move(UIShell_SharedDiag *d, CFG_Node *view, B32 adopt)
+{
+  UIShell_TerminalViewState *tv = uishell_shared_diag_state(d, view);
+  RD_ViewAddress address = rd_view_address_from_cfg(view);
+  UIShell_RegsScope(.window = d->ws->cfg_id, .panel = d->panel, .tab = address, .view = address) { uishell_terminal_move(tv, adopt); }
+}
+
+internal B32
+uishell_shared_diag_on_daemon(UIShell_TerminalViewState *tv)
+{
+  cleat_str hosting = {0};
+  cleat_session *session = uishell_terminal_session(tv);
+  return session != 0 && cleat_session_hosting(session, &hosting) && uishell_terminal_hosting_is_daemon(str8((U8 *)hosting.ptr, hosting.len));
+}
+
 internal B32
 uishell_shared_diag_streaming(UIShell_TerminalViewState *tv)
 {
@@ -445,12 +477,8 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
     SharedWait(pair, 1, uishell_shared_diag_role(live) == CLEAT_ROLE_CONTROLLER &&
                live->cell_cache.scrollbar.total_rows > live->cell_cache.scrollbar.viewport_rows + 100);
     RD_ViewAddress source = rd_view_address_from_cfg(pair[0]);
-    UIShell_RegsScope(.window = ws->cfg_id, .panel = d.panel, .tab = source, .view = source) { uishell_terminal_open_view(source); }
-    RD_ViewAddress opened = {0};
-    RD_PanelTree tree = rd_panel_tree_from_arrangement(scratch.arena, d.panel.owner, rd_arrangement_from_panel_owner(scratch.arena, d.panel.owner));
-    for(RD_ViewAddressNode *n = tree.root->tabs.first; n != 0; n = n->next)
-    { if(rd_view_address_match(n->v, source) && n->next != 0) { opened = n->next->v; } }
-    pair[1] = rd_cfg_from_view(opened);
+    pair[1] = uishell_shared_diag_open(&d, pair[0]);
+    RD_ViewAddress opened = rd_view_address_from_cfg(pair[1]);
     SharedCheck(pair[1] != &cfg_nil_node && str8_match(pair[1]->string, str8_lit("terminal"), 0), "the command opens a tab beside the terminal's");
     UIShell_TerminalViewState *history = uishell_shared_diag_state(&d, pair[1]);
     SharedWait(pair, 2, uishell_shared_diag_streaming(history) && history->cell_cache.cells != 0);
@@ -469,14 +497,11 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
                 history->cell_cache.scrollbar.viewport_top_row == top &&
                 top + history->cell_cache.scrollbar.viewport_rows + 40 < live->cell_cache.scrollbar.viewport_top_row + live->cell_cache.scrollbar.viewport_rows,
                 "the two Views keep separate scroll positions");
-    // The daemon it moves to is the script's, which CLEAT_RUNTIME_DIR names.
     cleat_session *session = uishell_terminal_session(live);
     for(U64 adopt = 0; adopt < 2; adopt++)
     {
-      UIShell_RegsScope(.window = ws->cfg_id, .panel = d.panel, .tab = source, .view = source) { uishell_terminal_move(live, (B32)adopt); }
-      cleat_str hosting = {0};
-      cleat_session_hosting(uishell_terminal_session(live), &hosting);
-      SharedCheck(uishell_terminal_hosting_is_daemon(str8((U8 *)hosting.ptr, hosting.len)) == !adopt, adopt ? "the daemon gives it back" : "it moves to a daemon");
+      uishell_shared_diag_move(&d, pair[0], (B32)adopt);
+      SharedCheck(uishell_shared_diag_on_daemon(live) == !adopt, adopt ? "the daemon gives it back" : "it moves to a daemon");
       String8 after = adopt ? str8_lit("WH-BACK\r") : str8_lit("WH-MOVED\r");
       SharedWait(pair, 2, uishell_shared_diag_role(live) == CLEAT_ROLE_CONTROLLER && uishell_shared_diag_streaming(history));
       if(live->shared->view) { cleat_view_write_bytes(live->shared->view, after.str, after.size); }
@@ -493,6 +518,90 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
     uishell_shared_diag_release(&d, pair[1]);
     uishell_shared_diag_end_frame();
     SharedCheck(uishell_cleat_attachment_count() == 0, "it ends with its last View");
+  }
+
+  //- 9. Every View of a terminal handed to a daemon remembers its session,
+  // drawn since or not. After a restart they, and Views opened from them,
+  // share one attachment again, so adopting it from one takes them all.
+  {
+    CFG_Node *kept[5] = {uishell_shared_diag_view(&d, str8_zero(), str8_zero(), str8_lit("sh -c 'exec cat'"))};
+    UIShell_TerminalViewState *tvs[5] = {uishell_shared_diag_state(&d, kept[0])};
+    SharedWait(kept, 1, uishell_shared_diag_streaming(tvs[0]));
+    kept[1] = uishell_shared_diag_open(&d, kept[0]);
+    tvs[1] = uishell_shared_diag_state(&d, kept[1]);
+    SharedWait(kept, 2, uishell_shared_diag_streaming(tvs[1]));
+    // The first is behind the second now; a third hasn't been drawn at all.
+    kept[2] = uishell_shared_diag_open(&d, kept[1]);
+    tvs[2] = uishell_shared_diag_state(&d, kept[2]);
+    String8 id = tvs[1]->shared ? push_str8_copy(scratch.arena, tvs[1]->shared->attachment->session_id) : str8_zero();
+    uishell_shared_diag_move(&d, kept[1], 0);
+    SharedCheck(uishell_shared_diag_on_daemon(tvs[1]), "a terminal moves to a daemon with one of its Views drawn");
+    B32 saved = id.size != 0;
+    for(U64 i = 0; i < 3; i++)
+    {
+      saved &= str8_match(uishell_store_setting(kept[i], str8_lit("session")), id, 0) &&
+        str8_match(uishell_store_setting(kept[i], str8_lit("daemon_name")), str8_lit("default"), 0);
+    }
+    SharedCheck(saved, "each of its Views remembers the session, drawn or not");
+
+    // A restart leaves the Views' settings. The Sessions View names the
+    // default daemon by no name.
+    for(U64 i = 0; i < 3; i++) { uishell_shared_diag_release(&d, kept[i]); }
+    uishell_shared_diag_end_frame();
+    SharedCheck(uishell_cleat_attachment_count() == 0, "the daemon keeps it as its Views go");
+    uishell_store_drop_setting(kept[1], str8_lit("daemon_name"));
+    for(U64 i = 0; i < 2; i++) { tvs[i] = uishell_shared_diag_state(&d, kept[i]); }
+    SharedWait(kept, 2, uishell_shared_diag_streaming(tvs[0]) && uishell_shared_diag_streaming(tvs[1]));
+    SharedCheck(uishell_shared_diag_streaming(tvs[0]) && uishell_shared_diag_streaming(tvs[1]) && tvs[0]->shared->attachment == tvs[1]->shared->attachment &&
+                uishell_cleat_attachment_count() == 1, "Views restored from their saved session share its attachment");
+    CFG_Node *opened = uishell_shared_diag_open(&d, kept[1]), *unshown = kept[2];
+    kept[2] = opened;
+    kept[3] = unshown;
+    tvs[2] = uishell_shared_diag_state(&d, opened);
+    SharedWait(kept, 3, uishell_shared_diag_streaming(tvs[2]));
+    uishell_shared_diag_move(&d, opened, 1);
+    SharedCheck(!uishell_shared_diag_on_daemon(tvs[2]), "a View opened from a restored one adopts it");
+    // The View not shown since the restart joins the others where it now is.
+    tvs[3] = uishell_shared_diag_state(&d, unshown);
+    for(U64 moves = 0; moves < 2; moves++)
+    {
+      SharedWait(kept, 4, uishell_shared_diag_streaming(tvs[0]) && uishell_shared_diag_streaming(tvs[1]) && uishell_shared_diag_streaming(tvs[2]) &&
+                 uishell_shared_diag_streaming(tvs[3]) && uishell_shared_diag_role(tvs[0]) == CLEAT_ROLE_CONTROLLER);
+      B32 together = uishell_cleat_attachment_count() == 1;
+      for(U64 i = 0; i < 4; i++) { together &= uishell_shared_diag_streaming(tvs[i]) && tvs[i]->shared->attachment == tvs[0]->shared->attachment; }
+      SharedCheck(together, moves ? "handed back, all its Views go along" : "all its Views follow, and one shown only now joins them");
+      String8 line = moves ? str8_lit("WH-AGAIN\r") : str8_lit("WH-ADOPTED\r");
+      if(tvs[0]->shared && tvs[0]->shared->view) { cleat_view_write_bytes(tvs[0]->shared->view, line.str, line.size); }
+      SharedCheck(uishell_terminal_session_shows(uishell_terminal_session(tvs[0]), str8_chop(line, 1), 5*Million(1)), "it takes input");
+      if(moves == 0)
+      {
+        uishell_shared_diag_move(&d, kept[1], 0);
+        SharedCheck(uishell_shared_diag_on_daemon(tvs[1]), "it moves to the daemon again");
+      }
+    }
+    uishell_shared_diag_move(&d, kept[0], 1);
+    for(U64 i = 0; i < 4; i++) { uishell_shared_diag_release(&d, kept[i]); }
+    uishell_shared_diag_end_frame();
+    SharedCheck(uishell_cleat_attachment_count() == 0, "adopted, it ends with its last View");
+  }
+
+  //- 10. A terminal set to run on a daemon (`daemon`) is shared the same way.
+  {
+    CFG_Node *pair[2] = {uishell_shared_diag_view(&d, str8_zero(), str8_zero(), str8_lit("sh -c 'exec cat'")), 0};
+    uishell_store_set_setting(pair[0], str8_lit("daemon"), str8_lit("1"));
+    UIShell_TerminalViewState *first = uishell_shared_diag_state(&d, pair[0]);
+    SharedWait(pair, 1, uishell_shared_diag_streaming(first));
+    SharedCheck(uishell_shared_diag_on_daemon(first) && uishell_store_setting(pair[0], str8_lit("session")).size != 0, "a terminal starts on a daemon, and its View remembers it");
+    pair[1] = uishell_shared_diag_open(&d, pair[0]);
+    UIShell_TerminalViewState *second = uishell_shared_diag_state(&d, pair[1]);
+    SharedWait(pair, 2, uishell_shared_diag_streaming(second));
+    uishell_shared_diag_move(&d, pair[1], 1);
+    SharedWait(pair, 2, uishell_shared_diag_streaming(first) && uishell_shared_diag_streaming(second));
+    SharedCheck(uishell_shared_diag_streaming(first) && uishell_shared_diag_streaming(second) && !uishell_shared_diag_on_daemon(first) &&
+                uishell_cleat_attachment_count() == 1, "adopted from one View, the other follows");
+    uishell_shared_diag_release(&d, pair[0]);
+    uishell_shared_diag_release(&d, pair[1]);
+    uishell_shared_diag_end_frame();
   }
 
   ui_select_state(saved_ui);

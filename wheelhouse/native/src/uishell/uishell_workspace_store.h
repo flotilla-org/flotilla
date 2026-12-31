@@ -6,6 +6,7 @@
 #define UISHELL_WORKSPACE_STORE_H
 
 // A View's setting, by its key.
+internal String8 uishell_store_setting(CFG_Node *node, String8 key);
 internal void uishell_store_set_setting(CFG_Node *node, String8 key, String8 value);
 internal void uishell_store_drop_setting(CFG_Node *node, String8 key);
 

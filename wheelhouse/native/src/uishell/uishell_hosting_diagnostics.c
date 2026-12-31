@@ -89,7 +89,7 @@ uishell_hosting_diagnostics(RD_WindowState *ws)
     String8 command = str8_lit("/bin/sh -c 'sleep 60'");
     cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
       .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size};
-    UIShell_CleatAttachment *attachment = uishell_cleat_session_start(sd);
+    UIShell_CleatAttachment *attachment = uishell_cleat_session_start((UIShell_CleatRoute){.in_process = 1}, sd);
     tv->shared = attachment != 0 ? uishell_cleat_view_acquire(attachment, 80, 24, 8, 16) : 0;
     // Real provider collaborator: the runtime row reads the live session.
     setting = uishell_runtime_setting(scratch.arena, view, str8_lit("terminal_hosting"));

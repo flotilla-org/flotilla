@@ -304,7 +304,7 @@ uishell_remote_terminal_diagnostics(RD_WindowState *ws)
     UIShell_TerminalViewState *tv = rd_view_state(UIShell_TerminalViewState);
     String8 pill = str8_zero();
     for(U64 i = 0; i < 25; i++) { pill = uishell_remote_diag_build(scratch.arena, ws, typo, v2f32(640, 480)); sleep_ms(20); }
-    RemoteCheck(tv->provider == 0 && tv->session == 0 && tv->shared == 0 && str8_find_needle(pill, 0, str8_lit("click to reconnect"), 0) < pill.size,
+    RemoteCheck(tv->shared == 0 && str8_find_needle(pill, 0, str8_lit("click to reconnect"), 0) < pill.size,
                 "an unknown transport attaches nothing and offers reconnect");
     uishell_terminal_runtime_release(tv);
   }
