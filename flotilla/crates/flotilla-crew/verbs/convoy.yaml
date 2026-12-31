@@ -5,12 +5,14 @@
   key: A
   picks: each
   # Not `when`: the engine refuses an ended convoy itself, saying how it ended.
+  # A failed one may still be open, so it is offered there.
   person_when:
     - .status.phase != Landed
-    - .status.phase != Failed
     - .status.phase != Abandoned
     - .status.phase != Ended
-  confirm: "Abandon {metadata.name}? Uncommitted work may be lost."
+  confirm: >-
+    Abandon {metadata.name}? Its crew stops and its machines are taken down. Flotilla tries to
+    save unfinished work first, but can't promise to.
 - verb: convoy.end
   label: End convoy
   help: End the convoy as delivered; its open promises are retracted
@@ -26,11 +28,20 @@
   label: Rename convoy
   help: Give the convoy a title; its name and address stay
   picks: one
+  person_when:
+    - .status.phase != Landed
+    - .status.phase != Abandoned
+    - .status.phase != Ended
 - verb: convoy.resume
   label: Resume convoy
   help: Send the crew a prompt
   key: r
   picks: one
+  person_when:
+    - .status.phase != Landed
+    - .status.phase != Failed
+    - .status.phase != Abandoned
+    - .status.phase != Ended
   params:
     vessel:
       pick_where: convoy == row.subject
@@ -38,6 +49,10 @@
   label: Rule on a stalled crew
   help: Resume the crew member that stopped, fail its work, or escalate it
   picks: one
+  person_when:
+    - .status.phase != Landed
+    - .status.phase != Abandoned
+    - .status.phase != Ended
   params:
     vessel:
       pick_where: convoy == row.subject
@@ -45,6 +60,10 @@
   label: Rule on a promise
   help: Keep or retract a promise in its crew's place, saying why
   picks: one
+  person_when:
+    - .status.phase != Landed
+    - .status.phase != Abandoned
+    - .status.phase != Ended
 - verb: convoy.wait
   label: Wait for convoys
   help: Wait until a convoy ends, asks a question or changes, and read its report
