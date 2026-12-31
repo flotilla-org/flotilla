@@ -1,24 +1,51 @@
-//! Composer drafts set aside for a machinery turn. The text is held in memory
-//! only: a person's half-written input is not replicated state, and a restart
-//! that loses it loses no more than the terminal itself would.
+//! Composer drafts cleared for a machinery turn, and typed back after it. The pool sets each aside
+//! where its terminal is, so a restart loses none. One that cannot (shim `cleat-draft-set-aside`)
+//! leaves the text only here, in memory: a person's half-written input is not replicated state.
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+    time::Duration,
+};
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
-use crate::{TerminalPool, TerminalSubmission};
+use crate::{DraftClear, TerminalPool, TerminalSubmission};
 
-/// Drafts cleared from each session's composer and not yet typed back.
+/// How long a turn's composer is given to be drawn empty once the turn is submitted, before drafts
+/// are typed back. One that takes longer has them back at the next look at the session.
+const TURN_LEAVES_COMPOSER: Duration = Duration::from_secs(1);
+
+/// The drafts of each session on their way through a turn.
 #[derive(Debug, Default)]
 pub struct ComposerDrafts {
+    /// Drafts cleared by a pool that cannot keep them, and not yet typed back.
     held: Mutex<HashMap<String, Vec<String>>>,
+    /// The sessions with a turn being submitted, whose composer is to stay clear for it.
+    submitting: Mutex<HashSet<String>>,
+}
+
+/// Marks a session as having a turn submitted until dropped.
+struct Submitting<'a>(&'a ComposerDrafts, &'a str);
+
+impl<'a> Submitting<'a> {
+    fn new(drafts: &'a ComposerDrafts, session: &'a str) -> Self {
+        drafts.submitting.lock().expect("submitting sessions lock poisoned").insert(session.to_owned());
+        Self(drafts, session)
+    }
+}
+
+impl Drop for Submitting<'_> {
+    fn drop(&mut self) {
+        self.0.submitting.lock().expect("submitting sessions lock poisoned").remove(self.1);
+    }
 }
 
 impl ComposerDrafts {
-    /// Submit a turn over an abandoned draft: hold the draft, clear exactly it
-    /// under the controller guard, submit the turn, then type every held draft
-    /// back without submitting. A draft that cannot be typed back stays held,
-    /// traced, and is retried after the session's next turn.
+    /// Submit a turn over an abandoned draft: clear exactly it under the controller guard, submit
+    /// the turn, then type every draft kept for the session back without submitting. One that cannot
+    /// be typed back stays kept: by the pool until [`Self::restore_set_aside`] can, or here until the
+    /// session's next turn.
     ///
     /// Reading or clearing the draft writes no input, so its failures are
     /// refusals: `draft-changed` when the composer moved under the guard,
@@ -30,31 +57,49 @@ impl ComposerDrafts {
         text: &str,
         key: &str,
     ) -> Result<TerminalSubmission, String> {
+        let _submitting = Submitting::new(self, session);
+        let mut set_aside = false;
         match pool.abandoned_draft(session).await {
             Ok(None) => {}
             Ok(Some(draft)) => {
                 self.hold(session, draft.clone());
-                match pool.clear_draft(session, &draft).await {
-                    Ok(true) => info!(%session, chars = draft.chars().count(), "abandoned composer draft held in memory for a turn"),
-                    Ok(false) => {
-                        // Still in the composer, or replaced by newer input: not ours to restore.
-                        self.release(session, &draft);
+                let cleared = pool.clear_draft(session, &draft).await;
+                if cleared != Ok(DraftClear::Cleared) {
+                    // The pool has it, or it is still in the composer, or newer input replaced it.
+                    self.release(session, &draft);
+                }
+                let chars = draft.chars().count();
+                match cleared {
+                    Ok(DraftClear::SetAside) => {
+                        info!(%session, chars, "abandoned composer draft set aside in its session for a turn");
+                        set_aside = true;
+                    }
+                    Ok(DraftClear::Cleared) => info!(%session, chars, "abandoned composer draft held in memory for a turn"),
+                    Ok(DraftClear::Changed) => {
                         return Ok(TerminalSubmission::Refused("draft-changed: composer changed before guarded clear".into()));
                     }
-                    Err(error) => {
-                        self.release(session, &draft);
-                        return Ok(TerminalSubmission::Refused(format!("draft-unavailable: {error}")));
-                    }
+                    Err(error) => return Ok(TerminalSubmission::Refused(format!("draft-unavailable: {error}"))),
                 }
             }
             Err(error) => return Ok(TerminalSubmission::Refused(format!("draft-unavailable: {error}"))),
         }
         let submission = pool.guarded_deliver(session, text, key).await;
+        if set_aside {
+            restore_set_aside(pool, session, TURN_LEAVES_COMPOSER).await;
+        }
         self.restore(pool, session).await;
         submission
     }
 
-    /// The drafts held for a session, oldest first.
+    /// Type back what the pool has set aside for `session`, unless a turn is being submitted to it,
+    /// which does so itself.
+    pub async fn restore_set_aside(&self, pool: &dyn TerminalPool, session: &str) {
+        if !self.submitting.lock().expect("submitting sessions lock poisoned").contains(session) {
+            restore_set_aside(pool, session, Duration::ZERO).await;
+        }
+    }
+
+    /// The drafts held in memory for a session, oldest first.
     pub fn held(&self, session: &str) -> Vec<String> {
         self.held.lock().expect("composer drafts lock poisoned").get(session).cloned().unwrap_or_default()
     }
@@ -90,6 +135,14 @@ impl ComposerDrafts {
     }
 }
 
+async fn restore_set_aside(pool: &dyn TerminalPool, session: &str, settle: Duration) {
+    match pool.restore_drafts(session, settle).await {
+        Ok(()) => info!(%session, "composer drafts set aside for a turn typed back"),
+        // Expected for as long as someone uses the composer.
+        Err(error) => debug!(%session, %error, "composer drafts not typed back; they stay set aside"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -104,6 +157,8 @@ mod tests {
     struct Composer {
         value: Mutex<String>,
         clear_refused: bool,
+        /// What the pool keeps; None for one that cannot.
+        set_aside: Option<Mutex<Vec<String>>>,
         typing_refused: Mutex<bool>,
         log: Mutex<Vec<String>>,
     }
@@ -114,13 +169,27 @@ mod tests {
             let value = self.value.lock().unwrap().clone();
             Ok((!value.is_empty()).then_some(value))
         }
-        async fn clear_draft(&self, _session: &str, draft: &str) -> Result<bool, String> {
+        async fn clear_draft(&self, _session: &str, draft: &str) -> Result<DraftClear, String> {
             let mut value = self.value.lock().unwrap();
             if self.clear_refused || *value != draft {
-                return Ok(false);
+                return Ok(DraftClear::Changed);
             }
             value.clear();
-            Ok(true)
+            let Some(kept) = &self.set_aside else { return Ok(DraftClear::Cleared) };
+            kept.lock().unwrap().push(draft.into());
+            Ok(DraftClear::SetAside)
+        }
+        async fn restore_drafts(&self, _session: &str, _settle: Duration) -> Result<(), String> {
+            let mut kept = self.set_aside.as_ref().expect("a pool that keeps drafts").lock().unwrap();
+            let mut value = self.value.lock().unwrap();
+            if *self.typing_refused.lock().unwrap() || !value.is_empty() {
+                return Err("not-matched: composer not empty".into());
+            }
+            for draft in kept.drain(..) {
+                value.push_str(&draft);
+                self.log.lock().unwrap().push(format!("type {draft}"));
+            }
+            Ok(())
         }
         async fn guarded_deliver(&self, _session: &str, text: &str, _key: &str) -> Result<TerminalSubmission, String> {
             if !self.value.lock().unwrap().is_empty() {
@@ -157,6 +226,30 @@ mod tests {
 
     fn composer(value: &str) -> Composer {
         Composer { value: Mutex::new(value.into()), ..Default::default() }
+    }
+
+    // A pool that keeps the draft leaves none in memory, whether or not it can type it back then.
+    // One it could not is typed back at a later look at the session, never over other text.
+    #[tokio::test]
+    async fn a_draft_the_pool_set_aside_is_typed_back_once_it_can_be() {
+        let pool = Composer { set_aside: Some(Mutex::default()), ..composer("half a thought") };
+        *pool.typing_refused.lock().unwrap() = true;
+        let drafts = ComposerDrafts::default();
+        drafts.guarded_deliver(&pool, "agent", "turn", "k").await.unwrap();
+        assert!(drafts.held("agent").is_empty());
+        *pool.typing_refused.lock().unwrap() = false;
+        *pool.value.lock().unwrap() = "something else".into();
+        drafts.restore_set_aside(&pool, "agent").await;
+        assert_eq!(*pool.value.lock().unwrap(), "something else");
+        pool.value.lock().unwrap().clear();
+        let submitting = Submitting::new(&drafts, "agent");
+        drafts.restore_set_aside(&pool, "agent").await;
+        assert_eq!(*pool.value.lock().unwrap(), "", "the composer stays clear for a turn being submitted");
+        drop(submitting);
+        drafts.restore_set_aside(&pool, "agent").await;
+        drafts.restore_set_aside(&pool, "agent").await;
+        assert_eq!(*pool.log.lock().unwrap(), ["submit turn", "type half a thought"]);
+        assert_eq!(*pool.value.lock().unwrap(), "half a thought");
     }
 
     #[tokio::test]

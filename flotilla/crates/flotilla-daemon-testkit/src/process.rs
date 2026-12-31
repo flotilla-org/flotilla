@@ -5,7 +5,7 @@
 //! fleet, which outlives the daemon, through its providers: each call here goes no further once the
 //! process has ended, so a daemon that died launches, delivers and destroys nothing more.
 
-use std::{future::Future, sync::Arc};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_discovery::{FactoryRegistry, ProviderFactory};
@@ -18,7 +18,7 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, EnvironmentId};
 use flotilla_provider_runtime::{execution_context::AccountState, CommandRunner};
 use flotilla_terminal::{
-    SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionTag, TerminalSize, TerminalSubmission,
+    DraftClear, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionTag, TerminalSize, TerminalSubmission,
 };
 use tokio::sync::watch;
 
@@ -124,8 +124,12 @@ impl TerminalPool for Pool {
         self.1.run(self.0.abandoned_draft(session)).await
     }
 
-    async fn clear_draft(&self, session: &str, draft: &str) -> Result<bool, String> {
+    async fn clear_draft(&self, session: &str, draft: &str) -> Result<DraftClear, String> {
         self.1.run(self.0.clear_draft(session, draft)).await
+    }
+
+    async fn restore_drafts(&self, session: &str, settle: Duration) -> Result<(), String> {
+        self.1.run(self.0.restore_drafts(session, settle)).await
     }
 
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {

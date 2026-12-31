@@ -225,7 +225,7 @@ treat that refusal as known-unsent.
 
 ## Guarded composer clear
 
-Flotilla stashes an abandoned draft and then clears it. Read the draft as the
+Flotilla clears an abandoned draft for a turn and types it back after. Read the draft as the
 recognizer sees it from `inspect --json` (the `composer` role's `value` under
 `recognizer.observation.roles`), then:
 
@@ -253,6 +253,35 @@ the cursor; such trailing spaces can survive a clear.
 POST this to `/sessions/SESSION/input`. The response is the guarded send's
 `{"marker_offset":null}`. Older daemons reject the unknown kind before writing,
 and an older CLI has no `clear-composer` command (exit 2): both are known-unsent.
+
+### Setting the draft aside
+
+```sh
+cleat clear-composer crew-1 --draft "$DRAFT" --controller-idle 30s --set-aside
+cleat restore-composer crew-1 --controller-idle 2s
+```
+
+`--set-aside` keeps the draft with the session in the same actor transaction as
+the clear, so a caller that stops afterwards loses nothing. `restore-composer`
+pastes what is kept into the composer without Enter and forgets it in the same
+transaction. It checks `composer[value='']` like a guarded send, so it never
+adds to other text; a refusal (exit 1) leaves the draft set aside to be tried
+again. Several kept drafts come back as one paste, oldest first, a newline
+between them. With nothing kept it writes nothing and succeeds.
+
+`list --json` and `inspect --json` report `"draft_set_aside": true` while any is
+kept, never its text. A set-aside draft lives only in the memory of the process
+that hosts the session: it moves with a transfer and goes when the program ends.
+While a transfer is under way both commands refuse with `controller-active`
+(`busy`).
+
+```json
+{"kind":"set_draft_aside","draft":"abandoned draft","controller_idle_ms":30000,"marker_name":null}
+{"kind":"restore_drafts","controller_idle_ms":2000}
+```
+
+An older daemon rejects either kind, and an older CLI the option or the command,
+before writing (exit 2).
 
 ## Controller fence diagnostics
 

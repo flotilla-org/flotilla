@@ -1233,3 +1233,71 @@ fn submitted_keys_survive_live_transfer() {
     assert_eq!(lines(), "once\ntwice\n", "the repeat wrote nothing after the transfer");
     root.ok(&["kill", "keyed-moving"]);
 }
+
+// A cleared draft is the session's until it is typed back: once, into an empty composer, with no
+// Enter. It moves with the session, no report shows its text, and it goes when the program ends.
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn a_set_aside_draft_is_typed_back_once_and_moves_with_its_session() {
+    let root = Root::new();
+    // Stands in for Claude Code: each screen is drawn once the input before it has been read.
+    let program = root.path().join("composer.sh");
+    std::fs::write(
+        &program,
+        r"stty raw -echo
+rule=$(printf '%80s' '' | sed 's/ /─/g')
+frame() {
+  printf '\033[2J\033[H\r\n%s\r\n❯ %s\r\n%s\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\033[3;%sH' $rule $1 $rule $2
+}
+frame draft 8
+dd bs=1 count=25 >/dev/null 2>&1
+frame theirs 9
+dd bs=1 count=1 >/dev/null 2>&1
+printf '\033[2J\033[H\r\n%s\r\n❯ \r\n%s\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\033[3;3H' $rule $rule
+printf '\033[10;1Htyped:%s:' $(dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \n')
+dd bs=1 count=1 >/dev/null 2>&1
+frame draft 8
+sleep 100
+",
+    )
+    .unwrap();
+    root.start_source(&[]);
+    root.ok(&["launch", "crew", "--recognizer", "claude-code", "--cmd", &format!("sh {}", program.display())]);
+    let shows = |value: &str| root.ok(&["wait", "crew", "--select", &format!("composer[value='{value}']"), "--timeout", "10"]);
+    let set_aside = || {
+        let listed: serde_json::Value = serde_json::from_str(&root.ok(&["list", "--json"])).unwrap();
+        assert_eq!(listed[0]["draft_set_aside"].as_bool().unwrap_or(false), root.inspect(&["inspect", "crew"]).draft_set_aside);
+        root.inspect(&["inspect", "crew"]).draft_set_aside
+    };
+    let clear = ["clear-composer", "crew", "--draft", "draft", "--controller-idle", "0s", "--set-aside"];
+    let restore = ["restore-composer", "crew", "--controller-idle", "0s"];
+
+    shows("draft");
+    assert!(!set_aside());
+    root.ok(&restore);
+    root.ok(&clear);
+    shows("theirs");
+    assert!(set_aside());
+    assert_eq!(root.run_with(&clear, &[]).status.code(), Some(1), "another draft is not this one");
+    let refused = root.run_with(&restore, &[]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).starts_with("not-matched"), "what they typed is left alone");
+
+    root.transfer("crew", "other", &[], &[]).unwrap();
+    assert!(root.inspect(&["inspect", "crew"]).draft_set_aside, "it moved with the session");
+    root.ok(&["send", "crew", "n", "--no-enter"]);
+    shows("");
+    root.ok(&restore);
+    root.ok(&restore);
+    root.ok(&["send", "crew", "!", "--no-enter"]);
+    // "draft" once, then the probe byte: neither Enter nor a second copy came between.
+    root.ok(&["wait", "crew", "--text", "typed:647261667421:", "--timeout", "10"]);
+    assert!(!root.inspect(&["inspect", "crew"]).draft_set_aside);
+
+    root.ok(&["send", "crew", "n", "--no-enter"]);
+    shows("draft");
+    root.ok(&clear);
+    assert!(root.inspect(&["inspect", "crew"]).draft_set_aside);
+    root.ok(&["kill", "crew"]);
+    assert!(!root.ok(&["--server", "other", "list", "--json"]).contains("draft_set_aside"), "it goes with the session");
+}

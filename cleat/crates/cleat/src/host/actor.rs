@@ -30,7 +30,7 @@ use nix::{
 
 #[cfg(all(test, unix))]
 use super::submission::CONTROLLER_QUEUE_BYTES;
-pub(crate) use super::submission::{ControllerRefusalCause, SendError, SendMode, SendOutcome, SendPreconditions};
+pub(crate) use super::submission::{ControllerRefusalCause, DraftKeeping, SendError, SendMode, SendOutcome, SendPreconditions};
 use super::{
     presentation::{GateTransition, PresentationGate},
     submission::{
@@ -454,6 +454,19 @@ pub(crate) enum SessionCommand {
         preconditions: SendPreconditions,
         marker_name: Option<String>,
         key: Option<String>,
+        reply: mpsc::Sender<Result<SendOutcome, SendError>>,
+    },
+    /// Write `keys`, which delete `draft` from the composer.
+    ClearDraft {
+        draft: String,
+        keys: Vec<u8>,
+        preconditions: SendPreconditions,
+        marker_name: Option<String>,
+        keeping: DraftKeeping,
+        reply: mpsc::Sender<Result<SendOutcome, SendError>>,
+    },
+    RestoreDrafts {
+        preconditions: SendPreconditions,
         reply: mpsc::Sender<Result<SendOutcome, SendError>>,
     },
     WriteInput {
@@ -1135,6 +1148,30 @@ impl SessionActor {
         Ok(rx)
     }
 
+    pub(crate) fn begin_clear_draft(
+        &self,
+        draft: &str,
+        keys: Vec<u8>,
+        preconditions: SendPreconditions,
+        marker_name: Option<String>,
+        keeping: DraftKeeping,
+    ) -> Result<Receiver<Result<SendOutcome, SendError>>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(SessionCommand::ClearDraft { draft: draft.into(), keys, preconditions, marker_name, keeping, reply })
+            .map_err(|_| "session actor unavailable".to_string())?;
+        Ok(rx)
+    }
+
+    /// Paste every set-aside draft into an empty composer, without Enter.
+    pub(crate) fn begin_restore_drafts(&self, controller_idle: Duration) -> Result<Receiver<Result<SendOutcome, SendError>>, String> {
+        let selector = terminal_screen::Selector::parse("composer[value='']").map_err(|error| error.to_string())?;
+        let preconditions = SendPreconditions { controller_idle: Some(controller_idle), selector: Some(selector) };
+        let (reply, rx) = mpsc::channel();
+        self.tx.send(SessionCommand::RestoreDrafts { preconditions, reply }).map_err(|_| "session actor unavailable".to_string())?;
+        Ok(rx)
+    }
+
     pub(crate) fn write_input(&self, bytes: Vec<u8>) -> Result<(), String> {
         self.request_result(|reply| SessionCommand::WriteInput { bytes, reply })
     }
@@ -1664,45 +1701,22 @@ fn session_actor_handle_command(
                 let _ = reply.send(Ok(SendOutcome { marker_offset: None, already_submitted_at: Some(at) }));
                 return false;
             }
-            // Static capability validation precedes the output pump and any screen read.
-            let support = preconditions.selector.as_ref().map(|selector| runtime.check_selector_support(selector)).transpose();
-            if let Err(error) = support {
-                let _ = reply.send(Err(error));
-                return false;
-            }
-            session_actor_pump(runtime, state, wake);
-            let result = (|| {
-                if state.submission.is_some() {
-                    return Err(SendError::controller(ControllerRefusalCause::Busy, "submission busy"));
-                }
-                if state.pty_paused || state.exited {
-                    return Err("session unavailable".into());
-                }
-                // Output pump -> controller observation fence -> predicates -> first write.
-                guarded_write(
-                    runtime,
-                    &mut state.controller,
-                    &preconditions,
-                    Instant::now(),
-                    |runtime, selector, require_roles| runtime.check_selector(selector, require_roles),
-                    |runtime| {
-                        let marker_offset = marker_name.map(|name| runtime.mark(Some(name))).transpose()?;
-                        match mode {
-                            SendMode::Paste | SendMode::Submit => {
-                                route_paste_on_actor(runtime, &text)?;
-                            }
-                            SendMode::Type { enter } => {
-                                let mut bytes = text;
-                                if enter {
-                                    bytes.push(b'\r');
-                                }
-                                runtime.write_input(&bytes)?;
-                            }
+            let result = guarded_transaction(runtime, state, wake, &preconditions, |runtime| {
+                let marker_offset = marker_name.map(|name| runtime.mark(Some(name))).transpose()?;
+                match mode {
+                    SendMode::Paste | SendMode::Submit => {
+                        route_paste_on_actor(runtime, &text)?;
+                    }
+                    SendMode::Type { enter } => {
+                        let mut bytes = text;
+                        if enter {
+                            bytes.push(b'\r');
                         }
-                        Ok(marker_offset)
-                    },
-                )
-            })();
+                        runtime.write_input(&bytes)?;
+                    }
+                }
+                Ok(marker_offset)
+            });
             if result.is_ok() {
                 if let Some(key) = key {
                     runtime.record_submitted_key(key);
@@ -1716,6 +1730,32 @@ fn session_actor_handle_command(
                     let _ = reply.send(result.map(|marker_offset| SendOutcome { marker_offset, already_submitted_at: None }));
                 }
             }
+        }
+        SessionCommand::ClearDraft { draft, keys, preconditions, marker_name, keeping, reply } => {
+            let result = guarded_transaction(runtime, state, wake, &preconditions, |runtime| {
+                if keeping == DraftKeeping::SetAside {
+                    refuse_while_transferring(runtime)?;
+                }
+                let marker_offset = marker_name.map(|name| runtime.mark(Some(name))).transpose()?;
+                runtime.write_input(&keys)?;
+                if keeping == DraftKeeping::SetAside {
+                    runtime.set_draft_aside(draft);
+                }
+                Ok(marker_offset)
+            });
+            let _ = reply.send(result.map(|marker_offset| SendOutcome { marker_offset, already_submitted_at: None }));
+        }
+        SessionCommand::RestoreDrafts { preconditions, reply } => {
+            let result = match runtime.set_aside_text() {
+                None => Ok(()),
+                Some(text) => guarded_transaction(runtime, state, wake, &preconditions, |runtime| {
+                    refuse_while_transferring(runtime)?;
+                    route_paste_on_actor(runtime, text.as_bytes())?;
+                    runtime.drop_set_aside();
+                    Ok(())
+                }),
+            };
+            let _ = reply.send(result.map(|()| SendOutcome::default()));
         }
         SessionCommand::WriteInput { bytes, reply } => {
             let result = if state.submission.is_some() {
@@ -2089,6 +2129,41 @@ fn write_controller_event(
         E::Key(event) => runtime.key(source, event).map(|n| n > 0),
         _ => Err("unsupported controller input event".into()),
     }
+}
+
+/// One write by automation. Static capability validation precedes the output pump and any screen
+/// read; then controller observation fence -> predicates -> first write.
+fn guarded_transaction<T>(
+    runtime: &mut SessionRuntime,
+    state: &mut SessionActorLoopState,
+    wake: &WakeCallback,
+    preconditions: &SendPreconditions,
+    write: impl FnOnce(&mut SessionRuntime) -> Result<T, SendError>,
+) -> Result<T, SendError> {
+    preconditions.selector.as_ref().map(|selector| runtime.check_selector_support(selector)).transpose()?;
+    session_actor_pump(runtime, state, wake);
+    if state.submission.is_some() {
+        return Err(SendError::controller(ControllerRefusalCause::Busy, "submission busy"));
+    }
+    if state.pty_paused || state.exited {
+        return Err("session unavailable".into());
+    }
+    guarded_write(
+        runtime,
+        &mut state.controller,
+        preconditions,
+        Instant::now(),
+        |runtime, selector, require_roles| runtime.check_selector(selector, require_roles),
+        write,
+    )
+}
+
+/// The adopting host already has the set-aside drafts as they were: a change here would be lost.
+fn refuse_while_transferring(runtime: &SessionRuntime) -> Result<(), SendError> {
+    if runtime.input_transfer_pending() {
+        return Err(SendError::controller(ControllerRefusalCause::Busy, "session transferring"));
+    }
+    Ok(())
 }
 
 fn finish_submission(runtime: &mut SessionRuntime, state: &mut SessionActorLoopState, wake: &WakeCallback) {

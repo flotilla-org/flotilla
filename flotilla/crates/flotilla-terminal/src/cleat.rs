@@ -11,7 +11,7 @@ use flotilla_protocol::result_set::CleatEndpoint;
 use serde::Deserialize;
 
 use super::{
-    environment::ControlledTerminalEnvironment, ScreenActivity, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession,
+    environment::ControlledTerminalEnvironment, DraftClear, ScreenActivity, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession,
     TerminalSessionLiveness, TerminalSessionTag, TerminalSize, TerminalSubmission,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
@@ -75,6 +75,9 @@ struct SessionInfo {
     /// Where cleat keeps the session (cleat#4374's cleat change); absent from an older cleat.
     #[serde(default)]
     directory: Option<std::path::PathBuf>,
+    /// Absent from a cleat that sets no draft aside.
+    #[serde(default)]
+    draft_set_aside: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,6 +213,12 @@ impl CleatTerminalPool {
         }
     }
 
+    /// Waits for the session's composer to read empty.
+    async fn composer_empties(&self, session: &str, within: Duration) -> Result<(), String> {
+        let within = within.as_secs_f64().to_string();
+        run!(self.runner, &self.binary, &["wait", session, "--select", EMPTY_COMPOSER, "--timeout", &within], Path::new("/")).map(drop)
+    }
+
     /// Each daemon that may retain recordings of sessions no process has, with what cleat lists for
     /// it. A daemon has one directory whatever process serves it, so cleat lists such a session,
     /// with its error, while the daemon runs too.
@@ -292,6 +301,7 @@ impl CleatTerminalPool {
                     ScreenActivityWire::Active => ScreenActivity::Active,
                     ScreenActivityWire::Stable => ScreenActivity::Stable,
                 }),
+                draft_set_aside: session.draft_set_aside,
             });
         }
         self.recognizers().retain(|session, _| listing.session(session).is_some());
@@ -353,6 +363,12 @@ impl CleatTerminalPool {
 fn recognizes(inspection: &serde_json::Value, harness: &str) -> bool {
     inspection.pointer("/recognizer/id").and_then(|id| id.as_str()) == Some(harness)
         && inspection.pointer("/recognizer/error").is_none_or(|error| error.is_null())
+}
+
+/// Shim `cleat-draft-set-aside`: whether cleat refused `clear-composer --set-aside`, before writing
+/// anything, because its program or the daemon that holds the session is too old to know it.
+fn cannot_set_aside(refusal: &str) -> bool {
+    refusal.contains("unexpected argument '--set-aside'") || refusal.contains("unknown variant `set_draft_aside`")
 }
 
 fn valid_recording_daemon(daemon: &DaemonInfo) -> bool {
@@ -494,26 +510,42 @@ impl TerminalPool for CleatTerminalPool {
             .map(str::to_owned))
     }
 
-    async fn clear_draft(&self, session: &str, draft: &str) -> Result<bool, String> {
+    async fn clear_draft(&self, session: &str, draft: &str) -> Result<DraftClear, String> {
         // Bind the value to its option so a draft such as --help stays text.
         let draft = format!("--draft={draft}");
-        let args = ["clear-composer", session, &draft, "--controller-idle", "2m"];
-        let label = flotilla_provider_runtime::command_channel_label(&self.binary, &args);
-        let output = self.runner.run_output(&self.binary, &args, Path::new("/"), &label).await?;
+        let args = ["clear-composer", session, &draft, "--controller-idle", "2m", "--set-aside"];
+        let clear = async |args: &[&str]| {
+            let label = flotilla_provider_runtime::command_channel_label(&self.binary, args);
+            self.runner.run_output(&self.binary, args, Path::new("/"), &label).await
+        };
+        let mut output = clear(&args).await?;
+        let mut cleared = DraftClear::SetAside;
+        if output.exit_code == Some(2) && cannot_set_aside(&output.stderr) {
+            output = clear(&args[..args.len() - 1]).await?;
+            cleared = DraftClear::Cleared;
+        }
         if output.success() {
             // The clear's keys are written, not yet drawn: until the application redraws, the
             // composer still reads as the draft and refuses the turn (#5167). One that stays
             // undrawn is cleared all the same, and the turn's own guard refuses it.
-            let wait = ["wait", session, "--select", EMPTY_COMPOSER, "--timeout", "5"];
-            if let Err(error) = run!(self.runner, &self.binary, &wait, Path::new("/")) {
+            if let Err(error) = self.composer_empties(session, Duration::from_secs(5)).await {
                 tracing::warn!(%session, %error, "a cleared composer was not seen empty");
             }
-            return Ok(true);
+            return Ok(cleared);
         }
         match (output.exit_code, output.stderr.trim().split_once(':').map(|(code, _)| code)) {
-            (Some(1), Some("not-matched" | "role-absent" | "controller-active")) | (Some(2), Some("unsupported")) => Ok(false),
+            (Some(1), Some("not-matched" | "role-absent" | "controller-active")) | (Some(2), Some("unsupported")) => {
+                Ok(DraftClear::Changed)
+            }
             _ => Err(output.stderr),
         }
+    }
+
+    async fn restore_drafts(&self, session: &str, settle: Duration) -> Result<(), String> {
+        if !settle.is_zero() {
+            self.composer_empties(session, settle).await?;
+        }
+        run!(self.runner, &self.binary, &["restore-composer", session, "--controller-idle", "2s"], Path::new("/")).map(drop)
     }
 
     async fn capture_screen(&self, session_name: &str) -> Result<Option<String>, String> {
@@ -1229,16 +1261,19 @@ mod tests {
             Ok(String::new()),
             Ok(String::new()),
             Ok(String::new()),
+            Ok(String::new()),
         ]));
         let pool =
             crate::scan_cache::SharedTerminalPool::new(Arc::new(test_pool(runner.clone(), "cleat")), std::time::Duration::from_secs(1));
         assert_eq!(pool.abandoned_draft("agent").await.unwrap().as_deref(), Some("draft"));
-        assert!(pool.clear_draft("agent", "draft").await.unwrap());
+        assert_eq!(pool.clear_draft("agent", "draft").await.unwrap(), DraftClear::SetAside);
+        pool.restore_drafts("agent", Duration::ZERO).await.unwrap();
         assert_eq!(pool.guarded_deliver("agent", "turn", "turn-k").await.unwrap(), TerminalSubmission::Submitted { keyed: true });
         pool.operator_deliver("agent", "turn").await.unwrap();
         pool.type_without_submit("agent", "draft").await.unwrap();
         let verbs: Vec<_> = logical_calls(&runner).into_iter().map(|call| call.1[..2].join(" ")).collect();
-        assert_eq!(verbs, ["inspect agent", "clear-composer agent", "wait agent", "send --submit", "send --submit", "send --paste"]);
+        let drafts = ["inspect agent", "clear-composer agent", "wait agent", "restore-composer agent"];
+        assert_eq!(verbs, [&drafts[..], &["send --submit", "send --submit", "send --paste"]].concat());
     }
 
     // Only explicit pre-write controller refusals establish a safe retry;
@@ -1360,16 +1395,35 @@ mod tests {
             let observed = pool.abandoned_draft("agent").await.unwrap();
             assert_eq!(observed.as_deref(), (!recent).then_some(draft));
             if let Some(draft) = observed {
-                assert_eq!(pool.clear_draft("agent", &draft).await.unwrap(), clear_matches);
+                let cleared = if clear_matches { DraftClear::SetAside } else { DraftClear::Changed };
+                assert_eq!(pool.clear_draft("agent", &draft).await.unwrap(), cleared);
                 assert_eq!(
                     logical_calls(&runner)[1].1,
-                    ["clear-composer", "agent", &format!("--draft={draft}"), "--controller-idle", "2m"]
+                    ["clear-composer", "agent", &format!("--draft={draft}"), "--controller-idle", "2m", "--set-aside"]
                 );
                 let waited: Vec<_> = logical_calls(&runner).into_iter().skip(2).map(|call| call.1).collect();
                 let wait = ["wait", "agent", "--select", "composer[value='']", "--timeout", "5"].map(String::from).to_vec();
                 assert_eq!(waited, if clear_matches { vec![wait] } else { vec![] });
             }
         }
+    }
+
+    // Neither an older cleat program nor an older daemon behind a newer one knows the option. Both
+    // refuse it before writing, and are asked only to clear; any other failure is not asked again.
+    #[tokio::test]
+    async fn a_cleat_that_cannot_set_a_draft_aside_only_clears_it() {
+        use flotilla_provider_runtime::CommandOutput;
+        let answer = |stderr: &str, code| Ok(CommandOutput { stdout: String::new(), stderr: stderr.into(), exit_code: Some(code) });
+        for refusal in [
+            "error: unexpected argument '--set-aside' found\n\nUsage: cleat clear-composer",
+            "parse HTTP input request: unknown variant `set_draft_aside`, expected one of `send`, `guarded_clear` at line 1 column 25",
+        ] {
+            let runner = Arc::new(MockRunner::with_outputs(vec![answer(refusal, 2), answer("", 0), answer("", 0)]));
+            assert_eq!(test_pool(runner.clone(), "cleat").clear_draft("agent", "draft").await, Ok(DraftClear::Cleared));
+            assert_eq!(logical_calls(&runner)[1].1, ["clear-composer", "agent", "--draft=draft", "--controller-idle", "2m"]);
+        }
+        let runner = Arc::new(MockRunner::with_outputs(vec![answer("missing session agent", 2)]));
+        assert_eq!(test_pool(runner, "cleat").clear_draft("agent", "draft").await, Err("missing session agent".into()));
     }
 
     // A runner failure or unrelated process exit never proves a safe refusal,

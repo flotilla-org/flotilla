@@ -79,6 +79,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
+| `cleat-draft-set-aside` | `crates/flotilla-terminal/src/cleat.rs`, `cannot_set_aside`, and the drafts `crates/flotilla-terminal/src/drafts.rs` holds in memory | A Cleat whose program or daemon does not know `clear-composer --set-aside`: the draft is only cleared, and typed back from memory | No host or vessel runs a Cleat without `restore-composer` |
 | `cleat-numbered-daemons` | `crates/flotilla-terminal/src/cleat.rs`, `RECORDING_PRUNE_SCRIPT` and `recording_daemons` | A Cleat that gives each process a directory of its own, `<name>@N`, and retains recordings only in dead ones (flotilla-org/cleat#439) | No host or vessel has a `<name>@N` directory in a Cleat runtime root; Cleat's own import of them (`cleat/crates/cleat/src/numbered_layout.rs`) retires at the same time |
 | `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
 | `resource-validate-handoff` | `src/cli/resource.rs`, `run_validate`; `crates/flotilla-client/src/sibling.rs`, `hand_off_to_daemon_binary` | `flotilla resource validate`, which runs the `flotillad validate` beside it, for scripts from before that command | Every host's installed generation, and every release tool an operator keeps outside one, calls `flotillad validate` |

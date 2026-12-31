@@ -1056,7 +1056,7 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
         }
         probe.screens = vec!["› Ask Codex to do anything".into()];
         let probe = Arc::new(probe);
-        let runner = Arc::new(ControllerCleatRunner { probe: probe.clone(), recognizer_installed: AtomicBool::new(false) });
+        let runner = Arc::new(ControllerCleatRunner::new(probe.clone()));
         let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner, "cleat", &EnvironmentBag::new()));
         let crew = engine_crew("codex", cleat).await;
         // The TerminalSession reconciler's observation attaches the crew's recognizer.
@@ -1084,6 +1084,77 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
         assert!(crew.state.composer_drafts.held("agent").is_empty(), "nothing left held in memory");
         assert_eq!(crew.session().launch().name(), crew.launch);
     }
+}
+
+// Behaviour (#6013): the daemon stops after it cleared a person's draft for a turn and before it typed
+// it back. The daemon that starts again types it back as it looks at the session: once, and not
+// submitted. While the person types something else it waits, and leaves what they typed alone.
+#[tokio::test(start_paused = true)]
+async fn a_draft_cleared_for_a_turn_is_typed_back_by_the_daemon_that_starts_again() {
+    const DRAFT: &str = "half a thought";
+    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
+    probe.working_after_delivery = true;
+    *probe.draft.lock().expect("composer") = Some(DRAFT.into());
+    probe.screens = vec!["› Ask Codex to do anything".into()];
+    let probe = Arc::new(probe);
+    let runner = Arc::new(ControllerCleatRunner::new(probe.clone()));
+    let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner.clone(), "cleat", &EnvironmentBag::new()));
+    let crew = engine_crew("codex", cleat).await;
+    let runtime = TerminalControllerRuntime { state: Arc::clone(&crew.state) };
+    refresh_message_test_attention(&runtime, "agent").await;
+    runner.stopped_before_submission.store(true, Ordering::SeqCst);
+    let mut delivery = crew.delivery();
+    crew.send("queued-turn", "system:turn-rules", MessageRelation::System, "recover this turn").await;
+    passes(&mut delivery, 4).await;
+    assert_eq!(probe.submission_attempts.load(Ordering::SeqCst), 1, "the turn is being typed");
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), None, "the draft is cleared for it");
+    drop(delivery);
+
+    let state = runtime_state(&crew.daemon, &crew.config, &crew.registry, &crew.profile);
+    let restarted = TerminalControllerRuntime { state: Arc::clone(&state) };
+    runner.stopped_before_submission.store(false, Ordering::SeqCst);
+    *probe.draft.lock().expect("composer") = Some("something else".into());
+    refresh_message_test_attention(&restarted, "agent").await;
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some("something else"), "what the person types is left alone");
+    *probe.draft.lock().expect("composer") = None;
+    for _ in 0..2 {
+        refresh_message_test_attention(&restarted, "agent").await;
+        assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some(DRAFT), "the draft is typed back once");
+    }
+    assert!(probe.inputs.lock().expect("typed inputs").is_empty(), "and not submitted");
+
+    let mut delivery = MessageDelivery::new(state, Arc::clone(&crew.primitives), NAMESPACE.into(), RuntimeHealth::default());
+    for _ in 0..40 {
+        passes(&mut delivery, 1).await;
+        if crew.delivered("queued-turn").await {
+            break;
+        }
+    }
+    assert!(crew.delivered("queued-turn").await, "the turn is typed after the restart");
+    assert_eq!(probe.inputs.lock().expect("typed inputs").len(), 1);
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some(DRAFT), "and the draft typed back after it");
+}
+
+// Behaviour (#6013): a cleat that cannot keep a draft is asked only to clear it, and the draft is typed
+// back from memory.
+#[tokio::test(start_paused = true)]
+async fn a_draft_an_older_cleat_cannot_keep_is_typed_back_from_memory() {
+    const DRAFT: &str = "half a thought";
+    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
+    probe.working_after_delivery = true;
+    *probe.draft.lock().expect("composer") = Some(DRAFT.into());
+    probe.screens = vec!["› Ask Codex to do anything".into()];
+    let probe = Arc::new(probe);
+    let runner = Arc::new(ControllerCleatRunner { set_aside: None, ..ControllerCleatRunner::new(probe.clone()) });
+    let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner, "cleat", &EnvironmentBag::new()));
+    let crew = engine_crew("codex", cleat).await;
+    refresh_message_test_attention(&TerminalControllerRuntime { state: Arc::clone(&crew.state) }, "agent").await;
+    let mut delivery = crew.delivery();
+    crew.send("queued-turn", "system:turn-rules", MessageRelation::System, "recover this turn").await;
+    passes(&mut delivery, 20).await;
+    assert_eq!(probe.inputs.lock().expect("typed inputs").len(), 1, "the turn is typed");
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some(DRAFT), "the draft is typed back");
+    assert!(crew.state.composer_drafts.held("agent").is_empty(), "nothing left held in memory");
 }
 
 // Delivery passes run on events, never on a timer: an idle adapter runs no pass however long it

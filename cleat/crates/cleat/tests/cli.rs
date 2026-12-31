@@ -91,6 +91,7 @@ fn help_lists_expected_subcommands() {
             "mark",
             "send",
             "clear-composer",
+            "restore-composer",
             "interrupt",
             "escape",
             "wait",

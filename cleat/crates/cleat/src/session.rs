@@ -3924,6 +3924,29 @@ impl PendingHttpHandshake {
     }
 }
 
+/// Start a guarded clear of exactly `draft`; its answer goes out once the actor has decided.
+fn begin_composer_clear(
+    hosted: &mut HostedSession,
+    stream: &mut SessionStream,
+    draft: &str,
+    controller_idle_ms: u64,
+    marker_name: Option<String>,
+    keeping: crate::host::actor::DraftKeeping,
+) -> Result<(), String> {
+    let (selector, keys) = match crate::host::submission::composer_clear(draft) {
+        Ok(clear) => clear,
+        Err(error) => return http_uds::write_json(stream, StatusCode::BAD_REQUEST, &error).map_err(|e| e.to_string()),
+    };
+    let pending_stream = stream.try_clone().map_err(|err| format!("clone clear response: {err}"))?;
+    let preconditions = crate::host::actor::SendPreconditions {
+        controller_idle: Some(Duration::from_millis(controller_idle_ms)),
+        selector: Some(selector),
+    };
+    let result = hosted.actor.begin_clear_draft(draft, keys, preconditions, marker_name, keeping)?;
+    hosted.pending_sends.push(PendingSend { stream: pending_stream, result });
+    Ok(())
+}
+
 fn handle_http_request(
     stream: &mut SessionStream,
     request: &http_uds::HttpRequest,
@@ -4618,20 +4641,28 @@ fn handle_http_request(
                     return Ok(());
                 }
                 http_uds::InputRequest::GuardedClear { draft, controller_idle_ms, marker_name } => {
-                    let (selector, keys) = match crate::host::submission::composer_clear(&draft) {
-                        Ok(clear) => clear,
-                        Err(error) => return http_uds::write_json(stream, StatusCode::BAD_REQUEST, &error).map_err(|e| e.to_string()),
-                    };
-                    let pending_stream = stream.try_clone().map_err(|err| format!("clone clear response: {err}"))?;
-                    let result = hosted.actor.begin_send(
-                        keys,
-                        crate::host::actor::SendMode::Type { enter: false },
-                        crate::host::actor::SendPreconditions {
-                            controller_idle: Some(Duration::from_millis(controller_idle_ms)),
-                            selector: Some(selector),
-                        },
+                    return begin_composer_clear(
+                        hosted,
+                        stream,
+                        &draft,
+                        controller_idle_ms,
                         marker_name,
-                    )?;
+                        crate::host::actor::DraftKeeping::Drop,
+                    );
+                }
+                http_uds::InputRequest::SetDraftAside { draft, controller_idle_ms, marker_name } => {
+                    return begin_composer_clear(
+                        hosted,
+                        stream,
+                        &draft,
+                        controller_idle_ms,
+                        marker_name,
+                        crate::host::actor::DraftKeeping::SetAside,
+                    );
+                }
+                http_uds::InputRequest::RestoreDrafts { controller_idle_ms } => {
+                    let pending_stream = stream.try_clone().map_err(|err| format!("clone restore response: {err}"))?;
+                    let result = hosted.actor.begin_restore_drafts(Duration::from_millis(controller_idle_ms))?;
                     hosted.pending_sends.push(PendingSend { stream: pending_stream, result });
                     return Ok(());
                 }
