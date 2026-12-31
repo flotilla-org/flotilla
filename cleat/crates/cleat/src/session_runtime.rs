@@ -426,8 +426,37 @@ impl SessionRuntime {
         self.screen_activity.clone()
     }
 
-    pub(crate) fn recording_active(&self) -> bool {
-        self.recorder.is_some()
+    pub(crate) fn recording(&self) -> cleat_protocol::protocol::RecordingInspect {
+        use cleat_protocol::protocol::RecordingState;
+        let state = match &self.recorder {
+            None => RecordingState::Off,
+            Some(recorder) if recorder.is_discarded() => RecordingState::Discarded,
+            Some(recorder) if recorder.is_paused() => RecordingState::Paused,
+            Some(_) => RecordingState::Active,
+        };
+        let (starts_at, bytes_written) = match &self.recorder {
+            Some(recorder) => (recorder.starts_at(), recorder.bytes_written()),
+            // An earlier activation may have left a recording.
+            None => crate::cast_reader::bounds(&self.session_dir.join(crate::recording::CAST_FILE_NAME))
+                .map_or((0, 0), |held| (held.start, held.end - held.start)),
+        };
+        cleat_protocol::protocol::RecordingInspect {
+            active: state == RecordingState::Active,
+            bytes_written,
+            markers: self.markers.clone(),
+            state: Some(state),
+            starts_at,
+        }
+    }
+
+    /// The recorder, for a mark. One set in a discarded recording would name
+    /// nothing.
+    fn markable_recorder(&mut self) -> Result<&mut SessionRecorder, String> {
+        match &mut self.recorder {
+            None => Err("recording not active".to_string()),
+            Some(recorder) if recorder.is_discarded() => Err("recording not active: it was discarded and has not been resumed".to_string()),
+            Some(recorder) => Ok(recorder),
+        }
     }
 
     pub(crate) fn flush_recording(&mut self) {
@@ -632,12 +661,13 @@ impl SessionRuntime {
     }
 
     pub(crate) fn write_input_with_mark(&mut self, bytes: &[u8], marker_name: String) -> Result<u64, String> {
-        let recorder = self.recorder.as_mut().ok_or_else(|| "recording not active".to_string())?;
+        let elapsed = self.epoch.elapsed();
+        let recorder = self.markable_recorder()?;
         recorder.flush();
-        recorder.event(crate::asciicast::EventCode::Marker, &marker_name, self.epoch.elapsed());
-        let offset = recorder.bytes_written();
+        recorder.event(crate::asciicast::EventCode::Marker, &marker_name, elapsed);
+        let offset = recorder.offset();
+        recorder.input(bytes, elapsed);
         self.markers.insert(marker_name, offset);
-        recorder.input(bytes, self.epoch.elapsed());
         self.pty_child.write_all(bytes)?;
         Ok(offset)
     }
@@ -717,11 +747,7 @@ impl SessionRuntime {
                 foreground_cwd: self.pty_child.foreground_cwd(),
             },
             attachments,
-            recording: cleat_protocol::protocol::RecordingInspect {
-                active: self.recorder.as_ref().is_some_and(|r| !r.is_paused()),
-                bytes_written: self.recorder.as_ref().map(|r| r.bytes_written()).unwrap_or(0),
-                markers: self.markers.clone(),
-            },
+            recording: self.recording(),
             screen_activity: activity.screen_activity,
             stable_since: activity.stable_since,
             last_output_at: activity.last_output_at,
@@ -779,13 +805,17 @@ impl SessionRuntime {
     }
 
     pub(crate) fn mark(&mut self, name: Option<String>) -> Result<u64, String> {
-        let recorder = self.recorder.as_mut().ok_or_else(|| "recording not active".to_string())?;
+        let elapsed = self.epoch.elapsed();
+        let recorder = self.markable_recorder()?;
         recorder.flush();
-        if let Some(marker_name) = name {
-            recorder.event(crate::asciicast::EventCode::Marker, &marker_name, self.epoch.elapsed());
-            self.markers.insert(marker_name, recorder.bytes_written());
+        if let Some(marker_name) = &name {
+            recorder.event(crate::asciicast::EventCode::Marker, marker_name, elapsed);
         }
-        Ok(recorder.bytes_written())
+        let offset = recorder.offset();
+        if let Some(marker_name) = name {
+            self.markers.insert(marker_name, offset);
+        }
+        Ok(offset)
     }
 
     pub(crate) fn submitted_key_at(&self, key: &str) -> Option<u64> {
@@ -804,25 +834,70 @@ impl SessionRuntime {
         self.markers.values().copied().filter(|offset| *offset > after).min()
     }
 
-    pub(crate) fn set_recording(&mut self, enable: bool) -> Result<(), String> {
-        if enable && self.recorder.is_none() {
-            let (cols, rows) = self.vt_engine.size();
-            let mut recorder = SessionRecorder::new(&self.session_dir, cols, rows, self.session.vt_engine.as_str())?;
-            write_replay_snapshot(&mut *self.vt_engine, &mut recorder, self.session.vt_engine.as_str(), self.epoch.elapsed());
-            self.recorder = Some(recorder);
-        } else if enable {
-            if let Some(ref mut recorder) = self.recorder {
-                if recorder.is_paused() {
-                    recorder.resume(self.epoch.elapsed());
-                    write_replay_snapshot(&mut *self.vt_engine, recorder, self.session.vt_engine.as_str(), self.epoch.elapsed());
-                }
+    /// Start or resume the recording, or pause it. With `only_if_off`, one
+    /// that was paused or discarded stays as it is.
+    pub(crate) fn set_recording(&mut self, enable: bool, only_if_off: bool) -> Result<(), String> {
+        let time = self.epoch.elapsed();
+        let (cols, rows) = self.vt_engine.size();
+        let engine = self.session.vt_engine.as_str();
+        match &mut self.recorder {
+            Some(recorder) if !enable => {
+                recorder.pause(time);
+                return Ok(());
             }
-        } else if !enable && self.recorder.as_ref().is_some_and(|r| !r.is_paused()) {
-            if let Some(ref mut recorder) = self.recorder {
-                recorder.pause(self.epoch.elapsed());
+            Some(recorder) if only_if_off || !recorder.is_paused() => return Ok(()),
+            Some(recorder) if recorder.is_discarded() => recorder.restart(cols, rows, engine, time)?,
+            Some(recorder) => recorder.resume(time),
+            None if !enable => return Ok(()),
+            None => {
+                self.recorder = Some(match self.reopen_unattended_recording()? {
+                    Some(mut recorder) if recorder.is_discarded() => {
+                        recorder.restart(cols, rows, engine, time)?;
+                        recorder
+                    }
+                    Some(mut recorder) => {
+                        recorder.resume(time);
+                        recorder
+                    }
+                    None => SessionRecorder::start(&self.session_dir, cols, rows, engine, time)?,
+                });
             }
         }
+        if let Some(recorder) = &mut self.recorder {
+            write_replay_snapshot(&mut *self.vt_engine, recorder, engine, time);
+        }
         Ok(())
+    }
+
+    /// The recording of an earlier activation, in a session recreated without
+    /// recording.
+    fn reopen_unattended_recording(&self) -> Result<Option<SessionRecorder>, String> {
+        crate::recreate::session_is_recreatable(&self.session_dir)
+            .then(|| SessionRecorder::reopen_paused(&self.session_dir, self.epoch.elapsed()))
+            .transpose()
+    }
+
+    /// Delete the recording and leave the program running. Nothing more is
+    /// recorded until the recording is resumed, which `restart` does at once.
+    /// Returns the size of what was deleted, or `None` without a recording.
+    pub(crate) fn discard_recording(&mut self, restart: bool) -> Result<Option<u64>, String> {
+        if self.recorder.is_none() {
+            self.recorder = self.reopen_unattended_recording()?;
+        }
+        let (cols, rows) = self.vt_engine.size();
+        let Some(recorder) = &mut self.recorder else {
+            return Ok(None);
+        };
+        let discarded = recorder.discard(cols, rows, self.session.vt_engine.as_str());
+        if recorder.is_discarded() {
+            self.markers.clear();
+        }
+        let discarded = discarded?;
+        if restart {
+            self.set_recording(true, false)
+                .map_err(|err| format!("the recording was discarded, but recording did not start again: {err}"))?;
+        }
+        Ok(Some(discarded))
     }
 
     pub(crate) fn read_available_output(&mut self, queries_forwarded_to_client: bool) -> Result<PtyOutput, String> {
@@ -876,7 +951,7 @@ impl SessionRuntime {
     }
 
     pub(crate) fn should_keep_session_dir(&self) -> bool {
-        self.recorder.is_some()
+        self.recorder.as_ref().is_some_and(|recorder| !recorder.is_discarded())
     }
 
     pub(crate) fn clipboard_supported(&self) -> bool {
@@ -1352,6 +1427,50 @@ mod tests {
 
         assert!(err.contains("failed to start recording"), "{err}");
         assert!(err.contains(crate::recording::CAST_FILE_NAME), "{err}");
+    }
+
+    /// Recording that is turned on in a session recreated without it goes on
+    /// with the earlier activation's file, which a discard deletes too.
+    #[cfg(unix)]
+    #[test]
+    fn recording_turned_on_late_keeps_the_earlier_recording() {
+        for discard in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut earlier = SessionRecorder::new(temp.path(), 80, 24, "passthrough").unwrap();
+            earlier.output(b"earlier", Duration::ZERO);
+            earlier.flush();
+            let mark = earlier.offset();
+            drop(earlier);
+            let session = SessionMetadata {
+                id: "late".into(),
+                vt_engine: VtEngineKind::Passthrough,
+                cwd: None,
+                cmd: Some("sleep 30".into()),
+                argv: None,
+                tags: vec![],
+                environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+                environment: vec![],
+                record: false,
+                initial_size: Default::default(),
+                colors: Default::default(),
+            };
+            let mut runtime =
+                SessionRuntime::spawn(temp.path().to_path_buf(), &session, Box::new(PassthroughVtEngine::new(80, 24))).unwrap();
+            let status = runtime.recording();
+            assert_eq!((status.state().as_str(), status.bytes_written), ("off", mark), "what is held shows");
+            if discard {
+                assert_eq!(runtime.discard_recording(false), Ok(Some(mark)));
+                assert!(!runtime.should_keep_session_dir());
+            }
+            runtime.set_recording(true, false).unwrap();
+            runtime.write_input(b"x").unwrap();
+            runtime.flush_recording();
+
+            let cast = temp.path().join(crate::recording::CAST_FILE_NAME);
+            let output = crate::cast_reader::read_output_since(&cast, 0).unwrap();
+            assert_eq!(output.iter().any(|event| event.data == "earlier"), !discard);
+            assert_eq!(crate::cast_reader::read_output_since(&cast, mark).is_err(), discard);
+        }
     }
 
     #[cfg(all(unix, feature = "ghostty-vt"))]

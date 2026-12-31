@@ -43,6 +43,7 @@ pub(crate) enum Route {
     SessionKeysWithMark { id: String },
     SessionMark { id: String },
     SessionRecord { id: String },
+    SessionRecordDiscard { id: String },
     SessionResolveMarker { id: String },
     SessionResolveNextMarker { id: String },
     SessionResize { id: String },
@@ -75,6 +76,7 @@ impl Route {
             | Route::SessionKeysWithMark { id }
             | Route::SessionMark { id }
             | Route::SessionRecord { id }
+            | Route::SessionRecordDiscard { id }
             | Route::SessionResolveMarker { id }
             | Route::SessionResolveNextMarker { id }
             | Route::SessionResize { id }
@@ -116,6 +118,7 @@ impl Route {
                 | Route::SessionKeysWithMark { .. }
                 | Route::SessionMark { .. }
                 | Route::SessionRecord { .. }
+                | Route::SessionRecordDiscard { .. }
                 | Route::SessionResize { .. }
                 | Route::SessionSignal { .. }
                 | Route::SessionTags { .. }
@@ -316,6 +319,21 @@ pub(crate) struct ResizeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct RecordRequest {
     pub enable: bool,
+    /// Leave a recording that was paused or discarded as it is.
+    #[serde(default)]
+    pub only_if_off: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct RecordDiscardRequest {
+    /// Record again at once.
+    #[serde(default)]
+    pub restart: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct RecordDiscardResponse {
+    pub discarded_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -820,6 +838,7 @@ pub(crate) fn route(request: &HttpRequest) -> Route {
                 (&Method::POST, Some("keys-with-mark"), None) => Route::SessionKeysWithMark { id: id.to_string() },
                 (&Method::POST, Some("mark"), None) => Route::SessionMark { id: id.to_string() },
                 (&Method::POST, Some("record"), None) => Route::SessionRecord { id: id.to_string() },
+                (&Method::POST, Some("record"), Some("discard")) => Route::SessionRecordDiscard { id: id.to_string() },
                 (&Method::POST, Some("resolve-marker"), None) => Route::SessionResolveMarker { id: id.to_string() },
                 (&Method::POST, Some("resolve-next-marker"), None) => Route::SessionResolveNextMarker { id: id.to_string() },
                 (&Method::POST, Some("resize"), None) => Route::SessionResize { id: id.to_string() },
@@ -1138,6 +1157,7 @@ mod tests {
             ("POST", "/sessions/alpha/keys-with-mark", Route::SessionKeysWithMark { id: "alpha".to_string() }),
             ("POST", "/sessions/alpha/mark", Route::SessionMark { id: "alpha".to_string() }),
             ("POST", "/sessions/alpha/record", Route::SessionRecord { id: "alpha".to_string() }),
+            ("POST", "/sessions/alpha/record/discard", Route::SessionRecordDiscard { id: "alpha".to_string() }),
             ("POST", "/sessions/alpha/resolve-marker", Route::SessionResolveMarker { id: "alpha".to_string() }),
             ("POST", "/sessions/alpha/resolve-next-marker", Route::SessionResolveNextMarker { id: "alpha".to_string() }),
             ("POST", "/sessions/alpha/resize", Route::SessionResize { id: "alpha".to_string() }),

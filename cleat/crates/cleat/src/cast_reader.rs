@@ -1,9 +1,18 @@
 //! Reader for `.cast` (asciicast v3 NDJSON) files.
 //!
-//! Provides helpers for reading events from an arbitrary byte offset within a
-//! cast file, and for locating snapshot events.
+//! Provides helpers for reading events from an arbitrary offset within a
+//! recording, and for locating snapshot events.
+//!
+//! Offsets are positions in the recording, not in the file: they count on when
+//! a recording is discarded, and the header of the new file says at which one
+//! it starts. For a recording that was never discarded the two are the same.
+//! Offset 0 always means the start of what is held. Any other offset from
+//! before the file's start is refused with [`CastError::Discarded`], as is a
+//! read under way when the file is discarded.
 
 use std::{
+    fmt,
+    fs::File,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::Path,
     time::Duration,
@@ -11,142 +20,184 @@ use std::{
 
 use crate::asciicast::{decode_event, Event, EventCode};
 
-/// Read all output (`"o"`) events starting from `offset` bytes into the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastError {
+    /// What was asked for was deleted on purpose.
+    Discarded(String),
+    Read(String),
+}
+
+impl fmt::Display for CastError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Discarded(message) | Self::Read(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for CastError {}
+
+impl From<CastError> for String {
+    fn from(err: CastError) -> Self {
+        err.to_string()
+    }
+}
+
+/// The offsets that a cast file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    pub start: u64,
+    pub end: u64,
+}
+
+impl Bounds {
+    /// `offset` with 0 as the start of what is held, unless it was discarded.
+    pub fn held(&self, offset: u64) -> Result<u64, CastError> {
+        match offset {
+            0 => Ok(self.start),
+            offset if offset < self.start => Err(CastError::Discarded(format!(
+                "offset {offset} is in a part of the recording that was discarded; what is held starts at {}",
+                self.start
+            ))),
+            offset => Ok(offset),
+        }
+    }
+}
+
+pub fn bounds(path: &Path) -> Result<Bounds, CastError> {
+    CastFile::open(path).map(|file| file.bounds)
+}
+
+/// The offset at which `path` starts, and the length of its header line.
+pub(crate) fn header_extent(path: &Path) -> Result<(u64, u64), CastError> {
+    CastFile::open(path).map(|file| (file.bounds.start, file.pos - file.bounds.start))
+}
+
+/// An open cast file, read line by line.
+struct CastFile {
+    reader: BufReader<File>,
+    /// As it was opened. It only grows, unless it is discarded.
+    bounds: Bounds,
+    /// The offset of the next line.
+    pos: u64,
+    line: String,
+}
+
+impl CastFile {
+    /// Open `path` after its header.
+    fn open(path: &Path) -> Result<Self, CastError> {
+        let mut attempts = 0;
+        loop {
+            let file = File::open(path).map_err(|e| CastError::Read(format!("open {path:?}: {e}")))?;
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            let read = reader.read_line(&mut line);
+            let len = reader.get_ref().metadata().map_err(|e| CastError::Read(format!("metadata {path:?}: {e}")))?.len();
+            attempts += 1;
+            // Another file took this one's place as it was opened.
+            if (line.is_empty() || len < line.len() as u64) && attempts < 3 {
+                continue;
+            }
+            read.map_err(|e| CastError::Read(format!("read header: {e}")))?;
+            let header = crate::asciicast::decode_header(line.trim()).ok();
+            let start = header.and_then(|header| header.cleat).map_or(0, |cleat| cleat.starts_at);
+            let bounds = Bounds { start, end: start + len };
+            return Ok(Self { reader, bounds, pos: start + line.len() as u64, line });
+        }
+    }
+
+    fn open_at(path: &Path, offset: u64) -> Result<Self, CastError> {
+        let mut file = Self::open(path)?;
+        let offset = file.bounds.held(offset)?;
+        if offset > file.bounds.start {
+            file.reader.seek(SeekFrom::Start(offset - file.bounds.start)).map_err(|e| CastError::Read(format!("seek: {e}")))?;
+            file.pos = offset;
+        }
+        Ok(file)
+    }
+
+    /// Read the next line and return the offset it starts at.
+    fn next_line(&mut self) -> Result<Option<u64>, CastError> {
+        self.line.clear();
+        let read = self.reader.read_line(&mut self.line).map_err(|e| CastError::Read(format!("read line: {e}")))?;
+        if !self.line.ends_with('\n') {
+            let len = self.reader.get_ref().metadata().map_err(|e| CastError::Read(format!("read line: {e}")))?.len();
+            if self.bounds.start + len < self.bounds.end {
+                return Err(CastError::Discarded("the recording was discarded while it was being read".to_string()));
+            }
+        }
+        let start = self.pos;
+        self.pos += read as u64;
+        Ok((read > 0).then_some(start))
+    }
+
+    /// Read the next event whose line starts before `end`. Malformed lines are
+    /// skipped.
+    fn next_event(&mut self, end: u64, prev_time: &mut Duration) -> Result<Option<(u64, Event)>, CastError> {
+        while self.pos < end {
+            let Some(start) = self.next_line()? else { break };
+            if let Ok(event) = decode_event(self.line.trim_end(), prev_time) {
+                return Ok(Some((start, event)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Read all output (`"o"`) events starting from `offset`.
 ///
-/// When `offset` is 0, the header line is skipped automatically.
-/// Returns an empty vec if `offset` is at or beyond the end of the file.
+/// Returns an empty vec if `offset` is at or beyond the end of the recording.
 ///
 /// **Note:** When `offset` is nonzero, `Event.time` values are relative to the
 /// seek point (not absolute from recording start), since delta accumulation
 /// restarts at zero. Use `data` and `code` fields; do not rely on `time`.
-pub fn read_output_since(path: &Path, offset: u64) -> Result<Vec<Event>, String> {
-    read_events_since(path, offset, Some(EventCode::Output))
+pub fn read_output_since(path: &Path, offset: u64) -> Result<Vec<Event>, CastError> {
+    read_events_between(path, offset, u64::MAX, Some(EventCode::Output))
 }
 
-/// Read all events (any code) starting from `offset` bytes into the file.
-///
-/// When `offset` is 0, the header line is skipped automatically.
-/// Returns an empty vec if `offset` is at or beyond the end of the file.
-///
-/// **Note:** When `offset` is nonzero, `Event.time` values are relative to the
-/// seek point (not absolute from recording start). See [`read_output_since`].
-pub fn read_all_events_since(path: &Path, offset: u64) -> Result<Vec<Event>, String> {
-    read_events_since(path, offset, None)
+/// Read all events (any code) starting from `offset`. See [`read_output_since`].
+pub fn read_all_events_since(path: &Path, offset: u64) -> Result<Vec<Event>, CastError> {
+    read_events_between(path, offset, u64::MAX, None)
 }
 
 /// Scan the file from the beginning and return the last snapshot (`"S"` custom
 /// event) whose line *starts* before `offset`.
 ///
 /// Returns `None` if no snapshot event is found before `offset`.
-pub fn find_nearest_snapshot(path: &Path, offset: u64) -> Result<Option<(u64, String)>, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("open {path:?}: {e}"))?;
-
-    // When offset > file_size, the loop below naturally scans the whole file
-    // (byte_pos never reaches offset), returning the last snapshot found.
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut byte_pos: u64 = 0;
-    let mut last_snapshot: Option<(u64, String)> = None;
-    let mut first_line = true;
+pub fn find_nearest_snapshot(path: &Path, offset: u64) -> Result<Option<(u64, String)>, CastError> {
+    let mut file = CastFile::open(path)?;
+    let offset = file.bounds.held(offset)?;
     let mut prev_time = Duration::ZERO;
-
-    loop {
-        if byte_pos >= offset {
-            break;
-        }
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| format!("read line: {e}"))?;
-        if n == 0 {
-            break; // EOF
-        }
-        let line_start = byte_pos;
-        byte_pos += n as u64;
-
-        if first_line {
-            first_line = false;
-            continue; // skip header
-        }
-
-        let trimmed = line.trim_end();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        match decode_event(trimmed, &mut prev_time) {
-            Ok(event) => {
-                if event.code == EventCode::Custom('S') {
-                    last_snapshot = Some((line_start, event.data));
-                }
-            }
-            Err(_) => {
-                // Skip malformed lines.
-            }
+    let mut last_snapshot = None;
+    while let Some((start, event)) = file.next_event(offset, &mut prev_time)? {
+        if event.code == EventCode::Custom('S') {
+            last_snapshot = Some((start, event.data));
         }
     }
-
     Ok(last_snapshot)
 }
 
-/// Read all output (`"o"`) events whose starting byte offset is in `[start, end)`.
+/// Read all output (`"o"`) events whose starting offset is in `[start, end)`.
 ///
-/// When `start` is 0, the header line is skipped automatically.
 /// Returns an empty vec if `start >= end` or `start` is at/beyond EOF.
-pub fn read_output_between(path: &Path, start: u64, end: u64) -> Result<Vec<Event>, String> {
-    if start >= end {
-        return Ok(Vec::new());
-    }
+pub fn read_output_between(path: &Path, start: u64, end: u64) -> Result<Vec<Event>, CastError> {
     read_events_between(path, start, end, Some(EventCode::Output))
 }
 
-fn read_events_between(path: &Path, start: u64, end: u64, filter: Option<EventCode>) -> Result<Vec<Event>, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("open {path:?}: {e}"))?;
-    let mut reader = BufReader::new(file);
-
-    if start > 0 {
-        reader.seek(SeekFrom::Start(start)).map_err(|e| format!("seek: {e}"))?;
-    }
-
-    let mut events = Vec::new();
-    let mut line = String::new();
-    let mut byte_pos = start;
+fn read_events_between(path: &Path, start: u64, end: u64, filter: Option<EventCode>) -> Result<Vec<Event>, CastError> {
+    let mut file = CastFile::open_at(path, start)?;
+    let end = file.bounds.held(end)?;
     let mut prev_time = Duration::ZERO;
-    let mut first_line = start == 0;
-
-    loop {
-        if byte_pos >= end {
-            break;
-        }
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| format!("read line: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        byte_pos += n as u64;
-
-        if first_line {
-            first_line = false;
-            continue;
-        }
-
-        let trimmed = line.trim_end_matches('\n');
-        if trimmed.is_empty() {
-            continue;
-        }
-        match decode_event(trimmed, &mut prev_time) {
-            Ok(event) => {
-                let matches_filter = filter.as_ref().is_none_or(|code| &event.code == code);
-                if matches_filter {
-                    events.push(event);
-                }
-            }
-            Err(_) => continue,
+    let mut events = Vec::new();
+    while let Some((_, event)) = file.next_event(end, &mut prev_time)? {
+        if filter.as_ref().is_none_or(|code| &event.code == code) {
+            events.push(event);
         }
     }
-
     Ok(events)
 }
 
-/// Scan output events starting at `start` and return the byte offset of the
+/// Scan output events starting at `start` and return the offset of the
 /// first byte *after* the last output event before the first inter-event gap
 /// whose duration is ≥ `threshold`.
 ///
@@ -154,57 +205,21 @@ fn read_events_between(path: &Path, start: u64, end: u64, filter: Option<EventCo
 ///
 /// Only output (`"o"`) events participate in gap detection. Non-output events
 /// (markers, snapshots, etc.) are skipped.
-pub fn find_idle_gap_after(path: &Path, start: u64, threshold: Duration) -> Result<Option<u64>, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("open {path:?}: {e}"))?;
-    let mut reader = BufReader::new(file);
-
-    if start > 0 {
-        reader.seek(SeekFrom::Start(start)).map_err(|e| format!("seek: {e}"))?;
-    }
-
-    let mut line = String::new();
-    let mut byte_pos = start;
+pub fn find_idle_gap_after(path: &Path, start: u64, threshold: Duration) -> Result<Option<u64>, CastError> {
+    let mut file = CastFile::open_at(path, start)?;
     let mut prev_time = Duration::ZERO;
-    let mut first_line = start == 0;
-    let mut last_output_end: Option<u64> = None;
-    let mut last_output_time: Option<Duration> = None;
-
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| format!("read line: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        byte_pos += n as u64;
-
-        if first_line {
-            first_line = false;
+    let mut last_output: Option<(u64, Duration)> = None;
+    while let Some((_, event)) = file.next_event(u64::MAX, &mut prev_time)? {
+        if event.code != EventCode::Output {
             continue;
         }
-
-        let trimmed = line.trim_end_matches('\n');
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        match decode_event(trimmed, &mut prev_time) {
-            Ok(event) => {
-                if event.code != EventCode::Output {
-                    continue;
-                }
-                if let Some(prev_t) = last_output_time {
-                    let gap = event.time.saturating_sub(prev_t);
-                    if gap >= threshold {
-                        return Ok(last_output_end);
-                    }
-                }
-                last_output_time = Some(event.time);
-                last_output_end = Some(byte_pos);
+        if let Some((end, time)) = last_output {
+            if event.time.saturating_sub(time) >= threshold {
+                return Ok(Some(end));
             }
-            Err(_) => continue,
         }
+        last_output = Some((file.pos, event.time));
     }
-
     Ok(None)
 }
 
@@ -213,129 +228,41 @@ pub fn find_idle_gap_after(path: &Path, start: u64, threshold: Duration) -> Resu
 /// memory. Malformed lines and non-Output events are silently skipped to
 /// match `read_output_between`.
 ///
-/// Returns `Err` only on file-open or seek failures; mid-stream read or
-/// decode errors are folded into the iterator (decode errors skipped, read
-/// errors surface as `Err` items).
-pub fn iter_output_between(path: &Path, start: u64, end: u64) -> Result<OutputEventIter<std::fs::File>, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("open {path:?}: {e}"))?;
-    let mut reader = BufReader::new(file);
-    if start > 0 {
-        reader.seek(SeekFrom::Start(start)).map_err(|e| format!("seek: {e}"))?;
-    }
-    Ok(OutputEventIter { reader, byte_pos: start, end, prev_time: Duration::ZERO, first_line: start == 0, exhausted: start >= end })
+/// Returns `Err` when the file cannot be opened or no longer holds the range.
+/// Read errors, and a discard under way, surface as `Err` items.
+pub fn iter_output_between(path: &Path, start: u64, end: u64) -> Result<OutputEventIter, CastError> {
+    let file = CastFile::open_at(path, start)?;
+    let end = file.bounds.held(end)?;
+    Ok(OutputEventIter { file, end, prev_time: Duration::ZERO, exhausted: false })
 }
 
-pub struct OutputEventIter<R: std::io::Read> {
-    reader: BufReader<R>,
-    byte_pos: u64,
+pub struct OutputEventIter {
+    file: CastFile,
     end: u64,
     prev_time: Duration,
-    /// True iff iteration started at byte 0 of the file. The first read in
-    /// that case is the asciicast header, which is skipped exactly once.
-    /// When the iterator is constructed mid-file (post-seek), this is false
-    /// and the first read is treated as a regular event line.
-    first_line: bool,
     exhausted: bool,
 }
 
-impl<R: std::io::Read> Iterator for OutputEventIter<R> {
+impl Iterator for OutputEventIter {
     type Item = Result<Event, String>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if self.exhausted || self.byte_pos >= self.end {
-                return None;
-            }
-            let mut line = String::new();
-            let n = match self.reader.read_line(&mut line) {
-                Ok(0) => {
+        while !self.exhausted {
+            match self.file.next_event(self.end, &mut self.prev_time) {
+                Ok(Some((_, event))) if event.code == EventCode::Output => return Some(Ok(event)),
+                Ok(Some(_)) => {}
+                Ok(None) => self.exhausted = true,
+                Err(err) => {
                     self.exhausted = true;
-                    return None;
+                    return Some(Err(err.into()));
                 }
-                Ok(n) => n,
-                Err(e) => {
-                    self.exhausted = true;
-                    return Some(Err(format!("read line: {e}")));
-                }
-            };
-            self.byte_pos += n as u64;
-
-            if self.first_line {
-                self.first_line = false;
-                continue;
-            }
-
-            let trimmed = line.trim_end_matches('\n');
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            match decode_event(trimmed, &mut self.prev_time) {
-                Ok(event) if event.code == EventCode::Output => return Some(Ok(event)),
-                Ok(_) => continue,
-                Err(_) => continue,
             }
         }
+        None
     }
 }
 
-/// Internal helper: read events from `path` starting at `offset`.
-///
-/// If `filter` is `Some(code)`, only events matching that code are returned.
-/// If `filter` is `None`, all events are returned.
-///
-/// When `offset` is 0 the header line is skipped. When `offset` is nonzero the
-/// file is seeked to that position and lines are read from there. Note: in the
-/// nonzero-offset case `prev_time` starts at `Duration::ZERO`, so the `time`
-/// field on returned events is relative to the seek point, not the start of the
-/// recording. Callers that only need `data` and `code` are unaffected.
-fn read_events_since(path: &Path, offset: u64, filter: Option<EventCode>) -> Result<Vec<Event>, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("open {path:?}: {e}"))?;
-    let file_size = file.metadata().map_err(|e| format!("metadata {path:?}: {e}"))?.len();
-
-    if offset >= file_size {
-        return Ok(vec![]);
-    }
-
-    let mut reader = BufReader::new(file);
-    let mut prev_time = Duration::ZERO;
-    let mut events = Vec::new();
-
-    if offset == 0 {
-        // Skip the header line.
-        let mut header_line = String::new();
-        reader.read_line(&mut header_line).map_err(|e| format!("read header: {e}"))?;
-    } else {
-        reader.seek(SeekFrom::Start(offset)).map_err(|e| format!("seek: {e}"))?;
-    }
-
-    for line in reader.lines() {
-        let line = line.map_err(|e| format!("read line: {e}"))?;
-        let trimmed = line.trim_end();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        match decode_event(trimmed, &mut prev_time) {
-            Ok(event) => {
-                let include = match &filter {
-                    Some(code) => &event.code == code,
-                    None => true,
-                };
-                if include {
-                    events.push(event);
-                }
-            }
-            Err(_) => {
-                // Skip malformed lines.
-            }
-        }
-    }
-
-    Ok(events)
-}
-
-/// Read recording metadata without requiring a running session daemon.
+/// Read the asciicast header, including the recorded terminal geometry.
 pub fn read_header(path: &Path) -> Result<crate::asciicast::Header, String> {
     let mut header = String::new();
     BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?).read_line(&mut header).map_err(|e| e.to_string())?;

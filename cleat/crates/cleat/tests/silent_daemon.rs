@@ -281,6 +281,9 @@ const CHANGING: &[&[&str]] = &[
     &["send-keys", "alpha", "Enter"],
     &["signal", "alpha", "INT"],
     &["record", "alpha"],
+    &["recording", "pause", "alpha"],
+    &["recording", "resume", "alpha"],
+    &["recording", "discard", "alpha"],
     &["mark", "alpha"],
     &["send", "alpha", "text"],
     &["send", "alpha", "text", "--submit", "--key", "k"],
@@ -302,6 +305,7 @@ const ASKING: &[&[&str]] = &[
     &["replay", "--session", "alpha", "--since-marker", "m"],
     &["inspect", "alpha"],
     &["inspect", "alpha", "--screen"],
+    &["recording", "status", "alpha"],
     &["wait", "alpha", "--text", "x", "--timeout", "0"],
     &["expect", "alpha", "--text", "x", "--since", "0", "--timeout", "0"],
     &["list"],
@@ -324,7 +328,7 @@ fn a_verb_whose_daemon_says_nothing_ends_and_says_so() {
                     let error = String::from_utf8_lossy(&output.stderr);
                     let status = if matches!(args[0], "attach" | "watch") { 75 } else { 124 };
                     assert_eq!(output.status.code(), Some(status), "{args:?}: {error}");
-                    let words = if matches!(args[0], "recognizer" | "server") { 2 } else { 1 };
+                    let words = if matches!(args[0], "recognizer" | "recording" | "server") { 2 } else { 1 };
                     let session = if error.contains(" alpha timed out") { " alpha" } else { "" };
                     assert_eq!(session.is_empty(), !args.contains(&"alpha"), "{args:?}: {error}");
                     assert!(error.contains(&format!("cleat {}{session} timed out after 2s", args[..words].join(" "))), "{args:?}: {error}");
