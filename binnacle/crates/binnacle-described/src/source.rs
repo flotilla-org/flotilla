@@ -2,7 +2,7 @@
 //! table's stream carries, each parsed once against its field's type.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -321,10 +321,6 @@ pub struct DescribedSource {
     /// Each field's Distinct Values as the server last sent them, and
     /// whether it has more.
     lists: HashMap<String, (Vec<(Wire, u64)>, bool)>,
-    /// The clauses and fields the server refused
-    /// ([`DescribedSource::refused`]), which are not asked for again while
-    /// its streams stay up.
-    refused: Option<(Vec<String>, Vec<String>)>,
     requests: VecDeque<HostRequest>,
     /// The clauses or the fields asked for changed and the host has not
     /// yet taken the request to open the watch again: messages still
@@ -422,7 +418,6 @@ impl DescribedSource {
             wheres: Vec::new(),
             values: Vec::new(),
             lists: HashMap::new(),
-            refused: None,
             requests: VecDeque::new(),
             reopening: false,
             zone: Rc::new(FixedOffset(0)),
@@ -561,17 +556,6 @@ impl DescribedSource {
         &self.wheres
     }
 
-    /// The fields with a condition asked for that is not applied because the
-    /// table has no such column now, by name, in order.
-    pub fn conditions_gone(&self) -> impl Iterator<Item = Cow<'_, str>> {
-        let slicers = self.spec.grouping.iter().flat_map(|g| &g.slicers);
-        let conditions = self.spec.rows.filter.conditions.conditions();
-        (conditions.iter().chain(slicers))
-            .filter(|c| self.schema.is_some() && !self.column_at.contains_key(&c.key))
-            .filter_map(|c| self.column_ids.identity(c.key))
-            .map(String::from_utf8_lossy)
-    }
-
     /// Asks to open the watch with the clauses in force, replacing a
     /// request not yet taken.
     fn open_watch(&mut self) {
@@ -587,31 +571,33 @@ impl DescribedSource {
             }));
     }
 
-    /// Asks for what the columns and the View Spec applied call for, once
-    /// the columns are known: the rows' conditions as clauses, and the
-    /// Distinct Values of the fields that allow `in`. When they are not
-    /// what the watch was opened with, the source asks to open it again and
+    /// The clauses `spec` sends, once the columns are known. When they
+    /// are not the set sent, the source asks to open the watch again and
     /// starts a resync, so the new stream's rows replace the held ones in
-    /// place. What the server refused is left out: the rows are filtered
-    /// here, and the Distinct Values read from them.
-    fn ask(&mut self) {
+    /// place.
+    fn rewhere(&mut self, spec: &ViewSpec) {
         if self.schema.is_none() {
             return;
         }
-        let mut wheres = clauses(&self.columns, &self.applied);
-        let mut values: Vec<String> = (self.columns.iter())
+        let wheres = clauses(&self.columns, spec);
+        let set = |w: &[String]| w.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+        let changed = set(&wheres) != set(&self.wheres);
+        self.wheres = wheres;
+        if changed {
+            self.reopen();
+        }
+    }
+
+    /// The fields whose Distinct Values the watch asks for: those that
+    /// allow `in`. When they are not the set asked for, the source opens
+    /// the watch again, as for new clauses.
+    fn revalue(&mut self) {
+        let values: Vec<String> = (self.columns.iter())
             .filter(|c| c.field.where_operators.iter().any(|o| o == "in"))
             .map(|c| c.name().to_owned())
             .collect();
-        let set = |w: &[String]| w.iter().cloned().collect::<BTreeSet<_>>();
-        if (self.refused.as_ref()).is_some_and(|(w, v)| *v == values && set(w) == set(&wheres)) {
-            wheres.clear();
-            values.clear();
-        }
-        let changed = values != self.values || set(&wheres) != set(&self.wheres);
-        self.wheres = wheres;
-        self.values = values;
-        if changed {
+        if values != self.values {
+            self.values = values;
             self.reopen();
         }
     }
@@ -677,7 +663,7 @@ impl DescribedSource {
                 if self.status.total.take().is_some() {
                     self.retotal();
                 }
-                self.ask();
+                self.revalue();
                 notices
             }
             Message::Rows(rows) => self.take_rows(rows),
@@ -752,34 +738,9 @@ impl DescribedSource {
     /// stream's `table`, `rows` and `synced` replace the rows in place. The
     /// rows stay shown meanwhile, so it needs no Change Notices.
     pub fn ended(&mut self) -> Received {
-        // Another server may answer next.
-        self.refused = None;
         self.open_watch();
         self.resync();
         Received::Applied(Vec::new())
-    }
-
-    /// The server refused the watch ([`crate::Event::Failed`]), with HTTP
-    /// `status` where the transport has one. `true` where what it refused
-    /// may be what the source read from an earlier description (a server
-    /// that restarted may have dropped a column): the source asks its host to
-    /// open the watch without it ([`DescribedSource::poll_request`]), and
-    /// the description that comes replaces the old one. The rows stay
-    /// shown meanwhile. `false` where the server refuses the table itself,
-    /// which is not asked for again until [`DescribedSource::ended`].
-    pub fn refused(&mut self, status: Option<u16>) -> bool {
-        if self.reopening {
-            // Of a stream already being replaced.
-            return true;
-        }
-        let asked = !self.wheres.is_empty() || !self.values.is_empty();
-        if !asked || status.is_some_and(|status| status != 400) {
-            return false;
-        }
-        let (wheres, values) = (&mut self.wheres, &mut self.values);
-        self.refused = Some((std::mem::take(wheres), std::mem::take(values)));
-        self.reopen();
-        true
     }
 
     /// After a `table` message changed the columns, or a `count` the
@@ -2188,7 +2149,8 @@ impl PumpSource for DescribedSource {
         }
         viewed.totals = self.totals();
         self.applied = viewed.applied.clone();
-        self.ask();
+        let applied = viewed.applied.clone();
+        self.rewhere(&applied);
         viewed
     }
 

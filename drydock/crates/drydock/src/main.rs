@@ -5,7 +5,6 @@ use drydock::{
     config::resolve_paths,
     launch::LaunchOptions,
 };
-use drydock_protocol::Operation;
 use serde::de::DeserializeOwned;
 use std::{path::PathBuf, time::Duration};
 #[derive(Parser)]
@@ -107,9 +106,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Prepare { provider, options } | Command::Launch { provider, options } => {
             let body = serde_json::to_value(options)?;
             // A launch is a prepare and a provision in one call.
-            let mut limit = client.wait_for(&provider, Operation::Prepare).await?;
+            let mut limit = client.wait_for(&provider, "prepare").await?;
             if launch {
-                limit = limit.saturating_add(client.wait_for(&provider, Operation::Provision).await?);
+                limit = limit.saturating_add(client.wait_for(&provider, "provision").await?);
             }
             let client = client.clone().with_request_timeout(limit);
             progress(
@@ -124,7 +123,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Shell { provider, id } => {
             // Its route asks the provider for the environment's reach.
-            let client = client.clone().with_request_timeout(client.wait_for(&provider, Operation::Reach).await?);
+            let client = client.clone().with_request_timeout(client.wait_for(&provider, "reach").await?);
             let session: drydock::shell::Session =
                 call(&client, Method::POST, &["v1", "providers", &provider, "environments", &id, "shell"], None).await?;
             let status = drydock::shell::SshCommand::new(session)?.run().await?;

@@ -102,7 +102,6 @@ impl DummyFleet {
                 seed: config.seed,
                 realise_delay: Duration::from_millis(config.environment.realise_delay_ms),
                 failure_rate: config.environment.failure_rate,
-                devices: config.environment.devices.clone(),
             };
             // A backing's destruction ends the sessions and checkouts inside it.
             let cleanup: DummyEnvironmentCleanup = {
@@ -503,11 +502,6 @@ impl DummyVendor {
             mounts: Default::default(),
             environment: Default::default(),
         });
-    }
-
-    /// The devices `environment`'s backing was given.
-    pub fn devices(&self, environment: &str) -> Vec<String> {
-        self.each().flat_map(|vendor| vendor.devices(environment)).collect()
     }
 
     /// Stop `environment`'s backing. False when no vendor holds it running.

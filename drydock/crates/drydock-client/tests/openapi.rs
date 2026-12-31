@@ -37,7 +37,6 @@ fn serialized_values_match_the_document() {
         vendor: None,
         mounts: None,
         image_user: None,
-        devices: vec![],
     };
     let size = Size { cpus: 1., memory_bytes: 1024, disk_bytes: None };
     let prepared = Prepared {
@@ -72,8 +71,6 @@ fn serialized_values_match_the_document() {
                 egress: EgressRequest::default(),
                 ssh_public_key: None,
                 mounts: vec![],
-                devices: vec![],
-                overcommit: None,
             })
             .unwrap(),
             serde_json::json!({"label":""}),

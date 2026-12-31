@@ -1,6 +1,6 @@
 //! Independent availability observations. Account/model entitlement is unknown:
 //! only actual crew work uses the selected credential and may spend model turns.
-use std::{collections::BTreeMap, future::Future, path::Path, sync::Mutex, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
 
 use flotilla_agent::adapter::Harness;
 use flotilla_environment::environment::EnvironmentProvider;
@@ -32,11 +32,6 @@ pub(crate) struct DetectionTarget<'a> {
     pub(crate) unanswered: &'a Mutex<Vec<String>>,
 }
 
-/// `answer`, or that `binary` gave none in the time an observation has.
-pub(crate) async fn in_time<T>(binary: &str, answer: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    tokio::time::timeout(Duration::from_secs(15), answer).await.unwrap_or_else(|_| Err(format!("timed out observing {binary}")))
-}
-
 async fn run_in_realisation(
     target: &DetectionTarget<'_>,
     devices: &[String],
@@ -44,8 +39,8 @@ async fn run_in_realisation(
     args: &[&str],
     scratch: &Path,
 ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-    let answer = in_time(
-        binary,
+    let answer = tokio::time::timeout(
+        Duration::from_secs(15),
         target.provider.detection().ok_or("environment provider has no tool detection capability")?.detect(
             target.image,
             devices,
@@ -55,7 +50,8 @@ async fn run_in_realisation(
             scratch,
         ),
     )
-    .await;
+    .await
+    .unwrap_or_else(|_| Err(format!("timed out observing {binary}")));
     if let Err(error) = &answer {
         target.unanswered.lock().expect("unanswered probes").push(error.clone());
     }
@@ -185,18 +181,13 @@ pub(crate) async fn look(sought: &SoughtCapability<'_>, runner: &dyn CommandRunn
 /// it found, or fails with its last line saying why; one that could not run finds nothing out.
 pub(crate) async fn capability_finding(target: &DetectionTarget<'_>, sought: &SoughtCapability<'_>, scratch: &Path) -> CapabilityFinding {
     let args = sought.arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    finding_of(sought.program, run_in_realisation(target, sought.devices, sought.program, &args, scratch).await)
-}
-
-/// What the answer of a declared probe's `program` says.
-pub(crate) fn finding_of(program: &str, answer: Result<CommandOutput, String>) -> CapabilityFinding {
-    match answer {
+    match run_in_realisation(target, sought.devices, sought.program, &args, scratch).await {
         Ok(output) if output.success() => CapabilityFinding {
             value: ConditionValue::True,
             reason: "Found".into(),
             message: told(output.stdout.trim().lines().next().unwrap_or_default()),
         },
-        Ok(output) => not_found(program, &output),
+        Ok(output) => not_found(sought.program, &output),
         Err(error) => not_observed("NotObserved", &error),
     }
 }

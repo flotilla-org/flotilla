@@ -500,8 +500,6 @@ pub async fn lifecycle_sequence(client: &Client, providers: [&str; 2], base: &st
                     egress: EgressRequest::default(),
                     ssh_public_key: None,
                     mounts: vec![],
-                    devices: vec![],
-                    overcommit: None,
                 };
                 let row = client.provision(name, &request).await.map_err(SafeError::category)?;
                 let created = matches!(row, Provisioned::Created(_));

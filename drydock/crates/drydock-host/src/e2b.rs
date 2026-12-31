@@ -498,7 +498,6 @@ impl E2b {
             timestamp: None,
             vendor: v.state.map(|state| VendorState { state: state.into(), reason, tags: v.metadata }),
             mounts: None,
-            devices: vec![],
         })
     }
     /// What a listed paused row's pause kept: held from an earlier detail
@@ -805,7 +804,7 @@ impl Provider for E2b {
         }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![TimeLimit::new(Operation::Prepare, self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into()))]
+        vec![TimeLimit::new("prepare", self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into()))]
     }
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.settings.rate_limits.clone().unwrap_or_default()
@@ -1148,8 +1147,6 @@ mod tests {
                 egress: EgressRequest::Open,
                 ssh_public_key: None,
                 mounts: vec![],
-                devices: vec![],
-                overcommit: None,
             };
             let Provisioned::Created(e) = e2b.provision(request, &key()).await.unwrap() else { panic!("not created") };
             assert_eq!(

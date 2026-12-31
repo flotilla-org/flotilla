@@ -634,10 +634,6 @@ impl Client {
     pub async fn activity(&self) -> io::Result<crate::Activity> {
         self.link.json("GET", "/activity", empty()).await
     }
-    /// The graphics cards the vessel sees, as it sees them now.
-    pub async fn devices(&self) -> io::Result<Vec<crate::Device>> {
-        self.link.json("GET", "/devices", empty()).await
-    }
     /// Start a service under `name` unless it already runs from the same
     /// request; one running from another request is refused.
     pub async fn put_service(&self, name: &str, service: &crate::Service) -> io::Result<crate::ServiceInfo> {

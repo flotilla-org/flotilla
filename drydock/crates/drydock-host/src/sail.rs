@@ -530,7 +530,6 @@ impl Sail {
             vendor: Some(VendorState { state: v.status.into(), reason: v.error_message.or(v.reason), tags }),
             mounts: None,
             image_user: v.env.as_ref().and_then(|env| image_user::untag(env.get(IMAGE_USER_ENV)?)),
-            devices: vec![],
         })
     }
 }
@@ -627,9 +626,9 @@ impl Provider for Sail {
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
         vec![
-            TimeLimit::new(Operation::Prepare, self.settings.build_seconds),
-            TimeLimit::new(Operation::Provision, self.settings.create_seconds),
-            TimeLimit::new(Operation::Files, self.settings.upload_seconds),
+            TimeLimit::new("prepare", self.settings.build_seconds),
+            TimeLimit::new("provision", self.settings.create_seconds),
+            TimeLimit::new("files", self.settings.upload_seconds),
         ]
     }
     fn ways_in(&self) -> Vec<WayIn> {

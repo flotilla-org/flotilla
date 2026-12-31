@@ -328,8 +328,8 @@ machine, for any caller, through any instance:
   refuses the provision, saying which.
 - **CPU sizes are ceilings**, and may sum past the machine's CPUs.
 
-How far the asks may add up past the machine's memory is the instance's own
-choice, `overcommit` beside its `module`, read by drydockd alone:
+An instance may give that up. `overcommit = true` beside its `module` lets its
+environments' memory add up to more than the machine has:
 
 ```toml
 [providers.feta]
@@ -338,17 +338,12 @@ overcommit = true
 settings = { endpoint = "unix:///var/run/docker.sock", slice = "crews.slice" }
 ```
 
-| `overcommit` | A provision is refused |
-|---|---|
-| `false`, or absent | when it does not fit |
-| a number of at least 1, such as `1.5` | when the asks would pass that many times the memory |
-| `true` | never for memory |
-| `{ default = false, most = 1.5 }` | as `default` says, or as the request's own `overcommit` does, which may go as far as `most` |
-
-It is the instance's only: what it hands out still counts for every other instance
-on the machine. The offer states it, as `overcommit`. On an instance without
-`machine_memory` it changes nothing. What then keeps the crews from taking the
-machine down is the operator's, usually a systemd slice with a `MemoryMax`
+It is a boolean, read by drydockd alone, and turns the refusal off for that
+instance only. What it hands out still counts for every other instance on the
+machine. Absent, or `false`, the refusal stands: nothing is inferred from a slice
+or any other setting. On an instance without `machine_memory` it changes nothing.
+What then keeps the crews from taking the machine down is the operator's, usually
+a systemd slice with a `MemoryMax`
 ([Docker Engine's settings](docs/provider-credentials.md#docker-engine-docker_engine-rust-host)).
 
 The CPU and memory rows of these instances' quota state as `in_use` what the
@@ -356,52 +351,6 @@ instance's own environments were granted, and leave it out when a size cannot be
 read. `machine_memory` states the ceiling. No other module is refused this way: a
 vendor's capacity is the vendor's, and an environment in a
 [carried instance](#carried-instances) takes memory its parent environment holds.
-
-### Devices
-
-An instance can lend the devices of its machine, such as a graphics card. Its offer
-names them (`devices` in `GET /v1/providers`), in its module's own terms, and an
-environment is given one only when its request names it:
-
-```json
-{"devices": [{"name": "nvidia.com/gpu=0", "memory_bytes": 8589934592}]}
-```
-
-drydockd counts what was asked of each device beside what every environment drydock
-made on that machine asked, for any caller, as it does the machine's memory. Without
-an amount the request is for the whole device: it fits only while nobody holds any of
-it, and nothing fits beside it. The quota has a row for each device: `resource` is
-`gpu`, `class` the device's name, and the unit bytes.
-
-- **The total** is found, never set. The first vessel given a device whole reads it
-  there, and the offer states it as `memory_bytes` for as long as drydockd runs. Until
-  then a request with an amount is refused, saying so. A vessel that is limited can't
-  read it, since its driver may state the limit as the total.
-- **Whether an amount can be a hard limit** is found in the same way, and stated as
-  `limits`. Each environment's `limited` is what its own vessel saw: its control group
-  limits its use of the device, or not.
-
-How amounts are held is the instance's to choose:
-
-```toml
-[providers.feta]
-module = "docker_engine"
-
-[providers.feta.devices]
-hold = { default = "limit", allow = ["count"] }
-overcommit = false
-```
-
-| `hold` | |
-|---|---|
-| `limit` | Counted, and a hard limit where the device can have one. |
-| `count` | Counted, and refused when it does not fit. Nothing enforces it. |
-| `none` | Never refused for what others hold. Others still count it. |
-
-`hold` is one of these for every request, or a table with the `default` and what a
-request may ask for instead (`allow`). `overcommit` is as for the [machine's
-memory](#machine-memory). The offer states both, as `device_choices`. Where an
-instance sets neither, a request with an amount is refused, naming the missing one.
 
 ### Destination checks
 

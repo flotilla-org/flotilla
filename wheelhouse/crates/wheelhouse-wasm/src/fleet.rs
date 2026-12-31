@@ -47,7 +47,7 @@ pub enum Reading {
     Live,
     /// The page follows the fleet, but not all of the table it shows.
     Behind,
-    /// What the page shows is as it was when the fleet was last followed.
+    /// What the page shows is as it was when the connection was lost.
     Old,
     /// flotillad doesn't know the browser: it needs a login link.
     SignedOut,
@@ -58,8 +58,6 @@ pub enum Reading {
 pub struct Standing {
     pub reading: Reading,
     pub says: String,
-    /// Only a retry ([`Fleet::retry`]) gets further.
-    pub retry: bool,
 }
 
 /// The rows of the table the page shows.
@@ -519,28 +517,22 @@ impl Fleet {
 
     pub fn standing(&self) -> Standing {
         let (admission, says) = self.provider.standing();
-        let retry = admission == Admission::Refused;
-        let away = if self.read || retry { Reading::Old } else { Reading::Connecting };
+        let away = if self.read { Reading::Old } else { Reading::Connecting };
         let (reading, says) = match (admission, self.hub.surface.attempts()) {
             _ if self.unknown => (Reading::SignedOut, String::new()),
             (Admission::NotAdmitted, _) => (Reading::SignedOut, says.unwrap_or_default()),
             (_, attempts) if attempts > 0 && !self.hub.surface.is_open() => {
                 (away, format!("Reconnecting to flotillad (attempt {attempts})"))
             }
-            _ if !self.provider.connected() => {
+            _ if !self.provider.connected() && (says.is_none() || self.provider.listing().is_none()) => {
                 (away, says.unwrap_or_else(|| if self.read { "Catching up" } else { "Connecting" }.to_owned()))
             }
             _ => {
                 let rows = self.rows.as_ref();
                 let reading = if rows.is_some_and(|rows| rows.behind) { Reading::Behind } else { Reading::Live };
-                (reading, rows.and_then(|rows| rows.says.clone()).unwrap_or_default())
+                (reading, rows.and_then(|rows| rows.says.clone()).or(says).unwrap_or_default())
             }
         };
-        Standing { reading, says, retry }
-    }
-
-    /// Asks again for what flotillad refused.
-    pub fn retry(&mut self) {
-        self.provider.retry();
+        Standing { reading, says }
     }
 }

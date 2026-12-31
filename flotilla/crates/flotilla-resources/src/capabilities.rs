@@ -154,11 +154,6 @@ impl CapabilityDeclarations {
         unit.and_then(|unit| self.0.get(unit)).map_or(&[], |unit| &unit.devices)
     }
 
-    /// The units a vessel is given devices for, each with its devices.
-    pub fn lent(&self) -> impl Iterator<Item = (&str, &[String])> {
-        self.0.iter().filter(|(_, declaration)| !declaration.devices.is_empty()).map(|(name, unit)| (name.as_str(), &unit.devices[..]))
-    }
-
     /// The devices of its host a vessel holding `units` is given.
     pub fn devices(&self, units: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
         units.into_iter().flat_map(|unit| self.unit_devices(Some(unit.as_ref())).to_vec()).collect()

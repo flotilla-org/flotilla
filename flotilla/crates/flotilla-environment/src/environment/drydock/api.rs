@@ -69,8 +69,6 @@ pub enum ProtocolErrorKind {
     Refused,
     /// The host or its vendor cannot serve the request now, or did not finish it in its time.
     Unavailable,
-    /// What was asked for is held by others now.
-    QuotaExhausted,
     Other,
 }
 impl ApiError {
@@ -168,47 +166,6 @@ pub struct ProviderDeclaration {
     /// The flotilla host name of the machine `host_path` storage names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_host: Option<String>,
-    /// The devices of its machine the instance lends.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub devices: Vec<OfferedDevice>,
-    /// How the instance holds an amount asked of a device, as far as it is set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device_choices: Option<DeviceChoices>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OfferedDevice {
-    pub name: String,
-    /// Absent until a vessel given the device has read it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_bytes: Option<u64>,
-}
-/// The instance's choices, as far as this adapter reads them.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DeviceChoices {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hold: Option<HoldChoice>,
-    /// Read only as set or not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overcommit: Option<serde_json::Value>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HoldChoice {
-    pub default: Hold,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Hold {
-    /// The vessel can use no more than it asked for.
-    Limit,
-    #[serde(other)]
-    Other,
-}
-/// A device a vessel is to be given: some of its memory, or the whole device.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceRequest {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_bytes: Option<u64>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Capabilities {
@@ -366,8 +323,6 @@ pub struct ProvisionRequest {
     pub ssh_public_key: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<Mount>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub devices: Vec<DeviceRequest>,
 }
 /// A provision's environment: created by it, or one its label already named.
 #[derive(Debug, Clone, PartialEq)]

@@ -88,8 +88,6 @@ async fn request(p: &dyn Provider, label: &str) -> ProvisionRequest {
         egress: EgressRequest::Open,
         ssh_public_key: None,
         mounts: vec![],
-        devices: vec![],
-        overcommit: None,
     }
 }
 async fn provision(p: &dyn Provider, label: &str) -> Environment {
@@ -641,8 +639,6 @@ async fn local_passes_conformance() {
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
-            devices: vec![],
-            overcommit: None,
         },
         scenarios: conformance::Scenario::ALL
             .iter()

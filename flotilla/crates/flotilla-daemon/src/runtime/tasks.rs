@@ -668,7 +668,8 @@ pub(super) struct LocalFulfilmentProbe {
     namespace: String,
     host: LocalHostReads,
     credentials: Option<Arc<CredentialStore>>,
-    /// Kept with the fetches and the looks at devices under way.
+    /// Kept from the first pass that finds an image store here, with the fetches under way: a store
+    /// in use stays in use.
     capability_images: OnceLock<CapabilityImages>,
     scratch: PathBuf,
     observations: HostObservations,
@@ -726,16 +727,14 @@ impl LocalFulfilmentProbe {
         // Before the first detection, which must carry this host's name.
         self.clear_earlier_runs(&host).await;
         let (profile, providers) = (&host.profile, &host.registry);
-        let capability_images = capability_images.get_or_init(|| CapabilityImages {
-            daemon: Arc::clone(daemon),
-            namespace: namespace.clone(),
-            images: OnceLock::new(),
-            probes: Default::default(),
-            credentials: credentials.clone(),
+        let capability_images = host.images.as_ref().map(|images| {
+            capability_images.get_or_init(|| CapabilityImages {
+                daemon: Arc::clone(daemon),
+                namespace: namespace.clone(),
+                images: ImageFetches::new(Arc::clone(&images.cache)),
+                credentials: credentials.clone(),
+            })
         });
-        if let Some(images) = &host.images {
-            capability_images.images.get_or_init(|| ImageFetches::new(Arc::clone(&images.cache)));
-        }
         observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
         // Image probes run with the scratch directory as their working directory.
         if let Err(error) = tokio::fs::create_dir_all(scratch).await {
@@ -766,7 +765,7 @@ impl LocalFulfilmentProbe {
             FulfilmentProbeContext {
                 providers,
                 images: host.images.as_ref().map(|images| images.cache.as_ref()),
-                capability_images: Some(capability_images),
+                capability_images,
                 runner: discovery.runner.as_ref(),
                 env: discovery.env.as_ref(),
                 scratch,

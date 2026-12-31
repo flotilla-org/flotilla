@@ -57,8 +57,6 @@ impl MemoryApi {
                 },
                 readiness: Readiness::Ready,
                 storage_host: None,
-                devices: Vec::new(),
-                device_choices: None,
             }),
             environments: Default::default(),
             inwards: Default::default(),

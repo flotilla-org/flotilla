@@ -129,7 +129,6 @@ pub fn drain(
             Wire::Ended => {
                 source.ended();
             }
-            Wire::Failed { status, .. } if source.refused(status) => {}
             Wire::Failed { status, body } => {
                 let body = String::from_utf8_lossy(&body);
                 return Err(match status {

@@ -9,8 +9,7 @@
 #            holds it, and to the probe that looks for it. No other vessel has
 #            them. The same names serve a drydock's Docker as serve Docker here.
 #   look     a cheap command run on the host before the probe. Where it fails,
-#            its last line says why and nothing more is done. A drydock's kind has
-#            its drydock's offer of the devices looked at instead.
+#            its last line says why and nothing more is done.
 #   probe    the command that finds it in a kind's crew environment. It exits 0
 #            and prints what it found, or fails and says why. A unit with no
 #            probe of its own is found by the probe of what takes it.

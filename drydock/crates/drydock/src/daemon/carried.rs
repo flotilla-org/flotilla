@@ -6,7 +6,7 @@ use drydock_agent::{Endpoint, Exec, InwardForward};
 use drydock_protocol::service::{ServiceInfo, ServiceState};
 
 /// How long the agent link and each wait on it may take.
-pub(super) const CONNECT: Duration = Duration::from_secs(20);
+const CONNECT: Duration = Duration::from_secs(20);
 
 /// An instance's endpoint, and the socket whose connections the parent carries there.
 pub(super) struct Carrier {
@@ -408,7 +408,6 @@ impl Daemon {
             quota.resources.retain(|r| !matches!(r.key.resource, ResourceKind::Cpu | ResourceKind::Memory | ResourceKind::Disk));
             quota.resources.extend(rows);
         }
-        quota.resources.extend(self.device_quota(name).await);
         Ok(quota)
     }
 

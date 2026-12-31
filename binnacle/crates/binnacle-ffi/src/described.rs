@@ -805,18 +805,6 @@ pub unsafe extern "C" fn binnacle_described_source_ended(
 }
 
 /// # Safety
-/// `src` is NULL or a live handle.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn binnacle_described_source_refused(
-    src: *mut BinnacleDescribedSource,
-    status: u32,
-) -> i32 {
-    let status = (status != 0).then(|| u16::try_from(status).unwrap_or(u16::MAX));
-    // SAFETY: the caller's contract.
-    unsafe { with_source(src, |h| h.source.refused(status).then_some(())) }
-}
-
-/// # Safety
 /// `src` is NULL or a live handle; `out` is NULL or valid for a write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_described_source_poll_request(

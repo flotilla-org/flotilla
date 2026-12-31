@@ -131,21 +131,6 @@ impl Gate {
             Self::Journal => "journal",
         }
     }
-    /// What a [`TimeLimit`] calls it; none for one that has an ordinary call's time.
-    fn operation(self) -> Option<Operation> {
-        match self {
-            Self::Prepare => Some(Operation::Prepare),
-            Self::Provision => Some(Operation::Provision),
-            Self::Destroy => Some(Operation::Destroy),
-            Self::Reach => Some(Operation::Reach),
-            Self::Suspend => Some(Operation::Suspend),
-            Self::Pause => Some(Operation::Pause),
-            Self::Resume => Some(Operation::Resume),
-            Self::Export => Some(Operation::Export),
-            Self::Files => Some(Operation::Files),
-            _ => None,
-        }
-    }
     /// Calls whose interruption can leave vendor side effects.
     fn mutates(self) -> bool {
         matches!(
@@ -225,8 +210,7 @@ impl Instance {
     }
     /// How long a call of `operation` may take. What the module declares is its
     /// own long step's; an ordinary call's time is added for the rest.
-    fn deadline(&self, operation: Option<Operation>) -> std::time::Duration {
-        let Some(operation) = operation else { return self.request_timeout };
+    fn deadline(&self, operation: &str) -> std::time::Duration {
         let declared = self
             .provider
             .time_limits()
@@ -235,9 +219,9 @@ impl Instance {
         time_limit(&declared.collect::<Vec<_>>(), operation).map_or(self.request_timeout, |limit| limit.max(self.request_timeout))
     }
     /// The deadline of each operation a client must hear the end of, so that it
-    /// waits longer.
+    /// waits longer: the long ones, and a destroy.
     pub(super) fn time_limits(&self) -> Vec<TimeLimit> {
-        Operation::ALL.map(|operation| TimeLimit::new(operation, self.deadline(Some(operation)).as_secs())).into()
+        LONG_OPERATIONS.iter().chain(&["destroy"]).map(|operation| TimeLimit::new(operation, self.deadline(operation).as_secs())).collect()
     }
     /// An ordinary call ends at its deadline; the provider outcome is then unknown.
     /// Calls are never retried here: an `Unavailable` mutation may have happened.
@@ -251,7 +235,7 @@ impl Instance {
         Fut: std::future::Future<Output = std::result::Result<T, E>> + Send,
     {
         use tracing::Instrument;
-        let deadline = self.deadline(gate.operation());
+        let deadline = self.deadline(gate.name());
         tokio::time::timeout(deadline, self.call_with_budget(gate, false, credential, f))
             .instrument(tracing::info_span!("provider_route", provider = %self.name, route = gate.name()))
             .await

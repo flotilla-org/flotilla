@@ -1123,7 +1123,6 @@ async fn a_cloud_vessel_clones_below_the_workspace_root_and_crews_run_at_the_rec
         &EnvironmentSpec {
             provider_address: Some("account:local/provider:local".parse().expect("address")),
             cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
-                devices: Vec::new(),
                 image: image.clone(),
                 image_build_ref: None,
                 size: drydock_size(),

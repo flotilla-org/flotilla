@@ -234,11 +234,11 @@ impl ProviderApi for Client {
         }))
     }
     async fn prepare(&self, provider: &str, request: &PrepareRequest) -> Result<Prepared, Error> {
-        self.operate(provider, Operation::Prepare, Method::POST, &["prepare"], Some(request)).await
+        self.operate(provider, "prepare", Method::POST, &["prepare"], Some(request)).await
     }
     async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned<Environment>, ProvisionError> {
         let request = self.request(Method::POST, &["v1", "providers", provider, "environments"])?.json(request);
-        let (status, environment) = self.execute_provision(self.wait_for(provider, Operation::Provision).await?, request).await?;
+        let (status, environment) = self.execute_provision(self.wait_for(provider, "provision").await?, request).await?;
         Ok(Provisioned::new(status == 201, environment))
     }
     async fn list(&self, provider: &str) -> Result<Vec<Environment>, Error> {
@@ -248,22 +248,22 @@ impl ProviderApi for Client {
         self.call::<_, ()>(Method::GET, &["v1", "providers", provider, "environments", id], None).await
     }
     async fn destroy(&self, provider: &str, id: &str) -> Result<(), Error> {
-        self.operate::<_, ()>(provider, Operation::Destroy, Method::DELETE, &["environments", id], None).await
+        self.operate::<_, ()>(provider, "destroy", Method::DELETE, &["environments", id], None).await
     }
     async fn reach(&self, provider: &str, id: &str) -> Result<Reach, Error> {
-        self.operate::<_, ()>(provider, Operation::Reach, Method::POST, &["environments", id, "reach"], None).await
+        self.operate::<_, ()>(provider, "reach", Method::POST, &["environments", id, "reach"], None).await
     }
     async fn suspend(&self, provider: &str, id: &str) -> Result<ResumeToken, Error> {
-        self.operate::<_, ()>(provider, Operation::Suspend, Method::POST, &["environments", id, "suspend"], None).await
+        self.operate::<_, ()>(provider, "suspend", Method::POST, &["environments", id, "suspend"], None).await
     }
     async fn pause(&self, provider: &str, id: &str) -> Result<ResumeToken, Error> {
-        self.operate::<_, ()>(provider, Operation::Pause, Method::POST, &["environments", id, "pause"], None).await
+        self.operate::<_, ()>(provider, "pause", Method::POST, &["environments", id, "pause"], None).await
     }
     async fn resume(&self, provider: &str, id: &str, token: &ResumeToken) -> Result<(), Error> {
-        self.operate(provider, Operation::Resume, Method::POST, &["environments", id, "resume"], Some(token)).await
+        self.operate(provider, "resume", Method::POST, &["environments", id, "resume"], Some(token)).await
     }
     async fn export(&self, provider: &str, id: &str) -> Result<Export, Error> {
-        self.operate::<_, ()>(provider, Operation::Export, Method::POST, &["environments", id, "export"], None).await
+        self.operate::<_, ()>(provider, "export", Method::POST, &["environments", id, "export"], None).await
     }
     async fn quota(&self, provider: &str) -> Result<Quota, Error> {
         self.call::<_, ()>(Method::GET, &["v1", "providers", provider, "quota"], None).await
@@ -296,7 +296,7 @@ impl ProviderApi for Client {
             .query(file)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(bytes);
-        self.execute_within::<()>(self.wait_for(provider, Operation::Files).await?, request).await?;
+        self.execute_within::<()>(self.wait_for(provider, "files").await?, request).await?;
         Ok(())
     }
     async fn push_access(&self, provider: &str) -> Result<PushAccess, Error> {
@@ -315,7 +315,7 @@ impl ProviderApi for Client {
         let request = self.request(Method::PUT, &["v1", "providers", provider])?.json(carry);
         // There is no declaration to read yet: a carry may wait for its parent to
         // run, as a provision there would.
-        let (status, declaration) = self.execute_provision(crate::allowing(time_limit(&[], Operation::Provision)), request).await?;
+        let (status, declaration) = self.execute_provision(crate::allowing(time_limit(&[], "provision")), request).await?;
         Ok(Provisioned::new(status == 201, declaration))
     }
     async fn put_service(&self, provider: &str, id: &str, name: &str, service: &Service) -> Result<Provisioned<ServiceInfo>, Error> {

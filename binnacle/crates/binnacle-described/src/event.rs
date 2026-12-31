@@ -33,9 +33,7 @@ pub enum Event {
     /// The server answered with a status that is not a success (and not
     /// one retried), or the attempts ran out (with
     /// the last failure's status, `None` if it had none, and body): the
-    /// watch is not open, and is not opened again. Call `source.refused()`,
-    /// and serve the request it makes: only where it makes none is the
-    /// table refused.
+    /// watch is not open, and is not opened again.
     Failed { status: Option<u16>, body: Vec<u8> },
     /// The server's answer to a verb's request for run `invocation`:
     /// give it to `source.verb_answered`.

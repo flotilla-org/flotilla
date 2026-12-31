@@ -1,6 +1,6 @@
 //! What Wheelhouse has to tell the person (docs/design/notices.md): one store,
 //! behind the sidebar footer's count, its list, the pop-up and the failure
-//! that takes over.
+//! said above the footer.
 //!
 //! The host passes the time in with each call and says where a notice is from;
 //! what it passes as `place` comes back untouched, for going there. A frame
@@ -256,7 +256,7 @@ impl Notices {
         text.clear();
         let gone = self.gone(now).count();
         if gone != 0 {
-            text.push_str("Not following ");
+            text.push_str("Not connected to ");
             let _ = match (gone, self.fleets.len()) {
                 (_, 1) => write!(text, "the fleet"),
                 (1, _) => write!(text, "{}", self.gone(now).map(|f| f.name.as_str()).next().unwrap_or_default()),
@@ -264,18 +264,17 @@ impl Notices {
                 (some, of) => write!(text, "{some} of {of} fleets"),
             };
             let since = self.gone(now).filter(|f| f.had).filter_map(|f| f.lost).map(|lost| lost.local_s).min();
-            if let Some(since) = since {
-                text.push_str(" since ");
-                clock(&mut text, since, now.local_s);
-            }
-            text.push('.');
-            if since.is_some() {
-                // A table that is refused leaves the others followed.
-                text.push_str(if gone == self.fleets.len() {
-                    " What you see may be out of date."
-                } else {
-                    " What you see there may be out of date."
-                });
+            match since {
+                None => text.push('.'),
+                Some(since) => {
+                    text.push_str(" since ");
+                    clock(&mut text, since, now.local_s);
+                    text.push_str(if gone == self.fleets.len() {
+                        ". What you see is from then."
+                    } else {
+                        ". What you see there is from then."
+                    });
+                }
             }
         }
         self.failure = text;
@@ -476,14 +475,14 @@ mod tests {
         n.fleet("s", "kiwi", "refused", false, at(5));
         let shown = n.frame(at(6), false, false);
         assert_eq!((shown.failing, shown.count, shown.due_us), (true, 0, 0));
-        assert_eq!(n.failure(), "Not following the fleet since 14:02. What you see may be out of date.");
+        assert_eq!(n.failure(), "Not connected to the fleet since 14:02. What you see is from then.");
         assert_eq!(n.lost(0, at(6)).unwrap().why, "refused");
         // No ID names it, and a notice of its own hides nothing.
         n.post(just_done("no"), at(7));
         n.dismiss(0);
         assert!(n.frame(at(7), false, false).failing);
         assert!(n.frame(at(86_400), false, false).failing);
-        assert_eq!(n.failure(), "Not following the fleet since 30 Dec 14:02. What you see may be out of date.");
+        assert_eq!(n.failure(), "Not connected to the fleet since 30 Dec 14:02. What you see is from then.");
         n.fleet("s", "kiwi", "", true, at(86_401));
         assert!(!n.frame(at(86_401), false, false).failing);
         assert_eq!((n.failure(), n.lost(0, at(86_401)).is_none()), ("", true));
@@ -505,7 +504,7 @@ mod tests {
         let mut n = Notices::default();
         n.fleet("s", "kiwi", "", false, at(0));
         n.frame(at(9), false, false);
-        assert_eq!(n.failure(), "Not following the fleet.");
+        assert_eq!(n.failure(), "Not connected to the fleet.");
         n.forget_fleet("s");
         assert!(!n.frame(at(9), false, false).failing);
         assert_eq!(n.failure(), "");
@@ -519,12 +518,12 @@ mod tests {
         }
         n.fleet("feta", "feta", "", false, at(0));
         n.frame(at(9), false, false);
-        assert_eq!(n.failure(), "Not following feta since 14:02. What you see there may be out of date.");
+        assert_eq!(n.failure(), "Not connected to feta since 14:02. What you see there is from then.");
         n.fleet("kiwi", "kiwi", "", false, at(120));
         n.frame(at(130), false, false);
-        assert_eq!(n.failure(), "Not following 2 of 3 fleets since 14:02. What you see there may be out of date.");
+        assert_eq!(n.failure(), "Not connected to 2 of 3 fleets since 14:02. What you see there is from then.");
         n.fleet("brie", "brie", "", false, at(120));
         n.frame(at(130), false, false);
-        assert_eq!(n.failure(), "Not following any of 3 fleets since 14:02. What you see may be out of date.");
+        assert_eq!(n.failure(), "Not connected to any of 3 fleets since 14:02. What you see is from then.");
     }
 }

@@ -76,18 +76,6 @@ pub struct ProvisionOpts {
     pub cpu_limit: Option<usize>,
     /// The host's devices this vessel is given, by CDI name. Every other vessel sees none.
     pub devices: Vec<String>,
-    pub device_use: DeviceUse,
-}
-
-/// What a vessel is given its devices for.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum DeviceUse {
-    /// Its crew's work, which has the whole of each.
-    #[default]
-    Work,
-    /// A short look at them, which takes as little as it can. Work that asks for them meanwhile
-    /// waits for the look to end rather than being refused.
-    Look,
 }
 
 /// Admitted operation credentials; callers never select an image through these options.
@@ -108,7 +96,6 @@ impl From<CreateOpts> for ProvisionOpts {
             tools: opts.tools,
             cpu_limit: opts.cpu_limit,
             devices: opts.devices,
-            device_use: DeviceUse::Work,
         }
     }
 }
@@ -544,17 +531,11 @@ pub enum EnvironmentProvisionError {
     /// The provider made the environment and says why it did not come up. Where it runs all the same,
     /// asking again under the same id finds it.
     NotUp(String),
-    /// What it asks for is there, and others hold it now.
-    Held(String),
 }
 impl std::fmt::Display for EnvironmentProvisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Failed(message)
-            | Self::RetryAdoption(message)
-            | Self::Unanswered(message)
-            | Self::NotUp(message)
-            | Self::Held(message) => f.write_str(message),
+            Self::Failed(message) | Self::RetryAdoption(message) | Self::Unanswered(message) | Self::NotUp(message) => f.write_str(message),
         }
     }
 }
@@ -588,11 +569,6 @@ pub trait EnvironmentProvider: Send + Sync {
     /// The Tender scope of the purser this instance's vessels' egress is captured to; none for an
     /// instance whose vessels run open.
     fn capture(&self) -> Option<String> {
-        None
-    }
-    /// The devices this instance can give a vessel, by the names a provision asks for them; `None`
-    /// where it does not say.
-    fn offered_devices(&self) -> Option<Vec<String>> {
         None
     }
     /// The drydockd serving the instance, for a drydock provider.

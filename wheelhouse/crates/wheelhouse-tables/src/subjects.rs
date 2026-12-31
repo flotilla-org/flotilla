@@ -297,13 +297,6 @@ impl Subjects {
         }
     }
 
-    /// Table `id`'s watch was refused, with HTTP `status` where there is one:
-    /// whether its source asks to open it otherwise
-    /// ([`DescribedSource::refused`]).
-    pub fn refused(&mut self, id: TableId, status: Option<u16>) -> bool {
-        self.tables.iter_mut().find(|t| t.id == id).is_some_and(|table| table.source.refused(status))
-    }
-
     /// The patches that bring the core from what was given before to what
     /// the rows say now: an entity's changed facts set and its lost ones
     /// unset, and every fact of an entity no row names any longer unset,

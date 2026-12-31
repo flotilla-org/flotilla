@@ -79,11 +79,6 @@ impl DummyEnvironmentFactory {
         self.provider.vanish(environment)
     }
 
-    /// See [`DummyEnvironmentProvider::devices`].
-    pub fn devices(&self, environment: &str) -> Vec<String> {
-        self.provider.devices(environment)
-    }
-
     /// See [`DummyEnvironmentProvider::kill_for_memory`].
     pub fn kill_for_memory(&self, environment: &str) -> bool {
         self.provider.kill_for_memory(environment)

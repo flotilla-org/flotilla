@@ -69,8 +69,6 @@ async fn request(client: &Client, provider: &str, label: &str, memory_bytes: u64
         ssh_public_key: Some("ssh-ed25519 AAAA test".into()),
         mounts: vec![],
         caller: None,
-        devices: vec![],
-        overcommit: None,
     }
 }
 async fn provision(client: &Client, provider: &str, label: &str, memory_bytes: u64) -> Result<Environment, ProvisionError> {

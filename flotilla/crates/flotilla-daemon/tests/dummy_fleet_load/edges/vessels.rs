@@ -258,10 +258,6 @@ impl EnvironmentProvider for Vendor {
         self.inner.legacy_input()
     }
 
-    fn offered_devices(&self) -> Option<Vec<String>> {
-        self.inner.offered_devices()
-    }
-
     fn detection(&self) -> Option<&dyn EnvironmentDetection> {
         self.inner.detection()
     }

@@ -57,7 +57,6 @@ fn listed() -> Environment {
         vendor: Some(VendorState { state: "running".into(), reason: None, tags: Some(tags) }),
         mounts: None,
         image_user: None,
-        devices: vec![],
     }
 }
 

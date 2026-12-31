@@ -384,7 +384,6 @@ impl Archil {
             vendor: Some(VendorState { state: v.status.into(), reason: v.exit_reason.filter(|r| !r.is_empty()), tags: v.labels }),
             mounts: None,
             image_user,
-            devices: vec![],
         }
     }
 }
@@ -418,7 +417,7 @@ impl Provider for Archil {
         }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![TimeLimit::new(Operation::Files, self.settings.upload_seconds)]
+        vec![TimeLimit::new("files", self.settings.upload_seconds)]
     }
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]

@@ -238,7 +238,7 @@ mod operation_tests {
             Basic(self.inner.clone(), false).capabilities()
         }
         fn time_limits(&self) -> Vec<TimeLimit> {
-            self.declares.map(|seconds| TimeLimit::new(Operation::Prepare, seconds)).into_iter().collect()
+            self.declares.map(|seconds| TimeLimit::new("prepare", seconds)).into_iter().collect()
         }
         async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
             tokio::time::sleep(self.takes).await;
@@ -280,8 +280,9 @@ mod operation_tests {
                 own.provider = Arc::new(Slow { inner: own.provider.clone(), takes, declares });
                 own.gated = own.provider.capabilities();
                 let declared = i.time_limits();
-                assert_eq!(time_limit(&declared, Operation::Prepare), Some(std::time::Duration::from_secs(allowed)));
-                assert_eq!(time_limit(&declared, Operation::Provision), Some(std::time::Duration::from_secs(600)));
+                assert_eq!(time_limit(&declared, "prepare"), Some(std::time::Duration::from_secs(allowed)));
+                assert_eq!(time_limit(&declared, "provision"), Some(std::time::Duration::from_secs(600)));
+                assert_eq!(time_limit(&declared, "list"), None);
                 let request: PrepareRequest = serde_json::from_value(serde_json::json!({
                     "image_digest": "image", "tools_digest": "tools", "size": {"cpus": 1.0, "memory_bytes": 1024}
                 }))
@@ -451,7 +452,6 @@ mod operation_tests {
             vendor: None,
             mounts: None,
             image_user: None,
-            devices: vec![],
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -506,7 +506,6 @@ mod operation_tests {
             vendor: None,
             mounts: None,
             image_user: None,
-            devices: vec![],
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -843,7 +842,7 @@ mod semantics_layer {
             c
         }
         fn time_limits(&self) -> Vec<TimeLimit> {
-            vec![TimeLimit::new(Operation::Provision, 700)]
+            vec![TimeLimit::new("provision", 700)]
         }
         async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
             self.0.prepare(r, c).await
@@ -954,8 +953,6 @@ mod semantics_layer {
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
-            devices: vec![],
-            overcommit: None,
         }
     }
     fn environment(owner: &str, state: serde_json::Value) -> Environment {
@@ -999,7 +996,7 @@ mod semantics_layer {
         let host = configured(&vendor, serde_json::json!({"semantics": {"wait_seconds": 50}})).await;
         let declared = ProviderApi::provider(&host, "a").await.unwrap().time_limits;
         let limit = |operation| time_limit(&declared, operation).map(|limit| limit.as_secs());
-        assert_eq!((limit(Operation::Provision), limit(Operation::Destroy), limit(Operation::Prepare)), (Some(780), Some(80), Some(600)));
+        assert_eq!((limit("provision"), limit("destroy"), limit("prepare")), (Some(780), Some(80), Some(600)));
     }
 
     // On a shared account, every by-id operation on an environment the

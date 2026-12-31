@@ -1431,10 +1431,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The host is reached, and hasn't let this machine in.
 #define WHEELHOUSE_STANDING_NOT_ADMITTED 3
 
-// The host's flotillad refuses a table, or lists them in a form this can't
-// read: the fleet isn't followed.
-#define WHEELHOUSE_STANDING_REFUSED 4
-
 #define WH_TEXT_FAMILY_MAIN 0
 
 #define WH_TEXT_FAMILY_CODE 1

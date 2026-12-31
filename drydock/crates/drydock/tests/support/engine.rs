@@ -91,7 +91,7 @@ impl Engine {
         response
     }
     fn respond(&self, parts: &Parts, body: &[u8]) -> Response {
-        let path: Vec<&str> = parts.uri.path().trim_start_matches("/v1.44").trim_start_matches('/').split('/').collect();
+        let path: Vec<&str> = parts.uri.path().trim_start_matches("/v1.44/").split('/').collect();
         let mut held = self.containers.lock().unwrap();
         let at = |held: &[Value], id: &str| held.iter().position(|c| c["Id"] == id || c["Name"] == id);
         let missing = || (StatusCode::NOT_FOUND, Json(json!({"message": "No such container"}))).into_response();
@@ -104,10 +104,6 @@ impl Engine {
                 let mut info = json!({"NCPU": 8, "MemTotal": 10 * GIB, "ContainersRunning": held.len(),
                     "MemoryLimit": true, "CpuCfsQuota": true, "SwapLimit": true});
                 info.as_object_mut().unwrap().extend(self.info.as_object().unwrap().clone());
-                // It leaves them out of an answer to an API version from before it had them.
-                if parts.uri.path().starts_with("/v1.44/") {
-                    info.as_object_mut().unwrap().remove("DiscoveredDevices");
-                }
                 Json(info).into_response()
             }
             ("GET", ["events"]) => {
@@ -140,7 +136,7 @@ impl Engine {
                     .map(|m| json!({"Type": m["Type"], "Source": m["Source"], "Destination": m["Target"], "RW": m["ReadOnly"] != true}))
                     .collect();
                 held.push(json!({"Id": id, "Name": name, "Image": "sha256:i", "State": {"Status": "created"}, "Mounts": mounts,
-                    "Config": {"Labels": asked["Labels"], "Env": asked["Env"]}, "HostConfig": asked["HostConfig"]}));
+                    "Config": {"Labels": asked["Labels"]}, "HostConfig": asked["HostConfig"]}));
                 self.send(held.last().unwrap(), "create", json!({}));
                 (StatusCode::CREATED, Json(json!({"Id": id, "Warnings": []}))).into_response()
             }

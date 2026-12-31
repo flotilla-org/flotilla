@@ -1,5 +1,5 @@
 // One message opened by its address, on a phone and on a desktop.
-import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { conversations, recorded, said } from "./conversations";
 import { CODER, CONVOY, flotillad, REVIEWER, text, verb, type Row, type Tables } from "./flotillad";
 
@@ -281,27 +281,6 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
         await page.goForward();
         await expect(page.locator(".letter")).toBeHidden();
       }
-    });
-
-    test("a fleet that can't be followed says so wherever the page is, until it can", async ({ page }) => {
-      await flotillad(page);
-      const unreadable = (route: Route) => route.fulfill({ body: "not a listing" });
-      await page.route("**/tables", unreadable);
-      const says = page.locator(".standing");
-      const again = page.locator(".retry");
-      for (const shows of ["/", "/?inbox="]) {
-        await page.goto(shows);
-        await expect(says).toBeVisible();
-        await expect(says).toContainText("list of tables couldn't be read");
-        if (phone) await touchable(again);
-        await fits(page);
-      }
-      await page.unroute("**/tables", unreadable);
-      await again.click();
-      await expect(page.locator("body")).toHaveAttribute("data-reading", "live");
-      await expect(says).toHaveText("");
-      await expect(again).toBeHidden();
-      if (phone) await expect(page.locator(".table")).toBeHidden();
     });
 
     test("what is typed outlives the connection and a look elsewhere", async ({ page }) => {

@@ -337,7 +337,6 @@ impl Tensorlake {
             vendor: Some(VendorState { state: v.status.into(), reason: reason(v.outcome, v.termination_reason), tags }),
             mounts: None,
             image_user,
-            devices: vec![],
         })
     }
     // The SDK reads a 400 from the name lookup as "not registered", as it does a 404.
@@ -668,8 +667,8 @@ impl Provider for Tensorlake {
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
         vec![
-            TimeLimit::new(Operation::Prepare, self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into())),
-            TimeLimit::new(Operation::Files, self.settings.upload_seconds),
+            TimeLimit::new("prepare", self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into())),
+            TimeLimit::new("files", self.settings.upload_seconds),
         ]
     }
     /// Tensorlake's webhooks are registered in its dashboard, per project, and
@@ -764,7 +763,6 @@ impl Provider for Tensorlake {
             vendor: Some(VendorState { state: v.status.into(), reason: None, tags: self.tags(Some(&name)) }),
             mounts: None,
             image_user: user,
-            devices: vec![],
         }))
     }
     /// Every sandbox Tensorlake lists, in whatever state it reports.
@@ -1052,8 +1050,6 @@ mod tests {
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
-            devices: vec![],
-            overcommit: None,
         };
         let made = provider.provision(request.clone(), &credentials()).await.unwrap();
         let Provisioned::Created(made) = made else { panic!("{made:?}") };

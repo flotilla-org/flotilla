@@ -141,10 +141,6 @@ pub struct CloudSandboxEnvironmentSpec {
     /// The Tender scope of the purser all the vessel's egress goes through; none for an open vessel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<String>,
-    /// The devices its vessel's lease holds, by name: filled in at launch, from the lease, and
-    /// never stored.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub devices: Vec<String>,
 }
 
 /// A user and group by number, as the vessel's processes run.
@@ -437,7 +433,6 @@ mod cloud_schema_tests {
         let spec = EnvironmentSpec {
             provider_address: Some("account:test/provider:daytona".parse().unwrap()),
             cloud_sandbox: Some(CloudSandboxEnvironmentSpec {
-                devices: Vec::new(),
                 probe_needs: Default::default(),
                 image: "registry/image@sha256:digest".into(),
                 image_build_ref,

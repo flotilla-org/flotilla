@@ -1001,21 +1001,11 @@ uishell_notice(UIShell_Look *l, UI_Box *parent, Vec2F32 at, F32 w, UIShell_Notic
   Temp scratch = scratch_begin(0, 0);
   if(clicked) { *clicked = row->link_count; }
   F32 y = at.y, x = at.x;
-  if(row->lasts)
-  {
-    F32 mark = floor_f32(l->px*1.2f);
-    if(parent) UI_Parent(parent) UI_Rect(r2f32p(x, y, x + mark, y + l->line)) UI_TextPadding(0) UI_TextColor(l->bad) UI_Font(rd_font_from_slot(RD_FontSlot_Icons))
-    { ui_box_equip_display_string(ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, ui_key_zero()), rd_icon_kind_text_table[RD_IconKind_WarningBig]); }
-    x += mark + l->icon_gap;
-    w -= mark + l->icon_gap;
-  }
   if(parent) { y += uishell_text(l, parent, v2f32(x, y), w, row->text, l->text, push_str8f(scratch.arena, "%S_text", id), 0); }
   else { y += uishell_text_lines(scratch.arena, row->text, l->font, l->size, w).count*l->line; }
   y += l->space_xs;
   Vec2F32 end = v2f32(x, y);
-  // With nothing before them, the links start the line.
-  if(row->from.size == 0) { end.x -= l->space_s + 2*l->space_xs; y += l->line; }
-  else if(parent) { y += uishell_text(l, parent, v2f32(x, y), w, row->from, l->muted, push_str8f(scratch.arena, "%S_from", id), &end); }
+  if(parent) { y += uishell_text(l, parent, v2f32(x, y), w, row->from, l->muted, push_str8f(scratch.arena, "%S_from", id), &end); }
   else
   {
     UIShell_TextLines lines = uishell_text_lines(scratch.arena, row->from, l->font, l->size, w);
@@ -1037,6 +1027,42 @@ uishell_notice(UIShell_Look *l, UI_Box *parent, Vec2F32 at, F32 w, UIShell_Notic
   }
   scratch_end(scratch);
   return y - at.y;
+}
+
+// Something wrong that lasts, in words, with what is done about it and a link
+// to more. `w` wide at `at` in `parent`, on one line where it fits, or only
+// measured where that is 0. Returns its height.
+internal F32
+uishell_failure(UIShell_Look *l, UI_Box *parent, Vec2F32 at, F32 w, String8 words, String8 doing, String8 link, UI_Key key, B32 *clicked)
+{
+  Temp scratch = scratch_begin(0, 0);
+  F32 pad = l->space_s, x0 = pad + floor_f32(l->px*1.2f) + l->icon_gap, x1 = w - pad;
+  F32 words_w = uishell_text_width(l, l->font, words), doing_w = uishell_text_width(l, l->font, doing), link_w = l->space_s + l->space_xs + uishell_link_width(l, link);
+  B32 one_line = x0 + words_w + l->space_m + doing_w + link_w <= x1, two_lines = !one_line && x0 + doing_w + link_w > x1;
+  F32 text_h = one_line ? l->line : uishell_text_lines(scratch.arena, words, l->font, l->size, x1 - x0).count*l->line;
+  F32 h = 2*pad + text_h + (one_line ? 0 : l->space_xs + (two_lines ? 2 : 1)*l->line);
+  if(parent)
+  {
+    UI_Box *card = &ui_nil_box;
+    UI_Parent(parent) UI_Rect(r2f32p(at.x, at.y, at.x + w, at.y + h)) UI_CornerRadius(l->radius_card) UI_BackgroundColor(uishell_look_mix_seen(l->surface, l->bad, 0.15f))
+    {
+      ui_set_next_border_color(l->bad);
+      card = ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, key);
+    }
+    UI_Parent(card)
+    {
+      UI_Rect(r2f32p(pad, pad, x0, pad + l->line)) UI_TextPadding(0) UI_TextColor(l->bad) UI_Font(rd_font_from_slot(RD_FontSlot_Icons))
+      { ui_box_equip_display_string(ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, ui_key_zero()), rd_icon_kind_text_table[RD_IconKind_WarningBig]); }
+    }
+    uishell_text(l, card, v2f32(x0, pad), one_line ? words_w : x1 - x0, words, l->text, str8_lit("failure_words"), 0);
+    Vec2F32 end = v2f32(one_line ? x0 + words_w + l->space_m : x0, one_line ? pad : pad + text_h + l->space_xs);
+    uishell_text(l, card, end, doing_w, doing, l->muted, str8_lit("failure_doing"), &end);
+    F32 y = end.y + l->line;
+    end.x = one_line ? x1 - link_w + l->space_s : end.x + l->space_s;
+    if(uishell_link(l, card, &end, x0, x1, &y, link, str8_lit("failure")) && clicked) { *clicked = 1; }
+  }
+  scratch_end(scratch);
+  return h;
 }
 
 internal F32

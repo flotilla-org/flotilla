@@ -240,7 +240,6 @@ fn unknown(provider: &str, id: &str, record: Record, error: ProtocolError) -> En
         }),
         mounts: None,
         image_user: record.image_user,
-        devices: vec![],
     }
 }
 
@@ -394,7 +393,6 @@ impl Firecracker {
             }),
             mounts: None,
             image_user: record.image_user,
-            devices: vec![],
         })
     }
 
@@ -559,10 +557,7 @@ impl Provider for Firecracker {
         }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![
-            TimeLimit::new(Operation::Suspend, self.settings.snapshot_seconds),
-            TimeLimit::new(Operation::Resume, self.settings.snapshot_seconds),
-        ]
+        vec![TimeLimit::new("suspend", self.settings.snapshot_seconds), TimeLimit::new("resume", self.settings.snapshot_seconds)]
     }
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]

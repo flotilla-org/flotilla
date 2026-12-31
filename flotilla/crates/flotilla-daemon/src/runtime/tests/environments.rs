@@ -1136,7 +1136,6 @@ async fn cloud_backing_without_a_descriptor_is_discarded() {
         let spec = flotilla_resources::EnvironmentSpec {
             provider_address: Some("account:cloud/provider:cloud".parse().unwrap()),
             cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
-                devices: Vec::new(),
                 probe_needs: Default::default(),
                 image: image.clone(),
                 image_build_ref: None,
@@ -1332,7 +1331,6 @@ async fn a_vessel_captured_before_its_writable_base_exists_trusts_the_proxy() {
     let spec = flotilla_resources::EnvironmentSpec {
         provider_address: Some("account:cloud/provider:cloud".parse().unwrap()),
         cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
-            devices: Vec::new(),
             probe_needs: Default::default(),
             image: format!("example.test/crew@sha256:{}", "a".repeat(64)),
             image_build_ref: None,

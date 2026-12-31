@@ -5,7 +5,6 @@
 //~ The store
 
 global UIShell_Notices uishell_notices_state;
-read_only global String8 uishell_notices_again = str8_lit_comp("Try again");
 
 internal UIShell_Notices *
 uishell_notices(void)
@@ -155,12 +154,11 @@ uishell_notices_list_is_open(void)
 internal UI_Key
 uishell_notices_failure_key(void)
 {
-  return ui_key_from_string(ui_state->root->key, str8_lit("###notices_failure_menu"));
+  return ui_key_from_string(ui_key_zero(), str8_lit("###notices_failure"));
 }
 
-// Opens the list by the box `beside`, or by the failure's pop-up, which it
-// must not cover: over it with the sidebar shown, else under it. Closes it
-// when open.
+// Opens the list by the box `beside`, or by the failure, which it must not
+// cover: over it with the sidebar shown, else under it. Closes it when open.
 internal void
 uishell_notices_list_toggle(RD_WindowState *ws, UI_Key beside)
 {
@@ -168,7 +166,7 @@ uishell_notices_list_toggle(RD_WindowState *ws, UI_Key beside)
   if(uishell_notices_list_is_open()) { ui_ctx_menu_close(); }
   else if(!ws->notices_in_title_bar) { ui_ctx_menu_open_above(uishell_notices_list_key(), anchor); }
   // The window's edge keeps it in.
-  else { ui_ctx_menu_open(uishell_notices_list_key(), anchor, v2f32(0, dim_2f32(ui_box_from_key(anchor)->rect).y)); }
+  else { ui_ctx_menu_open(uishell_notices_list_key(), anchor, v2f32(ws->notices.failing ? 10000.f : 0, dim_2f32(ui_box_from_key(anchor)->rect).y)); }
   rd_request_frame();
 }
 
@@ -223,7 +221,7 @@ uishell_notices_list_rows(UIShell_Look *l, RD_WindowState *ws, UI_Box *parent, F
       if(parent) { uishell_menu_rule(l, parent, &y, id); }
       else { y += 2*l->space_xs; }
     }
-    UIShell_NoticeRow row = {.text = why.len ? push_str8_copy(ui_build_arena(), str8((U8 *)why.data, why.len)) : str8_lit("It doesn't answer."), .links = {uishell_notices_again}, .link_count = 1};
+    UIShell_NoticeRow row = {.text = why.len ? push_str8_copy(ui_build_arena(), str8((U8 *)why.data, why.len)) : str8_lit("It doesn't answer."), .links = {str8_lit("Try again")}, .link_count = 1};
     row.from = push_str8f(ui_build_arena(), "From %S", str8((U8 *)name.data, name.len));
     U64 clicked = 1;
     y += l->space_xs;
@@ -297,73 +295,75 @@ uishell_notices_list_ui(RD_WindowState *ws)
 }
 
 ////////////////////////////////
-//~ The pop-up
+//~ What takes over
 
-// Floats a notice over `edge`, or under it at the window's top, `open` of the
-// way from the count's corner to where it returns that it ends up. No wider
-// than `edge`, unless that is a narrow sidebar.
-internal Rng2F32
-uishell_notices_float(UIShell_Look *l, RD_WindowState *ws, Rng2F32 window, Rng2F32 edge, UIShell_NoticeRow *row, String8 id, F32 open, U64 *clicked)
+// Its height `w` wide, or 0 when nothing does.
+internal F32
+uishell_notices_failure_height(RD_WindowState *ws, F32 w)
 {
-  UI_Box *count = ui_box_from_key(uishell_notices_count_key());
-  B32 below = ws->notices_in_title_bar;
-  Vec2F32 corner = v2f32(edge.x1 - l->space_s, below ? edge.y0 : edge.y1);
-  Rng2F32 from = ui_box_is_nil(count) ? r2f32(corner, corner) : count->rect;
-  F32 room = from.x1 - edge.x0 - l->space_s, w = l->px*24;
-  if(room >= l->px*16) { w = Min(w, room); }
-  w = floor_f32(Min(w, dim_2f32(window).x - 2*l->space_s));
-  F32 pad = l->space_m, h = uishell_notice(l, 0, v2f32(0, 0), w - 2*pad, row, id, 0) + 2*l->space_s;
-  F32 x1 = Clamp(window.x0 + l->space_s + w, from.x1, window.x1 - l->space_s);
-  F32 y0 = below ? edge.y1 + l->space_xs : edge.y0 - l->space_xs - h;
-  Rng2F32 full = r2f32p(x1 - w, y0, x1, y0 + h);
-  UI_Box *box = uishell_menu(l, ui_state->root, r2f32(mix_2f32(from.p0, full.p0, open), mix_2f32(from.p1, full.p1, open)), id);
-  // Its words are where they end up, and the box opens over them.
-  uishell_notice(l, box, v2f32(pad, l->space_s), w - 2*pad, row, id, clicked);
-  ui_signal_from_box(box);
-  return full;
+  if(!ws->notices.failing) { return 0; }
+  UIShell_Look look = uishell_look();
+  WheelhouseText words = wheelhouse_notices_failure(uishell_notices()->store);
+  return uishell_failure(&look, 0, v2f32(0, 0), w - 2*look.space_xs, str8((U8 *)words.data, words.len), str8_lit("Trying again"), str8_lit("Details"), ui_key_zero(), 0) + 2*look.space_xs;
 }
 
-// What takes over, until it is over, and past it what the person just did:
-// over `edge`, the footer, or under it, the title bar. Built before what they
-// lie over.
+internal void
+uishell_notices_failure_ui(RD_WindowState *ws, Rng2F32 rect)
+{
+  if(!ws->notices.failing) { return; }
+  UIShell_Look look = uishell_look();
+  WheelhouseText words = wheelhouse_notices_failure(uishell_notices()->store);
+  B32 details = 0;
+  uishell_failure(&look, ui_top_parent(), v2f32(rect.x0 + look.space_xs, rect.y0 + look.space_xs), dim_2f32(rect).x - 2*look.space_xs, str8((U8 *)words.data, words.len),
+                  str8_lit("Trying again"), str8_lit("Details"), uishell_notices_failure_key(), &details);
+  if(details) { uishell_notices_list_toggle(ws, uishell_notices_failure_key()); }
+}
+
+////////////////////////////////
+//~ The pop-up
+
+// Over `edge`, the footer and what is above it, or under it at the window's
+// top: it comes from the count's corner, and goes back into it. Built before
+// what it lies over.
 internal void
 uishell_notices_popup_ui(RD_WindowState *ws, Rng2F32 window, Rng2F32 edge)
 {
   WheelhouseNoticesShown *shown = &ws->notices;
   ws->notices_popup_rect = r2f32p(0, 0, 0, 0);
-  UIShell_Notices *n = uishell_notices();
-  UIShell_Look look = uishell_look(), *l = &look;
-  if(shown->failing)
-  {
-    WheelhouseText words = wheelhouse_notices_failure(n->store);
-    UIShell_NoticeRow row = {.text = push_str8_copy(ui_build_arena(), str8((U8 *)words.data, words.len)), .links = {uishell_notices_again, str8_lit("Details")}, .link_count = 2, .lasts = 1};
-    F32 open = ui_anim(ui_key_from_string(ui_key_zero(), str8_lit("notices_failure_open")), 1.f, .initial = 0.f, .rate = rd_state->menu_animation_rate);
-    U64 clicked = row.link_count;
-    Rng2F32 rect = uishell_notices_float(l, ws, window, edge, &row, str8_lit("notices_failure"), open, &clicked);
-    if(clicked == 0) { uishell_subscriptions_retry(); }
-    if(clicked == 1) { uishell_notices_list_toggle(ws, uishell_notices_failure_key()); }
-    if(ws->notices_in_title_bar) { edge.y1 = rect.y1; }
-    else { edge.y0 = rect.y0; }
-  }
   // One about no window shows where the person is.
   RD_WindowState *about = rd_window_state_from_cfg__existing(cfg_node_from_id(shown->popup_window));
   if(shown->popup == 0 || (about == &rd_nil_window_state ? ws->cfg_id != rd_state->last_focused_window : about != ws)) { return; }
   // Without animations it is there, then only the count is.
   B32 moves = rd_state->menu_animation_rate < 1.f;
   if(!moves && shown->shrunk > 0) { return; }
+  UIShell_Notices *n = uishell_notices();
   WheelhouseNotice notice = {0};
   U64 i = 0;
   while(wheelhouse_notices_get(n->store, i, uishell_notices_now(), &notice) && notice.id != shown->popup) { i += 1; }
   if(notice.id != shown->popup) { return; }
+  UIShell_Look look = uishell_look(), *l = &look;
   UIShell_NoticePlace place = uishell_notice_place(&notice);
   UIShell_NoticeRow row = uishell_notice_row(&notice, &place);
   // What to do about it now; the list has the rest.
   row.link_count = n->again_id == notice.id;
-  row.links[0] = uishell_notices_again;
+  row.links[0] = str8_lit("Try again");
+  F32 pad = l->space_m, w = floor_f32(Min(l->px*24, dim_2f32(window).x - 2*l->space_s));
+  F32 h = uishell_notice(l, 0, v2f32(0, 0), w - 2*pad, &row, str8_lit("popup"), 0) + 2*l->space_s;
+  UI_Box *count = ui_box_from_key(uishell_notices_count_key());
+  B32 below = ws->notices_in_title_bar;
+  Vec2F32 corner = v2f32(edge.x1, below ? edge.y0 : edge.y1);
+  Rng2F32 from = ui_box_is_nil(count) ? r2f32(corner, corner) : count->rect;
+  F32 x1 = Clamp(window.x0 + l->space_s + w, from.x1, window.x1 - l->space_s);
+  F32 y0 = below ? edge.y1 + l->space_xs : edge.y0 - l->space_xs - h;
+  Rng2F32 full = r2f32p(x1 - w, y0, x1, y0 + h);
   F32 open = ui_anim(ui_key_from_stringf(ui_key_zero(), "notices_popup_%I64u", notice.id), 1.f, .initial = 0.f, .rate = rd_state->menu_animation_rate);
   open = Min(open, 1.f - Clamp(0.f, shown->shrunk, 1.f));
+  Rng2F32 rect = r2f32(mix_2f32(from.p0, full.p0, open), mix_2f32(from.p1, full.p1, open));
+  UI_Box *box = uishell_menu(l, ui_state->root, rect, str8_lit("notices_popup"));
   U64 clicked = row.link_count;
-  Rng2F32 full = uishell_notices_float(l, ws, window, edge, &row, str8_lit("notices_popup"), open, &clicked);
+  // Its words are where they end up, and the box opens over them.
+  uishell_notice(l, box, v2f32(pad, l->space_s), w - 2*pad, &row, str8_lit("popup"), &clicked);
+  ui_signal_from_box(box);
   if(open >= 1.f) { ws->notices_popup_rect = full; }
   if(clicked < row.link_count)
   {

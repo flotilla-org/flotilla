@@ -91,9 +91,6 @@ impl Host {
             endpoint: None,
             parent: None,
             storage_host: config.storage_host,
-            devices: p.devices(),
-            device_choices: None,
-            overcommit: None,
         }
     }
     async fn bindings(&self) -> Vec<(String, ProviderConfiguration, Arc<dyn Provider>)> {

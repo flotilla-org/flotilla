@@ -998,8 +998,8 @@ gpu:vulkan`, or a workflow role's needs. `gpu` alone asks for a card, whether or
 Either is placed only on a host where a card that can draw was found, and holds the unit
 `hardware:gpu` there.
 
-No one declares a card. For kinds of its own Docker, each host looks for one (`/dev/nvidiactl`), and
-where there is one it runs `vulkaninfo` in a crew container that has the card. A Vulkan device that isn't software is a card
+No one declares a card. Each host looks for one (`/dev/nvidiactl`), and where there is one it runs
+`vulkaninfo` in a crew container that has the card. A Vulkan device that isn't software is a card
 that can draw. The image for that is the installation's default with the `gpu-vulkan` layer, which
 the host builds by itself, once for each version of its layers. Until it is built, work that needs
 the card is refused with that reason. `flotilla convoy preview --need gpu:vulkan` says why each
@@ -1007,15 +1007,7 @@ environment was ruled out, and `flotilla convoy <name> explain` what a waiting v
 
 The card reaches a container only when its vessel's lease holds the unit. The host's Docker needs
 the CDI specification of the NVIDIA container toolkit, which names the card `nvidia.com/gpu=0`: only
-the first card of a host is lent.
-
-A drydock kind's card is what its drydockd offers: a provider instance lists the devices it lends
-(`drydock/README.md`, "Devices"), and a kind whose instance offers `nvidia.com/gpu=0` has the unit: that is enough for
-`gpu`, and `gpu:vulkan` needs the card to have been seen to draw. flotillad finds out whether the card can draw in a short vessel of that instance, which has the
-card, runs the same `vulkaninfo` and is destroyed. It looks again when the finding is five minutes
-old; while a crew holds the card, what was found before stands. The kind reads its image from the
-fleet image cache, as its crews do. A crew asks for the whole card. Where the instance holds
-amounts to a hard limit, it asks by the card's whole memory, so that its vessel is limited too.
+the first card of a host is lent. A drydock kind says nothing of a card yet, so it takes no such work.
 
 What gives a capability, how it is found and what it takes is declared in
 `stdlib/capabilities.yaml`, shipped with the build.

@@ -37,8 +37,6 @@ struct Server {
     admits: bool,
     /// It lists a convoy with a crew too.
     crewed: bool,
-    /// Its projects' titles have Distinct Values to ask for.
-    valued: bool,
     /// The browser signs in just as its next socket opens.
     signing_in: bool,
     /// How the convoy it no longer lists ended, where it still says.
@@ -166,10 +164,7 @@ impl Page {
         let resumed = sent.get("cursor").is_some();
         self.server.subscribed.insert(table.clone(), sent);
         if !resumed {
-            let (mut schema, rows) = described(&table);
-            if self.server.valued && table == "projects" {
-                schema["fields"][1]["whereOperators"] = json!(["in"]);
-            }
+            let (schema, rows) = described(&table);
             self.message(&table, json!({"type": "table", "schema": schema, "incarnation": "a", "sequence": 1}));
             self.message(&table, json!({"type": "rows", "rows": rows, "sequence": 1}));
         }
@@ -379,7 +374,7 @@ impl Shown {
 fn the_page_says_what_its_table_is_without() {
     let mut page = Page::open(true);
     let mut shown = Shown::open(&mut page, "boats");
-    assert_eq!(page.fleet.standing(), Standing { reading: Reading::Live, says: String::new(), retry: false });
+    assert_eq!(page.fleet.standing(), Standing { reading: Reading::Live, says: String::new() });
     let mut after = |message: Json| {
         page.message("boats", message);
         shown.turn(&mut page);
@@ -400,37 +395,6 @@ fn the_page_says_what_its_table_is_without() {
     shown.turn(&mut page);
     let refused = page.fleet.standing();
     assert!(refused.reading == Reading::Behind && refused.says.contains("no such field"), "{refused:?}");
-}
-
-// A table the sidebar reads is refused: the page isn't live, says why whatever
-// the table shown has to say, and offers a retry until the rows follow. A
-// watch with a column that has gone is first opened without it.
-#[test]
-fn a_fleet_not_followed_is_said_over_the_table_shown() {
-    let mut page = Page::served(Server { admits: true, valued: true, ..Server::default() });
-    let mut shown = Shown::open(&mut page, "boats");
-    page.message("boats", json!({"type": "rows", "rows": [{"name": "a"}], "cursor": "more", "sequence": 2}));
-    shown.turn(&mut page);
-    assert!(page.fleet.standing().says.contains("first"), "{:?}", page.fleet.standing());
-
-    assert_eq!(page.server.subscribed["projects"]["values"], json!(["title"]));
-    page.server.valued = false;
-    let refuse = |page: &mut Page| {
-        page.message("projects", json!({"type": "error", "code": "unknown_column", "message": "title"}));
-        page.settle();
-    };
-    refuse(&mut page);
-    assert_eq!(page.server.subscribed["projects"].get("values"), None);
-    assert_eq!((page.fleet.standing().reading, page.rows()), (Reading::Live, vec![("Harbour".to_owned(), false)]));
-
-    refuse(&mut page);
-    let refused = page.fleet.standing();
-    assert!(refused.reading == Reading::Old && refused.retry && refused.says.contains("refused its projects table (title)"), "{refused:?}");
-    assert_eq!(page.rows(), [("Harbour".to_owned(), true)]);
-    page.fleet.retry();
-    page.settle();
-    assert!(page.fleet.standing().reading == Reading::Live && !page.fleet.standing().retry);
-    assert_eq!(page.rows(), [("Harbour".to_owned(), false)]);
 }
 
 // What the page shows is the sidebar's one open row: under its parents from

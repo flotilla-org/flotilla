@@ -18,7 +18,7 @@ use std::{
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate,
-    ObservationState, PrepareOpts, ProvisionOpts, StoppedCause, VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
+    ObservationState, PrepareOpts, StoppedCause, VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
 };
 use flotilla_protocol::{EnvironmentExitCause, EnvironmentId};
 use flotilla_provider_runtime::execution_context::{AccountVariables, BaseLayer, ObservationContext, LOCALE_VARIABLES};
@@ -131,8 +131,7 @@ async fn set_up(
     };
     let prepared = provider.prepare(spec, &PrepareOpts { prepared_auth, ..Default::default() }).await?;
     let id = EnvironmentId::new(name);
-    let devices = spec.cloud_sandbox.as_ref().map(|cloud| cloud.devices.clone()).unwrap_or_default();
-    let handle = provider.provision(id.clone(), &prepared, ProvisionOpts { devices, ..Default::default() }).await?;
+    let handle = provider.provision(id.clone(), &prepared, Default::default()).await?;
     // A captured vessel's egress goes through its purser before anything in it reaches out:
     // its pre-session clone included. A purser it cannot use fails it; it never runs open.
     if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {

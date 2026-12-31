@@ -127,9 +127,6 @@ pub struct DummyEnvironmentConfig {
     /// Probability that provisioning one environment fails.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub failure_rate: f64,
-    /// The devices the dummy drydock lends, each to one environment at a time.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub devices: Vec<String>,
 }
 
 /// How dummy crews behave once launched.

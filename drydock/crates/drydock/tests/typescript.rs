@@ -109,8 +109,6 @@ settings = {{ seed_unlabelled = true }}
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
-            devices: vec![],
-            overcommit: None,
         },
         // Managed private UDS is filesystem-authorized; network authentication is
         // covered by main serving tests. Exec-based host fixtures wait for #85, and

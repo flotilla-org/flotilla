@@ -64,7 +64,6 @@ impl Scoped {
             }
             ObserveRecord::Snapshot { cursor, mut environments, mut unavailable_providers } => {
                 environments.retain(|row| self.caller.owns(row.caller.as_ref()) && self.sees(&row.provider));
-                let environments = environments.into_iter().map(|row| self.daemon.with_devices(&row.provider.clone(), row)).collect();
                 unavailable_providers.retain(|name, _| self.sees(name));
                 Some(ObserveRecord::Snapshot { cursor, environments, unavailable_providers })
             }

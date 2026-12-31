@@ -358,31 +358,3 @@ fn users_are_uid_and_gid_in_numbers() {
         assert!(exec(user).is_err(), "{user:?}");
     }
 }
-
-// #5975: a limit names an operation by one of the names builds have sent
-// since limits were stated; any other is refused, not given the default time.
-#[test]
-fn a_time_limit_names_a_known_operation() {
-    for operation in ["prepare", "provision", "reach", "suspend", "pause", "resume", "export", "files", "destroy"] {
-        fixture::<TimeLimit>(json!({"operation": operation, "seconds": 5}));
-    }
-    assert!(serde_json::from_value::<TimeLimit>(json!({"operation": "provison", "seconds": 5})).is_err());
-}
-
-// #5975: an instance sets one value, or a default and what a request may ask
-// for instead; `overcommit = true` means what it did before it could be bounded.
-#[test]
-fn an_instance_chooses_a_value_or_what_a_request_may_choose() {
-    let choice = |set: Value| serde_json::from_value::<OvercommitSetting>(set).unwrap().choice();
-    let (only, open) = (choice(json!(1.5)), choice(json!({"default": false, "most": 1.5})));
-    assert_eq!((only.default.of(100), open.default.of(100), choice(json!(true)).default.of(100)), (150, 100, u64::MAX));
-    for choice in [only, open] {
-        assert!(choice.allows(Overcommit::No) && choice.allows(Overcommit::Times(1.5)));
-        assert!(!choice.allows(Overcommit::Times(1.6)) && !choice.allows(Overcommit::Unbounded));
-    }
-    assert!(serde_json::from_value::<OvercommitSetting>(json!(0.5)).is_err());
-
-    let choice = |set: Value| serde_json::from_value::<HoldSetting>(set).unwrap().choice();
-    assert!(choice(json!("count")).allows(Hold::Count) && !choice(json!("count")).allows(Hold::Limit));
-    assert!(choice(json!({"default": "limit", "allow": ["count"]})).allows(Hold::Count));
-}

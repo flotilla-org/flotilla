@@ -754,7 +754,6 @@ async fn poll_uses_matching_inspect_timestamp() {
         vendor: None,
         mounts: None,
         image_user: None,
-        devices: vec![],
     });
     tokio::time::timeout(Duration::from_secs(2), control.list_held.notified()).await.unwrap();
     h.ok(Method::GET, "/providers/a/environments/external", Value::Null, 200).await;
@@ -1012,7 +1011,6 @@ async fn progress_retains_billing_baseline_and_inventory() {
         vendor: None,
         mounts: None,
         image_user: None,
-        devices: vec![],
     };
     control.vendor.lock().unwrap().row = Some(environment.clone());
     // Wait for the initial stable state, then progress must appear in snapshots
@@ -1064,7 +1062,6 @@ async fn an_unsized_row_becoming_running_emits_running_without_a_size() {
         vendor: None,
         mounts: None,
         image_user: None,
-        devices: vec![],
     });
     let mut kinds = vec![];
     while kinds.len() < 2 {
@@ -1143,7 +1140,6 @@ async fn running_row(granted_size: Option<Size>) -> (Harness, std::sync::Arc<Con
         vendor: None,
         mounts: None,
         image_user: None,
-        devices: vec![],
     });
     let next = async move || loop {
         if let ObserveRecord::Event { event } = events.next().await {
@@ -1178,7 +1174,6 @@ async fn cheap_inventory_carries_measured_egress() {
         vendor: None,
         mounts: None,
         image_user: None,
-        devices: vec![],
     };
     control.vendor.lock().unwrap().row = Some(env);
     h.ok(Method::GET, "/providers/a/environments/measured", Value::Null, 200).await;

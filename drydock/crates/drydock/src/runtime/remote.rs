@@ -64,7 +64,6 @@ impl Module for RemoteModule {
             stated: std::sync::Mutex::new(Stated {
                 readiness: declaration.readiness.clone(),
                 capabilities: declaration.capabilities.clone(),
-                devices: declaration.devices.clone(),
             }),
             declaration,
         }))
@@ -82,7 +81,6 @@ struct RemoteProvider {
 struct Stated {
     readiness: Readiness,
     capabilities: Capabilities,
-    devices: Vec<OfferedDevice>,
 }
 impl RemoteProvider {
     fn stated(&self) -> std::sync::MutexGuard<'_, Stated> {
@@ -107,9 +105,6 @@ impl Provider for RemoteProvider {
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.declaration.rate_limits.clone()
     }
-    fn devices(&self) -> Vec<OfferedDevice> {
-        self.stated().devices.clone()
-    }
     fn time_limits(&self) -> Vec<TimeLimit> {
         self.declaration.time_limits.clone()
     }
@@ -131,7 +126,7 @@ impl Provider for RemoteProvider {
         let answer = self.host(c).provider(self.name()).await;
         let mut stated = self.stated();
         match answer {
-            Ok(ProviderDeclaration { readiness, capabilities, devices, .. }) => *stated = Stated { readiness, capabilities, devices },
+            Ok(ProviderDeclaration { readiness, capabilities, .. }) => *stated = Stated { readiness, capabilities },
             Err(e) => stated.readiness = Readiness::Unknown { reason: format!("provider host unavailable: {e}") },
         }
     }

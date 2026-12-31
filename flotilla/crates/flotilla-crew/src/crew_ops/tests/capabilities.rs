@@ -325,7 +325,6 @@ async fn image_capabilities_follow_engine_builds() {
     let drydock = |build: &str| EnvironmentSpec {
         provider_address: Some("account:drydock/provider:drydock".parse().expect("a provider address")),
         cloud_sandbox: Some(CloudSandboxEnvironmentSpec {
-            devices: Vec::new(),
             probe_needs: Default::default(),
             image: String::new(),
             image_build_ref: Some(build.into()),

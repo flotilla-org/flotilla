@@ -525,7 +525,6 @@ static void described(const char *path) {
   CHECK(binnacle_described_source_count(src, BINNACLE_ROWS, &n) && n == 1);
 
   CHECK(binnacle_described_source_ended(src, grid));
-  CHECK(!binnacle_described_source_refused(src, 403));
   binnacle_described_source_free(src);
   binnacle_described_source_free(NULL);
   binnacle_grid_free(grid);

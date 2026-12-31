@@ -416,7 +416,6 @@ fn cloud(image: &str, image_build_ref: Option<&str>) -> EnvironmentSpec {
     EnvironmentSpec {
         provider_address: Some("account:daytona/provider:daytona".parse().expect("address")),
         cloud_sandbox: Some(CloudSandboxEnvironmentSpec {
-            devices: Vec::new(),
             probe_needs: Default::default(),
             image: image.into(),
             image_build_ref: image_build_ref.map(str::to_owned),

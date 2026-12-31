@@ -2,8 +2,8 @@
 use crate::credentials::CredentialReference;
 use drydock_agent::Target;
 use drydock_protocol::{
-    Capabilities, Configuration, CredentialLocation, DeviceSettings, EgressRequest, EventsConfiguration, ImageRoute, OvercommitSetting,
-    Ownership, Parent, ProviderConfiguration, RegistryAuthKind, SemanticOptions, Size,
+    Capabilities, Configuration, CredentialLocation, EgressRequest, EventsConfiguration, ImageRoute, Ownership, Parent,
+    ProviderConfiguration, RegistryAuthKind, SemanticOptions, Size,
 };
 use rigging_process::EnvVars;
 use serde::{Deserialize, Serialize};
@@ -110,12 +110,10 @@ pub struct Provider {
     pub parent: Option<Parent>,
     /// The machine whose filesystem this instance's `host_path` storage is.
     pub storage_host: Option<String>,
-    /// How far its environments' memory may add up past their machine's.
+    /// Whether its environments' memory may add up to more than their
+    /// machine has.
     #[serde(default)]
-    pub overcommit: OvercommitSetting,
-    /// How the memory of the devices it lends is held.
-    #[serde(default)]
-    pub devices: DeviceSettings,
+    pub overcommit: bool,
 }
 /// A registry drydock can copy images into and providers can pull them from.
 #[derive(Clone, Deserialize)]
@@ -191,7 +189,6 @@ impl Provider {
             endpoint: None,
             storage_host: self.storage_host.clone(),
             overcommit: self.overcommit,
-            devices: self.devices.clone(),
         }
     }
 }

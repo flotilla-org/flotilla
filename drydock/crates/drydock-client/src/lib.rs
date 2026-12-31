@@ -173,7 +173,7 @@ impl Client {
         self
     }
     /// How long `operation` is waited for, as `provider` declares its limits now.
-    pub async fn wait_for(&self, provider: &str, operation: Operation) -> Result<Duration> {
+    pub async fn wait_for(&self, provider: &str, operation: &str) -> Result<Duration> {
         if let Some(timeout) = self.request_timeout {
             return Ok(timeout);
         }
@@ -233,7 +233,7 @@ impl Client {
     async fn operate<T: DeserializeOwned, B: Serialize + ?Sized>(
         &self,
         provider: &str,
-        operation: Operation,
+        operation: &str,
         method: Method,
         route: &[&str],
         body: Option<&B>,
