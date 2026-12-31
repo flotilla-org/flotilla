@@ -40,17 +40,6 @@ uishell_look_mix_seen(Vec4F32 a, Vec4F32 b, F32 t)
   return linear_from_srgba(mix_4f32(srgba_from_linear(a), srgba_from_linear(b), t));
 }
 
-// What panels lie on in a theme that doesn't say: a step darker than their
-// own background, or lighter where that is too near black to go darker.
-internal Vec4F32
-uishell_look_ground_from_background(Vec4F32 background, Vec4F32 text)
-{
-  F32 l = uishell_look_luminance(background);
-  Vec4F32 black = v4f32(0, 0, 0, 1);
-  return l < 0.004f ? uishell_look_mix_seen(background, text, 0.1f) :
-    uishell_look_mix_seen(background, black, l < 0.2f ? 0.35f : 0.07f);
-}
-
 // The window's look adds these, a share of the text's size as the shell's
 // own rows are measured.
 internal F32

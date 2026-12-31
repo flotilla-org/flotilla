@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::settings::{Level, LEVELS};
+use crate::settings::{Level, Settings, LEVELS};
 
 const THEMES: [&str; 3] = ["Default (Dark)", "Solarized (Dark)", "Solarized (Light)"];
 
@@ -10,14 +10,15 @@ fn saved<'a>(name: &str, text: &'a [(&'static str, &'a str)]) -> Query<'a> {
     let mut levels = [None; LEVELS.len()];
     levels[Level::Device as usize] = Some(value);
     levels[Level::You as usize] = Some("");
-    Query { name, want: Want::Text, kind: "user", look: "", levels, own: true, declared: None }
+    Query { name, want: Want::Text, kind: "user", shape: None, levels, own: true, declared: None }
 }
 
 /// The user's settings, with `text` saved.
 fn settings(query: &str, text: &[(&'static str, &str)]) -> List {
     let mut list = List::default();
     list.begin(query);
-    list.settings("user", 1, |name| Query { name: find_name(name), ..saved(name, text) });
+    let settings = Settings::default();
+    list.settings("user", 1, |name| settings.with_you(&Query { name: find_name(name), ..saved(name, text) }));
     list
 }
 
@@ -195,7 +196,7 @@ fn a_setting_says_where_its_value_comes_from_and_whether_this_device_differs() {
     list.begin("");
     list.settings("window", 1, |name| {
         let name = settings::listed("window").find(|setting| setting.name == name).unwrap().name;
-        you.with_you(&Query { name, want: Want::Text, kind: "window", look: "", levels, own: true, declared: None })
+        you.with_you(&Query { name, want: Want::Text, kind: "window", shape: None, levels, own: true, declared: None })
     });
     let row = row(&list, "font_size");
     assert_eq!((list.text(&row.value), row.from, row.here, row.reverts), ("13", "You", Here::Nothing, false));

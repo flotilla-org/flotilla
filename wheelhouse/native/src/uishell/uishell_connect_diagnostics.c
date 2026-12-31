@@ -213,11 +213,10 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   {
     struct { char *theme; char *name; } themes[] = {{"Default (Dark)", "dark"}, {"Default (Light)", "light"}};
     F32 widths[] = {420, 960};
-    Access *access = access_open();
     for EachElement(t, themes) for EachElement(wi, widths) for(U32 shot = 0; shot < UIShell_ConnectShot_COUNT; shot += 1)
     {
       Temp scratch = scratch_begin(&arena, 1);
-      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
+      d->theme = rd_theme_from_name_and_colors(str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
       d->dim = v2f32(widths[wi], wi == 0 ? 860 : 640);
       uishell_connect_diag_state(d, shot);
       uishell_connect_diag_frames(d, 40);
@@ -225,7 +224,6 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
       ConnectCheck(uishell_diag_screenshot(r2f32p(0, 0, d->dim.x, d->dim.y), ui_state->root, path), uishell_connect_shot_names[shot]);
       scratch_end(scratch);
     }
-    access_close(access);
   }
 
   fprintf(stderr, "connect page diagnostics %s (%u failures)\n", failures == 0 ? "passed" : "failed", failures);
