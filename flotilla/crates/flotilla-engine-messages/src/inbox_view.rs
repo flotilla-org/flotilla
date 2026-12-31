@@ -40,7 +40,7 @@ use flotilla_state_machines::{
     machines::{
         agent_session::AgentSessionSpec,
         convoy::{Convoy, ConvoySpec, SubjectLink},
-        message::{Expectation, Message, MessageBody, MessageSpec, MessageState, Relation},
+        message::{DropReason, Expectation, Message, MessageBody, MessageSpec, MessageState, Relation},
     },
     Resource,
 };
@@ -120,6 +120,9 @@ struct InboxRow {
     relaunches: Option<String>,
     /// Whom it waits on, while it waits.
     waits_on: Option<String>,
+    /// Why it waits no more: `answered`, `acknowledged`, `received`, `replaced`, `withdrawn` or
+    /// `undelivered`.
+    ended: Option<String>,
     /// What settles it: `nothing` but a receipt, `a reply`, or an outcome.
     expects: String,
     at: chrono::DateTime<chrono::Utc>,
@@ -425,6 +428,7 @@ impl<'a> Reader<'a> {
             answerable: !withdrawn && answer_receiver(self.roles, spec).is_ok(),
             relaunches: drifted_convoy(self.roles, spec).filter(|_| !withdrawn).and_then(|_| standing_role(spec)),
             waits_on: (state == State::Waiting).then(|| to.clone()),
+            ended: if state == State::Waiting { None } else { Some(self.ended(letter)?.to_owned()) },
             to,
             expects: match &spec.expectation {
                 Expectation::Nothing => "nothing".to_owned(),
@@ -459,6 +463,21 @@ impl<'a> Reader<'a> {
                 })
             });
         Ok(if holds { State::SetAside } else { State::Over })
+    }
+
+    /// Why `letter` waits no more.
+    fn ended(&self, letter: &Letter) -> Result<&'static str, String> {
+        let (message, home) = (&letter.found.value, &letter.found.home);
+        if replied_to(&self.read.in_place(), message.name(), home).map_err(|error| error.to_string())? {
+            return Ok("answered");
+        }
+        Ok(match message.state() {
+            MessageState::Dropped { reason: DropReason::Superseded { .. }, .. } => "replaced",
+            MessageState::Dropped { reason: DropReason::Withdrawn { .. }, .. } => "withdrawn",
+            MessageState::Dropped { .. } => "undelivered",
+            _ if moot::acknowledged(message).is_some() => "acknowledged",
+            _ => "received",
+        })
     }
 
     fn kind(&self, name: &str, spec: &MessageSpec, stalled: bool) -> &'static str {

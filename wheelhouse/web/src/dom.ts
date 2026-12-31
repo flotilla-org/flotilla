@@ -13,6 +13,15 @@ export function button(name: string, text: string, press: () => void): HTMLButto
   return made;
 }
 
+/// Enter in `box` presses `send`, where that can be; with Shift it starts a line.
+export function sendsOnEnter(box: HTMLTextAreaElement, send: HTMLButtonElement) {
+  box.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    if (!send.disabled) send.form?.requestSubmit();
+  });
+}
+
 /// Makes `parent`'s children `wanted`, moving only those out of place, so
 /// what stays keeps its focus and its scroll.
 export function place(parent: Element, wanted: readonly Element[]) {

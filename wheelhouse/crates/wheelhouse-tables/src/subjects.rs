@@ -599,6 +599,24 @@ pub fn has_crew(address: &str) -> bool {
     matches!(address_kind(address), Some(CONVOY_KIND | SESSION_KIND))
 }
 
+/// The conversation of whoever has the inbox at `address`: its convoy's, and
+/// the last segment of its seat there, or its own if it is a session.
+pub fn conversation_of(address: &str) -> Option<(String, Option<String>)> {
+    if address_kind(address) == Some(SESSION_KIND) {
+        return Some((address.to_owned(), None));
+    }
+    let mut at = 0;
+    for segment in address.split('/') {
+        at += segment.len();
+        if segment.starts_with("convoy:") {
+            let role = address[at..].strip_prefix('/').filter(|rest| rest.starts_with("role:") && !rest.contains('/'));
+            return Some((address[..at].to_owned(), role.map(str::to_owned)));
+        }
+        at += 1;
+    }
+    None
+}
+
 /// A convoy's agent sessions, one for each seat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crew {
