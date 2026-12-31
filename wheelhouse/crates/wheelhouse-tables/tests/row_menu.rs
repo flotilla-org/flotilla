@@ -336,9 +336,9 @@ impl Listed {
         format!("{:?}", self.table.acting_on(&mut self.grid, &address))
     }
 
-    fn refusals(&mut self) -> Vec<(u64, String, String)> {
+    fn refusals(&mut self) -> Vec<(u64, String)> {
         let count = self.table.read_refusals(&mut self.grid);
-        let read = |at| self.table.refusal(&mut self.grid, at).map(|r| (r.position, r.address.to_owned(), r.why.to_owned()));
+        let read = |at| self.table.refusal(&mut self.grid, at).map(|r| (r.position, r.why.to_owned()));
         (0..count).map_while(read).collect()
     }
 
@@ -391,7 +391,7 @@ fn a_tables_row_runs_an_act_once_and_says_how_it_goes() {
         (run.name.as_str(), &run.subjects[..], json!(run.params)),
         ("letter.reply", &["letter:b".to_owned()][..], json!({"words": "Heave to"}))
     );
-    assert_eq!(list.refusals(), [(1, "letter:b".to_owned(), "the ink is wet".to_owned())]);
+    assert_eq!(list.refusals(), [(1, "the ink is wet".to_owned())]);
     assert_eq!(list.table.ended(&mut list.grid, WINDOW), None, "its row says it");
 
     list.table.clear_refusal(&mut list.grid, "letter:b");

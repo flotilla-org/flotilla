@@ -1863,8 +1863,6 @@ typedef struct {
 typedef struct {
   // The row's place in the table.
   uint64_t position;
-  // Its subject's address.
-  WheelhouseText address;
   WheelhouseText reason;
 } WheelhouseTableRefusal;
 

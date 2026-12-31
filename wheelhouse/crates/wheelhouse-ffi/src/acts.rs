@@ -259,8 +259,6 @@ pub unsafe extern "C" fn wheelhouse_table_acting(table: *mut WheelhouseTable, it
 pub struct WheelhouseTableRefusal {
     /// The row's place in the table.
     pub position: u64,
-    /// Its subject's address.
-    pub address: Text,
     pub reason: Text,
 }
 
@@ -275,11 +273,7 @@ pub unsafe extern "C" fn wheelhouse_table_refusals(table: *mut WheelhouseTable, 
     let count = t.table.read_refusals(grid);
     for at in 0..if out.is_null() { 0 } else { count.min(room) } {
         let Some(refusal) = t.table.refusal(grid, at) else { return at };
-        let refusal = WheelhouseTableRefusal {
-            position: refusal.position,
-            address: Text::borrowed(refusal.address),
-            reason: Text::borrowed(refusal.why),
-        };
+        let refusal = WheelhouseTableRefusal { position: refusal.position, reason: Text::borrowed(refusal.why) };
         // SAFETY: out has space for room.
         unsafe { out.add(at).write(refusal) };
     }

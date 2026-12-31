@@ -38,7 +38,6 @@ pub enum Ended {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refusal<'a> {
     pub position: u64,
-    pub address: &'a str,
     pub why: &'a str,
 }
 
@@ -133,7 +132,7 @@ impl Table {
         let &(position, at) = self.row_runs.placed.get(index)?;
         let run = self.row_runs.runs.get(at)?;
         let Acting::Failed(why) = acting(grid, run.row) else { return None };
-        Some(Refusal { position, address: &run.subject.address, why })
+        Some(Refusal { position, why })
     }
 
     /// The person has read why the last run on the item at `address` was
