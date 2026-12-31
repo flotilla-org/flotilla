@@ -912,6 +912,7 @@ pub struct DaemonState {
     charter_git_tokens: Option<Arc<dyn flotilla_vcs::vcs::GitTokens>>,
     /// Set once by the daemon runtime: this daemon's version, start time and blob sync reading.
     local_host_identity: std::sync::OnceLock<local_host::LocalHostIdentity>,
+    adapter_acceptance: std::sync::OnceLock<Arc<dyn local_host::AdapterAcceptance>>,
     /// The tables the daemon runtime serves from this host's memory.
     memory_tables: std::sync::Mutex<Vec<Arc<dyn memory_tables::MemoryTable>>>,
     /// The changes the convoy, vessel and crew tables count.
@@ -1883,6 +1884,7 @@ impl InProcessDaemon {
             github_tokens,
             charter_git_tokens,
             local_host_identity: std::sync::OnceLock::new(),
+            adapter_acceptance: std::sync::OnceLock::new(),
             memory_tables: std::sync::Mutex::new(memory_tables),
             crew_changes,
             keyed_tables: std::sync::Mutex::default(),
@@ -6094,6 +6096,7 @@ impl InProcessDaemon {
             }
             CommandAction::ImageCheck { .. } => return boxed_action!(admission.execute_action_image_check(id, &command)),
             CommandAction::ImageBuildRetry { .. } => return boxed_action!(admission.execute_action_image_build_retry(id, &command)),
+            CommandAction::HostAcceptAdapters {} => return boxed_action!(self.execute_action_host_accept_adapters(id, &command)),
             CommandAction::EnvironmentShell { .. } => return boxed_action!(self.execute_action_environment_shell(id, &command)),
             CommandAction::TrackRepoPath { .. } => return boxed_action!(executor.execute_action_track_repo_path(id, &command)),
             CommandAction::UntrackRepo { .. } => return boxed_action!(typed executor.execute_action_untrack_repo(id, &command)),

@@ -1433,6 +1433,13 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
             }
             output
         }
+        CommandValue::HostAdaptersAccepted { host, dropped, expected } => {
+            let named = |adapters: &BTreeSet<String>| match adapters.is_empty() {
+                true => "none".to_owned(),
+                false => adapters.iter().map(String::as_str).collect::<Vec<_>>().join(", "),
+            };
+            format!("host {host}: agent adapters dropped: {}; expected from now on: {}", named(dropped), named(expected))
+        }
         CommandValue::CheckoutCreated { branch, .. } => format!("checkout created: {branch}"),
         CommandValue::CheckoutRemoved { branch } => format!("checkout removed: {branch}"),
 
