@@ -15,6 +15,20 @@ const NO_SUPERVISOR: (&str, &str) = ("; no live ", " for project ");
 const UNDELIVERED: &str = "; supervisor delivery failed: ";
 const REFUSES_TURNS: &str = "refuses its turns: ";
 
+/// How a stall supervision request (`stall-supervision.md`) opens, and what it says before and after
+/// its evidence.
+pub const REQUEST: &str = "Supervise stalled crew ";
+const EVIDENCE: &str = ". Evidence: ";
+const AFTER_EVIDENCE: [&str; 2] = [". Proposed disposition: ", ". Resume it with guidance, convert it to failed, or escalate it."];
+
+/// The evidence, whole, that the supervision request in `body` gives.
+pub fn requested(body: &str) -> Option<&str> {
+    let (_, request) = body.split_once(REQUEST)?;
+    let (_, evidence) = request.split_once(EVIDENCE)?;
+    let end = AFTER_EVIDENCE.iter().filter_map(|after| evidence.find(after)).min();
+    Some(end.map_or_else(|| evidence.trim_end().trim_end_matches('.'), |end| &evidence[..end]))
+}
+
 /// The evidence of a crew whose agent waits for a person at a prompt, `asked` where that is known.
 pub fn needs_input(asked: Option<&str>) -> String {
     asked.map_or_else(|| NEEDS_INPUT.to_owned(), |asked| format!("{NEEDS_INPUT}: {asked}"))
@@ -93,6 +107,17 @@ mod tests {
         assert_eq!(asked("NeedsInputs"), None);
         assert_eq!(refused(&refuses_turns("why")), Some("why"));
         assert_eq!(refused("idle"), None);
+    }
+
+    // Behaviour: the request below the words a person is told keeps the evidence whole.
+    #[test]
+    fn a_request_gives_its_evidence_whole() {
+        let evidence = "NeedsInput: Bash: ls; no live governor for project flotilla (no matching convoy in replica view)";
+        for after in AFTER_EVIDENCE {
+            let body = format!("{}\n\n{REQUEST}work/coder{EVIDENCE}{evidence}{after}", in_words(evidence));
+            assert_eq!(requested(&body), Some(evidence));
+        }
+        assert_eq!(requested("Waiting at a prompt"), None);
     }
 
     // Behaviour: a person is told why a crew stopped in words, without who else could not take it, and

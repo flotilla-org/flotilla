@@ -2883,7 +2883,11 @@ impl super::LeafSubscriptionTable {
             });
             // A prompt is what the crew's hooks told of, not its own report: its answer ends it (#6005).
             let (evidence, source) = match stall_evidence::asked(&attention.reason) {
-                Some(asked) => (stall_evidence::needs_input(asked), StallEvidenceSource::Hook),
+                // Whole, as the request gives it: judged again, it is told in the same message.
+                Some(asked) => {
+                    let evidence = stall_evidence::requested(&attention.reason).filter(|said| stall_evidence::asked(said).is_some());
+                    (evidence.map_or_else(|| stall_evidence::needs_input(asked), str::to_owned), StallEvidenceSource::Hook)
+                }
                 None => (attention.reason, StallEvidenceSource::Crew),
             };
             let condition = StalledCondition {

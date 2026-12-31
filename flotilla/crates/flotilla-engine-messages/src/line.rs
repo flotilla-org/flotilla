@@ -2,15 +2,13 @@
 //! what is asked, or why the crew stopped. It reads back what flotilla itself wrote around a
 //! crew's words, so that no client has to.
 
-use flotilla_resources::{attentions, stall_evidence};
+use flotilla_resources::{
+    attentions,
+    stall_evidence::{self, REQUEST},
+};
 
 /// How much of a line is shown.
 const LINE_CHARS: usize = 120;
-
-/// What a stall supervision request (`stall-supervision.md`) says before and after its evidence.
-const EVIDENCE: &str = ". Evidence: ";
-const AFTER_EVIDENCE: [&str; 2] = [". Proposed disposition: ", ". Resume it with guidance, convert it to failed, or escalate it."];
-const REQUEST: &str = "Supervise stalled crew ";
 
 /// Why a crew stopped.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,7 +34,7 @@ pub(crate) fn stop(body: &str) -> Stop<'_> {
     let body = if escalates(body) { body } else { attentions::reason_of(body).trim_start() };
     let reason = match body.strip_prefix("Escalated by ").and_then(|by| by.split_once(": ")) {
         Some((_, message)) if !message.trim_start().starts_with(REQUEST) => return Stop::Said(first(message)),
-        _ if escalates(body) => evidence(body).unwrap_or(body),
+        _ if escalates(body) => stall_evidence::requested(body).unwrap_or(body),
         _ => body,
     };
     let reason = stall_evidence::unrouted(first(reason));
@@ -47,12 +45,6 @@ pub(crate) fn stop(body: &str) -> Stop<'_> {
         return Stop::Idle;
     }
     stall_evidence::session_ended(reason).map_or(Stop::Said(reason), Stop::SessionEnded)
-}
-
-fn evidence(request: &str) -> Option<&str> {
-    let (_, evidence) = request.split_once(EVIDENCE)?;
-    let end = AFTER_EVIDENCE.iter().filter_map(|after| evidence.find(after)).min();
-    Some(end.map_or_else(|| evidence.trim_end().trim_end_matches('.'), |end| &evidence[..end]))
 }
 
 /// The first line of `text` that says anything, without its heading marks.
