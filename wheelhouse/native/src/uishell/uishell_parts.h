@@ -311,6 +311,15 @@ struct UIShell_NoticeRow
   U64 link_count;
 };
 
+// What was clicked in what uishell_failure says.
+typedef enum UIShell_FailureClick
+{
+  UIShell_FailureClick_None,
+  UIShell_FailureClick_Act,
+  UIShell_FailureClick_More,
+}
+UIShell_FailureClick;
+
 // What a list row's value is changed with.
 typedef enum UIShell_ListControl
 {

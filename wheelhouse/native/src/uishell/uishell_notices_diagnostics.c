@@ -103,7 +103,7 @@ internal void
 uishell_notices_diag_fleet(UIShell_NoticesDiagnostic *d, B32 connected)
 {
   wheelhouse_notices_fleet(uishell_notices()->store, uishell_notice_text(str8_lit("diagnostic")), uishell_notice_text(str8_lit("feta")),
-                           uishell_notice_text(str8_lit("flotillad's Tender publication was withdrawn.")), connected, uishell_notices_now());
+                           uishell_notice_text(str8_lit("flotillad refused its convoys table (HTTP 400: no column started_by_name).")), connected, uishell_notices_now());
   UIShell_SidebarState *state = d->a.ws->sidebar;
   wheelhouse_provider_set_stale(state->core, uishell_sidebar_text(str8_lit("diagnostic")), !connected, 0);
   uishell_sidebar_refresh(state);
@@ -356,8 +356,8 @@ uishell_notices_diagnostics(void)
     uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
     UI_Box *failure = Failure(), *popup = uishell_notices_diag_in(d, ws->ui->root, "###notices_popup_menu");
     String8 said = uishell_notices_diag_words(scratch.arena, failure);
-    NoticesCheck(str8_find_needle(said, 0, str8_lit("Not connected to the fleet since 14:0"), 0) < said.size && str8_find_needle(said, 0, str8_lit("What you see is from then."), 0) < said.size,
-                 "then it is said in words (%s: %.*s)", where, str8_varg(said));
+    NoticesCheck(str8_find_needle(said, 0, str8_lit("Not following the fleet since 14:0"), 0) < said.size && str8_find_needle(said, 0, str8_lit(": flotillad refused its convoys table (HTTP 400: no column started_by_name). What you see may be out of date."), 0) < said.size,
+                 "then it is said in words, with why (%s: %.*s)", where, str8_varg(said));
     NoticesCheck(ui_box_is_nil(uishell_notices_diag_text(d, failure, str8_lit("Dismiss"))) && !ui_box_is_nil(popup) && dim_2f32(intersect_2f32(popup->rect, failure->rect)).y <= 0,
                  "it can't be dismissed, and a pop-up doesn't cover it (%s)", where);
     if(hidden)
@@ -368,10 +368,13 @@ uishell_notices_diagnostics(void)
       U32 dimmed = uishell_notices_diag_dimmed(d, row, &rows), own_dimmed = uishell_notices_diag_dimmed(d, str8_lit("Workspace"), &own);
       NoticesCheck(rows != 0 && dimmed == rows && own != 0 && own_dimmed == 0, "the fleet's rows are dimmed (%u of %u), and the person's own aren't (%u of %u)", dimmed, rows, own_dimmed, own);
     }
-    uishell_notices_diag_click(d, uishell_notices_diag_text(d, failure, str8_lit("Details")));
+    U64 retries = uishell_subscriptions.retries;
+    uishell_notices_diag_click(d, uishell_notices_diag_text(d, failure, str8_lit("Try again")));
+    NoticesCheck(uishell_subscriptions.retries == retries + 1 && !uishell_notices_list_is_open() && !ui_box_is_nil(Failure()), "Try again reads the fleet again, and it stays until that is followed (%s)", where);
+    uishell_notices_diag_click(d, uishell_notices_diag_text(d, Failure(), str8_lit("Details")));
     Rng2F32 list = ws->ui->ctx_menu_root->rect;
     said = uishell_notices_diag_words(scratch.arena, ws->ui->ctx_menu_root);
-    NoticesCheck(uishell_notices_list_is_open() && str8_match(str8_prefix(said, 65), str8_lit("flotillad's Tender publication was withdrawn. From feta Try again"), 0) && dim_2f32(intersect_2f32(list, Failure()->rect)).y <= 0,
+    NoticesCheck(uishell_notices_list_is_open() && str8_find_needle(said, 0, str8_lit("flotillad refused its convoys table (HTTP 400: no column started_by_name). From feta Try again"), 0) == 0 && dim_2f32(intersect_2f32(list, Failure()->rect)).y <= 0,
                  "Details opens the list beside it, why first (%s: %.*s)", where, str8_varg(said));
     uishell_notices_dismiss_all();
     uishell_arrange_diag_frames(&d->a, 3);

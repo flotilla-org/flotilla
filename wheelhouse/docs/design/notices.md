@@ -1,8 +1,8 @@
 # Notices and the sidebar's footer
 
 What Wheelhouse has to tell a person: an error a command logged, what the core
-or the sidebar refused, a table a fleet wouldn't give, or that the fleet is out
-of reach. All of it goes through one store (flotilla-org/wheelhouse#110).
+or the sidebar refused, a table a fleet wouldn't give, or that the fleet isn't
+being followed. All of it goes through one store (flotilla-org/wheelhouse#110).
 
 ## The store
 
@@ -22,8 +22,10 @@ They come in three ways:
 - **Held**: something is so. Its source gives everything it has to say each
   time, and what it no longer says goes. One dismissed meanwhile stays away
   until it has gone and come back.
-- **A fleet**: whether each fleet the Dashboard reads is connected. A fleet gone
-  for more than five seconds is the one failure that takes over.
+- **A fleet**: whether each fleet the Dashboard reads is followed, and why not.
+  It isn't while there is no route to it, it hasn't let this machine in, its
+  list of tables can't be read, or it refuses a table the sidebar reads. One
+  not followed for more than five seconds is the one failure that takes over.
 
 Who gives them (`native/src/uishell/uishell_notices.c`):
 
@@ -34,7 +36,7 @@ Who gives them (`native/src/uishell/uishell_notices.c`):
 | The sidebar's `uishell_sidebar_say` and `uishell_sidebar_set_error` | Posted |
 | The core's diagnostics | Held |
 | A View's update that failed | Held, until the update succeeds |
-| What a connected subscription says, such as a table it refused | Held |
+| What a connected subscription says | Held |
 | A subscription's connection | A fleet |
 
 A log scope inside the frame's keeps its errors to itself unless its end passes
@@ -60,9 +62,11 @@ last command that failed. It doesn't cover a failure that takes over. What the a
 files) and what an automation client asks for are only listed.
 
 **A failure that takes over** is said in words above the footer until it is
-over, or across the top of the window with the sidebar hidden. It has no
+over, or across the top of the window with the sidebar hidden: since when the
+fleet isn't followed, why, and that what is shown may be out of date. Try again
+reads what was refused again, for every fleet. It has no
 Dismiss, isn't counted, and no other notice hides it: the pop-up and the list
-open beside it. The sidebar's rows from a fleet out of reach are dimmed
+open beside it. The sidebar's rows from a fleet not followed are dimmed
 meanwhile. Details opens the list, which then begins with why. Across the
 window it lies between the title bar and the panels, so tabs in the title bar
 are drawn on their panels until it is over. Losing the fleet is the only one today.

@@ -9,7 +9,9 @@
 //! of its HTTP front door's publication. Then the provider follows Tender's change feed for the
 //! Binding's state, which its status says while it isn't following.
 //!
-//! A table flotillad refused is opened again when the listing changes,
+//! A table flotillad refused is first opened without what its source read from
+//! an earlier description, as a flotillad that was updated may have dropped a
+//! column. One refused still is opened again when the listing changes,
 //! when the Binding comes back, and when the host asks ([`Provider::retry`]).
 
 use std::collections::BTreeMap;
@@ -41,7 +43,7 @@ fn slot(table: TableId) -> Slot {
 }
 
 /// How often the listing is read again while flotillad refuses a table, to
-/// open it again when the listing changes.
+/// open it again when the listing changes, and while it can't be read.
 const RELIST: Duration = Duration::from_secs(60);
 
 /// How a table's watch stands.
@@ -53,8 +55,15 @@ enum Watch {
     Open,
     /// Ended, or failing to open, and being opened again.
     Retrying,
-    /// Refused, and why; opened again only by a retry.
-    Failed(String),
+    /// Refused; opened again only by a retry.
+    Failed,
+}
+
+/// What stands in the way of a table's rows, until some come.
+#[derive(Debug)]
+struct Trouble {
+    refused: bool,
+    why: String,
 }
 
 /// How a subscription stands, for a host that says what to do about it.
@@ -70,6 +79,10 @@ pub enum Standing {
     /// flotillad says so, or it offers this machine no such publication, as a
     /// front door is offered only to the fleet's own homes and people.
     NotAdmitted,
+    /// flotillad refuses a table, or lists them in a form this can't read:
+    /// the fleet isn't followed until a retry, or another flotillad there,
+    /// puts it right.
+    Refused,
 }
 
 /// The statuses flotillad and Tender refuse a caller with.
@@ -189,10 +202,13 @@ pub struct Provider {
     /// Moves whenever what it lists does.
     listings: u64,
     watches: BTreeMap<TableId, Watch>,
+    /// Kept while a watch is opened again, so that why stands until it helps.
+    troubles: BTreeMap<TableId, Trouble>,
     /// A watch lost its connection since the listing was last read.
     lost: bool,
-    /// The listing is to be read again, while a table is refused. `retry()`
-    /// reads it now instead, which replaces the read waiting in its slot.
+    /// The listing is being read again, after a wait while a table is refused
+    /// or the listing can't be read. Reading it now replaces the read waiting
+    /// in its slot.
     relisting: bool,
     binding: Option<Following>,
     /// flotillad refused its listing, until it serves it.
@@ -223,6 +239,7 @@ impl Provider {
             listing: None,
             listings: 0,
             watches: BTreeMap::new(),
+            troubles: BTreeMap::new(),
             lost: false,
             relisting: false,
             binding: None,
@@ -334,6 +351,7 @@ impl Provider {
                     let Some((&table, watch)) = self.watches.iter_mut().find(|(&table, _)| self::slot(table) == slot) else { continue };
                     match event {
                         Event::Message(message) => {
+                            self.troubles.remove(&table);
                             // Its description comes before its rows.
                             if matches!(message, Message::Synced { .. }) {
                                 *watch = Watch::Open;
@@ -341,7 +359,7 @@ impl Provider {
                                 *watch = Watch::Opening;
                             }
                             if std::mem::take(&mut self.lost) {
-                                self.port.read(LISTING, "/tables");
+                                self.read_listing();
                             }
                             self.subjects.receive(table, message);
                         }
@@ -350,12 +368,20 @@ impl Provider {
                             self.lost = true;
                             self.subjects.ended(table);
                         }
-                        Event::Retrying { .. } => {
+                        Event::Retrying { status, body, .. } => {
                             *watch = Watch::Retrying;
                             self.lost = true;
+                            self.troubles.insert(table, Trouble { refused: false, why: refusal(status, &body) });
                         }
-                        Event::Failed { status, body } => *watch = Watch::Failed(refusal(status, &body)),
-                        Event::Unserved(why) => *watch = Watch::Failed(why.to_string()),
+                        Event::Failed { status, .. } if self.subjects.refused(table, status) => *watch = Watch::Retrying,
+                        Event::Failed { status, body } => {
+                            *watch = Watch::Failed;
+                            self.troubles.insert(table, Trouble { refused: true, why: refusal(status, &body) });
+                        }
+                        Event::Unserved(why) => {
+                            *watch = Watch::Failed;
+                            self.troubles.insert(table, Trouble { refused: true, why: why.to_string() });
+                        }
                         _ => {}
                     }
                 }
@@ -366,7 +392,7 @@ impl Provider {
             self.port.watch(slot(table), request);
             self.watches.insert(table, Watch::Opening);
         }
-        if !self.relisting && self.watches.values().any(|w| matches!(w, Watch::Failed(_))) {
+        if !self.relisting && (self.unread.is_some() || self.watches.values().any(|w| *w == Watch::Failed)) {
             self.relisting = true;
             self.port.read_after(LISTING, "/tables", RELIST);
         }
@@ -465,13 +491,14 @@ impl Provider {
         for table in self.subjects.relist(&listing) {
             self.port.close(slot(table));
             self.watches.remove(&table);
+            self.troubles.remove(&table);
         }
         if changed || self.listing.is_none() {
             self.listing = Some(Arc::new(listing));
             self.listings += 1;
         }
         if changed {
-            self.reopen(|watch| matches!(watch, Watch::Failed(_)));
+            self.reopen(|watch| *watch == Watch::Failed);
         }
     }
 
@@ -479,9 +506,14 @@ impl Provider {
     /// backoff, and reads the listing again: the palette's Retry, and what
     /// the Binding coming back does.
     pub fn retry(&mut self) {
-        self.relisting = false;
+        self.read_listing();
+        self.reopen(|watch| matches!(watch, Watch::Failed | Watch::Retrying));
+    }
+
+    /// Reads the listing now, which no read after a wait takes the place of.
+    fn read_listing(&mut self) {
+        self.relisting = true;
         self.port.read(LISTING, "/tables");
-        self.reopen(|watch| matches!(watch, Watch::Failed(_) | Watch::Retrying));
     }
 
     fn reopen(&mut self, which: impl Fn(&Watch) -> bool) {
@@ -499,14 +531,16 @@ impl Provider {
         self.subjects.snapshot().into_iter().chain(self.listed.as_ref().map(|listed| listed.patch(SOURCE))).collect()
     }
 
-    /// The listing came, every listed table's rows have come, and the
-    /// Binding, if read through one, is following. Until then what the
-    /// provider gives isn't the whole fleet: a table not yet read, or one
-    /// the server refused, is missing, and a Binding not following has
-    /// nothing new to give.
+    /// The listing came and can still be read, every listed table's rows have
+    /// come, and the Binding, if read through one, is following. Until then
+    /// what the provider gives isn't the whole fleet: a table not yet read, or
+    /// one the server refused or may have listed since, is missing, and a
+    /// Binding not following has nothing new to give.
     pub fn connected(&self) -> bool {
         self.binding.as_ref().is_none_or(Following::following)
             && self.listing.is_some()
+            && self.unlisted.is_none()
+            && self.unread.is_none()
             && self.watches.len() == self.subjects.tables().count()
             && self.watches.values().all(|w| *w == Watch::Open)
     }
@@ -515,7 +549,7 @@ impl Provider {
     pub fn settled(&self) -> bool {
         self.listing.is_some()
             && self.watches.len() == self.subjects.tables().count()
-            && self.watches.values().all(|w| matches!(w, Watch::Open | Watch::Failed(_)))
+            && self.watches.values().all(|w| matches!(w, Watch::Open | Watch::Failed))
     }
 
     /// Why the first event of Tender's feed that couldn't be read wasn't: it
@@ -527,7 +561,7 @@ impl Provider {
     /// What the subscription shows, if anything needs saying: how its
     /// Binding stands while it isn't following (waiting, or failed, and
     /// why), else what is wrong with the listing, else the first table
-    /// flotillad refused.
+    /// flotillad refused, else the first that can't be read for now.
     pub fn status(&self) -> Option<String> {
         self.standing().1
     }
@@ -542,13 +576,19 @@ impl Provider {
             return (standing, Some(format!("flotillad refused this machine its tables ({})", refused.why)));
         }
         if let Some(why) = &self.unread {
-            return (Standing::Clear, Some(format!("flotillad's list of tables couldn't be read ({why})")));
+            return (Standing::Refused, Some(format!("flotillad's list of tables couldn't be read ({why})")));
         }
-        let refused = self.subjects.tables().find_map(|(table, name)| match self.watches.get(&table) {
-            Some(Watch::Failed(why)) => Some(format!("flotillad refused its {name} table ({why})")),
-            _ => None,
-        });
-        (Standing::Clear, refused)
+        let trouble = |refused: bool| {
+            let mut tables = self.subjects.tables();
+            tables.find_map(|(table, name)| Some((name, &self.troubles.get(&table).filter(|t| t.refused == refused)?.why)))
+        };
+        if let Some((name, why)) = trouble(true) {
+            return (Standing::Refused, Some(format!("flotillad refused its {name} table ({why})")));
+        }
+        match trouble(false) {
+            Some((name, why)) => (Standing::Waiting, Some(format!("waiting: flotillad's {name} table can't be read ({why})"))),
+            None => (Standing::Clear, None),
+        }
     }
 }
 

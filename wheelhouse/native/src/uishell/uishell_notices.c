@@ -5,6 +5,7 @@
 //~ The store
 
 global UIShell_Notices uishell_notices_state;
+read_only global String8 uishell_notices_again = str8_lit_comp("Try again");
 
 internal UIShell_Notices *
 uishell_notices(void)
@@ -221,7 +222,7 @@ uishell_notices_list_rows(UIShell_Look *l, RD_WindowState *ws, UI_Box *parent, F
       if(parent) { uishell_menu_rule(l, parent, &y, id); }
       else { y += 2*l->space_xs; }
     }
-    UIShell_NoticeRow row = {.text = why.len ? push_str8_copy(ui_build_arena(), str8((U8 *)why.data, why.len)) : str8_lit("It doesn't answer."), .links = {str8_lit("Try again")}, .link_count = 1};
+    UIShell_NoticeRow row = {.text = why.len ? push_str8_copy(ui_build_arena(), str8((U8 *)why.data, why.len)) : str8_lit("It doesn't answer."), .links = {uishell_notices_again}, .link_count = 1};
     row.from = push_str8f(ui_build_arena(), "From %S", str8((U8 *)name.data, name.len));
     U64 clicked = 1;
     y += l->space_xs;
@@ -304,7 +305,7 @@ uishell_notices_failure_height(RD_WindowState *ws, F32 w)
   if(!ws->notices.failing) { return 0; }
   UIShell_Look look = uishell_look();
   WheelhouseText words = wheelhouse_notices_failure(uishell_notices()->store);
-  return uishell_failure(&look, 0, v2f32(0, 0), w - 2*look.space_xs, str8((U8 *)words.data, words.len), str8_lit("Trying again"), str8_lit("Details"), ui_key_zero(), 0) + 2*look.space_xs;
+  return uishell_failure(&look, 0, v2f32(0, 0), w - 2*look.space_xs, str8((U8 *)words.data, words.len), uishell_notices_again, str8_lit("Details"), ui_key_zero(), 0) + 2*look.space_xs;
 }
 
 internal void
@@ -313,10 +314,11 @@ uishell_notices_failure_ui(RD_WindowState *ws, Rng2F32 rect)
   if(!ws->notices.failing) { return; }
   UIShell_Look look = uishell_look();
   WheelhouseText words = wheelhouse_notices_failure(uishell_notices()->store);
-  B32 details = 0;
+  UIShell_FailureClick clicked = UIShell_FailureClick_None;
   uishell_failure(&look, ui_top_parent(), v2f32(rect.x0 + look.space_xs, rect.y0 + look.space_xs), dim_2f32(rect).x - 2*look.space_xs, str8((U8 *)words.data, words.len),
-                  str8_lit("Trying again"), str8_lit("Details"), uishell_notices_failure_key(), &details);
-  if(details) { uishell_notices_list_toggle(ws, uishell_notices_failure_key()); }
+                  uishell_notices_again, str8_lit("Details"), uishell_notices_failure_key(), &clicked);
+  if(clicked == UIShell_FailureClick_Act) { uishell_subscriptions_retry(); }
+  if(clicked == UIShell_FailureClick_More) { uishell_notices_list_toggle(ws, uishell_notices_failure_key()); }
 }
 
 ////////////////////////////////
@@ -346,7 +348,7 @@ uishell_notices_popup_ui(RD_WindowState *ws, Rng2F32 window, Rng2F32 edge)
   UIShell_NoticeRow row = uishell_notice_row(&notice, &place);
   // What to do about it now; the list has the rest.
   row.link_count = n->again_id == notice.id;
-  row.links[0] = str8_lit("Try again");
+  row.links[0] = uishell_notices_again;
   F32 pad = l->space_m, w = floor_f32(Min(l->px*24, dim_2f32(window).x - 2*l->space_s));
   F32 h = uishell_notice(l, 0, v2f32(0, 0), w - 2*pad, &row, str8_lit("popup"), 0) + 2*l->space_s;
   UI_Box *count = ui_box_from_key(uishell_notices_count_key());
