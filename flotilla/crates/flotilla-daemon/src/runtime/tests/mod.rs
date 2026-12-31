@@ -29,7 +29,6 @@ use flotilla_credentials::crew_git_identity_environment;
 use flotilla_credentials::AgentMaterialRegistry;
 use flotilla_credentials::CredentialRefreshError;
 use flotilla_credentials::CredentialStore;
-use flotilla_credentials::CONTAINER_CODEX_HOME;
 use flotilla_credentials::FLOTILLA_SKILLS_DIR_ENV;
 use flotilla_crew::convoy::ConvoyReconciler;
 use flotilla_crew::reconcilers::vessel::VesselPlanning;

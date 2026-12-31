@@ -2530,6 +2530,8 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
         "{queried:?}"
     );
 
+    // Without `--agent` the harness is drawn as a start's is, among those the project has an account for.
+    flotilla_store_testkit::fixtures::codex_login((&*backend.keyed(), &*backend.keyed()), "flotilla", "demo").await;
     let request = ImageCheckRequest::builder().project("demo".into()).git_ref("feature/x".into()).build();
     let CommandValue::ImageCheck(defaulted) = execute_project_command(&daemon, &mut rx, CommandAction::ImageCheck { request }).await else {
         panic!("expected an image check report")
