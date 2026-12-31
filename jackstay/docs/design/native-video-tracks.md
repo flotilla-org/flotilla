@@ -1,7 +1,8 @@
 # Native video tracks in v3
 
 Status: proposed (31 December 2026). Step 1 of [Order](#order), forms in the
-handshake with only `cpu` served, is built (ABI 0.22); the rest is not.
+handshake with only `cpu` served, is built (ABI 0.22, renamed to `js_` in 0.23);
+the rest is not.
 
 The [v3 track handshake](track-handshake.md) carries video only through the
 [CPU arena](acquisition-cpu-setup.md). Yet Jackstay already shares GPU frames on
@@ -55,8 +56,8 @@ A video track's descriptor is no longer empty. It is a CBOR map:
   - `formats`: the pixel formats; `bgra8` and `rgba8` today.
 - Unknown keys and unknown forms are ignored, as everywhere in v3. A consumer
   skips a form it can't import.
-- In C, the descriptor crosses as a typed `ft_video_descriptor` in
-  `ft_track_offer.video`, never as bytes, as `ft_audio_descriptor` does.
+- In C, the descriptor crosses as a typed `js_video_descriptor` in
+  `js_track_offer.video`, never as bytes, as `js_audio_descriptor` does.
 
 An offer advertises a form only if this connection's transport can move its
 handles (see [Transports](#transports)). On a Unix socket on macOS, the offer is
@@ -268,20 +269,20 @@ display server. The differences:
 
 ## C ABI
 
-- `ft_track_offer.video`: `ft_video_descriptor`, with a bounded array of
-  `ft_video_form` entries (form, formats, and the adapter LUID, render node or
+- `js_track_offer.video`: `js_video_descriptor`, with a bounded array of
+  `js_video_form` entries (form, formats, and the adapter LUID, render node or
   modifier list per form).
-- `ft_track_selection.form` and `ft_track_admission.form`.
+- `js_track_selection.form` and `js_track_admission.form`.
 - After admission, the form's existing consumer entry points:
-  - `ft_cpu_consumer_*` on the connection;
-  - `ft_acquisition_d3d11_*`;
+  - `js_cpu_consumer_*` on the connection;
+  - `js_acquisition_d3d11_*`;
   - the XPC acquisition entry points;
   - a new dmabuf set.
 
   Each takes the admitted connection rather than opening its own. Their
   per-form `describe` and `attach` calls lose their standalone forms once the
   ported consumers no longer use them.
-- `FT_ABI_VERSION_MINOR` moves (from 21 today).
+- `JS_ABI_VERSION_MINOR` moves (from 21 today).
 
 ## Users to move
 

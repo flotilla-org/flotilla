@@ -12,11 +12,11 @@
 
 /* A source of queued blocks. */
 typedef struct queue {
-  ft_audio_block blocks[4];
+  js_audio_block blocks[4];
   int count, next;
 } queue;
 
-static int pop(void *context, ft_audio_block *out) {
+static int pop(void *context, js_audio_block *out) {
   queue *q = context;
   if (q->next == q->count) return 0;
   *out = q->blocks[q->next++];
@@ -55,10 +55,10 @@ static int converts_formats(void) {
     memcpy(f32 + i * 4, &half, 4);
   }
   const uint8_t *data[] = {u8, s16, s32, f32};
-  for (uint8_t sample = FT_AUDIO_SAMPLE_U8; sample <= FT_AUDIO_SAMPLE_F32; sample++) {
+  for (uint8_t sample = JS_AUDIO_SAMPLE_U8; sample <= JS_AUDIO_SAMPLE_F32; sample++) {
     queue q = {.count = 1};
-    q.blocks[0] = (ft_audio_block){.samples = data[sample - 1], .samples_len = BLOCK * (sample == 1 ? 1 : sample == 2 ? 2 : 4),
-                                   .format = {RATE, 1, FT_AUDIO_LAYOUT_MONO, sample}, .frames = BLOCK};
+    q.blocks[0] = (js_audio_block){.samples = data[sample - 1], .samples_len = BLOCK * (sample == 1 ? 1 : sample == 2 ? 2 : 4),
+                                   .format = {RATE, 1, JS_AUDIO_LAYOUT_MONO, sample}, .frames = BLOCK};
     viewer_audio a;
     start(&a, &q);
     float out[PERIOD / 2 * 2];
@@ -72,9 +72,9 @@ static int converts_formats(void) {
 
 static int16_t level[2][BLOCK * 2];
 
-static ft_audio_block constant(int which, uint32_t flags) {
-  return (ft_audio_block){.samples = (const uint8_t *)level[which], .samples_len = sizeof level[which],
-                          .format = {RATE, 2, FT_AUDIO_LAYOUT_STEREO, FT_AUDIO_SAMPLE_S16}, .frames = BLOCK,
+static js_audio_block constant(int which, uint32_t flags) {
+  return (js_audio_block){.samples = (const uint8_t *)level[which], .samples_len = sizeof level[which],
+                          .format = {RATE, 2, JS_AUDIO_LAYOUT_STEREO, JS_AUDIO_SAMPLE_S16}, .frames = BLOCK,
                           .flags = flags};
 }
 
@@ -83,7 +83,7 @@ static int conceals_gaps_and_underruns(void) {
   for (uint32_t i = 0; i < BLOCK * 2; i++) level[0][i] = 16384, level[1][i] = -16384;
   queue q = {.count = 2};
   q.blocks[0] = constant(0, 0);
-  q.blocks[1] = constant(1, FT_AUDIO_BLOCK_GAP);
+  q.blocks[1] = constant(1, JS_AUDIO_BLOCK_GAP);
   viewer_audio a;
   start(&a, &q);
   static float out[PERIOD * 4 * 2];
@@ -119,16 +119,16 @@ typedef struct producer {
   int16_t samples[BLOCK * 2];
 } producer;
 
-static int produce(void *context, ft_audio_block *out) {
+static int produce(void *context, js_audio_block *out) {
   producer *p = context;
   double start = p->next * BLOCK * 1e9 / p->rate;
   if (start + BLOCK * 1e9 / p->rate > (double)p->now_ns) return 0;
   for (uint32_t i = 0; i < BLOCK; i++)
     p->samples[i * 2] = p->samples[i * 2 + 1] =
         (int16_t)(16384 * sin(2 * M_PI * 440 * (double)(p->next * BLOCK + i) / RATE));
-  *out = (ft_audio_block){.cursor = p->next + 1, .sample_position = p->next * BLOCK, .host_time_ns = (uint64_t)start,
+  *out = (js_audio_block){.cursor = p->next + 1, .sample_position = p->next * BLOCK, .host_time_ns = (uint64_t)start,
                           .samples = (const uint8_t *)p->samples, .samples_len = sizeof p->samples,
-                          .format = {RATE, 2, FT_AUDIO_LAYOUT_STEREO, FT_AUDIO_SAMPLE_S16}, .frames = BLOCK};
+                          .format = {RATE, 2, JS_AUDIO_LAYOUT_STEREO, JS_AUDIO_SAMPLE_S16}, .frames = BLOCK};
   p->next++;
   return 1;
 }

@@ -5,7 +5,7 @@ use std::{ffi::c_void, ptr::NonNull};
 
 use jackstay_frame::linked::{
     Host, Image, Request,
-    abi::{FT_NATIVE_HANDLE_MTL_TEXTURE, FT_NATIVE_SYNC_MTL_SHARED_EVENT},
+    abi::{JS_NATIVE_HANDLE_MTL_TEXTURE, JS_NATIVE_SYNC_MTL_SHARED_EVENT},
 };
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{MTLCommandQueue, MTLDevice, MTLSharedEvent, MTLTexture, MTLTextureType};
@@ -145,7 +145,7 @@ impl Images {
         image: &Image,
         encode: impl FnOnce(&Texture) -> Result<Vec<CommandBuffer>>,
     ) -> Result<()> {
-        if image.handle_kind() != FT_NATIVE_HANDLE_MTL_TEXTURE {
+        if image.handle_kind() != JS_NATIVE_HANDLE_MTL_TEXTURE {
             return Err("the host's images are not Metal textures".into());
         }
         if self.generation != image.generation() {
@@ -166,7 +166,7 @@ impl Images {
             return Err("nothing was encoded".into());
         }
         let signalled = if let Some((kind, event, value)) = image.ready() {
-            if kind != FT_NATIVE_SYNC_MTL_SHARED_EVENT {
+            if kind != JS_NATIVE_SYNC_MTL_SHARED_EVENT {
                 return Err("the image's signal is not a Metal shared event".into());
             }
             // SAFETY: the image borrows its live event.

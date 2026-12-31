@@ -10,7 +10,7 @@
 #define METAL_PRESENT_H
 
 #include <stdint.h>
-#include "capture_transfer.h"
+#include "jackstay.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,7 +25,7 @@ mp_presenter *mp_create(void *ca_metal_layer);
  * Waits for producer readiness on the GPU, presents, then releases the frame
  * after all GPU use and temporary native imports have finished. Failure leaves
  * the frame owned by the caller and submits no GPU work. */
-int mp_present(mp_presenter *presenter, ft_acquired_frame **frame);
+int mp_present(mp_presenter *presenter, js_acquired_frame **frame);
 
 int mp_failed(const mp_presenter *presenter);
 uint64_t mp_completed_frames(const mp_presenter *presenter);

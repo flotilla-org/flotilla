@@ -20,17 +20,17 @@ use jackstay::{
     acquisition::arena::{ArenaConfig, FrameDescriptor, ReconfigurationStatus},
     ffi::*,
     ffi_acquisition::{
-        FT_ACQUIRE_LATEST, FT_WAIT_CAPACITY, FtAcquiredFrame, FtAcquisitionCancellation, FtAcquisitionConsumer, FtAcquisitionEvents,
-        FtAcquisitionRange, FtAcquisitionReleaseTimeline,
+        JS_ACQUIRE_LATEST, JS_WAIT_CAPACITY, JsAcquiredFrame, JsAcquisitionCancellation, JsAcquisitionConsumer, JsAcquisitionEvents,
+        JsAcquisitionRange, JsAcquisitionReleaseTimeline,
         d3d11::{
-            FtD3d11AcquisitionConnection, FtD3d11Adapter, ft_acquired_frame_d3d11_resources, ft_acquisition_d3d11_attach,
-            ft_acquisition_d3d11_connection_alive, ft_acquisition_d3d11_connection_cancel, ft_acquisition_d3d11_connection_create_local,
-            ft_acquisition_d3d11_connection_destroy, ft_acquisition_d3d11_describe, ft_acquisition_d3d11_install_configuration,
-            ft_acquisition_d3d11_register_release, ft_d3d11_fence_alive,
+            JsD3d11AcquisitionConnection, JsD3d11Adapter, js_acquired_frame_d3d11_resources, js_acquisition_d3d11_attach,
+            js_acquisition_d3d11_connection_alive, js_acquisition_d3d11_connection_cancel, js_acquisition_d3d11_connection_create_local,
+            js_acquisition_d3d11_connection_destroy, js_acquisition_d3d11_describe, js_acquisition_d3d11_install_configuration,
+            js_acquisition_d3d11_register_release, js_d3d11_fence_alive,
         },
-        ft_acquired_frame_defer_release, ft_acquired_frame_describe, ft_acquired_frame_release, ft_acquisition_acquire,
-        ft_acquisition_cancellation_create, ft_acquisition_cancellation_destroy, ft_acquisition_consumer_destroy,
-        ft_acquisition_release_timeline_destroy, ft_acquisition_relinquish_configuration, ft_acquisition_snapshot, ft_acquisition_wait,
+        js_acquired_frame_defer_release, js_acquired_frame_describe, js_acquired_frame_release, js_acquisition_acquire,
+        js_acquisition_cancellation_create, js_acquisition_cancellation_destroy, js_acquisition_consumer_destroy,
+        js_acquisition_release_timeline_destroy, js_acquisition_relinquish_configuration, js_acquisition_snapshot, js_acquisition_wait,
     },
     model::{ColorSpace, PixelFormat},
     native::{
@@ -86,11 +86,11 @@ fn publish(device: &D3d11Device, producer: &D3d11Producer, size: (u32, u32), see
     producer.publish(&D3d11CapturedFrame::new(texture), 0).unwrap();
 }
 
-fn acquire(consumer: *mut FtAcquisitionConsumer) -> (FtStatus, *mut FtAcquiredFrame) {
+fn acquire(consumer: *mut JsAcquisitionConsumer) -> (JsStatus, *mut JsAcquiredFrame) {
     let mut frame = ptr::null_mut();
-    let mut range = FtAcquisitionRange::default();
+    let mut range = JsAcquisitionRange::default();
     // SAFETY: a live consumer and local outputs.
-    let status = unsafe { ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut frame, &mut range) };
+    let status = unsafe { js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut frame, &mut range) };
     (status, frame)
 }
 
@@ -98,32 +98,32 @@ fn acquire(consumer: *mut FtAcquisitionConsumer) -> (FtStatus, *mut FtAcquiredFr
 /// events, try, and on the holding limit wait for capacity, which comes back
 /// once a deferred release's fence completes and the producer's cleanup
 /// worker returns its credit. Both happen in the background (#5427).
-fn acquire_when_free(consumer: *mut FtAcquisitionConsumer, cancel: *const FtAcquisitionCancellation) -> (FtStatus, *mut FtAcquiredFrame) {
+fn acquire_when_free(consumer: *mut JsAcquisitionConsumer, cancel: *const JsAcquisitionCancellation) -> (JsStatus, *mut JsAcquiredFrame) {
     loop {
-        let mut before = FtAcquisitionEvents::default();
+        let mut before = JsAcquisitionEvents::default();
         // SAFETY: a live consumer and local outputs.
-        assert_eq!(unsafe { ft_acquisition_snapshot(consumer, &mut before) }, FT_STATUS_OK);
+        assert_eq!(unsafe { js_acquisition_snapshot(consumer, &mut before) }, JS_STATUS_OK);
         let (status, frame) = acquire(consumer);
-        if status != FT_STATUS_HOLDING_LIMIT {
+        if status != JS_STATUS_HOLDING_LIMIT {
             return (status, frame);
         }
-        let mut after = FtAcquisitionEvents::default();
+        let mut after = JsAcquisitionEvents::default();
         // SAFETY: a live consumer, a live cancellation and local outputs.
-        let waited = unsafe { ft_acquisition_wait(consumer, &before, FT_WAIT_CAPACITY, cancel, TIMEOUT.as_nanos() as u64, &mut after) };
-        assert_eq!(waited, FT_STATUS_OK, "no credit came back");
+        let waited = unsafe { js_acquisition_wait(consumer, &before, JS_WAIT_CAPACITY, cancel, TIMEOUT.as_nanos() as u64, &mut after) };
+        assert_eq!(waited, JS_STATUS_OK, "no credit came back");
     }
 }
 
 /// Import a held frame's borrowed handles on `device` and read it back behind
 /// a GPU wait on its readiness value, as a C renderer would.
-fn sample(device: &D3d11Device, frame: *mut FtAcquiredFrame) -> (FrameDescriptor, Vec<u8>) {
+fn sample(device: &D3d11Device, frame: *mut JsAcquiredFrame) -> (FrameDescriptor, Vec<u8>) {
     let mut descriptor = FrameDescriptor::default();
     let mut texture = ptr::null_mut();
     let mut readiness = ptr::null_mut();
     // SAFETY: the frame is live and held; outputs are locals.
     unsafe {
-        assert_eq!(ft_acquired_frame_describe(frame, &mut descriptor), FT_STATUS_OK);
-        assert_eq!(ft_acquired_frame_d3d11_resources(frame, &mut texture, &mut readiness), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_describe(frame, &mut descriptor), JS_STATUS_OK);
+        assert_eq!(js_acquired_frame_d3d11_resources(frame, &mut texture, &mut readiness), JS_STATUS_OK);
     }
     assert!(!texture.is_null() && !readiness.is_null());
     let device1: ID3D11Device1 = device.raw().cast().unwrap();
@@ -134,7 +134,7 @@ fn sample(device: &D3d11Device, frame: *mut FtAcquiredFrame) -> (FrameDescriptor
     unsafe { device.raw().OpenSharedFence(HANDLE(readiness), &mut fence) }.unwrap();
     let fence = fence.unwrap();
     // SAFETY: a live fence borrowed for the call.
-    assert_eq!(unsafe { ft_d3d11_fence_alive(fence.as_raw()) }, FT_STATUS_OK);
+    assert_eq!(unsafe { js_d3d11_fence_alive(fence.as_raw()) }, JS_STATUS_OK);
     let ready = D3d11Fence::from_raw(fence);
     let pixels = device.read_pixels(&texture, &[(&ready, descriptor.fence_value)], TIMEOUT).unwrap();
     (descriptor, pixels)
@@ -168,20 +168,20 @@ fn a_c_consumer_imports_d3d11_frames_through_the_abi() {
     let server = std::thread::spawn(move || serve_d3d11(accepted.into_stream(), served));
 
     let mut local = local_support::to_c(connected);
-    let mut connection: *mut FtD3d11AcquisitionConnection = ptr::null_mut();
-    let mut consumer: *mut FtAcquisitionConsumer = ptr::null_mut();
-    let mut timeline: *mut FtAcquisitionReleaseTimeline = ptr::null_mut();
+    let mut connection: *mut JsD3d11AcquisitionConnection = ptr::null_mut();
+    let mut consumer: *mut JsAcquisitionConsumer = ptr::null_mut();
+    let mut timeline: *mut JsAcquisitionReleaseTimeline = ptr::null_mut();
     // SAFETY: every handle below comes from this API and is used as documented.
     unsafe {
         assert_eq!(
-            ft_acquisition_d3d11_connection_create_local(&mut local, &mut connection),
-            FT_STATUS_OK
+            js_acquisition_d3d11_connection_create_local(&mut local, &mut connection),
+            JS_STATUS_OK
         );
         assert!(local.is_null(), "the local connection is consumed");
-        assert_eq!(ft_acquisition_d3d11_connection_alive(connection), FT_STATUS_OK);
+        assert_eq!(js_acquisition_d3d11_connection_alive(connection), JS_STATUS_OK);
 
-        let mut adapter = FtD3d11Adapter::default();
-        assert_eq!(ft_acquisition_d3d11_describe(connection, &mut adapter), FT_STATUS_OK);
+        let mut adapter = JsD3d11Adapter::default();
+        assert_eq!(js_acquisition_d3d11_describe(connection, &mut adapter), JS_STATUS_OK);
         assert_eq!(adapter.luid, device.luid().0);
         let description = CStr::from_ptr(adapter.description.as_ptr()).to_str().unwrap();
         assert_eq!(description, device.adapter().description);
@@ -196,29 +196,29 @@ fn a_c_consumer_imports_d3d11_frames_through_the_abi() {
         match &other {
             Some(other) => {
                 assert_eq!(
-                    ft_acquisition_d3d11_attach(connection, other.raw().as_raw(), 1, &mut consumer),
-                    FT_STATUS_ADAPTER_MISMATCH
+                    js_acquisition_d3d11_attach(connection, other.raw().as_raw(), 1, &mut consumer),
+                    JS_STATUS_ADAPTER_MISMATCH
                 );
                 assert!(consumer.is_null());
             }
             None => eprintln!("only one adapter: adapter refusal not exercised"),
         }
         assert_eq!(
-            ft_acquisition_d3d11_attach(connection, ptr::null_mut(), 1, &mut consumer),
-            FT_STATUS_INVALID_ARGUMENT
+            js_acquisition_d3d11_attach(connection, ptr::null_mut(), 1, &mut consumer),
+            JS_STATUS_INVALID_ARGUMENT
         );
 
         let reader = D3d11Device::new(AdapterSelection::Luid(device.luid())).unwrap();
         assert_eq!(
-            ft_acquisition_d3d11_attach(connection, reader.raw().as_raw(), 2, &mut consumer),
-            FT_STATUS_OK
+            js_acquisition_d3d11_attach(connection, reader.raw().as_raw(), 2, &mut consumer),
+            JS_STATUS_OK
         );
         assert!(!consumer.is_null());
 
         let release = reader.create_shared_fence().unwrap();
         assert_eq!(
-            ft_acquisition_d3d11_register_release(connection, consumer, release.raw().as_raw(), &mut timeline),
-            FT_STATUS_OK
+            js_acquisition_d3d11_register_release(connection, consumer, release.raw().as_raw(), &mut timeline),
+            JS_STATUS_OK
         );
         let unshared = {
             let mut fence: Option<ID3D11Fence> = None;
@@ -230,8 +230,8 @@ fn a_c_consumer_imports_d3d11_frames_through_the_abi() {
         };
         let mut refused = ptr::null_mut();
         assert_eq!(
-            ft_acquisition_d3d11_register_release(connection, consumer, unshared.as_raw(), &mut refused),
-            FT_STATUS_ERROR,
+            js_acquisition_d3d11_register_release(connection, consumer, unshared.as_raw(), &mut refused),
+            JS_STATUS_ERROR,
             "a release fence must be shared"
         );
         assert!(refused.is_null());
@@ -240,34 +240,34 @@ fn a_c_consumer_imports_d3d11_frames_through_the_abi() {
         // signal the release fence after that work and defer the release.
         publish(&device, &producer, (32, 16), 3);
         let (status, mut frame) = acquire(consumer);
-        assert_eq!(status, FT_STATUS_OK);
+        assert_eq!(status, JS_STATUS_OK);
         let (descriptor, pixels) = sample(&reader, frame);
         assert_eq!((descriptor.width, descriptor.height), (32, 16));
         assert_eq!(pixels, pattern(32, 16, 3));
         release.signal_gpu(&reader, 1).unwrap();
-        assert_eq!(ft_acquired_frame_defer_release(&mut frame, timeline, 1), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_defer_release(&mut frame, timeline, 1), JS_STATUS_OK);
         assert!(frame.is_null());
 
         // Reconfiguration: a held frame keeps its pool while the consumer
         // installs the replacement.
         publish(&device, &producer, (32, 16), 4);
         let (status, mut held) = acquire(consumer);
-        assert_eq!(status, FT_STATUS_OK);
+        assert_eq!(status, JS_STATUS_OK);
         publish(&device, &producer, (48, 24), 5);
         let (status, none) = acquire(consumer);
-        assert_eq!(status, FT_STATUS_RECONFIGURATION);
+        assert_eq!(status, JS_STATUS_RECONFIGURATION);
         assert!(none.is_null());
-        assert_eq!(ft_acquisition_relinquish_configuration(consumer), FT_STATUS_OK);
-        assert_eq!(ft_acquisition_d3d11_install_configuration(connection, consumer), FT_STATUS_OK);
-        assert_eq!(ft_acquisition_d3d11_install_configuration(connection, consumer), FT_STATUS_EMPTY);
+        assert_eq!(js_acquisition_relinquish_configuration(consumer), JS_STATUS_OK);
+        assert_eq!(js_acquisition_d3d11_install_configuration(connection, consumer), JS_STATUS_OK);
+        assert_eq!(js_acquisition_d3d11_install_configuration(connection, consumer), JS_STATUS_EMPTY);
         publish(&device, &producer, (48, 24), 6);
         // `held` and frame 3 hold both credits until frame 3's deferred release
         // completes.
         let mut cancel = ptr::null_mut();
-        assert_eq!(ft_acquisition_cancellation_create(&mut cancel), FT_STATUS_OK);
+        assert_eq!(js_acquisition_cancellation_create(&mut cancel), JS_STATUS_OK);
         let (status, mut resized) = acquire_when_free(consumer, cancel);
-        ft_acquisition_cancellation_destroy(&mut cancel);
-        assert_eq!(status, FT_STATUS_OK);
+        js_acquisition_cancellation_destroy(&mut cancel);
+        assert_eq!(status, JS_STATUS_OK);
         let (descriptor, pixels) = sample(&reader, resized);
         assert_eq!((descriptor.width, descriptor.height), (48, 24));
         assert_eq!(pixels, pattern(48, 24, 6));
@@ -275,17 +275,17 @@ fn a_c_consumer_imports_d3d11_frames_through_the_abi() {
         assert_eq!((old.width, old.height), (32, 16));
         assert_eq!(pixels, pattern(32, 16, 4), "the held frame keeps its original pool");
         // readbacks finished on the CPU: immediate release is truthful here.
-        assert_eq!(ft_acquired_frame_release(&mut held), FT_STATUS_OK);
-        assert_eq!(ft_acquired_frame_release(&mut resized), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_release(&mut held), JS_STATUS_OK);
+        assert_eq!(js_acquired_frame_release(&mut resized), JS_STATUS_OK);
 
         // Cancellation interrupts setup; liveness reports it.
-        ft_acquisition_d3d11_connection_cancel(connection);
-        assert_eq!(ft_acquisition_d3d11_connection_alive(connection), FT_STATUS_CANCELLED);
-        assert_eq!(ft_acquisition_d3d11_describe(connection, &mut adapter), FT_STATUS_CANCELLED);
+        js_acquisition_d3d11_connection_cancel(connection);
+        assert_eq!(js_acquisition_d3d11_connection_alive(connection), JS_STATUS_CANCELLED);
+        assert_eq!(js_acquisition_d3d11_describe(connection, &mut adapter), JS_STATUS_CANCELLED);
 
-        ft_acquisition_release_timeline_destroy(&mut timeline);
-        ft_acquisition_consumer_destroy(&mut consumer);
-        ft_acquisition_d3d11_connection_destroy(&mut connection);
+        js_acquisition_release_timeline_destroy(&mut timeline);
+        js_acquisition_consumer_destroy(&mut consumer);
+        js_acquisition_d3d11_connection_destroy(&mut connection);
         assert!(connection.is_null());
     }
     let _ = server.join().unwrap();

@@ -7,7 +7,7 @@ use std::{
 };
 
 use jackstay::{
-    ffi_local::FtLocalConnection,
+    ffi_local::JsLocalConnection,
     local::{self, Connection, Endpoint, Scope, Transport},
 };
 
@@ -23,12 +23,12 @@ pub fn pair() -> (Connection, Connection) {
 }
 
 /// Hand a connection to the C API as an owned handle.
-pub fn to_c(connection: Connection) -> *mut FtLocalConnection {
+pub fn to_c(connection: Connection) -> *mut JsLocalConnection {
     Box::into_raw(Box::new(connection.into()))
 }
 
 /// [`pair`] as owned C handles.
-pub fn c_pair() -> (*mut FtLocalConnection, *mut FtLocalConnection) {
+pub fn c_pair() -> (*mut JsLocalConnection, *mut JsLocalConnection) {
     let (accepted, connected) = pair();
     (to_c(accepted), to_c(connected))
 }

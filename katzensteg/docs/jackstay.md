@@ -143,7 +143,7 @@ handshake, never in the offer, so a stalled peer cannot hold up an app's audio
 open. It is added on the first open; a reopen updates it, with a discontinuity
 and, if the format changed, a reconfiguration; it idles while no device is
 open; and it is removed when the app quits audio or the publication ends.
-Consumers select it late (`ft_tracks_select`). `test_jackstay_audio.py` reads
+Consumers select it late (`js_tracks_select`). `test_jackstay_audio.py` reads
 each probe's track back through the C ABI.
 
 Registration, graph management, source activation, remote credentials,

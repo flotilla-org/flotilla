@@ -58,7 +58,7 @@ typedef enum {
 typedef struct {
   bool connected, connecting, control, resetting, stopped;
   bool cleanup_confirmed;
-  ft_input_config input;
+  js_input_config input;
   char media_status[128], input_status[128];
   /* How frames arrive and the producer's adapter, e.g. "D3D11 import on
      00000000:00009fe5 AMD Radeon(TM) Graphics". Empty before setup. */
@@ -72,7 +72,7 @@ typedef struct {
      one (combined endpoints only). Text is copied, cut at a UTF-8 boundary to
      fit. affordance_version changes whenever any of it does. */
   bool affordances, ready, loading, can_go_back, can_go_forward;
-  uint32_t navigation_capabilities; /* bits 1u << (FT_AFF_NAVIGATION_* - 1) */
+  uint32_t navigation_capabilities; /* bits 1u << (JS_AFF_NAVIGATION_* - 1) */
   char window_title[256], page_title[256], url[2048];
   uint64_t affordance_version;
 } WH_JS_State;
@@ -88,7 +88,7 @@ typedef struct {
      wh_js_readiness_alive, queue a GPU wait for fence_value, sample, then
      signal the release fence and release with that value. Cache imports by
      (incarnation, pool_id, slot_id) and (incarnation, fence_id). */
-  ft_acquired_frame *native;
+  js_acquired_frame *native;
   void *texture, *readiness;
   uint64_t incarnation, pool_id, fence_id, fence_value;
   uint32_t slot_id, pixel_format;
@@ -102,11 +102,11 @@ void wh_js_focus(WH_Jackstay *session, bool focused);
    producer that takes affordances when it changes, and after reconnecting. */
 void wh_js_present(WH_Jackstay *session, uint32_t width, uint32_t height,
                    double scale, bool visible, bool focused);
-/* Ask the producer to navigate: FT_AFF_NAVIGATION_BACK, _FORWARD, _RELOAD,
+/* Ask the producer to navigate: JS_AFF_NAVIGATION_BACK, _FORWARD, _RELOAD,
    _STOP, or _LOAD with url. False when it doesn't advertise that verb. The
    latest request wins if one is still waiting to be sent. */
 bool wh_js_navigate(WH_Jackstay *session, uint32_t verb, const char *url);
-bool wh_js_send(WH_Jackstay *session, const ft_input_event *event);
+bool wh_js_send(WH_Jackstay *session, const js_input_event *event);
 /* Take the latest pending frame once. Passing frame == 0 only reads state.
    Ownership transfers without a second CPU image copy. */
 void wh_js_snapshot(WH_Jackstay *session, WH_JS_State *state,
@@ -142,7 +142,7 @@ typedef struct WH_JS_Run WH_JS_Run;
    link, already past any host preface and track handshake) and must leave it
    null once a setup call consumes it. service and token name a native
    service without a link. */
-typedef ft_status (*WH_JS_NativeRun)(WH_JS_Run *run, ft_local_connection **link,
+typedef js_status (*WH_JS_NativeRun)(WH_JS_Run *run, js_local_connection **link,
                                      WH_JS_Gpu gpu, const char *service,
                                      const char *token);
 WH_Jackstay *wh_js_open(WH_JS_Endpoint endpoint, WH_JS_Gpu gpu,
@@ -157,7 +157,7 @@ WH_Jackstay *wh_js_open(WH_JS_Endpoint endpoint, WH_JS_Gpu gpu,
    when the loop should end first. tick exchanges affordances. */
 bool wh_js_run_stopping(WH_JS_Run *run, bool import);
 bool wh_js_run_import_refused(WH_JS_Run *run);
-void wh_js_run_setup(WH_JS_Run *run, ft_status result, WH_JS_Path path,
+void wh_js_run_setup(WH_JS_Run *run, js_status result, WH_JS_Path path,
                      uint64_t producer_adapter, const char *path_status);
 void wh_js_run_path_status(WH_JS_Run *run, const char *status);
 void wh_js_run_refuse_import(WH_JS_Run *run, const char *status);
@@ -166,12 +166,12 @@ bool wh_js_run_post_pixels(WH_JS_Run *run, uint32_t width, uint32_t height,
                            const uint8_t *bytes, size_t stride,
                            uint32_t pixel_format, uint64_t timestamp_ns,
                            uint64_t cursor);
-void wh_js_run_post_frame(WH_JS_Run *run, ft_acquired_frame **frame,
-                          const ft_acquired_frame_descriptor *descriptor,
+void wh_js_run_post_frame(WH_JS_Run *run, js_acquired_frame **frame,
+                          const js_acquired_frame_descriptor *descriptor,
                           void *texture, void *readiness);
 void wh_js_run_timeline(WH_JS_Run *run,
-                        ft_acquisition_release_timeline **timeline);
-ft_status wh_js_run_wait_ready(WH_JS_Run *run, uint64_t (*read)(void *),
+                        js_acquisition_release_timeline **timeline);
+js_status wh_js_run_wait_ready(WH_JS_Run *run, uint64_t (*read)(void *),
                                void *context, uint64_t value,
                                uint64_t timeout_us);
 void wh_js_run_tick(WH_JS_Run *run);

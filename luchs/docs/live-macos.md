@@ -183,7 +183,7 @@ checks event-driven caret updates and page wake signals. It does not claim input
 admission through the observation-only Jackstay channel.
 
 An intermediate viewer launch failed with missing symbol
-`ft_acquired_frame_macos_resources`: a local default-feature toolkit test build
+`js_acquired_frame_macos_resources`: a local default-feature toolkit test build
 had replaced `libjackstay.dylib` without `backend-macos`. Rebuilding with that
 feature restored the viewer. The final live viewer inspection used the matching
 native library and exited through source shutdown. Keep that feature enabled if
@@ -818,7 +818,7 @@ external `--helper PATH` must have its dylib in its own directory.
 
 Second re-review adds symbolic names to the import API's error statuses while
 retaining their numbers. The headless invalid-layout cases verify the actual
-`FT_STATUS_ERROR` diagnostic and fd release. The macOS CI helper-build step
+`JS_STATUS_ERROR` diagnostic and fd release. The macOS CI helper-build step
 leaves `LUCHS_SKIP_NATIVE_TESTS` unset, so it executes these tests by default.
 
 ## End-to-end SDL acceptance (2026-10-06, issue #25)
@@ -924,7 +924,7 @@ committed text and suppresses physical keys, including Command and arrows.
 Precise scrolling used desktop automation's synthetic scroll over the actual
 SDL window. For the Line case, a standalone C probe connected to the same live
 source over bootstrap v2 with required SourceText input, sent Motion at (100,100)
-and a `FT_INPUT_SCROLL_LINE` event with y=2, waited for executed completions, and
+and a `JS_INPUT_SCROLL_LINE` event with y=2, waited for executed completions, and
 closed input cleanly. The unchanged SDL viewer was connected with `--observe`
 and required affordances during this probe. This verifies Line execution and
 its resulting SDL content/overlay state; it does not claim a live non-precise
@@ -1077,7 +1077,7 @@ verified. Retest trackpad and wheel direction with Natural scrolling on and off
 once #88 is fixed.
 
 During the run, enlarging the viewer window made the viewer exit cleanly after
-`input send: 13` (`FT_STATUS_STALE`). The Luchs source survived and accepted a
+`input send: 13` (`JS_STATUS_STALE`). The Luchs source survived and accepted a
 new viewer. Filed as [Jackstay #89](https://github.com/flotilla-org/jackstay/issues/89).
 
 ## Track handshake v3 migration (2026-10-16)

@@ -6,10 +6,10 @@
 int viewer_navigation_enabled(const viewer_navigation *n, uint32_t verb) {
   if (!n->visible || verb < 1 || verb > 5 || !(n->state.capabilities & (1u << (verb - 1)))) return 0;
   switch (verb) {
-    case FT_AFF_NAVIGATION_BACK: return !!n->state.can_go_back;
-    case FT_AFF_NAVIGATION_FORWARD: return !!n->state.can_go_forward;
-    case FT_AFF_NAVIGATION_RELOAD: return !n->state.loading;
-    case FT_AFF_NAVIGATION_STOP: return !!n->state.loading;
+    case JS_AFF_NAVIGATION_BACK: return !!n->state.can_go_back;
+    case JS_AFF_NAVIGATION_FORWARD: return !!n->state.can_go_forward;
+    case JS_AFF_NAVIGATION_RELOAD: return !n->state.loading;
+    case JS_AFF_NAVIGATION_STOP: return !!n->state.loading;
     default: return 1;
   }
 }
@@ -28,14 +28,14 @@ static void end_edit(viewer_navigation *n) {
   n->editing = n->selected = n->restore_text_input = 0;
   free(n->edit); n->edit = NULL;
 }
-void viewer_navigation_snapshot(viewer_navigation *n, const ft_aff_navigation *state) {
+void viewer_navigation_snapshot(viewer_navigation *n, const js_aff_navigation *state) {
   free(n->url); n->url = NULL;
   n->visible = state != NULL;
-  n->state = state ? *state : (ft_aff_navigation){0};
+  n->state = state ? *state : (js_aff_navigation){0};
   /* Event string views are borrowed. Retain only our own URL and scalar state. */
-  n->state.url = n->state.title = (ft_aff_optional_string){0};
+  n->state.url = n->state.title = (js_aff_optional_string){0};
   if (state && state->url.present) n->url = copy_bytes(state->url.value.data, state->url.value.len);
-  if (!viewer_navigation_enabled(n, FT_AFF_NAVIGATION_LOAD)) {
+  if (!viewer_navigation_enabled(n, JS_AFF_NAVIGATION_LOAD)) {
     end_edit(n);
   }
 }
@@ -47,14 +47,14 @@ SDL_Rect viewer_navigation_fit(int w, int h, int fw, int fh, int strip) {
   SDL_Rect r = viewer_fit(w, h - strip, fw, fh);
   r.y += strip; return r;
 }
-static int send_verb(viewer_navigation *n, ft_affordances_host *host, uint32_t verb) {
+static int send_verb(viewer_navigation *n, js_affordances_host *host, uint32_t verb) {
   if (!host || !viewer_navigation_enabled(n, verb)) return 0;
-  ft_aff_verb v = {.domain = FT_AFF_DOMAIN_NAVIGATION, .verb = verb};
-  if (verb == FT_AFF_NAVIGATION_LOAD && n->edit)
-    v.url = (ft_aff_string){.data = (const uint8_t *)n->edit, .len = strlen(n->edit)};
-  return ft_affordances_host_send(host, &v) == FT_STATUS_OK ? 0 : -1;
+  js_aff_verb v = {.domain = JS_AFF_DOMAIN_NAVIGATION, .verb = verb};
+  if (verb == JS_AFF_NAVIGATION_LOAD && n->edit)
+    v.url = (js_aff_string){.data = (const uint8_t *)n->edit, .len = strlen(n->edit)};
+  return js_affordances_host_send(host, &v) == JS_STATUS_OK ? 0 : -1;
 }
-int viewer_navigation_event(viewer_navigation *n, ft_affordances_host *host, const SDL_Event *e) {
+int viewer_navigation_event(viewer_navigation *n, js_affordances_host *host, const SDL_Event *e) {
   /* Releases belong to whoever received the press, even after editing ends
    * or the domain is withdrawn. Never leak an unmatched release to input. */
   if (e->type == SDL_KEYUP && e->key.keysym.scancode < SDL_NUM_SCANCODES && n->keys[e->key.keysym.scancode]) {
@@ -73,7 +73,7 @@ int viewer_navigation_event(viewer_navigation *n, ft_affordances_host *host, con
       SDL_Keycode key = e->key.keysym.sym;
       if (key == SDLK_ESCAPE) { end_edit(n); }
       else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-        int result = send_verb(n, host, FT_AFF_NAVIGATION_LOAD);
+        int result = send_verb(n, host, JS_AFF_NAVIGATION_LOAD);
         end_edit(n); return result < 0 ? -1 : 1;
       } else if (key == SDLK_BACKSPACE && n->edit) {
         size_t len = strlen(n->edit);
@@ -98,15 +98,15 @@ int viewer_navigation_event(viewer_navigation *n, ft_affordances_host *host, con
   }
   if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button < 32) n->buttons |= 1u << e->button.button;
   if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT && x >= 0) {
-    uint32_t verb = x < VIEWER_NAV_BUTTON ? FT_AFF_NAVIGATION_BACK :
-      x < VIEWER_NAV_BUTTON * 2 ? FT_AFF_NAVIGATION_FORWARD :
-      x < VIEWER_NAV_BUTTON * 3 ? (n->state.loading ? FT_AFF_NAVIGATION_STOP : FT_AFF_NAVIGATION_RELOAD) : FT_AFF_NAVIGATION_LOAD;
-    if (verb == FT_AFF_NAVIGATION_LOAD && viewer_navigation_enabled(n, verb)) {
+    uint32_t verb = x < VIEWER_NAV_BUTTON ? JS_AFF_NAVIGATION_BACK :
+      x < VIEWER_NAV_BUTTON * 2 ? JS_AFF_NAVIGATION_FORWARD :
+      x < VIEWER_NAV_BUTTON * 3 ? (n->state.loading ? JS_AFF_NAVIGATION_STOP : JS_AFF_NAVIGATION_RELOAD) : JS_AFF_NAVIGATION_LOAD;
+    if (verb == JS_AFF_NAVIGATION_LOAD && viewer_navigation_enabled(n, verb)) {
       end_edit(n); n->edit = copy_bytes((const uint8_t *)(n->url ? n->url : ""), n->url ? strlen(n->url) : 0);
       if (!n->edit) return -1;
       n->restore_text_input = SDL_IsTextInputActive();
       n->editing = n->selected = 1; SDL_StartTextInput();
-    } else if (verb != FT_AFF_NAVIGATION_LOAD && send_verb(n, host, verb)) return -1;
+    } else if (verb != JS_AFF_NAVIGATION_LOAD && send_verb(n, host, verb)) return -1;
   }
   return 1;
 }
@@ -233,8 +233,8 @@ int viewer_navigation_draw(const viewer_navigation *n, SDL_Renderer *r, SDL_Wind
   if (SDL_RenderSetScale(r, (float)dw / w, (float)dh / h)) return -1;
   SDL_Rect bar = {0, 0, w, VIEWER_NAV_HEIGHT};
   int result = SDL_SetRenderDrawColor(r, 35, 38, 42, 255) || SDL_RenderFillRect(r, &bar) ? -1 : 0;
-  uint32_t verbs[] = {FT_AFF_NAVIGATION_BACK, FT_AFF_NAVIGATION_FORWARD,
-    n->state.loading ? FT_AFF_NAVIGATION_STOP : FT_AFF_NAVIGATION_RELOAD};
+  uint32_t verbs[] = {JS_AFF_NAVIGATION_BACK, JS_AFF_NAVIGATION_FORWARD,
+    n->state.loading ? JS_AFF_NAVIGATION_STOP : JS_AFF_NAVIGATION_RELOAD};
   const char *labels[] = {"<", ">", n->state.loading ? "X" : "R"};
   for (int i = 0; i < 3; ++i) {
     int enabled = viewer_navigation_enabled(n, verbs[i]);

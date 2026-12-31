@@ -27,8 +27,8 @@ use crate::{
         lease::{NativeLeaseBook, NativeLeaseIdentity, NativeLeaseRelease},
         linux::{
             LinuxDmabufPlaneHandle, LinuxNativeLeaseBackend, LinuxSurfaceHandle, LinuxSyncDescriptor, LinuxSyncHandle,
-            dmabuf::FT_NATIVE_HANDLE_DMABUF,
-            drm::{DrmDevice, DrmSyncobjTimeline, FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE},
+            dmabuf::JS_NATIVE_HANDLE_DMABUF,
+            drm::{DrmDevice, DrmSyncobjTimeline, JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE},
             vulkan,
         },
     },
@@ -941,7 +941,7 @@ impl PipeWireDmabufFrame {
             });
         }
         Ok(LinuxSurfaceHandle {
-            handle_kind: FT_NATIVE_HANDLE_DMABUF,
+            handle_kind: JS_NATIVE_HANDLE_DMABUF,
             width: self.width,
             height: self.height,
             pixel_format: pixel_format as u32,
@@ -1194,7 +1194,7 @@ impl LinuxNativeLeaseBackend for PipeWireNativeBackend {
     }
 
     fn register_linux_release_sync(&mut self, sync: LinuxSyncDescriptor, fd: OwnedFd) -> Result<u64> {
-        if sync.sync_kind != FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE {
+        if sync.sync_kind != JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE {
             return Err(CaptureTransferError::NativeBackend {
                 operation: "linux-pipewire-register-release-sync",
                 message: format!("unsupported release sync kind {}", sync.sync_kind),

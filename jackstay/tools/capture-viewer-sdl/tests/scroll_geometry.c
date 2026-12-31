@@ -7,7 +7,7 @@ int main(void) {
   for (int v = 0; v <= 1; v++) for (int length = 1; length <= 1024; length *= 2)
   for (int content = 1; content <= 10000; content *= 10)
   for (int ratio = 0; ratio <= 12; ratio++) for (int offset = -1; offset <= 11; offset++) {
-    ft_aff_axis a = {.scrollable = 1, .content_length = content,
+    js_aff_axis a = {.scrollable = 1, .content_length = content,
       .viewport_length = content * ratio / 10.0, .position = content * offset / 10.0};
     viewer_scroll_geometry g;
     SDL_Rect frame = {17, 29, length, length};
@@ -33,7 +33,7 @@ int main(void) {
   }
   /* Invalid/empty geometry is rejected before division or SDL conversion. */
   viewer_scroll_geometry g;
-  ft_aff_axis a = {1, 1000, 200, 0};
+  js_aff_axis a = {1, 1000, 200, 0};
   assert(!viewer_scroll_geometry_for(a, (SDL_Rect){0}, 1, 8, &g));
   a.content_length = NAN; assert(!viewer_scroll_geometry_for(a, (SDL_Rect){0,0,100,100}, 1, 8, &g));
   a.content_length = INFINITY; assert(!viewer_scroll_geometry_for(a, (SDL_Rect){0,0,100,100}, 1, 8, &g));
@@ -46,8 +46,8 @@ int main(void) {
   assert(renderer);
   SDL_Rect frame = {10, 10, 80, 80};
   viewer_scroll state = {0};
-  ft_aff_scroll snapshot = {.x = {1,1000,200,0}, .y = {1,1000,200,100},
-    .capabilities = FT_AFF_SCROLL_SET_POSITION | FT_AFF_SCROLL_SCROLL_BY_STEP};
+  js_aff_scroll snapshot = {.x = {1,1000,200,0}, .y = {1,1000,200,100},
+    .capabilities = JS_AFF_SCROLL_SET_POSITION | JS_AFF_SCROLL_SCROLL_BY_STEP};
   /* Duplicate snapshots cannot prolong the one-second reveal; hover can.
    * Unsigned tick subtraction must also behave across the SDL tick wrap. */
   viewer_scroll_snapshot(&state, &snapshot, UINT32_MAX - 500);
@@ -99,7 +99,7 @@ int main(void) {
   assert(!viewer_scroll_event(&state, NULL, &up, frame, 1, 1, 0, 2000));
   /* HiDPI event conversion hits the same drawable track. Focus loss ends the
    * drag and reveal, while suppressing a late matching release. */
-  snapshot.capabilities = FT_AFF_SCROLL_SET_POSITION;
+  snapshot.capabilities = JS_AFF_SCROLL_SET_POSITION;
   viewer_scroll_snapshot(&state, &snapshot, 2000);
   SDL_Rect retina = {20,20,160,160};
   assert(viewer_scroll_event(&state, NULL, &down, retina, 2, 2, 0, 2000) == 1);

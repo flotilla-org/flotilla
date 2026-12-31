@@ -11,7 +11,7 @@ use std::{
 
 use jackstay_frame::linked::{
     LinkedSource, Request,
-    abi::{FT_LINKED_VERSION, FtLinkedFrame, FtLinkedHost, FtLinkedImage},
+    abi::{JS_LINKED_VERSION, JsLinkedFrame, JsLinkedHost, JsLinkedImage},
 };
 
 use super::{
@@ -72,7 +72,7 @@ impl Linked {
 
     /// One run of the source: start it, ask it for what the viewer wants, and
     /// stop it when the viewer has finished or the source has failed.
-    pub(super) fn run(&mut self, shared: &Arc<Shared>, mut incarnation: Incarnation<'_>) -> FtStatus {
+    pub(super) fn run(&mut self, shared: &Arc<Shared>, mut incarnation: Incarnation<'_>) -> JsStatus {
         let path = if self.pool.images().queue().is_null() {
             "Linked source, on a queue of its own"
         } else {
@@ -80,8 +80,8 @@ impl Linked {
         };
         if incarnation.import_refused() {
             let refused = "The viewer cannot use a linked source's images";
-            incarnation.setup(FT_STATUS_UNSUPPORTED, Path::Linked, None, Some(refused));
-            return FT_STATUS_UNSUPPORTED;
+            incarnation.setup(JS_STATUS_UNSUPPORTED, Path::Linked, None, Some(refused));
+            return JS_STATUS_UNSUPPORTED;
         }
         let bell = self.pool.bell().clone();
         incarnation.set_cancel(Some(Box::new(move || bell.ring())));
@@ -92,9 +92,9 @@ impl Linked {
             incarnation: incarnation.id(),
             failure: Mutex::default(),
         });
-        let host = Box::new(FtLinkedHost {
-            struct_size: size_of::<FtLinkedHost>() as u32,
-            version: FT_LINKED_VERSION,
+        let host = Box::new(JsLinkedHost {
+            struct_size: size_of::<JsLinkedHost>() as u32,
+            version: JS_LINKED_VERSION,
             this: std::ptr::from_ref(&*context).cast_mut().cast(),
             device: self.pool.images().device(),
             queue: self.pool.images().queue(),
@@ -105,8 +105,8 @@ impl Linked {
         });
         // SAFETY: both boxes live until after `stop` below.
         let started = unsafe { self.source.start(&*host) };
-        let result = if started == FT_STATUS_OK {
-            incarnation.setup(FT_STATUS_OK, Path::Linked, None, Some(path));
+        let result = if started == JS_STATUS_OK {
+            incarnation.setup(JS_STATUS_OK, Path::Linked, None, Some(path));
             self.attend(shared, &incarnation, &context)
         } else {
             started
@@ -114,10 +114,10 @@ impl Linked {
         self.source.stop();
         self.pool.close();
         let failure = context.failure();
-        if result != FT_STATUS_OK {
+        if result != JS_STATUS_OK {
             let reason = failure.as_ref().map_or("it gave no reason", |failure| failure.reason.as_str());
             let status = format!("Linked source failed ({result}): {reason}");
-            if started == FT_STATUS_OK {
+            if started == JS_STATUS_OK {
                 incarnation.set_path_status(format_args!("{status}"));
             } else {
                 incarnation.setup(result, Path::Linked, None, Some(&status));
@@ -128,7 +128,7 @@ impl Linked {
 
     /// Ask the running source for what the viewer wants, until it has
     /// finished or the source has failed.
-    fn attend(&mut self, shared: &Shared, incarnation: &Incarnation<'_>, context: &Context) -> FtStatus {
+    fn attend(&mut self, shared: &Shared, incarnation: &Incarnation<'_>, context: &Context) -> JsStatus {
         let bell = self.pool.bell().clone();
         let (pixel_format, color_space) = self.pool.formats();
         let mut answered = None;
@@ -139,7 +139,7 @@ impl Linked {
                 return failure.status;
             }
             if incarnation.stopping(true) {
-                return FT_STATUS_OK;
+                return JS_STATUS_OK;
             }
             let (demand, (generation, width, height)) = {
                 let inner = shared.lock();
@@ -162,7 +162,7 @@ impl Linked {
                     source_time_ns: demand.source_time_ns,
                     budget_ns: demand.budget_ns,
                 });
-                if status != FT_STATUS_OK {
+                if status != JS_STATUS_OK {
                     return context.failure().map_or(status, |failure| failure.status);
                 }
                 // The source may have answered inside the call.
@@ -214,7 +214,7 @@ pub(super) fn present(pool: &Pool, demand: &mut Demand, presentation: &Presentat
 
 #[derive(Debug, Clone)]
 struct Failed {
-    status: FtStatus,
+    status: JsStatus,
     reason: String,
 }
 
@@ -234,21 +234,21 @@ impl Context {
 }
 
 /// Run a source's call. Whatever goes wrong here stays on this side.
-fn guard(call: impl FnOnce() -> Result<(), FtStatus>) -> FtStatus {
+fn guard(call: impl FnOnce() -> Result<(), JsStatus>) -> JsStatus {
     match catch_unwind(AssertUnwindSafe(call)) {
-        Ok(Ok(())) => FT_STATUS_OK,
+        Ok(Ok(())) => JS_STATUS_OK,
         Ok(Err(status)) => status,
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
-unsafe extern "C" fn begin(this: *mut c_void, generation: u64, out: *mut FtLinkedImage) -> FtStatus {
+unsafe extern "C" fn begin(this: *mut c_void, generation: u64, out: *mut JsLinkedImage) -> JsStatus {
     guard(|| {
         // SAFETY: the source passes the table's own `self`, which outlives its run.
         let context = unsafe { &*this.cast::<Context>() };
         // SAFETY: the source passes null or a writable image, its size set.
-        if out.is_null() || (unsafe { (*out).struct_size } as usize) < size_of::<FtLinkedImage>() {
-            return Err(FT_STATUS_INVALID_ARGUMENT);
+        if out.is_null() || (unsafe { (*out).struct_size } as usize) < size_of::<JsLinkedImage>() {
+            return Err(JS_STATUS_INVALID_ARGUMENT);
         }
         let mut image = context.pool.begin(generation)?;
         // SAFETY: as above. The size stays what the source said it is.
@@ -260,13 +260,13 @@ unsafe extern "C" fn begin(this: *mut c_void, generation: u64, out: *mut FtLinke
     })
 }
 
-unsafe extern "C" fn publish(this: *mut c_void, frame: *const FtLinkedFrame) -> FtStatus {
+unsafe extern "C" fn publish(this: *mut c_void, frame: *const JsLinkedFrame) -> JsStatus {
     guard(|| {
         // SAFETY: the source passes the table's own `self`, which outlives its run.
         let context = unsafe { &*this.cast::<Context>() };
         // SAFETY: the source passes null or a readable frame, its size set.
-        if frame.is_null() || (unsafe { (*frame).struct_size } as usize) < size_of::<FtLinkedFrame>() {
-            return Err(FT_STATUS_INVALID_ARGUMENT);
+        if frame.is_null() || (unsafe { (*frame).struct_size } as usize) < size_of::<JsLinkedFrame>() {
+            return Err(JS_STATUS_INVALID_ARGUMENT);
         }
         // SAFETY: checked above.
         let frame = unsafe { &*frame };
@@ -282,7 +282,7 @@ unsafe extern "C" fn discard(this: *mut c_void, image_id: u64) {
     });
 }
 
-unsafe extern "C" fn failed(this: *mut c_void, status: FtStatus, reason: *const c_char) {
+unsafe extern "C" fn failed(this: *mut c_void, status: JsStatus, reason: *const c_char) {
     guard(|| {
         // SAFETY: the source passes the table's own `self`, which outlives its run.
         let context = unsafe { &*this.cast::<Context>() };
@@ -298,7 +298,7 @@ unsafe extern "C" fn failed(this: *mut c_void, status: FtStatus, reason: *const 
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get_or_insert(Failed {
                 // A failure is never reported as success.
-                status: if status == FT_STATUS_OK { FT_STATUS_ERROR } else { status },
+                status: if status == JS_STATUS_OK { JS_STATUS_ERROR } else { status },
                 reason,
             });
         context.pool.bell().ring();

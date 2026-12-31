@@ -27,7 +27,7 @@ bool wh_js_readiness_alive(void *readiness_fence) {
 
 WH_Jackstay *wh_js_create(WH_JS_Endpoint endpoint, WH_JS_Gpu gpu,
                           void (*wake)(void *), void *context) {
-  if (ft_abi_version() != FT_ABI_VERSION)
+  if (js_abi_version() != JS_ABI_VERSION)
     return 0;
   WH_JS_Layout layout = {sizeof(WH_JS_Endpoint), sizeof(WH_JS_Gpu),
                          sizeof(WH_JS_State), sizeof(WH_JS_Frame)};

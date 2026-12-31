@@ -49,19 +49,19 @@ class AudioBlock(C.Structure):
 
 P = C.POINTER
 SIGNATURES = {
-    "ft_local_connection_adopt": [P(C.c_int32), P(C.c_void_p)],
-    "ft_local_connection_destroy": [P(C.c_void_p)],
-    "ft_handshake_connect_local": [P(C.c_void_p), P(C.c_void_p)],
-    "ft_handshake_offer_describe": [C.c_void_p, P(C.c_char_p), P(C.c_uint32), P(P(TrackOffer)), P(C.c_size_t)],
-    "ft_handshake_select": [P(C.c_void_p), P(TrackSelection), C.c_size_t, C.c_uint32, P(TrackAdmission), P(C.c_void_p), P(C.c_void_p), P(C.c_int32), P(C.c_void_p), C.c_void_p, C.c_void_p, P(C.c_void_p)],
-    "ft_tracks_next": [C.c_void_p, C.c_uint32, P(TrackNotice)],
-    "ft_tracks_select": [C.c_void_p, P(TrackSelection), P(TrackAdmission), P(C.c_uint32), P(C.c_void_p), P(C.c_void_p)],
-    "ft_tracks_destroy": [P(C.c_void_p)],
-    "ft_playback_reader_create": [C.c_void_p, C.c_uint64, P(C.c_void_p)],
-    "ft_playback_reader_read": [C.c_void_p, P(AudioBlock)],
-    "ft_playback_reader_destroy": [P(C.c_void_p)],
-    "ft_playback_ring_destroy": [P(C.c_void_p)],
-    "ft_playback_doorbell_destroy": [P(C.c_void_p)],
+    "js_local_connection_adopt": [P(C.c_int32), P(C.c_void_p)],
+    "js_local_connection_destroy": [P(C.c_void_p)],
+    "js_handshake_connect_local": [P(C.c_void_p), P(C.c_void_p)],
+    "js_handshake_offer_describe": [C.c_void_p, P(C.c_char_p), P(C.c_uint32), P(P(TrackOffer)), P(C.c_size_t)],
+    "js_handshake_select": [P(C.c_void_p), P(TrackSelection), C.c_size_t, C.c_uint32, P(TrackAdmission), P(C.c_void_p), P(C.c_void_p), P(C.c_int32), P(C.c_void_p), C.c_void_p, C.c_void_p, P(C.c_void_p)],
+    "js_tracks_next": [C.c_void_p, C.c_uint32, P(TrackNotice)],
+    "js_tracks_select": [C.c_void_p, P(TrackSelection), P(TrackAdmission), P(C.c_uint32), P(C.c_void_p), P(C.c_void_p)],
+    "js_tracks_destroy": [P(C.c_void_p)],
+    "js_playback_reader_create": [C.c_void_p, C.c_uint64, P(C.c_void_p)],
+    "js_playback_reader_read": [C.c_void_p, P(AudioBlock)],
+    "js_playback_reader_destroy": [P(C.c_void_p)],
+    "js_playback_ring_destroy": [P(C.c_void_p)],
+    "js_playback_doorbell_destroy": [P(C.c_void_p)],
 }
 
 
@@ -75,24 +75,24 @@ class Consumer:
         stream.connect(str(path))
         fd = C.c_int32(stream.detach())
         connection, offer = C.c_void_p(), C.c_void_p()
-        assert lib.ft_local_connection_adopt(C.byref(fd), C.byref(connection)) == 0
-        assert lib.ft_handshake_connect_local(C.byref(connection), C.byref(offer)) == 0
+        assert lib.js_local_connection_adopt(C.byref(fd), C.byref(connection)) == 0
+        assert lib.js_handshake_connect_local(C.byref(connection), C.byref(offer)) == 0
         label, clock, tracks, count = C.c_char_p(), C.c_uint32(), P(TrackOffer)(), C.c_size_t()
-        assert lib.ft_handshake_offer_describe(offer, C.byref(label), C.byref(clock), C.byref(tracks), C.byref(count)) == 0
+        assert lib.js_handshake_offer_describe(offer, C.byref(label), C.byref(clock), C.byref(tracks), C.byref(count)) == 0
         assert clock.value == 3, clock.value  # host time
         # Playback is announced after the handshake, on the tracks channel.
         assert [tracks[i].kind for i in range(count.value)] == [b"video"]
         selection, admission = TrackSelection(id=tracks[0].id, required=1), TrackAdmission()
         media, client, affordances, status = C.c_void_p(), C.c_void_p(), C.c_void_p(), C.c_int32()
-        assert lib.ft_handshake_select(C.byref(offer), C.byref(selection), 1, 0, C.byref(admission), C.byref(media), C.byref(client), C.byref(status), C.byref(affordances), None, None, C.byref(self.tracks)) == 0
+        assert lib.js_handshake_select(C.byref(offer), C.byref(selection), 1, 0, C.byref(admission), C.byref(media), C.byref(client), C.byref(status), C.byref(affordances), None, None, C.byref(self.tracks)) == 0
         assert admission.result == 0, admission.result
-        lib.ft_local_connection_destroy(C.byref(media))
+        lib.js_local_connection_destroy(C.byref(media))
 
     def poll(self):
         """Reads ready blocks and notices; False once the publication ended."""
         notice = TrackNotice()
         while True:
-            status = self.lib.ft_tracks_next(self.tracks, 0, C.byref(notice))
+            status = self.lib.js_tracks_next(self.tracks, 0, C.byref(notice))
             if status == 1:  # EMPTY
                 break
             if status != 0:
@@ -101,22 +101,22 @@ class Consumer:
             if notice.type == ADDED and self.track is None:
                 self.track = (notice.track.id, notice.track.label, notice.track.audio.format.sample)
                 selection, admission, position = TrackSelection(id=notice.track.id, required=1), TrackAdmission(), C.c_uint32()
-                assert self.lib.ft_tracks_select(self.tracks, C.byref(selection), C.byref(admission), C.byref(position), C.byref(self.ring), C.byref(self.doorbell)) == 0
+                assert self.lib.js_tracks_select(self.tracks, C.byref(selection), C.byref(admission), C.byref(position), C.byref(self.ring), C.byref(self.doorbell)) == 0
                 assert admission.result == 0, admission.result
         if self.ring and not self.reader:
             # Start at the ring's oldest block.
-            assert self.lib.ft_playback_reader_create(self.ring, 2**63, C.byref(self.reader)) == 0
+            assert self.lib.js_playback_reader_create(self.ring, 2**63, C.byref(self.reader)) == 0
         block = AudioBlock()
-        while self.reader and self.lib.ft_playback_reader_read(self.reader, C.byref(block)) == 0:
+        while self.reader and self.lib.js_playback_reader_read(self.reader, C.byref(block)) == 0:
             samples = C.string_at(block.samples, block.samples_len) if block.samples_len else b""
             self.blocks.append((block.sample_position, block.host_time_ns, block.frames, block.format.sample, block.format.rate, block.flags, block.generation, samples))
         return True
 
     def close(self):
-        # Jackstay's destroy functions accept a NULL handle (capture_transfer.h),
+        # Jackstay's destroy functions accept a NULL handle (jackstay.h),
         # so handles this consumer never received are fine here.
-        for name, handle in (("ft_playback_reader_destroy", self.reader), ("ft_playback_ring_destroy", self.ring),
-                             ("ft_playback_doorbell_destroy", self.doorbell), ("ft_tracks_destroy", self.tracks)):
+        for name, handle in (("js_playback_reader_destroy", self.reader), ("js_playback_ring_destroy", self.ring),
+                             ("js_playback_doorbell_destroy", self.doorbell), ("js_tracks_destroy", self.tracks)):
             getattr(self.lib, name)(C.byref(handle))
 
 

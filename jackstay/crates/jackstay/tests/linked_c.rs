@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
-use jackstay_frame::linked::{LinkedSource, abi::FtLinkedSource};
+use jackstay_frame::linked::{LinkedSource, abi::JsLinkedSource};
 
 #[path = "support/linked.rs"]
 mod support;
@@ -15,7 +15,7 @@ mod support;
 use support::{Memory, Reads, Viewer};
 
 unsafe extern "C" {
-    fn jackstay_c_linked_source() -> *const FtLinkedSource;
+    fn jackstay_c_linked_source() -> *const JsLinkedSource;
     fn jackstay_c_linked_source_broken() -> i32;
 }
 

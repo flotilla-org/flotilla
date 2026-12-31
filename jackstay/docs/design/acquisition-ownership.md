@@ -13,8 +13,8 @@ the history of individual slices. Live acceptance remains incomplete.
 | --- | --- | --- |
 | CPU, `video.rs` | `acquire_ring_entry` inserts a consumer ID in `StoredFrame::pinned_by`, copies the descriptor and retains the segment. `release` removes that ID. The set does not distinguish two acquisitions of the same frame by the same consumer. | `disconnect_consumer` removes every pin for the ID. A live process can still have a mapped payload after connection loss. |
 | CPU, Porthole `capture_registry.rs` | The registry mutex serializes selection and pinning. `send_frame_reply` transfers a connection-local lease ID. `DaemonConsumer::receive_frame_acquire` then requires the diagnostic ring entry to remain readable. | `handle_fd_connection` releases every connection lease at EOF. This is not proof that mapped reads ended. |
-| macOS native, `ffi_native.rs` | `acquire_latest` reads the ring, then adds an entry to a **consumer-local** `NativeLeaseBook`. Neither action changes producer-visible ownership. `MacosFrameBackend::claim_reusable_slot` checks `IOSurfaceIsInUse` after excluding live ring entries. | XPC's `session_ended_callback` removes session/grant objects. It has no per-incarnation claim cleanup. `ft_native_register_release_sync` is unsupported on macOS. |
-| macOS viewer | `mp_present` encodes a producer timeline wait before the blit. It commits the command buffer and returns; `main.c` immediately sends `FT_NATIVE_RELEASE_NOW`. It does not explicitly increment an IOSurface use count. | Submission is not completion. Texture references and IOSurface use counts must not be assumed to implement the API's explicit lease contract. |
+| macOS native, `ffi_native.rs` | `acquire_latest` reads the ring, then adds an entry to a **consumer-local** `NativeLeaseBook`. Neither action changes producer-visible ownership. `MacosFrameBackend::claim_reusable_slot` checks `IOSurfaceIsInUse` after excluding live ring entries. | XPC's `session_ended_callback` removes session/grant objects. It has no per-incarnation claim cleanup. `js_native_register_release_sync` is unsupported on macOS. |
+| macOS viewer | `mp_present` encodes a producer timeline wait before the blit. It commits the command buffer and returns; `main.c` immediately sends `JS_NATIVE_RELEASE_NOW`. It does not explicitly increment an IOSurface use count. | Submission is not completion. Texture references and IOSurface use counts must not be assumed to implement the API's explicit lease contract. |
 | Linux native | The attach server serializes `AcquireLease` with publication, but the backend book accepts the supplied identity without revalidating the selected generation. The book retains deferred releases until the backend observes its release timeline. | Lease entries are backend-global, without incarnation ownership. `serve_linux_attach_stream` has no lease-drain action after its receive loop. A new attach cannot be allowed to release an old incarnation's IDs. |
 
 The native producer currently retains only two retired pools, independently of
@@ -464,7 +464,7 @@ per-frame socket lease API have been removed. See
 [CPU setup](acquisition-cpu-setup.md) for the host limits, cancellation and
 retirement behavior, C ABI 0.4 client entry points and remaining live acceptance.
 The standalone API has since moved to the same arena through ABI 0.5's
-`ft_cpu_producer` functions. The legacy `VideoSlotManager` and C wrappers are
+`js_cpu_producer` functions. The legacy `VideoSlotManager` and C wrappers are
 removed. Standalone and Porthole CPU viewing now share a render/acquire loop.
 The C producer retains ownership when destruction reports draining or recovery
 required. See [the C boundary](acquisition-c-boundary.md#cpu-producers) for its

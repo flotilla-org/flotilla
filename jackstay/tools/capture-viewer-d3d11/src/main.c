@@ -26,7 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "capture_transfer.h"
+#include "jackstay.h"
 
 #define MAX_CACHED_TEXTURES 32
 
@@ -96,13 +96,13 @@ static int parse_u32(const char *text, uint32_t *out) {
 }
 
 static int parse_options(int argc, char **argv, viewer_options *options) {
-  *options = (viewer_options){.scope = FT_ENDPOINT_SCOPE_USER, .holding = 2};
+  *options = (viewer_options){.scope = JS_ENDPOINT_SCOPE_USER, .holding = 2};
   for (int i = 1; i < argc; i++) {
     uint32_t value = 0;
     if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc && argv[i + 1][0]) {
       options->endpoint = argv[++i];
     } else if (strcmp(argv[i], "--session-scope") == 0) {
-      options->scope = FT_ENDPOINT_SCOPE_SESSION;
+      options->scope = JS_ENDPOINT_SCOPE_SESSION;
     } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc && parse_u32(argv[i + 1], &value)) {
       options->max_frames = (long)value;
       i++;
@@ -152,8 +152,8 @@ static int check(HRESULT result, const char *operation) {
   return 1;
 }
 
-static int require_ok(ft_status status, const char *operation) {
-  if (status == FT_STATUS_OK) return 0;
+static int require_ok(js_status status, const char *operation) {
+  if (status == JS_STATUS_OK) return 0;
   fprintf(stderr, "%s failed with status %d\n", operation, status);
   return 1;
 }
@@ -281,7 +281,7 @@ static void forget_pools_except(viewer *state, uint64_t pool_id) {
 /* Import once per pool slot; the view is cached with it. Frames arrive in
  * cursor order and the viewer holds none across iterations, so the first frame
  * of a new pool ends the use of older pools' imports. */
-static ID3D11ShaderResourceView *import_texture(viewer *state, const ft_acquired_frame_descriptor *descriptor, void *handle) {
+static ID3D11ShaderResourceView *import_texture(viewer *state, const js_acquired_frame_descriptor *descriptor, void *handle) {
   if (descriptor->pool_id != state->pool_id) {
     forget_pools_except(state, descriptor->pool_id);
     state->pool_id = descriptor->pool_id;
@@ -310,7 +310,7 @@ static ID3D11ShaderResourceView *import_texture(viewer *state, const ft_acquired
 }
 
 /* Import once per producer fence. */
-static ID3D11Fence *import_readiness(viewer *state, const ft_acquired_frame_descriptor *descriptor, void *handle) {
+static ID3D11Fence *import_readiness(viewer *state, const js_acquired_frame_descriptor *descriptor, void *handle) {
   if (state->readiness != NULL && state->readiness_id == descriptor->fence_id) return state->readiness;
   RELEASE(state->readiness);
   if (check(ID3D11Device5_OpenSharedFence(state->device5, (HANDLE)handle, &IID_ID3D11Fence, (void **)&state->readiness),
@@ -368,7 +368,7 @@ static int drain(viewer *state, DWORD timeout_ms) {
 }
 
 int main(int argc, char **argv) {
-  if (ft_abi_version() != FT_ABI_VERSION) {
+  if (js_abi_version() != JS_ABI_VERSION) {
     fprintf(stderr, "Jackstay ABI mismatch: rebuild the viewer and library together\n");
     return 1;
   }
@@ -377,28 +377,28 @@ int main(int argc, char **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
   viewer state = {0};
-  ft_local_connection *local = NULL;
-  ft_d3d11_acquisition_connection *connection = NULL;
-  ft_acquisition_consumer *consumer = NULL;
-  ft_acquisition_release_timeline *timeline = NULL;
-  ft_acquisition_cancellation *cancellation = NULL;
+  js_local_connection *local = NULL;
+  js_d3d11_acquisition_connection *connection = NULL;
+  js_acquisition_consumer *consumer = NULL;
+  js_acquisition_release_timeline *timeline = NULL;
+  js_acquisition_cancellation *cancellation = NULL;
   int failed = 1, producer_lost = 0;
   uint64_t presented = 0;
 
-  ft_local_endpoint endpoint = {options.scope, FT_ENDPOINT_TRANSPORT_LOCAL_STREAM, options.endpoint};
-  ft_d3d11_adapter adapter = {0};
-  if (require_ok(ft_local_connect(&endpoint, &local), "ft_local_connect") ||
-      require_ok(ft_acquisition_d3d11_connection_create_local(&local, &connection), "ft_acquisition_d3d11_connection_create_local") ||
-      require_ok(ft_acquisition_d3d11_describe(connection, &adapter), "ft_acquisition_d3d11_describe"))
+  js_local_endpoint endpoint = {options.scope, JS_ENDPOINT_TRANSPORT_LOCAL_STREAM, options.endpoint};
+  js_d3d11_adapter adapter = {0};
+  if (require_ok(js_local_connect(&endpoint, &local), "js_local_connect") ||
+      require_ok(js_acquisition_d3d11_connection_create_local(&local, &connection), "js_acquisition_d3d11_connection_create_local") ||
+      require_ok(js_acquisition_d3d11_describe(connection, &adapter), "js_acquisition_d3d11_describe"))
     goto cleanup;
   printf("producer adapter=%016" PRIx64 " description=\"%s\" software=%u\n", adapter.luid, adapter.description, adapter.software);
   if (create_device(&state, adapter.luid) ||
-      require_ok(ft_acquisition_d3d11_attach(connection, state.device, options.holding, &consumer), "ft_acquisition_d3d11_attach") ||
+      require_ok(js_acquisition_d3d11_attach(connection, state.device, options.holding, &consumer), "js_acquisition_d3d11_attach") ||
       check(ID3D11Device5_CreateFence(state.device5, 0, D3D11_FENCE_FLAG_SHARED, &IID_ID3D11Fence, (void **)&state.release_fence),
             "CreateFence") ||
-      require_ok(ft_acquisition_d3d11_register_release(connection, consumer, state.release_fence, &timeline),
-                 "ft_acquisition_d3d11_register_release") ||
-      require_ok(ft_acquisition_cancellation_create(&cancellation), "ft_acquisition_cancellation_create"))
+      require_ok(js_acquisition_d3d11_register_release(connection, consumer, state.release_fence, &timeline),
+                 "js_acquisition_d3d11_register_release") ||
+      require_ok(js_acquisition_cancellation_create(&cancellation), "js_acquisition_cancellation_create"))
     goto cleanup;
 
   WNDCLASSW window_class = {0};
@@ -431,26 +431,26 @@ int main(int argc, char **argv) {
       state.resized = 0;
       if (resize_target(&state)) { failed = 1; break; }
     }
-    ft_status alive = ft_acquisition_d3d11_connection_alive(connection);
-    if (alive != FT_STATUS_OK) {
-      printf("producer setup connection %s\n", alive == FT_STATUS_CLOSED ? "closed" : "failed");
+    js_status alive = js_acquisition_d3d11_connection_alive(connection);
+    if (alive != JS_STATUS_OK) {
+      printf("producer setup connection %s\n", alive == JS_STATUS_CLOSED ? "closed" : "failed");
       producer_lost = 1;
       break;
     }
     /* Snapshot before acquisition so publication, release or reconfiguration
      * between the check and the wait cannot be lost. */
-    ft_acquisition_events before = {0};
-    if (require_ok(ft_acquisition_snapshot(consumer, &before), "ft_acquisition_snapshot")) { failed = 1; break; }
-    ft_acquired_frame *frame = NULL;
-    ft_acquisition_range range = {0};
-    ft_status status = ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, last_cursor, &frame, &range);
-    uint32_t interest = FT_WAIT_DATA;
-    if (status == FT_STATUS_OK) {
-      ft_acquired_frame_descriptor descriptor = {0};
+    js_acquisition_events before = {0};
+    if (require_ok(js_acquisition_snapshot(consumer, &before), "js_acquisition_snapshot")) { failed = 1; break; }
+    js_acquired_frame *frame = NULL;
+    js_acquisition_range range = {0};
+    js_status status = js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, last_cursor, &frame, &range);
+    uint32_t interest = JS_WAIT_DATA;
+    if (status == JS_STATUS_OK) {
+      js_acquired_frame_descriptor descriptor = {0};
       void *texture_handle = NULL, *readiness_handle = NULL;
-      if (require_ok(ft_acquired_frame_describe(frame, &descriptor), "ft_acquired_frame_describe") ||
-          require_ok(ft_acquired_frame_d3d11_resources(frame, &texture_handle, &readiness_handle), "ft_acquired_frame_d3d11_resources")) {
-        ft_acquired_frame_release(&frame);
+      if (require_ok(js_acquired_frame_describe(frame, &descriptor), "js_acquired_frame_describe") ||
+          require_ok(js_acquired_frame_d3d11_resources(frame, &texture_handle, &readiness_handle), "js_acquired_frame_d3d11_resources")) {
+        js_acquired_frame_release(&frame);
         failed = 1;
         break;
       }
@@ -458,19 +458,19 @@ int main(int argc, char **argv) {
       ID3D11ShaderResourceView *view = import_texture(&state, &descriptor, texture_handle);
       ID3D11Fence *readiness = import_readiness(&state, &descriptor, readiness_handle);
       if (view == NULL || readiness == NULL) {
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         failed = 1;
         break;
       }
-      if (ft_d3d11_fence_alive(readiness) == FT_STATUS_CLOSED) {
+      if (js_d3d11_fence_alive(readiness) == JS_STATUS_CLOSED) {
         /* The copy behind this frame never ran: discard it. */
         printf("producer lost: readiness fence abandoned\n");
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         producer_lost = 1;
         break;
       }
       if (!hold_frame(&state, options.hold_ms)) {
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         break;
       }
       if (descriptor.width != shown_width || descriptor.height != shown_height) {
@@ -478,7 +478,7 @@ int main(int argc, char **argv) {
         pump();
         if (state.resized) {
           state.resized = 0;
-          if (resize_target(&state)) { ft_acquired_frame_release(&frame); failed = 1; break; }
+          if (resize_target(&state)) { js_acquired_frame_release(&frame); failed = 1; break; }
         }
         shown_width = descriptor.width;
         shown_height = descriptor.height;
@@ -489,7 +489,7 @@ int main(int argc, char **argv) {
       /* GPU-wait the producer's copy, draw, then signal our release fence on
        * the same context so its value covers this frame's last use. */
       if (check(ID3D11DeviceContext4_Wait(state.context4, readiness, descriptor.fence_value), "Wait")) {
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         failed = 1;
         break;
       }
@@ -505,9 +505,9 @@ int main(int argc, char **argv) {
         break;
       }
       ID3D11DeviceContext_Flush(state.context);
-      if (require_ok(ft_acquired_frame_defer_release(&frame, timeline, state.release_value), "ft_acquired_frame_defer_release")) {
+      if (require_ok(js_acquired_frame_defer_release(&frame, timeline, state.release_value), "js_acquired_frame_defer_release")) {
         drain(&state, 5000);
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         failed = 1;
         break;
       }
@@ -516,33 +516,33 @@ int main(int argc, char **argv) {
       presented++;
       continue;
     }
-    if (status == FT_STATUS_CLOSED) break;
-    if (status == FT_STATUS_RECONFIGURATION) {
-      interest = FT_WAIT_ALL;
+    if (status == JS_STATUS_CLOSED) break;
+    if (status == JS_STATUS_RECONFIGURATION) {
+      interest = JS_WAIT_ALL;
       if (!requested_configuration || requested_epoch != before.reconfiguration_epoch) {
         requested_configuration = 1;
         requested_epoch = before.reconfiguration_epoch;
-        if (require_ok(ft_acquisition_relinquish_configuration(consumer), "ft_acquisition_relinquish_configuration")) { failed = 1; break; }
-        status = ft_acquisition_d3d11_install_configuration(connection, consumer);
-        if (status == FT_STATUS_OK) continue;
-        if (status == FT_STATUS_CLOSED) break;
-        if (status != FT_STATUS_EMPTY && status != FT_STATUS_STALE) {
+        if (require_ok(js_acquisition_relinquish_configuration(consumer), "js_acquisition_relinquish_configuration")) { failed = 1; break; }
+        status = js_acquisition_d3d11_install_configuration(connection, consumer);
+        if (status == JS_STATUS_OK) continue;
+        if (status == JS_STATUS_CLOSED) break;
+        if (status != JS_STATUS_EMPTY && status != JS_STATUS_STALE) {
           fprintf(stderr, "D3D11 configuration failed with status %d\n", status);
           failed = 1;
           break;
         }
       }
-    } else if (status == FT_STATUS_HOLDING_LIMIT) {
-      interest = FT_WAIT_CAPACITY;
-    } else if (status != FT_STATUS_EMPTY && status != FT_STATUS_MISS) {
+    } else if (status == JS_STATUS_HOLDING_LIMIT) {
+      interest = JS_WAIT_CAPACITY;
+    } else if (status != JS_STATUS_EMPTY && status != JS_STATUS_MISS) {
       fprintf(stderr, "D3D11 acquisition failed with status %d\n", status);
       failed = 1;
       break;
     }
-    ft_acquisition_events after = {0};
-    status = ft_acquisition_wait(consumer, &before, interest, cancellation, 16 * 1000 * 1000, &after);
-    if (status == FT_STATUS_CLOSED || status == FT_STATUS_CANCELLED) break;
-    if (status != FT_STATUS_OK && status != FT_STATUS_TIMEOUT) {
+    js_acquisition_events after = {0};
+    status = js_acquisition_wait(consumer, &before, interest, cancellation, 16 * 1000 * 1000, &after);
+    if (status == JS_STATUS_CLOSED || status == JS_STATUS_CANCELLED) break;
+    if (status != JS_STATUS_OK && status != JS_STATUS_TIMEOUT) {
       fprintf(stderr, "D3D11 acquisition wait failed with status %d\n", status);
       failed = 1;
       break;
@@ -561,11 +561,11 @@ int main(int argc, char **argv) {
   printf("presented_frames=%" PRIu64 "\n", presented);
 
 cleanup:
-  ft_acquisition_cancellation_destroy(&cancellation);
-  ft_acquisition_release_timeline_destroy(&timeline);
-  ft_acquisition_consumer_destroy(&consumer);
-  ft_acquisition_d3d11_connection_destroy(&connection);
-  ft_local_connection_destroy(&local);
+  js_acquisition_cancellation_destroy(&cancellation);
+  js_acquisition_release_timeline_destroy(&timeline);
+  js_acquisition_consumer_destroy(&consumer);
+  js_acquisition_d3d11_connection_destroy(&connection);
+  js_local_connection_destroy(&local);
   for (int i = 0; i < MAX_CACHED_TEXTURES; i++) {
     RELEASE(state.textures[i].view);
     RELEASE(state.textures[i].texture);

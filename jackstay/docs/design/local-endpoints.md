@@ -108,12 +108,12 @@ the same transfer once per consumer incarnation and pool generation
 
 ## C ABI 0.9
 
-`capture_transfer.h` adds `ft_local_endpoint` (scope, transport, name) and
-`ft_peer_identity` (PID, session, user string), with
-`ft_local_listener_create`/`accept`/`cancel`/`destroy`, `ft_local_connect`,
-`ft_local_connection_peer`, `ft_local_connection_alive` and
-`ft_local_endpoint_render`. New statuses: `FT_STATUS_ADDRESS_IN_USE` (19) for a
-taken endpoint and `FT_STATUS_UNTRUSTED_PEER` (20) for a failed owner or session
+`jackstay.h` adds `js_local_endpoint` (scope, transport, name) and
+`js_peer_identity` (PID, session, user string), with
+`js_local_listener_create`/`accept`/`cancel`/`destroy`, `js_local_connect`,
+`js_local_connection_peer`, `js_local_connection_alive` and
+`js_local_endpoint_render`. New statuses: `JS_STATUS_ADDRESS_IN_USE` (19) for a
+taken endpoint and `JS_STATUS_UNTRUSTED_PEER` (20) for a failed owner or session
 check.
 
 A connection is consumed by exactly one `_local` setup call, which nulls the
@@ -121,23 +121,23 @@ caller's handle after basic argument checks, as the FD calls set -1:
 
 | Host | Client |
 | --- | --- |
-| `ft_handshake_accept_local` (hands the connection back) | `ft_handshake_connect_local`, then `ft_handshake_select` (hands it back) |
-| `ft_cpu_producer_serve_local` | `ft_acquisition_cpu_connection_create_local`, then the existing attach, cancel and configuration calls |
-| `ft_input_target_serve_local` | `ft_input_client_connect_local` |
-| a Rust `serve_d3d11` host | `ft_acquisition_d3d11_connection_create_local` (ABI 0.10, [D3D11](acquisition-d3d11.md#c-abi-010)) |
+| `js_handshake_accept_local` (hands the connection back) | `js_handshake_connect_local`, then `js_handshake_select` (hands it back) |
+| `js_cpu_producer_serve_local` | `js_acquisition_cpu_connection_create_local`, then the existing attach, cancel and configuration calls |
+| `js_input_target_serve_local` | `js_input_client_connect_local` |
+| a Rust `serve_d3d11` host | `js_acquisition_d3d11_connection_create_local` (ABI 0.10, [D3D11](acquisition-d3d11.md#c-abi-010)) |
 
-`ft_acquisition_cpu_connection_alive` reports whether the producer still holds
+`js_acquisition_cpu_connection_alive` reports whether the producer still holds
 its end of setup (OK, CLOSED, or CANCELLED after cancellation) without consuming
 setup bytes, so a consumer no longer peeks at a borrowed descriptor to notice a
 vanished producer. It answers OK while another setup call owns the connection.
 
 The acquisition, producer, handshake and input APIs are now declared and built on
-Windows. The FD-taking setup calls (`ft_cpu_producer_serve`,
-`ft_acquisition_cpu_connection_create`, `ft_local_connection_adopt`,
-`ft_input_target_serve`, `ft_input_client_connect`) and the Porthole daemon's
-`ft_acquisition_cpu_connect_session` remain POSIX-only. Raw grant import takes
-`ft_os_object`: an `int32_t` FD on POSIX (unchanged) or a `HANDLE` on Windows,
-set to `FT_OS_OBJECT_NONE` once consumed.
+Windows. The FD-taking setup calls (`js_cpu_producer_serve`,
+`js_acquisition_cpu_connection_create`, `js_local_connection_adopt`,
+`js_input_target_serve`, `js_input_client_connect`) and the Porthole daemon's
+`js_acquisition_cpu_connect_session` remain POSIX-only. Raw grant import takes
+`js_os_object`: an `int32_t` FD on POSIX (unchanged) or a `HANDLE` on Windows,
+set to `JS_OS_OBJECT_NONE` once consumed.
 
 On Windows the build compiles `c_abi_header_smoke.c` with MSVC in C11 mode, and
 `acquisition_ffi` runs its C translation unit against a Rust producer.
@@ -151,7 +151,7 @@ publication follows. Porthole's Windows native capture sessions work this way:
 the consumer sends one JSON line with the session's attach token, reads one
 reply line, and Jackstay's D3D11 or CPU setup then runs on the same stream.
 
-`ft_local_connection_write` sends bytes and `ft_local_connection_read_until`
+`js_local_connection_write` sends bytes and `js_local_connection_read_until`
 reads up to and including a delimiter byte, one byte at a time, so it never
 consumes the start of setup. Jackstay adds no framing and interprets nothing.
 Both take a nonzero timeout in milliseconds that bounds the whole call,

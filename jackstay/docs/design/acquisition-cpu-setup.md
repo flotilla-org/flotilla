@@ -85,9 +85,9 @@ session's one video track; the helper selects it, required, and the returned
 media stream carries `serve_cpu`. No grant is transferred on rejection. Exact
 preface reads leave the handshake's first frame intact.
 
-C ABI 0.4 adds `ft_acquisition_cpu_connect_session`, configuration installation
+C ABI 0.4 adds `js_acquisition_cpu_connect_session`, configuration installation
 and setup destruction. It returns the same common consumer/frame handles as
-raw CPU import. It removes `ft_consumer_connect_session` and its descriptor.
+raw CPU import. It removes `js_consumer_connect_session` and its descriptor.
 Rust removes `DaemonConsumer` and `DaemonFrame`; callers use `ArenaConsumer`
 and `FrameLease` through `ConnectedSession`.
 

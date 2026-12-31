@@ -87,8 +87,9 @@ The agreed next acquisition contract is recorded in
 
 Rust consumers depend on package `jackstay`. The shared library is
 `libjackstay.dylib` on macOS or `libjackstay.so` on Linux. Public headers live in
-`crates/jackstay/include`; the C entry points retain their existing `ft_*` names
-in `capture_transfer.h` and the ring layout remains in `jackstay_ring.h`.
+`crates/jackstay/include`: the C entry points, named `js_*` (`JS_*` constants,
+`Js*` in the Rust FFI) since ABI 0.23, are in `jackstay.h`, and the ring layout
+is in `jackstay_ring.h`.
 The viewer's CMake build accepts `JACKSTAY_LIB` and `JACKSTAY_INCLUDE_DIR` for
 explicit external library/header locations.
 
@@ -114,12 +115,12 @@ build/swift/main
 
 `-I` finds both the public headers and the module map automatically. No bridging
 header is needed. Check the header/library version at startup; Swift cannot
-import the cast in the C `FT_ABI_VERSION` macro, so use its components:
+import the cast in the C `JS_ABI_VERSION` macro, so use its components:
 
 ```swift
 import Jackstay
-let FT_ABI_VERSION = UInt32((FT_ABI_VERSION_MAJOR << 16) | FT_ABI_VERSION_MINOR)
-precondition(ft_abi_version() == FT_ABI_VERSION)
+let JS_ABI_VERSION = UInt32((JS_ABI_VERSION_MAJOR << 16) | JS_ABI_VERSION_MINOR)
+precondition(js_abi_version() == JS_ABI_VERSION)
 ```
 
 Ship the executable and `libjackstay.dylib` together from the same Jackstay
@@ -133,8 +134,8 @@ when native capture is required. This uses the existing `cdylib` output and
 avoids adding a static archive to every platform's builds.
 
 `buck2 test //jackstay:smoke-swift` is the macOS CI check: a Rust producer exports a
-payload object and reserves a slot, the Swift child calls `ft_cpu_writer_import`,
-`ft_cpu_writer_slot_view` and `ft_cpu_writer_destroy`, and Rust verifies the
+payload object and reserves a slot, the Swift child calls `js_cpu_writer_import`,
+`js_cpu_writer_slot_view` and `js_cpu_writer_destroy`, and Rust verifies the
 written bytes after the child exits. Keep the export and reservation alive until
 delegate writes finish; never reuse a slot while the delegate is writing it.
 The check also verifies the dylib install name and executable rpath, requires

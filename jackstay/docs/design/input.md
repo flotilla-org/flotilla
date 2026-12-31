@@ -272,9 +272,9 @@ documented executor limitation does not change the transport's optional bit.
 #### ABI and implementation acceptance
 
 Public ABI **0.14** carries all three fields together, replacing 0.13.
-`ft_abi_version()`, headers, layouts and consumer checks use the same version.
+`js_abi_version()`, headers, layouts and consumer checks use the same version.
 
-Append three `uint32_t` fields to `ft_input_event`, in this order:
+Append three `uint32_t` fields to `js_input_event`, in this order:
 `scroll_phase`, `scroll_momentum_phase`, `scroll_inverted_from_device`.
 Their C encodings are:
 
@@ -297,8 +297,8 @@ Wire decoding checks enum shape; target submission checks deltas and phases.
 Every entry path thus rejects the invalid event before execution, without
 changing the live scroll binding or scheduling cleanup.
 
-On 64-bit targets `ft_input_event` grows from 152 to 168 bytes and its
-embedding `ft_input_operation` from 192 to 208 bytes. Update Rust `repr(C)`
+On 64-bit targets `js_input_event` grows from 152 to 168 bytes and its
+embedding `js_input_operation` from 192 to 208 bytes. Update Rust `repr(C)`
 layouts, C static assertions, FFI conversions, C/Zig consumers and all exact
 version checks together. This is an ABI break, not an append-only promise to
 old callers. No compatibility shim or second inversion-only bump is planned.
@@ -386,7 +386,7 @@ destruction preserves its handle while draining or quarantined.
 
 `jackstay_input.h` exposes the same implementation in ABI 0.7. The host creates
 an input target and supplies each authorized Unix stream to
-`ft_input_target_serve`. The execution thread takes a work handle, describes its
+`js_input_target_serve`. The execution thread takes a work handle, describes its
 borrowed event data, applies it and completes the handle. Text pointers borrowed
 from work expire at completion. Asynchronous executors must retain the work until
 their dispatched operation has actually settled. A cleanup operation carries
@@ -394,7 +394,7 @@ controller ID, the negotiated typing mode, scope and reason; retain each press's
 binding in the executor until released. An already-released button-up is a
 successful no-op and never reaches the executor.
 
-The controller uses `ft_input_client_connect`, then `send` and `poll`. Connect
+The controller uses `js_input_client_connect`, then `send` and `poll`. Connect
 has a five-second startup bound and belongs off the input/render thread. Send
 copies the event and text into a bounded local queue. Its success is not execution
 completion. Poll returns per-sequence completion/rejection, epoch/geometry reset,
@@ -403,10 +403,10 @@ itself; poll observes cleanup completion. `destroy` ends and joins the network
 worker without pretending the peer executor has cleaned up.
 
 `close` cancels every event the executor has not run yet. A viewer that exits
-calls `ft_input_client_finish` instead: it refuses further sends and closes once
+calls `js_input_client_finish` instead: it refuses further sends and closes once
 every accepted send has an outcome (completed, refused or superseded). It returns
 at once; the viewer polls for closure and sets the time limit, because a stopped
-executor never settles. `ft_input_client_unsettled` counts the sends still without
+executor never settles. `js_input_client_unsettled` counts the sends still without
 an outcome, which the viewer reports as lost. Sends cancelled by a client `reset`
 are not counted or waited for.
 
@@ -456,7 +456,7 @@ This is cheaper than per-sequence superseded completions: one pending status
 covers an arbitrarily long uninterrupted burst without retaining sequence IDs.
 A presenter can subtract the count from its outstanding operations; the final
 motion still receives ordinary completion or rejection. C polling exposes
-`FT_INPUT_COALESCED` with the count in `ft_input_status.sequence`, with no signature
+`JS_INPUT_COALESCED` with the count in `js_input_status.sequence`, with no signature
 or layout change. Non-motion overflow still terminates visibly instead of losing
 transitions. Transport framing and producer-side queue bounds are unchanged.
 

@@ -255,7 +255,7 @@ private final class WriterMapping {
     }
     deinit {
         contexts.removeAll()
-        ft_cpu_writer_destroy(&handle)
+        js_cpu_writer_destroy(&handle)
     }
     func slot(_ command: HelperCommand) -> UnsafeMutableRawPointer? {
         guard let scope = command.arena_scope, scope.count == 16,
@@ -263,13 +263,13 @@ private final class WriterMapping {
               let width = command.width, let height = command.height, let stride = command.stride,
               width > 0, height > 0, width <= maxFrameBytes / 4,
               stride == width * 4, height <= maxFrameBytes / stride else { return nil }
-        var slot = ft_cpu_writer_slot()
+        var slot = js_cpu_writer_slot()
         withUnsafeMutableBytes(of: &slot.arena_scope) { $0.copyBytes(from: scope) }
         slot.generation = generation
         slot.slot = index
         var bytes: UnsafeMutablePointer<UInt8>?
         var length = 0
-        guard ft_cpu_writer_slot_view(handle, &slot, &bytes, &length) == FT_STATUS_OK,
+        guard js_cpu_writer_slot_view(handle, &slot, &bytes, &length) == JS_STATUS_OK,
               let bytes, stride * height <= length else { return nil }
         return UnsafeMutableRawPointer(bytes)
     }
@@ -1174,12 +1174,12 @@ private final class CaptureController: NSObject, WKNavigationDelegate, WKUIDeleg
 @main
 private enum LuchsWebviewCapture {
     static func main() {
-        // Clang cannot import the cast in FT_ABI_VERSION; reconstruct the
+        // Clang cannot import the cast in JS_ABI_VERSION; reconstruct the
         // header value from its components, as Jackstay's Swift smoke does.
-        let FT_ABI_VERSION = UInt32((FT_ABI_VERSION_MAJOR << 16) | FT_ABI_VERSION_MINOR)
-        let version = ft_abi_version()
-        guard version == FT_ABI_VERSION else {
-            fail("Jackstay ABI mismatch: helper expects \(FT_ABI_VERSION), library reports \(version)")
+        let JS_ABI_VERSION = UInt32((JS_ABI_VERSION_MAJOR << 16) | JS_ABI_VERSION_MINOR)
+        let version = js_abi_version()
+        guard version == JS_ABI_VERSION else {
+            fail("Jackstay ABI mismatch: helper expects \(JS_ABI_VERSION), library reports \(version)")
         }
         let args = CommandLine.arguments
         guard args.count >= 2 else {

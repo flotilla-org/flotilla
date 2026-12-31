@@ -9,8 +9,8 @@ anything that may crash or is not ours.
 ## Shape
 
 ```text
-viewer ── Session, Route::Linked ── Pool of images ── ft_linked_host ──▶ source
-                                                 ◀── ft_linked_source ──
+viewer ── Session, Route::Linked ── Pool of images ── js_linked_host ──▶ source
+                                                 ◀── js_linked_source ──
 ```
 
 - [`jackstay_linked.h`](../../crates/jackstay/include/jackstay_linked.h) is the

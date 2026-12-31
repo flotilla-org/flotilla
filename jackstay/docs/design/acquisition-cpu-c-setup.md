@@ -8,9 +8,9 @@ Jackstay binds admission to the connected peer's kernel process identity.
 
 ## Host and consumer
 
-The host creates an `ft_cpu_producer` with explicit resource, holding and memory
+The host creates an `js_cpu_producer` with explicit resource, holding and memory
 limits. For each authorized connected Unix stream, it calls
-`ft_cpu_producer_serve(producer, &fd, &server)`. Success consumes `fd`, sets it to
+`js_cpu_producer_serve(producer, &fd, &server)`. Success consumes `fd`, sets it to
 -1 and returns a setup-worker owner. Success means the worker started; the peer
 has not necessarily completed admission. One worker serves one consumer
 incarnation. The host continues its serialized publish, replacement and cleanup
@@ -18,21 +18,21 @@ calls while the worker uses the same arena through internal locking. Socket I/O
 never holds the arena lock.
 
 The client connects to the host's selected setup endpoint and calls
-`ft_acquisition_cpu_connection_create(&fd, &connection)`. This consumes the socket
+`js_acquisition_cpu_connection_create(&fd, &connection)`. This consumes the socket
 without starting admission I/O. The client can register cancellation with its
-worker before calling `ft_acquisition_cpu_attach(connection, holding, &consumer)`.
+worker before calling `js_acquisition_cpu_attach(connection, holding, &consumer)`.
 Attach blocks for setup and returns the common acquired-frame consumer. Reuse
-`ft_acquisition_cpu_install_configuration(connection, consumer)` when acquisition
+`js_acquisition_cpu_install_configuration(connection, consumer)` when acquisition
 reports a pending replacement. No frame data travels over the setup socket.
 
-A connector uses `ft_acquisition_snapshot`, acquire and `ft_acquisition_wait` for
+A connector uses `js_acquisition_snapshot`, acquire and `js_acquisition_wait` for
 frame readiness. Setup cancellation and acquisition-wait cancellation are
 separate handles: cancel both when shutting down a worker that can wait in either
 path. Copying a held CPU frame into KS-owned presentation memory is sufficient
 for the first connector. Release the frame after the copy; borrowing instead
 requires retaining it through every asynchronous use.
 
-`ft_acquisition_cpu_connect_session` remains the convenience route for a trusted
+`js_acquisition_cpu_connect_session` remains the convenience route for a trusted
 Porthole-style host session. Since ABI 0.18 it selects the session's video
 track on the track handshake between the preface reply and CPU setup. It
 returns the same connection/consumer owners and can use the same replacement
@@ -63,7 +63,7 @@ carries rejection text rather than typed C status codes. Output handles remain
 null on failure. A failed attachment should be followed by connection destruction
 and a fresh connection if retrying admission.
 
-`ft_acquisition_cpu_connection_cancel` may overlap attach or configuration. It
+`js_acquisition_cpu_connection_cancel` may overlap attach or configuration. It
 permanently shuts down setup I/O. A completed operation keeps its result even if
 cancellation arrives before the C call returns: an admitted consumer is returned
 and a completed configuration installation reports its outcome. Cancellation
@@ -72,11 +72,11 @@ active returns CANCELLED, as do subsequent setup calls. All callers must return
 before connection destruction. Consumer and acquired-frame handles have
 independent lifetimes.
 
-`ft_cpu_setup_server_poll` returns DRAINING while the worker runs, OK after an
+`js_cpu_setup_server_poll` returns DRAINING while the worker runs, OK after an
 orderly protocol EOF, ERROR after setup/protocol failure, or CANCELLED after
 explicit cancellation. The host can poll between event-loop turns; it need not
-block publication waiting for attachment. `ft_cpu_setup_server_cancel` can run
-concurrently with poll. `ft_cpu_setup_server_destroy` cancels a running worker,
+block publication waiting for attachment. `js_cpu_setup_server_cancel` can run
+concurrently with poll. `js_cpu_setup_server_destroy` cancels a running worker,
 joins it, clears its handle and returns terminal status. It interrupts socket
 I/O but can wait for an in-progress arena operation. Do not overlap destruction
 with other calls on the same server handle.
@@ -84,7 +84,7 @@ with other calls on the same server handle.
 Closing setup stops new acquisition for that incarnation. Held frames retain
 their descriptor and storage until release. EOF does not prove that the consumer
 process has died; verified process-death cleanup uses the existing arena rules.
-`ft_cpu_producer_destroy` stops publication and admission, and returns DRAINING
+`js_cpu_producer_destroy` stops publication and admission, and returns DRAINING
 while setup workers or outstanding storage owners remain. Stop and join setup
 workers, finish consumer work, continue cleanup and retry producer destruction.
 A timeout is never permission to discard its handle or force storage reclamation.

@@ -84,7 +84,7 @@ WARNINGS = ["-Wall", "-Wextra", "-Werror"]
 
 UNIX = ["prelude//os:linux", "prelude//os:macos"]
 
-HEADERS = ["capture_transfer.h", "jackstay_ring.h", "jackstay_input.h", "jackstay_handshake.h", "jackstay_audio.h", "jackstay_linked.h"]
+HEADERS = ["jackstay.h", "jackstay_ring.h", "jackstay_input.h", "jackstay_handshake.h", "jackstay_audio.h", "jackstay_linked.h"]
 
 # The viewer's headers by name, with its Objective-C sources, which the
 # wrappers below include.

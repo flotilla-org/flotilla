@@ -13,7 +13,7 @@
 enum { VIEWER_AUDIO_CHANNELS = 8, VIEWER_AUDIO_FADE = 128 };
 
 /* Copies out the next block: 1, or 0 in underrun. */
-typedef int (*viewer_audio_read)(void *context, ft_audio_block *out);
+typedef int (*viewer_audio_read)(void *context, js_audio_block *out);
 
 typedef struct viewer_audio {
   /* Set before the first render. */
@@ -29,7 +29,7 @@ typedef struct viewer_audio {
   uint64_t underruns, resyncs, gaps;
   double drift;             /* the producer's rate against the device's, less one */
   double correction, error_ns; /* the latest ratio correction and playout error */
-  ft_audio_block block;
+  js_audio_block block;
   uint32_t index, conceal;
   int primed, aligned;
   double phase, period_ns, a_time, b_time;
@@ -47,16 +47,16 @@ typedef struct viewer_playback {
   uint64_t latency_ns;
   int muted;
   uint64_t track;
-  ft_audio_descriptor descriptor;
-  ft_playback_ring *ring;
-  ft_playback_reader *reader;
-  ft_tracks *tracks;
+  js_audio_descriptor descriptor;
+  js_playback_ring *ring;
+  js_playback_reader *reader;
+  js_tracks *tracks;
   SDL_AudioDeviceID device;
   viewer_audio audio;
 } viewer_playback;
 
 /* Logs offered audio tracks; 1 when this one is the track to select. */
-int viewer_playback_offered(viewer_playback *playback, const ft_track_offer *offer);
+int viewer_playback_offered(viewer_playback *playback, const js_track_offer *offer);
 /* Opens the device for an admitted ring (SDL audio initialized). The track is
  * optional: a failure is logged and leaves video playing without it. */
 void viewer_playback_start(viewer_playback *playback);

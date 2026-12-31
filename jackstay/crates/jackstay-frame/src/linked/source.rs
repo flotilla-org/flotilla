@@ -12,13 +12,13 @@ use std::{
 
 use super::{
     Host, Image,
-    abi::{FT_LINKED_VERSION, FtLinkedHost, FtLinkedRequest, FtLinkedSource, SourceCall, SourceDraw, SourceStart},
+    abi::{JS_LINKED_VERSION, JsLinkedHost, JsLinkedRequest, JsLinkedSource, SourceCall, SourceDraw, SourceStart},
 };
 use crate::{
     frame::{ColorSpace, PixelFormat},
     status::{
-        FT_STATUS_ERROR, FT_STATUS_HOLDING_LIMIT, FT_STATUS_INVALID_ARGUMENT, FT_STATUS_INVALID_STATE, FT_STATUS_OK, FT_STATUS_STALE,
-        FT_STATUS_UNSUPPORTED, FtStatus,
+        JS_STATUS_ERROR, JS_STATUS_HOLDING_LIMIT, JS_STATUS_INVALID_ARGUMENT, JS_STATUS_INVALID_STATE, JS_STATUS_OK, JS_STATUS_STALE,
+        JS_STATUS_UNSUPPORTED, JsStatus,
     },
 };
 
@@ -37,9 +37,9 @@ pub struct Request {
 }
 
 impl Request {
-    fn to_abi(self) -> FtLinkedRequest {
-        FtLinkedRequest {
-            struct_size: size_of::<FtLinkedRequest>() as u32,
+    fn to_abi(self) -> JsLinkedRequest {
+        JsLinkedRequest {
+            struct_size: size_of::<JsLinkedRequest>() as u32,
             width: self.width,
             height: self.height,
             pixel_format: self.pixel_format as u32,
@@ -51,7 +51,7 @@ impl Request {
         }
     }
 
-    fn from_abi(raw: &FtLinkedRequest) -> Self {
+    fn from_abi(raw: &JsLinkedRequest) -> Self {
         Self {
             width: raw.width,
             height: raw.height,
@@ -67,7 +67,7 @@ impl Request {
 /// Why a source could not do what was asked; the viewer is told both parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    pub status: FtStatus,
+    pub status: JsStatus,
     pub reason: String,
 }
 
@@ -75,7 +75,7 @@ impl Failure {
     #[must_use]
     pub fn new(reason: impl fmt::Display) -> Self {
         Self {
-            status: FT_STATUS_ERROR,
+            status: JS_STATUS_ERROR,
             reason: reason.to_string(),
         }
     }
@@ -155,13 +155,13 @@ impl LinkedSource {
     /// # Safety
     /// `table` is null or readable for its `struct_size`. Its functions follow
     /// jackstay_linked.h, and they and its `self` outlive this value.
-    pub unsafe fn from_table(table: *const FtLinkedSource) -> Result<Self, BadTable> {
+    pub unsafe fn from_table(table: *const JsLinkedSource) -> Result<Self, BadTable> {
         if table.is_null() {
             return Err(BadTable);
         }
         // SAFETY: every version starts with these two fields.
         let (size, version) = unsafe { ((*table).struct_size, (*table).version) };
-        if (size as usize) < size_of::<FtLinkedSource>() || version != FT_LINKED_VERSION {
+        if (size as usize) < size_of::<JsLinkedSource>() || version != JS_LINKED_VERSION {
             return Err(BadTable);
         }
         // SAFETY: the table is as large as the one known here.
@@ -179,10 +179,10 @@ impl LinkedSource {
 
     /// The table, for a host in C. This value must outlive its use.
     #[must_use]
-    pub fn table(&self) -> FtLinkedSource {
-        FtLinkedSource {
-            struct_size: size_of::<FtLinkedSource>() as u32,
-            version: FT_LINKED_VERSION,
+    pub fn table(&self) -> JsLinkedSource {
+        JsLinkedSource {
+            struct_size: size_of::<JsLinkedSource>() as u32,
+            version: JS_LINKED_VERSION,
             this: self.this,
             start: Some(self.start),
             draw: Some(self.draw),
@@ -193,20 +193,20 @@ impl LinkedSource {
 
     /// # Safety
     /// `host` and all it points to stay valid until [`Self::stop`] returns, or
-    /// until this returns anything but `FT_STATUS_OK`.
-    pub unsafe fn start(&mut self, host: *const FtLinkedHost) -> FtStatus {
+    /// until this returns anything but `JS_STATUS_OK`.
+    pub unsafe fn start(&mut self, host: *const JsLinkedHost) -> JsStatus {
         if self.running {
-            return FT_STATUS_INVALID_STATE;
+            return JS_STATUS_INVALID_STATE;
         }
         // SAFETY: the table's contract and the caller's for `host`.
         let status = unsafe { (self.start)(self.this, host) };
-        self.running = status == FT_STATUS_OK;
+        self.running = status == JS_STATUS_OK;
         status
     }
 
-    pub fn draw(&mut self, request: Request) -> FtStatus {
+    pub fn draw(&mut self, request: Request) -> JsStatus {
         if !self.running {
-            return FT_STATUS_INVALID_STATE;
+            return JS_STATUS_INVALID_STATE;
         }
         // SAFETY: the source runs; the request is read during the call.
         unsafe { (self.draw)(self.this, &request.to_abi()) }
@@ -312,7 +312,7 @@ fn run<S: Source>(mut source: S, host: Host, orders: &Orders) {
                     Ok(image) => image,
                     // The host asks again when an image is free, or has asked
                     // for the new generation.
-                    Err(FT_STATUS_HOLDING_LIMIT | FT_STATUS_STALE) => return Ok(()),
+                    Err(JS_STATUS_HOLDING_LIMIT | JS_STATUS_STALE) => return Ok(()),
                     Err(status) => {
                         return Err(Failure {
                             status,
@@ -323,7 +323,7 @@ fn run<S: Source>(mut source: S, host: Host, orders: &Orders) {
                 source.draw(&request, &image)?;
                 sequence += 1;
                 match image.publish(sequence, request.source_time_ns) {
-                    Ok(()) | Err(FT_STATUS_STALE) => Ok(()),
+                    Ok(()) | Err(JS_STATUS_STALE) => Ok(()),
                     Err(status) => Err(Failure {
                         status,
                         reason: "the host refused the frame".to_owned(),
@@ -336,7 +336,7 @@ fn run<S: Source>(mut source: S, host: Host, orders: &Orders) {
             Ok(Err(failure)) => host.failed(failure.status, &failure.reason),
             // What a panic interrupted may not hold together: draw no more.
             Err(panic) => {
-                host.failed(FT_STATUS_ERROR, &format!("the source panicked: {}", panic_text(&*panic)));
+                host.failed(JS_STATUS_ERROR, &format!("the source panicked: {}", panic_text(&*panic)));
                 break;
             }
         }
@@ -352,21 +352,21 @@ unsafe fn adapter<'a, F>(this: *mut c_void) -> MutexGuard<'a, Adapter<F>> {
     lock(unsafe { &*this.cast::<Mutex<Adapter<F>>>() })
 }
 
-unsafe extern "C" fn start<S, F>(this: *mut c_void, host: *const FtLinkedHost) -> FtStatus
+unsafe extern "C" fn start<S, F>(this: *mut c_void, host: *const JsLinkedHost) -> JsStatus
 where
     S: Source,
     F: FnMut(Host) -> Result<S, Failure> + Send + 'static,
 {
     // SAFETY: the host passes its table, used here until stop returns.
     let Some(host) = (unsafe { Host::new(host) }) else {
-        return FT_STATUS_UNSUPPORTED;
+        return JS_STATUS_UNSUPPORTED;
     };
     let started = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: called through this source's own table.
         let mut adapter = unsafe { adapter::<F>(this) };
         if adapter.worker.is_some() {
             return Err(Failure {
-                status: FT_STATUS_INVALID_STATE,
+                status: JS_STATUS_INVALID_STATE,
                 reason: "the source is already running".to_owned(),
             });
         }
@@ -381,35 +381,35 @@ where
         Ok(())
     }));
     let failure = match started {
-        Ok(Ok(())) => return FT_STATUS_OK,
+        Ok(Ok(())) => return JS_STATUS_OK,
         Ok(Err(failure)) => failure,
         Err(panic) => Failure::new(format_args!("the source panicked: {}", panic_text(&*panic))),
     };
     host.failed(failure.status, &failure.reason);
     // A start that failed never answers OK, whatever status it was given.
-    if failure.status == FT_STATUS_OK {
-        FT_STATUS_ERROR
+    if failure.status == JS_STATUS_OK {
+        JS_STATUS_ERROR
     } else {
         failure.status
     }
 }
 
-unsafe extern "C" fn draw<F>(this: *mut c_void, request: *const FtLinkedRequest) -> FtStatus {
+unsafe extern "C" fn draw<F>(this: *mut c_void, request: *const JsLinkedRequest) -> JsStatus {
     // SAFETY: the host passes null or a readable request.
     let Some(request) = (unsafe { request.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    if (request.struct_size as usize) < size_of::<FtLinkedRequest>() || request.flags != 0 {
-        return FT_STATUS_INVALID_ARGUMENT;
+    if (request.struct_size as usize) < size_of::<JsLinkedRequest>() || request.flags != 0 {
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let request = Request::from_abi(request);
     // SAFETY: called through this source's own table.
     let adapter = unsafe { adapter::<F>(this) };
     let Some(worker) = &adapter.worker else {
-        return FT_STATUS_INVALID_STATE;
+        return JS_STATUS_INVALID_STATE;
     };
     worker.orders.give(|next| next.draw = Some(request));
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 unsafe extern "C" fn idle<F>(this: *mut c_void) {

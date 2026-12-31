@@ -15,7 +15,7 @@ uishell_jackstay_pixel_diagnostics(void)
     U8 pixels[8]={255,0,0,255,0,0,255,255};
     if(bgra){pixels[0]=0;pixels[2]=255;pixels[4]=255;pixels[6]=0;}
     WH_JS_Frame frame={.pixels=pixels,.width=2,.height=1,
-      .pixel_format=bgra?FT_PIXEL_FORMAT_BGRA8_UNORM:FT_PIXEL_FORMAT_RGBA8_UNORM};
+      .pixel_format=bgra?JS_PIXEL_FORMAT_BGRA8_UNORM:JS_PIXEL_FORMAT_RGBA8_UNORM};
     R_Handle first=uishell_jackstay_cpu_texture(&frame);
     MemorySet(pixels,0,sizeof(pixels));
     R_Handle second=uishell_jackstay_cpu_texture(&frame);
@@ -237,7 +237,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     if(publish)
     {
       U8 pixel[4]={(U8)frame,0,0,255};
-      JSPreviewCheck(wh_js_test_post(session,1,1,pixel,4,FT_PIXEL_FORMAT_RGBA8_UNORM,0,0));
+      JSPreviewCheck(wh_js_test_post(session,1,1,pixel,4,JS_PIXEL_FORMAT_RGBA8_UNORM,0,0));
     }
     U64 previous=v.media.version;
     rd_state->num_frames_requested=0;
@@ -369,7 +369,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   snprintf(v.page,sizeof(v.page),"https://example.invalid/");
   if(!producer)
   {
-    wh_js_test_report(v.media.session,1u<<(FT_AFF_NAVIGATION_LOAD-1),v.page);
+    wh_js_test_report(v.media.session,1u<<(JS_AFF_NAVIGATION_LOAD-1),v.page);
   }
   uishell_jackstay_views=&v;
   ws->ui=test;ui_select_state(test);
@@ -442,7 +442,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     else
     {
       char url[64];
-      JSInputCheck(wh_js_test_pending(v.media.session,url,sizeof(url))==FT_AFF_NAVIGATION_LOAD);
+      JSInputCheck(wh_js_test_pending(v.media.session,url,sizeof(url))==JS_AFF_NAVIGATION_LOAD);
       JSInputCheck(!strcmp(url,"https://x"));
     }
     // Explicitly clicking content transfers ownership back without waiting for

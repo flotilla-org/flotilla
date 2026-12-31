@@ -142,10 +142,10 @@ GPU objects. It is built on RAD's base layer: its separate media and input
 workers are `base_threads` threads synchronised with a base mutex, on every
 platform. CPU setup can be cancelled; the handshake and input admission retain
 Jackstay's bounded blocking setup contract. No connection setup runs on the GUI
-thread. Jackstay connects Local Endpoints itself (`ft_local_connect` and the
+thread. Jackstay connects Local Endpoints itself (`js_local_connect` and the
 `_local` setup calls); only the POSIX path form opens a socket in Wheelhouse. The
 media worker notices a vanished producer through
-`ft_acquisition_cpu_connection_alive`, which never consumes setup bytes, rather
+`js_acquisition_cpu_connection_alive`, which never consumes setup bytes, rather
 than peeking at a borrowed descriptor. Jackstay suppresses SIGPIPE on its own
 sockets ([jackstay#18](https://github.com/flotilla-org/jackstay/pull/18)), so
 the client changes no signal disposition or thread mask.
@@ -195,7 +195,7 @@ could not be drawn by the UI's device without a cross-adapter copy, which the
 decision rules out. Running the whole UI on a non-default adapter works: DXGI
 presents a flip-model swap chain from any adapter (verified on WARP).
 
-**Choosing the path.** After `ft_acquisition_d3d11_describe` names the
+**Choosing the path.** After `js_acquisition_d3d11_describe` names the
 producer's adapter, the session's worker picks:
 
 - **Import**, when the renderer's device is on that adapter and has a shared
@@ -205,7 +205,7 @@ producer's adapter, the session's worker picks:
   one-frame mailbox; an untaken frame is released at once, since nothing
   sampled it).
 - **Read back**, otherwise: another adapter, no shared fences, a producer that
-  refused the renderer's adapter (`FT_STATUS_ADAPTER_MISMATCH`), or an import
+  refused the renderer's adapter (`JS_STATUS_ADAPTER_MISMATCH`), or an import
   the renderer could not open. The worker creates its own device on the
   producer's adapter, attaches with it, GPU-waits each frame's readiness value,
   copies it into a staging texture and maps it, then releases the frame at
@@ -222,7 +222,7 @@ takes the existing CPU setup on the same connection.
 with `OpenSharedResource1` (`r_tex2d_open_shared`, cached by incarnation, pool
 and slot) and the readiness fence with `OpenSharedFence` (cached by incarnation
 and fence id). It discards a frame whose readiness fence is abandoned
-(`ft_d3d11_fence_alive`: the producer died and the copy may never have run),
+(`js_d3d11_fence_alive`: the producer died and the copy may never have run),
 keeping the last good frame. Otherwise it signals its release fence for the
 frame it replaces, queues `ID3D11DeviceContext4::Wait` for the new frame's
 readiness value on the renderer's immediate context, and draws it with the

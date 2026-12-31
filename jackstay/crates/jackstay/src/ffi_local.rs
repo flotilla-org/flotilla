@@ -16,14 +16,14 @@ use crate::{
     local::{self, Bounded, Connection, Endpoint, Error, Listener, PeerIdentity, Scope, Stream, Transport},
 };
 
-pub const FT_ENDPOINT_SCOPE_USER: u32 = 1;
-pub const FT_ENDPOINT_SCOPE_SESSION: u32 = 2;
-pub const FT_ENDPOINT_TRANSPORT_LOCAL_STREAM: u32 = 1;
+pub const JS_ENDPOINT_SCOPE_USER: u32 = 1;
+pub const JS_ENDPOINT_SCOPE_SESSION: u32 = 2;
+pub const JS_ENDPOINT_TRANSPORT_LOCAL_STREAM: u32 = 1;
 
 /// A logical address: scope, name and transport kind.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct FtLocalEndpoint {
+pub struct JsLocalEndpoint {
     pub scope: u32,
     pub transport: u32,
     pub name: *const c_char,
@@ -32,7 +32,7 @@ pub struct FtLocalEndpoint {
 /// Kernel-reported identity of a connection's peer.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct FtPeerIdentity {
+pub struct JsPeerIdentity {
     pub pid: u32,
     pub session: u32,
     pub has_session: u32,
@@ -41,7 +41,7 @@ pub struct FtPeerIdentity {
     pub user: [c_char; 192],
 }
 
-impl Default for FtPeerIdentity {
+impl Default for JsPeerIdentity {
     fn default() -> Self {
         Self {
             pid: 0,
@@ -53,17 +53,17 @@ impl Default for FtPeerIdentity {
     }
 }
 
-pub struct FtLocalListener(Listener);
+pub struct JsLocalListener(Listener);
 
 /// One connected stream and its verified peer, until a setup call consumes it.
-pub struct FtLocalConnection {
+pub struct JsLocalConnection {
     pub(crate) stream: Stream,
     pub(crate) peer: PeerIdentity,
     /// Set by a track handshake that admitted video, for CPU setup to ring.
     pub(crate) video_bell: Option<crate::audio::VideoBell>,
 }
 
-impl From<Connection> for FtLocalConnection {
+impl From<Connection> for JsLocalConnection {
     fn from(connection: Connection) -> Self {
         let peer = connection.peer().clone();
         Self {
@@ -74,39 +74,39 @@ impl From<Connection> for FtLocalConnection {
     }
 }
 
-pub(crate) fn status(error: &Error) -> FtStatus {
+pub(crate) fn status(error: &Error) -> JsStatus {
     match error {
-        Error::InUse => FT_STATUS_ADDRESS_IN_USE,
-        Error::UntrustedServer(_) | Error::RefusedPeer(_) => FT_STATUS_UNTRUSTED_PEER,
-        Error::Cancelled => FT_STATUS_CANCELLED,
-        Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => FT_STATUS_TIMEOUT,
-        Error::Io(error) if error.kind() == std::io::ErrorKind::InvalidInput => FT_STATUS_INVALID_ARGUMENT,
-        Error::Io(_) => FT_STATUS_ERROR,
+        Error::InUse => JS_STATUS_ADDRESS_IN_USE,
+        Error::UntrustedServer(_) | Error::RefusedPeer(_) => JS_STATUS_UNTRUSTED_PEER,
+        Error::Cancelled => JS_STATUS_CANCELLED,
+        Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => JS_STATUS_TIMEOUT,
+        Error::Io(error) if error.kind() == std::io::ErrorKind::InvalidInput => JS_STATUS_INVALID_ARGUMENT,
+        Error::Io(_) => JS_STATUS_ERROR,
     }
 }
 
 /// # Safety
 /// `endpoint` is null or points to a live descriptor whose name is null or a
 /// NUL-terminated string valid for this call.
-unsafe fn endpoint(endpoint: *const FtLocalEndpoint) -> Result<Endpoint, FtStatus> {
+unsafe fn endpoint(endpoint: *const JsLocalEndpoint) -> Result<Endpoint, JsStatus> {
     // SAFETY: caller guarantees a live descriptor or null.
-    let endpoint = unsafe { endpoint.as_ref() }.ok_or(FT_STATUS_INVALID_ARGUMENT)?;
-    if endpoint.transport != FT_ENDPOINT_TRANSPORT_LOCAL_STREAM {
-        return Err(FT_STATUS_UNSUPPORTED);
+    let endpoint = unsafe { endpoint.as_ref() }.ok_or(JS_STATUS_INVALID_ARGUMENT)?;
+    if endpoint.transport != JS_ENDPOINT_TRANSPORT_LOCAL_STREAM {
+        return Err(JS_STATUS_UNSUPPORTED);
     }
     let scope = match endpoint.scope {
-        FT_ENDPOINT_SCOPE_USER => Scope::User,
-        FT_ENDPOINT_SCOPE_SESSION => Scope::Session,
-        _ => return Err(FT_STATUS_INVALID_ARGUMENT),
+        JS_ENDPOINT_SCOPE_USER => Scope::User,
+        JS_ENDPOINT_SCOPE_SESSION => Scope::Session,
+        _ => return Err(JS_STATUS_INVALID_ARGUMENT),
     };
     if endpoint.name.is_null() {
-        return Err(FT_STATUS_INVALID_ARGUMENT);
+        return Err(JS_STATUS_INVALID_ARGUMENT);
     }
     // SAFETY: non-null NUL-terminated name, live for this call.
     let name = unsafe { CStr::from_ptr(endpoint.name) }
         .to_str()
-        .map_err(|_| FT_STATUS_INVALID_ARGUMENT)?;
-    Endpoint::new(scope, name, Transport::LocalStream).map_err(|_| FT_STATUS_INVALID_ARGUMENT)
+        .map_err(|_| JS_STATUS_INVALID_ARGUMENT)?;
+    Endpoint::new(scope, name, Transport::LocalStream).map_err(|_| JS_STATUS_INVALID_ARGUMENT)
 }
 
 /// Take ownership of a connection handle after basic validation, nulling the
@@ -115,7 +115,7 @@ unsafe fn endpoint(endpoint: *const FtLocalEndpoint) -> Result<Endpoint, FtStatu
 /// # Safety
 /// `connection` is null or a writable pointer to null or a live, exclusively
 /// owned connection handle.
-pub(crate) unsafe fn take_connection(connection: *mut *mut FtLocalConnection) -> Option<Box<FtLocalConnection>> {
+pub(crate) unsafe fn take_connection(connection: *mut *mut JsLocalConnection) -> Option<Box<JsLocalConnection>> {
     // SAFETY: caller guarantees writable storage or null.
     let slot = unsafe { connection.as_mut() }?;
     if slot.is_null() {
@@ -129,7 +129,7 @@ pub(crate) unsafe fn take_connection(connection: *mut *mut FtLocalConnection) ->
 ///
 /// # Safety
 /// `slot` is writable and currently null.
-pub(crate) unsafe fn restore_connection(slot: *mut *mut FtLocalConnection, connection: FtLocalConnection) {
+pub(crate) unsafe fn restore_connection(slot: *mut *mut JsLocalConnection, connection: JsLocalConnection) {
     // SAFETY: caller guarantees writable storage.
     unsafe { *slot = Box::into_raw(Box::new(connection)) };
 }
@@ -141,9 +141,9 @@ pub(crate) unsafe fn restore_connection(slot: *mut *mut FtLocalConnection, conne
 /// # Safety
 /// `endpoint` is live; `out` is writable for `len` bytes and does not alias it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_endpoint_render(endpoint_ptr: *const FtLocalEndpoint, out: *mut c_char, len: usize) -> FtStatus {
+pub unsafe extern "C" fn js_local_endpoint_render(endpoint_ptr: *const JsLocalEndpoint, out: *mut c_char, len: usize) -> JsStatus {
     if out.is_null() || len == 0 {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller supplies a live descriptor.
     let endpoint = match unsafe { endpoint(endpoint_ptr) } {
@@ -151,13 +151,13 @@ pub unsafe extern "C" fn ft_local_endpoint_render(endpoint_ptr: *const FtLocalEn
         Err(status) => return status,
     };
     let Ok(rendered) = endpoint.render() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     // SAFETY: caller supplies a writable buffer of len bytes.
     if unsafe { crate::daemon::copy_string_to_c_buffer(&rendered, out, len) } {
-        FT_STATUS_OK
+        JS_STATUS_OK
     } else {
-        FT_STATUS_CAPACITY
+        JS_STATUS_CAPACITY
     }
 }
 
@@ -167,13 +167,13 @@ pub unsafe extern "C" fn ft_local_endpoint_render(endpoint_ptr: *const FtLocalEn
 /// # Safety
 /// `endpoint` is live; `out` is writable, disjoint and starts null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_listener_create(endpoint_ptr: *const FtLocalEndpoint, out: *mut *mut FtLocalListener) -> FtStatus {
+pub unsafe extern "C" fn js_local_listener_create(endpoint_ptr: *const JsLocalEndpoint, out: *mut *mut JsLocalListener) -> JsStatus {
     // SAFETY: caller supplies writable output storage.
     let Some(out) = (unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller supplies a live descriptor.
     let endpoint = match unsafe { endpoint(endpoint_ptr) } {
@@ -182,8 +182,8 @@ pub unsafe extern "C" fn ft_local_listener_create(endpoint_ptr: *const FtLocalEn
     };
     match Listener::bind(&endpoint) {
         Ok(listener) => {
-            *out = Box::into_raw(Box::new(FtLocalListener(listener)));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsLocalListener(listener)));
+            JS_STATUS_OK
         }
         Err(error) => status(&error),
     }
@@ -192,24 +192,24 @@ pub unsafe extern "C" fn ft_local_listener_create(endpoint_ptr: *const FtLocalEn
 /// Block until one client connects. UNTRUSTED_PEER: the peer failed the
 /// endpoint's policy (another Windows session on a session-bound endpoint) or
 /// could not be identified; it was disconnected and the listener stays usable.
-/// CANCELLED after `ft_local_listener_cancel`.
+/// CANCELLED after `js_local_listener_cancel`.
 ///
 /// # Safety
 /// `listener` is live; `out` is writable, disjoint and starts null. Accept and
 /// cancel may overlap; destroy must not.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_listener_accept(listener: *const FtLocalListener, out: *mut *mut FtLocalConnection) -> FtStatus {
+pub unsafe extern "C" fn js_local_listener_accept(listener: *const JsLocalListener, out: *mut *mut JsLocalConnection) -> JsStatus {
     // SAFETY: caller supplies a live listener and writable output.
     let (Some(listener), Some(out)) = (unsafe { listener.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     match listener.0.accept() {
         Ok(connection) => {
             *out = Box::into_raw(Box::new(connection.into()));
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Err(error) => status(&error),
     }
@@ -220,7 +220,7 @@ pub unsafe extern "C" fn ft_local_listener_accept(listener: *const FtLocalListen
 /// # Safety
 /// `listener` is null or live until this call returns.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_listener_cancel(listener: *const FtLocalListener) {
+pub unsafe extern "C" fn js_local_listener_cancel(listener: *const JsLocalListener) {
     // SAFETY: caller keeps the handle alive for this call.
     if let Some(listener) = unsafe { listener.as_ref() } {
         listener.0.cancel();
@@ -235,13 +235,13 @@ pub unsafe extern "C" fn ft_local_listener_cancel(listener: *const FtLocalListen
 /// # Safety
 /// `endpoint` is live; `out` is writable, disjoint and starts null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_connect(endpoint_ptr: *const FtLocalEndpoint, out: *mut *mut FtLocalConnection) -> FtStatus {
+pub unsafe extern "C" fn js_local_connect(endpoint_ptr: *const JsLocalEndpoint, out: *mut *mut JsLocalConnection) -> JsStatus {
     // SAFETY: caller supplies writable output storage.
     let Some(out) = (unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller supplies a live descriptor.
     let endpoint = match unsafe { endpoint(endpoint_ptr) } {
@@ -251,7 +251,7 @@ pub unsafe extern "C" fn ft_local_connect(endpoint_ptr: *const FtLocalEndpoint, 
     match local::connect(&endpoint) {
         Ok(connection) => {
             *out = Box::into_raw(Box::new(connection.into()));
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Err(error) => status(&error),
     }
@@ -266,28 +266,28 @@ pub unsafe extern "C" fn ft_local_connect(endpoint_ptr: *const FtLocalEndpoint, 
 /// disjoint and starts null.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_connection_adopt(fd: *mut i32, out: *mut *mut FtLocalConnection) -> FtStatus {
+pub unsafe extern "C" fn js_local_connection_adopt(fd: *mut i32, out: *mut *mut JsLocalConnection) -> JsStatus {
     // SAFETY: caller supplies writable, disjoint pointers.
     let (Some(fd), Some(out)) = (unsafe { fd.as_mut() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if *fd < 0 || !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller transfers sole ownership of this live descriptor.
     let Ok(stream) = (unsafe { crate::ffi_acquisition::setup_server::take_stream(fd) }) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     match local::peer_identity(&stream) {
         Ok(peer) => {
-            *out = Box::into_raw(Box::new(FtLocalConnection {
+            *out = Box::into_raw(Box::new(JsLocalConnection {
                 stream,
                 peer,
                 video_bell: None,
             }));
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
@@ -296,12 +296,12 @@ pub unsafe extern "C" fn ft_local_connection_adopt(fd: *mut i32, out: *mut *mut 
 /// # Safety
 /// `connection` is live; `out` is writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_connection_peer(connection: *const FtLocalConnection, out: *mut FtPeerIdentity) -> FtStatus {
+pub unsafe extern "C" fn js_local_connection_peer(connection: *const JsLocalConnection, out: *mut JsPeerIdentity) -> JsStatus {
     // SAFETY: caller supplies live, disjoint pointers.
     let (Some(connection), Some(out)) = (unsafe { connection.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    let mut identity = FtPeerIdentity {
+    let mut identity = JsPeerIdentity {
         pid: connection.peer.pid,
         session: connection.peer.session.unwrap_or(0),
         has_session: u32::from(connection.peer.session.is_some()),
@@ -309,10 +309,10 @@ pub unsafe extern "C" fn ft_local_connection_peer(connection: *const FtLocalConn
     };
     // SAFETY: the fixed-size buffer is owned by `identity`.
     if !unsafe { crate::daemon::copy_string_to_c_buffer(&connection.peer.user, identity.user.as_mut_ptr(), identity.user.len()) } {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     }
     *out = identity;
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// OK while the peer holds its end; CLOSED once it has closed or failed.
@@ -321,15 +321,15 @@ pub unsafe extern "C" fn ft_local_connection_peer(connection: *const FtLocalConn
 /// # Safety
 /// `connection` is live and not concurrently consumed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_connection_alive(connection: *const FtLocalConnection) -> FtStatus {
+pub unsafe extern "C" fn js_local_connection_alive(connection: *const JsLocalConnection) -> JsStatus {
     // SAFETY: caller supplies a live handle.
     let Some(connection) = (unsafe { connection.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if local::is_alive(&connection.stream) {
-        FT_STATUS_OK
+        JS_STATUS_OK
     } else {
-        FT_STATUS_CLOSED
+        JS_STATUS_CLOSED
     }
 }
 
@@ -339,8 +339,8 @@ pub unsafe extern "C" fn ft_local_connection_alive(connection: *const FtLocalCon
 fn with_deadline(
     stream: &mut Stream,
     timeout_ms: u32,
-    exchange: impl FnOnce(&mut Bounded<&mut Stream>) -> std::io::Result<FtStatus>,
-) -> FtStatus {
+    exchange: impl FnOnce(&mut Bounded<&mut Stream>) -> std::io::Result<JsStatus>,
+) -> JsStatus {
     use std::io::ErrorKind;
     let timeout = std::time::Duration::from_millis(u64::from(timeout_ms));
     let result = Bounded::new(stream, timeout).and_then(|mut bounded| {
@@ -352,16 +352,16 @@ fn with_deadline(
     });
     match result {
         Ok(status) => status,
-        Err(error) if error.kind() == ErrorKind::TimedOut => FT_STATUS_TIMEOUT,
+        Err(error) if error.kind() == ErrorKind::TimedOut => JS_STATUS_TIMEOUT,
         Err(error)
             if matches!(
                 error.kind(),
                 ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::WriteZero
             ) =>
         {
-            FT_STATUS_CLOSED
+            JS_STATUS_CLOSED
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
@@ -375,24 +375,24 @@ fn with_deadline(
 /// `connection` is live, exclusively owned and not concurrently used;
 /// `data` is readable for `len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_connection_write(
-    connection: *mut FtLocalConnection,
+pub unsafe extern "C" fn js_local_connection_write(
+    connection: *mut JsLocalConnection,
     data: *const u8,
     len: usize,
     timeout_ms: u32,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller supplies a live, exclusively owned handle.
     let Some(connection) = (unsafe { connection.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if data.is_null() || len == 0 || timeout_ms == 0 {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller guarantees `len` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(data, len) };
     with_deadline(&mut connection.stream, timeout_ms, |stream| {
         stream.write_all(bytes)?;
-        Ok(FT_STATUS_OK)
+        Ok(JS_STATUS_OK)
     })
 }
 
@@ -406,20 +406,20 @@ pub unsafe extern "C" fn ft_local_connection_write(
 /// `connection` is live, exclusively owned and not concurrently used; `out` is
 /// writable for `capacity` bytes and `out_len` is writable; neither aliases.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_connection_read_until(
-    connection: *mut FtLocalConnection,
+pub unsafe extern "C" fn js_local_connection_read_until(
+    connection: *mut JsLocalConnection,
     delimiter: u8,
     out: *mut u8,
     capacity: usize,
     out_len: *mut usize,
     timeout_ms: u32,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller supplies live, disjoint pointers.
     let (Some(connection), Some(out_len)) = (unsafe { connection.as_mut() }, unsafe { out_len.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if out.is_null() || capacity == 0 || timeout_ms == 0 {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     *out_len = 0;
     // SAFETY: caller guarantees `capacity` writable bytes, disjoint from the rest.
@@ -429,15 +429,15 @@ pub unsafe extern "C" fn ft_local_connection_read_until(
         while filled < capacity {
             let mut byte = [0];
             if stream.read_some(&mut byte)? == 0 {
-                return Ok(FT_STATUS_CLOSED);
+                return Ok(JS_STATUS_CLOSED);
             }
             buffer[filled] = byte[0];
             filled += 1;
             if byte[0] == delimiter {
-                return Ok(FT_STATUS_OK);
+                return Ok(JS_STATUS_OK);
             }
         }
-        Ok(FT_STATUS_CAPACITY)
+        Ok(JS_STATUS_CAPACITY)
     });
     *out_len = filled;
     status
@@ -448,7 +448,7 @@ pub unsafe extern "C" fn ft_local_connection_read_until(
 /// # Safety
 /// Pointer is writable and exclusively owns its handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_connection_destroy(connection: *mut *mut FtLocalConnection) {
+pub unsafe extern "C" fn js_local_connection_destroy(connection: *mut *mut JsLocalConnection) {
     // SAFETY: caller supplies exclusive handle storage.
     drop(unsafe { take_connection(connection) });
 }
@@ -459,7 +459,7 @@ pub unsafe extern "C" fn ft_local_connection_destroy(connection: *mut *mut FtLoc
 /// Pointer is writable and exclusively owns its handle; no accept or cancel
 /// call may still be running.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_local_listener_destroy(listener: *mut *mut FtLocalListener) {
+pub unsafe extern "C" fn js_local_listener_destroy(listener: *mut *mut JsLocalListener) {
     // SAFETY: caller supplies exclusive handle storage.
     if let Some(listener) = unsafe { listener.as_mut() }
         && !listener.is_null()

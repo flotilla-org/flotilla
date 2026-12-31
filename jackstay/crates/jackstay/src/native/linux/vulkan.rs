@@ -12,10 +12,10 @@ use crate::{
     model::PixelFormat,
     native::linux::{
         LINUX_ATTACH_MAX_PLANES, LinuxAttachGrant, LinuxSurfaceDescriptor, LinuxSyncDescriptor,
-        dmabuf::FT_NATIVE_HANDLE_DMABUF,
+        dmabuf::JS_NATIVE_HANDLE_DMABUF,
         drm::{
             DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, DrmDevice, DrmSyncobjTimeline,
-            FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE,
+            JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE,
         },
     },
 };
@@ -194,7 +194,7 @@ impl VulkanRuntimeProbe {
     #[must_use]
     pub fn supports_external_sync_for(&self, sync_kind: u32) -> bool {
         match sync_kind {
-            FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE => {
+            JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE => {
                 self.loader_present
                     && self.can_create_instance
                     && self.physical_device_count > 0
@@ -208,7 +208,7 @@ impl VulkanRuntimeProbe {
 
     #[must_use]
     pub fn supports_reference_consumer_primitives(&self) -> bool {
-        self.supports_dmabuf_import() && self.supports_external_sync_for(FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE)
+        self.supports_dmabuf_import() && self.supports_external_sync_for(JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE)
     }
 }
 
@@ -385,7 +385,7 @@ fn vk_format_for_pixel_format(pixel_format: u32) -> Result<u32> {
 }
 
 fn validate_producer_sync(sync: &LinuxSyncDescriptor) -> Result<()> {
-    if sync.sync_kind != FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE {
+    if sync.sync_kind != JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE {
         return Err(CaptureTransferError::NativeBackend {
             operation: "linux-vulkan-reference-consumer",
             message: format!("unsupported producer sync kind {}", sync.sync_kind),
@@ -428,7 +428,7 @@ fn validate_reference_surfaces(grant: &LinuxAttachGrant) -> Result<Vec<VulkanRef
 }
 
 fn validate_dmabuf_surface(surface: &LinuxSurfaceDescriptor) -> Result<()> {
-    if surface.handle_kind != FT_NATIVE_HANDLE_DMABUF {
+    if surface.handle_kind != JS_NATIVE_HANDLE_DMABUF {
         return Err(CaptureTransferError::NativeBackend {
             operation: "linux-vulkan-reference-consumer",
             message: format!("unsupported surface handle kind {}", surface.handle_kind),
@@ -468,8 +468,8 @@ mod tests {
         model::PixelFormat,
         native::linux::{
             LinuxAttachGrant, LinuxPlaneDescriptor, LinuxPoolDescriptor, LinuxSurfaceDescriptor, LinuxSyncDescriptor,
-            dmabuf::{DmaHeap, FT_NATIVE_HANDLE_DMABUF},
-            drm::{DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED, DrmDevice, FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE},
+            dmabuf::{DmaHeap, JS_NATIVE_HANDLE_DMABUF},
+            drm::{DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED, DrmDevice, JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE},
         },
     };
 
@@ -491,7 +491,7 @@ mod tests {
 
         if probe.supports_reference_consumer_primitives() {
             assert!(probe.supports_dmabuf_import());
-            assert!(probe.supports_external_sync_for(FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE));
+            assert!(probe.supports_external_sync_for(JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE));
         }
         assert!(!probe.supports_external_sync_for(0));
     }
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn validates_reference_consumer_surface_descriptors() {
-        let grant = test_grant(FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, FT_NATIVE_HANDLE_DMABUF, 1);
+        let grant = test_grant(JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, JS_NATIVE_HANDLE_DMABUF, 1);
         let surfaces = validate_reference_surfaces(&grant).unwrap();
         assert_eq!(surfaces.len(), 1);
         assert_eq!(surfaces[0].pool_id, 77);
@@ -559,16 +559,16 @@ mod tests {
 
     #[test]
     fn rejects_reference_consumer_grant_without_dmabuf_surface() {
-        let wrong_kind = test_grant(FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, 999, 1);
+        let wrong_kind = test_grant(JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, 999, 1);
         assert!(validate_reference_surfaces(&wrong_kind).is_err());
 
-        let zero_stride = test_grant(FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, FT_NATIVE_HANDLE_DMABUF, 0);
+        let zero_stride = test_grant(JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, JS_NATIVE_HANDLE_DMABUF, 0);
         assert!(validate_reference_surfaces(&zero_stride).is_err());
     }
 
     #[test]
     fn reference_consumer_rejects_unsupported_runtime_before_opening_drm() {
-        let grant = test_grant(FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, FT_NATIVE_HANDLE_DMABUF, 1);
+        let grant = test_grant(JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, JS_NATIVE_HANDLE_DMABUF, 1);
         let error = VulkanReferenceConsumer::import_grant_with_probe(unsupported_probe(), "/definitely/not/a/render-node", &grant, &[0])
             .unwrap_err();
         assert!(error.to_string().contains("does not support dmabuf image import"));
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(producer_timeline.query(DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED).unwrap(), 5);
 
         let fds = vec![tempfile_fd(), tempfile_fd(), producer_timeline.export_fd().unwrap()];
-        let grant = test_grant(FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, FT_NATIVE_HANDLE_DMABUF, 256);
+        let grant = test_grant(JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE, JS_NATIVE_HANDLE_DMABUF, 256);
         let consumer = VulkanReferenceConsumer::import_grant_with_probe(probe, "/dev/dri/renderD128", &grant, &fds).unwrap();
 
         assert_eq!(consumer.producer_sync_id(), 99);

@@ -15,26 +15,26 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use super::producer::FtCpuProducer;
+use super::producer::JsCpuProducer;
 #[cfg(unix)]
 use crate::acquisition::socket::peer_pid;
 use crate::{
     acquisition::socket::serve_cpu_with_doorbell,
     audio::VideoBell,
     ffi::*,
-    ffi_local::{FtLocalConnection, take_connection},
+    ffi_local::{JsLocalConnection, take_connection},
     local::{ShutdownHandle, Stream},
 };
 
-pub struct FtCpuSetupServer {
+pub struct JsCpuSetupServer {
     shutdown: ShutdownHandle,
     cancelled: AtomicBool,
     state: Mutex<ServerWorker>,
 }
 
 struct ServerWorker {
-    worker: Option<JoinHandle<FtStatus>>,
-    result: Option<FtStatus>,
+    worker: Option<JoinHandle<JsStatus>>,
+    result: Option<JsStatus>,
 }
 
 /// Consume a descriptor after basic pointer/value checks performed by the caller.
@@ -104,17 +104,17 @@ pub(crate) unsafe fn take_stream(fd: &mut i32) -> std::io::Result<UnixStream> {
 /// descriptor copies, concurrent stream I/O, or forwarded grants are allowed.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_serve(producer: *mut FtCpuProducer, fd: *mut i32, out: *mut *mut FtCpuSetupServer) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_serve(producer: *mut JsCpuProducer, fd: *mut i32, out: *mut *mut JsCpuSetupServer) -> JsStatus {
     // SAFETY: caller supplies live disjoint arguments.
     let (Some(producer), Some(fd), Some(out)) = (unsafe { producer.as_ref() }, unsafe { fd.as_mut() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if *fd < 0 || !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: basic validation passed and caller transfers sole FD ownership.
     let Ok(stream) = (unsafe { take_stream(fd) }) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     start(producer, stream, None, out)
 }
@@ -129,41 +129,41 @@ pub unsafe extern "C" fn ft_cpu_producer_serve(producer: *mut FtCpuProducer, fd:
 /// serialized. After basic validation the connection is consumed and nulled on
 /// every outcome.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_serve_local(
-    producer: *mut FtCpuProducer,
-    connection: *mut *mut FtLocalConnection,
-    out: *mut *mut FtCpuSetupServer,
-) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_serve_local(
+    producer: *mut JsCpuProducer,
+    connection: *mut *mut JsLocalConnection,
+    out: *mut *mut JsCpuSetupServer,
+) -> JsStatus {
     // SAFETY: caller supplies live disjoint arguments.
     let (Some(producer), Some(out)) = (unsafe { producer.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller transfers the exclusively owned connection handle.
     let Some(connection) = (unsafe { take_connection(connection) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     start(producer, connection.stream, connection.video_bell, out)
 }
 
-fn start(producer: &FtCpuProducer, stream: Stream, bell: Option<VideoBell>, out: &mut *mut FtCpuSetupServer) -> FtStatus {
+fn start(producer: &JsCpuProducer, stream: Stream, bell: Option<VideoBell>, out: &mut *mut JsCpuSetupServer) -> JsStatus {
     let Ok(shutdown) = crate::local::shutdown_handle(&stream) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     let arena = producer.0.clone();
     let serve = move || serve_cpu_with_doorbell(stream, arena, bell);
     let worker = match thread::Builder::new()
         .name("jackstay-cpu-setup".into())
         .spawn(move || match serve() {
-            Ok(()) => FT_STATUS_OK,
-            Err(_) => FT_STATUS_ERROR,
+            Ok(()) => JS_STATUS_OK,
+            Err(_) => JS_STATUS_ERROR,
         }) {
         Ok(worker) => worker,
-        Err(_) => return FT_STATUS_ERROR,
+        Err(_) => return JS_STATUS_ERROR,
     };
-    *out = Box::into_raw(Box::new(FtCpuSetupServer {
+    *out = Box::into_raw(Box::new(JsCpuSetupServer {
         shutdown,
         cancelled: AtomicBool::new(false),
         state: Mutex::new(ServerWorker {
@@ -171,7 +171,7 @@ fn start(producer: &FtCpuProducer, stream: Stream, bell: Option<VideoBell>, out:
             result: None,
         }),
     }));
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Interrupt setup I/O; already acquired frames are not released.
@@ -179,7 +179,7 @@ fn start(producer: &FtCpuProducer, stream: Stream, bell: Option<VideoBell>, out:
 /// # Safety
 /// Server is null or live. May run concurrently with poll, but not destroy.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_setup_server_cancel(server: *const FtCpuSetupServer) {
+pub unsafe extern "C" fn js_cpu_setup_server_cancel(server: *const JsCpuSetupServer) {
     // SAFETY: caller keeps the handle alive until this call returns.
     if let Some(server) = unsafe { server.as_ref() } {
         server.cancelled.store(true, Ordering::Release);
@@ -187,26 +187,26 @@ pub unsafe extern "C" fn ft_cpu_setup_server_cancel(server: *const FtCpuSetupSer
     }
 }
 
-impl FtCpuSetupServer {
-    fn finish(&self, wait: bool) -> FtStatus {
+impl JsCpuSetupServer {
+    fn finish(&self, wait: bool) -> JsStatus {
         let Ok(mut state) = self.state.lock() else {
-            return FT_STATUS_ERROR;
+            return JS_STATUS_ERROR;
         };
         if state.result.is_none() {
             if !wait && state.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
-                return FT_STATUS_DRAINING;
+                return JS_STATUS_DRAINING;
             }
             state.result = Some(
                 state
                     .worker
                     .take()
-                    .map_or(FT_STATUS_ERROR, |worker| worker.join().unwrap_or(FT_STATUS_ERROR)),
+                    .map_or(JS_STATUS_ERROR, |worker| worker.join().unwrap_or(JS_STATUS_ERROR)),
             );
         }
         if self.cancelled.load(Ordering::Acquire) {
-            FT_STATUS_CANCELLED
+            JS_STATUS_CANCELLED
         } else {
-            state.result.unwrap_or(FT_STATUS_ERROR)
+            state.result.unwrap_or(JS_STATUS_ERROR)
         }
     }
 }
@@ -216,10 +216,10 @@ impl FtCpuSetupServer {
 /// # Safety
 /// Server is live and exclusively used, except for concurrent cancel.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_setup_server_poll(server: *mut FtCpuSetupServer) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_setup_server_poll(server: *mut JsCpuSetupServer) -> JsStatus {
     // SAFETY: caller serializes polling and destruction.
     let Some(server) = (unsafe { server.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     server.finish(false)
 }
@@ -231,17 +231,17 @@ pub unsafe extern "C" fn ft_cpu_setup_server_poll(server: *mut FtCpuSetupServer)
 /// Pointer exclusively owns the handle. All other calls have returned. Null
 /// *server is harmless. This closes admission, not outstanding frame ownership.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_setup_server_destroy(server: *mut *mut FtCpuSetupServer) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_setup_server_destroy(server: *mut *mut JsCpuSetupServer) -> JsStatus {
     // SAFETY: caller supplies exclusive writable handle storage.
     let Some(out) = (unsafe { server.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if out.is_null() {
-        return FT_STATUS_OK;
+        return JS_STATUS_OK;
     }
     // SAFETY: exactly this API allocated the handle, now exclusively owned.
     let server = unsafe { Box::from_raw(std::mem::replace(out, ptr::null_mut())) };
-    if server.finish(false) == FT_STATUS_DRAINING {
+    if server.finish(false) == JS_STATUS_DRAINING {
         server.cancelled.store(true, Ordering::Release);
         server.shutdown.shutdown();
     }

@@ -16,7 +16,7 @@ void *viewer_native_scroll_install(viewer_input *input, SDL_Window *window) {
     NSPoint point = [nativeWindow.contentView convertPoint:event.locationInWindow fromView:nil];
     double y = nativeWindow.contentView.isFlipped ? point.y : nativeWindow.contentView.bounds.size.height - point.y;
     viewer_input_capture_scroll(input, window, -event.scrollingDeltaX, -event.scrollingDeltaY,
-      event.hasPreciseScrollingDeltas ? FT_INPUT_SCROLL_PIXEL : FT_INPUT_SCROLL_LINE,
+      event.hasPreciseScrollingDeltas ? JS_INPUT_SCROLL_PIXEL : JS_INPUT_SCROLL_LINE,
       event.phase, event.momentumPhase, event.isDirectionInvertedFromDevice, point.x, y);
     /* Suppress duplicates even while resetting/failed: falling back to SDL
      * would strip metadata and could admit the discarded gesture tail. */

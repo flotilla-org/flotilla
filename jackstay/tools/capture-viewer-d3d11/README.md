@@ -3,23 +3,23 @@
 `capture-viewer-d3d11` shows a Jackstay D3D11 source through the public C ABI
 (0.10). It is the Windows counterpart of the SDL viewer's native mode:
 
-1. `ft_local_connect` to the source's Local Endpoint, then
-   `ft_acquisition_d3d11_connection_create_local`.
-2. `ft_acquisition_d3d11_describe` reports the producer's adapter. The viewer
+1. `js_local_connect` to the source's Local Endpoint, then
+   `js_acquisition_d3d11_connection_create_local`.
+2. `js_acquisition_d3d11_describe` reports the producer's adapter. The viewer
    creates its own D3D11 device on that LUID and attaches with it
-   (`ft_acquisition_d3d11_attach`, holding 2 frames by default).
+   (`js_acquisition_d3d11_attach`, holding 2 frames by default).
 3. It creates a shared `ID3D11Fence` and registers it as its release timeline
-   (`ft_acquisition_d3d11_register_release`).
-4. For each frame: `ft_acquired_frame_d3d11_resources` lends the NT handles of
+   (`js_acquisition_d3d11_register_release`).
+4. For each frame: `js_acquired_frame_d3d11_resources` lends the NT handles of
    the pool texture and the producer's readiness fence. The viewer imports the
    texture once per pool slot (`OpenSharedResource1`, cached by `pool_id` and
    `slot_id`) and the fence once per `fence_id` (`OpenSharedFence`). It discards
-   the frame if `ft_d3d11_fence_alive` reports the fence abandoned, queues
+   the frame if `js_d3d11_fence_alive` reports the fence abandoned, queues
    `ID3D11DeviceContext4::Wait` for the frame's `fence_value`, draws, presents,
    signals its release fence on the same context and defers the frame's release
    to that value. The CPU never waits for the producer.
 5. On `RECONFIGURATION` it relinquishes and installs the replacement
-   (`ft_acquisition_d3d11_install_configuration`). The first frame of a new
+   (`js_acquisition_d3d11_install_configuration`). The first frame of a new
    pool drops the imports of older pools: the viewer holds no frame across
    iterations, and D3D11 keeps a resource alive for GPU work already queued.
 

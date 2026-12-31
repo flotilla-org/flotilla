@@ -6,7 +6,7 @@
 #else
 #include <time.h>
 #endif
-/* Host time in ns, the clock of FT_CLOCK_DOMAIN_HOST_TIME, read as Jackstay
+/* Host time in ns, the clock of JS_CLOCK_DOMAIN_HOST_TIME, read as Jackstay
  * reads it. */
 static inline uint64_t host_time_ns(void) {
 #if defined(_WIN32)

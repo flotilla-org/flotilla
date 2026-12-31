@@ -230,7 +230,7 @@ The note in the status records which signal ended the capture.
 
 ## C ABI 0.10
 
-`capture_transfer.h` exposes the consumer side to C
+`jackstay.h` exposes the consumer side to C
 ([#29](https://github.com/flotilla-org/jackstay/issues/29)) under `_WIN32`, in
 a library built with `backend-windows`. It mirrors the macOS accessors: setup
 calls on a connection handle, and one accessor that lends a frame's native
@@ -239,14 +239,14 @@ descriptor.
 
 | Call | Rust counterpart |
 | --- | --- |
-| `ft_acquisition_d3d11_connection_create_local` (consumes an `ft_local_connection`) | `D3d11SetupClient::from_stream` |
-| `ft_acquisition_d3d11_describe` → `ft_d3d11_adapter` (LUID, vendor and device IDs, software flag, UTF-8 description) | `describe` |
-| `ft_acquisition_d3d11_attach(connection, ID3D11Device*, holding, &consumer)` | `attach` |
-| `ft_acquisition_d3d11_install_configuration` | `install_configuration` |
-| `ft_acquisition_d3d11_register_release(connection, consumer, ID3D11Fence*, &timeline)` | `register_release_timeline` |
-| `ft_acquisition_d3d11_connection_alive` / `_cancel` / `_destroy` | `is_alive`, stream shutdown |
-| `ft_acquired_frame_d3d11_resources(frame, &texture, &readiness)` | `native_resources::<SharedTextureHandle, SharedFenceHandle>()` |
-| `ft_d3d11_fence_alive(ID3D11Fence*)` | `D3d11Fence::is_abandoned` (`ABANDONED_FENCE_VALUE`) |
+| `js_acquisition_d3d11_connection_create_local` (consumes an `js_local_connection`) | `D3d11SetupClient::from_stream` |
+| `js_acquisition_d3d11_describe` → `js_d3d11_adapter` (LUID, vendor and device IDs, software flag, UTF-8 description) | `describe` |
+| `js_acquisition_d3d11_attach(connection, ID3D11Device*, holding, &consumer)` | `attach` |
+| `js_acquisition_d3d11_install_configuration` | `install_configuration` |
+| `js_acquisition_d3d11_register_release(connection, consumer, ID3D11Fence*, &timeline)` | `register_release_timeline` |
+| `js_acquisition_d3d11_connection_alive` / `_cancel` / `_destroy` | `is_alive`, stream shutdown |
+| `js_acquired_frame_d3d11_resources(frame, &texture, &readiness)` | `native_resources::<SharedTextureHandle, SharedFenceHandle>()` |
+| `js_d3d11_fence_alive(ID3D11Fence*)` | `D3d11Fence::is_abandoned` (`ABANDONED_FENCE_VALUE`) |
 
 - **Handles are borrowed** NT handles, valid while the frame is held. The
   consumer imports them itself (`OpenSharedResource1`, `OpenSharedFence`) and
@@ -254,14 +254,14 @@ descriptor.
   value is the descriptor's `fence_value`.
 - **Adapter.** `describe` gives the LUID to create the device on. Attach
   derives the device's LUID and a mismatch returns the new status
-  `FT_STATUS_ADAPTER_MISMATCH` (21) before any admission; the connection stays
+  `JS_STATUS_ADAPTER_MISMATCH` (21) before any admission; the connection stays
   usable. Every pool of a connection is checked against the attached adapter,
   so frames carry no LUID of their own.
 - **Generations.** A replacement pool arrives through `RECONFIGURATION` and
   `install_configuration`, and shows as a new `config_generation` and
   `pool_id` in the descriptor. A device-loss epoch is a new publication:
   setup liveness turns CLOSED and the consumer connects again.
-- **Abandonment.** `ft_d3d11_fence_alive` reports CLOSED for an abandoned
+- **Abandonment.** `js_d3d11_fence_alive` reports CLOSED for an abandoned
   readiness fence; the consumer discards the frame and treats the producer as
   lost, together with setup liveness.
 - The COM pointers passed in are borrowed for the call. The library keeps its

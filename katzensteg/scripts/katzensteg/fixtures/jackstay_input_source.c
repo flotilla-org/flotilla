@@ -45,9 +45,9 @@ static int listener(const char *path) {
   if (bind(fd, (struct sockaddr *)&address, sizeof(address)) || listen(fd, 1)) { close(fd); return -1; }
   return fd;
 }
-static void checked(ft_status status) { if (status != FT_STATUS_OK) { fprintf(stderr, "reference source status=%d\n", status); exit(1); } }
+static void checked(js_status status) { if (status != JS_STATUS_OK) { fprintf(stderr, "reference source status=%d\n", status); exit(1); } }
 int main(int argc, char **argv) {
-  if (argc < 2 || ft_abi_version() != FT_ABI_VERSION) { fprintf(stderr, "usage: capture-input-source SOURCE_SOCKET [--report-state] [--observe-only]\n"); return 1; }
+  if (argc < 2 || js_abi_version() != JS_ABI_VERSION) { fprintf(stderr, "usage: capture-input-source SOURCE_SOCKET [--report-state] [--observe-only]\n"); return 1; }
   int report_state = 0, observe_only = 0, reject_media = 0, drop_input = 0, delay_bootstrap = 0;
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "--report-state")) report_state = 1;
@@ -59,68 +59,68 @@ int main(int argc, char **argv) {
   }
   umask(0077);
   int media_listener = listener(argv[1]); if (media_listener < 0) { perror("source listener"); return 1; }
-  ft_cpu_producer *producer = NULL; ft_cpu_setup_server *media_server = NULL;
-  ft_cpu_producer_config media_config = {6, 2, 1, 2, STRIDE * HEIGHT, 8 * 1024 * 1024, 5000000000ULL};
-  checked(ft_cpu_producer_create(&media_config, &producer));
-  ft_input_target *target = NULL; ft_input_server *input_server = NULL;
-  ft_input_config config; ft_input_config_default(&config); config.independent_contributions = 1; config.interaction_cancel = 1; checked(ft_input_target_create(&config, &target));
+  js_cpu_producer *producer = NULL; js_cpu_setup_server *media_server = NULL;
+  js_cpu_producer_config media_config = {6, 2, 1, 2, STRIDE * HEIGHT, 8 * 1024 * 1024, 5000000000ULL};
+  checked(js_cpu_producer_create(&media_config, &producer));
+  js_input_target *target = NULL; js_input_server *input_server = NULL;
+  js_input_config config; js_input_config_default(&config); config.independent_contributions = 1; config.interaction_cancel = 1; checked(js_input_target_create(&config, &target));
   printf("ready\n"); fflush(stdout);
   int32_t media_fd = accept(media_listener, NULL, NULL); if (media_fd < 0) return 1;
   /* This example authorizes its private same-user endpoint for the selected
    * synthetic source. Passing NULL intentionally withholds input authority. */
   if (delay_bootstrap) { printf("bootstrap_wait\n"); fflush(stdout); pause_ms(300); }
-  ft_local_connection *connection = NULL;
-  checked(ft_local_connection_adopt(&media_fd, &connection));
+  js_local_connection *connection = NULL;
+  checked(js_local_connection_adopt(&media_fd, &connection));
   /* Offer video 1 and input 2. A NULL target withholds input authority. */
-  ft_track_offer tracks[2] = {{1, FT_TRACK_KIND_VIDEO, "default", NULL, 0, FT_TRACK_FROM_SOURCE, 0},
-                              {2, FT_TRACK_KIND_INPUT, "default", NULL, 0, FT_TRACK_TO_SOURCE, 0}};
-  ft_track_admission admissions[2]; size_t admitted = 0; ft_affordances_producer *affordances = NULL;
-  checked(ft_handshake_accept_local(&connection, "reference input source", FT_CLOCK_DOMAIN_HOST_TIME, tracks, 2, NULL, 0,
+  js_track_offer tracks[2] = {{1, JS_TRACK_KIND_VIDEO, "default", NULL, 0, JS_TRACK_FROM_SOURCE, 0},
+                              {2, JS_TRACK_KIND_INPUT, "default", NULL, 0, JS_TRACK_TO_SOURCE, 0}};
+  js_track_admission admissions[2]; size_t admitted = 0; js_affordances_producer *affordances = NULL;
+  checked(js_handshake_accept_local(&connection, "reference input source", JS_CLOCK_DOMAIN_HOST_TIME, tracks, 2, NULL, 0,
                                     observe_only ? NULL : target, admissions, &admitted, &input_server, &affordances, NULL));
-  if (reject_media) ft_local_connection_destroy(&connection);
-  else checked(ft_cpu_producer_serve_local(producer, &connection, &media_server));
+  if (reject_media) js_local_connection_destroy(&connection);
+  else checked(js_cpu_producer_serve_local(producer, &connection, &media_server));
   close(media_listener); unlink(argv[1]);
   uint8_t *pixels = malloc(STRIDE * HEIGHT); if (!pixels) return 1;
   uint64_t held[256] = {0}; unsigned held_count = 0, buttons = 0, downs = 0, repeats = 0, releases = 0, cleanup = 0;
   size_t text_bytes = 0; double pointer_x = 0, pointer_y = 0; int finished = 0;
   for (uint64_t sequence = 1; !finished; sequence++) {
-    if (drop_input && sequence == 120) ft_input_server_destroy(&input_server);
-    ft_input_work *work = NULL;
-    while (ft_input_target_next(target, &work) == FT_STATUS_OK) {
-      ft_input_operation op; checked(ft_input_work_describe(work, &op)); ft_input_event *e = &op.event;
-      uint32_t outcome = FT_INPUT_EXECUTED;
+    if (drop_input && sequence == 120) js_input_server_destroy(&input_server);
+    js_input_work *work = NULL;
+    while (js_input_target_next(target, &work) == JS_STATUS_OK) {
+      js_input_operation op; checked(js_input_work_describe(work, &op)); js_input_event *e = &op.event;
+      uint32_t outcome = JS_INPUT_EXECUTED;
       switch (e->kind) {
-        case FT_INPUT_KEY: {
+        case JS_INPUT_KEY: {
           /* This reference supports physical controls and a small logical subset.
            * No keyboard-layout reconstruction is claimed. */
-          if (e->key_kind == FT_INPUT_LOGICAL_KEY && strcmp(e->key, "Enter") && strcmp(e->key, "ArrowLeft") && strcmp(e->key, "ArrowRight")) {
-            outcome = FT_INPUT_UNSUPPORTED; break;
+          if (e->key_kind == JS_INPUT_LOGICAL_KEY && strcmp(e->key, "Enter") && strcmp(e->key, "ArrowLeft") && strcmp(e->key, "ArrowRight")) {
+            outcome = JS_INPUT_UNSUPPORTED; break;
           }
-          if (e->action == FT_INPUT_DOWN) { if (held_count == 256) outcome = FT_INPUT_REJECTED; else { held[held_count++] = e->press; downs++; } }
-          else if (e->action == FT_INPUT_REPEAT) repeats++;
+          if (e->action == JS_INPUT_DOWN) { if (held_count == 256) outcome = JS_INPUT_REJECTED; else { held[held_count++] = e->press; downs++; } }
+          else if (e->action == JS_INPUT_REPEAT) repeats++;
           else { for (unsigned i = 0; i < held_count; i++) if (held[i] == e->press) { held[i] = held[--held_count]; releases++; break; } }
           break;
         }
-        case FT_INPUT_TEXT: text_bytes += e->text_len; break;
-        case FT_INPUT_BUTTON:
-          if (e->action == FT_INPUT_DOWN) buttons |= 1u << (e->button - 1); else buttons &= ~(1u << (e->button - 1));
+        case JS_INPUT_TEXT: text_bytes += e->text_len; break;
+        case JS_INPUT_BUTTON:
+          if (e->action == JS_INPUT_DOWN) buttons |= 1u << (e->button - 1); else buttons &= ~(1u << (e->button - 1));
           pointer_x = e->x; pointer_y = e->y; break;
-        case FT_INPUT_MOTION: pointer_x = e->x; pointer_y = e->y; break;
-        case FT_INPUT_SCROLL: pointer_x += e->x; pointer_y += e->y; break;
-        case FT_INPUT_CLEANUP:
-          if (op.scope == FT_INPUT_SCOPE_ALL) held_count = 0;
+        case JS_INPUT_MOTION: pointer_x = e->x; pointer_y = e->y; break;
+        case JS_INPUT_SCROLL: pointer_x += e->x; pointer_y += e->y; break;
+        case JS_INPUT_CLEANUP:
+          if (op.scope == JS_INPUT_SCOPE_ALL) held_count = 0;
           buttons = 0; cleanup++;
-          if (!drop_input && op.reason != FT_INPUT_REASON_FOCUS && op.reason != FT_INPUT_REASON_GEOMETRY) finished = 1;
+          if (!drop_input && op.reason != JS_INPUT_REASON_FOCUS && op.reason != JS_INPUT_REASON_GEOMETRY) finished = 1;
           break;
-        default: outcome = FT_INPUT_UNSUPPORTED;
+        default: outcome = JS_INPUT_UNSUPPORTED;
       }
-      checked(ft_input_work_complete(&work, outcome));
+      checked(js_input_work_complete(&work, outcome));
       if (report_state) {
         printf("state downs=%u repeats=%u releases=%u text_bytes=%zu held=%u buttons=%u\n", downs, repeats, releases, text_bytes, held_count, buttons);
         fflush(stdout);
       }
     }
-    if (!input_server && (!media_server || ft_cpu_setup_server_poll(media_server) != FT_STATUS_DRAINING)) finished = 1;
+    if (!input_server && (!media_server || js_cpu_setup_server_poll(media_server) != JS_STATUS_DRAINING)) finished = 1;
     fill_frame(pixels, sequence);
     /* Held keys tint the top strip; committed text fills a bottom progress bar;
      * the pointer is a white square, red while a button is held. */
@@ -132,21 +132,21 @@ int main(int argc, char **argv) {
         p[0] = buttons ? 0 : 255; p[1] = buttons ? 0 : 255; p[2] = 255;
       }
     }
-    ft_acquired_frame_descriptor desc = {.sequence = sequence,
-      .width = WIDTH, .height = HEIGHT, .stride = STRIDE, .pixel_format = FT_PIXEL_FORMAT_BGRA8_UNORM};
-    uint64_t cursor; ft_status s = ft_cpu_producer_publish(producer, &desc, pixels, STRIDE * HEIGHT, &cursor);
-    if (s != FT_STATUS_OK && s != FT_STATUS_DROPPED) checked(s);
+    js_acquired_frame_descriptor desc = {.sequence = sequence,
+      .width = WIDTH, .height = HEIGHT, .stride = STRIDE, .pixel_format = JS_PIXEL_FORMAT_BGRA8_UNORM};
+    uint64_t cursor; js_status s = js_cpu_producer_publish(producer, &desc, pixels, STRIDE * HEIGHT, &cursor);
+    if (s != JS_STATUS_OK && s != JS_STATUS_DROPPED) checked(s);
     pause_ms(16);
   }
   /* Wait for the worker to flush the actual completion response and finish. */
   unsigned waits = 0;
-  while (input_server && ft_input_server_poll(input_server) == FT_STATUS_EMPTY && waits++ < 3000) pause_ms(1);
-  if (input_server && ft_input_server_poll(input_server) != FT_STATUS_OK) { fprintf(stderr, "input reply drain timeout\n"); return 1; }
-  ft_input_server_destroy(&input_server); checked(ft_input_target_destroy(&target));
-  ft_status setup = media_server ? ft_cpu_setup_server_destroy(&media_server) : FT_STATUS_OK;
-  if (setup != FT_STATUS_OK && setup != FT_STATUS_CANCELLED) checked(setup);
-  ft_status s = FT_STATUS_DRAINING;
-  for (int n = 0; n < 500 && s == FT_STATUS_DRAINING; n++) { s = ft_cpu_producer_destroy(&producer); if (s == FT_STATUS_DRAINING) pause_ms(10); }
+  while (input_server && js_input_server_poll(input_server) == JS_STATUS_EMPTY && waits++ < 3000) pause_ms(1);
+  if (input_server && js_input_server_poll(input_server) != JS_STATUS_OK) { fprintf(stderr, "input reply drain timeout\n"); return 1; }
+  js_input_server_destroy(&input_server); checked(js_input_target_destroy(&target));
+  js_status setup = media_server ? js_cpu_setup_server_destroy(&media_server) : JS_STATUS_OK;
+  if (setup != JS_STATUS_OK && setup != JS_STATUS_CANCELLED) checked(setup);
+  js_status s = JS_STATUS_DRAINING;
+  for (int n = 0; n < 500 && s == JS_STATUS_DRAINING; n++) { s = js_cpu_producer_destroy(&producer); if (s == JS_STATUS_DRAINING) pause_ms(10); }
   checked(s); free(pixels);
   printf("input_source downs=%u repeats=%u releases=%u text_bytes=%zu cleanup=%u held=%u buttons=%u\n",
     downs, repeats, releases, text_bytes, cleanup, held_count, buttons);

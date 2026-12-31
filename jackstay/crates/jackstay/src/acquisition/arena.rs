@@ -468,7 +468,7 @@ impl RemoteConsumerGrant {
 /// resources, claims, consumer notification endpoint, producer notification
 /// endpoint, payload, in that order. Never resend a consumed grant. The Windows setup
 /// channel grants each position its own access (`acquisition::socket`).
-/// The C ABI's `ft_cpu_grant_descriptor` has this layout.
+/// The C ABI's `js_cpu_grant_descriptor` has this layout.
 #[repr(C)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GrantDescriptor {

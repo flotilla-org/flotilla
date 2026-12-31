@@ -47,7 +47,7 @@ prefix(
 
 # The C ABI libraries the optional connectors link, from the tree's jackstay/
 # and cleat/.
-JACKSTAY_HEADERS = ["capture_transfer.h", "jackstay_input.h", "jackstay_affordances.h", "jackstay_audio.h", "jackstay_handshake.h"]
+JACKSTAY_HEADERS = ["jackstay.h", "jackstay_input.h", "jackstay_affordances.h", "jackstay_audio.h", "jackstay_handshake.h"]
 
 prefix(
     name = "jackstay-prefix",

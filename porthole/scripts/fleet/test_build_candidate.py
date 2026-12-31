@@ -16,11 +16,11 @@ class CandidateTests(unittest.TestCase):
     def test_compatibility_reads_abi_and_wire_from_jackstay(self):
         with tempfile.TemporaryDirectory() as temporary:
             jackstay = Path(temporary) / "jackstay"
-            header = jackstay / "crates/jackstay/include/capture_transfer.h"
+            header = jackstay / "crates/jackstay/include/jackstay.h"
             wire = jackstay / "crates/jackstay-net/src/wire.rs"
             header.parent.mkdir(parents=True)
             wire.parent.mkdir(parents=True)
-            header.write_text("#define FT_ABI_VERSION_MAJOR 2\n#define FT_ABI_VERSION_MINOR 5\n")
+            header.write_text("#define JS_ABI_VERSION_MAJOR 2\n#define JS_ABI_VERSION_MINOR 5\n")
             wire.write_text("pub const VERSION: u8 = 7;\n")
             self.assertEqual(candidate.compatibility(jackstay), {
                 "jackstay_c_abi": {"major": 2, "minor": 5}, "jackstay_bridge_wire": 7,

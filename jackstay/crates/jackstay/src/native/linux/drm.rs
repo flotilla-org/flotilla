@@ -22,7 +22,7 @@ pub const DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED: u32 = 1 << 0;
 pub const DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL: u32 = 1 << 0;
 pub const DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT: u32 = 1 << 1;
 pub const DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE: u32 = 1 << 2;
-pub const FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE: u32 = 2;
+pub const JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE: u32 = 2;
 
 mod ffi {
     unsafe extern "C" {
@@ -123,7 +123,7 @@ impl DrmSyncobjTimeline {
 
     pub fn export_handle(&self, sync_id: u64) -> Result<LinuxSyncHandle> {
         Ok(LinuxSyncHandle {
-            sync_kind: FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE,
+            sync_kind: JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE,
             sync_id,
             fd: self.export_fd()?,
         })

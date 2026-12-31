@@ -17,7 +17,7 @@
 #include <unistd.h>
 #endif
 
-#include "capture_transfer.h"
+#include "jackstay.h"
 #include "metal_present.h"
 #include "viewer_input.h"
 #include "viewer_affordances.h"
@@ -83,7 +83,7 @@ typedef struct viewer_options {
 } viewer_options;
 
 static viewer_options parse_options(int argc, char **argv) {
-  viewer_options options = {.input_policy = 1, .affordances = 1, .typing = FT_INPUT_MODE_COOPERATIVE, .audio_latency_ms = 80};
+  viewer_options options = {.input_policy = 1, .affordances = 1, .typing = JS_INPUT_MODE_COOPERATIVE, .audio_latency_ms = 80};
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--scroll-self-test") == 0) {
       options.scroll_self_test = 1;
@@ -120,9 +120,9 @@ static viewer_options parse_options(int argc, char **argv) {
     } else if (strcmp(argv[i], "--typing") == 0) {
       options.typing_set = 1;
       if (++i >= argc) { fprintf(stderr, "--typing requires cooperative|text|physical\n"); options.invalid = 1; return options; }
-      if (!strcmp(argv[i], "cooperative")) options.typing = FT_INPUT_MODE_COOPERATIVE;
-      else if (!strcmp(argv[i], "text")) options.typing = FT_INPUT_MODE_SOURCE_TEXT;
-      else if (!strcmp(argv[i], "physical")) options.typing = FT_INPUT_MODE_PHYSICAL;
+      if (!strcmp(argv[i], "cooperative")) options.typing = JS_INPUT_MODE_COOPERATIVE;
+      else if (!strcmp(argv[i], "text")) options.typing = JS_INPUT_MODE_SOURCE_TEXT;
+      else if (!strcmp(argv[i], "physical")) options.typing = JS_INPUT_MODE_PHYSICAL;
       else { fprintf(stderr, "invalid --typing: %s\n", argv[i]); options.invalid = 1; return options; }
     } else if (strcmp(argv[i], "--source-socket") == 0) {
       if (++i >= argc || !argv[i][0]) { options.invalid = 1; return options; }
@@ -170,7 +170,7 @@ static viewer_options parse_options(int argc, char **argv) {
       options.session_id = argv[i + 1];
       i++;
     } else if (strcmp(argv[i], "--mach-service") == 0) {
-      options.transport_kind = FT_NATIVE_ATTACH_TRANSPORT_MACOS_XPC;
+      options.transport_kind = JS_NATIVE_ATTACH_TRANSPORT_MACOS_XPC;
       options.endpoint = argv[i + 1];
       i++;
     } else if (strcmp(argv[i], "--transport-kind") == 0) {
@@ -266,8 +266,8 @@ static int hold_frame(uint32_t remaining_ms, viewer_input *input, SDL_Window *wi
   return 1;
 }
 
-static int require_ok(ft_status status, const char *operation) {
-  if (status == FT_STATUS_OK) {
+static int require_ok(js_status status, const char *operation) {
+  if (status == JS_STATUS_OK) {
     return 0;
   }
   fprintf(stderr, "%s failed with status %d\n", operation, status);
@@ -276,14 +276,14 @@ static int require_ok(ft_status status, const char *operation) {
 
 #ifdef __APPLE__
 static int run_native(const viewer_options *options) {
-  if (options->endpoint == NULL || options->transport_kind != FT_NATIVE_ATTACH_TRANSPORT_MACOS_XPC) {
+  if (options->endpoint == NULL || options->transport_kind != JS_NATIVE_ATTACH_TRANSPORT_MACOS_XPC) {
     fprintf(stderr, "--native requires a macOS acquisition endpoint (--mach-service <name>)\n");
     return 1;
   }
 
-  ft_macos_acquisition_connection *connection = NULL;
-  ft_acquisition_consumer *consumer = NULL;
-  ft_acquisition_cancellation *cancellation = NULL;
+  js_macos_acquisition_connection *connection = NULL;
+  js_acquisition_consumer *consumer = NULL;
+  js_acquisition_cancellation *cancellation = NULL;
   SDL_Window *window = NULL;
   SDL_MetalView view = NULL;
   mp_presenter *presenter = NULL;
@@ -291,9 +291,9 @@ static int run_native(const viewer_options *options) {
   int sdl_started = 0;
   // Two outstanding frames allow presentation to overlap while keeping the
   // consumer's resource demand explicit and bounded at admission.
-  if (require_ok(ft_acquisition_macos_connect(options->endpoint, options->token, 2,
-                                             &connection, &consumer), "ft_acquisition_macos_connect") ||
-      require_ok(ft_acquisition_cancellation_create(&cancellation), "ft_acquisition_cancellation_create")) {
+  if (require_ok(js_acquisition_macos_connect(options->endpoint, options->token, 2,
+                                             &connection, &consumer), "js_acquisition_macos_connect") ||
+      require_ok(js_acquisition_cancellation_create(&cancellation), "js_acquisition_cancellation_create")) {
     goto cleanup;
   }
   if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -328,23 +328,23 @@ static int run_native(const viewer_options *options) {
 
     // Snapshot before acquisition so publication/release/reconfiguration
     // between the check and wait cannot be lost.
-    ft_acquisition_events before = {0};
-    if (require_ok(ft_acquisition_snapshot(consumer, &before), "ft_acquisition_snapshot")) {
+    js_acquisition_events before = {0};
+    if (require_ok(js_acquisition_snapshot(consumer, &before), "js_acquisition_snapshot")) {
       failed = 1;
       break;
     }
-    ft_acquired_frame *frame = NULL;
-    ft_acquisition_range range = {0};
-    ft_status status = ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, last_cursor, &frame, &range);
-    uint32_t interest = FT_WAIT_DATA;
-    if (status == FT_STATUS_OK) {
+    js_acquired_frame *frame = NULL;
+    js_acquisition_range range = {0};
+    js_status status = js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, last_cursor, &frame, &range);
+    uint32_t interest = JS_WAIT_DATA;
+    if (status == JS_STATUS_OK) {
       if (!hold_frame(options->hold_ms, NULL, window, NULL, 0)) {
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         break;
       }
-      ft_acquired_frame_descriptor descriptor = {0};
-      if (require_ok(ft_acquired_frame_describe(frame, &descriptor), "ft_acquired_frame_describe")) {
-        if (frame != NULL) ft_acquired_frame_release(&frame);
+      js_acquired_frame_descriptor descriptor = {0};
+      if (require_ok(js_acquired_frame_describe(frame, &descriptor), "js_acquired_frame_describe")) {
+        if (frame != NULL) js_acquired_frame_release(&frame);
         failed = 1;
         break;
       }
@@ -358,7 +358,7 @@ static int run_native(const viewer_options *options) {
       if (mp_present(presenter, &frame) != 0) {
         // Presentation failures leave the frame owned here and submit no GPU
         // work. Successful submission transfers it to the completion owner.
-        if (frame != NULL) ft_acquired_frame_release(&frame);
+        if (frame != NULL) js_acquired_frame_release(&frame);
         failed = 1;
         break;
       }
@@ -366,36 +366,36 @@ static int run_native(const viewer_options *options) {
       submitted++;
       continue;
     }
-    if (status == FT_STATUS_CLOSED) break;
-    if (status == FT_STATUS_RECONFIGURATION) {
-      interest = FT_WAIT_ALL;
+    if (status == JS_STATUS_CLOSED) break;
+    if (status == JS_STATUS_RECONFIGURATION) {
+      interest = JS_WAIT_ALL;
       if (!requested_configuration || requested_configuration_epoch != before.reconfiguration_epoch) {
         requested_configuration = 1;
         requested_configuration_epoch = before.reconfiguration_epoch;
-        if (require_ok(ft_acquisition_relinquish_configuration(consumer), "ft_acquisition_relinquish_configuration")) {
+        if (require_ok(js_acquisition_relinquish_configuration(consumer), "js_acquisition_relinquish_configuration")) {
           failed = 1;
           break;
         }
-        status = ft_acquisition_macos_install_configuration(connection, consumer);
-        if (status == FT_STATUS_OK) continue;
-        if (status == FT_STATUS_CLOSED) break;
-        if (status != FT_STATUS_EMPTY && status != FT_STATUS_STALE) {
+        status = js_acquisition_macos_install_configuration(connection, consumer);
+        if (status == JS_STATUS_OK) continue;
+        if (status == JS_STATUS_CLOSED) break;
+        if (status != JS_STATUS_EMPTY && status != JS_STATUS_STALE) {
           fprintf(stderr, "native configuration failed with status %d\n", status);
           failed = 1;
           break;
         }
       }
-    } else if (status == FT_STATUS_HOLDING_LIMIT) {
-      interest = FT_WAIT_CAPACITY;
-    } else if (status != FT_STATUS_EMPTY && status != FT_STATUS_MISS) {
+    } else if (status == JS_STATUS_HOLDING_LIMIT) {
+      interest = JS_WAIT_CAPACITY;
+    } else if (status != JS_STATUS_EMPTY && status != JS_STATUS_MISS) {
       fprintf(stderr, "native acquisition failed with status %d\n", status);
       failed = 1;
       break;
     }
-    ft_acquisition_events after = {0};
-    status = ft_acquisition_wait(consumer, &before, interest, cancellation, 16 * 1000 * 1000, &after);
-    if (status == FT_STATUS_CLOSED || status == FT_STATUS_CANCELLED) break;
-    if (status != FT_STATUS_OK && status != FT_STATUS_TIMEOUT) {
+    js_acquisition_events after = {0};
+    status = js_acquisition_wait(consumer, &before, interest, cancellation, 16 * 1000 * 1000, &after);
+    if (status == JS_STATUS_CLOSED || status == JS_STATUS_CANCELLED) break;
+    if (status != JS_STATUS_OK && status != JS_STATUS_TIMEOUT) {
       fprintf(stderr, "native acquisition wait failed with status %d\n", status);
       failed = 1;
       break;
@@ -416,9 +416,9 @@ cleanup:
   if (view != NULL) SDL_Metal_DestroyView(view);
   if (window != NULL) SDL_DestroyWindow(window);
   if (sdl_started) SDL_Quit();
-  ft_acquisition_cancellation_destroy(&cancellation);
-  ft_acquisition_consumer_destroy(&consumer);
-  ft_acquisition_macos_connection_destroy(&connection);
+  js_acquisition_cancellation_destroy(&cancellation);
+  js_acquisition_consumer_destroy(&consumer);
+  js_acquisition_macos_connection_destroy(&connection);
   return failed ? 1 : 0;
 }
 
@@ -435,21 +435,21 @@ static int run_native(const viewer_options *options) {
  * affordances by policy (0 none, 1 optional, 2 required), and the labelled
  * playback track (optional) when it is offered now or later. On success *local
  * is the media connection, ready for CPU setup. */
-static int select_tracks(ft_local_connection **local, const viewer_options *options, viewer_input *input,
+static int select_tracks(js_local_connection **local, const viewer_options *options, viewer_input *input,
                          viewer_affordances *affordances, viewer_playback *playback) {
-  ft_handshake_offer *offer = NULL;
+  js_handshake_offer *offer = NULL;
   const char *source = NULL;
   uint32_t clock = 0;
-  const ft_track_offer *tracks = NULL;
+  const js_track_offer *tracks = NULL;
   size_t count = 0;
-  if (require_ok(ft_handshake_connect_local(local, &offer), "handshake offer") ||
-      require_ok(ft_handshake_offer_describe(offer, &source, &clock, &tracks, &count), "handshake describe")) return 1;
+  if (require_ok(js_handshake_connect_local(local, &offer), "handshake offer") ||
+      require_ok(js_handshake_offer_describe(offer, &source, &clock, &tracks, &count), "handshake describe")) return 1;
   /* Audio playout and video sync need host-time stamps. */
-  if (playback->label && clock != FT_CLOCK_DOMAIN_HOST_TIME) {
+  if (playback->label && clock != JS_CLOCK_DOMAIN_HOST_TIME) {
     fprintf(stderr, "source clock domain %u is not host time; continuing without audio\n", clock);
     playback->label = NULL;
   }
-  ft_track_selection selection[4];
+  js_track_selection selection[4];
   size_t selected = 0, audio = SIZE_MAX;
   int have_input = 0, have_affordances = 0;
   for (size_t i = 0; i < count && selected < 4; i++) {
@@ -457,37 +457,37 @@ static int select_tracks(ft_local_connection **local, const viewer_options *opti
       audio = selected;
       playback->track = tracks[i].id;
       playback->descriptor = tracks[i].audio;
-      selection[selected++] = (ft_track_selection){tracks[i].id, 0, 0};
+      selection[selected++] = (js_track_selection){tracks[i].id, 0, 0};
       continue;
     }
-    uint32_t policy = !strcmp(tracks[i].kind, FT_TRACK_KIND_VIDEO) ? 2
-        : !strcmp(tracks[i].kind, FT_TRACK_KIND_INPUT) && !have_input++ ? options->input_policy
-        : !strcmp(tracks[i].kind, FT_TRACK_KIND_AFFORDANCES) && !have_affordances++ ? options->affordances : 0;
-    if (policy) selection[selected++] = (ft_track_selection){tracks[i].id, policy == 2, !strcmp(tracks[i].kind, FT_TRACK_KIND_INPUT)};
+    uint32_t policy = !strcmp(tracks[i].kind, JS_TRACK_KIND_VIDEO) ? 2
+        : !strcmp(tracks[i].kind, JS_TRACK_KIND_INPUT) && !have_input++ ? options->input_policy
+        : !strcmp(tracks[i].kind, JS_TRACK_KIND_AFFORDANCES) && !have_affordances++ ? options->affordances : 0;
+    if (policy) selection[selected++] = (js_track_selection){tracks[i].id, policy == 2, !strcmp(tracks[i].kind, JS_TRACK_KIND_INPUT)};
   }
   const char *missing = options->input_policy == 2 && !have_input ? "input"
       : options->affordances == 2 && !have_affordances ? "affordances" : NULL;
   if (missing) {
     fprintf(stderr, "required %s not offered by source %s\n", missing, source);
-    ft_handshake_offer_destroy(&offer); return 1;
+    js_handshake_offer_destroy(&offer); return 1;
   }
-  ft_track_admission admissions[4];
-  ft_playback_ring *rings[4] = {NULL};
-  ft_status input_status;
-  ft_status status = ft_handshake_select(&offer, selection, selected, options->input_policy ? options->typing : 0,
+  js_track_admission admissions[4];
+  js_playback_ring *rings[4] = {NULL};
+  js_status input_status;
+  js_status status = js_handshake_select(&offer, selection, selected, options->input_policy ? options->typing : 0,
       admissions, local, &input->client, &input_status, &affordances->host, rings, NULL,
       playback->label ? &playback->tracks : NULL);
-  if (status != FT_STATUS_OK) {
+  if (status != JS_STATUS_OK) {
     fprintf(stderr, "handshake selection failed: status=%d%s\n", status,
             options->affordances == 2 ? "; required affordances must be admitted" : "");
     return 1;
   }
   for (size_t i = 0; i < selected; i++)
-    if (admissions[i].result != FT_TRACK_ADMITTED) fprintf(stderr, "track %" PRIu64 " refused: %u; continuing\n", admissions[i].id, admissions[i].result);
+    if (admissions[i].result != JS_TRACK_ADMITTED) fprintf(stderr, "track %" PRIu64 " refused: %u; continuing\n", admissions[i].id, admissions[i].result);
   if (audio != SIZE_MAX) playback->ring = rings[audio];
   if (input->client) {
     uint64_t controller, epoch;
-    if (require_ok(ft_input_client_describe(input->client, &input->config, &controller, &epoch), "input describe")) return 1;
+    if (require_ok(js_input_client_describe(input->client, &input->config, &controller, &epoch), "input describe")) return 1;
   } else if (options->input_policy) fprintf(stderr, "source input unavailable: %d; continuing observation\n", input_status);
   if (options->affordances && !affordances->host) fprintf(stderr, "source affordances unavailable; continuing media\n");
   return 0;
@@ -495,8 +495,8 @@ static int select_tracks(ft_local_connection **local, const viewer_options *opti
 
 /* Generic CPU setup belongs to the connecting process. Selection and desktop
  * authorization, when needed, remain with the host that supplies this path. */
-static int connect_cpu_socket(const char *path, ft_cpu_acquisition_connection **connection,
-                              ft_acquisition_consumer **consumer, const viewer_options *options, viewer_input *input, viewer_affordances *affordances,
+static int connect_cpu_socket(const char *path, js_cpu_acquisition_connection **connection,
+                              js_acquisition_consumer **consumer, const viewer_options *options, viewer_input *input, viewer_affordances *affordances,
                               viewer_playback *playback) {
   struct sockaddr_un address = {0};
   address.sun_family = AF_UNIX;
@@ -531,14 +531,14 @@ static int connect_cpu_socket(const char *path, ft_cpu_acquisition_connection **
 #endif
   if (uid != geteuid()) { fprintf(stderr, "CPU socket peer is not the current user\n"); goto cleanup; }
   if (options->source_socket) {
-    ft_local_connection *local = NULL;
-    int selected = require_ok(ft_local_connection_adopt(&fd, &local), "adopt source socket") ||
+    js_local_connection *local = NULL;
+    int selected = require_ok(js_local_connection_adopt(&fd, &local), "adopt source socket") ||
         select_tracks(&local, options, input, affordances, playback) ||
-        require_ok(ft_acquisition_cpu_connection_create_local(&local, connection), "CPU local setup");
-    ft_local_connection_destroy(&local);
-    if (selected || require_ok(ft_acquisition_cpu_attach(*connection, 1, consumer), "ft_acquisition_cpu_attach")) goto cleanup;
-  } else if (require_ok(ft_acquisition_cpu_connection_create(&fd, connection), "ft_acquisition_cpu_connection_create") ||
-      require_ok(ft_acquisition_cpu_attach(*connection, 1, consumer), "ft_acquisition_cpu_attach")) goto cleanup;
+        require_ok(js_acquisition_cpu_connection_create_local(&local, connection), "CPU local setup");
+    js_local_connection_destroy(&local);
+    if (selected || require_ok(js_acquisition_cpu_attach(*connection, 1, consumer), "js_acquisition_cpu_attach")) goto cleanup;
+  } else if (require_ok(js_acquisition_cpu_connection_create(&fd, connection), "js_acquisition_cpu_connection_create") ||
+      require_ok(js_acquisition_cpu_attach(*connection, 1, consumer), "js_acquisition_cpu_attach")) goto cleanup;
   failed = 0;
 cleanup:
   if (fd >= 0) close(fd);
@@ -546,21 +546,21 @@ cleanup:
 }
 
 static int run_cpu(const viewer_options *options) {
-  ft_synthetic_session synthetic = {0};
+  js_synthetic_session synthetic = {0};
   const char *session_id = options->session_id;
   if (options->porthole_socket != NULL && session_id == NULL) {
-    if (require_ok(ft_create_synthetic_session(options->porthole_socket, &synthetic), "ft_create_synthetic_session")) return 1;
+    if (require_ok(js_create_synthetic_session(options->porthole_socket, &synthetic), "js_create_synthetic_session")) return 1;
     session_id = synthetic.session_id;
   }
   viewer_input input = {.mode = options->typing};
   viewer_affordances affordances = {.input = &input};
   viewer_playback playback = {.label = options->audio, .latency_ns = options->audio_latency_ms * UINT64_C(1000000), .muted = options->mute};
   int navigation_test_stage = 0;
-  ft_cpu_acquisition_connection *connection = NULL;
-  ft_cpu_producer *producer = NULL;
+  js_cpu_acquisition_connection *connection = NULL;
+  js_cpu_producer *producer = NULL;
   uint8_t *pixels = NULL;
-  ft_acquisition_consumer *consumer = NULL;
-  ft_acquisition_cancellation *cancellation = NULL;
+  js_acquisition_consumer *consumer = NULL;
+  js_acquisition_cancellation *cancellation = NULL;
   uint64_t track = 0, acquired = 0, requested_epoch = 0, shown = 0;
   int failed = 1, sdl_started = 0, running = 1, requested_configuration = 0, lapped = 0;
   uint32_t width = 0, height = 0, format = 0;
@@ -568,34 +568,34 @@ static int run_cpu(const viewer_options *options) {
   SDL_Renderer *renderer = NULL;
   SDL_Texture *texture = NULL;
   if (options->source_endpoint) {
-    ft_local_connection *local = NULL;
-    ft_local_endpoint endpoint = {options->session_scope ? FT_ENDPOINT_SCOPE_SESSION : FT_ENDPOINT_SCOPE_USER,
-                                  FT_ENDPOINT_TRANSPORT_LOCAL_STREAM, options->source_endpoint};
-    ft_status setup = ft_local_connect(&endpoint, &local);
+    js_local_connection *local = NULL;
+    js_local_endpoint endpoint = {options->session_scope ? JS_ENDPOINT_SCOPE_SESSION : JS_ENDPOINT_SCOPE_USER,
+                                  JS_ENDPOINT_TRANSPORT_LOCAL_STREAM, options->source_endpoint};
+    js_status setup = js_local_connect(&endpoint, &local);
     if (require_ok(setup, "source endpoint connect") || select_tracks(&local, options, &input, &affordances, &playback)) {
-      ft_local_connection_destroy(&local); goto cleanup;
+      js_local_connection_destroy(&local); goto cleanup;
     }
-    setup = ft_acquisition_cpu_connection_create_local(&local, &connection);
-    ft_local_connection_destroy(&local);
-    if (require_ok(setup, "CPU local setup") || require_ok(ft_acquisition_cpu_attach(connection, 1, &consumer), "CPU attach")) goto cleanup;
+    setup = js_acquisition_cpu_connection_create_local(&local, &connection);
+    js_local_connection_destroy(&local);
+    if (require_ok(setup, "CPU local setup") || require_ok(js_acquisition_cpu_attach(connection, 1, &consumer), "CPU attach")) goto cleanup;
   } else if (options->cpu_socket != NULL || options->source_socket != NULL) {
     if (connect_cpu_socket(options->source_socket ? options->source_socket : options->cpu_socket, &connection, &consumer, options, &input, &affordances, &playback)) goto cleanup;
   } else if (options->porthole_socket != NULL) {
-    if (require_ok(ft_acquisition_cpu_connect_session(options->porthole_socket, session_id,
+    if (require_ok(js_acquisition_cpu_connect_session(options->porthole_socket, session_id,
                       options->token != NULL ? options->token : getenv("PORTHOLE_AGENT_TOKEN"), 2,
-                      &connection, &consumer, &track), "ft_acquisition_cpu_connect_session")) goto cleanup;
+                      &connection, &consumer, &track), "js_acquisition_cpu_connect_session")) goto cleanup;
   } else {
-    ft_cpu_producer_config config = {
+    js_cpu_producer_config config = {
       .resource_capacity = 6, .retained_history = 2, .producer_reserve = 1,
       .max_incarnations = 2, .payload_capacity = STRIDE * HEIGHT,
       .memory_budget = 8 * 1024 * 1024, .drain_timeout_ns = 5 * UINT64_C(1000000000),
     };
-    if (require_ok(ft_cpu_producer_create(&config, &producer), "ft_cpu_producer_create") ||
-        require_ok(ft_cpu_producer_attach(producer, 2, &consumer), "ft_cpu_producer_attach")) goto cleanup;
+    if (require_ok(js_cpu_producer_create(&config, &producer), "js_cpu_producer_create") ||
+        require_ok(js_cpu_producer_attach(producer, 2, &consumer), "js_cpu_producer_attach")) goto cleanup;
     pixels = malloc((size_t)STRIDE * HEIGHT);
     if (pixels == NULL) { fprintf(stderr, "synthetic pixel allocation failed\n"); goto cleanup; }
   }
-  if (require_ok(ft_acquisition_cancellation_create(&cancellation), "ft_acquisition_cancellation_create")) goto cleanup;
+  if (require_ok(js_acquisition_cancellation_create(&cancellation), "js_acquisition_cancellation_create")) goto cleanup;
   if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL init: %s\n", SDL_GetError()); goto cleanup; }
   sdl_started = 1;
   window = SDL_CreateWindow("capture-viewer-sdl", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
@@ -606,7 +606,7 @@ static int run_cpu(const viewer_options *options) {
   if (renderer == NULL) { fprintf(stderr, "SDL setup: %s\n", SDL_GetError()); goto cleanup; }
   if (playback.ring) viewer_playback_start(&playback);
   if (options->input_socket && viewer_input_open(&input, options->input_socket) != 0) { fprintf(stderr, "input connection failed\n"); goto cleanup; }
-  if (input.client && input.mode != FT_INPUT_MODE_PHYSICAL) SDL_StartTextInput();
+  if (input.client && input.mode != JS_INPUT_MODE_PHYSICAL) SDL_StartTextInput();
   input.renderer = renderer;
   viewer_affordances_cursor_init(&affordances);
   affordances.window = window; affordances.renderer = renderer;
@@ -635,41 +635,41 @@ static int run_cpu(const viewer_options *options) {
     uint64_t published_cursor = 0;
     if (producer != NULL) {
       fill_frame(pixels, acquired + 1);
-      ft_acquired_frame_descriptor descriptor = {
+      js_acquired_frame_descriptor descriptor = {
         .sequence = acquired + 1,
-        .width = WIDTH, .height = HEIGHT, .stride = STRIDE, .pixel_format = FT_PIXEL_FORMAT_BGRA8_UNORM,
+        .width = WIDTH, .height = HEIGHT, .stride = STRIDE, .pixel_format = JS_PIXEL_FORMAT_BGRA8_UNORM,
       };
-      ft_status publication = ft_cpu_producer_publish(producer, &descriptor, pixels, (size_t)STRIDE * HEIGHT, &published_cursor);
-      if (publication != FT_STATUS_OK && publication != FT_STATUS_DROPPED) {
+      js_status publication = js_cpu_producer_publish(producer, &descriptor, pixels, (size_t)STRIDE * HEIGHT, &published_cursor);
+      if (publication != JS_STATUS_OK && publication != JS_STATUS_DROPPED) {
         fprintf(stderr, "CPU publication: %d\n", publication); failed = 1; break;
       }
     }
-    ft_acquisition_events before = {0};
-    if (require_ok(ft_acquisition_snapshot(consumer, &before), "ft_acquisition_snapshot")) { failed = 1; break; }
-    ft_acquired_frame *frame = NULL;
-    ft_acquisition_range range = {0};
+    js_acquisition_events before = {0};
+    if (require_ok(js_acquisition_snapshot(consumer, &before), "js_acquisition_snapshot")) { failed = 1; break; }
+    js_acquired_frame *frame = NULL;
+    js_acquisition_range range = {0};
     // Repeated presentations may acquire the same latest frame. This also
     // supports the daemon's static synthetic session with a bounded frame count.
     // With audio, frames are presented in order, each when due on its clock.
     // That needs the producer to retain the latency target's worth of frames:
     // after a gap, the oldest retained frame shows at once.
     int64_t clock = viewer_playback_clock(&playback);
-    ft_status status = clock == INT64_MIN ? ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &frame, &range)
-                                          : ft_acquisition_acquire(consumer, FT_ACQUIRE_NEXT, shown, &frame, &range);
-    if (status == FT_STATUS_GAP) { shown = range.last; lapped = 1; continue; }
-    uint32_t interest = FT_WAIT_DATA;
-    if (status == FT_STATUS_OK) {
-      ft_acquired_frame_descriptor desc = {0};
+    js_status status = clock == INT64_MIN ? js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &frame, &range)
+                                          : js_acquisition_acquire(consumer, JS_ACQUIRE_NEXT, shown, &frame, &range);
+    if (status == JS_STATUS_GAP) { shown = range.last; lapped = 1; continue; }
+    uint32_t interest = JS_WAIT_DATA;
+    if (status == JS_STATUS_OK) {
+      js_acquired_frame_descriptor desc = {0};
       const uint8_t *bytes = NULL;
       size_t len = 0;
-      if (require_ok(ft_acquired_frame_describe(frame, &desc), "ft_acquired_frame_describe") ||
-          require_ok(ft_acquired_frame_bytes(frame, &bytes, &len), "ft_acquired_frame_bytes")) {
-        ft_acquired_frame_release(&frame); failed = 1; break;
+      if (require_ok(js_acquired_frame_describe(frame, &desc), "js_acquired_frame_describe") ||
+          require_ok(js_acquired_frame_bytes(frame, &bytes, &len), "js_acquired_frame_bytes")) {
+        js_acquired_frame_release(&frame); failed = 1; break;
       }
       /* Not yet due (within a second, against a bad stamp): show it later. */
       int64_t early = clock == INT64_MIN || lapped ? 0 : (int64_t)(desc.timestamp_ns - host_time_ns()) - clock;
       if (early > 0 && early < 1000000000) {
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         SDL_Delay(early < 16000000 ? (uint32_t)(early / 1000000) + 1 : 16);
         continue;
       }
@@ -679,7 +679,7 @@ static int run_cpu(const viewer_options *options) {
         uint8_t *before_hold = malloc(len);
         if (before_hold == NULL) {
           fprintf(stderr, "held-frame validation allocation failed\n");
-          ft_acquired_frame_release(&frame); failed = 1; break;
+          js_acquired_frame_release(&frame); failed = 1; break;
         }
         memcpy(before_hold, bytes, len);
         int continuing = hold_frame(options->hold_ms, &input, window, &affordances, options->log_affordances);
@@ -688,7 +688,7 @@ static int run_cpu(const viewer_options *options) {
         if (!unchanged || continuing <= 0) {
           if (continuing < 0) failed = 1;
           if (!unchanged) { fprintf(stderr, "acquired CPU pixels changed while held\n"); failed = 1; }
-          ft_acquired_frame_release(&frame);
+          js_acquired_frame_release(&frame);
           break;
         }
       }
@@ -696,17 +696,17 @@ static int run_cpu(const viewer_options *options) {
           (desc.cursor != published_cursor || desc.sequence != acquired + 1 ||
            len != (size_t)STRIDE * HEIGHT || memcmp(bytes, pixels, len) != 0)) {
         fprintf(stderr, "synthetic acquisition payload/sequence mismatch\n");
-        ft_acquired_frame_release(&frame); failed = 1; break;
+        js_acquired_frame_release(&frame); failed = 1; break;
       }
-      uint32_t pixel_format = desc.pixel_format == FT_PIXEL_FORMAT_BGRA8_UNORM ? SDL_PIXELFORMAT_BGRA32 :
-                              desc.pixel_format == FT_PIXEL_FORMAT_RGBA8_UNORM ? SDL_PIXELFORMAT_RGBA32 : 0;
+      uint32_t pixel_format = desc.pixel_format == JS_PIXEL_FORMAT_BGRA8_UNORM ? SDL_PIXELFORMAT_BGRA32 :
+                              desc.pixel_format == JS_PIXEL_FORMAT_RGBA8_UNORM ? SDL_PIXELFORMAT_RGBA32 : 0;
       if (!pixel_format || !desc.width || !desc.height || desc.width > INT_MAX || desc.height > INT_MAX ||
           desc.stride > INT_MAX || (uint64_t)desc.width * 4 > desc.stride || (uint64_t)desc.stride * desc.height != len) {
-        fprintf(stderr, "invalid CPU frame layout\n"); ft_acquired_frame_release(&frame); failed = 1; break;
+        fprintf(stderr, "invalid CPU frame layout\n"); js_acquired_frame_release(&frame); failed = 1; break;
       }
       if (desc.width != width || desc.height != height || format != pixel_format) {
         SDL_Texture *replacement = SDL_CreateTexture(renderer, pixel_format, SDL_TEXTUREACCESS_STREAMING, (int)desc.width, (int)desc.height);
-        if (!replacement) { fprintf(stderr, "SDL texture: %s\n", SDL_GetError()); ft_acquired_frame_release(&frame); failed = 1; break; }
+        if (!replacement) { fprintf(stderr, "SDL texture: %s\n", SDL_GetError()); js_acquired_frame_release(&frame); failed = 1; break; }
         SDL_DestroyTexture(texture); texture = replacement;
         width = desc.width; height = desc.height; format = pixel_format;
         if (options->log_affordances) fprintf(stderr, "source frame=%ux%u\n", width, height);
@@ -719,7 +719,7 @@ static int run_cpu(const viewer_options *options) {
       int updated = SDL_UpdateTexture(texture, NULL, bytes, (int)desc.stride);
       // SDL_UpdateTexture copies the CPU bytes. Subsequent rendering uses SDL's
       // texture, so no submitted GPU work retains this acquisition mapping.
-      if (require_ok(ft_acquired_frame_release(&frame), "ft_acquired_frame_release") || updated != 0 ||
+      if (require_ok(js_acquired_frame_release(&frame), "js_acquired_frame_release") || updated != 0 ||
           SDL_RenderClear(renderer) != 0 || SDL_RenderCopy(renderer, texture, NULL, &fit) != 0) {
         fprintf(stderr, "SDL render: %s\n", SDL_GetError()); failed = 1; break;
       }
@@ -735,27 +735,27 @@ static int run_cpu(const viewer_options *options) {
       if (clock == INT64_MIN) SDL_Delay(16);
       continue;
     }
-    if (status == FT_STATUS_CLOSED) break;
-    if (status == FT_STATUS_RECONFIGURATION) {
-      interest = FT_WAIT_ALL;
+    if (status == JS_STATUS_CLOSED) break;
+    if (status == JS_STATUS_RECONFIGURATION) {
+      interest = JS_WAIT_ALL;
       if (!requested_configuration || requested_epoch != before.reconfiguration_epoch) {
         requested_configuration = 1; requested_epoch = before.reconfiguration_epoch;
-        if (require_ok(ft_acquisition_relinquish_configuration(consumer), "ft_acquisition_relinquish_configuration")) { failed = 1; break; }
-        status = producer != NULL ? ft_cpu_producer_configure_consumer(producer, consumer) :
-                                   ft_acquisition_cpu_install_configuration(connection, consumer);
-        if (status == FT_STATUS_OK) continue;
-        if (status == FT_STATUS_CLOSED) break;
-        if (status != FT_STATUS_EMPTY && status != FT_STATUS_STALE) { fprintf(stderr, "CPU configuration: %d\n", status); failed = 1; break; }
+        if (require_ok(js_acquisition_relinquish_configuration(consumer), "js_acquisition_relinquish_configuration")) { failed = 1; break; }
+        status = producer != NULL ? js_cpu_producer_configure_consumer(producer, consumer) :
+                                   js_acquisition_cpu_install_configuration(connection, consumer);
+        if (status == JS_STATUS_OK) continue;
+        if (status == JS_STATUS_CLOSED) break;
+        if (status != JS_STATUS_EMPTY && status != JS_STATUS_STALE) { fprintf(stderr, "CPU configuration: %d\n", status); failed = 1; break; }
       }
-    } else if (status == FT_STATUS_HOLDING_LIMIT) {
-      interest = FT_WAIT_CAPACITY;
-    } else if (status != FT_STATUS_EMPTY && status != FT_STATUS_MISS) {
+    } else if (status == JS_STATUS_HOLDING_LIMIT) {
+      interest = JS_WAIT_CAPACITY;
+    } else if (status != JS_STATUS_EMPTY && status != JS_STATUS_MISS) {
       fprintf(stderr, "CPU acquisition: %d\n", status); failed = 1; break;
     }
-    ft_acquisition_events after = {0};
-    status = ft_acquisition_wait(consumer, &before, interest, cancellation, 16 * 1000 * 1000, &after);
-    if (status == FT_STATUS_CLOSED || status == FT_STATUS_CANCELLED) break;
-    if (status != FT_STATUS_OK && status != FT_STATUS_TIMEOUT) { fprintf(stderr, "CPU wait: %d\n", status); failed = 1; break; }
+    js_acquisition_events after = {0};
+    status = js_acquisition_wait(consumer, &before, interest, cancellation, 16 * 1000 * 1000, &after);
+    if (status == JS_STATUS_CLOSED || status == JS_STATUS_CANCELLED) break;
+    if (status != JS_STATUS_OK && status != JS_STATUS_TIMEOUT) { fprintf(stderr, "CPU wait: %d\n", status); failed = 1; break; }
   }
   if (options->max_frames > 0 && acquired != (uint64_t)options->max_frames) failed = 1;
   printf("acquired_frames=%" PRIu64 "\n", acquired);
@@ -767,11 +767,11 @@ cleanup:
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
   if (sdl_started) SDL_Quit();
-  ft_acquisition_cancellation_destroy(&cancellation);
-  ft_acquisition_consumer_destroy(&consumer);
-  ft_acquisition_cpu_connection_destroy(&connection);
+  js_acquisition_cancellation_destroy(&cancellation);
+  js_acquisition_consumer_destroy(&consumer);
+  js_acquisition_cpu_connection_destroy(&connection);
   free(pixels);
-  if (require_ok(ft_cpu_producer_destroy(&producer), "ft_cpu_producer_destroy")) failed = 1;
+  if (require_ok(js_cpu_producer_destroy(&producer), "js_cpu_producer_destroy")) failed = 1;
   return failed ? 1 : 0;
 }
 #else
@@ -783,7 +783,7 @@ static int run_cpu(const viewer_options *options) {
 #endif
 
 int main(int argc, char **argv) {
-  if (ft_abi_version() != FT_ABI_VERSION) {
+  if (js_abi_version() != JS_ABI_VERSION) {
     fprintf(stderr, "Jackstay ABI mismatch: rebuild the viewer and library together\n");
     return 1;
   }

@@ -9,25 +9,25 @@ static void executor_step(Uint32 ms);
 #include <stdlib.h>
 static void check_line(int value, int line) { if (!value) { fprintf(stderr, "input close contract failed at line %d\n", line); exit(1); } }
 #define check(value) check_line((value), __LINE__)
-static ft_input_target *target;
+static js_input_target *target;
 static int stalled_steps; /* steps before the executor resumes; negative: never */
 static unsigned downs, texts, motions, cleanups;
 static void execute(void) {
-  ft_input_work *work = NULL;
-  while (ft_input_target_next(target, &work) == FT_STATUS_OK) {
-    ft_input_operation op; check(ft_input_work_describe(work, &op) == FT_STATUS_OK);
-    uint32_t outcome = FT_INPUT_EXECUTED;
+  js_input_work *work = NULL;
+  while (js_input_target_next(target, &work) == JS_STATUS_OK) {
+    js_input_operation op; check(js_input_work_describe(work, &op) == JS_STATUS_OK);
+    uint32_t outcome = JS_INPUT_EXECUTED;
     switch (op.event.kind) {
-      case FT_INPUT_KEY:
-        if (!strcmp(op.event.key, "Escape")) outcome = FT_INPUT_UNSUPPORTED;
-        else if (op.event.action == FT_INPUT_DOWN) downs++;
+      case JS_INPUT_KEY:
+        if (!strcmp(op.event.key, "Escape")) outcome = JS_INPUT_UNSUPPORTED;
+        else if (op.event.action == JS_INPUT_DOWN) downs++;
         break;
-      case FT_INPUT_TEXT: texts++; break;
-      case FT_INPUT_MOTION: motions++; break;
-      case FT_INPUT_CLEANUP: cleanups++; break;
+      case JS_INPUT_TEXT: texts++; break;
+      case JS_INPUT_MOTION: motions++; break;
+      case JS_INPUT_CLEANUP: cleanups++; break;
       default: check(0);
     }
-    check(ft_input_work_complete(&work, outcome) == FT_STATUS_OK);
+    check(js_input_work_complete(&work, outcome) == JS_STATUS_OK);
   }
 }
 static void executor_step(Uint32 ms) {
@@ -41,17 +41,17 @@ static void key(viewer_input *input, SDL_Window *window, SDL_Scancode code) {
 }
 enum { DELIVERED, FOCUS_LOST, STOPPED, SOURCE_CLOSED };
 static void close_with_input(SDL_Window *window, int scenario) {
-  ft_input_config config; ft_input_config_default(&config);
+  js_input_config config; js_input_config_default(&config);
   config.geometry.width = 100; config.geometry.height = 50;
-  check(ft_input_target_create(&config, &target) == FT_STATUS_OK);
+  check(js_input_target_create(&config, &target) == JS_STATUS_OK);
   int sockets[2]; check(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
   int32_t source = sockets[0], client = sockets[1];
-  ft_input_server *server = NULL;
-  check(ft_input_target_serve(target, &source, &server) == FT_STATUS_OK);
-  viewer_input input = {.mode = FT_INPUT_MODE_COOPERATIVE};
-  check(ft_input_client_connect(&client, input.mode, &input.client) == FT_STATUS_OK);
+  js_input_server *server = NULL;
+  check(js_input_target_serve(target, &source, &server) == JS_STATUS_OK);
+  viewer_input input = {.mode = JS_INPUT_MODE_COOPERATIVE};
+  check(js_input_client_connect(&client, input.mode, &input.client) == JS_STATUS_OK);
   uint64_t controller, epoch;
-  check(ft_input_client_describe(input.client, &input.config, &controller, &epoch) == FT_STATUS_OK);
+  check(js_input_client_describe(input.client, &input.config, &controller, &epoch) == JS_STATUS_OK);
   downs = texts = motions = cleanups = 0;
   stalled_steps = scenario == STOPPED ? -1 : 50;
   SDL_Event text = {.text = {.type = SDL_TEXTINPUT, .text = "typed"}};
@@ -71,7 +71,7 @@ static void close_with_input(SDL_Window *window, int scenario) {
   }
   if (scenario == SOURCE_CLOSED) {
     /* The source ends the session before the viewer closes it. */
-    ft_input_server_destroy(&server);
+    js_input_server_destroy(&server);
   }
   Uint32 start = SDL_GetTicks();
   int failed = viewer_input_close(&input);
@@ -83,9 +83,9 @@ static void close_with_input(SDL_Window *window, int scenario) {
   if (scenario == STOPPED) check(failed && !texts && !downs && !motions && !cleanups);
   /* No outcome can arrive any more, so the viewer reports that and does not use up its limit. */
   if (scenario == SOURCE_CLOSED) check(failed && SDL_GetTicks() - start < 3000);
-  ft_input_server_destroy(&server);
+  js_input_server_destroy(&server);
   execute();
-  check(ft_input_target_destroy(&target) == FT_STATUS_OK);
+  check(js_input_target_destroy(&target) == JS_STATUS_OK);
 }
 int main(void) {
   check(SDL_Init(SDL_INIT_VIDEO) == 0);

@@ -8,8 +8,8 @@ use jackstay::{
     ffi_acquisition::{producer::*, *},
 };
 
-fn config(payload_capacity: u64, memory_budget: u64) -> FtCpuProducerConfig {
-    FtCpuProducerConfig {
+fn config(payload_capacity: u64, memory_budget: u64) -> JsCpuProducerConfig {
+    JsCpuProducerConfig {
         resource_capacity: 6,
         retained_history: 2,
         producer_reserve: 1,
@@ -20,17 +20,17 @@ fn config(payload_capacity: u64, memory_budget: u64) -> FtCpuProducerConfig {
     }
 }
 
-unsafe fn publish(producer: *mut FtCpuProducer, bytes: &[u8]) -> FtStatus {
+unsafe fn publish(producer: *mut JsCpuProducer, bytes: &[u8]) -> JsStatus {
     let descriptor = FrameDescriptor {
         width: (bytes.len() / 4) as u32,
         height: 1,
         stride: bytes.len() as u32,
-        pixel_format: FT_PIXEL_FORMAT_BGRA8_UNORM,
+        pixel_format: JS_PIXEL_FORMAT_BGRA8_UNORM,
         ..Default::default()
     };
     let mut cursor = 0;
     // SAFETY: caller owns producer; descriptor and byte/output buffers are live.
-    unsafe { ft_cpu_producer_publish(producer, &descriptor, bytes.as_ptr(), bytes.len(), &mut cursor) }
+    unsafe { js_cpu_producer_publish(producer, &descriptor, bytes.as_ptr(), bytes.len(), &mut cursor) }
 }
 
 #[test]
@@ -40,54 +40,54 @@ fn c_producer_reserves_duplicate_holds_and_refuses_destruction_until_frames_reti
     unsafe {
         let mut producer = ptr::null_mut();
         let mut consumer = ptr::null_mut();
-        assert_eq!(ft_cpu_producer_create(&config(4, 1024 * 1024), &mut producer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_attach(producer, 4, &mut consumer), FT_STATUS_CAPACITY);
+        assert_eq!(js_cpu_producer_create(&config(4, 1024 * 1024), &mut producer), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_attach(producer, 4, &mut consumer), JS_STATUS_CAPACITY);
         assert!(consumer.is_null());
-        assert_eq!(ft_cpu_producer_attach(producer, 2, &mut consumer), FT_STATUS_OK);
-        assert_eq!(publish(producer, b"held"), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_attach(producer, 2, &mut consumer), JS_STATUS_OK);
+        assert_eq!(publish(producer, b"held"), JS_STATUS_OK);
         let mut first = ptr::null_mut();
         let mut second = ptr::null_mut();
         let mut spare = ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
+        let mut range = JsAcquisitionRange::default();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut first, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut first, &mut range),
+            JS_STATUS_OK
         );
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut second, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut second, &mut range),
+            JS_STATUS_OK
         );
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut spare, &mut range),
-            FT_STATUS_HOLDING_LIMIT
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut spare, &mut range),
+            JS_STATUS_HOLDING_LIMIT
         );
         for _ in 0..100 {
-            assert_eq!(publish(producer, b"next"), FT_STATUS_OK);
+            assert_eq!(publish(producer, b"next"), JS_STATUS_OK);
         }
-        assert_eq!(ft_acquired_frame_release(&mut first), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_release(&mut first), JS_STATUS_OK);
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut spare, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut spare, &mut range),
+            JS_STATUS_OK
         );
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_DRAINING);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_DRAINING);
         assert!(!producer.is_null());
         let mut rejected = ptr::null_mut();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut rejected, &mut range),
-            FT_STATUS_CLOSED
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut rejected, &mut range),
+            JS_STATUS_CLOSED
         );
-        assert_eq!(publish(producer, b"late"), FT_STATUS_CLOSED);
-        ft_acquisition_consumer_destroy(&mut consumer);
+        assert_eq!(publish(producer, b"late"), JS_STATUS_CLOSED);
+        js_acquisition_consumer_destroy(&mut consumer);
         let mut bytes = ptr::null();
         let mut len = 0;
-        assert_eq!(ft_acquired_frame_bytes(second, &mut bytes, &mut len), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_bytes(second, &mut bytes, &mut len), JS_STATUS_OK);
         assert_eq!(std::slice::from_raw_parts(bytes, len), b"held");
-        assert_eq!(ft_acquired_frame_release(&mut spare), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_DRAINING);
-        assert_eq!(ft_acquired_frame_release(&mut second), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_release(&mut spare), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_DRAINING);
+        assert_eq!(js_acquired_frame_release(&mut second), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_OK);
         assert!(producer.is_null());
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_OK);
     }
 }
 
@@ -97,43 +97,43 @@ fn c_producer_reports_a_capacity_pause_and_resumes_after_the_old_frame_retires()
     unsafe {
         let mut producer = ptr::null_mut();
         let mut consumer = ptr::null_mut();
-        assert_eq!(ft_cpu_producer_create(&config(32 * 1024, 512 * 1024), &mut producer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_attach(producer, 1, &mut consumer), FT_STATUS_OK);
-        assert_eq!(publish(producer, b"held"), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_create(&config(32 * 1024, 512 * 1024), &mut producer), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_attach(producer, 1, &mut consumer), JS_STATUS_OK);
+        assert_eq!(publish(producer, b"held"), JS_STATUS_OK);
         let mut old = ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
+        let mut range = JsAcquisitionRange::default();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut old, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut old, &mut range),
+            JS_STATUS_OK
         );
-        let mut transition = FtCpuReconfiguration::default();
+        let mut transition = JsCpuReconfiguration::default();
         assert_eq!(
-            ft_cpu_producer_reconfigure(producer, 64 * 1024, &mut transition),
-            FT_STATUS_PAUSED_CAPACITY
+            js_cpu_producer_reconfigure(producer, 64 * 1024, &mut transition),
+            JS_STATUS_PAUSED_CAPACITY
         );
         assert!(transition.requested_bytes > transition.available_bytes);
-        assert_eq!(publish(producer, b"drop"), FT_STATUS_DROPPED);
-        assert_eq!(ft_acquisition_relinquish_configuration(consumer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_configure_consumer(producer, consumer), FT_STATUS_EMPTY);
-        assert_eq!(ft_cpu_producer_advance(producer, &mut transition), FT_STATUS_PAUSED_CAPACITY);
-        assert_eq!(ft_acquired_frame_release(&mut old), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_advance(producer, &mut transition), FT_STATUS_OK);
+        assert_eq!(publish(producer, b"drop"), JS_STATUS_DROPPED);
+        assert_eq!(js_acquisition_relinquish_configuration(consumer), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_configure_consumer(producer, consumer), JS_STATUS_EMPTY);
+        assert_eq!(js_cpu_producer_advance(producer, &mut transition), JS_STATUS_PAUSED_CAPACITY);
+        assert_eq!(js_acquired_frame_release(&mut old), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_advance(producer, &mut transition), JS_STATUS_OK);
         assert!(transition.generation > 1);
-        assert_eq!(ft_cpu_producer_configure_consumer(producer, consumer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_configure_consumer(producer, consumer), FT_STATUS_EMPTY);
-        assert_eq!(publish(producer, b"new size"), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_configure_consumer(producer, consumer), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_configure_consumer(producer, consumer), JS_STATUS_EMPTY);
+        assert_eq!(publish(producer, b"new size"), JS_STATUS_OK);
         let mut frame = ptr::null_mut();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut frame, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut frame, &mut range),
+            JS_STATUS_OK
         );
         let mut descriptor = FrameDescriptor::default();
-        assert_eq!(ft_acquired_frame_describe(frame, &mut descriptor), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_describe(frame, &mut descriptor), JS_STATUS_OK);
         assert_eq!(descriptor.config_generation, transition.generation);
-        assert_eq!(descriptor.sync_kind, FT_FRAME_SYNC_CPU_COPY_COMPLETE);
-        assert_eq!(ft_acquired_frame_release(&mut frame), FT_STATUS_OK);
-        ft_acquisition_consumer_destroy(&mut consumer);
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_OK);
+        assert_eq!(descriptor.sync_kind, JS_FRAME_SYNC_CPU_COPY_COMPLETE);
+        assert_eq!(js_acquired_frame_release(&mut frame), JS_STATUS_OK);
+        js_acquisition_consumer_destroy(&mut consumer);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_OK);
     }
 }
 
@@ -146,15 +146,15 @@ fn a_foreign_current_configuration_is_rejected_even_if_incarnation_numbers_match
         let mut second = ptr::null_mut();
         let mut consumer = ptr::null_mut();
         let mut other = ptr::null_mut();
-        assert_eq!(ft_cpu_producer_create(&config(4, 1024 * 1024), &mut first), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_create(&config(4, 1024 * 1024), &mut second), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_attach(second, 1, &mut consumer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_attach(first, 1, &mut other), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_configure_consumer(first, consumer), FT_STATUS_INVALID_ARGUMENT);
-        ft_acquisition_consumer_destroy(&mut consumer);
-        ft_acquisition_consumer_destroy(&mut other);
-        assert_eq!(ft_cpu_producer_destroy(&mut first), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_destroy(&mut second), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_create(&config(4, 1024 * 1024), &mut first), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_create(&config(4, 1024 * 1024), &mut second), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_attach(second, 1, &mut consumer), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_attach(first, 1, &mut other), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_configure_consumer(first, consumer), JS_STATUS_INVALID_ARGUMENT);
+        js_acquisition_consumer_destroy(&mut consumer);
+        js_acquisition_consumer_destroy(&mut other);
+        assert_eq!(js_cpu_producer_destroy(&mut first), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_destroy(&mut second), JS_STATUS_OK);
     }
 }
 
@@ -167,29 +167,29 @@ fn a_drain_timeout_keeps_the_owner_and_storage_until_actual_release() {
         let mut consumer = ptr::null_mut();
         let mut limits = config(4, 1024 * 1024);
         limits.drain_timeout_ns = 1;
-        assert_eq!(ft_cpu_producer_create(&limits, &mut producer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_attach(producer, 1, &mut consumer), FT_STATUS_OK);
-        assert_eq!(publish(producer, b"held"), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_create(&limits, &mut producer), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_attach(producer, 1, &mut consumer), JS_STATUS_OK);
+        assert_eq!(publish(producer, b"held"), JS_STATUS_OK);
         let mut frame = ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
+        let mut range = JsAcquisitionRange::default();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut frame, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut frame, &mut range),
+            JS_STATUS_OK
         );
-        ft_acquisition_consumer_destroy(&mut consumer);
+        js_acquisition_consumer_destroy(&mut consumer);
         assert!(matches!(
-            ft_cpu_producer_destroy(&mut producer),
-            FT_STATUS_DRAINING | FT_STATUS_RECOVERY_REQUIRED
+            js_cpu_producer_destroy(&mut producer),
+            JS_STATUS_DRAINING | JS_STATUS_RECOVERY_REQUIRED
         ));
         std::thread::sleep(std::time::Duration::from_millis(1));
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_RECOVERY_REQUIRED);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_RECOVERY_REQUIRED);
         assert!(!producer.is_null());
         let mut bytes = ptr::null();
         let mut len = 0;
-        assert_eq!(ft_acquired_frame_bytes(frame, &mut bytes, &mut len), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_bytes(frame, &mut bytes, &mut len), JS_STATUS_OK);
         assert_eq!(std::slice::from_raw_parts(bytes, len), b"held");
-        assert_eq!(ft_acquired_frame_release(&mut frame), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_release(&mut frame), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_OK);
     }
 }
 
@@ -203,14 +203,14 @@ fn c_reservations_publish_and_preserve_live_leases() {
     unsafe {
         let mut producer = ptr::null_mut();
         let mut consumer = ptr::null_mut();
-        assert_eq!(ft_cpu_producer_create(&config(4, 1 << 20), &mut producer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_attach(producer, 1, &mut consumer), FT_STATUS_OK);
-        assert_eq!(publish(producer, b"held"), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_create(&config(4, 1 << 20), &mut producer), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_attach(producer, 1, &mut consumer), JS_STATUS_OK);
+        assert_eq!(publish(producer, b"held"), JS_STATUS_OK);
         let mut held = ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
+        let mut range = JsAcquisitionRange::default();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut held, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut held, &mut range),
+            JS_STATUS_OK
         );
         for value in 0..32u8 {
             let mut reservation = ptr::null_mut();
@@ -222,12 +222,12 @@ fn c_reservations_publish_and_preserve_live_leases() {
                 slot: 0,
             };
             assert_eq!(
-                ft_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
-                FT_STATUS_OK
+                js_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
+                JS_STATUS_OK
             );
             assert_eq!(len, 4);
             if value % 3 == 0 {
-                assert_eq!(ft_cpu_producer_abandon(&mut reservation), FT_STATUS_OK);
+                assert_eq!(js_cpu_producer_abandon(&mut reservation), JS_STATUS_OK);
             } else {
                 std::slice::from_raw_parts_mut(bytes, len).fill(value);
                 let descriptor = FrameDescriptor {
@@ -235,21 +235,21 @@ fn c_reservations_publish_and_preserve_live_leases() {
                     width: 1,
                     height: 1,
                     stride: 4,
-                    pixel_format: FT_PIXEL_FORMAT_BGRA8_UNORM,
+                    pixel_format: JS_PIXEL_FORMAT_BGRA8_UNORM,
                     ..Default::default()
                 };
                 let mut cursor = 0;
-                assert_eq!(ft_cpu_producer_commit(&mut reservation, &descriptor, &mut cursor), FT_STATUS_OK);
+                assert_eq!(js_cpu_producer_commit(&mut reservation, &descriptor, &mut cursor), JS_STATUS_OK);
                 assert!(cursor > 1);
             }
             assert!(reservation.is_null());
             let mut bytes = ptr::null();
             let mut len = 0;
-            assert_eq!(ft_acquired_frame_bytes(held, &mut bytes, &mut len), FT_STATUS_OK);
+            assert_eq!(js_acquired_frame_bytes(held, &mut bytes, &mut len), JS_STATUS_OK);
             assert_eq!(std::slice::from_raw_parts(bytes, len), b"held");
         }
         let mut export = ptr::null_mut();
-        let mut object = FT_OS_OBJECT_NONE;
+        let mut object = JS_OS_OBJECT_NONE;
         let mut layout = WriterDescriptor {
             arena_scope: [0; 16],
             generation: 0,
@@ -258,11 +258,11 @@ fn c_reservations_publish_and_preserve_live_leases() {
             slots: 0,
         };
         assert_eq!(
-            ft_cpu_producer_export_writer(producer, &mut export, &mut layout, &mut object),
-            FT_STATUS_OK
+            js_cpu_producer_export_writer(producer, &mut export, &mut layout, &mut object),
+            JS_STATUS_OK
         );
         let mut writer = ptr::null_mut();
-        assert_eq!(ft_cpu_writer_import(&layout, &mut object, &mut writer), FT_STATUS_OK);
+        assert_eq!(js_cpu_writer_import(&layout, &mut object, &mut writer), JS_STATUS_OK);
         let mut reservation = ptr::null_mut();
         let mut bytes = ptr::null_mut();
         let mut len = 0;
@@ -272,38 +272,38 @@ fn c_reservations_publish_and_preserve_live_leases() {
             slot: 0,
         };
         assert_eq!(
-            ft_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
-            FT_STATUS_OK
+            js_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
+            JS_STATUS_OK
         );
-        let mut transition = FtCpuReconfiguration::default();
-        assert_eq!(ft_cpu_producer_reconfigure(producer, 8, &mut transition), FT_STATUS_OK);
+        let mut transition = JsCpuReconfiguration::default();
+        assert_eq!(js_cpu_producer_reconfigure(producer, 8, &mut transition), JS_STATUS_OK);
         let descriptor = FrameDescriptor {
             payload_len: 4,
             width: 1,
             height: 1,
             stride: 4,
-            pixel_format: FT_PIXEL_FORMAT_BGRA8_UNORM,
+            pixel_format: JS_PIXEL_FORMAT_BGRA8_UNORM,
             ..Default::default()
         };
         let mut cursor = 0;
         assert_eq!(
-            ft_cpu_producer_commit(&mut reservation, &descriptor, &mut cursor),
-            FT_STATUS_INVALID_ARGUMENT
+            js_cpu_producer_commit(&mut reservation, &descriptor, &mut cursor),
+            JS_STATUS_INVALID_ARGUMENT
         );
         assert!(reservation.is_null());
         assert_eq!(
-            ft_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
-            FT_STATUS_OK
+            js_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
+            JS_STATUS_OK
         );
-        assert_eq!(ft_cpu_writer_slot_view(writer, &slot, &mut bytes, &mut len), FT_STATUS_STALE);
+        assert_eq!(js_cpu_writer_slot_view(writer, &slot, &mut bytes, &mut len), JS_STATUS_STALE);
         assert!(bytes.is_null());
         assert_eq!(len, 0);
-        ft_cpu_producer_abandon(&mut reservation);
-        ft_cpu_writer_destroy(&mut writer);
-        ft_cpu_writer_export_destroy(&mut export);
-        ft_acquired_frame_release(&mut held);
-        ft_acquisition_consumer_destroy(&mut consumer);
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_OK);
+        js_cpu_producer_abandon(&mut reservation);
+        js_cpu_writer_destroy(&mut writer);
+        js_cpu_writer_export_destroy(&mut export);
+        js_acquired_frame_release(&mut held);
+        js_acquisition_consumer_destroy(&mut consumer);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_OK);
     }
 }
 
@@ -318,11 +318,11 @@ fn c_reserve_and_export_pause_until_old_export_retires() {
     unsafe {
         let mut producer = ptr::null_mut();
         assert_eq!(
-            ft_cpu_producer_create(&config(page as u64, (16 * page) as u64), &mut producer),
-            FT_STATUS_OK
+            js_cpu_producer_create(&config(page as u64, (16 * page) as u64), &mut producer),
+            JS_STATUS_OK
         );
         let mut export = ptr::null_mut();
-        let mut object = FT_OS_OBJECT_NONE;
+        let mut object = JS_OS_OBJECT_NONE;
         let mut layout = WriterDescriptor {
             arena_scope: [0; 16],
             generation: 0,
@@ -331,17 +331,17 @@ fn c_reserve_and_export_pause_until_old_export_retires() {
             slots: 0,
         };
         assert_eq!(
-            ft_cpu_producer_export_writer(producer, &mut export, &mut layout, &mut object),
-            FT_STATUS_OK
+            js_cpu_producer_export_writer(producer, &mut export, &mut layout, &mut object),
+            JS_STATUS_OK
         );
         let mut writer = ptr::null_mut();
-        assert_eq!(ft_cpu_writer_import(&layout, &mut object, &mut writer), FT_STATUS_OK);
-        let mut transition = FtCpuReconfiguration::default();
+        assert_eq!(js_cpu_writer_import(&layout, &mut object, &mut writer), JS_STATUS_OK);
+        let mut transition = JsCpuReconfiguration::default();
         // Replacement: 12 payload pages + records/control = 14 pages.
         // Old export retains 7 more pages, exceeding the 16-page budget.
         assert_eq!(
-            ft_cpu_producer_reconfigure(producer, (2 * page) as u64, &mut transition),
-            FT_STATUS_PAUSED_CAPACITY
+            js_cpu_producer_reconfigure(producer, (2 * page) as u64, &mut transition),
+            JS_STATUS_PAUSED_CAPACITY
         );
         let mut reservation = ptr::null_mut();
         let mut bytes = ptr::null_mut();
@@ -352,28 +352,28 @@ fn c_reserve_and_export_pause_until_old_export_retires() {
             slot: 0,
         };
         assert_eq!(
-            ft_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
-            FT_STATUS_DROPPED
+            js_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
+            JS_STATUS_DROPPED
         );
         assert!(reservation.is_null());
         assert!(bytes.is_null());
         assert_eq!(len, 0);
         let mut paused_export = ptr::null_mut();
         assert_eq!(
-            ft_cpu_producer_export_writer(producer, &mut paused_export, &mut layout, &mut object),
-            FT_STATUS_DROPPED
+            js_cpu_producer_export_writer(producer, &mut paused_export, &mut layout, &mut object),
+            JS_STATUS_DROPPED
         );
         assert!(paused_export.is_null());
-        assert_eq!(object, FT_OS_OBJECT_NONE);
-        assert_eq!(ft_cpu_writer_destroy(&mut writer), FT_STATUS_OK);
-        assert_eq!(ft_cpu_writer_export_destroy(&mut export), FT_STATUS_OK);
-        assert_eq!(ft_cpu_producer_advance(producer, &mut transition), FT_STATUS_OK);
+        assert_eq!(object, JS_OS_OBJECT_NONE);
+        assert_eq!(js_cpu_writer_destroy(&mut writer), JS_STATUS_OK);
+        assert_eq!(js_cpu_writer_export_destroy(&mut export), JS_STATUS_OK);
+        assert_eq!(js_cpu_producer_advance(producer, &mut transition), JS_STATUS_OK);
         assert_eq!(
-            ft_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
-            FT_STATUS_OK
+            js_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
+            JS_STATUS_OK
         );
         assert_eq!(len, 2 * page);
-        ft_cpu_producer_abandon(&mut reservation);
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_OK);
+        js_cpu_producer_abandon(&mut reservation);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_OK);
     }
 }

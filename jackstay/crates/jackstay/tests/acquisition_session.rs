@@ -210,7 +210,7 @@ fn c_session_replacement_and_frame_ownership_use_the_common_arena() {
     // host with no fork/forward/replay. Byte borrows never outlive their frame.
     unsafe {
         assert_eq!(
-            ft_acquisition_cpu_connect_session(
+            js_acquisition_cpu_connect_session(
                 path.as_ptr(),
                 c"test-session".as_ptr(),
                 c"test-token".as_ptr(),
@@ -219,42 +219,42 @@ fn c_session_replacement_and_frame_ownership_use_the_common_arena() {
                 &mut consumer,
                 &mut track
             ),
-            FT_STATUS_OK
+            JS_STATUS_OK
         );
         assert_eq!(track, 7);
         let mut old = ptr::null_mut();
         let mut new = ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
+        let mut range = JsAcquisitionRange::default();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut old, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut old, &mut range),
+            JS_STATUS_OK
         );
         host.producer.lock().unwrap().reconfigure_cpu(8).unwrap();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut new, &mut range),
-            FT_STATUS_RECONFIGURATION
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut new, &mut range),
+            JS_STATUS_RECONFIGURATION
         );
-        assert_eq!(ft_acquisition_cpu_install_configuration(connection, consumer), FT_STATUS_OK);
-        assert_eq!(ft_acquisition_cpu_install_configuration(connection, consumer), FT_STATUS_EMPTY);
+        assert_eq!(js_acquisition_cpu_install_configuration(connection, consumer), JS_STATUS_OK);
+        assert_eq!(js_acquisition_cpu_install_configuration(connection, consumer), JS_STATUS_EMPTY);
         host.publish(b"new size");
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut new, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut new, &mut range),
+            JS_STATUS_OK
         );
-        ft_acquisition_consumer_destroy(&mut consumer);
-        ft_acquisition_cpu_connection_destroy(&mut connection);
+        js_acquisition_consumer_destroy(&mut consumer);
+        js_acquisition_cpu_connection_destroy(&mut connection);
         assert!(consumer.is_null() && connection.is_null());
         host.task.join().unwrap();
         for (frame, expected) in [(old, b"held".as_slice()), (new, b"new size".as_slice())] {
             let mut data = ptr::null();
             let mut len = 0;
-            assert_eq!(ft_acquired_frame_bytes(frame, &mut data, &mut len), FT_STATUS_OK);
+            assert_eq!(js_acquired_frame_bytes(frame, &mut data, &mut len), JS_STATUS_OK);
             assert_eq!(std::slice::from_raw_parts(data, len), expected);
         }
         host.producer.lock().unwrap().stop();
         assert!(!host.producer.lock().unwrap().poll_shutdown_ready().unwrap());
-        assert_eq!(ft_acquired_frame_release(&mut old), FT_STATUS_OK);
-        assert_eq!(ft_acquired_frame_release(&mut new), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_release(&mut old), JS_STATUS_OK);
+        assert_eq!(js_acquired_frame_release(&mut new), JS_STATUS_OK);
         assert!(host.producer.lock().unwrap().poll_shutdown_ready().unwrap());
     }
     http.join().unwrap();

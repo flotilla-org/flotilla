@@ -6,51 +6,51 @@ use serde_json::json;
 use crate::{affordances::*, ffi::*};
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffString {
+pub struct JsAffString {
     pub data: *const u8,
     pub len: usize,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffOptionalString {
+pub struct JsAffOptionalString {
     pub present: u32,
-    pub value: FtAffString,
+    pub value: JsAffString,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffOptionalNumber {
+pub struct JsAffOptionalNumber {
     pub present: u32,
     pub value: f64,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffSize {
+pub struct JsAffSize {
     pub present: u32,
     pub width: f64,
     pub height: f64,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffArtwork {
+pub struct JsAffArtwork {
     pub kind: u32,
-    pub value: FtAffString,
+    pub value: JsAffString,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffMedia {
+pub struct JsAffMedia {
     pub status: u32,
-    pub position: FtAffOptionalNumber,
+    pub position: JsAffOptionalNumber,
     pub rate: f64,
-    pub duration: FtAffOptionalNumber,
-    pub title: FtAffOptionalString,
-    pub artwork: FtAffArtwork,
+    pub duration: JsAffOptionalNumber,
+    pub title: JsAffOptionalString,
+    pub artwork: JsAffArtwork,
     pub capabilities: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffNavigation {
-    pub url: FtAffOptionalString,
-    pub title: FtAffOptionalString,
+pub struct JsAffNavigation {
+    pub url: JsAffOptionalString,
+    pub title: JsAffOptionalString,
     pub can_go_back: u32,
     pub can_go_forward: u32,
     pub loading: u32,
@@ -58,7 +58,7 @@ pub struct FtAffNavigation {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffAxis {
+pub struct JsAffAxis {
     pub scrollable: u32,
     pub content_length: f64,
     pub viewport_length: f64,
@@ -66,59 +66,59 @@ pub struct FtAffAxis {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffScroll {
-    pub x: FtAffAxis,
-    pub y: FtAffAxis,
+pub struct JsAffScroll {
+    pub x: JsAffAxis,
+    pub y: JsAffAxis,
     pub capabilities: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffWindow {
-    pub title: FtAffOptionalString,
-    pub requested_size: FtAffSize,
+pub struct JsAffWindow {
+    pub title: JsAffOptionalString,
+    pub requested_size: JsAffSize,
     pub ready: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffPresentation {
+pub struct JsAffPresentation {
     pub visible: u32,
-    pub preferred_size: FtAffSize,
+    pub preferred_size: JsAffSize,
     pub scale: f64,
     pub focused: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffSnapshot {
+pub struct JsAffSnapshot {
     pub domain: u32,
     pub withdrawn: u32,
-    pub media: FtAffMedia,
-    pub navigation: FtAffNavigation,
+    pub media: JsAffMedia,
+    pub navigation: JsAffNavigation,
     pub cursor: u32,
-    pub scroll: FtAffScroll,
-    pub window: FtAffWindow,
-    pub presentation: FtAffPresentation,
+    pub scroll: JsAffScroll,
+    pub window: JsAffWindow,
+    pub presentation: JsAffPresentation,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffVerb {
+pub struct JsAffVerb {
     pub domain: u32,
     pub verb: u32,
     pub number: f64,
-    pub url: FtAffString,
+    pub url: JsAffString,
     pub axis: u32,
     pub step: u32,
     pub direction: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtAffEventView {
+pub struct JsAffEventView {
     pub kind: u32,
-    pub snapshot: FtAffSnapshot,
-    pub verb: FtAffVerb,
+    pub snapshot: JsAffSnapshot,
+    pub verb: JsAffVerb,
 }
-pub struct FtAffordancesProducer(pub Producer);
-pub struct FtAffordancesHost(pub Host);
-pub struct FtAffordancesEvent(Event);
+pub struct JsAffordancesProducer(pub Producer);
+pub struct JsAffordancesHost(pub Host);
+pub struct JsAffordancesEvent(Event);
 fn domain(n: u32) -> Option<Domain> {
     Some(match n {
         1 => Domain::Media,
@@ -137,7 +137,7 @@ fn boolean(v: u32) -> Option<bool> {
         _ => None,
     }
 }
-unsafe fn string(v: FtAffString) -> Option<String> {
+unsafe fn string(v: JsAffString) -> Option<String> {
     if v.len > 131072 || (v.data.is_null() && v.len != 0) {
         return None;
     }
@@ -148,14 +148,14 @@ unsafe fn string(v: FtAffString) -> Option<String> {
         .ok()
         .map(str::to_owned)
 }
-unsafe fn optional_string(v: FtAffOptionalString) -> Option<Option<String>> {
+unsafe fn optional_string(v: JsAffOptionalString) -> Option<Option<String>> {
     Some(if boolean(v.present)? {
         Some(unsafe { string(v.value) }?)
     } else {
         None
     })
 }
-fn optional_number(v: FtAffOptionalNumber) -> Option<Option<f64>> {
+fn optional_number(v: JsAffOptionalNumber) -> Option<Option<f64>> {
     Some(if boolean(v.present)? {
         if !v.value.is_finite() {
             return None;
@@ -165,7 +165,7 @@ fn optional_number(v: FtAffOptionalNumber) -> Option<Option<f64>> {
         None
     })
 }
-fn size(v: FtAffSize) -> Option<Option<Size>> {
+fn size(v: JsAffSize) -> Option<Option<Size>> {
     Some(if boolean(v.present)? {
         Some(Size {
             width: v.width,
@@ -193,7 +193,7 @@ fn caps(bits: u32, names: &[&str]) -> std::collections::BTreeMap<String, bool> {
         .map(|(i, n)| (n.to_string(), bits & (1 << i) != 0))
         .collect()
 }
-fn axis(v: FtAffAxis) -> Option<Axis> {
+fn axis(v: JsAffAxis) -> Option<Axis> {
     Some(Axis {
         scrollable: boolean(v.scrollable)?,
         content_length: v.content_length,
@@ -201,7 +201,7 @@ fn axis(v: FtAffAxis) -> Option<Axis> {
         position: v.position,
     })
 }
-unsafe fn snapshot(v: &FtAffSnapshot) -> Option<Snapshot> {
+unsafe fn snapshot(v: &JsAffSnapshot) -> Option<Snapshot> {
     let d = domain(v.domain)?;
     if boolean(v.withdrawn)? {
         return Some(Snapshot::Withdraw(d));
@@ -266,7 +266,7 @@ unsafe fn snapshot(v: &FtAffSnapshot) -> Option<Snapshot> {
         }),
     })
 }
-unsafe fn verb(v: &FtAffVerb) -> Option<Verb> {
+unsafe fn verb(v: &JsAffVerb) -> Option<Verb> {
     let d = domain(v.domain)?;
     let name = *names(d).get(v.verb.checked_sub(1)? as usize)?;
     let body = match (d, name) {
@@ -296,12 +296,12 @@ unsafe fn verb(v: &FtAffVerb) -> Option<Verb> {
         body,
     })
 }
-fn status(r: std::io::Result<()>) -> FtStatus {
+fn status(r: std::io::Result<()>) -> JsStatus {
     match r {
-        Ok(()) => FT_STATUS_OK,
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => FT_STATUS_INVALID_ARGUMENT,
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => FT_STATUS_CLOSED,
-        Err(_) => FT_STATUS_ERROR,
+        Ok(()) => JS_STATUS_OK,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => JS_STATUS_INVALID_ARGUMENT,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => JS_STATUS_CLOSED,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 /// # Safety
@@ -309,12 +309,12 @@ fn status(r: std::io::Result<()>) -> FtStatus {
 /// outputs must be valid and disjoint; output handles start null. Borrowed
 /// strings have their stated byte lengths. Event views last until destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_affordances_producer_publish(p: *mut FtAffordancesProducer, v: *const FtAffSnapshot) -> FtStatus {
+pub unsafe extern "C" fn js_affordances_producer_publish(p: *mut JsAffordancesProducer, v: *const JsAffSnapshot) -> JsStatus {
     let (Some(p), Some(v)) = (unsafe { p.as_ref() }, unsafe { v.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Some(v) = (unsafe { snapshot(v) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     status(p.0.publish(v))
 }
@@ -323,14 +323,14 @@ pub unsafe extern "C" fn ft_affordances_producer_publish(p: *mut FtAffordancesPr
 /// outputs must be valid and disjoint; output handles start null. Borrowed
 /// strings have their stated byte lengths. Event views last until destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_affordances_host_publish(p: *mut FtAffordancesHost, v: *const FtAffSnapshot) -> FtStatus {
+pub unsafe extern "C" fn js_affordances_host_publish(p: *mut JsAffordancesHost, v: *const JsAffSnapshot) -> JsStatus {
     let (Some(p), Some(v)) = (unsafe { p.as_ref() }, unsafe { v.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     match unsafe { snapshot(v) } {
         Some(Snapshot::Presentation(v)) => status(p.0.publish(v)),
         Some(Snapshot::Withdraw(Domain::Presentation)) => status(p.0.withdraw()),
-        _ => FT_STATUS_INVALID_ARGUMENT,
+        _ => JS_STATUS_INVALID_ARGUMENT,
     }
 }
 /// # Safety
@@ -338,12 +338,12 @@ pub unsafe extern "C" fn ft_affordances_host_publish(p: *mut FtAffordancesHost, 
 /// outputs must be valid and disjoint; output handles start null. Borrowed
 /// strings have their stated byte lengths. Event views last until destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_affordances_host_send(p: *mut FtAffordancesHost, v: *const FtAffVerb) -> FtStatus {
+pub unsafe extern "C" fn js_affordances_host_send(p: *mut JsAffordancesHost, v: *const JsAffVerb) -> JsStatus {
     let (Some(p), Some(v)) = (unsafe { p.as_ref() }, unsafe { v.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Some(v) = (unsafe { verb(v) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     status(p.0.send(v))
 }
@@ -354,19 +354,19 @@ macro_rules! owners {
         /// outputs must be valid and disjoint; output handles start null. Borrowed
         /// strings have their stated byte lengths. Event views last until destruction.
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $poll(p: *mut $ty, out: *mut *mut FtAffordancesEvent) -> FtStatus {
+        pub unsafe extern "C" fn $poll(p: *mut $ty, out: *mut *mut JsAffordancesEvent) -> JsStatus {
             let (Some(p), Some(out)) = (unsafe { p.as_ref() }, unsafe { out.as_mut() }) else {
-                return FT_STATUS_INVALID_ARGUMENT;
+                return JS_STATUS_INVALID_ARGUMENT;
             };
             if !out.is_null() {
-                return FT_STATUS_INVALID_ARGUMENT;
+                return JS_STATUS_INVALID_ARGUMENT;
             }
             match p.0.poll() {
                 Some(e) => {
-                    *out = Box::into_raw(Box::new(FtAffordancesEvent(e)));
-                    FT_STATUS_OK
+                    *out = Box::into_raw(Box::new(JsAffordancesEvent(e)));
+                    JS_STATUS_OK
                 }
-                None => FT_STATUS_EMPTY,
+                None => JS_STATUS_EMPTY,
             }
         }
         /// # Safety
@@ -395,23 +395,23 @@ macro_rules! owners {
     };
 }
 owners!(
-    FtAffordancesProducer,
-    ft_affordances_producer_poll,
-    ft_affordances_producer_close,
-    ft_affordances_producer_destroy
+    JsAffordancesProducer,
+    js_affordances_producer_poll,
+    js_affordances_producer_close,
+    js_affordances_producer_destroy
 );
 owners!(
-    FtAffordancesHost,
-    ft_affordances_host_poll,
-    ft_affordances_host_close,
-    ft_affordances_host_destroy
+    JsAffordancesHost,
+    js_affordances_host_poll,
+    js_affordances_host_close,
+    js_affordances_host_destroy
 );
 /// # Safety
 /// Handles must be live and not concurrently destroyed. Pointer arguments and
 /// outputs must be valid and disjoint; output handles start null. Borrowed
 /// strings have their stated byte lengths. Event views last until destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_affordances_event_destroy(p: *mut *mut FtAffordancesEvent) {
+pub unsafe extern "C" fn js_affordances_event_destroy(p: *mut *mut JsAffordancesEvent) {
     if let Some(p) = unsafe { p.as_mut() }
         && !p.is_null()
     {
@@ -419,26 +419,26 @@ pub unsafe extern "C" fn ft_affordances_event_destroy(p: *mut *mut FtAffordances
         *p = ptr::null_mut();
     }
 }
-fn view_string(s: &str) -> FtAffString {
-    FtAffString {
+fn view_string(s: &str) -> JsAffString {
+    JsAffString {
         data: s.as_ptr(),
         len: s.len(),
     }
 }
-fn view_optional_string(s: &Option<String>) -> FtAffOptionalString {
-    FtAffOptionalString {
+fn view_optional_string(s: &Option<String>) -> JsAffOptionalString {
+    JsAffOptionalString {
         present: u32::from(s.is_some()),
-        value: s.as_deref().map_or(FtAffString { data: ptr::null(), len: 0 }, view_string),
+        value: s.as_deref().map_or(JsAffString { data: ptr::null(), len: 0 }, view_string),
     }
 }
-fn view_number(n: Option<f64>) -> FtAffOptionalNumber {
-    FtAffOptionalNumber {
+fn view_number(n: Option<f64>) -> JsAffOptionalNumber {
+    JsAffOptionalNumber {
         present: u32::from(n.is_some()),
         value: n.unwrap_or(0.),
     }
 }
-fn view_size(s: &Option<Size>) -> FtAffSize {
-    FtAffSize {
+fn view_size(s: &Option<Size>) -> JsAffSize {
+    JsAffSize {
         present: u32::from(s.is_some()),
         width: s.as_ref().map_or(0., |s| s.width),
         height: s.as_ref().map_or(0., |s| s.height),
@@ -450,8 +450,8 @@ pub(crate) fn bits(c: &std::collections::BTreeMap<String, bool>, names: &[&str])
         .enumerate()
         .fold(0, |b, (i, n)| b | if c.get(*n) == Some(&true) { 1 << i } else { 0 })
 }
-fn view_axis(a: &Axis) -> FtAffAxis {
-    FtAffAxis {
+fn view_axis(a: &Axis) -> JsAffAxis {
+    JsAffAxis {
         scrollable: u32::from(a.scrollable),
         content_length: a.content_length,
         viewport_length: a.viewport_length,
@@ -463,9 +463,9 @@ fn view_axis(a: &Axis) -> FtAffAxis {
 /// outputs must be valid and disjoint; output handles start null. Borrowed
 /// strings have their stated byte lengths. Event views last until destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_affordances_event_view(e: *const FtAffordancesEvent, out: *mut FtAffEventView) -> FtStatus {
+pub unsafe extern "C" fn js_affordances_event_view(e: *const JsAffordancesEvent, out: *mut JsAffEventView) -> JsStatus {
     let (Some(e), Some(out)) = (unsafe { e.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // All fields are numeric or nullable pointers; all-zero is a valid empty view.
     *out = unsafe { std::mem::zeroed() };
@@ -477,7 +477,7 @@ pub unsafe extern "C" fn ft_affordances_event_view(e: *const FtAffordancesEvent,
             match s {
                 Snapshot::Withdraw(_) => out.snapshot.withdrawn = 1,
                 Snapshot::Media(m) => {
-                    out.snapshot.media = FtAffMedia {
+                    out.snapshot.media = JsAffMedia {
                         status: match m.status.as_str() {
                             "playing" => 1,
                             "paused" => 2,
@@ -490,15 +490,15 @@ pub unsafe extern "C" fn ft_affordances_event_view(e: *const FtAffordancesEvent,
                         duration: view_number(m.duration),
                         title: view_optional_string(&m.title),
                         artwork: match &m.artwork {
-                            None => FtAffArtwork {
+                            None => JsAffArtwork {
                                 kind: 0,
-                                value: FtAffString { data: ptr::null(), len: 0 },
+                                value: JsAffString { data: ptr::null(), len: 0 },
                             },
-                            Some(Artwork::Url { url }) => FtAffArtwork {
+                            Some(Artwork::Url { url }) => JsAffArtwork {
                                 kind: 1,
                                 value: view_string(url),
                             },
-                            Some(Artwork::Icon { name }) => FtAffArtwork {
+                            Some(Artwork::Icon { name }) => JsAffArtwork {
                                 kind: 2,
                                 value: view_string(name),
                             },
@@ -507,7 +507,7 @@ pub unsafe extern "C" fn ft_affordances_event_view(e: *const FtAffordancesEvent,
                     }
                 }
                 Snapshot::Navigation(n) => {
-                    out.snapshot.navigation = FtAffNavigation {
+                    out.snapshot.navigation = JsAffNavigation {
                         url: view_optional_string(&n.url),
                         title: view_optional_string(&n.title),
                         can_go_back: u32::from(n.can_go_back),
@@ -518,21 +518,21 @@ pub unsafe extern "C" fn ft_affordances_event_view(e: *const FtAffordancesEvent,
                 }
                 Snapshot::Cursor(s) => out.snapshot.cursor = CURSORS.iter().position(|c| *c == s).unwrap_or(1) as u32,
                 Snapshot::Scroll(s) => {
-                    out.snapshot.scroll = FtAffScroll {
+                    out.snapshot.scroll = JsAffScroll {
                         x: view_axis(&s.x),
                         y: view_axis(&s.y),
                         capabilities: bits(&s.capabilities, SCROLL),
                     }
                 }
                 Snapshot::Window(w) => {
-                    out.snapshot.window = FtAffWindow {
+                    out.snapshot.window = JsAffWindow {
                         title: view_optional_string(&w.title),
                         requested_size: view_size(&w.requested_size),
                         ready: u32::from(w.ready),
                     }
                 }
                 Snapshot::Presentation(p) => {
-                    out.snapshot.presentation = FtAffPresentation {
+                    out.snapshot.presentation = JsAffPresentation {
                         visible: u32::from(p.visible),
                         preferred_size: view_size(&p.preferred_size),
                         scale: p.scale,
@@ -554,7 +554,7 @@ pub unsafe extern "C" fn ft_affordances_event_view(e: *const FtAffordancesEvent,
             out.verb.direction = u32::from(v.body["direction"] == "increment");
         }
     }
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 #[cfg(test)]
@@ -614,9 +614,9 @@ mod tests {
             snapshots.push(Snapshot::Withdraw(d));
         }
         for s in snapshots {
-            let event = FtAffordancesEvent(Event::Snapshot(s.clone()));
-            let mut view: FtAffEventView = unsafe { std::mem::zeroed() };
-            assert_eq!(unsafe { ft_affordances_event_view(&event, &mut view) }, FT_STATUS_OK);
+            let event = JsAffordancesEvent(Event::Snapshot(s.clone()));
+            let mut view: JsAffEventView = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { js_affordances_event_view(&event, &mut view) }, JS_STATUS_OK);
             assert_eq!(unsafe { snapshot(&view.snapshot) }.unwrap(), s);
         }
     }
@@ -626,7 +626,7 @@ mod tests {
     fn every_verb_has_a_typed_c_view() {
         for d in [Domain::Media, Domain::Navigation, Domain::Scroll] {
             for (i, name) in names(d).iter().enumerate() {
-                let mut raw: FtAffVerb = unsafe { std::mem::zeroed() };
+                let mut raw: JsAffVerb = unsafe { std::mem::zeroed() };
                 raw.domain = d as u32;
                 raw.verb = i as u32 + 1;
                 raw.number = 4.;
@@ -636,9 +636,9 @@ mod tests {
                 raw.direction = 1;
                 let v = unsafe { verb(&raw) }.unwrap();
                 assert_eq!(v.name, *name);
-                let event = FtAffordancesEvent(Event::Verb(v.clone()));
-                let mut view: FtAffEventView = unsafe { std::mem::zeroed() };
-                assert_eq!(unsafe { ft_affordances_event_view(&event, &mut view) }, FT_STATUS_OK);
+                let event = JsAffordancesEvent(Event::Verb(v.clone()));
+                let mut view: JsAffEventView = unsafe { std::mem::zeroed() };
+                assert_eq!(unsafe { js_affordances_event_view(&event, &mut view) }, JS_STATUS_OK);
                 assert_eq!(unsafe { verb(&view.verb) }.unwrap(), v);
             }
         }

@@ -17,7 +17,7 @@ pub const Connected = struct {
     refusal: ?anyerror,
 
     pub fn close(self: *Connected) void {
-        c.ft_local_connection_destroy(&self.local);
+        c.js_local_connection_destroy(&self.local);
     }
 };
 
@@ -26,44 +26,44 @@ pub const Connected = struct {
 pub fn connect(fd: *i32, request: Request) !Connected {
     try media.checkAbi();
     var local = try media.adopt(fd);
-    defer c.ft_local_connection_destroy(&local);
-    var offer: ?*c.ft_handshake_offer = null;
-    try input.check(c.ft_handshake_connect_local(&local, &offer));
-    defer c.ft_handshake_offer_destroy(&offer);
+    defer c.js_local_connection_destroy(&local);
+    var offer: ?*c.js_handshake_offer = null;
+    try input.check(c.js_handshake_connect_local(&local, &offer));
+    defer c.js_handshake_offer_destroy(&offer);
     var label: [*c]const u8 = null;
     var clock: u32 = undefined;
-    var tracks: [*c]const c.ft_track_offer = null;
+    var tracks: [*c]const c.js_track_offer = null;
     var count: usize = 0;
-    try input.check(c.ft_handshake_offer_describe(offer, &label, &clock, &tracks, &count));
-    var selections: [2]c.ft_track_selection = undefined;
+    try input.check(c.js_handshake_offer_describe(offer, &label, &clock, &tracks, &count));
+    var selections: [2]c.js_track_selection = undefined;
     var selected: usize = 0;
     var video: ?u64 = null;
     var input_offered = false;
     for (tracks[0..count]) |track| {
         const kind = std.mem.span(track.kind);
-        if (video == null and std.mem.eql(u8, kind, c.FT_TRACK_KIND_VIDEO)) {
+        if (video == null and std.mem.eql(u8, kind, c.JS_TRACK_KIND_VIDEO)) {
             video = track.id;
-            selections[selected] = .{ .id = track.id, .required = 1, .write = 0, .form = c.FT_VIDEO_FORM_CPU, .reserved = 0 };
+            selections[selected] = .{ .id = track.id, .required = 1, .write = 0, .form = c.JS_VIDEO_FORM_CPU, .reserved = 0 };
             selected += 1;
-        } else if (request != .observe and !input_offered and std.mem.eql(u8, kind, c.FT_TRACK_KIND_INPUT)) {
+        } else if (request != .observe and !input_offered and std.mem.eql(u8, kind, c.JS_TRACK_KIND_INPUT)) {
             input_offered = true;
-            selections[selected] = .{ .id = track.id, .required = @intFromBool(request == .required), .write = 1, .form = c.FT_VIDEO_FORM_NONE, .reserved = 0 };
+            selections[selected] = .{ .id = track.id, .required = @intFromBool(request == .required), .write = 1, .form = c.JS_VIDEO_FORM_NONE, .reserved = 0 };
             selected += 1;
         }
     }
     if (video == null) return error.VideoNotOffered;
     if (request == .required and !input_offered) return error.InputNotOffered;
-    var admissions: [2]c.ft_track_admission = undefined;
-    var connected = Connected{ .local = null, .host_time = clock == c.FT_CLOCK_DOMAIN_HOST_TIME, .client = null, .refusal = if (request != .observe and !input_offered) error.InputNotOffered else null };
-    var handle: ?*c.ft_input_client = null;
+    var admissions: [2]c.js_track_admission = undefined;
+    var connected = Connected{ .local = null, .host_time = clock == c.JS_CLOCK_DOMAIN_HOST_TIME, .client = null, .refusal = if (request != .observe and !input_offered) error.InputNotOffered else null };
+    var handle: ?*c.js_input_client = null;
     // The C contract writes input status on every successful return.
-    var status: c.ft_status = undefined;
+    var status: c.js_status = undefined;
     // Never selected, so always null; destroy keeps any handle from leaking.
-    var affordances: ?*c.ft_affordances_host = null;
-    defer c.ft_affordances_host_destroy(&affordances);
-    try input.check(c.ft_handshake_select(&offer, &selections, selected, if (input_offered) c.FT_INPUT_MODE_COOPERATIVE else 0, &admissions, &connected.local, &handle, &status, &affordances, null, null, null));
+    var affordances: ?*c.js_affordances_host = null;
+    defer c.js_affordances_host_destroy(&affordances);
+    try input.check(c.js_handshake_select(&offer, &selections, selected, if (input_offered) c.JS_INPUT_MODE_COOPERATIVE else 0, &admissions, &connected.local, &handle, &status, &affordances, null, null, null));
     if (handle != null) connected.client = .{ .handle = handle };
-    for (admissions[0..selected]) |admission| if (admission.result != c.FT_TRACK_ADMITTED) {
+    for (admissions[0..selected]) |admission| if (admission.result != c.JS_TRACK_ADMITTED) {
         // Required video normally fails select itself; never report it as input.
         if (admission.id == video.?) {
             if (connected.client) |*client| client.deinit();
@@ -72,7 +72,7 @@ pub fn connect(fd: *i32, request: Request) !Connected {
         }
         connected.refusal = error.InputRefused;
     };
-    if (status != c.FT_STATUS_EMPTY) input.check(status) catch |err| {
+    if (status != c.JS_STATUS_EMPTY) input.check(status) catch |err| {
         connected.refusal = err;
     };
     return connected;
@@ -85,10 +85,10 @@ pub const Accepted = struct {
     input: ?input.Server,
     /// Announces later track changes and serves late selections; it also
     /// holds the playback doorbell, so keep it for the consumer's lifetime.
-    notices: ?*c.ft_track_notices,
+    notices: ?*c.js_track_notices,
 
     pub fn close(self: *Accepted) void {
-        c.ft_local_connection_destroy(&self.local);
+        c.js_local_connection_destroy(&self.local);
     }
 };
 
@@ -99,19 +99,19 @@ pub fn accept(fd: *i32, label: [*:0]const u8, target: ?*input.Target) !Accepted 
     try media.checkAbi();
     var accepted = Accepted{ .local = try media.adopt(fd), .video = false, .input = null, .notices = null };
     errdefer accepted.close();
-    const tracks = [_]c.ft_track_offer{
-        std.mem.zeroInit(c.ft_track_offer, .{ .id = video_track, .kind = c.FT_TRACK_KIND_VIDEO, .label = "video", .direction = c.FT_TRACK_FROM_SOURCE }),
-        std.mem.zeroInit(c.ft_track_offer, .{ .id = input_track, .kind = c.FT_TRACK_KIND_INPUT, .label = "input", .direction = c.FT_TRACK_TO_SOURCE }),
+    const tracks = [_]c.js_track_offer{
+        std.mem.zeroInit(c.js_track_offer, .{ .id = video_track, .kind = c.JS_TRACK_KIND_VIDEO, .label = "video", .direction = c.JS_TRACK_FROM_SOURCE }),
+        std.mem.zeroInit(c.js_track_offer, .{ .id = input_track, .kind = c.JS_TRACK_KIND_INPUT, .label = "input", .direction = c.JS_TRACK_TO_SOURCE }),
     };
-    var admissions: [tracks.len]c.ft_track_admission = undefined;
+    var admissions: [tracks.len]c.js_track_admission = undefined;
     var count: usize = 0;
-    var server: ?*c.ft_input_server = null;
+    var server: ?*c.js_input_server = null;
     // Never offered, so always null; destroy keeps any handle from leaking.
-    var affordances: ?*c.ft_affordances_producer = null;
-    defer c.ft_affordances_producer_destroy(&affordances);
-    try input.check(c.ft_handshake_accept_local(&accepted.local, label, c.FT_CLOCK_DOMAIN_HOST_TIME, &tracks, if (target != null) 2 else 1, null, 0, if (target) |t| t.handle else null, &admissions, &count, &server, &affordances, &accepted.notices));
+    var affordances: ?*c.js_affordances_producer = null;
+    defer c.js_affordances_producer_destroy(&affordances);
+    try input.check(c.js_handshake_accept_local(&accepted.local, label, c.JS_CLOCK_DOMAIN_HOST_TIME, &tracks, if (target != null) 2 else 1, null, 0, if (target) |t| t.handle else null, &admissions, &count, &server, &affordances, &accepted.notices));
     for (admissions[0..count]) |admission| {
-        if (admission.id == video_track and admission.result == c.FT_TRACK_ADMITTED) accepted.video = true;
+        if (admission.id == video_track and admission.result == c.JS_TRACK_ADMITTED) accepted.video = true;
     }
     if (server != null) accepted.input = .{ .handle = server };
     return accepted;

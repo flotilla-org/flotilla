@@ -18,11 +18,11 @@ use std::{
 
 use jackstay::{
     acquisition::arena::{ArenaConfig, ArenaConsumer, ArenaProducer, FrameDescriptor},
-    ffi::{FtStatus, FT_PIXEL_FORMAT_RGBA8_UNORM, FT_STATUS_OK, FT_STATUS_UNSUPPORTED},
+    ffi::{JsStatus, JS_PIXEL_FORMAT_RGBA8_UNORM, JS_STATUS_OK, JS_STATUS_UNSUPPORTED},
     ffi_acquisition::{
-        ft_acquired_frame_describe, ft_acquisition_acquire, FtAcquiredFrame, FtAcquisitionConsumer, FtAcquisitionRange, FT_ACQUIRE_NEXT,
+        js_acquired_frame_describe, js_acquisition_acquire, JsAcquiredFrame, JsAcquisitionConsumer, JsAcquisitionRange, JS_ACQUIRE_NEXT,
     },
-    ffi_local::FtLocalConnection,
+    ffi_local::JsLocalConnection,
 };
 use rigging_alloc::allocations;
 use wheelhouse_ffi::jackstay::*;
@@ -52,7 +52,7 @@ fn viewer_calls_allocate_nothing_idle_or_taking_a_frame() {
     let mut frame: WhJsFrame = zeroed();
     // SAFETY: a live session; borrowed buffers outlive each call.
     unsafe {
-        assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0));
+        assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, JS_PIXEL_FORMAT_RGBA8_UNORM, 0, 0));
         let idle = allocations(|| {
             wh_js_snapshot(session, &mut *state, ptr::null_mut(), 0);
             wh_js_snapshot(session, &mut *state, &mut frame, 1);
@@ -90,7 +90,7 @@ fn ambient_observer_allocates_nothing_with_or_without_a_new_image() {
                 "idle at {previous}"
             );
             assert!(frame.pixels.is_null());
-            assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0));
+            assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, JS_PIXEL_FORMAT_RGBA8_UNORM, 0, 0));
             assert_eq!(
                 allocations(|| {
                     let remaining = wh_js_snapshot_remaining_us(session, &mut *state, &mut frame, previous);
@@ -113,14 +113,14 @@ static WORKER: Mutex<Option<[u64; 3]>> = Mutex::new(None);
 static RAN: AtomicBool = AtomicBool::new(false);
 static FIRST_VERSION: AtomicU64 = AtomicU64::new(0);
 
-fn acquired(consumer: *mut FtAcquisitionConsumer, after: u64) -> (*mut FtAcquiredFrame, FrameDescriptor) {
+fn acquired(consumer: *mut JsAcquisitionConsumer, after: u64) -> (*mut JsAcquiredFrame, FrameDescriptor) {
     let mut frame = ptr::null_mut();
-    let mut range = FtAcquisitionRange::default();
+    let mut range = JsAcquisitionRange::default();
     let mut descriptor = FrameDescriptor::default();
     // SAFETY: a live consumer; disjoint outputs.
     unsafe {
-        assert_eq!(ft_acquisition_acquire(consumer, FT_ACQUIRE_NEXT, after, &mut frame, &mut range), FT_STATUS_OK);
-        assert_eq!(ft_acquired_frame_describe(frame, &mut descriptor), FT_STATUS_OK);
+        assert_eq!(js_acquisition_acquire(consumer, JS_ACQUIRE_NEXT, after, &mut frame, &mut range), JS_STATUS_OK);
+        assert_eq!(js_acquired_frame_describe(frame, &mut descriptor), JS_STATUS_OK);
     }
     (frame, descriptor)
 }
@@ -129,13 +129,13 @@ fn acquired(consumer: *mut FtAcquisitionConsumer, after: u64) -> (*mut FtAcquire
 /// affordances, counting what each per-frame hook allocates.
 unsafe extern "C" fn native(
     run: *mut c_void,
-    _link: *mut *mut FtLocalConnection,
+    _link: *mut *mut JsLocalConnection,
     _gpu: WhJsGpu,
     _service: *const c_char,
     _token: *const c_char,
-) -> FtStatus {
+) -> JsStatus {
     if RAN.swap(true, Ordering::AcqRel) {
-        return FT_STATUS_UNSUPPORTED;
+        return JS_STATUS_UNSUPPORTED;
     }
     let producer = Box::leak(Box::new(
         ArenaProducer::new(ArenaConfig {
@@ -149,11 +149,11 @@ unsafe extern "C" fn native(
         })
         .unwrap(),
     ));
-    let consumer = FtAcquisitionConsumer::into_raw(ArenaConsumer::from_grant(producer.attach(2).unwrap()).unwrap());
+    let consumer = JsAcquisitionConsumer::into_raw(ArenaConsumer::from_grant(producer.attach(2).unwrap()).unwrap());
     for _ in 0..2 {
         producer
             .publish(
-                FrameDescriptor { width: 1, height: 1, stride: 4, pixel_format: FT_PIXEL_FORMAT_RGBA8_UNORM, ..FrameDescriptor::default() },
+                FrameDescriptor { width: 1, height: 1, stride: 4, pixel_format: JS_PIXEL_FORMAT_RGBA8_UNORM, ..FrameDescriptor::default() },
                 b"abcd",
             )
             .unwrap();
@@ -162,7 +162,7 @@ unsafe extern "C" fn native(
     let (mut second, second_descriptor) = acquired(consumer, first_descriptor.cursor);
     // SAFETY: `run` is live for this call; the frames are owned and move.
     unsafe {
-        wh_js_run_setup(run, FT_STATUS_OK, 2, 0, c"import".as_ptr());
+        wh_js_run_setup(run, JS_STATUS_OK, 2, 0, c"import".as_ptr());
         let post = allocations(|| wh_js_run_post_frame(run, &mut first, &first_descriptor, ptr::null_mut(), ptr::null_mut()));
         let replace = allocations(|| wh_js_run_post_frame(run, &mut second, &second_descriptor, ptr::null_mut(), ptr::null_mut()));
         let poll = allocations(|| {
@@ -177,7 +177,7 @@ unsafe extern "C" fn native(
             thread::sleep(Duration::from_millis(1));
         }
     }
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn expired_candidate_cannot_transfer_pixels_even_after_another_post() {
         assert_eq!(wh_js_snapshot_remaining_us(session, &mut *state, &mut frame, 0), u64::MAX);
         (*session).require_frame_progress(Duration::ZERO, Duration::from_millis(1500));
         for cursor in 1..=2 {
-            assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, FT_PIXEL_FORMAT_RGBA8_UNORM, u64::MAX, cursor));
+            assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, JS_PIXEL_FORMAT_RGBA8_UNORM, u64::MAX, cursor));
             assert_eq!(wh_js_snapshot_remaining_us(session, &mut *state, &mut frame, 0), 0);
             assert!(frame.pixels.is_null() && frame.native.is_null());
             assert_eq!(frame.version, 0);

@@ -6,9 +6,9 @@ use std::{
 };
 
 use super::abi::{
-    FT_LINKED_VERSION, FT_NATIVE_SYNC_NONE, FtLinkedFrame, FtLinkedHost, FtLinkedImage, HostBegin, HostDiscard, HostFailed, HostPublish,
+    HostBegin, HostDiscard, HostFailed, HostPublish, JS_LINKED_VERSION, JS_NATIVE_SYNC_NONE, JsLinkedFrame, JsLinkedHost, JsLinkedImage,
 };
-use crate::status::{FT_STATUS_OK, FtStatus};
+use crate::status::{JS_STATUS_OK, JsStatus};
 
 /// The host, for as long as the source runs. Any thread may call it.
 #[derive(Debug, Clone, Copy)]
@@ -34,11 +34,11 @@ impl Host {
     /// # Safety
     /// `table` is null or the table passed to `start`. The host is used only
     /// until the source's `stop` returns.
-    pub(super) unsafe fn new(table: *const FtLinkedHost) -> Option<Self> {
+    pub(super) unsafe fn new(table: *const JsLinkedHost) -> Option<Self> {
         // SAFETY: every version starts with these two fields.
         let table = NonNull::new(table.cast_mut())?;
         let (size, version) = unsafe { ((*table.as_ptr()).struct_size, (*table.as_ptr()).version) };
-        if (size as usize) < size_of::<FtLinkedHost>() || version != FT_LINKED_VERSION {
+        if (size as usize) < size_of::<JsLinkedHost>() || version != JS_LINKED_VERSION {
             return None;
         }
         // SAFETY: the table is as large as the one known here.
@@ -67,12 +67,12 @@ impl Host {
     }
 
     /// An image nobody is still reading, or why there is none:
-    /// `FT_STATUS_HOLDING_LIMIT` or `FT_STATUS_STALE`.
-    pub fn begin(&self, generation: u64) -> Result<Image, FtStatus> {
-        let mut raw = FtLinkedImage::empty();
+    /// `JS_STATUS_HOLDING_LIMIT` or `JS_STATUS_STALE`.
+    pub fn begin(&self, generation: u64) -> Result<Image, JsStatus> {
+        let mut raw = JsLinkedImage::empty();
         // SAFETY: the host is live, and `raw` is writable for the call.
         match unsafe { (self.begin)(self.this, generation, &mut raw) } {
-            FT_STATUS_OK => Ok(Image {
+            JS_STATUS_OK => Ok(Image {
                 host: *self,
                 raw,
                 kept: true,
@@ -82,7 +82,7 @@ impl Host {
     }
 
     /// Tell the viewer the source cannot do what was asked.
-    pub fn failed(&self, status: FtStatus, reason: &str) {
+    pub fn failed(&self, status: JsStatus, reason: &str) {
         let reason = CString::new(reason.replace('\0', " ")).unwrap_or_default();
         // SAFETY: the host is live and copies the text.
         unsafe { (self.failed)(self.this, status, reason.as_ptr()) };
@@ -93,7 +93,7 @@ impl Host {
 #[derive(Debug)]
 pub struct Image {
     host: Host,
-    raw: FtLinkedImage,
+    raw: JsLinkedImage,
     kept: bool,
 }
 
@@ -102,7 +102,7 @@ pub struct Image {
 unsafe impl Send for Image {}
 
 impl Image {
-    /// What [`Image::texture`] is (`FT_NATIVE_HANDLE_*`).
+    /// What [`Image::texture`] is (`JS_NATIVE_HANDLE_*`).
     #[must_use]
     pub fn handle_kind(&self) -> u32 {
         self.raw.handle_kind
@@ -125,18 +125,18 @@ impl Image {
     }
 
     /// The signal to raise, and the value to raise it to, when drawing has
-    /// finished: its kind (`FT_NATIVE_SYNC_*`) and borrowed handle. None on a
+    /// finished: its kind (`JS_NATIVE_SYNC_*`) and borrowed handle. None on a
     /// shared queue.
     #[must_use]
     pub fn ready(&self) -> Option<(u32, *mut c_void, u64)> {
-        (self.raw.ready.sync_kind != FT_NATIVE_SYNC_NONE).then_some((self.raw.ready.sync_kind, self.raw.ready.object, self.raw.ready_value))
+        (self.raw.ready.sync_kind != JS_NATIVE_SYNC_NONE).then_some((self.raw.ready.sync_kind, self.raw.ready.object, self.raw.ready_value))
     }
 
     /// Hand the image over. Its drawing, and the signal, must have been
-    /// submitted. `FT_STATUS_STALE` means it will never be shown.
-    pub fn publish(mut self, sequence: u64, source_time_ns: u64) -> Result<(), FtStatus> {
-        let frame = FtLinkedFrame {
-            struct_size: size_of::<FtLinkedFrame>() as u32,
+    /// submitted. `JS_STATUS_STALE` means it will never be shown.
+    pub fn publish(mut self, sequence: u64, source_time_ns: u64) -> Result<(), JsStatus> {
+        let frame = JsLinkedFrame {
+            struct_size: size_of::<JsLinkedFrame>() as u32,
             flags: 0,
             image_id: self.raw.image_id,
             generation: self.raw.generation,
@@ -146,8 +146,8 @@ impl Image {
         // SAFETY: the host is live and reads the frame during the call.
         let status = unsafe { (self.host.publish)(self.host.this, &frame) };
         // Any other answer left the image with the source: drop returns it.
-        self.kept = !matches!(status, FT_STATUS_OK | crate::status::FT_STATUS_STALE);
-        if status == FT_STATUS_OK { Ok(()) } else { Err(status) }
+        self.kept = !matches!(status, JS_STATUS_OK | crate::status::JS_STATUS_STALE);
+        if status == JS_STATUS_OK { Ok(()) } else { Err(status) }
     }
 }
 

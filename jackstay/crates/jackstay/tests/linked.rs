@@ -74,8 +74,8 @@ fn played() -> (LinkedSource, mpsc::Receiver<Host>) {
         tx.send(host).unwrap();
         Ok(Silent)
     });
-    unsafe extern "C" fn asked(_: *mut std::ffi::c_void, _: *const jackstay_frame::linked::abi::FtLinkedRequest) -> FtStatus {
-        FT_STATUS_OK
+    unsafe extern "C" fn asked(_: *mut std::ffi::c_void, _: *const jackstay_frame::linked::abi::JsLinkedRequest) -> JsStatus {
+        JS_STATUS_OK
     }
     let mut table = inner.table();
     table.draw = Some(asked);
@@ -207,7 +207,7 @@ fn separate_source_child() {
             width: 3,
             height: 2,
             stride: 12,
-            pixel_format: FT_PIXEL_FORMAT_RGBA8_UNORM,
+            pixel_format: JS_PIXEL_FORMAT_RGBA8_UNORM,
             ..FrameDescriptor::default()
         };
         producer.lock().unwrap().publish(descriptor, &[shade; 24]).unwrap();
@@ -274,7 +274,7 @@ fn a_late_frame_is_never_shown() {
     // Older than one already published.
     let (second, first) = (draw(generation, 2, 1), draw(generation, 1, 1));
     second.0.publish(second.1, 0).unwrap();
-    assert_eq!(first.0.publish(first.1, 0), Err(FT_STATUS_STALE));
+    assert_eq!(first.0.publish(first.1, 0), Err(JS_STATUS_STALE));
     let shown = viewer.poll().unwrap();
     assert_eq!(shown.pixels(), [2; 4]);
     viewer.release(shown, 0);
@@ -286,9 +286,9 @@ fn a_late_frame_is_never_shown() {
     show(&viewer, 2, 2);
     assert!(viewer.poll().is_none(), "an old size after the resize");
     fill(&late, 1, 1, 4);
-    assert_eq!(late.publish(4, 0), Err(FT_STATUS_STALE));
+    assert_eq!(late.publish(4, 0), Err(JS_STATUS_STALE));
     assert!(viewer.poll().is_none());
-    assert_eq!(host.begin(generation).unwrap_err(), FT_STATUS_STALE);
+    assert_eq!(host.begin(generation).unwrap_err(), JS_STATUS_STALE);
 
     // A new generation numbers its frames afresh.
     let next = draw(generation + 1, 1, 2);
@@ -310,14 +310,14 @@ fn an_image_being_drawn_outlives_its_generation() {
     show(&viewer, 3, 3);
     assert_eq!(images.0.load(Ordering::SeqCst), 2);
     fill(&published, 4, 4, 1);
-    assert_eq!(published.publish(1, 0), Err(FT_STATUS_STALE));
+    assert_eq!(published.publish(1, 0), Err(JS_STATUS_STALE));
     assert_eq!(images.0.load(Ordering::SeqCst), 1);
     fill(&discarded, 4, 4, 1);
     drop(discarded);
     assert_eq!(images.0.load(Ordering::SeqCst), 0);
     // They do not count against the new size's.
     let new: Vec<_> = (0..2).map(|_| host.begin(generation + 2).unwrap()).collect();
-    assert_eq!(host.begin(generation + 2).unwrap_err(), FT_STATUS_HOLDING_LIMIT);
+    assert_eq!(host.begin(generation + 2).unwrap_err(), JS_STATUS_HOLDING_LIMIT);
     drop(new);
 }
 
@@ -346,11 +346,11 @@ fn with_every_image_held_the_source_is_told_and_is_asked_again() {
 
     viewer.session.request_frame(3, 0);
     // Refused whether the source or the test asks; the source may do so later.
-    assert_eq!(host.begin(generation).unwrap_err(), FT_STATUS_HOLDING_LIMIT);
+    assert_eq!(host.begin(generation).unwrap_err(), JS_STATUS_HOLDING_LIMIT);
     viewer.release(second, 1);
     assert_eq!(
         host.begin(generation).unwrap_err(),
-        FT_STATUS_HOLDING_LIMIT,
+        JS_STATUS_HOLDING_LIMIT,
         "the GPU is still reading"
     );
     assert!(viewer.poll().is_none());
@@ -387,7 +387,7 @@ struct Fails;
 impl Source for Fails {
     fn draw(&mut self, _: &Request, _: &Image) -> Result<(), Failure> {
         Err(Failure {
-            status: FT_STATUS_UNSUPPORTED,
+            status: JS_STATUS_UNSUPPORTED,
             reason: "no yarn".to_owned(),
         })
     }

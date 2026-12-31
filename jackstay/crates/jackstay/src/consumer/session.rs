@@ -26,9 +26,9 @@ use crate::{
     },
     affordances::{self, Domain, Event as AffEvent, Presentation, Size, Snapshot, Verb},
     ffi::*,
-    ffi_acquisition::{self, FtAcquiredFrame, FtAcquisitionReleaseTimeline},
+    ffi_acquisition::{self, JsAcquiredFrame, JsAcquisitionReleaseTimeline},
     ffi_affordances::{NAV, bits},
-    ffi_input::{self, FtInputEvent},
+    ffi_input::{self, JsInputEvent},
     frame::{FrameInfo, PixelFormat},
     input::{self, Event, Status, transport::Client},
     linked::{LinkedLease, Pool},
@@ -43,13 +43,13 @@ const QUEUE_TEXT: usize = 65536;
 /// A LOAD url's bound, well past any address a person types or pastes.
 const URL_MAX: usize = 65536;
 const IN_FLIGHT: usize = 32;
-// FT_INPUT_UP, as jackstay_input.h numbers actions.
+// JS_INPUT_UP, as jackstay_input.h numbers actions.
 const INPUT_UP: u32 = 2;
 // Outcome codes as jackstay_input.h reports them.
 const INPUT_EXECUTED: i32 = 0;
 const INPUT_PARTIAL: i32 = 3;
 const INPUT_UNCERTAIN: i32 = 4;
-// Navigation verbs, FT_AFF_NAVIGATION_BACK ..= FT_AFF_NAVIGATION_LOAD.
+// Navigation verbs, JS_AFF_NAVIGATION_BACK ..= JS_AFF_NAVIGATION_LOAD.
 const NAVIGATE_BACK: u32 = 1;
 const NAVIGATE_LOAD: u32 = 5;
 
@@ -69,7 +69,7 @@ pub enum Publication {
 /// Why an attach preface did not open; `reason` becomes the path status.
 #[derive(Debug)]
 pub struct AttachError {
-    pub status: FtStatus,
+    pub status: JsStatus,
     pub reason: String,
 }
 
@@ -108,7 +108,7 @@ pub enum Route {
 /// or [`Incarnation::stopping`] says so. The session releases whatever the
 /// incarnation left behind.
 pub trait NativeMedia: Send + Sync {
-    fn run(&self, incarnation: &mut Incarnation<'_>, link: Option<Link>) -> FtStatus;
+    fn run(&self, incarnation: &mut Incarnation<'_>, link: Option<Link>) -> JsStatus;
 }
 
 pub type Wake = Box<dyn Fn() + Send + Sync>;
@@ -197,8 +197,8 @@ pub struct ImageKey {
 /// The texture and readiness handles are borrowed from `frame` until it is
 /// released with [`Session::release`].
 pub struct NativeFrame {
-    pub frame: Box<FtAcquiredFrame>,
-    /// What `texture` is (`FT_NATIVE_HANDLE_*`): a surface to import, or a
+    pub frame: Box<JsAcquiredFrame>,
+    /// What `texture` is (`JS_NATIVE_HANDLE_*`): a surface to import, or a
     /// texture already on the viewer's device.
     pub handle_kind: u32,
     pub image: ImageKey,
@@ -223,7 +223,7 @@ pub enum Taken {
 
 struct Timeline {
     incarnation: u64,
-    timeline: Box<FtAcquisitionReleaseTimeline>,
+    timeline: Box<JsAcquisitionReleaseTimeline>,
     /// Frames of this incarnation the viewer still holds.
     outstanding: usize,
     retired: bool,
@@ -444,7 +444,7 @@ impl Shared {
     /// Put a linked source's frame in the mailbox if `accept` takes it. The
     /// two are one step, so frames published at once stay in order and none
     /// from before a resize follows it in.
-    pub(super) fn post_linked(&self, incarnation: u64, accept: impl FnOnce() -> Result<LinkedLease, FtStatus>) -> Result<(), FtStatus> {
+    pub(super) fn post_linked(&self, incarnation: u64, accept: impl FnOnce() -> Result<LinkedLease, JsStatus>) -> Result<(), JsStatus> {
         let superseded = {
             let mut inner = self.lock();
             let lease = accept()?;
@@ -461,7 +461,7 @@ impl Shared {
                 incarnation,
                 version: 0,
                 info,
-                frame: Box::new(FtAcquiredFrame::linked(lease)),
+                frame: Box::new(JsAcquiredFrame::linked(lease)),
             })
         };
         drop(superseded);
@@ -732,7 +732,7 @@ impl Session {
     ///
     /// # Safety
     /// `event.text` is readable for `event.text_len` bytes when non-null.
-    pub unsafe fn send(&self, event: &FtInputEvent) -> bool {
+    pub unsafe fn send(&self, event: &JsInputEvent) -> bool {
         let mut inner = self.shared.lock();
         let ok = inner.input.is_some() && inner.state.control && !inner.state.resetting && !inner.input_close && inner.focus && !inner.stop;
         if !ok {
@@ -785,7 +785,7 @@ impl Session {
 
     /// Return a GPU frame. `release_value` names the viewer's release fence
     /// value signalled after every GPU use of it; 0 means no GPU work used it.
-    pub fn release(&self, frame: Box<FtAcquiredFrame>, incarnation: u64, release_value: u64) {
+    pub fn release(&self, frame: Box<JsAcquiredFrame>, incarnation: u64, release_value: u64) {
         if frame.as_linked().is_some() {
             self.release_linked(frame, release_value);
             return;
@@ -795,15 +795,15 @@ impl Session {
         let mut raw = Box::into_raw(frame);
         let result = if release_value == 0 {
             // SAFETY: raw came from a live box this call owns.
-            unsafe { ffi_acquisition::ft_acquired_frame_release(&mut raw) }
+            unsafe { ffi_acquisition::js_acquired_frame_release(&mut raw) }
         } else if let Some(owner) = owner {
-            let timeline: *const FtAcquisitionReleaseTimeline = &*inner.timelines[owner].timeline;
+            let timeline: *const JsAcquisitionReleaseTimeline = &*inner.timelines[owner].timeline;
             // SAFETY: raw is an owned live frame; the timeline lives in inner.
-            unsafe { ffi_acquisition::ft_acquired_frame_defer_release(&mut raw, timeline, release_value) }
+            unsafe { ffi_acquisition::js_acquired_frame_defer_release(&mut raw, timeline, release_value) }
         } else {
-            FT_STATUS_INVALID_STATE
+            JS_STATUS_INVALID_STATE
         };
-        if result != FT_STATUS_OK {
+        if result != JS_STATUS_OK {
             // Without a deferral nothing proves the GPU finished with it: keep
             // the lease rather than let the producer reuse the slot. Process
             // exit (or the producer's cleanup) reclaims it.
@@ -820,7 +820,7 @@ impl Session {
     }
 
     // A linked frame is released on the timeline its route named.
-    fn release_linked(&self, frame: Box<FtAcquiredFrame>, release_value: u64) {
+    fn release_linked(&self, frame: Box<JsAcquiredFrame>, release_value: u64) {
         let result = if release_value == 0 {
             drop(frame);
             Ok(())
@@ -919,7 +919,7 @@ pub struct Incarnation<'a> {
     id: u64,
     want_input: bool,
     offered: Option<Client>,
-    input_status: FtStatus,
+    input_status: JsStatus,
     /// Control was asked for on the media link's handshake.
     report_unavailable: bool,
     affordances: Option<affordances::Host>,
@@ -939,7 +939,7 @@ impl<'a> Incarnation<'a> {
             id,
             want_input,
             offered: None,
-            input_status: FT_STATUS_EMPTY,
+            input_status: JS_STATUS_EMPTY,
             report_unavailable: false,
             affordances: None,
             live_since_ns: None,
@@ -1001,7 +1001,7 @@ impl<'a> Incarnation<'a> {
 
     /// Hand a held GPU frame to the viewer, replacing one it has not taken.
     /// That one was never sampled, so it is released at once.
-    pub fn post_native(&self, frame: Box<FtAcquiredFrame>, descriptor: &FrameDescriptor, texture: *mut c_void, readiness: *mut c_void) {
+    pub fn post_native(&self, frame: Box<JsAcquiredFrame>, descriptor: &FrameDescriptor, texture: *mut c_void, readiness: *mut c_void) {
         let (superseded, pixels) = {
             let mut inner = self.shared.lock();
             // Readiness can finish after the channel worker queued Closed,
@@ -1033,7 +1033,7 @@ impl<'a> Incarnation<'a> {
 
     /// Keep this incarnation's release timeline until no frame of it is
     /// still held by the viewer.
-    pub fn register_timeline(&self, timeline: Box<FtAcquisitionReleaseTimeline>) {
+    pub fn register_timeline(&self, timeline: Box<JsAcquisitionReleaseTimeline>) {
         self.shared.lock().timelines.push(Timeline {
             incarnation: self.id,
             timeline,
@@ -1044,8 +1044,8 @@ impl<'a> Incarnation<'a> {
 
     /// Report setup: connected and how frames arrive, or the failure.
     /// Adopts the control and affordance tracks the handshake admitted.
-    pub fn setup(&mut self, result: FtStatus, path: Path, producer_adapter: Option<u64>, path_status: Option<&str>) {
-        let ok = result == FT_STATUS_OK;
+    pub fn setup(&mut self, result: JsStatus, path: Path, producer_adapter: Option<u64>, path_status: Option<&str>) {
+        let ok = result == JS_STATUS_OK;
         let leftover = {
             let mut inner = self.shared.lock();
             let state = &mut inner.state;
@@ -1104,17 +1104,17 @@ impl<'a> Incarnation<'a> {
     /// Wait until `read` reaches `value`: OK, TIMEOUT after `timeout`, or
     /// CLOSED when the incarnation should end first. Backend readiness is
     /// the only outside input, so this runs without a GPU.
-    pub fn wait_ready(&self, read: &mut dyn FnMut() -> u64, value: u64, timeout: Duration) -> FtStatus {
+    pub fn wait_ready(&self, read: &mut dyn FnMut() -> u64, value: u64, timeout: Duration) -> JsStatus {
         let deadline = Instant::now() + timeout;
         loop {
             if self.stopping(true) {
-                return FT_STATUS_CLOSED;
+                return JS_STATUS_CLOSED;
             }
             if read() >= value {
-                return FT_STATUS_OK;
+                return JS_STATUS_OK;
             }
             if Instant::now() >= deadline {
-                return FT_STATUS_TIMEOUT;
+                return JS_STATUS_TIMEOUT;
             }
             thread::sleep(Duration::from_millis(1));
         }
@@ -1221,16 +1221,16 @@ fn close_input(client: Client) -> bool {
     confirmed
 }
 
-fn cancelled_or(cancel: &CpuCancel, status: FtStatus) -> FtStatus {
-    if cancel.cancelled() { FT_STATUS_CANCELLED } else { status }
+fn cancelled_or(cancel: &CpuCancel, status: JsStatus) -> JsStatus {
+    if cancel.cancelled() { JS_STATUS_CANCELLED } else { status }
 }
 
 // One CPU incarnation on an open link: attach, then copy leases into the
 // latest-frame mailbox until the producer goes or the request changes.
-fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshake: bool, limits: Option<CpuLimits>) -> FtStatus {
+fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshake: bool, limits: Option<CpuLimits>) -> JsStatus {
     let mut incarnation = Incarnation::new(shared, request, want_input);
     let mut media = Some(link);
-    let mut result = FT_STATUS_OK;
+    let mut result = JS_STATUS_OK;
     if handshake {
         incarnation.report_unavailable = true;
         let want = Want {
@@ -1251,7 +1251,7 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
     // SAFETY: the link's server was verified (or is the caller's own
     // path-bound publication) and this process is its sole recipient.
     let mut client = media
-        .filter(|_| result == FT_STATUS_OK)
+        .filter(|_| result == JS_STATUS_OK)
         .map(|link| unsafe { CpuSetupClient::from_stream(link.stream) });
     let cancel = match client.as_ref().map(CpuSetupClient::shutdown_handle) {
         Some(Ok(shutdown)) => Some(Arc::new(CpuCancel {
@@ -1259,7 +1259,7 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
             shutdown,
         })),
         Some(Err(_)) => {
-            result = FT_STATUS_ERROR;
+            result = JS_STATUS_ERROR;
             None
         }
         None => None,
@@ -1272,25 +1272,25 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
         }
     }
     let mut consumer = None;
-    if result == FT_STATUS_OK
+    if result == JS_STATUS_OK
         && let (Some(client), Some(cancel)) = (client.as_mut(), &cancel)
     {
         result = if cancel.cancelled() {
-            FT_STATUS_CANCELLED
+            JS_STATUS_CANCELLED
         } else {
             match client.attach_bounded(1, limits.map(|l| l.max_arena_bytes)) {
                 Ok(attached) => {
                     consumer = Some(attached);
-                    FT_STATUS_OK
+                    JS_STATUS_OK
                 }
-                Err(_) => cancelled_or(cancel, FT_STATUS_ERROR),
+                Err(_) => cancelled_or(cancel, JS_STATUS_ERROR),
             }
         };
     }
-    incarnation.setup(result, Path::Cpu, None, (result == FT_STATUS_OK).then_some("CPU frames"));
+    incarnation.setup(result, Path::Cpu, None, (result == JS_STATUS_OK).then_some("CPU frames"));
     let mut cursor = 0;
     let mut last_copy: Option<Instant> = None;
-    while result == FT_STATUS_OK {
+    while result == JS_STATUS_OK {
         let (Some(client), Some(consumer), Some(cancel)) = (client.as_mut(), consumer.as_mut(), &cancel) else {
             break;
         };
@@ -1301,7 +1301,7 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
         // A vanished producer closes setup; Jackstay reports that without
         // consuming setup bytes, grants or frame storage.
         if cancel.cancelled() || !client.is_alive() {
-            result = FT_STATUS_CLOSED;
+            result = JS_STATUS_CLOSED;
             break;
         }
         if consumer.events().closed {
@@ -1330,7 +1330,7 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
                 cursor = d.cursor;
                 drop(lease);
                 if !posted {
-                    result = FT_STATUS_ERROR;
+                    result = JS_STATUS_ERROR;
                 }
             }
             Ok(AcquireOutcome::Reconfiguration) => {
@@ -1340,20 +1340,20 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
                     consumer.relinquish_configuration();
                 }
                 result = if cancel.cancelled() {
-                    FT_STATUS_CANCELLED
+                    JS_STATUS_CANCELLED
                 } else {
                     match client.install_configuration(consumer) {
-                        Ok(Some(ConfigurationInstall::Installed)) => FT_STATUS_OK,
-                        Ok(Some(ConfigurationInstall::Stale)) => FT_STATUS_STALE,
-                        Ok(None) => FT_STATUS_EMPTY,
+                        Ok(Some(ConfigurationInstall::Installed)) => JS_STATUS_OK,
+                        Ok(Some(ConfigurationInstall::Stale)) => JS_STATUS_STALE,
+                        Ok(None) => JS_STATUS_EMPTY,
                         Err(SocketError::Arena(error)) => cancelled_or(cancel, ffi_acquisition::status(error)),
-                        Err(_) => cancelled_or(cancel, FT_STATUS_ERROR),
+                        Err(_) => cancelled_or(cancel, JS_STATUS_ERROR),
                     }
                 };
             }
             Ok(AcquireOutcome::Empty | AcquireOutcome::Miss { .. } | AcquireOutcome::Gap { .. }) => pause(),
-            Ok(AcquireOutcome::HoldingLimit) => result = FT_STATUS_HOLDING_LIMIT,
-            Ok(AcquireOutcome::Closed) => result = FT_STATUS_CLOSED,
+            Ok(AcquireOutcome::HoldingLimit) => result = JS_STATUS_HOLDING_LIMIT,
+            Ok(AcquireOutcome::Closed) => result = JS_STATUS_CLOSED,
             Err(error) => result = ffi_acquisition::status(error),
         }
     }
@@ -1363,9 +1363,9 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
     result
 }
 
-fn native_run(shared: &Shared, native: Option<&dyn NativeMedia>, link: Option<Link>, want_input: bool, request: u32) -> FtStatus {
+fn native_run(shared: &Shared, native: Option<&dyn NativeMedia>, link: Option<Link>, want_input: bool, request: u32) -> JsStatus {
     let Some(native) = native else {
-        return FT_STATUS_UNSUPPORTED;
+        return JS_STATUS_UNSUPPORTED;
     };
     let mut incarnation = Incarnation::new(shared, request, want_input);
     // Control and affordance tracks are optional. Their link can fail while
@@ -1393,15 +1393,15 @@ fn native_run(shared: &Shared, native: Option<&dyn NativeMedia>, link: Option<Li
 // The host's attach preface runs under the setup bound the C consumer used.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn attach(shared: &Shared, attach: &mut dyn Attach, link: &mut Link) -> Result<Publication, FtStatus> {
-    link.stream.set_read_timeout(Some(ATTACH_TIMEOUT)).map_err(|_| FT_STATUS_ERROR)?;
-    link.stream.set_write_timeout(Some(ATTACH_TIMEOUT)).map_err(|_| FT_STATUS_ERROR)?;
+fn attach(shared: &Shared, attach: &mut dyn Attach, link: &mut Link) -> Result<Publication, JsStatus> {
+    link.stream.set_read_timeout(Some(ATTACH_TIMEOUT)).map_err(|_| JS_STATUS_ERROR)?;
+    link.stream.set_write_timeout(Some(ATTACH_TIMEOUT)).map_err(|_| JS_STATUS_ERROR)?;
     let publication = attach.open(&mut link.stream).map_err(|error| {
         shared.lock().state.path_status.set(&error.reason);
         error.status
     })?;
-    link.stream.set_read_timeout(None).map_err(|_| FT_STATUS_ERROR)?;
-    link.stream.set_write_timeout(None).map_err(|_| FT_STATUS_ERROR)?;
+    link.stream.set_read_timeout(None).map_err(|_| JS_STATUS_ERROR)?;
+    link.stream.set_write_timeout(None).map_err(|_| JS_STATUS_ERROR)?;
     Ok(publication)
 }
 
@@ -1467,7 +1467,7 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
                 let stage = if setup_failed { "setup" } else { "video" };
                 inner.state.media_status.set_fmt(format_args!("Stopped ({stage} {result})"));
             } else if !inner.stop {
-                if result != FT_STATUS_OK && result != FT_STATUS_CLOSED {
+                if result != JS_STATUS_OK && result != JS_STATUS_CLOSED {
                     let stage = if setup_failed { "setup" } else { "video" };
                     inner
                         .state
@@ -1503,7 +1503,7 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
 
 // A native publication on a media link; a host-routed link selects its video
 // track first.
-fn native_link(shared: &Shared, native: Option<&dyn NativeMedia>, link: Link, handshake: bool, want_input: bool, request: u32) -> FtStatus {
+fn native_link(shared: &Shared, native: Option<&dyn NativeMedia>, link: Link, handshake: bool, want_input: bool, request: u32) -> JsStatus {
     let link = if handshake {
         let want = Want {
             video: true,
@@ -1669,7 +1669,7 @@ fn settle(inner: &mut Inner, in_flight: &mut [(u64, u32); IN_FLIGHT], outstandin
 }
 
 #[cfg(test)]
-pub(super) fn wait_ready_for_test(read: &mut dyn FnMut() -> u64, value: u64, request_changes: bool) -> FtStatus {
+pub(super) fn wait_ready_for_test(read: &mut dyn FnMut() -> u64, value: u64, request_changes: bool) -> JsStatus {
     let session = Session::detached();
     let incarnation = Incarnation::new(&session.shared, 0, false);
     if request_changes {

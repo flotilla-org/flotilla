@@ -2,7 +2,7 @@
 
 use std::{ffi::c_void, ptr::NonNull};
 
-use jackstay_frame::linked::abi::{FT_NATIVE_HANDLE_MTL_TEXTURE, FT_NATIVE_SYNC_MTL_SHARED_EVENT};
+use jackstay_frame::linked::abi::{JS_NATIVE_HANDLE_MTL_TEXTURE, JS_NATIVE_SYNC_MTL_SHARED_EVENT};
 
 use super::{check, ffi, format_desc};
 use crate::{
@@ -41,7 +41,7 @@ impl Drop for Object {
     }
 }
 
-/// Textures on the viewer's device (`FT_NATIVE_HANDLE_MTL_TEXTURE`).
+/// Textures on the viewer's device (`JS_NATIVE_HANDLE_MTL_TEXTURE`).
 pub struct MetalImages {
     device: Object,
     queue: Option<Object>,
@@ -80,7 +80,7 @@ impl MetalImages {
 
 impl Images for MetalImages {
     fn handle_kind(&self) -> u32 {
-        FT_NATIVE_HANDLE_MTL_TEXTURE
+        JS_NATIVE_HANDLE_MTL_TEXTURE
     }
 
     fn device(&self) -> *mut c_void {
@@ -126,7 +126,7 @@ impl Image for MetalImage {
 
     fn ready(&self) -> Option<Signal> {
         self.ready.as_ref().map(|(event, handle)| Signal {
-            kind: FT_NATIVE_SYNC_MTL_SHARED_EVENT,
+            kind: JS_NATIVE_SYNC_MTL_SHARED_EVENT,
             object: event.0.as_ptr(),
             viewer: handle.0.as_ptr(),
         })

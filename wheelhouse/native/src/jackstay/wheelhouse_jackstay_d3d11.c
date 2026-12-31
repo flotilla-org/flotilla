@@ -53,12 +53,12 @@ typedef struct {
 } WH_JS_Reader;
 
 bool wh_js_readiness_alive(void *readiness_fence) {
-  return readiness_fence && ft_d3d11_fence_alive(readiness_fence) != FT_STATUS_CLOSED;
+  return readiness_fence && js_d3d11_fence_alive(readiness_fence) != JS_STATUS_CLOSED;
 }
 static void wh_js_d3d11_cancel(void *connection) {
   if (connection)
-    ft_acquisition_d3d11_connection_cancel(
-        (ft_d3d11_acquisition_connection *)connection);
+    js_acquisition_d3d11_connection_cancel(
+        (js_d3d11_acquisition_connection *)connection);
 }
 static void wh_js_luid_text(char *out, size_t size, uint64_t luid) {
   snprintf(out, size, "%08x:%08x", (unsigned)(luid >> 32), (unsigned)luid);
@@ -115,8 +115,8 @@ static bool wh_js_reader_open(WH_JS_Reader *r, uint64_t luid) {
 }
 // Read one held frame back into the CPU path. CLOSED: the producer is lost
 // (abandoned readiness fence); the frame's pixels must not be shown.
-static ft_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
-                                   const ft_acquired_frame_descriptor *d,
+static js_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
+                                   const js_acquired_frame_descriptor *d,
                                    void *texture_handle,
                                    void *readiness_handle) {
   // Frames arrive in cursor order and none is held across iterations, so the
@@ -139,7 +139,7 @@ static ft_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
         FAILED(r->device1->lpVtbl->OpenSharedResource1(
             r->device1, (HANDLE)texture_handle, &IID_ID3D11Texture2D,
             (void **)&r->textures[free_entry].texture)))
-      return FT_STATUS_ERROR;
+      return JS_STATUS_ERROR;
     r->textures[free_entry].pool_id = d->pool_id;
     r->textures[free_entry].slot_id = d->slot_id;
     texture = r->textures[free_entry].texture;
@@ -149,15 +149,15 @@ static ft_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
     if (FAILED(r->device5->lpVtbl->OpenSharedFence(
             r->device5, (HANDLE)readiness_handle, &IID_ID3D11Fence,
             (void **)&r->readiness)))
-      return FT_STATUS_ERROR;
+      return JS_STATUS_ERROR;
     r->readiness_id = d->fence_id;
   }
   if (!wh_js_readiness_alive(r->readiness))
-    return FT_STATUS_CLOSED;
+    return JS_STATUS_CLOSED;
   D3D11_TEXTURE2D_DESC source;
   texture->lpVtbl->GetDesc(texture, &source);
   if (d->width > source.Width || d->height > source.Height)
-    return FT_STATUS_ERROR;
+    return JS_STATUS_ERROR;
   if (!r->staging || r->staging_desc.Width != d->width ||
       r->staging_desc.Height != d->height ||
       r->staging_desc.Format != source.Format) {
@@ -173,13 +173,13 @@ static ft_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(r->device->lpVtbl->CreateTexture2D(r->device, &desc, 0,
                                                   &r->staging)))
-      return FT_STATUS_ERROR;
+      return JS_STATUS_ERROR;
     r->staging_desc = desc;
   }
   D3D11_BOX box = {0, 0, 0, d->width, d->height, 1};
   if (FAILED(r->context4->lpVtbl->Wait(r->context4, r->readiness,
                                        d->fence_value)))
-    return FT_STATUS_ERROR;
+    return JS_STATUS_ERROR;
   r->context->lpVtbl->CopySubresourceRegion(
       r->context, (ID3D11Resource *)r->staging, 0, 0, 0, 0,
       (ID3D11Resource *)texture, 0, &box);
@@ -196,23 +196,23 @@ static ft_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
     if (mapped_result != DXGI_ERROR_WAS_STILL_DRAWING)
       break;
     if (wh_js_run_stopping(run, false) || now_time_us() > deadline)
-      return FT_STATUS_TIMEOUT;
+      return JS_STATUS_TIMEOUT;
     sleep_ms(1);
   }
   if (FAILED(mapped_result))
-    return FT_STATUS_ERROR;
+    return JS_STATUS_ERROR;
   // A producer that died after the check leaves its fence satisfied although
   // the copy it covered may never have run.
-  ft_status result = FT_STATUS_CLOSED;
+  js_status result = JS_STATUS_CLOSED;
   if (wh_js_readiness_alive(r->readiness))
     result = wh_js_run_post_pixels(run, d->width, d->height, mapped.pData,
                                mapped.RowPitch,
                                source.Format == DXGI_FORMAT_R8G8B8A8_UNORM
-                                   ? FT_PIXEL_FORMAT_RGBA8_UNORM
-                                   : FT_PIXEL_FORMAT_BGRA8_UNORM,
+                                   ? JS_PIXEL_FORMAT_RGBA8_UNORM
+                                   : JS_PIXEL_FORMAT_BGRA8_UNORM,
                                d->timestamp_ns, d->cursor)
-                 ? FT_STATUS_OK
-                 : FT_STATUS_ERROR;
+                 ? JS_STATUS_OK
+                 : JS_STATUS_ERROR;
   r->context->lpVtbl->Unmap(r->context, (ID3D11Resource *)r->staging, 0);
   return result;
 }
@@ -220,26 +220,26 @@ static ft_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
 // One D3D11 incarnation on an open link (consumed): describe, attach on the
 // chosen path, then acquire until the producer goes or the session says stop.
 // A device-loss epoch closes setup; the session reconnects and re-imports.
-static ft_status wh_js_d3d11_run(WH_JS_Run *run, ft_local_connection **link,
+static js_status wh_js_d3d11_run(WH_JS_Run *run, js_local_connection **link,
                                  WH_JS_Gpu gpu, const char *service,
                                  const char *token) {
   (void)service;
   (void)token;
   if (!*link)
-    return FT_STATUS_UNSUPPORTED;
-  ft_d3d11_acquisition_connection *connection = 0;
-  ft_acquisition_consumer *consumer = 0;
-  ft_acquisition_release_timeline *timeline = 0;
-  ft_acquisition_cancellation *cancellation = 0;
+    return JS_STATUS_UNSUPPORTED;
+  js_d3d11_acquisition_connection *connection = 0;
+  js_acquisition_consumer *consumer = 0;
+  js_acquisition_release_timeline *timeline = 0;
+  js_acquisition_cancellation *cancellation = 0;
   WH_JS_Reader reader = {0};
-  ft_status result =
-      ft_acquisition_d3d11_connection_create_local(link, &connection);
+  js_status result =
+      js_acquisition_d3d11_connection_create_local(link, &connection);
   if (connection)
     wh_js_run_cancel(run, wh_js_d3d11_cancel, connection);
   bool refused = wh_js_run_import_refused(run);
-  ft_d3d11_adapter adapter = {0};
-  if (result == FT_STATUS_OK)
-    result = ft_acquisition_d3d11_describe(connection, &adapter);
+  js_d3d11_adapter adapter = {0};
+  if (result == JS_STATUS_OK)
+    result = js_acquisition_d3d11_describe(connection, &adapter);
   char producer[32], renderer[32], text[256];
   wh_js_luid_text(producer, sizeof(producer), adapter.luid);
   wh_js_luid_text(renderer, sizeof(renderer), gpu.adapter);
@@ -250,20 +250,20 @@ static ft_status wh_js_d3d11_run(WH_JS_Run *run, ft_local_connection **link,
     why = "the renderer is on another adapter";
   else if (refused)
     why = "the renderer refused the import";
-  bool import = result == FT_STATUS_OK && !why;
+  bool import = result == JS_STATUS_OK && !why;
   if (import) {
     // Holding: one frame on screen, one waiting in the mailbox, one whose
     // deferred release is still on the GPU.
-    result = ft_acquisition_d3d11_attach(connection, gpu.device, 3, &consumer);
-    if (result == FT_STATUS_ADAPTER_MISMATCH) {
+    result = js_acquisition_d3d11_attach(connection, gpu.device, 3, &consumer);
+    if (result == JS_STATUS_ADAPTER_MISMATCH) {
       // The connection stays usable after a refusal.
       import = false;
       why = "the producer refused the renderer's adapter";
-      result = FT_STATUS_OK;
-    } else if (result == FT_STATUS_OK) {
-      result = ft_acquisition_d3d11_register_release(
+      result = JS_STATUS_OK;
+    } else if (result == JS_STATUS_OK) {
+      result = js_acquisition_d3d11_register_release(
           connection, consumer, gpu.release_fence, &timeline);
-      if (result != FT_STATUS_OK) {
+      if (result != JS_STATUS_OK) {
         // The consumer is already admitted on the renderer's device, so this
         // connection cannot switch paths: the next connection reads back.
         snprintf(text, sizeof(text),
@@ -273,23 +273,23 @@ static ft_status wh_js_d3d11_run(WH_JS_Run *run, ft_local_connection **link,
       }
     }
   }
-  if (result == FT_STATUS_OK && !import) {
+  if (result == JS_STATUS_OK && !import) {
     if (!wh_js_reader_open(&reader, adapter.luid))
-      result = FT_STATUS_UNSUPPORTED;
+      result = JS_STATUS_UNSUPPORTED;
     else
-      result = ft_acquisition_d3d11_attach(connection, reader.device, 1,
+      result = js_acquisition_d3d11_attach(connection, reader.device, 1,
                                            &consumer);
   }
-  if (result == FT_STATUS_OK)
-    result = ft_acquisition_cancellation_create(&cancellation);
+  if (result == JS_STATUS_OK)
+    result = js_acquisition_cancellation_create(&cancellation);
   if (timeline)
     wh_js_run_timeline(run, &timeline);
   const char *path_status = 0;
-  if (result == FT_STATUS_OK && import) {
+  if (result == JS_STATUS_OK && import) {
     snprintf(text, sizeof(text), "D3D11 import on %s %s", producer,
              adapter.description);
     path_status = text;
-  } else if (result == FT_STATUS_OK) {
+  } else if (result == JS_STATUS_OK) {
     snprintf(text, sizeof(text), "D3D11 read back on %s %s: %s (renderer %s)",
              producer, adapter.description, why, renderer);
     path_status = text;
@@ -304,35 +304,35 @@ static ft_status wh_js_d3d11_run(WH_JS_Run *run, ft_local_connection **link,
 
   uint64_t cursor = 0, requested_epoch = 0;
   bool requested_configuration = false;
-  while (result == FT_STATUS_OK) {
+  while (result == JS_STATUS_OK) {
     if (wh_js_run_stopping(run, import))
       break;
-    if (ft_acquisition_d3d11_connection_alive(connection) != FT_STATUS_OK) {
-      result = FT_STATUS_CLOSED;
+    if (js_acquisition_d3d11_connection_alive(connection) != JS_STATUS_OK) {
+      result = JS_STATUS_CLOSED;
       break;
     }
     // Snapshot before acquisition so a publication, release or
     // reconfiguration between the check and the wait is not lost.
-    ft_acquisition_events before = {0};
-    result = ft_acquisition_snapshot(consumer, &before);
-    if (result != FT_STATUS_OK || before.closed)
+    js_acquisition_events before = {0};
+    result = js_acquisition_snapshot(consumer, &before);
+    if (result != JS_STATUS_OK || before.closed)
       break;
-    ft_acquired_frame *frame = 0;
-    ft_acquisition_range range = {0};
-    ft_status status = ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST,
+    js_acquired_frame *frame = 0;
+    js_acquisition_range range = {0};
+    js_status status = js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST,
                                               cursor, &frame, &range);
-    uint32_t interest = FT_WAIT_DATA;
-    if (status == FT_STATUS_OK) {
-      ft_acquired_frame_descriptor d = {0};
+    uint32_t interest = JS_WAIT_DATA;
+    if (status == JS_STATUS_OK) {
+      js_acquired_frame_descriptor d = {0};
       void *texture = 0, *readiness = 0;
-      result = ft_acquired_frame_describe(frame, &d);
-      if (result == FT_STATUS_OK)
-        result = ft_acquired_frame_d3d11_resources(frame, &texture, &readiness);
-      if (result == FT_STATUS_OK && (!d.width || !d.height ||
+      result = js_acquired_frame_describe(frame, &d);
+      if (result == JS_STATUS_OK)
+        result = js_acquired_frame_d3d11_resources(frame, &texture, &readiness);
+      if (result == JS_STATUS_OK && (!d.width || !d.height ||
                                      d.width > 16384 || d.height > 16384))
-        result = FT_STATUS_ERROR;
-      if (result != FT_STATUS_OK) {
-        ft_acquired_frame_release(&frame);
+        result = JS_STATUS_ERROR;
+      if (result != JS_STATUS_OK) {
+        js_acquired_frame_release(&frame);
         break;
       }
       cursor = d.cursor;
@@ -341,63 +341,63 @@ static ft_status wh_js_d3d11_run(WH_JS_Run *run, ft_local_connection **link,
       } else {
         result = wh_js_reader_read(run, &reader, &d, texture, readiness);
         // Mapped or discarded: no GPU work of ours still uses it.
-        ft_acquired_frame_release(&frame);
+        js_acquired_frame_release(&frame);
         // Cut short by stop or a reconnect request: end cleanly, not as a
         // video failure.
-        if (result == FT_STATUS_TIMEOUT)
-          result = wh_js_run_stopping(run, false) ? FT_STATUS_OK : FT_STATUS_ERROR;
-        if (result == FT_STATUS_OK && wh_js_run_stopping(run, false))
+        if (result == JS_STATUS_TIMEOUT)
+          result = wh_js_run_stopping(run, false) ? JS_STATUS_OK : JS_STATUS_ERROR;
+        if (result == JS_STATUS_OK && wh_js_run_stopping(run, false))
           break;
-        if (result != FT_STATUS_OK)
+        if (result != JS_STATUS_OK)
           break;
       }
       continue;
     }
-    if (status == FT_STATUS_CLOSED) {
+    if (status == JS_STATUS_CLOSED) {
       result = status;
       break;
     }
-    if (status == FT_STATUS_RECONFIGURATION) {
+    if (status == JS_STATUS_RECONFIGURATION) {
       // A new pool generation, e.g. after a resize. Held frames keep theirs.
-      interest = FT_WAIT_ALL;
+      interest = JS_WAIT_ALL;
       if (!requested_configuration ||
           requested_epoch != before.reconfiguration_epoch) {
         requested_configuration = true;
         requested_epoch = before.reconfiguration_epoch;
-        result = ft_acquisition_relinquish_configuration(consumer);
-        if (result != FT_STATUS_OK)
+        result = js_acquisition_relinquish_configuration(consumer);
+        if (result != JS_STATUS_OK)
           break;
-        status = ft_acquisition_d3d11_install_configuration(connection, consumer);
-        if (status == FT_STATUS_OK)
+        status = js_acquisition_d3d11_install_configuration(connection, consumer);
+        if (status == JS_STATUS_OK)
           continue;
-        if (status != FT_STATUS_EMPTY && status != FT_STATUS_STALE) {
+        if (status != JS_STATUS_EMPTY && status != JS_STATUS_STALE) {
           result = status;
           break;
         }
       }
-    } else if (status == FT_STATUS_HOLDING_LIMIT) {
-      interest = FT_WAIT_CAPACITY;
-    } else if (status != FT_STATUS_EMPTY && status != FT_STATUS_MISS &&
-               status != FT_STATUS_GAP) {
+    } else if (status == JS_STATUS_HOLDING_LIMIT) {
+      interest = JS_WAIT_CAPACITY;
+    } else if (status != JS_STATUS_EMPTY && status != JS_STATUS_MISS &&
+               status != JS_STATUS_GAP) {
       result = status;
       break;
     }
-    ft_acquisition_events after = {0};
-    status = ft_acquisition_wait(consumer, &before, interest, cancellation,
+    js_acquisition_events after = {0};
+    status = js_acquisition_wait(consumer, &before, interest, cancellation,
                                  16 * 1000 * 1000, &after);
-    if (status == FT_STATUS_CLOSED || status == FT_STATUS_CANCELLED) {
-      result = FT_STATUS_CLOSED;
+    if (status == JS_STATUS_CLOSED || status == JS_STATUS_CANCELLED) {
+      result = JS_STATUS_CLOSED;
       break;
     }
-    if (status != FT_STATUS_OK && status != FT_STATUS_TIMEOUT) {
+    if (status != JS_STATUS_OK && status != JS_STATUS_TIMEOUT) {
       result = status;
       break;
     }
   }
   wh_js_run_cancel(run, 0, 0);
   wh_js_reader_close(&reader);
-  ft_acquisition_cancellation_destroy(&cancellation);
-  ft_acquisition_consumer_destroy(&consumer);
-  ft_acquisition_d3d11_connection_destroy(&connection);
+  js_acquisition_cancellation_destroy(&cancellation);
+  js_acquisition_consumer_destroy(&consumer);
+  js_acquisition_d3d11_connection_destroy(&connection);
   return result;
 }

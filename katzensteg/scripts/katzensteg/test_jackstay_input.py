@@ -47,10 +47,10 @@ class Client:
         stream.connect(str(path))
         fd = C.c_int32(stream.detach())
         connection, offer = C.c_void_p(), C.c_void_p()
-        assert library.ft_local_connection_adopt(C.byref(fd), C.byref(connection)) == 0
-        assert library.ft_handshake_connect_local(C.byref(connection), C.byref(offer)) == 0
+        assert library.js_local_connection_adopt(C.byref(fd), C.byref(connection)) == 0
+        assert library.js_handshake_connect_local(C.byref(connection), C.byref(offer)) == 0
         label, clock, tracks, count = C.c_char_p(), C.c_uint32(), C.POINTER(TrackOffer)(), C.c_size_t()
-        assert library.ft_handshake_offer_describe(offer, C.byref(label), C.byref(clock), C.byref(tracks), C.byref(count)) == 0
+        assert library.js_handshake_offer_describe(offer, C.byref(label), C.byref(clock), C.byref(tracks), C.byref(count)) == 0
         # The launcher labels the source with the profile title; frames are in host time.
         assert (label.value.startswith(b"test.input"), clock.value) == (True, 3), (label.value, clock.value)
         # Require cooperative input alone; the input channel must survive the
@@ -59,15 +59,15 @@ class Client:
         assert inputs, "publisher offered no input track"
         selection = TrackSelection(id=inputs[0], required=1, write=1)
         admission, media, affordances, input_status = TrackAdmission(), C.c_void_p(), C.c_void_p(), C.c_int32()
-        status = library.ft_handshake_select(C.byref(offer), C.byref(selection), 1, 4, C.byref(admission), C.byref(media), C.byref(self.handle), C.byref(input_status), C.byref(affordances), None, None, None)
-        library.ft_local_connection_destroy(C.byref(media))
+        status = library.js_handshake_select(C.byref(offer), C.byref(selection), 1, 4, C.byref(admission), C.byref(media), C.byref(self.handle), C.byref(input_status), C.byref(affordances), None, None, None)
+        library.js_local_connection_destroy(C.byref(media))
         assert status == 0, status
         self.config = Config()
         controller, epoch = C.c_uint64(), C.c_uint64()
-        assert library.ft_input_client_describe(self.handle, C.byref(self.config), C.byref(controller), C.byref(epoch)) == 0
+        assert library.js_input_client_describe(self.handle, C.byref(self.config), C.byref(controller), C.byref(epoch)) == 0
     def send(self, event):
         sequence = C.c_uint64()
-        assert self.lib.ft_input_client_send(self.handle, C.byref(event), C.byref(sequence)) == 0
+        assert self.lib.js_input_client_send(self.handle, C.byref(event), C.byref(sequence)) == 0
         return sequence.value
     def text(self, value):
         buf = C.create_string_buffer(value)
@@ -76,7 +76,7 @@ class Client:
         return self.send(Event(kind=1, key_kind=1, key=name.encode(), action=action, press=press, modifiers=modifiers))
     def poll(self):
         result = Status()
-        status = self.lib.ft_input_client_poll(self.handle, C.byref(result))
+        status = self.lib.js_input_client_poll(self.handle, C.byref(result))
         if status == 1:
             return None
         assert status == 0, status
@@ -91,7 +91,7 @@ class Client:
             time.sleep(.005)
         raise AssertionError("execution result timed out")
     def reset(self):
-        assert self.lib.ft_input_client_reset(self.handle) == 0
+        assert self.lib.js_input_client_reset(self.handle) == 0
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             result = self.poll()
@@ -101,7 +101,7 @@ class Client:
             time.sleep(.005)
         raise AssertionError("reset confirmation timed out")
     def close(self):
-        self.lib.ft_input_client_close(self.handle)
+        self.lib.js_input_client_close(self.handle)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             result = self.poll()
@@ -111,7 +111,7 @@ class Client:
             time.sleep(.005)
         raise AssertionError("cleanup confirmation timed out")
     def destroy(self):
-        self.lib.ft_input_client_destroy(C.byref(self.handle))
+        self.lib.js_input_client_destroy(C.byref(self.handle))
 
 class App:
     def __init__(self, folder, version, allow_input=True, height=480):
@@ -228,22 +228,22 @@ class PublisherInput(unittest.TestCase):
         suffix = "dylib" if sys.platform == "darwin" else "so"
         cls.lib = C.CDLL(str(prefix / "lib" / f"libjackstay.{suffix}"))
         for name, args in {
-            "ft_local_connection_adopt": [C.POINTER(C.c_int32), C.POINTER(C.c_void_p)],
-            "ft_local_connection_destroy": [C.POINTER(C.c_void_p)],
-            "ft_handshake_connect_local": [C.POINTER(C.c_void_p), C.POINTER(C.c_void_p)],
-            "ft_handshake_offer_describe": [C.c_void_p, C.POINTER(C.c_char_p), C.POINTER(C.c_uint32), C.POINTER(C.POINTER(TrackOffer)), C.POINTER(C.c_size_t)],
-            "ft_handshake_select": [C.POINTER(C.c_void_p), C.POINTER(TrackSelection), C.c_size_t, C.c_uint32, C.POINTER(TrackAdmission), C.POINTER(C.c_void_p), C.POINTER(C.c_void_p), C.POINTER(C.c_int32), C.POINTER(C.c_void_p), C.c_void_p, C.c_void_p, C.c_void_p],
-            "ft_input_client_describe": [C.c_void_p, C.POINTER(Config), C.POINTER(C.c_uint64), C.POINTER(C.c_uint64)],
-            "ft_input_client_send": [C.c_void_p, C.POINTER(Event), C.POINTER(C.c_uint64)],
-            "ft_input_client_poll": [C.c_void_p, C.POINTER(Status)],
-            "ft_input_client_reset": [C.c_void_p],
-            "ft_input_client_close": [C.c_void_p],
-            "ft_input_client_destroy": [C.POINTER(C.c_void_p)],
+            "js_local_connection_adopt": [C.POINTER(C.c_int32), C.POINTER(C.c_void_p)],
+            "js_local_connection_destroy": [C.POINTER(C.c_void_p)],
+            "js_handshake_connect_local": [C.POINTER(C.c_void_p), C.POINTER(C.c_void_p)],
+            "js_handshake_offer_describe": [C.c_void_p, C.POINTER(C.c_char_p), C.POINTER(C.c_uint32), C.POINTER(C.POINTER(TrackOffer)), C.POINTER(C.c_size_t)],
+            "js_handshake_select": [C.POINTER(C.c_void_p), C.POINTER(TrackSelection), C.c_size_t, C.c_uint32, C.POINTER(TrackAdmission), C.POINTER(C.c_void_p), C.POINTER(C.c_void_p), C.POINTER(C.c_int32), C.POINTER(C.c_void_p), C.c_void_p, C.c_void_p, C.c_void_p],
+            "js_input_client_describe": [C.c_void_p, C.POINTER(Config), C.POINTER(C.c_uint64), C.POINTER(C.c_uint64)],
+            "js_input_client_send": [C.c_void_p, C.POINTER(Event), C.POINTER(C.c_uint64)],
+            "js_input_client_poll": [C.c_void_p, C.POINTER(Status)],
+            "js_input_client_reset": [C.c_void_p],
+            "js_input_client_close": [C.c_void_p],
+            "js_input_client_destroy": [C.POINTER(C.c_void_p)],
         }.items():
             fn = getattr(cls.lib, name); fn.argtypes = args
             fn.restype = None if name.endswith(("close", "destroy")) else C.c_int32
         assert (C.sizeof(Config), C.sizeof(Event), C.sizeof(Status), C.sizeof(TrackOffer)) == (56, 168, 56, 64)
-        assert cls.lib.ft_abi_version() == 21
+        assert cls.lib.js_abi_version() == 21
         cls.temp = tempfile.TemporaryDirectory(prefix="ks-input-", dir="/tmp")
         cls.folder = Path(cls.temp.name)
         profiles = {}
@@ -638,7 +638,7 @@ class PublisherInput(unittest.TestCase):
                 client.key("KeyA", 1)
                 time.sleep(.05)
                 self.assertIsNone(client.poll())
-                self.assertEqual(client.lib.ft_input_client_reset(client.handle), 0)
+                self.assertEqual(client.lib.js_input_client_reset(client.handle), 0)
                 time.sleep(.05)
                 app.command("p")
                 deadline = time.monotonic() + 5
@@ -677,7 +677,7 @@ class PublisherInput(unittest.TestCase):
                 self.assertFalse(any(e["event"] == "key" and e["scan"] == 4 and not e["down"] for e in events))
                 stale = Event(kind=3, x=20, y=20, geometry_revision=revision)
                 sequence = C.c_uint64()
-                self.assertEqual(client.lib.ft_input_client_send(client.handle, C.byref(stale), C.byref(sequence)), 13)
+                self.assertEqual(client.lib.js_input_client_send(client.handle, C.byref(stale), C.byref(sequence)), 13)
                 client.result(client.key("KeyA", 2))
                 client.close()
     def test_reconnect_and_publisher_exit_do_not_invent_cleanup_confirmation(self):
