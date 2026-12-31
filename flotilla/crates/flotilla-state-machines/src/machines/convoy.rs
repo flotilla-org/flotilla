@@ -464,6 +464,8 @@ pub struct ConvoySpec {
     pub admission: Option<Frozen<AdmissionBytes>>,
     pub project: Address,
     pub priority: Priority,
+    /// Absent too from a convoy whose promises are records of their own (`machines/promise.rs`), which
+    /// this build reads and does not write.
     #[store(frozen)]
     pub kinds: Option<Frozen<PromiseKinds>>,
     /// What its standing role's declaration asks for when that is not what the convoy runs
@@ -1404,9 +1406,10 @@ impl Machine for Convoy {
     const NAME: &'static str = "Convoy";
     // A convoy an earlier build wrote counted no failures.
     const STORED_DEFAULTS: &'static [(&'static str, &'static str, i64)] = &[("", "failures", 0)];
-    // Its crew has started, with its workflow, document and kinds, or it wants a configuration.
+    // Its crew has started, with its workflow and document, or it wants a configuration. A started
+    // one has no `kinds` where a later build wrote it, whose promises are records of their own (#5904).
     const ROW_RULES: &'static [Rule] = &[
-        Rule::Together(&["admission", "workflow_ref", "kinds"]),
+        Rule::Together(&["admission", "workflow_ref"]),
         Rule::AnyOf(&["admission", "wanted"]),
         Rule::Counted { count: "failures", needs: "last_failure_at" },
     ];
