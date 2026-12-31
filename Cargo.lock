@@ -3760,6 +3760,7 @@ dependencies = [
  "tender-client",
  "tender-types",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.29.0",
  "tokio-util",
  "toml 0.8.23",

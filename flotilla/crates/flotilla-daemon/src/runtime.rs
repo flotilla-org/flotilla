@@ -2150,12 +2150,14 @@ async fn register_drydock_provider(
     settings: &flotilla_config::drydock::DrydockConfig,
 ) {
     use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
-    use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider};
+    use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider, InstanceCapture};
     let adapter: Arc<dyn EnvironmentProvider> = Arc::new(
         DrydockEnvironmentProvider::new(flotilla_drydock::api::provider_api(api), flotilla_drydock::agent::link(), name.clone(), module)
             .with_publication(publication)
             .with_lab_reach(settings.lab_reach(&name).map(|reach| (reach.hostname.clone(), reach.port)))
-            .with_capture(settings.capture(&name).map(|capture| capture.purser.clone())),
+            .with_capture(
+                settings.capture(&name).map(|capture| InstanceCapture { purser: capture.purser.clone(), private: capture.private.clone() }),
+            ),
     );
     adapter.detect_readiness().await;
     registry.environment_providers.insert(name.clone(), ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, &name), adapter);

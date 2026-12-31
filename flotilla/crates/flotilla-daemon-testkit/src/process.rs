@@ -212,7 +212,7 @@ impl EnvironmentProvider for Vendor {
         self.0.capabilities()
     }
 
-    fn capture(&self) -> Option<String> {
+    fn capture(&self) -> Option<flotilla_environment::environment::InstanceCapture> {
         self.0.capture()
     }
 
