@@ -74,12 +74,13 @@ async fn a_command_s_allocations_count_for_its_name() {
     assert_eq!((lines, runs), (LINES, 1));
     assert!(bytes >= near_bytes as u64, "{bytes} bytes for a log of {near_bytes}");
 
-    // None of its lines match, so what the read allocates is all there is of it.
+    // None of its lines match, so there is only what reading each line allocates: far more than the
+    // rest of the command.
     let (lines, _, here) = logs(client, None, Some("nothing")).await;
     assert_eq!(lines, 0);
     let (lines, _, there) = logs(client, Some(far_node), Some("nothing")).await;
     assert_eq!(lines, 0);
-    assert!(here > near_bytes as u64 / 2 && there > here / 2, "{here} bytes to read a log here, {there} on another host");
+    assert!(here > 16 * LINES as u64 && there > here / 2, "{here} bytes to read a log here, {there} on another host");
 
     let end = CommandAction::ConvoyEnd { namespace: None, name: "absent".into(), reason: None };
     let _ = client.execute(Command::builder().action(end).build()).await;

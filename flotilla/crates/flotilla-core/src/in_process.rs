@@ -718,7 +718,7 @@ pub async fn discover_repo_for_environment(
 
 use flotilla_resources::definition_provenance::SUPERSEDED_BY_ANNOTATION;
 
-/// The caller a command's reads count for when whoever sent it names none.
+/// The caller crew verb work that is not a command counts for when whoever sent it names none.
 const COMMANDS: &str = "commands";
 
 /// How many events a slow client may fall behind by. What one that lags has missed, a command's steps
