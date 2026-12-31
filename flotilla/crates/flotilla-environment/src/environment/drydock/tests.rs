@@ -63,7 +63,7 @@ async fn a_busy_stream_puts_off_no_asking_again_of_a_drydockd_that_does_not_tell
                 wire::ObserveRecord::Snapshot { cursor: "c".into(), environments: Vec::new(), unavailable_providers: Default::default() };
             Some((Ok(record), ()))
         });
-        streams.send(Box::pin(records)).await.ok().expect("a stream");
+        assert!(streams.send(Box::pin(records)).await.is_ok());
         let hub = observations::Hub::start(api, "memory".into());
         let mut declarations = hub.declarations();
         tokio::time::sleep(Duration::from_millis(500)).await;
