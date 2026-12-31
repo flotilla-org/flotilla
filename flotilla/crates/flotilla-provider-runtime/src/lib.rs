@@ -26,6 +26,16 @@ pub use rigging_process::{
 pub use rigging_process::{is_program_missing, program_missing};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+
+/// Why `program` cannot be run on `host`, where it is not installed there. One that did not answer
+/// in time, or failed otherwise, is no evidence of that.
+pub async fn missing_program(host: &dyn CommandRunner, program: &str) -> Option<String> {
+    let label = default_channel_label();
+    let started = host.run_output(program, &["--version"], Path::new("/"), &label);
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), started).await.ok()?.err()?;
+    is_program_missing(program, &error).then_some(error)
+}
+
 /// Flotilla's process policy: its scratch namespace. Commands are not inspected;
 /// host VCS operations on a clone a vessel can write never run host Git (#4567).
 pub struct FlotillaProcessPolicy;

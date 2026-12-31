@@ -8,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
-use flotilla_provider_runtime::{default_channel_label, is_program_missing, CommandRunner};
+use flotilla_provider_runtime::{default_channel_label, is_program_missing, missing_program, CommandRunner};
 use flotilla_resources::{ForgeKind, ForgeSpec, RepositoryIdentity, RepositorySpec};
 use tokio::time::Instant;
 
@@ -36,13 +36,9 @@ pub trait ObservationCredentialProbe: Send + Sync {
     async fn check(&self, runner: &dyn CommandRunner, host: &str) -> HostLogin;
 }
 
-/// Why `program` cannot be run on `host`, where it is not installed there. A start that did not
-/// finish, or failed otherwise, is no evidence of that.
-pub async fn missing_program(host: &dyn CommandRunner, program: &str) -> Option<String> {
-    let label = default_channel_label();
-    let started = host.run_output(program, &["--version"], Path::new("/"), &label);
-    let error = tokio::time::timeout(PROBE_TIMEOUT, started).await.ok()?.err()?;
-    is_program_missing(program, &error).then_some(error)
+/// Why this host's `gh` cannot be run, where it is not installed.
+pub async fn missing_gh(host: &dyn CommandRunner) -> Option<String> {
+    missing_program(host, "gh").await
 }
 
 struct GhAuthProbe;
@@ -173,8 +169,6 @@ pub struct ObservationCredentials {
     readers: OnceLock<Arc<dyn GithubReaders>>,
     checked: Mutex<BTreeMap<CheckedKey, CheckedCredential>>,
     flight: tokio::sync::Mutex<()>,
-    /// When this host's `gh` was last seen by [`Self::require_gh`].
-    gh_seen: Mutex<Option<Instant>>,
 }
 
 impl Default for ObservationCredentials {
@@ -185,13 +179,7 @@ impl Default for ObservationCredentials {
 
 impl ObservationCredentials {
     pub fn new(probe: Arc<dyn ObservationCredentialProbe>) -> Self {
-        Self {
-            probe,
-            readers: OnceLock::new(),
-            checked: Mutex::new(BTreeMap::new()),
-            flight: tokio::sync::Mutex::new(()),
-            gh_seen: Mutex::new(None),
-        }
+        Self { probe, readers: OnceLock::new(), checked: Mutex::new(BTreeMap::new()), flight: tokio::sync::Mutex::new(()) }
     }
 
     /// Set by the composition root, which holds the records the rule reads. Without it there are
@@ -301,16 +289,11 @@ impl ObservationCredentials {
 
     /// Refuses, as [`Self::require`] does, a read with the host's login where the host has no `gh`
     /// to hold one. Whether there is a login is not asked: that would ask GitHub.
-    pub async fn require_gh(&self, host: &dyn CommandRunner, service: &str) -> Result<(), String> {
-        let seen = *self.gh_seen.lock().expect("gh seen");
-        if seen.is_some_and(|at| at.elapsed() < MAX_AGE) {
-            return Ok(());
+    pub async fn require_gh(host: &dyn CommandRunner, service: &str) -> Result<(), String> {
+        match missing_gh(host).await {
+            Some(_) => Self::host_login(service.trim_end_matches('/'), HostLogin::NoGh).admits(),
+            None => Ok(()),
         }
-        if missing_program(host, "gh").await.is_some() {
-            return Self::host_login(service.trim_end_matches('/'), HostLogin::NoGh).admits();
-        }
-        *self.gh_seen.lock().expect("gh seen") = Some(Instant::now());
-        Ok(())
     }
 
     async fn check_host_login(&self, runner: &dyn CommandRunner, service: &str) -> Found {

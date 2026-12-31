@@ -201,6 +201,45 @@ pub struct ConvoyAdmission {
     invocations: std::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
+/// The projects that need each program on their home.
+#[derive(Debug, Default)]
+pub struct NeededPrograms {
+    /// Those with a repository.
+    pub git: BTreeSet<String>,
+    /// Those with a repository, or issues, on GitHub.
+    pub gh: BTreeSet<String>,
+}
+
+/// Each GitHub service `project` reads with `gh`, and the repositories it reads there: of those
+/// named `repositories`, their code and issues, and its other issue sources.
+async fn github_reads(
+    kinds: &AdmissionKinds,
+    config: &ConfigStore,
+    namespace: &str,
+    project: &ProjectSpec,
+    repositories: BTreeSet<String>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let forges = kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
+    let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
+    let repositories =
+        kinds.repositories.query(namespace, &StoreQuery::names(repositories, true)).await.map_err(|error| error.to_string())?;
+    let specs = || repositories.iter().map(|repository| &repository.object.spec);
+    let mut reads = BTreeMap::<String, BTreeSet<String>>::new();
+    for service in ObservationCredentials::repository_services(specs(), &forges)? {
+        let service = service.trim_end_matches('/').to_owned();
+        let read = ObservationCredentials::repositories_of(specs(), &service);
+        reads.entry(service).or_default().extend(read);
+    }
+    if let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&*kinds.repositories, namespace, project).await {
+        for source in bindings.into_iter().map(|binding| binding.source) {
+            reads.entry(source.service.trim_end_matches('/').to_owned()).or_default().insert(source.scope);
+        }
+    }
+    let overrides = config.load_daemon_config()?.forge_overrides;
+    reads.retain(|service, _| !overrides.contains_key(service) && ObservationCredentials::github_service(service, &forges));
+    Ok(reads)
+}
+
 /// Decisions use one explicit inventory per participating kind. Runtime
 /// observations and selected build joins are separate, explicit dependencies.
 struct AdmissionReadContext<'a> {
@@ -360,38 +399,22 @@ impl ConvoyAdmission {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
     }
 
-    /// The programs the projects held here need on this host, and the projects that need each: Git
-    /// for any repository, and `gh` for one on GitHub, or issues there.
-    pub async fn needed_programs(&self, namespace: &str) -> Result<BTreeMap<&'static str, BTreeSet<String>>, String> {
-        let forges = self.kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
-        let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
-        let overrides = self.config.load_daemon_config()?.forge_overrides;
-        let mut needed = BTreeMap::<_, BTreeSet<_>>::new();
+    /// The projects held here that need each program on this host.
+    pub async fn needed_programs(&self, namespace: &str) -> Result<NeededPrograms, String> {
+        let mut needed = NeededPrograms::default();
         let projects = self.kinds.projects.listed(namespace).await.map_err(|error| error.to_string())?;
         for project in projects.into_iter().filter(|project| matches!(project.provenance, ResourceProvenance::Local)) {
-            let ProjectSpec { repositories, .. } = &project.object.spec;
-            if repositories.is_empty() {
+            let ResourceObject { metadata, spec, .. } = &project.object;
+            if spec.repositories.is_empty() {
                 continue;
             }
-            let name = &project.object.metadata.name;
-            needed.entry("git").or_default().insert(name.clone());
-            let names = StoreQuery::names(repositories.iter().map(|repository| repository.repo.to_string()), true);
-            let repositories = self.kinds.repositories.query(namespace, &names).await.map_err(|error| error.to_string())?;
-            let mut services = BTreeSet::new();
-            for repository in &repositories {
-                // A repository of a forge not held here says nothing of what it needs.
-                services.extend(ObservationCredentials::repository_services([&repository.object.spec], &forges).unwrap_or_default());
-            }
-            if let IssueSourceResolution::Available { bindings } =
-                resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.object.spec).await
-            {
-                services.extend(bindings.into_iter().map(|binding| binding.source.service));
-            }
-            let by_gh = |service: &String| {
-                !overrides.contains_key(service.trim_end_matches('/')) && ObservationCredentials::github_service(service, &forges)
-            };
-            if services.iter().any(by_gh) {
-                needed.entry("gh").or_default().insert(name.clone());
+            needed.git.insert(metadata.name.clone());
+            let names = spec.repositories.iter().map(|repository| repository.repo.to_string()).collect();
+            match github_reads(&self.kinds, &self.config, namespace, spec, names).await {
+                Ok(reads) if reads.is_empty() => {}
+                Ok(_) => drop(needed.gh.insert(metadata.name.clone())),
+                // A start in the project is refused for the same reason.
+                Err(error) => warn!(project = %metadata.name, %error, "could not tell whether the project reads GitHub"),
             }
         }
         Ok(needed)
@@ -3761,61 +3784,36 @@ impl AdmissionReadContext<'_> {
         project: &ResourceObject<Project>,
         repositories: BTreeSet<String>,
     ) -> Result<(), String> {
-        let forges = self.kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
-        let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
-        let repositories = self
-            .kinds
-            .repositories
-            .query(namespace, &flotilla_store::StoreQuery::names(repositories, true))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut services =
-            ObservationCredentials::repository_services(repositories.iter().map(|repository| &repository.object.spec), &forges)?;
-        let mut sources = BTreeSet::new();
-        if let IssueSourceResolution::Available { bindings } =
-            resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.spec).await
-        {
-            for source in bindings.into_iter().map(|binding| binding.source) {
-                services.insert(source.service.clone());
-                sources.insert((source.service.trim_end_matches('/').to_owned(), source.scope));
-            }
-        }
-        let overrides = self.runtime.config.load_daemon_config()?.forge_overrides;
-        if self.previewing() && !services.is_empty() {
+        let reads = github_reads(&self.kinds, self.runtime.config, namespace, &project.spec, repositories).await?;
+        if self.previewing() && !reads.is_empty() {
             self.unchecked("the forge credentials are checked at start");
         }
-        for service in services {
-            if !overrides.contains_key(service.trim_end_matches('/')) && ObservationCredentials::github_service(&service, &forges) {
-                let credentials = &self.runtime.discovery.observation_credentials;
-                let service = service.trim_end_matches('/');
-                let specs = repositories.iter().map(|repository| &repository.object.spec);
-                let mut read = ObservationCredentials::repositories_of(specs, service);
-                read.extend(sources.iter().filter(|(source, _)| source == service).map(|(_, repository)| repository.clone()));
-                let mut readers = BTreeMap::new();
-                for repository in &read {
-                    let subject = ReadSubject::builder()
-                        .namespace(namespace)
-                        .project(&project.metadata.name)
-                        .service(service)
-                        .repository(repository)
-                        .build();
-                    let reader = credentials.reader(&subject).await?;
-                    readers.entry(reader.credential().map(str::to_owned)).or_insert_with(Vec::new).push(reader);
-                }
-                if readers.is_empty() {
-                    readers.insert(None, vec![GithubReader::HostLogin]);
-                }
-                // The host login is one check however many repositories it reads.
-                if let Some(host) = readers.get_mut(&None) {
-                    host.truncate(1);
-                }
-                let host = self.runtime.discovery.runner.as_ref();
-                for reader in readers.into_values().flatten() {
-                    match (&reader, self.previewing()) {
-                        (_, false) => credentials.require(host, service, &reader).await?,
-                        (GithubReader::HostLogin, true) => credentials.require_gh(host, service).await?,
-                        (GithubReader::Credential(_), true) => {}
-                    }
+        let credentials = &self.runtime.discovery.observation_credentials;
+        let host = self.runtime.discovery.runner.as_ref();
+        for (service, read) in &reads {
+            let mut readers = BTreeMap::new();
+            for repository in read {
+                let subject = ReadSubject::builder()
+                    .namespace(namespace)
+                    .project(&project.metadata.name)
+                    .service(service)
+                    .repository(repository)
+                    .build();
+                let reader = credentials.reader(&subject).await?;
+                readers.entry(reader.credential().map(str::to_owned)).or_insert_with(Vec::new).push(reader);
+            }
+            if readers.is_empty() {
+                readers.insert(None, vec![GithubReader::HostLogin]);
+            }
+            // The host login is one check however many repositories it reads.
+            if let Some(host) = readers.get_mut(&None) {
+                host.truncate(1);
+            }
+            for reader in readers.into_values().flatten() {
+                match (&reader, self.previewing()) {
+                    (_, false) => credentials.require(host, service, &reader).await?,
+                    (GithubReader::HostLogin, true) => ObservationCredentials::require_gh(host, service).await?,
+                    (GithubReader::Credential(_), true) => {}
                 }
             }
         }

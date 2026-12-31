@@ -4884,11 +4884,26 @@ impl InProcessDaemon {
                 return Vec::new();
             }
         };
-        let looked = needed.into_iter().map(|(program, projects)| async move {
-            let error = flotilla_discovery::observation_credentials::missing_program(self.discovery.runner.as_ref(), program).await?;
-            Some(format!("{error}; needed by project {}", projects.into_iter().collect::<Vec<_>>().join(", ")))
-        });
-        futures::future::join_all(looked).await.into_iter().flatten().collect()
+        let host = self.discovery.runner.as_ref();
+        let git = async {
+            if needed.git.is_empty() {
+                None
+            } else {
+                flotilla_vcs::providers::detection::missing_git(host).await
+            }
+        };
+        let gh = async {
+            if needed.gh.is_empty() {
+                None
+            } else {
+                flotilla_discovery::observation_credentials::missing_gh(host).await
+            }
+        };
+        let (git, gh) = tokio::join!(git, gh);
+        let named = |error: String, projects: BTreeSet<String>| {
+            format!("{error}; needed by project {}", projects.into_iter().collect::<Vec<_>>().join(", "))
+        };
+        [(git, needed.git), (gh, needed.gh)].into_iter().filter_map(|(error, projects)| Some(named(error?, projects))).collect()
     }
 
     /// The fleet's health as a view follows it: rows that differ only when a host does.
