@@ -321,6 +321,29 @@ async fn an_answer_brings_the_entry_back_where_the_ladder_names_no_person() {
     a_message_answers_no_prompt_in(fleet, Messaged::Answered, false).await;
 }
 
+// Behaviour (#6051): so it is for a prompt that only a notification tells of, which names no call, as
+// for a sandboxed network request.
+#[tokio::test(start_paused = true)]
+async fn an_answer_brings_back_the_entry_of_a_prompt_that_names_no_call() {
+    // The terminal takes no turn, as one showing a prompt.
+    let fleet = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
+    crate::stalls_to_people::ladder(&fleet).await;
+    let crew = Crew::start(&fleet, "unnamed").await;
+    crew.fire(&fleet, recorded::MAIN_REFUSED.lines().filter(|line| line.contains("\"permission_prompt\""))).await;
+    let entry = || async {
+        let inbox = person_inbox(&fleet).await;
+        inbox.iter().find(|item| item.body.starts_with("NeedsInput")).map(|item| item.message.clone())
+    };
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let told = entry().await.expect("the prompt is told");
+    crew.messaged(&fleet, Messaged::Answered).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let again = entry().await.expect("the prompt is told again");
+    assert_ne!(told, again);
+    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+    assert_eq!(entry().await, Some(again), "and stays told");
+}
+
 // Behaviour (#6051): a prompt opened just after a resume is told at once, not once the grace a resumed
 // turn has is over.
 #[tokio::test(start_paused = true)]

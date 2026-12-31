@@ -419,8 +419,9 @@ impl Attentions for MessagePrimitives {
     async fn raise(&self, namespace: &str, attention: &attentions::Attention) -> Result<(), String> {
         let (sender, subject) = (attention.fact.sender(), attention.fact.subject());
         let about = self.about(namespace, sender, &subject, Some(attention.began_at)).await?;
-        // A reply goes to the crew, which reads none while a permission prompt is open (#6051).
-        let prompt = stall_evidence::asked(&attention.reason).flatten().is_some();
+        // A reply goes to the crew and answers no prompt its agent waits at, whether or not what that
+        // asks is known (#6051).
+        let prompt = stall_evidence::asked(&attention.reason).is_some();
         for held in about.iter().filter(|held| held.answers(attention.began_at)) {
             if !prompt || !self.answered(held.message.name(), held.home.clone())? {
                 return Ok(());
