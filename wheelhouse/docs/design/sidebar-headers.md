@@ -94,7 +94,7 @@ predict.
 ## A row's menu
 
 Agreed with Robert on 2026-12-31 (#1008). A row stands for a thing, and its
-menu acts on that thing, by `⋯` or a right-click. In this order, with a rule
+menu acts on that thing, by `⋯` or a right-click. [Pictures](row-menu/). In this order, with a rule
 between groups and an empty group left out:
 
 1. **Openings:** Open, Open in split (beside what the shown workspace has).

@@ -486,7 +486,10 @@ uishell_acts_end(UIShell_Acts *a, Rng2F32 rect)
   UIShell_Look *l = a->look;
   Rng2F32 at = r2f32p(rect.x0 + l->space_s, rect.y0, rect.x1 - l->space_s, rect.y0 + a->height);
   if(a->form == 0 && a->more && a->more->state->more) { uishell_acts_menu(a, at); }
-  UI_Box *card = uishell_card(l, a->page, at, l->surface, a->id, 0);
+  UI_Box *card = &ui_nil_box;
+  // A row menu's popup is a card already.
+  if(a->row) UI_Parent(a->page) UI_Rect(at) { card = ui_build_box_from_stringf(UI_BoxFlag_Floating, "###%S", a->id); }
+  else { card = uishell_card(l, a->page, at, l->surface, a->id, 0); }
   if(a->said.size)
   {
     uishell_text(l, card, v2f32(l->space_m, l->space_m), a->width - 2*l->space_m, a->said,

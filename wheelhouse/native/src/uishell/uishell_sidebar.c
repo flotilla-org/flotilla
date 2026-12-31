@@ -4028,7 +4028,7 @@ uishell_sidebar_said(UIShell_SidebarNode node, B32 slotless)
 internal F32
 uishell_sidebar_said_width(F32 sidebar_width)
 {
-  return floor_f32(Max(sidebar_width - ui_top_font_size()*5.f, ui_top_font_size()*6.f));
+  return floor_f32(Max(sidebar_width - ui_top_font_size()*7.5f, ui_top_font_size()*6.f));
 }
 
 internal F32
@@ -4050,7 +4050,7 @@ uishell_sidebar_said_ui(UIShell_SidebarState *state, UIShell_SidebarNode node, B
   if(height == 0) { return 0; }
   UIShell_Look l = uishell_look();
   String8 key = uishell_sidebar_string(node.key);
-  F32 width = uishell_sidebar_said_width(sidebar_width), x = floor_f32(em*2.f);
+  F32 width = uishell_sidebar_said_width(sidebar_width), x = floor_f32(em*3.f);
   UI_Box *box = &ui_nil_box;
   UI_PrefHeight(ui_px(height, 1)) { box = ui_build_box_from_stringf(0, "###said_%S", key); }
   uishell_text(&l, box, v2f32(x, 0), width, uishell_sidebar_said(node, slotless), node.refusal.len ? l.refusal : l.muted, str8_lit("said"), 0);

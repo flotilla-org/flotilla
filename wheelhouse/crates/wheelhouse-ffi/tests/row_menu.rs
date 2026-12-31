@@ -67,18 +67,21 @@ fn an_open_menu_allocates_only_when_something_changed() {
         });
         assert_eq!(idle, 0, "an open menu's idle frame allocated");
 
-        // With facts coming in for other rows it is read again, by no more
-        // than its own few items.
-        let other = FACTS.lines().find(|line| line.contains("\"issue\"")).unwrap();
-        let mut busy = 0;
+        // With facts coming in for other rows it is read again, at
+        // the cost of working out where its own row opens, however many come.
+        let other = FACTS.lines().find(|line| line.contains("flotilla-org/wheelhouse#137")).unwrap();
+        let mut busy = Vec::new();
         for now in 0..100 {
-            assert_eq!(wheelhouse_apply_patch_json(h, 200 + now, text("fixture"), text(other), &mut error), 1);
-            busy = busy.max(allocations(|| {
+            let renamed = other.replace("flotilla-org/wheelhouse#137", &format!("Fix {now}"));
+            assert_eq!(wheelhouse_apply_patch_json(h, 200 + now, text("fixture"), text(&renamed), &mut error), 1);
+            wheelhouse_snapshot_release(wheelhouse_snapshot_acquire(h, &mut error));
+            busy.push(allocations(|| {
                 std::hint::black_box(frame(menu, h, provider));
             }));
         }
-        println!("row menu: {idle} allocations a thousand idle frames, at most {busy} a busy one");
-        assert!(busy <= 60, "a busy frame made {busy} allocations");
+        println!("row menu: {idle} allocations a thousand idle frames, {} a busy one", busy[0]);
+        assert!(busy[0] <= 200, "a busy frame made {} allocations", busy[0]);
+        assert!(busy.iter().all(|frame| *frame <= busy[0]), "it grew: {busy:?}");
 
         let mut out = VerbAnswerView { window: 0, request: 0, done: 0, why: text("") };
         assert_eq!(wheelhouse_row_menu_run(menu, h, provider, 0, ptr::null(), 0, ptr::null(), 0, 7, &mut error), 0, "it offers no act");

@@ -200,11 +200,12 @@ uishell_row_menu_form(RD_WindowState *ws, WheelhouseRowMenuView *view)
   // Its height is known once its fields have taken their keys, which needs
   // the page; so the page takes last frame's.
   UI_Box *page = uishell_page_begin(&l, v2f32(width, m->height), str8_lit("row_menu_form"));
-  F32 height = uishell_acts_form_begin(&a, &m->acts, &l, page, &m->focus, state->core, m->item, width);
-  uishell_acts_end(&a, r2f32p(0, l.space_s, width, l.space_s + height));
-  uishell_page_end(&l, page, &m->focus, height + l.space_s);
+  // Acts keep a margin around their card, which there is none of here.
+  F32 height = uishell_acts_form_begin(&a, &m->acts, &l, page, &m->focus, state->core, m->item, width + 2*l.space_s);
+  uishell_acts_end(&a, r2f32p(-l.space_s, 0, width + l.space_s, height));
+  uishell_page_end(&l, page, &m->focus, height);
   uishell_row_menu_align(m, width);
-  F32 shown = Min(height + l.space_s, window.y - 2*l.space_m);
+  F32 shown = Min(height, window.y - 2*l.space_m);
   if(shown != m->height) { m->height = shown; rd_request_frame(); }
 }
 
@@ -225,7 +226,7 @@ uishell_row_menu_ui(RD_WindowState *ws)
   UIShell_SidebarIntent intent = {0};
   if(m->acts.form)
   {
-    UI_CtxMenu(uishell_row_menu_key()) { uishell_row_menu_form(ws, &view); }
+    UI_CtxMenuCompact(uishell_row_menu_key()) { uishell_row_menu_form(ws, &view); }
     if(!m->acts.form) { ui_ctx_menu_close(); }
   }
   else
