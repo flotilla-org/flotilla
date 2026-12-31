@@ -40,7 +40,10 @@ use flotilla_credentials::crew_git_identity_environment;
 use flotilla_crew::crew_capabilities::CardSeat;
 use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
+use flotilla_protocol::{
+    agent_choice::{launcher, FEARNOUGHT},
+    EnvironmentId,
+};
 use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient, StreamingBody};
 use flotilla_provisioning::engine::{
@@ -52,7 +55,7 @@ use flotilla_resources::{
     terminal_records::AgentLaunch,
     vessel_reads,
     vessel_records::VesselRecord,
-    Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief, VesselRequirement,
+    Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief, VesselRequirement, LOCAL_RETRY_BACKOFF,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_vcs::vcs::CheckoutVcsResolver as _;
@@ -61,8 +64,11 @@ use rigging_http_wire::Encoding;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
-use tracing::{info, warn};
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    Mutex,
+};
+use tracing::{debug, info, warn};
 
 use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch, DeliveredHarness},
@@ -249,13 +255,17 @@ impl Place {
         }
     }
 
+    /// The socket this daemon controls the server's feeders at.
+    async fn controls(&self) -> Result<PathBuf, VesselError> {
+        match &self.at {
+            At::Host { .. } => Ok(self.control_socket()),
+            At::Vessel(agent) => agent.fearnought_control_socket(&self.control_socket()).await,
+        }
+    }
+
     /// The server's answer on its control socket, asked for `record`'s crew.
     async fn control(&self, record: &FeederRecord, method: Method, path: &str, body: Option<Value>) -> Result<bytes::Bytes, ControlError> {
-        let socket = match &self.at {
-            At::Host { .. } => self.control_socket(),
-            At::Vessel(agent) => agent.fearnought_control_socket(&self.control_socket()).await?,
-        };
-        let error = match request(&socket, method, path, body).await {
+        let error = match request(&self.controls().await?, method, path, body).await {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
         };
@@ -463,6 +473,21 @@ impl FearnoughtServers {
     /// ([`EnvironmentWaits::retry`]).
     pub(super) fn retry_on_take_up(&self, rechecks: tokio::sync::mpsc::Sender<String>) -> impl Future<Output = ()> + Send {
         Arc::clone(&self.waits).retry(rechecks)
+    }
+
+    /// Returns as `record`'s feeder exits, which its server tells, or as the server does, which ends
+    /// the reply. Shim `feeder-exit-untold`: a server an earlier build started refuses the wait.
+    async fn exit(&self, record: &FeederRecord, feeder: &str) -> Result<(), String> {
+        let place = self.place(&record.environment, &record.vessel).await?;
+        let socket = place.controls().await?;
+        let path = format!("/feeders/{feeder}?until=exited");
+        // It holds no virtual clock: the feeder may run for days.
+        let request = Request::new(Method::GET, format!("http://fearnought{path}").parse().map_err(|error| format!("{path}: {error}"))?);
+        let response = HttpClient::execute(&ReqwestHttpClient::local(&socket)?, request, &ChannelLabel::Default).await?;
+        match response.status() {
+            status if status.is_success() => Ok(()),
+            status => Err(refusal(&path, status, response.body())),
+        }
     }
 
     async fn place(&self, environment: &str, vessel: &str) -> Result<Place, String> {
@@ -978,6 +1003,18 @@ impl FearnoughtServers {
         Ok(())
     }
 
+    /// [`Self::clean`]s once `record`'s convoy is over, when no launch follows it in its workspace.
+    async fn clean_if_over(&self, record: &FeederRecord) -> Result<(), String> {
+        let convoy = self.vessel(record).await?.convoy;
+        let reads = self.state.daemon.lifecycle_reads();
+        // A store read: off the async workers.
+        let read = flotilla_schema::reads::carry(move || flotilla_resources::convoy_reads::is_over(reads.as_ref(), &convoy));
+        match tokio::task::spawn_blocking(read).await.map_err(|error| error.to_string())?? {
+            Some(true) => self.clean(record).await,
+            _ => Ok(()),
+        }
+    }
+
     /// Keeps the server's log, its feeders' stderr with its own, as an artifact of the vessel's
     /// convoy, since the server's directory goes with it.
     async fn keep_log(&self, record: &FeederRecord, place: &Place) -> Result<(), String> {
@@ -1103,9 +1140,39 @@ impl FeederProvider for FearnoughtServers {
         }
     }
 
+    async fn until_ended(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness {
+        // Heard from before each try, so that an answer during one is not missed.
+        let mut registered = self.state.environment_registered.subscribe();
+        let mut answering = self.state.agents_answering.subscribe();
+        let mut failures = 0;
+        loop {
+            registered.mark_unchanged();
+            let begun = tokio::time::Instant::now();
+            // However the wait ends, what it means is asked: a reply that broke off is the server's
+            // exit or its link's.
+            if let Err(error) = self.exit(record, feeder).await {
+                debug!(feeder = %record.name, %error, "the wait for a feeder's exit broke off");
+            }
+            let liveness = self.liveness(record, feeder).await;
+            if !matches!(liveness, FeederLiveness::Running | FeederLiveness::Unavailable(_)) {
+                return liveness;
+            }
+            // One that held a while was refused by no one: only what fails at once backs off.
+            failures = if begun.elapsed() > LOCAL_RETRY_BACKOFF.delay(1) { 1 } else { failures + 1 };
+            tokio::select! {
+                () = tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)) => {}
+                Ok(()) = registered.changed() => {}
+                () = answers(&mut answering, &record.environment) => {}
+            }
+        }
+    }
+
     async fn ended(&self, record: &FeederRecord) {
         self.state.feeder_asks.forget(&record.name);
         self.forget_runs(record);
+        if let Err(error) = self.clean_if_over(record).await {
+            warn!(feeder = %record.name, %error, "an ended feeder's brief and settings were not removed from its workspace");
+        }
         if let Err(error) = self.stop_if_idle(record).await {
             warn!(feeder = %record.name, %error, "the vessel's Fearnought server could not be stopped after its feeder ended");
         }
@@ -1136,8 +1203,8 @@ async fn give_account_token(env: &mut Vec<(String, String)>, place: &Place) -> R
     Ok(())
 }
 
-/// Ends `record`'s running feeder on its vessel's server, whose exit the engine reads at its next
-/// probe: the session is stopped, its crew's work is not.
+/// Ends `record`'s running feeder on its vessel's server, which tells the engine of its exit: the
+/// session is stopped, its crew's work is not.
 pub(super) async fn end_feeder(state: &Arc<ControllerRuntimeState>, record: &FeederRecord) -> Result<(), String> {
     let Some(feeder) = record.feeder_id() else { return Ok(()) };
     let host = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
@@ -1153,6 +1220,17 @@ async fn delete_feeder(place: &Place, record: &FeederRecord, feeder: &str) -> Re
             Ok(())
         }
         Err(ControlError::Failed(error)) => Err(error),
+    }
+}
+
+/// Returns as the agent of `environment` answers, or as answers were missed.
+async fn answers(answering: &mut broadcast::Receiver<EnvironmentId>, environment: &str) {
+    loop {
+        match answering.recv().await {
+            Ok(answered) if answered.as_str() != environment => {}
+            Ok(_) | Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
     }
 }
 

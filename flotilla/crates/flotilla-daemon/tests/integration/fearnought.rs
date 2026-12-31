@@ -1080,13 +1080,15 @@ async fn a_feeder_crew_keeps_its_forge_credential_until_it_settles() {
     let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
         text(row, "state") == "Realised" && text(row, "resource.name") != fed.session
     });
-    tokio::join!(relaunched, rebind(&daemon, &fed.convoy, Some(other)));
+    let (relaunched, ()) = tokio::join!(relaunched, rebind(&daemon, &fed.convoy, Some(other)));
     seen.push(("rebound", look().await));
 
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
     let abandoned = daemon.execute(abandon).await;
     assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
-    daemon.wait_row("the feeder released", "process", "", |row| text(row, "ending") == "Released").await;
+    // Its account's withdrawal may stop it before its vessel's release does.
+    let rebound = text(&relaunched, "resource.name");
+    daemon.wait_row("the feeder ended", "process", "", |row| text(row, "resource.name") == rebound && text(row, "state") == "Gone").await;
     seen.push(("settled", look().await));
     assert_eq!(seen, [("launched", true), ("restarted", true), ("rebound", true), ("settled", false)]);
 }

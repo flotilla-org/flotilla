@@ -1505,7 +1505,7 @@ fn spawn_feeder_controller(
 ) -> Option<JoinHandle<()>> {
     use flotilla_provisioning::engine::{
         controller::Controller,
-        feeder_actuator::{FeederActuator, FeederProbe, FEEDER_PROBE_EVERY},
+        feeder_actuator::{FeederActuator, FeederExits},
     };
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
@@ -1527,8 +1527,8 @@ fn spawn_feeder_controller(
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
             tasks.push(tokio::spawn(attributed(caller("feeder adoption waits"), provider.retry_on_take_up(rechecks))));
-            let probe = FeederProbe::new(provider, records, backings);
-            tasks.push(tokio::spawn(attributed(caller("FeederProbe"), probe.run(FEEDER_PROBE_EVERY))));
+            let exits = FeederExits::new(provider, records, backings);
+            tasks.push(tokio::spawn(attributed(caller("FeederExits"), exits.run())));
             Some(tokio::spawn(counted(state, "engine Process", reported(controller.run_with(backing_events, recheck_events)))))
         }
         Err(error) => {
