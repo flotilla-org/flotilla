@@ -27,8 +27,8 @@ preset "Groups redesign"; the operator's knob values are at the end.
   double-click renames a local group in place; a project's name is its data.
   Opening stays on dedicated targets: a project's overview chip, and later a
   group's opening recipe.
-- **Small controls** (the grip, collapse indicators, `+`, `⋯`, `×` and a
-  section's toggles) are always there, faint, and plain once the pointer is on
+- **Small controls** of sections and groups (the grip, collapse indicators,
+  `+`, `⋯`, `×` and a section's toggles) are always there, faint, and plain once the pointer is on
   their row or header. So nothing appears or moves under the pointer. The theme
   says how faint (`controls` in its shape), and Small Controls in Settings
   overrides it; at 0 they show only under the pointer. `⋯` opens the same menu
@@ -74,8 +74,8 @@ predict.
   toggle `sidebar_footer_rows`, kept to compare (see Making workspaces and
   groups), and Workspaces' fixed first row goes with them.
   The toggle and its footers go once making a workspace is settled (#751).
-- **A row ends in its status, then `⋯`.** Every row keeps the room for `⋯`,
-  with a menu or without. `⋯` opens the row's menu, which leads with the close
+- **A row ends in its status, which becomes `⋯` while pointed at** (or while
+  its menu is open): a `⋯` on every row would only be noise. `⋯` opens the row's menu, which leads with the close
   the core chooses: Detach workspace for a subject, Close workspace for
   none, and Remove for an ended row no open workspace stands for. An ended
   row stays only while a workspace on its path is open (a convoy's, or one

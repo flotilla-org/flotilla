@@ -3649,12 +3649,22 @@ uishell_sidebar_status_width(UIShell_SidebarNode node, B32 header)
   return em*(str8_match(kind, str8_lit("cr"), 0) ? 10.f : 1.2f);
 }
 
-// The room every row keeps for its menu's ⋯, so that a status is in the same
-// place with a menu or without.
+// The room for a menu's ⋯: in a row, the end of its status's; in a group's
+// header, its own.
 internal F32
 uishell_sidebar_row_menu_button_width(void)
 {
   return floor_f32(ui_top_font_size()*1.2f);
+}
+
+internal UI_Signal
+uishell_sidebar_row_menu_button(UIShell_SidebarRow *r, F32 width)
+{
+  UI_Signal sig = {0};
+  UI_PrefWidth(ui_px(width, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(uishell_corner_small())
+  { sig = uishell_sidebar_button(push_str8f(ui_build_arena(), "⋯###more_%S", r->key)); }
+  sig.box->flags |= UI_BoxFlag_DisableTextTrunc|UI_BoxFlag_DisableTruncatedHover;
+  return sig;
 }
 
 internal void
@@ -3668,9 +3678,12 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   if(finished) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_quiet_color())
   { ui_label(push_str8f(ui_build_arena(), "%I64u", r->count)); }
   F32 slot_width = floor_f32(r->present ? uishell_sidebar_status_width(r->node, r->project) : ui_top_font_size()*1.2f);
-  // Its menu's ⋯ comes after its status.
+  // A row with a menu shows ⋯ in its status slot while pointed at, or while
+  // its menu is open; its status otherwise. A group's header has no status, so
+  // its ⋯ is a small control like its others.
   F32 menu_width = uishell_sidebar_row_menu_button_width();
-  F32 menu_transparency = uishell_control_transparency(r->menu_open || ui_engaged(r->row));
+  B32 pointed = r->menu_open || ui_engaged(r->row);
+  B32 more = r->menu && r->present && !r->project && pointed;
   // A change request's status is a badge, not a mark.
   String8 status = r->status, badge = str8_lit("~ pending");
   Vec4F32 color = uishell_sidebar_subject_color(status);
@@ -3684,6 +3697,17 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   if(!r->present || !r->project) UI_PrefWidth(ui_px(slot_width, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
   {
     if(!r->present) { ui_label(str8_lit("?")); }
+    else if(more)
+    {
+      // ⋯ takes the slot's end; a badge keeps the rest, so pointing at a
+      // change request still shows its state.
+      if(slot_width > menu_width)
+      {
+        if(change_request) UI_PrefWidth(ui_px(slot_width-menu_width, 1)) UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
+        else { ui_spacer(ui_px(slot_width-menu_width, 1)); }
+      }
+      r->more = uishell_sidebar_row_menu_button(r, menu_width);
+    }
     else if(change_request)
     {
       UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
@@ -3695,14 +3719,10 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
     else { ui_label(uishell_sidebar_status_mark(r->node, status)); }
   }
-  if(r->present)
+  if(r->present && r->project)
   {
-    if(r->menu && menu_transparency < 1.f) UI_Transparency(menu_transparency)
-      UI_PrefWidth(ui_px(menu_width, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(uishell_corner_small())
-    {
-      r->more = uishell_sidebar_button(push_str8f(ui_build_arena(), "⋯###more_%S", r->key));
-      r->more.box->flags |= UI_BoxFlag_DisableTextTrunc|UI_BoxFlag_DisableTruncatedHover;
-    }
+    F32 transparency = uishell_control_transparency(pointed);
+    if(r->menu && transparency < 1.f) UI_Transparency(transparency) { r->more = uishell_sidebar_row_menu_button(r, menu_width); }
     else { ui_spacer(ui_px(menu_width, 1)); }
   }
   ui_pop_pref_height();
@@ -4988,7 +5008,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           // A group's rows sit half an icon in from its title.
           if(owner != WHEELHOUSE_NONE && owner != i) { indent += uishell_sidebar_group_row_inset; }
           B32 finished_group = str8_match(kind, str8_lit(".finished"), 0);
-          F32 status_width = uishell_sidebar_status_width(node, project) + uishell_sidebar_row_menu_button_width();
+          F32 status_width = project ? uishell_sidebar_row_menu_button_width() : uishell_sidebar_status_width(node, 0);
           F32 row_width = Max(0.f, dim_2f32(region.viewport).x-8.f-side_margin-(owner != WHEELHOUSE_NONE ? 4.f+card_inset : 0.f));
           // Indentation yields before fixed controls at very narrow widths.
           // Keep the status and disclosure inside the row, with room to scroll
