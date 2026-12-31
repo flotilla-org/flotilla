@@ -155,7 +155,8 @@ async fn turnover(directory: &Path, vessel: &Arc<dyn CommandRunner>, size: usize
 
 // Behaviour: a runner sends a file as it reads it. A file of 50 MB holds under 1 MB more than one of
 // 1 KB, all of it arrives, a command that ends before reading it gives its own error, and a source
-// that cannot be read is an error. A turnover of eight vessels holds the same whatever `cleat` weighs.
+// that cannot be read is an error. A turnover of eight vessels holds what eight sends do, about 1 MB
+// each, and not the 20 MB its `cleat` weighs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_is_sent_to_a_command_as_it_is_read() {
     let directory = tempfile::Builder::new().prefix("fs-").tempdir_in("/tmp").expect("directory");
@@ -187,7 +188,9 @@ async fn a_file_is_sent_to_a_command_as_it_is_read() {
     }
 
     turnover(directory.path(), &vessel, 4 * MB).await;
-    let (light, heavy) = (turnover(directory.path(), &vessel, 5 * MB).await, turnover(directory.path(), &vessel, 20 * MB).await);
-    println!("turnover of {VESSELS}: {light} bytes held for a cleat of 5 MB, {heavy} for one of 20 MB");
-    assert!(heavy - light < MB as i64, "{light} bytes for 5 MB, {heavy} for 20 MB");
+    // Against a fixed limit: how many of the eight hold their buffers at one moment varies, so one
+    // turnover's peak says nothing of another's. All eight at once is the most there can be.
+    let held = turnover(directory.path(), &vessel, 20 * MB).await;
+    println!("turnover of {VESSELS}: {held} bytes held for a cleat of 20 MB");
+    assert!(held < ((VESSELS + 1) * MB) as i64, "{held} bytes held for a cleat of 20 MB");
 }

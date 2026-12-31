@@ -471,6 +471,24 @@ fn output_admission_activity_membership_retries_transient_coordinator_contention
     rejected(&a, "watch", Some(&b.context()), 409, "cycle");
 }
 
+// A client that closes with output it has not read resets its connection. That ends the
+// attachment, not the session.
+#[test]
+fn a_client_that_leaves_with_output_unread_does_not_end_the_session() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let session = Session::new("one");
+    let (mut attached, head) = session.connect("attach", Some(r#"{"version":1,"context":{"kind":"external"}}"#));
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    // The terminal echoes what is typed. Of the frame that brings it, all but a byte stays unread.
+    session.service.send_keys("same", b"typed").unwrap();
+    attached.read_exact(&mut [0]).unwrap();
+    drop(attached);
+    // The second answer comes a whole pass after the connection closed.
+    session.service.inspect("same").unwrap();
+    let after = session.service.inspect("same").unwrap();
+    assert!(after.attachments.is_empty(), "{:?}", after.attachments);
+}
+
 // While another daemon holds the coordinator, every kind of stream upgrade waits
 // for its verdict instead of being refused, and the daemon goes on serving others.
 #[test]

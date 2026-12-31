@@ -1,10 +1,7 @@
 //! The engine's log in SQLite (#5081): entries, pages, refusals, shared flushes, snapshots,
 //! documents and a slow follower.
 
-use std::{
-    sync::{Arc, Barrier},
-    time::Duration,
-};
+use std::sync::{Arc, Barrier};
 
 use flotilla_schema::{
     engine::{snapshot::PartSink, Batch, Entry, EntryLog, History, LogError, PageLimit, SnapshotDraft, SnapshotPart, SnapshotRefusal},
@@ -310,8 +307,8 @@ fn a_later_or_foreign_file_is_refused() {
     assert!(matches!(SqliteLog::open(&foreign.path(), SharedOptions::default()), Err(LogError::Format { found: 2, known: 1 })));
 }
 
-// Behaviour: a slow follower reading a log a page at a time, pausing between pages, holds no read
-// between them, so the writer's checkpoints complete while it reads and none is starved.
+// Behaviour: a slow follower reading a log a page at a time holds no read between pages, so the
+// writer's checkpoints complete while it goes through the log and none is starved.
 #[test]
 fn a_slow_follower_does_not_stop_checkpoints() {
     let entries = one_message_log();
@@ -335,6 +332,9 @@ fn a_slow_follower_does_not_stop_checkpoints() {
             })
             .collect();
         expected = log.append(Batch { log: LOCAL.into(), expected, term: 1, entries: shifted }).expect("append");
+        // Waits for this append's checkpoint. It runs beside the writer, whose next append would be
+        // a reader of its own to it while it commits, and could keep it from completing.
+        drop(log.hold_writes());
     };
     for round in 0..20 {
         append(&log, round);
@@ -348,7 +348,6 @@ fn a_slow_follower_does_not_stop_checkpoints() {
             append(&log, round);
             round += 1;
         }
-        std::thread::sleep(Duration::from_millis(1));
         if page.entries.is_empty() || round > 80 {
             break;
         }
