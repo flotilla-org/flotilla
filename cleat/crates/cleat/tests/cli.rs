@@ -639,6 +639,7 @@ fn send_keys_execute_reports_missing_session() {
         runtime_root: None,
         server: Some(cleat::runtime::DEFAULT_DAEMON_NAME.to_string()),
         hosting_epoch: None,
+        deadline: None,
         command: Command::SendKeys {
             id: "demo".into(),
             literal: false,

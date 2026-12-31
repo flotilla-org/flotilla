@@ -117,11 +117,16 @@ impl Write for PipeStream {
 
 /// Connect to the pipe that `path` names, or that the marker file there names.
 pub fn connect(socket_path: &Path) -> io::Result<PipeStream> {
+    connect_within(socket_path, Duration::from_secs(10))
+}
+
+/// As [`connect`], waiting no longer than `limit` for a pipe that is busy.
+pub fn connect_within(socket_path: &Path, limit: Duration) -> io::Result<PipeStream> {
     let pipe_name = match pipe_path(socket_path) {
         Some(pipe_name) => pipe_name,
         None => pipe_name_from_marker_file(socket_path)?,
     };
-    let handle = open_pipe(&pipe_name)?;
+    let handle = open_pipe(&pipe_name, limit)?;
     // SAFETY: just opened so, and owned by nobody else.
     Ok(unsafe { PipeStream::from_handle(handle) })
 }
@@ -212,8 +217,8 @@ fn wait_overlapped(handle: HANDLE, overlapped: &mut OVERLAPPED, timeout: Option<
     }
 }
 
-fn open_pipe(pipe_name: &[u16]) -> io::Result<HANDLE> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+fn open_pipe(pipe_name: &[u16], limit: Duration) -> io::Result<HANDLE> {
+    let deadline = Instant::now() + limit;
     loop {
         let handle = unsafe {
             CreateFileW(pipe_name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, null(), OPEN_EXISTING, FILE_FLAG_OVERLAPPED, null_mut())

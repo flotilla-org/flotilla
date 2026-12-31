@@ -194,15 +194,18 @@ find .tools/ghostty-install -maxdepth 3 | sort
 | Status | Meaning |
 | --- | --- |
 | `0` | Deliberate detach or a clean session end. |
-| `75` (`EX_TEMPFAIL`) | The attachment ended, or nothing answered at `--socket`, while the session may still be live; a fresh connect could recover it. Resolve the current address before reconnecting. |
+| `75` (`EX_TEMPFAIL`) | The attachment ended or could not be opened, while the session may still be live; a fresh connect could recover it. Resolve the current address before reconnecting. |
 | `1` | Refusal, no daemon running here, unknown session, or another error. |
 
 Status 75 means the session may still be running but this client can't reach it:
-its daemon is gone, a `--socket` channel closed or could not be opened (what
+its daemon went away, before the attachment had opened or since, or does not
+answer in time, a `--socket` channel closed or could not be opened (what
 forwards the socket may be restarting), or `cleat transfer` moved it to
 a daemon of another name, which the message gives. An update of the daemon is
 not such a case; the client connects again by itself. Diagnostics remain on
 stderr. The session program's exit status is not passed through.
+
+**Deadlines.** A command ends when the daemon has not answered within 60 seconds. `--deadline 5m`, or `CLEAT_DEADLINE`, sets another time. It covers the whole command, on top of what the command itself asks for: `wait --timeout 600` has 660 seconds, and `transfer --timeout` and the moves of `server handover` add theirs. `attach`, `watch`, `list --watch`, `packets` and `proxy` have it only until they are connected. A command that runs out of time names itself and its session on stderr and exits 124; `attach` and `watch` exit 75. When it had asked for a change, the message says that the outcome is unknown: the change may have been made, or may still be. Look before asking again, or give `send` a `--key`, which is never submitted twice.
 
 **Named daemons host sets of sessions.** A daemon has one name and one directory, `<root>/<name>/`, whatever process serves it. Its address is the `socket` there, which leads to the newest process. `cleat daemons`, `CLEAT_DAEMON` and every address Cleat gives out use the name alone. A daemon starts on first use of its name. A recorded session whose process is gone is listed with an error and stays recreatable: `attach` continues its recording. Each session also has a *hosting epoch*, initially 1, which every move advances.
 

@@ -13,66 +13,15 @@ use http::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 
 use crate::{
+    deadline::{self, Bounded},
     http_uds,
-    platform::ipc::{set_stream_read_timeout, try_connect_session_stream, SessionStream},
+    platform::ipc::{try_connect_session_stream, SessionStream},
     runtime::{discoverable_runtime_roots, DaemonCoordinates, RuntimeLayout, TerminalSize},
     session::{
-        attach_foreground, attach_packet_foreground, ensure_session_started, run_session_daemon, start_session_in_running_daemon,
-        watch_foreground, ForegroundAttach, SessionStartOptions,
+        attach_foreground, attach_packet_foreground, ensure_session_started, run_session_daemon, start_session,
+        start_session_in_running_daemon, watch_foreground, AttachError, ForegroundAttach, RequestError, SessionStartOptions,
     },
 };
-
-// A total response deadline, rather than an idle timeout that a trickling peer
-// could extend indefinitely. Windows pipe reads honor the same timeout contract.
-struct DaemonResponseReader<'a> {
-    stream: &'a mut SessionStream,
-    deadline: Instant,
-}
-
-impl DaemonResponseReader<'_> {
-    fn remaining(&self) -> std::io::Result<Duration> {
-        self.deadline
-            .checked_duration_since(Instant::now())
-            .filter(|duration| !duration.is_zero())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "daemon response deadline exceeded"))
-    }
-}
-
-impl std::io::Read for DaemonResponseReader<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        #[cfg(unix)]
-        loop {
-            use std::os::fd::{AsFd, AsRawFd};
-
-            use nix::{
-                poll::{poll, PollFd, PollFlags, PollTimeout},
-                sys::socket::{recv, MsgFlags},
-            };
-            let remaining = self.remaining()?;
-            // Darwin rejects timeout socket options after the peer closes,
-            // even while its response is buffered. Poll the absolute
-            // deadline and receive nonblocking instead of resetting SO_RCVTIMEO.
-            let mut fds = [PollFd::new(self.stream.as_fd(), PollFlags::POLLIN)];
-            match poll(&mut fds, PollTimeout::try_from(remaining).unwrap_or(PollTimeout::MAX)) {
-                Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
-                Err(err) => return Err(err.into()),
-                Ok(_) => {}
-            }
-            match recv(self.stream.as_raw_fd(), buffer, MsgFlags::MSG_DONTWAIT) {
-                Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR) => continue,
-                result => return result.map_err(Into::into),
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            set_stream_read_timeout(self.stream, Some(self.remaining()?)).map_err(std::io::Error::other)?;
-            self.stream.read(buffer)
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartBound {
@@ -235,10 +184,21 @@ impl SessionService {
     /// Refuse an id that nothing here has. While a daemon runs, it is the one
     /// to say so: a session's directory can be on its way between processes.
     fn require_session(&self, id: &str) -> Result<(), String> {
-        if self.layout.session_dir(id).exists() || crate::session::connect_daemon(&self.layout).is_ok() {
+        if self.layout.session_dir(id).exists() || self.daemon_runs()? {
             return Ok(());
         }
         Err(format!("missing session {id}"))
+    }
+
+    /// Whether the daemon can be connected to. One that lets a client wait for
+    /// that is neither here nor gone, which is an error.
+    fn daemon_runs(&self) -> Result<bool, String> {
+        match crate::session::connect_daemon(&self.layout) {
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                Err(RequestError::connecting(self.layout.socket_path().display(), &err).into())
+            }
+            connected => Ok(connected.is_ok()),
+        }
     }
 
     /// Move a live session to the daemon `to` names (Transfer). The source
@@ -250,10 +210,11 @@ impl SessionService {
         to: &SessionService,
         timeout: Option<Duration>,
     ) -> Result<cleat_protocol::protocol::TransferResult, String> {
+        let timeout = timeout.unwrap_or(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT);
+        deadline::allow(timeout);
         self.require_session(id)?;
         crate::session::ensure_daemon_started(&to.layout)?;
         let runtime_root = std::path::absolute(to.layout.root()).map_err(|err| format!("resolve target runtime root: {err}"))?;
-        let timeout = timeout.unwrap_or(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT);
         let request = http_uds::SessionTransferRequest {
             runtime_root: runtime_root.display().to_string(),
             daemon: to.layout.daemon_name().to_string(),
@@ -261,13 +222,7 @@ impl SessionService {
             drop_incompatible: true,
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         };
-        self.http_json_with_read_timeout(
-            id,
-            Method::POST,
-            &format!("/sessions/{}/transfer", crate::session_name::path_segment(id)),
-            &request,
-            timeout.saturating_add(Duration::from_secs(15)),
-        )
+        self.http_json(id, Method::POST, &format!("/sessions/{}/transfer", crate::session_name::path_segment(id)), &request)
     }
 
     pub fn layout_root(&self) -> &std::path::Path {
@@ -279,8 +234,16 @@ impl SessionService {
         Ok(self.daemon_build_status()?.build)
     }
 
+    /// For a look at several daemons, or one again and again: one that takes
+    /// long over this is passed over.
     pub(crate) fn daemon_build_status(&self) -> Result<crate::build_info::DaemonBuildStatus, String> {
-        let response = self.daemon_request(Method::GET, "/")?;
+        let _limit = deadline::within(&format!("asking daemon {}", self.layout.daemon_name()), Duration::from_secs(2));
+        self.ask_build_status()
+    }
+
+    /// For a verb that is about this daemon, which has all its time.
+    pub(crate) fn ask_build_status(&self) -> Result<crate::build_info::DaemonBuildStatus, String> {
+        let response = self.daemon_exchange(Method::GET, "/", &[])?;
         if response.status != StatusCode::OK {
             return Err(http_error_message(response));
         }
@@ -296,7 +259,7 @@ impl SessionService {
         let _update = self.layout.lock_update()?;
         // Finish an update whose new process died, if that is what is left.
         crate::session::connect_daemon(&self.layout).map_err(|err| format!("connect daemon: {err}"))?;
-        let before = self.daemon_build_status()?;
+        let before = self.ask_build_status()?;
         let installed = crate::build_info::current();
         if installed.git_sha.is_none() {
             return Err("installed client has no git SHA; rebuild with revision metadata before updating".into());
@@ -311,19 +274,23 @@ impl SessionService {
         let replaced = before.pid.is_none() || !is_installed(&before);
         if replaced {
             crate::platform::daemon::spawn_daemon_process(self.layout.root(), self.layout.daemon_name(), true)?;
+            deadline::unsettled(true);
             self.wait_for_successor(before.pid, is_installed)?;
         }
         let update = |drop_incompatible| -> Result<http_uds::UpdateReport, String> {
             let body = serde_json::to_vec(&http_uds::UpdateRequest { drop_incompatible }).map_err(|err| err.to_string())?;
             // The daemon bounds every move, and answers when all have ended.
-            let response = self.daemon_exchange(Method::POST, "/update", &body, None)?;
+            deadline::allow(crate::session::update_allowance(before.session_count));
+            let response = self.daemon_exchange(Method::POST, "/update", &body)?;
             if response.status != StatusCode::OK {
                 return Err(http_error_message(response));
             }
             serde_json::from_slice(&response.body).map_err(|err| format!("read the update's outcome: {err}"))
         };
         let report = update(drop_incompatible)?;
-        let after = self.daemon_build_status()?;
+        // Sessions have moved: without the report, that is not known.
+        deadline::unsettled(true);
+        let after = self.ask_build_status()?;
         let name = self.layout.daemon_name();
         Ok(HandoverReport {
             changed: replaced || !report.moved.is_empty(),
@@ -351,6 +318,7 @@ impl SessionService {
             if status.as_ref().is_ok_and(|status| status.pid.is_some() && status.pid != before && is_installed(status)) {
                 return Ok(());
             }
+            deadline::remaining().map_err(|err| err.to_string())?;
             if Instant::now() >= deadline {
                 return Err(format!(
                     "the new process of daemon {} did not start; the one before it still serves",
@@ -361,26 +329,19 @@ impl SessionService {
         }
     }
 
-    fn daemon_request(&self, method: Method, path: &str) -> Result<http_uds::HttpResponse, String> {
-        self.daemon_exchange(method, path, &[], Some(Duration::from_secs(2)))
-    }
-
-    fn daemon_exchange(
-        &self,
-        method: Method,
-        path: &str,
-        body: &[u8],
-        timeout: Option<Duration>,
-    ) -> Result<http_uds::HttpResponse, String> {
-        let mut stream = try_connect_session_stream(&self.layout.socket_path()).map_err(|err| format!("connect daemon: {err}"))?;
-        set_stream_read_timeout(&stream, timeout)?;
-        crate::platform::ipc::set_stream_write_timeout(&stream, Some(Duration::from_secs(2)))?;
-        http_uds::write_request(&mut stream, method, path, body).map_err(|err| format!("write daemon request: {err}"))?;
-        match timeout {
-            Some(timeout) => http_uds::read_response(&mut DaemonResponseReader { stream: &mut stream, deadline: Instant::now() + timeout }),
-            None => http_uds::read_response(&mut stream),
+    fn daemon_exchange(&self, method: Method, path: &str, body: &[u8]) -> Result<http_uds::HttpResponse, String> {
+        let mut stream =
+            try_connect_session_stream(&self.layout.socket_path()).map(Bounded).map_err(|err| format!("connect daemon: {err}"))?;
+        let changes = deadline::changes(&method, path);
+        if changes {
+            deadline::unsettled(true);
         }
-        .map_err(|err| format!("read daemon response: {err}"))
+        http_uds::write_request(&mut stream, method, path, body).map_err(|err| format!("write daemon request: {err}"))?;
+        let response = http_uds::read_response(&mut stream).map_err(|err| format!("read daemon response: {err}"))?;
+        if changes {
+            deadline::unsettled(false);
+        }
+        Ok(response)
     }
 
     pub fn discover_daemons(&self) -> Vec<DaemonCoordinates> {
@@ -536,7 +497,7 @@ impl SessionService {
                 Ok(response) if response.status == StatusCode::OK => owners.push(DaemonInstance { name: daemon_name }),
                 Ok(response) if response.status == StatusCode::NOT_FOUND => {}
                 Ok(response) => candidate_errors.push(format!("{daemon_name}: {}", http_error_message(response))),
-                Err(err) => candidate_errors.push(format!("{daemon_name}: {err}")),
+                Err(err) => candidate_errors.push(format!("{daemon_name}: {}", String::from(err))),
             }
         }
 
@@ -603,7 +564,7 @@ impl SessionService {
     /// answers in its place: nothing when it is gone. One that runs and does not
     /// answer fails the list: its sessions are not known to have ended.
     fn list_numbered(&self) -> Result<Vec<SessionInfo>, String> {
-        let listed = self.daemon_exchange(Method::GET, "/sessions", &[], None).and_then(json_body);
+        let listed = self.daemon_exchange(Method::GET, "/sessions", &[]).and_then(json_body);
         match listed {
             Ok(listed) => Ok(self.hosted_sessions(listed)),
             Err(_) if daemon_control_is_unavailable(&self.layout) => Ok(Vec::new()),
@@ -669,6 +630,7 @@ impl SessionService {
     pub(crate) fn request_end(&self, id: &str) -> Result<(), String> {
         // For daemon-attached handles: let DELETE reject sessions no longer
         // hosted here, rather than consulting local holder files as CLI kill does.
+        let _limit = deadline::begin(format!("ending session {id}"), deadline::limit());
         self.http_no_content(id, Method::DELETE, &format!("/sessions/{}", crate::session_name::path_segment(id)), &())
     }
 
@@ -678,11 +640,15 @@ impl SessionService {
 
     pub fn kill_with_purge(&self, id: &str, purge: bool) -> Result<(), String> {
         self.require_session(id)?;
-        if crate::session::connect_daemon(&self.layout).is_ok() {
+        if self.daemon_runs()? {
             let path = format!("/sessions/{}", crate::session_name::path_segment(id));
             let response = self.http_request(id, Method::DELETE, &path, &())?;
             match response.status {
-                StatusCode::NO_CONTENT => self.wait_for_session_shutdown(id)?,
+                StatusCode::NO_CONTENT => {
+                    // Asked to end, which is not to have ended.
+                    deadline::unsettled(true);
+                    self.wait_for_session_shutdown(id)?;
+                }
                 // What a dead session left behind.
                 StatusCode::NOT_FOUND if self.layout.session_dir(id).exists() => {}
                 _ => return Err(http_error_message(response)),
@@ -714,16 +680,11 @@ impl SessionService {
         let deadline = Instant::now() + crate::session::SESSION_TERMINATION_GRACE + Duration::from_secs(1);
         loop {
             // Shutdown polling must never auto-start the daemon it is waiting on.
-            if self
-                .http_json::<_, cleat_protocol::protocol::InspectResult>(
-                    id,
-                    Method::GET,
-                    &format!("/sessions/{}", crate::session_name::path_segment(id)),
-                    &(),
-                )
-                .is_err()
-            {
-                return Ok(());
+            match self.http_request(id, Method::GET, &format!("/sessions/{}", crate::session_name::path_segment(id)), &()) {
+                Ok(response) if response.status == StatusCode::OK => {}
+                // Silence says nothing of the session.
+                Err(RequestError::TimedOut(message)) => return Err(message),
+                Ok(_) | Err(_) => return Ok(()),
             }
             if Instant::now() >= deadline {
                 return Err(format!("session {id} did not shut down within the termination grace period"));
@@ -878,7 +839,8 @@ impl SessionService {
             Method::POST,
             &format!("/sessions/{}/input", crate::session_name::path_segment(id)),
             &input.transaction_body()?,
-        )?;
+        );
+        let response = response.map_err(String::from)?;
         if !response.status.is_success() {
             let status = response.status.as_u16();
             let mut error = serde_json::from_slice::<SendError>(&response.body).unwrap_or_else(|_| http_error_message(response).into());
@@ -917,7 +879,7 @@ impl SessionService {
         cmd: Option<String>,
         no_create: bool,
         options: AttachOptions,
-    ) -> Result<(SessionInfo, ForegroundAttach), String> {
+    ) -> Result<(SessionInfo, ForegroundAttach), AttachError> {
         let info = if no_create {
             let id = name.ok_or_else(|| "attach --no-create requires a session id".to_string())?;
             crate::session_name::validate_session_name(&id)?;
@@ -925,16 +887,16 @@ impl SessionService {
             // inspect() may auto-start a daemon. An existing-only attachment
             // must neither start a replacement nor clean up retained state on
             // a connection, permission, protocol or session lookup failure.
-            let result = self.http_json(&id, Method::GET, &format!("/sessions/{}", crate::session_name::path_segment(&id)), &())?;
-            session_info_from_inspect(result, SessionStatus::Attached)
+            session_info_from_inspect(self.inspect_to_attach(&id)?, SessionStatus::Attached)
         } else {
-            let session = ensure_session_started(
+            let session = start_session(
                 &self.layout,
                 name,
                 vt_engine,
                 cwd,
                 cmd,
                 SessionStartOptions { record: options.record, ..Default::default() },
+                true,
             )?;
             // Get real config before taking the foreground slot.
             if let Ok(result) = self.inspect(&session.id) {
@@ -963,7 +925,7 @@ impl SessionService {
         // Recording is part of setup, before observers can see the foreground
         // grant and act on it (including killing the session).
         if options.record {
-            self.record(&info.id, true)?;
+            self.request_record(&info.id, true).map_err(RequestError::since_answered)?;
         }
         // Passthrough has no structured render surface, so it remains on the
         // legacy byte stream. Functional interactive terminals use packets.
@@ -982,9 +944,16 @@ impl SessionService {
         Ok((info, attach))
     }
 
-    pub fn watch(&self, id: &str, identity: AttachmentIdentity) -> Result<ForegroundAttach, String> {
+    /// The first answer that an attachment needs. A daemon that takes the
+    /// question and goes away before it answers may have left the session live.
+    fn inspect_to_attach(&self, id: &str) -> Result<cleat_protocol::protocol::InspectResult, AttachError> {
+        let response = self.http_request(id, Method::GET, &format!("/sessions/{}", crate::session_name::path_segment(id)), &())?;
+        Ok(json_body(response)?)
+    }
+
+    pub fn watch(&self, id: &str, identity: AttachmentIdentity) -> Result<ForegroundAttach, AttachError> {
         self.require_session(id)?;
-        let vt_engine = self.inspect(id)?.session.vt_engine;
+        let vt_engine = self.inspect_to_attach(id)?.session.vt_engine;
         if vt_engine == VtEngineKind::Passthrough.as_str() {
             watch_foreground(&self.layout, id, identity)
         } else {
@@ -1075,7 +1044,7 @@ impl SessionService {
             &output_context,
         )
         .map_err(HandshakeError::into_reason)?;
-        let mut client = cleat_protocol::packet::PacketClient::new(stream);
+        let mut client = cleat_protocol::packet::PacketClient::new(Bounded(stream));
         let activity = if screen_activity_stable_ms.is_some() {
             let frame = client.read_frame().map_err(|err| format!("read packet activity snapshot: {err}"))?;
             if frame.channel != cleat_protocol::packet::CHANNEL_CONTROL
@@ -1091,7 +1060,7 @@ impl SessionService {
         } else {
             None
         };
-        Ok((client, directory, activity))
+        Ok((client.map_stream(|stream| stream.0), directory, activity))
     }
 
     pub fn screen_query(&self, id: &str, select: Option<&str>, producer: &str, text_only: bool) -> Result<serde_json::Value, String> {
@@ -1187,13 +1156,13 @@ impl SessionService {
     }
 
     pub fn record(&self, id: &str, enable: bool) -> Result<(), String> {
+        self.request_record(id, enable).map_err(Into::into)
+    }
+
+    fn request_record(&self, id: &str, enable: bool) -> Result<(), RequestError> {
         self.require_session(id)?;
-        self.http_no_content(
-            id,
-            Method::POST,
-            &format!("/sessions/{}/record", crate::session_name::path_segment(id)),
-            &http_uds::RecordRequest { enable },
-        )
+        let path = format!("/sessions/{}/record", crate::session_name::path_segment(id));
+        no_content(self.http_request(id, Method::POST, &path, &http_uds::RecordRequest { enable })?).map_err(Into::into)
     }
 
     pub fn wait(
@@ -1211,14 +1180,14 @@ impl SessionService {
         conditions: Vec<crate::protocol::WaitCondition>,
         timeout_ms: u64,
     ) -> Result<(crate::protocol::WaitStatus, u64, Option<serde_json::Value>), String> {
+        deadline::allow(Duration::from_millis(timeout_ms));
         self.require_session(id)?;
         let conditions = conditions.into_iter().map(wait_condition_to_http).collect();
-        let response: http_uds::WaitResultResponse = self.http_json_with_read_timeout(
+        let response: http_uds::WaitResultResponse = self.http_json(
             id,
             Method::POST,
             &format!("/sessions/{}/wait", crate::session_name::path_segment(id)),
             &http_uds::WaitRequest { conditions, select: None, timeout_ms },
-            Duration::from_millis(timeout_ms.saturating_add(5000)),
         )?;
         Ok((
             wait_status_from_http(response.status),
@@ -1228,13 +1197,13 @@ impl SessionService {
     }
 
     pub fn expect(&self, id: &str, text: &str, since_offset: u64, timeout_ms: u64) -> Result<(crate::protocol::WaitStatus, u64), String> {
+        deadline::allow(Duration::from_millis(timeout_ms));
         self.require_session(id)?;
-        let response: http_uds::WaitResultResponse = self.http_json_with_read_timeout(
+        let response: http_uds::WaitResultResponse = self.http_json(
             id,
             Method::POST,
             &format!("/sessions/{}/expect", crate::session_name::path_segment(id)),
             &http_uds::ExpectRequest { text: text.to_string(), since_offset, timeout_ms },
-            Duration::from_millis(timeout_ms.saturating_add(5000)),
         )?;
         Ok((wait_status_from_http(response.status), response.elapsed_ms))
     }
@@ -1249,63 +1218,55 @@ impl SessionService {
         json_body(response)
     }
 
-    fn http_json_with_read_timeout<T: serde::Serialize, R: DeserializeOwned>(
-        &self,
-        id: &str,
-        method: Method,
-        path: &str,
-        body: &T,
-        read_timeout: Duration,
-    ) -> Result<R, String> {
-        let response = self.http_request_with_read_timeout(id, method, path, body, Some(read_timeout))?;
-        json_body(response)
-    }
-
     fn http_no_content<T: serde::Serialize>(&self, id: &str, method: Method, path: &str, body: &T) -> Result<(), String> {
-        let response = self.http_request(id, method, path, body)?;
-        if response.status == StatusCode::NO_CONTENT {
-            Ok(())
-        } else {
-            Err(http_error_message(response))
-        }
-    }
-
-    fn http_request<T: serde::Serialize>(&self, id: &str, method: Method, path: &str, body: &T) -> Result<http_uds::HttpResponse, String> {
-        self.http_request_with_read_timeout(id, method, path, body, None)
+        no_content(self.http_request(id, method, path, body)?)
     }
 
     fn http_json_daemon<T: serde::Serialize, R: DeserializeOwned>(&self, method: Method, path: &str, body: &T) -> Result<R, String> {
-        let response = self.http_request_with_read_timeout("", method, path, body, None)?;
-        json_body(response)
+        json_body(self.http_request("", method, path, body)?)
     }
 
-    fn http_request_with_read_timeout<T: serde::Serialize>(
+    /// Ask the daemon, and wait for its answer within the verb's time.
+    fn http_request<T: serde::Serialize>(
         &self,
         id: &str,
         method: Method,
         path: &str,
         body: &T,
-        read_timeout: Option<Duration>,
-    ) -> Result<http_uds::HttpResponse, String> {
+    ) -> Result<http_uds::HttpResponse, RequestError> {
         let body = if method == Method::GET || method == Method::DELETE {
             Vec::new()
         } else {
             serde_json::to_vec(body).map_err(|err| format!("serialize HTTP request: {err}"))?
         };
+        let changes = deadline::changes(&method, path);
         crate::session::ask_newest(|| {
             let mut stream = match crate::session::connect_daemon(&self.layout) {
                 Err(err) if !id.is_empty() && crate::session::is_unavailable(&err) => {
-                    return Err(format!("missing session {id}: no process serves daemon {}", self.layout.daemon_name()));
+                    let message = format!("missing session {id}: no process serves daemon {}", self.layout.daemon_name());
+                    return Err(RequestError::Unreached(message));
                 }
-                connected => connected.map_err(|err| format!("connect {}: {err}", self.layout.socket_path().display()))?,
+                connected => connected.map(Bounded).map_err(|err| RequestError::connecting(self.layout.socket_path().display(), &err))?,
             };
-            if let Some(timeout) = read_timeout {
-                set_stream_read_timeout(&stream, Some(timeout))?;
+            if changes {
+                deadline::unsettled(true);
             }
             http_uds::write_request_with_epoch(&mut stream, method.clone(), path, &body, self.hosting_epoch)
-                .map_err(|err| format!("write HTTP request: {err}"))?;
-            http_uds::read_response(&mut stream).map_err(|err| format!("read HTTP response: {err}"))
+                .map_err(|err| RequestError::asking("write HTTP request", &err))?;
+            let response = http_uds::read_response(&mut stream).map_err(|err| RequestError::asking("read HTTP response", &err))?;
+            if changes {
+                deadline::unsettled(false);
+            }
+            Ok(response)
         })
+    }
+}
+
+fn no_content(response: http_uds::HttpResponse) -> Result<(), String> {
+    if response.status == StatusCode::NO_CONTENT {
+        Ok(())
+    } else {
+        Err(http_error_message(response))
     }
 }
 

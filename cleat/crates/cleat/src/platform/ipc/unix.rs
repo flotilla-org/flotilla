@@ -1,7 +1,58 @@
-use std::{net::Shutdown, path::Path, time::Duration};
+use std::{io, net::Shutdown, path::Path, time::Duration};
 
-pub use cleat_client::transport::{connect_local as try_connect_session_stream, LocalStream as SessionStream};
+use cleat_client::transport::connect_local;
+pub use cleat_client::transport::LocalStream as SessionStream;
+
+use crate::deadline;
+
 pub type SessionListener = std::os::unix::net::UnixListener;
+
+/// Connect, within the time of the verb that this thread runs.
+pub fn try_connect_session_stream(socket_path: &Path) -> io::Result<SessionStream> {
+    match deadline::remaining()? {
+        Some(left) => connect_within(socket_path, left),
+        None => connect_local(socket_path),
+    }
+}
+
+/// A listener whose queue is full, as that of a daemon that stopped accepting,
+/// makes a client wait. Linux ends that wait after the socket's send timeout.
+#[cfg(target_os = "linux")]
+fn connect_within(socket_path: &Path, left: Duration) -> io::Result<SessionStream> {
+    use std::os::fd::AsRawFd;
+
+    use nix::{
+        errno::Errno,
+        sys::{
+            socket::{connect, setsockopt, socket, sockopt::SendTimeout, AddressFamily, SockFlag, SockType, UnixAddr},
+            time::{TimeVal, TimeValLike},
+        },
+    };
+
+    // For its error on a path that is too long.
+    std::os::unix::net::SocketAddr::from_pathname(socket_path)?;
+    let address = UnixAddr::new(socket_path)?;
+    let socket = socket(AddressFamily::Unix, SockType::Stream, SockFlag::SOCK_CLOEXEC, None)?;
+    // Zero would be no limit.
+    let micros = i64::try_from(left.as_micros()).unwrap_or(i64::MAX).max(1);
+    setsockopt(&socket, SendTimeout, &TimeVal::microseconds(micros))?;
+    loop {
+        match connect(socket.as_raw_fd(), &address) {
+            Ok(()) => break,
+            Err(Errno::EINTR) => {}
+            Err(Errno::EAGAIN) => return Err(deadline::expired()),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    setsockopt(&socket, SendTimeout, &TimeVal::microseconds(0))?;
+    Ok(socket.into())
+}
+
+/// Darwin refuses a client when the queue is full, so connecting never waits.
+#[cfg(not(target_os = "linux"))]
+fn connect_within(socket_path: &Path, _left: Duration) -> io::Result<SessionStream> {
+    connect_local(socket_path)
+}
 
 pub fn validate_session_socket_path(socket_path: &Path) -> Result<(), String> {
     std::os::unix::net::SocketAddr::from_pathname(socket_path).map(|_| ()).map_err(|err| {

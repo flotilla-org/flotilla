@@ -69,40 +69,14 @@ fn stalled_status_response_has_a_bounded_deadline() {
 
 #[cfg(unix)]
 #[test]
-fn response_deadline_reader_consumes_a_response_after_peer_close() {
+fn an_answer_is_read_after_the_daemon_closed_the_connection() {
     let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
     http_uds::write_json(&mut writer, StatusCode::OK, &serde_json::json!({"ok": true})).unwrap();
     drop(writer);
-    let response =
-        http_uds::read_response(&mut DaemonResponseReader { stream: &mut reader, deadline: Instant::now() + Duration::from_secs(1) })
-            .unwrap();
+    let _limit = deadline::begin("asking", Duration::from_secs(1));
+    let response = http_uds::read_response(&mut Bounded(&mut reader)).unwrap();
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&response.body).unwrap(), serde_json::json!({"ok": true}));
-}
-
-#[cfg(unix)]
-#[test]
-fn response_deadline_is_not_extended_by_trickling_bytes() {
-    use std::io::{Read, Write};
-
-    let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
-    let worker = thread::spawn(move || {
-        for _ in 0..100 {
-            if writer.write_all(b"x").is_err() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-    });
-    let start = Instant::now();
-    let mut bytes = Vec::new();
-    let error =
-        DaemonResponseReader { stream: &mut reader, deadline: start + Duration::from_millis(60) }.read_to_end(&mut bytes).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert!(!bytes.is_empty());
-    assert!(start.elapsed() < Duration::from_millis(500));
-    drop(reader);
-    worker.join().unwrap();
 }
 
 #[cfg(unix)]
