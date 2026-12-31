@@ -87,7 +87,8 @@ impl OwnerCalls for Homes {
 
 // Behaviour (#5961): the homes with a stall listed here are asked at once, within one limit, and no
 // other home is. Homes that hang cost the listing that limit once, and their rows keep what replicated
-// and name them. A row a home gives of another home's convoy is not listed.
+// and name them. A row a home gives of another home's convoy, as an
+// earlier build does, is not listed, whether or not that convoy has a stall here.
 #[tokio::test(start_paused = true)]
 async fn homes_that_hang_hold_the_stalls_up_once_and_are_named() {
     let (_temp, daemon) = empty_daemon_named("here").await;
@@ -97,7 +98,7 @@ async fn homes_that_hang_hold_the_stalls_up_once_and_are_named() {
         flotilla_provisioning_testkit::replicate_home(engine.service(), home, &daemon.decided_store());
         launches.push(launch);
     }
-    let homes = Arc::new(Homes { asked: Mutex::default(), rows: vec![noted(&launches[0]), noted(&launches[1])] });
+    let homes = Arc::new(Homes { asked: Mutex::default(), rows: [&launches[0], &launches[1], &launches[3]].map(|of| noted(of)).to_vec() });
     daemon.install_owner_calls(Arc::clone(&homes) as _).expect("the way to other homes");
 
     let query = Command::builder().action(CommandAction::QueryCrewStalls { full: true }).build();

@@ -22,11 +22,11 @@ use flotilla_store::off_frame;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tracing::{info, Instrument};
 
+use crate::blobs::TieredBlobStore;
+
 /// How long the other homes have, together, to give their stalls: one that is down does not hold
 /// the listing up.
 const STALLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
-
-use crate::blobs::TieredBlobStore;
 
 fn command_action_name(command: &Command) -> &'static str {
     match &command.action {
@@ -388,37 +388,39 @@ impl RemoteCommandRouter {
         }
         let deadline = tokio::time::Instant::now() + STALLS_WITHIN;
         let asked = listing.other_homes().into_iter().map(|home| async move {
-            let answer = tokio::time::timeout_at(deadline, self.stalls_of(&home, full)).await;
-            let late = |_| Err(format!("nothing came within {} seconds", STALLS_WITHIN.as_secs()));
-            (home, answer.unwrap_or_else(late))
+            // The host's name may be Tender's to say, so it is asked for within the limit too.
+            let (answer, host) = tokio::join!(
+                tokio::time::timeout_at(deadline, self.stalls_of(&home, full)),
+                tokio::time::timeout_at(deadline, self.daemon.home_named(&home)),
+            );
+            let late = |_| Err(format!("did not answer: nothing came within {} seconds", STALLS_WITHIN.as_secs()));
+            let host = host.unwrap_or_else(|_| home.clone());
+            let answer = answer.unwrap_or_else(late).map_err(|why| format!("{host} {why}"));
+            (home, answer)
         });
         for (home, answer) in futures::future::join_all(asked).await {
             match answer {
                 Ok(rows) => listing.answered(&home, rows),
-                Err(reason) => {
-                    let host = self.daemon.home_named(&home).await;
-                    listing.unanswered(&home, &format!("{host} did not answer: {reason}"));
-                }
+                Err(why) => listing.unanswered(&home, &why),
             }
         }
         Ok(listing.response())
     }
 
-    /// The stalls `home` holds, from that home, or why it gave none.
+    /// The stalls `home` holds, from that home, or what it did instead of giving them.
     async fn stalls_of(&self, home: &str, full: bool) -> Result<Vec<CrewStallRow>, String> {
         let command = Command::builder().action(CommandAction::QueryCrewStalls { full }).build();
-        let calls = self.daemon.owner_calls()?;
+        let calls = self.daemon.owner_calls().map_err(|error| format!("was not asked: {error}"))?;
         match calls.call(home, CommandCall { command, on_behalf_of: None }, &mut |_| {}).await {
             Called::Answered(value, _) => match *value {
                 CommandValue::CrewStalls(stalls) => Ok(stalls.rows),
-                CommandValue::Error { message } => Err(message),
-                value => Err(format!("it answered with no stalls: {value:?}")),
+                CommandValue::Error { message } => Err(format!("could not list its stalls: {message}")),
+                value => Err(format!("answered with no stalls: {value:?}")),
             },
-            Called::Refused(reason)
-            | Called::Incompatible(reason)
-            | Called::Unreachable(reason)
-            | Called::Unheard(reason)
-            | Called::Lost(reason) => Err(reason),
+            Called::Refused(reason) => Err(format!("refused to answer: {reason}")),
+            Called::Incompatible(reason) | Called::Unreachable(reason) | Called::Unheard(reason) | Called::Lost(reason) => {
+                Err(format!("did not answer: {reason}"))
+            }
         }
     }
 

@@ -185,6 +185,8 @@ pub struct StallListing {
     observed_at: DateTime<Utc>,
     full: bool,
     listed: Vec<ListedStall>,
+    /// The convoys homed at each other home, stalled or not.
+    homed: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -211,12 +213,13 @@ impl StallListing {
         self.listed.iter().filter_map(|stall| stall.home.clone()).collect()
     }
 
-    /// Lists `rows`, `home`'s answer, in place of what replicated here of its stalls. A row of a
-    /// convoy listed here at another home is that home's to give, and is left out.
+    /// Lists `rows`, `home`'s answer, in place of what replicated here of its stalls. Only a row of
+    /// a convoy this host reads as homed there is taken: a home running an earlier build also
+    /// answers with what replicated to it of others' convoys.
     pub fn answered(&mut self, home: &str, rows: Vec<flotilla_protocol::CrewStallRow>) {
         self.listed.retain(|stall| stall.home.as_deref() != Some(home));
-        let others: BTreeSet<String> = self.listed.iter().map(|stall| stall.row.convoy.clone()).collect();
-        let theirs = rows.into_iter().filter(|row| !others.contains(&row.convoy));
+        let Some(homed) = self.homed.get(home) else { return };
+        let theirs = rows.into_iter().filter(|row| homed.contains(&row.convoy));
         self.listed.extend(theirs.map(|row| ListedStall { home: Some(home.to_owned()), row }));
     }
 
@@ -476,8 +479,10 @@ impl ReadProjections<'_> {
     ) -> Result<StallListing, String> {
         let mut listed = Vec::new();
         // A home's stall note stays at its home (#3108). Another host sees an operator-rung
-        // stall as the stall judge's open attention about the convoy's role, and a lower rung
-        // as the seat's open stall record, which the replicated convoy reads as a stalled crew.
+        // stall as the stall judge's open attention about the convoy's role, and one a crew was
+        // told of as the seat's open stall record, which the replicated convoy reads as a stalled
+        // crew. A stall told to nobody, such as one still nudged or waiting for capacity, and one
+        // whose message a person acknowledged, leaves neither.
         let mut raised: BTreeMap<String, BTreeMap<String, OpenAttention>> = BTreeMap::new();
         for attention in attentions.open(namespace, Some(Sender::StallJudge), None).await? {
             let (convoy, role) = match &attention.subject {
@@ -489,6 +494,12 @@ impl ReadProjections<'_> {
             raised.entry(convoy).or_default().insert(role, attention);
         }
         let mut convoys = convoy_reads::live(lifecycles)?.convoys;
+        let mut homed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for convoy in &convoys {
+            if let Some(home) = convoy.origin() {
+                homed.entry(home.to_owned()).or_default().insert(convoy.name().to_owned());
+            }
+        }
         convoys.retain(|convoy| {
             convoy.stalled().is_some()
                 || convoy.crew.values().flat_map(BTreeMap::values).any(|state| state.phase == CrewWorkPhase::Stalled)
@@ -616,7 +627,7 @@ impl ReadProjections<'_> {
                 listed.push(ListedStall { home: convoy.origin().map(str::to_owned), row });
             }
         }
-        Ok(StallListing { observed_at: now, full, listed })
+        Ok(StallListing { observed_at: now, full, listed, homed })
     }
 
     pub async fn list_hosts(&self, counts: &HashMap<EnvironmentId, HostCounts>) -> Result<HostListResponse, String> {
