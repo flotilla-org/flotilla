@@ -92,7 +92,7 @@ fn every(seconds: f64, act: impl Fn(&NSTimer) + 'static) {
 }
 
 pub fn drive(folder: Option<String>) {
-    let mut stepper = Stepper::new(Options { accessory: true, activate: false }, Demo::new).expect("a Mac has windows");
+    let stepper = Stepper::new(Options { accessory: true, activate: false }, Demo::new).expect("a Mac has windows");
     stepper.app().board = Board::Selection;
     let id = stepper.app().window();
     let view = view_of(&stepper.wm(|wm| wm.surface(id)).expect("a surface"));

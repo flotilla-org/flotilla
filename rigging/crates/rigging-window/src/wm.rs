@@ -16,6 +16,7 @@ pub struct Wm {
     pub(crate) settings: Settings,
     pub(crate) later: Vec<(WindowId, Later)>,
     pub(crate) waker: Waker,
+    pub(crate) hold_presses: bool,
     last_id: u32,
 }
 
@@ -33,7 +34,17 @@ impl Wm {
         let settings = platform.settings();
         let mut monitors = vec![];
         platform.monitors(&mut monitors);
-        Self { platform, windows: vec![], monitors, input: Input::default(), settings, later: vec![], waker, last_id: 0 }
+        Self {
+            platform,
+            windows: vec![],
+            monitors,
+            input: Input::default(),
+            settings,
+            later: vec![],
+            waker,
+            hold_presses: false,
+            last_id: 0,
+        }
     }
 
     pub(crate) fn next_id(&mut self) -> WindowId {
@@ -133,12 +144,19 @@ impl Wm {
         self.platform.request_frame(id);
     }
 
-    /// Just before a frame is handed over. Wayland needs it; nothing here
-    /// does yet.
-    pub fn will_present(&mut self, _id: WindowId) {}
+    /// Where a text input has the keys, what is typed or clicked after a press
+    /// waits in the system's queue until the turn that has the press is over.
+    /// A program that acts on its events later than that keeps the rest
+    /// waiting with `true`, until it has.
+    pub fn hold_presses(&mut self, hold: bool) {
+        self.hold_presses = hold;
+    }
 
-    /// Just after. X11 needs it; nothing here does yet.
-    pub fn presented(&mut self, _id: WindowId) {}
+    /// The program goes on in spite of `What::QuitAsked`. The system is told,
+    /// so that a logout stops at once and says which program stopped it.
+    pub fn refuse_quit(&mut self) {
+        self.platform.answer_quit(false);
+    }
 
     pub fn waker(&self) -> Waker {
         self.waker.clone()

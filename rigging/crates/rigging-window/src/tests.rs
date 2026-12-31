@@ -33,6 +33,7 @@ struct Fake {
     /// Asks the program things as each change is made, as AppKit does.
     nosy: Cell<bool>,
     monitors: Cell<u32>,
+    held: Cell<bool>,
 }
 
 impl Fake {
@@ -116,8 +117,12 @@ impl Platform for Fake {
         self.note(format!("{tell:?}"));
     }
 
-    fn stopped(&self) {
-        self.note("stopped".into());
+    fn turned(&self, _: Option<Instant>, hold: bool) {
+        self.held.set(hold);
+    }
+
+    fn answer_quit(&self, agreed: bool) {
+        self.note(if agreed { "agreed" } else { "refused" }.into());
     }
 }
 
@@ -185,12 +190,13 @@ fn start(line: Option<Line>) -> Test {
             log: RefCell::default(),
             nosy: Cell::default(),
             monitors: Cell::new(1),
+            held: Cell::default(),
         });
         fake = Some(new.clone());
         new
     });
     let fake = fake.expect("just made");
-    let mut stepper = Stepper::over((core.clone(), fake.clone()), |wm| {
+    let stepper = Stepper::over((core.clone(), fake.clone()), |wm| {
         let window = wm.open(&WindowSpec::default()).expect("a window");
         Program { window, line, seen: vec![], typed: String::new(), turns: 0, does: None, log: vec![] }
     });
@@ -251,6 +257,77 @@ fn one_turn_has_everything_that_came_together_in_order() {
 }
 
 #[test]
+fn what_is_asked_outside_a_turn_shows_at_once() {
+    let test = start(None);
+    let id = test.id;
+    let size = Size::new(30.0, 40.0);
+    test.stepper.wm(|wm| wm.change(id, Change::Size(size))).expect("a size");
+    assert_eq!(test.stepper.wm(|wm| wm.window(id).map(|window| window.size)), Some(size));
+    let mut test = test;
+    test.step();
+    assert_eq!(test.seen(), [What::Changed], "and is told, as any other change is");
+}
+
+#[test]
+fn what_runs_while_the_layer_waits_may_ask_too() {
+    let test = Rc::new(start(None));
+    let (inner, id) = (test.clone(), test.id);
+    test.then(move |fake, core| {
+        inner.stepper.wm(|wm| wm.change(id, Change::Shown(true))).expect("a change");
+        assert!(inner.stepper.wm(|wm| wm.window(id).is_some_and(|window| window.shown)));
+        core.push(Some(id), fake.now(), key(KeyCode::A, true));
+    });
+    test.stepper.step(None);
+    assert!(test.stepper.app().seen.contains(&key(KeyCode::A, true)));
+}
+
+#[test]
+fn asking_from_inside_the_text_input_leaves_it_be() {
+    let test = Rc::new(start(Some(Line::default())));
+    let (inner, id) = (test.clone(), test.id);
+    test.fake.log.take();
+    test.core.edit_text(id, |_| {
+        inner.stepper.wm(|wm| wm.window(id).is_some());
+    });
+    assert!(test.core.has_input(id));
+    assert_eq!(test.fake.log.take(), [""; 0], "the system is told nothing");
+}
+
+#[test]
+fn later_presses_wait_for_as_long_as_the_program_says() {
+    let mut test = start(None);
+    let id = test.id;
+    test.then(move |fake, core| core.push(Some(id), fake.now(), key(KeyCode::A, true)));
+    test.does(|_, wm, _| {
+        wm.hold_presses(true);
+        Wait::ForEvent
+    });
+    test.step();
+    assert!(test.fake.held.get());
+    test.stepper.wm(|wm| wm.window(id).is_some());
+    assert!(test.fake.held.get(), "asking something else doesn't let them go");
+    test.stepper.wm(|wm| wm.hold_presses(false));
+    assert!(!test.fake.held.get());
+}
+
+#[test]
+fn a_program_can_refuse_to_quit_or_be_told_to() {
+    let mut test = start(None);
+    test.does(|_, wm, _| {
+        wm.refuse_quit();
+        Wait::ForEvent
+    });
+    test.then(|_, core| core.tell(None, What::QuitAsked));
+    test.step();
+    assert_eq!(test.fake.log.take(), ["refused"]);
+    test.stepper.finish();
+    test.stepper.finish();
+    assert_eq!(test.stepper.app().log, ["stop"], "once");
+    assert_eq!(test.fake.log.take(), ["agreed"]);
+    assert_eq!(test.stepper.step(None), Wait::Exit(0));
+}
+
+#[test]
 fn an_empty_text_event_is_no_event() {
     let test = start(None);
     test.core.push_text(None, test.fake.now(), |_| {}, |_| What::Edited);
@@ -294,7 +371,7 @@ fn an_event_comes_before_the_time_asked_for() {
 
 #[test]
 fn nothing_happening_brings_no_turn() {
-    let mut test = start(None);
+    let test = start(None);
     for _ in 0..5 {
         test.then(|_, _| {});
     }
@@ -435,7 +512,7 @@ fn the_end_comes_once() {
     assert_eq!(test.stepper.step(None), Wait::Exit(3));
     assert_eq!(test.stepper.app().log, ["stop"]);
     assert_eq!(test.stepper.app().turns, 2);
-    assert_eq!(test.fake.log.take(), ["stopped"]);
+    assert_eq!(test.fake.log.take(), ["agreed"]);
 }
 
 #[test]
@@ -458,7 +535,7 @@ fn windows_the_system_makes_and_takes() {
 
 #[test]
 fn a_closed_window_is_gone_at_once() {
-    let mut test = start(Some(Line::default()));
+    let test = start(Some(Line::default()));
     let id = test.id;
     test.stepper.wm(|wm| {
         wm.close(id);
@@ -600,7 +677,7 @@ fn modifiers_are_forgotten_when_another_program_has_them() {
 
 #[test]
 fn a_popup_moves_at_once_or_is_unsupported() {
-    let mut test = start(None);
+    let test = start(None);
     let id = test.id;
     test.stepper.wm(|wm| {
         assert_eq!(wm.open_popup(id, Layer::Menu), Err(Unsupported));

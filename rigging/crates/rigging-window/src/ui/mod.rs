@@ -327,7 +327,7 @@ impl Platform for Ui {
         }
     }
 
-    fn turned(&self, wait: Option<Instant>) {
+    fn turned(&self, wait: Option<Instant>, _: bool) {
         let after = wait.map_or(NEVER, |wait| wait.saturating_duration_since(Instant::now()).as_secs_f64());
         self.timer.set_next_fire_date(CFAbsoluteTimeGetCurrent() + after);
         // Keys go nowhere without a first responder.

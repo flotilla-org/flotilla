@@ -73,10 +73,10 @@ pub(crate) trait Platform {
     /// Tells the system's text input what a turn did.
     fn tell(&self, _id: WindowId, _tell: Tell) {}
     /// A turn and its changes are done. `wait` is until when, if nothing else
-    /// happens.
-    fn turned(&self, _wait: Option<Instant>) {}
-    /// The program has stopped.
-    fn stopped(&self) {}
+    /// happens; `hold` is whether later presses still wait.
+    fn turned(&self, _wait: Option<Instant>, _hold: bool) {}
+    /// The program has stopped, or won't.
+    fn answer_quit(&self, _agreed: bool) {}
 
     fn open_popup(&self, _id: WindowId, _owner: WindowId, _layer: Layer) -> Result<(), Unsupported> {
         Err(Unsupported)

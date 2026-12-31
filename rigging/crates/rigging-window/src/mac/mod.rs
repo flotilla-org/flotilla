@@ -22,7 +22,7 @@ use objc2_app_kit::{
     NSApplication, NSBeep, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventSubtype, NSEventType, NSMenu,
     NSMenuItem, NSPasteboard, NSResponder, NSScreen, NSScroller, NSScrollerStyle, NSWindow, NSWorkspace,
 };
-use objc2_foundation::{NSAppleEventManager, NSAppleEventManagerSuspensionID, NSDate, NSDefaultRunLoopMode, NSPoint};
+use objc2_foundation::{NSAppleEventManagerSuspensionID, NSDate, NSDefaultRunLoopMode, NSPoint};
 use objc2_quartz_core::CADisplayLink;
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
 
@@ -37,7 +37,7 @@ use crate::{
 };
 
 pub(crate) fn run<A: App + 'static>(options: Options, start: impl FnOnce(&mut Wm) -> A + 'static) -> ! {
-    let mut stepper = Stepper::new(options, start).expect("a Mac has windows");
+    let stepper = Stepper::new(options, start).expect("a Mac has windows");
     loop {
         if let Wait::Exit(code) = stepper.step(None) {
             std::process::exit(code);
@@ -747,15 +747,14 @@ impl Platform for Mac {
         }
     }
 
-    fn turned(&self, _: Option<Instant>) {
-        self.held.set(false);
+    fn turned(&self, _: Option<Instant>, hold: bool) {
+        self.held.set(hold);
         self.menu_told.set(false);
     }
 
-    fn stopped(&self) {
+    fn answer_quit(&self, agreed: bool) {
         if let Some(event) = self.quitting.take() {
-            // SAFETY: the one `quit` put off, answered once.
-            unsafe { NSAppleEventManager::sharedAppleEventManager().resumeWithSuspensionID(event) };
+            delegate::answer(event, agreed);
         }
     }
 

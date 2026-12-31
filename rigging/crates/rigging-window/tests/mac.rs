@@ -24,6 +24,11 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::cell::RefCell;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{Imp, Sel};
+    use objc2::{ClassType, msg_send, sel};
     use objc2_app_kit::*;
     use objc2_foundation::*;
     use rigging_window::*;
@@ -45,6 +50,7 @@ mod mac {
         ("the menu bar, and its keys while it is open", menus),
         ("the menu of right-clicked text", text_menu),
         ("closing and quitting are the program's to do", close_and_quit),
+        ("a logout hears whether the program quits", quit_answers),
         ("a wake from another thread ends a wait", wake),
         ("windows go where they are put", places),
         ("each step of a live resize is a turn", live_resize),
@@ -415,6 +421,59 @@ mod mac {
         assert_eq!(test.stepper.wm(|wm| wm.windows().map(|(id, _)| id).collect::<Vec<_>>()), [second]);
     }
 
+    const fn code(name: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*name)
+    }
+
+    thread_local! {
+        static ANSWERS: RefCell<Vec<i32>> = const { RefCell::new(vec![]) };
+    }
+
+    /// Stands where AppKit takes the answer from the program. A late answer
+    /// to a program's own event is not sent, and another program's event wants
+    /// the user's consent.
+    extern "C-unwind" fn resume(manager: &NSAppleEventManager, _: Sel, event: NSAppleEventManagerSuspensionID) {
+        // SAFETY: the event waits for its answer. By name, as below.
+        let error: Option<Retained<NSAppleEventDescriptor>> = unsafe {
+            let reply = manager.replyAppleEventForSuspensionID(event);
+            msg_send![&reply, paramDescriptorForKeyword: code(b"errn")]
+        };
+        ANSWERS.with_borrow_mut(|answers| answers.push(error.map_or(0, |error| error.int32Value())));
+    }
+
+    fn quit_answers() {
+        let mut test = Test::new(None);
+        let method = NSAppleEventManager::class().instance_method(sel!(resumeWithSuspensionID:)).expect("a method");
+        // SAFETY: of the method's own type.
+        unsafe { method.set_implementation(std::mem::transmute::<extern "C-unwind" fn(_, _, _), Imp>(resume)) };
+        for (refuse, answer) in [(true, -128), (false, 0)] {
+            // What the Dock and a logout send.
+            const WAIT_FOR_REPLY: usize = 3;
+            let mut error: Option<Retained<NSError>> = None;
+            // SAFETY: by name, as the bindings want Core Services' crate for
+            // the numbers' types.
+            let reply: Option<Retained<NSAppleEventDescriptor>> = unsafe {
+                let class = NSAppleEventDescriptor::class();
+                let to: Retained<NSAppleEventDescriptor> = msg_send![class, descriptorWithProcessIdentifier: std::process::id() as i32];
+                let quit: Retained<NSAppleEventDescriptor> = msg_send![
+                    class, appleEventWithEventClass: code(b"aevt"), eventID: code(b"quit"), targetDescriptor: &*to,
+                    returnID: -1i16, transactionID: 0i32
+                ];
+                msg_send![&quit, sendEventWithOptions: WAIT_FOR_REPLY, timeout: 1.0f64, error: &mut error]
+            };
+            assert!(reply.is_none() && error.is_some(), "no answer yet");
+            test.step();
+            assert_eq!(test.seen(), [What::QuitAsked]);
+            assert_eq!(ANSWERS.take(), [0; 0], "it waits for the program");
+            if refuse {
+                test.stepper.wm(|wm| wm.refuse_quit());
+            } else {
+                test.stepper.finish();
+            }
+            assert_eq!(ANSWERS.take(), [answer]);
+        }
+    }
+
     fn wake() {
         let mut test = Test::new(None);
         let waker = test.stepper.wm(|wm| wm.waker());
@@ -503,6 +562,15 @@ mod mac {
         let pointers = test.pointers();
         assert_eq!((pointers.len(), pointers[0].at), (2, Point::new(10.0, 220.0)));
 
+        // Off its parts, the mouse is for what is below.
+        let part = Rect::new(-20.0, 180.0, 50.0, 60.0);
+        test.stepper.wm(|wm| wm.place_popup(popup, Some(&Popup { input: &[part], ..to })));
+        for (x, ignores) in [(30.0, false), (130.0, true), (30.0, false)] {
+            test.post_mouse_in(&panel, NSEventType::MouseMoved, NSPoint::new(x, at.y), 0);
+            test.step();
+            assert_eq!(panel.ignoresMouseEvents(), ignores, "at {x}");
+        }
+
         test.stepper.wm(|wm| wm.place_popup(popup, None));
         assert!(!panel.isVisible());
         test.stepper.wm(|wm| wm.close(popup));
@@ -510,7 +578,7 @@ mod mac {
     }
 
     fn clipboard() {
-        let mut test = Test::new(None);
+        let test = Test::new(None);
         // Not the clipboard itself, which is the user's. This one is too, if
         // less so, and gets back what it had.
         let board = Board::Selection;

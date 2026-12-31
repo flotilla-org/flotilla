@@ -11,7 +11,9 @@ use objc2_app_kit::{
     NSPreferredScrollerStyleDidChangeNotification, NSWindowDelegate, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSNotificationName};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSAppleEventManagerSuspensionID, NSNotification, NSNotificationCenter, NSNotificationName,
+};
 use objc2_quartz_core::CADisplayLink;
 
 use super::Mac;
@@ -97,7 +99,7 @@ define_class!(
         // handler ends the process without the program's say. Cancelling that
         // tells the system the program refused, and putting it off waits in a
         // loop that never turns. So the event is left unanswered until the
-        // program has stopped (`Mac::stopped`), and the system waits for it.
+        // program has stopped or refused (`answer`), and the system waits.
         #[unsafe(method(quit:reply:))]
         fn quit(&self, _: &NSAppleEventDescriptor, _: &NSAppleEventDescriptor) {
             self.with(|mac| {
@@ -111,6 +113,23 @@ define_class!(
 );
 
 const QUIT: (u32, u32) = (u32::from_be_bytes(*b"aevt"), u32::from_be_bytes(*b"quit"));
+
+/// Answers the quit event that was put off.
+pub(super) fn answer(event: NSAppleEventManagerSuspensionID, agreed: bool) {
+    // What AppKit's own handler says for a program that cancels.
+    const CANCELLED: i32 = -128;
+    let manager = NSAppleEventManager::sharedAppleEventManager();
+    // SAFETY: `event` is waiting, and is answered once. By name for the key,
+    // as below.
+    unsafe {
+        if !agreed {
+            let reply = manager.replyAppleEventForSuspensionID(event);
+            let error = NSAppleEventDescriptor::descriptorWithInt32(CANCELLED);
+            let _: () = msg_send![&reply, setParamDescriptor: &*error, forKeyword: u32::from_be_bytes(*b"errn")];
+        }
+        manager.resumeWithSuspensionID(event);
+    }
+}
 
 impl AppDelegate {
     pub fn new(mtm: MainThreadMarker, mac: Weak<Mac>) -> Retained<Self> {

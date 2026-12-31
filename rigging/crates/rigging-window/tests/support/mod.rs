@@ -71,7 +71,7 @@ pub fn write(client: &ProtocolObject<dyn NSTextInputClient>, text: &str, over: N
 impl Test {
     pub fn new(line: Option<Line>) -> Self {
         let options = Options { accessory: true, activate: false };
-        let mut stepper = Stepper::new(options, |wm| {
+        let stepper = Stepper::new(options, |wm| {
             let spec = WindowSpec { title: "Test", size: Size::new(400.0, 300.0), ..WindowSpec::default() };
             let window = wm.open(&spec).expect("a window");
             Program { window, line, seen: vec![], typed: String::new(), turns: 0, on_key: None }

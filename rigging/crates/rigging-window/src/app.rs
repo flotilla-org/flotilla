@@ -89,10 +89,13 @@ impl<A: App + 'static> Stepper<A> {
     /// Waits until there is something to turn for, turns once, and answers as
     /// the turn did. If `until` comes first there is no turn, and it answers as
     /// the last one did.
-    pub fn step(&mut self, until: Option<Instant>) -> Wait {
+    pub fn step(&self, until: Option<Instant>) -> Wait {
         while !matches!(self.core.wait(), Wait::Exit(_)) {
             let limit = [self.core.deadline(), until].into_iter().flatten().min();
             self.platform.pump(limit);
+            // The program may look without having had a turn: the mouse moves
+            // outside its windows too.
+            self.core.look_again();
             if self.core.pass() || until.is_some_and(|until| until <= self.platform.now()) {
                 break;
             }
@@ -100,13 +103,23 @@ impl<A: App + 'static> Stepper<A> {
         self.core.wait()
     }
 
-    pub fn app(&mut self) -> RefMut<'_, A> {
+    pub fn app(&self) -> RefMut<'_, A> {
         self.app.borrow_mut()
     }
 
+    /// Runs `App::stop`, and answers a logout that waits for it, for a program
+    /// whose turns don't say when to end.
+    pub fn finish(&self) {
+        self.core.finish();
+    }
+
     /// Asks things of the system outside a turn. What is asked for is done when
-    /// this returns.
-    pub fn wm<R>(&mut self, ask: impl FnOnce(&mut Wm) -> R) -> R {
+    /// this returns, and `Wm::window` shows it. It may be called from inside
+    /// `step`, by what the system runs while it waits.
+    ///
+    /// # Panics
+    /// Inside a turn, which has its own `Wm`.
+    pub fn wm<R>(&self, ask: impl FnOnce(&mut Wm) -> R) -> R {
         self.core.visit(ask)
     }
 }

@@ -135,8 +135,10 @@ impl Mac {
         }
     }
 
-    fn follow_all(&self) {
-        let pointer = NSEvent::mouseLocation();
+    fn follow_all(&self, moved: &NSEvent) {
+        // One from another program has no window, and is on the screen.
+        let at = moved.locationInWindow();
+        let pointer = moved.window(self.mtm).map_or(at, |window| window.convertPointToScreen(at));
         for index in 0.. {
             let Some(native) = self.windows.borrow().get(index).cloned() else { break };
             self.follow(&native, pointer);
@@ -150,18 +152,19 @@ impl Mac {
         if !monitors.is_empty() {
             return;
         }
-        let follow = |mac: &Weak<Mac>| {
+        let follow = |mac: &Weak<Mac>, event: std::ptr::NonNull<NSEvent>| {
             if let Some(mac) = mac.upgrade() {
-                mac.follow_all();
+                // SAFETY: AppKit's, for as long as the block runs.
+                mac.follow_all(unsafe { event.as_ref() });
             }
         };
         let mac = self.me.clone();
         let here = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
-            follow(&mac);
+            follow(&mac, event);
             event.as_ptr()
         });
         let mac = self.me.clone();
-        let elsewhere = RcBlock::new(move |_: std::ptr::NonNull<NSEvent>| follow(&mac));
+        let elsewhere = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| follow(&mac, event));
         // SAFETY: the block gives back the event it was given.
         monitors.extend(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::MouseMoved, &here) });
         monitors.extend(NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::MouseMoved, &elsewhere));

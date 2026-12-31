@@ -75,7 +75,30 @@ impl Core {
         assert!(!self.busy.replace(true), "inside a turn");
         let result = visit(&mut self.wm.borrow_mut());
         self.settle();
+        if self.stale.get() {
+            self.refresh();
+        }
         result
+    }
+
+    /// Everything is read again before the next turn, or by the next `pass`.
+    pub fn look_again(&self) {
+        self.stale.set(true);
+    }
+
+    /// As a turn that answered `Wait::Exit` would.
+    pub fn finish(&self) {
+        if let Some(app) = self.app.get().filter(|_| !matches!(self.wait.get(), Wait::Exit(_))) {
+            self.wait.set(Wait::Exit(0));
+            self.stop(app);
+        }
+    }
+
+    fn stop(&self, app: &RefCell<dyn App>) {
+        self.busy.set(true);
+        app.borrow_mut().stop(&mut self.wm.borrow_mut());
+        self.settle();
+        self.platform.answer_quit(true);
     }
 
     ////////////////////////////////
@@ -218,6 +241,10 @@ impl Core {
         let now = self.platform.now();
         let mut wm = self.wm.borrow_mut();
         let wm = &mut *wm;
+        wm.input = self.input.get();
+        if let Some(mods) = self.platform.mods() {
+            wm.input.mods = mods;
+        }
         if self.stale_system.replace(false) {
             wm.monitors.clear();
             self.platform.monitors(&mut wm.monitors);
@@ -252,10 +279,6 @@ impl Core {
         std::mem::swap(&mut *spent, &mut *self.queue.borrow_mut());
         {
             let mut wm = self.wm.borrow_mut();
-            wm.input = self.input.get();
-            if let Some(mods) = self.platform.mods() {
-                wm.input.mods = mods;
-            }
             self.wait.set(app.borrow_mut().turn(&mut wm, Events { list: &spent.events, text: &spent.text }));
         }
         spent.events.clear();
@@ -264,10 +287,7 @@ impl Core {
         drop(spent);
         self.settle();
         if matches!(self.wait.get(), Wait::Exit(_)) {
-            self.busy.set(true);
-            app.borrow_mut().stop(&mut self.wm.borrow_mut());
-            self.settle();
-            self.platform.stopped();
+            self.stop(app);
         }
     }
 
@@ -284,7 +304,12 @@ impl Core {
             }
         }
         drop(later);
+        // From inside the text input itself, there is nothing to tell of it.
+        let tells = self.app.get().is_some_and(|app| app.try_borrow_mut().is_ok());
         for index in 0.. {
+            if !tells {
+                break;
+            }
             let Some((id, popup)) = self.wm.borrow().windows.get(index).map(|held| (held.id, held.owner.is_some())) else { break };
             if popup {
                 continue;
@@ -296,7 +321,8 @@ impl Core {
             }
         }
         self.busy.set(false);
-        self.platform.turned(self.deadline());
+        let hold = self.wm.borrow().hold_presses;
+        self.platform.turned(self.deadline(), hold);
     }
 
     fn told<R>(&self, id: WindowId, with: impl FnOnce(&mut Told) -> R) -> R {
