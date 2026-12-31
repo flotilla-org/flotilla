@@ -8,7 +8,7 @@ Kind tables only; the shared tables are in `manifest_root.sql`.
 | `manifest_root_baselines` | child | 3 | – | – | – |
 | `manifest_root_refusals` | child | 4 | – | – | – |
 | `manifest_root_suspended` | child | 2 | – | – | – |
-| `manifest_root_resolutions` | child | 7 | 2: `outcome` 2 | – | – |
+| `manifest_root_resolutions` | child | 6 | 2: `outcome` 2 | – | – |
 | `manifest_root_removals` | child | 3 | – | – | – |
 
 Tables wider than 30 columns:

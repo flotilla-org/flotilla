@@ -4,7 +4,7 @@
 //! asked; the artifacts and change requests it names are the engine's records at one home.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -71,40 +71,43 @@ impl EngineConvoys for Recording {
     async fn reassign(&self, _: &ConvoyRecord, _: (&str, &str), _: (&str, &str), _: &[String]) -> Result<(), String> {
         Ok(())
     }
-    async fn keep_by_verdict(&self, _: &ConvoyRecord, _: &VerdictScope, _: &str, _: &str) -> Result<Vec<String>, String> {
+    async fn keep_by_verdict(&self, _: &ConvoyRecord, _: &VerdictScope, _: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
-    async fn verdict(&self, _: &ConvoyRecord, _: &str, _: bool, _: &str, _: &str) -> Result<(), String> {
+    async fn verdict(&self, _: &ConvoyRecord, _: &str, _: bool, _: &str) -> Result<(), String> {
         Ok(())
     }
     fn position(&self) -> Result<BTreeMap<String, u64>, String> {
         Ok(self.position.clone())
     }
     async fn deliver(&self, _: &ConvoyRecord, _: &str, evidence: &SettlementEvidence) -> Result<Delivery, String> {
-        *self.deliveries.lock().expect("deliveries") += 1;
         self.evidence.lock().expect("evidence").push(evidence.clone());
+        if !evidence.uncovered.is_empty() {
+            return Ok(Delivery::Uncovered(evidence.uncovered.clone()));
+        }
+        *self.deliveries.lock().expect("deliveries") += 1;
         Ok(if self.moved { Delivery::Moved("a turn was admitted".into()) } else { Delivery::Delivered })
     }
     fn delivered(&self, _: &ConvoyRecord) -> Option<String> {
         self.delivered.clone()
     }
-    async fn abandon(&self, _: &ConvoyRecord, _: &str, _: &str) -> Result<(), String> {
+    async fn abandon(&self, _: &ConvoyRecord, _: &str) -> Result<(), String> {
         Ok(())
     }
     async fn end_delivered(&self, _: &ConvoyRecord, _: &flotilla_resources::convoy::engine::ConvoyEnder, _: &str) -> Result<(), String> {
         Ok(())
     }
-    async fn delete(&self, _: &ConvoyRecord, _: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    async fn delete(&self, _: &ConvoyRecord) -> Result<std::collections::BTreeSet<String>, String> {
         Ok(Default::default())
     }
-    async fn fail(&self, _: &ConvoyRecord, _: &str, reason: &str) -> Result<(), String> {
+    async fn fail(&self, _: &ConvoyRecord, reason: &str) -> Result<(), String> {
         self.failures.lock().expect("failures").push(reason.to_owned());
         Ok(())
     }
     fn memory(&self) -> &flotilla_resources::convoy_records::ConvoyMemory {
         &self.memory
     }
-    async fn fail_seat(&self, _: &ConvoyRecord, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+    async fn fail_seat(&self, _: &ConvoyRecord, _: &str, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
     async fn link(
@@ -112,15 +115,14 @@ impl EngineConvoys for Recording {
         _: &ConvoyRecord,
         _: &flotilla_protocol::Subject,
         _: flotilla_resources::SubjectDiscoverySource,
-        _: &str,
     ) -> Result<(), String> {
         Ok(())
     }
-    async fn unlink(&self, _: &ConvoyRecord, _: &flotilla_protocol::Subject, _: &str) -> Result<(), String> {
+    async fn unlink(&self, _: &ConvoyRecord, _: &flotilla_protocol::Subject) -> Result<(), String> {
         Ok(())
     }
 
-    async fn rename(&self, _: &ConvoyRecord, _: &str, _: &str) -> Result<(), String> {
+    async fn rename(&self, _: &ConvoyRecord, _: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -438,9 +440,9 @@ async fn a_capacity_wait_is_a_note() {
     use flotilla_resources::{HostStatus, StallCause};
     let store = store();
     let hosts = Arc::new(HeldHosts::default());
-    let slots = |free| host_with_slots("feta", free).status.expect("status");
-    let at = |status: HostStatus| HostFacts { status: Some(status), ..host_with_slots("feta", 0) };
-    hosts.put(at(HostStatus { ready: false, ..slots(1) }));
+    let ready = || ready_host("feta").status.expect("status");
+    let at = |status: HostStatus| HostFacts { status: Some(status), ..ready_host("feta") };
+    hosts.put(at(HostStatus { ready: false, ..ready() }));
     let mut convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
@@ -453,7 +455,7 @@ async fn a_capacity_wait_is_a_note() {
     assert!(engine.promises.lock().expect("promises").is_empty(), "a waiting convoy observes nothing yet");
 
     // The host sleeps for an hour: its wake is the deadline.
-    let asleep = HostStatus { sleeping_until: Some(flotilla_resources::clock::now() + chrono::Duration::hours(1)), ..slots(1) };
+    let asleep = HostStatus { sleeping_until: Some(flotilla_resources::clock::now() + chrono::Duration::hours(1)), ..ready() };
     hosts.put(at(asleep));
     let prepared = reconciler.pass(&convoy).await.expect("prepare asleep");
     let requeue = prepared.requeue_after().expect("the host's wake");
@@ -461,7 +463,7 @@ async fn a_capacity_wait_is_a_note() {
 
     // The convoy reads with the note; the host wakes with a free slot.
     convoy.notes = engine.memory.get(LAUNCH);
-    hosts.put(at(slots(1)));
+    hosts.put(at(ready()));
     let prepared = reconciler.pass(&convoy).await.expect("prepare free");
     assert!(prepared.requeue_after().is_some_and(|after| after.abs_diff(silent) < std::time::Duration::from_secs(1)), "{prepared:?}");
     assert_eq!(engine.memory.get(LAUNCH).stalls.about(None), None, "the capacity stall is cleared");
@@ -477,10 +479,10 @@ async fn a_silent_host_is_a_capacity_wait() {
     let convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
-    hosts.put(HostFacts { here: true, ..host_with_slots("feta", 1) });
+    hosts.put(HostFacts { here: true, ..ready_host("feta") });
     assert_eq!(reconciler.pass(&convoy).await.expect("pass").requeue_after(), None, "this home's own host");
 
-    let mut silent = host_with_slots("feta", 1);
+    let mut silent = ready_host("feta");
     silent.status.as_mut().expect("status").heartbeat_at = Some(flotilla_resources::clock::now() - chrono::Duration::seconds(61));
     hosts.put(silent);
     assert_eq!(reconciler.pass(&convoy).await.expect("pass").requeue_after(), None);
@@ -508,7 +510,7 @@ async fn a_lease_its_host_refuses_is_a_capacity_wait() {
     let ssh = || HostFacts {
         connection: flotilla_resources::HostConnection::SshHost { owning_daemon: "kiwi".into(), destination: "crew@feta".into() },
         max_vessels: Some(2),
-        ..host_with_slots("feta", 0)
+        ..ready_host("feta")
     };
 
     let mut full_disk = ssh();
@@ -557,7 +559,7 @@ async fn each_host_a_convoy_waits_on_gives_its_reason() {
     let convoy = ConvoyRead::derived(launch, &BTreeMap::new(), &Default::default(), None, true);
     let hosts = Arc::new(HeldHosts::default());
     let changed = |name: &str, change: fn(&mut flotilla_resources::HostStatus)| {
-        let mut host = host_with_slots(name, 0);
+        let mut host = ready_host(name);
         change(host.status.as_mut().expect("status"));
         hosts.put(host);
     };
@@ -614,8 +616,8 @@ fn placement_on(host: &str) -> flotilla_protocol::PlacementDecision {
     }
 }
 
-/// Host `name`, ready, with `free` docker vessel slots.
-fn host_with_slots(name: &str, free: u32) -> HostFacts {
+/// Host `name`, ready, with facts of its docker kind.
+fn ready_host(name: &str) -> HostFacts {
     use flotilla_resources::{FulfilmentFacts, HostConnection, HostStatus};
     let status = HostStatus {
         ready: true,
@@ -623,7 +625,7 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
         below_free_space_floor: Some(false),
         fulfilment_facts: BTreeMap::from([(
             "docker".to_string(),
-            FulfilmentFacts { free_vessel_slots: Some(free), observed_at: flotilla_resources::clock::now(), ..Default::default() },
+            FulfilmentFacts { observed_at: flotilla_resources::clock::now(), ..Default::default() },
         )]),
         ..Default::default()
     };
@@ -644,7 +646,7 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
 async fn a_capacity_wait_notes_the_host_it_waits_on() {
     let store = store();
     let hosts = Arc::new(HeldHosts::default());
-    let unready = host_with_slots("feta", 1);
+    let unready = ready_host("feta");
     hosts.put(HostFacts { status: unready.status.map(|status| flotilla_resources::HostStatus { ready: false, ..status }), ..unready });
     let mut convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
@@ -656,7 +658,7 @@ async fn a_capacity_wait_notes_the_host_it_waits_on() {
 
     // The convoy reads with the note; the host is ready.
     convoy.notes = engine.memory.get(LAUNCH);
-    hosts.put(host_with_slots("feta", 1));
+    hosts.put(ready_host("feta"));
     reconciler.pass(&convoy).await.expect("prepare ready");
     assert!(!engine.memory.get(LAUNCH).waits_for_capacity());
     assert_eq!(engine.memory.reading("Host", "feta"), [LAUNCH], "its vessel is not leased yet");
@@ -832,10 +834,10 @@ async fn a_convoy_failing_before_its_first_note_is_woken_by_any_change_request()
     assert_eq!(engine.memory.reading("ChangeRequest", &change_request_name(1)), [LAUNCH]);
 }
 
-/// The engine Message path's one answer the hold reads: until when the crew's
-/// undelivered turn holds delivery. The convoy reconciler asks it nothing else.
+/// The engine Message path's one answer landing reads: the crew's messages no claim covers. The
+/// convoy reconciler asks it nothing else.
 struct Turns {
-    held_until: Option<chrono::DateTime<chrono::Utc>>,
+    uncovered: BTreeSet<String>,
     inbox: Option<flotilla_address::Address>,
 }
 
@@ -879,7 +881,12 @@ impl flotilla_messaging::EngineMessages for Turns {
     async fn fleet_role(&self, _: &str, _: &str) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
         unreachable!("the convoy reconciler sends nothing")
     }
-    async fn person(&self, _: &str, _: &str, _: Option<&str>) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
+    async fn person(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
         unreachable!("the convoy reconciler sends nothing")
     }
     async fn queued_briefs(
@@ -942,9 +949,14 @@ impl flotilla_messaging::EngineMessages for Turns {
     async fn end_stalls(&self, _: &str, _: &[String], _: &[String], _: &str) -> Result<Vec<String>, String> {
         unreachable!("the convoy reconciler ends no stalls")
     }
-    async fn delivery_hold(&self, namespace: &str, receiver: &str) -> Result<flotilla_messaging::DeliveryHold, String> {
+    async fn uncovered_work(
+        &self,
+        namespace: &str,
+        receiver: &str,
+        _: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<flotilla_messaging::UncoveredWork, String> {
         assert_eq!((namespace, receiver), (NAMESPACE, "flotilla/c#1/work/coder"));
-        Ok(flotilla_messaging::DeliveryHold { inbox: self.inbox.clone(), until: self.held_until })
+        Ok(flotilla_messaging::UncoveredWork { inbox: self.inbox.clone(), messages: self.uncovered.clone() })
     }
     async fn delivery_wait(&self, _: &str) -> Result<Option<String>, String> {
         Ok(None)
@@ -984,12 +996,11 @@ impl flotilla_messaging::CharterNotices for NoCharterNotices {
     }
 }
 
-// Behaviour (#3894): a landing convoy is delivered only once no turn to a live crew session is
-// undelivered; while one is, delivery holds, noted in its home's memory so a Message change wakes
-// it, with the hold's end as its one deadline. The engine's reading of the session's launch
-// decides whether it is live.
+// Behaviour (#3894, #5986): a landing convoy is delivered only once a claim covers every message to a
+// live crew session; until then it waits for no deadline, noted in its home's memory so a Message change
+// wakes it. The engine's reading of the session's launch decides whether it is live.
 #[tokio::test(start_paused = true)]
-async fn an_undelivered_turn_holds_delivery() {
+async fn a_message_no_claim_covers_holds_delivery() {
     use flotilla_provisioning_testkit::{EngineFixture, TerminalsFixture};
     for (awaiting, live) in [(true, true), (false, true), (true, false)] {
         let store = store();
@@ -1005,22 +1016,15 @@ async fn an_undelivered_turn_holds_delivery() {
         if !live {
             fixture.release(&launch);
         }
-        let held_until = awaiting.then(|| flotilla_resources::clock::now() + chrono::Duration::minutes(5));
-        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { held_until, inbox: None });
+        let uncovered = awaiting.then(|| "turn".to_owned()).into_iter().collect();
+        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { uncovered, inbox: None });
         let engine = Arc::new(Recording { holds: true, ..Default::default() });
         let reconciler = reconciler_messaging(&store, Arc::clone(&engine), fixture.reads.clone(), messages);
         let outcome = reconciler.pass(&convoy).await.expect("prepare");
         let delivered = *engine.deliveries.lock().expect("deliveries") == 1;
         assert_eq!(delivered, !(awaiting && live), "awaiting {awaiting}, live {live}");
-        let noted = engine.memory.get(LAUNCH).delivery_held_until;
-        if awaiting && live {
-            let requeue = outcome.requeue_after().expect("the hold's end");
-            assert!(requeue > std::time::Duration::from_secs(4 * 60) && requeue <= std::time::Duration::from_secs(5 * 60), "{requeue:?}");
-            assert_eq!(noted, held_until, "the hold is noted for a Message change to wake");
-        } else {
-            assert_eq!(outcome.requeue_after(), None);
-            assert_eq!(noted, None);
-        }
+        assert_eq!(outcome.requeue_after(), None);
+        assert_eq!(engine.memory.get(LAUNCH).lands_on_messages, awaiting && live, "noted for a Message change to wake");
     }
 }
 
@@ -1033,7 +1037,7 @@ async fn delivery_is_asked_on_the_evidence_settlement_read() {
     for moved in [false, true] {
         let store = store();
         let convoy = landing_convoy(&store).await;
-        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { held_until: None, inbox: Some(inbox.clone()) });
+        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { uncovered: BTreeSet::new(), inbox: Some(inbox.clone()) });
         let position = BTreeMap::from([("home-a".to_owned(), 7)]);
         let engine = Arc::new(Recording { holds: true, position: position.clone(), moved, ..Default::default() });
         let reads = flotilla_provisioning_testkit::EngineFixture::default().reads();

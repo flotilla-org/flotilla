@@ -107,6 +107,8 @@ pub(crate) struct Shared {
     /// The latest process activity sample, and how often one is taken.
     activity: std::sync::Mutex<crate::Activity>,
     activity_period: std::time::Duration,
+    disk: Arc<crate::disk::Monitor>,
+    disk_period: std::time::Duration,
 }
 impl Shared {
     /// The way out for a fetch: the configured egress, as for guest traffic.
@@ -169,6 +171,8 @@ impl Agent {
             outward: Arc::new(crate::streams::Outward::new(events.clone(), crate::CLAIM_DEADLINE)),
             processes: crate::process::Processes::new(buffer, events.clone()),
             services: Arc::new(crate::service::Services::new(crate::upgrade::sidecar(&executable, "services"), events.clone())),
+            disk: Arc::new(crate::disk::Monitor::new(events.clone(), executable.parent().unwrap_or(&executable).to_owned())),
+            disk_period: crate::DISK_PERIOD,
             events,
             settings: Mutex::new(Settings::default()),
             controls: std::sync::Mutex::new(JoinSet::new()),
@@ -250,6 +254,29 @@ impl Agent {
             period.max(std::time::Duration::from_millis(1));
         self
     }
+    /// Read the filesystems every `period` instead of every
+    /// [`crate::DISK_PERIOD`]; at least every millisecond.
+    pub fn with_disk_period(mut self, period: std::time::Duration) -> Self {
+        Arc::get_mut(&mut self.shared).expect("the disk period is chosen before the agent runs").disk_period =
+            period.max(std::time::Duration::from_millis(1));
+        self
+    }
+    /// The directory for the system's own writes, or why there is none, as
+    /// [`crate::reserve`] finds it. The agent keeps its service records there
+    /// too. One that turns out to be on a disk that builds fill is not used.
+    pub fn with_reserved(mut self, reserved: Result<PathBuf, String>) -> Self {
+        let shared = Arc::get_mut(&mut self.shared).expect("the reserved space is chosen before the agent runs");
+        let reserved = reserved.and_then(|path| {
+            let own = path.join(crate::RESERVED_AGENT_DIRECTORY);
+            crate::socket::private_directory(&own).map(|()| path).map_err(|error| error.to_string())
+        });
+        shared.disk.set_reserved(reserved);
+        if let Some(path) = shared.disk.read().reserved.and_then(|reserved| reserved.path) {
+            Arc::get_mut(&mut shared.services).expect("the reserved space is chosen before the agent runs").reserved =
+                Some(PathBuf::from(path).join(crate::RESERVED_AGENT_DIRECTORY).join("services"));
+        }
+        self
+    }
     /// Serve another listener (e.g. vsock). All listeners share state.
     pub fn add_listener(&mut self, listener: impl Connections) {
         self.listeners.push(Box::new(listener));
@@ -287,6 +314,7 @@ impl Agent {
         let mut background = JoinSet::new();
         background.spawn(self.shared.services.clone().rotate_logs());
         background.spawn(sample_activity(self.shared.clone()));
+        background.spawn(read_disks(self.shared.clone()));
         for mut listener in self.listeners.drain(..) {
             let router = router.clone();
             tasks.spawn(async move {
@@ -359,6 +387,8 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/processes/{id}/stdin", put(write_stdin))
         .route("/processes/{id}/signals", post(signal))
         .route("/activity", get(activity))
+        .route("/disk", get(disk))
+        .route("/disk/watch", put(watch_disk))
         .route("/devices", get(devices))
         .route("/services", get(list_services))
         .route("/services/{name}", get(service).put(put_service).delete(remove_service))
@@ -530,8 +560,12 @@ async fn apply(op: &str, s: &Shared, settings: &mut Settings, config: Configurat
         // previous nft transaction before reporting the refusal, and report a
         // failed rollback separately.
         let ca_path = &s.egress_system.ca;
+        // One already there is not written again: a full disk would refuse it.
+        let bundle = crate::egress::trust_bundle(&config.ca);
+        let written = || std::fs::read(ca_path).is_ok_and(|there| there == bundle.as_bytes());
         if config.egress.is_some()
-            && let Err(error) = crate::durable::replace(ca_path, crate::egress::trust_bundle(&config.ca).as_bytes(), 0o644)
+            && !written()
+            && let Err(error) = crate::durable::replace(ca_path, bundle.as_bytes(), 0o644)
         {
             s.egress_system
                 .install(settings.config.egress.is_some(), &exempt)
@@ -842,6 +876,34 @@ async fn sample_activity(s: Arc<Shared>) {
         };
         *s.activity.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = sample;
     }
+}
+async fn read_disks(s: Arc<Shared>) {
+    let mut ticks = tokio::time::interval(s.disk_period);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let disk = s.disk.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || disk.read()).await {
+            tracing::warn!(%error, "the filesystems were not read");
+        }
+    }
+}
+async fn disk(State(s): State<Arc<Shared>>) -> Json<crate::DiskReport> {
+    Json(s.disk.report())
+}
+async fn watch_disk(State(s): State<Arc<Shared>>, Json(watch): Json<crate::DiskWatch>) -> Refusal<Json<crate::DiskReport>> {
+    const OP: &str = "disk.watch";
+    let invalid = |subject, message| Err(AgentError::new(OP, subject, ErrorKind::InvalidInput, message));
+    if watch.workspace.as_ref().is_some_and(|path| !std::path::Path::new(path).is_absolute()) {
+        return invalid("workspace", "the workspace must be an absolute path");
+    }
+    if watch.low_percent.is_some_and(|percent| percent > 100) {
+        return invalid("low_percent", "a percentage is at most 100");
+    }
+    s.disk.watch(watch);
+    let monitor = s.disk.clone();
+    let read = tokio::task::spawn_blocking(move || monitor.read()).await;
+    Ok(Json(read.map_err(|error| AgentError::io(OP, "filesystems", io::Error::other(error)))?))
 }
 /// The latest sample, its roots named by the agent's processes and services.
 /// They are looked up now, not at the sample: a root that exited since and

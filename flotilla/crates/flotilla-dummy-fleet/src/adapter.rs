@@ -90,6 +90,7 @@ mod tests {
 
     fn request(brief: &str) -> AgentLaunchRequest {
         AgentLaunchRequest {
+            shape: flotilla_agent::adapter::BriefShape::Sectioned,
             role: "coder".into(),
             model: None,
             brief: TerminalBrief { path: "brief.md".into(), content: brief.into(), artifact_digest: None, copies: Vec::new() },

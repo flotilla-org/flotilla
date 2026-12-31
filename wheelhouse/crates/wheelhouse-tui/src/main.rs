@@ -73,15 +73,15 @@ mod native {
                 }
                 HostEffect::CopyUrl { .. } => Err(io::Error::other("clipboard is not implemented")),
                 HostEffect::Inspect { .. } => Err(io::Error::other("inspect is not implemented")),
-                // Only lifecycle and dismiss intents return these, and this host sends none.
+                // Only lifecycle intents return these, and this host sends none.
                 HostEffect::OpenWorkspace { .. }
+                | HostEffect::ReopenWorkspace { .. }
                 | HostEffect::CloseWorkspace { .. }
                 | HostEffect::ShowWorkspace { .. }
                 | HostEffect::OpenInSplit { .. }
                 | HostEffect::RunCommand { .. }
                 | HostEffect::Say { .. }
-                | HostEffect::ReadOutcome { .. }
-                | HostEffect::InvokeVerb { .. } => Err(io::Error::other("workspace lifecycle effects are not implemented")),
+                | HostEffect::ReadOutcome { .. } => Err(io::Error::other("workspace lifecycle effects are not implemented")),
             }
         }
     }
@@ -113,14 +113,14 @@ mod native {
         match effect {
             HostEffect::Focus { request_id, .. }
             | HostEffect::Materialize { request_id, .. }
-            | HostEffect::ReadOutcome { request_id, .. }
-            | HostEffect::InvokeVerb { request_id, .. } => Some(*request_id),
+            | HostEffect::ReadOutcome { request_id, .. } => Some(*request_id),
             HostEffect::Inspect { .. }
             | HostEffect::OpenUrl { .. }
             | HostEffect::CopyUrl { .. }
             | HostEffect::Say { .. }
             | HostEffect::RunCommand { .. }
             | HostEffect::OpenWorkspace { .. }
+            | HostEffect::ReopenWorkspace { .. }
             | HostEffect::CloseWorkspace { .. }
             | HostEffect::ShowWorkspace { .. }
             | HostEffect::OpenInSplit { .. } => None,

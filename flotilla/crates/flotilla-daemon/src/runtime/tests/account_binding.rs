@@ -53,10 +53,10 @@ async fn woken_by_grants(
 }
 
 /// Ends convoy launch `convoy` at `daemon`'s home, as an operator's abandon ends it.
-async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
+pub(super) async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
     let view = convoy_reads::held(daemon.lifecycle_reads().as_ref(), convoy).expect("convoy");
     let engine = daemon.convoy_engine_path();
-    engine.abandon(&view.launch, "operator", "ended").await.expect("convoy ended");
+    engine.abandon(&view.launch, "ended").await.expect("convoy ended");
 }
 
 // Behaviour: a grant reaches the convoys whose bindings use its credential and the open convoys

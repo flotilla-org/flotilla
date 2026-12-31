@@ -533,6 +533,18 @@ impl DescribedSource {
         &self.scope
     }
 
+    /// Reads the rows within `scope` from now on, in the same columns: the
+    /// source asks its host to open the watch again
+    /// ([`DescribedSource::poll_request`]), and the rows held stay shown
+    /// until the new stream's replace them in place. The scope it has
+    /// changes nothing.
+    pub fn set_scope(&mut self, scope: Scope) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.reopen();
+        }
+    }
+
     /// The next thing the source asks of its host: first, to open the
     /// watch, and again each time the stream ends, the filter changes the
     /// `where` clauses it sends or the columns change which fields' Distinct
@@ -2396,7 +2408,7 @@ fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb)
 
 /// A parameter's value as the invocation sends it: a whole number as an
 /// integer.
-fn param_json(value: &ParamValue) -> serde_json::Value {
+pub fn param_json(value: &ParamValue) -> serde_json::Value {
     match *value {
         ParamValue::Text(ref text) => text.clone().into(),
         ParamValue::Boolean(flag) => flag.into(),

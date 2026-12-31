@@ -83,7 +83,6 @@ fn promise() -> AdmittedPromise {
 fn convoy_request() -> ConvoyRequest {
     ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
@@ -327,7 +326,7 @@ fn a_resources_edge_moves_since_only_with_the_label() {
     );
     assert_eq!(parts.event.arguments::<ConvoyEdge>().expect("arguments"), event.arguments.edge);
 
-    let event = home.apply(&c, Deliver { disposition: "merged".into() }, &world, Timestamp(8)).expect("delivered");
+    let event = home.apply(&c, Deliver { disposition: "merged".into(), uncovered: None }, &world, Timestamp(8)).expect("delivered");
     let resource = home.get(&c).expect("the log reads").expect("exists");
     let edge = resource.stored_edge(&kept, &event).expect("edge");
     assert_eq!(resource.stored_state(), &State::new(resource.state().clone(), Timestamp(8)), "a label change moves since");
@@ -460,12 +459,6 @@ fn convoy_and_awaiting_reply_round_trip() {
         ]
         .into(),
         title: Some("CI watcher".into()),
-        started_by: Some(flotilla_state_machines::machines::agent_session::StartedBy {
-            harness: "claude-code".into(),
-            thread: "t1".into(),
-            call: Some("toolu_1".into()),
-            session: project(),
-        }),
     };
     let state = State::new(
         ConvoyState::Abandoned { retired_duties: BTreeSet::from([DutyId(0)]), cause: AbandonCause::Operator, reason: "decision".into() },

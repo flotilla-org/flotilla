@@ -29,7 +29,10 @@ struct UIShell_SidebarNode
   uint32_t selected;
   uint32_t openable;
   uint32_t has_url;
-  uint32_t dismissible;
+  // How the last of its owner's verbs run on it goes (WHEELHOUSE_ACTING_*),
+  // and why it was refused.
+  uint32_t acting;
+  WheelhouseText refusal;
   // How the finished crew it stands for ended, in the row's words.
   WheelhouseText outcome;
   WheelhouseText why;
@@ -65,9 +68,9 @@ struct UIShell_SidebarNode
   uint32_t revealed;
   uint32_t open_line;
   // The link of the table whose rows a section lists in place of nodes, and
-  // what choosing one opens (WHEELHOUSE_OPENS_*).
+  // the workspace template choosing one opens.
   WheelhouseText table;
-  uint32_t opens;
+  WheelhouseText opens;
 };
 
 // What a click asks of the core: an intent on a node's key or entity
@@ -81,6 +84,8 @@ struct UIShell_SidebarIntent
   WheelhouseEntity entity;
   String8 name;
 };
+#include "uishell/uishell_row_menu.h"
+
 #include "ingress.h"
 global WheelhouseIngress *uishell_ingress;
 internal WheelhouseIngressView uishell_automation_view(Arena *arena, CFG_Node *view); // uishell_automation.c
@@ -375,6 +380,7 @@ struct UIShell_SidebarState
   TxtPt rename_cursor, rename_mark;
   B32 rename_focus;
   U64 confirm_delete;
+  UIShell_RowMenu row_menu;
   // The make footer being named (uishell_sidebar_make_footer), by its key's
   // hash (0: none), which of its actions, and the build it was last shown
   // in: one no longer shown stops naming.
@@ -839,6 +845,8 @@ uishell_sidebar_release(UIShell_SidebarState *state)
       uishell_sidebar_records_save(state, 0, 1);
     }
     uishell_workspace_store_release(state);
+    uishell_row_menu_close(&state->row_menu);
+    if(state->row_menu.arena) { arena_release(state->row_menu.arena); state->row_menu.arena = 0; }
     state->window = 0;
     for(U64 i = 0; i < ArrayCount(state->cards); i++)
     {
@@ -1043,7 +1051,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .model = m, .parent = m->parent ? m->parent->index : WHEELHOUSE_NONE, .is_section = v.is_section,
     .key = v.is_section ? uishell_sidebar_text(m->section->name) : v.key, .entity = v.entity, .stale = v.stale,
     .label = v.label, .layout = v.layout, .form = v.form, .loop_key = v.loop_key, .state = v.state,
-    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .dismissible = v.dismissible, .outcome = v.outcome, .why = v.why, .close = v.close,
+    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .acting = v.acting, .refusal = v.refusal, .outcome = v.outcome, .why = v.why, .close = v.close,
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
@@ -1091,32 +1099,15 @@ uishell_sidebar_toggle_intent(UIShell_SidebarNode node)
   return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_TOGGLE_PLACEMENT, .key = uishell_sidebar_string(node.key)};
 }
 
-// Copying the subject's URL, when it has one.
-internal UIShell_SidebarIntent
-uishell_sidebar_copy_url_intent(UIShell_SidebarNode node)
-{
-  if(!node.has_url) { return (UIShell_SidebarIntent){0}; }
-  return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_COPY_SUBJECT_URL, .entity = node.entity};
-}
-
 // The tables sections list (uishell_section_table.c).
 internal WheelhouseTable *uishell_section_table(String8 link);
 global U64 uishell_section_table_canned;
 internal WheelhouseTableLine *uishell_section_table_lines(Arena *arena, String8 link, U64 first, U64 room, U64 *count);
 internal U64 uishell_section_table_total(String8 link);
-internal void uishell_section_table_open(CFG_Node *window, U32 opens, String8 address);
+internal void uishell_section_table_open(CFG_Node *window, String8 opens, String8 address);
 
-// Inboxes (uishell_inbox.c).
-internal void uishell_inbox_open_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label);
-
-// A failed convoy offers Dismiss (the node's `dismissible`), which abandons
-// it in the fleet it was read from. Flotilla publishes it abandoned, and it
-// leaves.
-internal UIShell_SidebarIntent
-uishell_sidebar_dismiss_intent(UIShell_SidebarNode node)
-{
-  return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_DISMISS_CONVOY, .entity = node.entity};
-}
+// Someone else's inbox (uishell_template.c).
+internal void uishell_template_open_inbox_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label);
 
 // Ask the core for an intent: 1 when it accepts it. Its effects are queued
 // for uishell_sidebar_effects, and what it changed arrives by the stream. No
@@ -2015,6 +2006,42 @@ uishell_sidebar_say(UIShell_SidebarState *state, String8 message)
   uishell_notice_post(state->window, str8_lit("Sidebar"), (UIShell_NoticePlace){0}, message, 1);
 }
 
+// A slot of the user's own beside what has the keys in the shown workspace, for
+// what the effect's entity opens on: its command, or, where it has none here,
+// what its provider resolves.
+internal void
+uishell_sidebar_open_in_split(UIShell_SidebarState *state, UIShell_ControlledSplit *split, WheelhouseEffect *effect)
+{
+  CFG_Node *workspace = split->inventory.selected ? cfg_node_from_id(split->inventory.selected->id) : &cfg_nil_node;
+  if(workspace == &cfg_nil_node) { uishell_sidebar_say(state, str8_lit("there is no workspace shown to split")); return; }
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_ViewSpec spec = {.content = WHEELHOUSE_SLOT_COMMAND, .command = uishell_sidebar_string(effect->recipe), .has_cwd = effect->has_cwd,
+                           .cwd = uishell_sidebar_string(effect->cwd)};
+  if(!spec.command.size)
+  {
+    spec = (UIShell_ViewSpec){.content = WHEELHOUSE_SLOT_FACET, .provider = uishell_sidebar_string(effect->entity.provider),
+                              .kind = uishell_sidebar_string(effect->entity.kind), .id = uishell_sidebar_string(effect->entity.id), .facet = str8_lit("primary")};
+  }
+  String8 key = push_str8f(scratch.arena, "u:%S", uishell_string_from_workspace_id(scratch.arena, uishell_workspace_id_make()));
+  // Committed first, so the slot is added to the workspace the core has.
+  uishell_store_sync_owner(state, workspace, 0);
+  WheelhouseViewSpec out = uishell_store_core_spec(&spec);
+  char *error = 0;
+  B32 ok = wheelhouse_slot_set(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(workspace)), uishell_sidebar_text(key), &out, WHEELHOUSE_REBIND_REPLACE, &error);
+  if(uishell_sidebar_result(state, ok, error))
+  {
+    RD_PanelTree panels = uishell_workspace_mount_from_owner_cfg(scratch.arena, split->owner_cfg, workspace).panel_tree;
+    CFG_Node *view = uishell_store_view_from_spec(workspace, key, &spec);
+    RD_Arrangement *a = rd_arrangement_from_panel_owner(scratch.arena, uishell_store_owner(workspace));
+    RD_PanelID beside = rd_arrangement_split(a, panels.focused->address.id, Dir2_Right);
+    rd_arrangement_insert_tab(a, rd_view_address_from_cfg(view), beside, rd_nil_view_address, 1);
+    rd_arrangement_set(a);
+    uishell_store_sync_owner(state, workspace, 0);
+    state->managed_dirty = 1;
+  }
+  scratch_end(scratch);
+}
+
 // Effects change the real config tree. Bind identity before the terminal view
 // can start, and acknowledge creation before the next topology observation.
 internal void
@@ -2039,22 +2066,13 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
       else { wm_set_clipboard_text(url); }
       continue; // URL actions own no workspace request and need no completion.
     }
-    // The subscription's provider runs it, and completes it once the fleet
-    // answers (uishell_subscription_answers).
-    if(effect.kind == WHEELHOUSE_EFFECT_INVOKE_VERB)
-    {
-      UIShell_Subscription *s = uishell_subscriptions.first;
-      for(; s && !str8_match(s->id, uishell_sidebar_string(effect.entity.provider), 0); s = s->next) {}
-      if(s && wheelhouse_tables_provider_run(s->tables, effect.name, effect.entity, effect.recipe, split->owner_cfg->id, effect.request_id))
-      { rd_request_frame(); continue; }
-      failure = s && s->status.size ? s->status : str8_lit("it was read from no fleet this Dashboard is connected to");
-    }
+    if(effect.kind == WHEELHOUSE_EFFECT_OPEN_IN_SPLIT)
+    { uishell_sidebar_open_in_split(state, split, &effect); continue; }
     // The subscription's provider reads it (uishell_subscription_answers);
     // where none can, it is only known to have finished.
     if(effect.kind == WHEELHOUSE_EFFECT_READ_OUTCOME)
     {
-      UIShell_Subscription *s = uishell_subscriptions.first;
-      for(; s && !str8_match(s->id, uishell_sidebar_string(effect.entity.provider), 0); s = s->next) {}
+      UIShell_Subscription *s = uishell_subscription_from_id(uishell_sidebar_string(effect.entity.provider));
       if(!s || !wheelhouse_tables_provider_read_state(s->tables, effect.entity, split->owner_cfg->id, effect.request_id))
       { wheelhouse_complete_outcome(state->core, effect.request_id, (WheelhouseText){0}, 0); }
       continue;
@@ -2064,7 +2082,9 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
     // A lifecycle intent's (uishell_workspace_lifecycle.c); they need no
     // completion.
     if(effect.kind == WHEELHOUSE_EFFECT_OPEN_WORKSPACE)
-    { uishell_workspace_open(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id), uishell_sidebar_string(effect.name)); continue; }
+    { uishell_workspace_open(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id), uishell_sidebar_string(effect.name), effect.arranged); continue; }
+    if(effect.kind == WHEELHOUSE_EFFECT_REOPEN_WORKSPACE)
+    { uishell_workspace_reopen(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id)); continue; }
     if(effect.kind == WHEELHOUSE_EFFECT_CLOSE_WORKSPACE)
     { uishell_workspace_close_node(split->owner_cfg, uishell_workspace_id_from_core(effect.workspace_id), effect.kept); continue; }
     if(effect.kind == WHEELHOUSE_EFFECT_SHOW_WORKSPACE)
@@ -2394,7 +2414,7 @@ uishell_sidebar_project_accent(String8 identity)
     v4f32(0.74f, 0.64f, 0.40f, 1.f), v4f32(0.43f, 0.72f, 0.61f, 1.f),
     v4f32(0.78f, 0.53f, 0.49f, 1.f), v4f32(0.46f, 0.69f, 0.72f, 1.f),
   };
-  return colors[u64_hash_from_str8(identity)%ArrayCount(colors)];
+  return linear_from_srgba(colors[u64_hash_from_str8(identity)%ArrayCount(colors)]);
 }
 
 // A card's accent: a project's own colour; a local group's is neutral.
@@ -2404,6 +2424,15 @@ uishell_sidebar_card_accent(UIShell_SidebarNode node)
   if(str8_match(uishell_sidebar_string(node.entity.kind), str8_lit(".group"), 0))
   { Vec4F32 text = ui_color_from_name(str8_lit("text")); text.w = 0.35f; return text; }
   return uishell_sidebar_project_accent(uishell_sidebar_string(node.entity.id));
+}
+
+// A card's fill: the sidebar's own background, tinted. Mixed as the eye sees
+// it, as a small share of linear light shows on a dark theme and not a light one.
+internal Vec4F32
+uishell_sidebar_card_fill(UIShell_SidebarNode node)
+{
+  Vec4F32 accent = uishell_sidebar_card_accent(node);
+  return uishell_look_mix_seen(ui_color_from_name(str8_lit("background")), accent, 0.16f*accent.w);
 }
 
 // Press and hold: true on the frame a press on `sig` reaches the hold time,
@@ -2754,66 +2783,6 @@ uishell_sidebar_node_status(UIShell_SidebarState *state, UIShell_SidebarNode nod
   return uishell_sidebar_string(uishell_sidebar_node_field(node, 2).text);
 }
 
-typedef enum UIShell_SidebarCloseKind
-{
-  UIShell_SidebarCloseKind_None,
-  UIShell_SidebarCloseKind_Detach,
-  UIShell_SidebarCloseKind_Destroy,
-  // A ghost's removes the ghost, never its source.
-  UIShell_SidebarCloseKind_RemovePin,
-  // An ended row no open workspace stands for removes the workspaces that
-  // keep it (a convoy's, its vessels').
-  UIShell_SidebarCloseKind_Remove,
-}
-UIShell_SidebarCloseKind;
-
-// The affordance says what closing loses, as the core's close role says
-// (lifecycle.rs, close_kind): a workspace closing would keep detaches, so its
-// row stays and reopens the same layout; one that can't come back (an ended
-// subject's, or a subjectless one) is destroyed. An ended row bound to none
-// is removed. A row whose workspace isn't in this window offers nothing.
-internal UIShell_SidebarCloseKind
-uishell_sidebar_close_kind(UIShell_SidebarNode node)
-{
-  if(node.close == WHEELHOUSE_CLOSE_REMOVE_PIN) { return UIShell_SidebarCloseKind_RemovePin; }
-  if(node.close == WHEELHOUSE_CLOSE_REMOVE) { return UIShell_SidebarCloseKind_Remove; }
-  if(node.is_section || uishell_sidebar_node_cfg(&node) == 0 || cfg_node_from_id(uishell_sidebar_node_cfg(&node)) == &cfg_nil_node)
-  { return UIShell_SidebarCloseKind_None; }
-  return node.close == WHEELHOUSE_CLOSE_DETACH ? UIShell_SidebarCloseKind_Detach :
-    node.close == WHEELHOUSE_CLOSE_DESTROY ? UIShell_SidebarCloseKind_Destroy : UIShell_SidebarCloseKind_None;
-}
-
-internal String8
-uishell_sidebar_close_label(UIShell_SidebarCloseKind kind)
-{
-  return kind == UIShell_SidebarCloseKind_Detach ? str8_lit("Detach workspace") :
-    kind == UIShell_SidebarCloseKind_RemovePin ? str8_lit("Remove pin") :
-    kind == UIShell_SidebarCloseKind_Remove ? str8_lit("Remove") : str8_lit("Close workspace");
-}
-
-internal B32 uishell_sidebar_is_subject(UIShell_SidebarNode node);
-
-// A row menu's width, from the items that row's menu shows
-// (uishell_sidebar_entry_signal).
-internal F32
-uishell_sidebar_row_menu_width(UIShell_SidebarNode node, UIShell_SidebarCloseKind close)
-{
-  String8 labels[8];
-  U64 count = 0;
-  if(wheelhouse_has_inbox(node.entity.kind, node.entity.id)) { labels[count++] = str8_lit("Open its inbox"); }
-  if(close == UIShell_SidebarCloseKind_RemovePin)
-  {
-    labels[count++] = str8_lit("Go to source"); labels[count++] = str8_lit("Show as card"); labels[count++] = str8_lit("Remove pin");
-  }
-  else
-  {
-    if(uishell_sidebar_is_subject(node)) { labels[count++] = str8_lit("Open in browser"); labels[count++] = str8_lit("Copy reference"); }
-    if(close != UIShell_SidebarCloseKind_None) { labels[count++] = uishell_sidebar_close_label(close); }
-    if(close == UIShell_SidebarCloseKind_Detach) { labels[count++] = str8_lit("Close and discard layout"); }
-  }
-  return uishell_sidebar_menu_width(labels, count);
-}
-
 internal void
 uishell_sidebar_request_close(UIShell_SidebarState *state, UIShell_SidebarIntent intent)
 {
@@ -2832,29 +2801,6 @@ uishell_sidebar_close_requested(UIShell_SidebarState *state, RD_WindowState *ws)
   state->close_request = (UIShell_SidebarIntent){0};
   WheelhouseIntent intent = {.kind = request.kind, .key = uishell_sidebar_text(request.key), .entity = request.entity};
   if(!uishell_workspace_lifecycle_apply(cfg_node_from_id(ws->cfg_id), &intent)) { uishell_sidebar_say(state, uishell_workspace_lifecycle_refusal); }
-}
-
-internal void
-uishell_sidebar_close_workspace(RD_WindowState *ws, UIShell_SidebarNode node, UIShell_SidebarCloseKind kind)
-{
-  // uishell_cmd takes a string literal: str8_lit of a ternary is a pointer's size.
-  if(kind == UIShell_SidebarCloseKind_Detach) { uishell_cmd("detach_workspace", .window = ws->cfg_id, .cfg = uishell_sidebar_node_cfg(&node)); }
-  if(kind == UIShell_SidebarCloseKind_Destroy) { uishell_cmd("close_workspace", .window = ws->cfg_id, .cfg = uishell_sidebar_node_cfg(&node)); }
-  if(kind == UIShell_SidebarCloseKind_RemovePin)
-  {
-    uishell_sidebar_pin_remove(cfg_node_from_id(ws->cfg_id), uishell_sidebar_string(node.entity.id));
-    rd_request_frame();
-  }
-  if(kind == UIShell_SidebarCloseKind_Remove)
-  { uishell_sidebar_request_close(ws->sidebar, (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_REMOVE_ENDED, .entity = node.entity}); }
-}
-
-// A detached workspace keeps its layout; its menu also offers to discard it.
-internal void
-uishell_sidebar_discard_button(RD_WindowState *ws, UIShell_SidebarNode node, UIShell_SidebarCloseKind close_kind)
-{
-  if(close_kind == UIShell_SidebarCloseKind_Detach && ui_clicked(ui_button(str8_lit("Close and discard layout"))))
-  { uishell_sidebar_close_workspace(ws, node, UIShell_SidebarCloseKind_Destroy); ui_ctx_menu_close(); }
 }
 
 // One sibling of the dragged row as built this frame, with last frame's rects.
@@ -2962,6 +2908,13 @@ uishell_sidebar_level_menu_buttons(UIShell_SidebarState *state, UIShell_SidebarN
   }
 }
 
+internal F32
+uishell_sidebar_pin_menu_width(void)
+{
+  String8 labels[] = {str8_lit("Go to source"), str8_lit("Show as card"), str8_lit("Remove pin")};
+  return uishell_sidebar_menu_width(labels, ArrayCount(labels));
+}
+
 internal UIShell_SidebarIntent
 uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
                              UIShell_SidebarNode node, U64 node_index, UI_Signal sig, String8 context,
@@ -2972,12 +2925,9 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   String8 full_label = uishell_sidebar_string(node.label);
   String8 kind = uishell_sidebar_string(node.entity.kind);
   B32 subject = str8_match(kind, str8_lit("cr"), 0) || str8_match(kind, str8_lit("issue"), 0);
-  UIShell_SidebarIntent copy_url = subject ? uishell_sidebar_copy_url_intent(node) : (UIShell_SidebarIntent){0};
   B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive);
-  UIShell_SidebarCloseKind close_kind = uishell_sidebar_close_kind(node);
-  B32 dismissible = !node.is_section && node.dismissible;
-  B32 has_inbox = !node.is_section && wheelhouse_has_inbox(node.entity.kind, node.entity.id);
-  B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || copy_url.some);
+  B32 pin = node.close == WHEELHOUSE_CLOSE_REMOVE_PIN;
+  B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || node.has_url);
   // A summary shows what its level hides (sidebar-rules.md, decision 12).
   // It is no subject: nothing to drag, pin, open a menu on or show a card
   // for.
@@ -3047,85 +2997,34 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
       if(header) { action = uishell_sidebar_toggle_intent(node); state->header_click_swallow = sig.box->key; }
     }
   }
-  else if(header)
-  {
-    // A project's header: how its rows are ordered, then the close the core
-    // chooses for its workspace. New workspace is the header's +.
-    UI_Key menu_key = ui_key_from_stringf(sig.box->key, "project_menu");
-    UIShell_SidebarMenu(menu_key, uishell_sidebar_level_menu_width(state, node, uishell_sidebar_row_menu_width(node, close_kind)))
-    {
-      uishell_sidebar_level_menu_buttons(state, node);
-      if(close_kind != UIShell_SidebarCloseKind_None && ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
-      { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
-      uishell_sidebar_discard_button(ws, node, close_kind);
-    }
-    // An empty menu doesn't open.
-    if(ui_right_clicked(sig) && (close_kind != UIShell_SidebarCloseKind_None || uishell_sidebar_level_menu_read(state, node)))
-    { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
-  }
-  else if(subject)
-  {
-    UI_Key menu_key = ui_key_from_stringf(sig.box->key, "subject_menu");
-    UIShell_SidebarMenu(menu_key, uishell_sidebar_level_menu_width(state, node, uishell_sidebar_row_menu_width(node, close_kind)))
-    {
-      // As a workspace row's, it leads with the close the core chooses.
-      if(close_kind != UIShell_SidebarCloseKind_None && ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
-      { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
-      if(copy_url.some && ui_clicked(ui_button(str8_lit("Open in browser"))))
-      { action = uishell_sidebar_activate_intent(node); ui_ctx_menu_close(); }
-      UI_Signal copy = ui_button(copy_url.some ? str8_lit("Copy URL") : str8_lit("Copy reference"));
-      if(ui_clicked(copy))
-      {
-        if(copy_url.some) { action = copy_url; }
-        else { wm_set_clipboard_text(full_label); }
-        ui_ctx_menu_close();
-      }
-      uishell_sidebar_discard_button(ws, node, close_kind);
-      uishell_sidebar_level_menu_buttons(state, node);
-    }
-    if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
-  }
-  else if(close_kind == UIShell_SidebarCloseKind_RemovePin)
+  else if(pin)
   {
     // A ghost: go to what it refers to, change its form, or remove it.
     UIShell_LocalPin *saved = uishell_sidebar_pin_by_ghost(cfg_node_from_id(ws->cfg_id), uishell_sidebar_string(node.entity.id));
     B32 expanded = saved && uishell_sidebar_pin_expanded(saved);
-    UI_Key menu_key = ui_key_from_stringf(sig.box->key, "workspace_menu");
-    UIShell_SidebarMenu(menu_key, uishell_sidebar_row_menu_width(node, close_kind))
+    UI_Key menu_key = ui_key_from_stringf(sig.box->key, "pin_menu");
+    UIShell_SidebarMenu(menu_key, uishell_sidebar_pin_menu_width())
     {
       if(!node.is_section && ui_clicked(ui_button(str8_lit("Go to source"))))
       { action = uishell_sidebar_activate_intent(node); ui_ctx_menu_close(); }
       if(saved && ui_clicked(ui_button(expanded ? str8_lit("Show as row") : str8_lit("Show as card"))))
       { uishell_sidebar_ghost_set_expanded(cfg_node_from_id(ws->cfg_id), uishell_sidebar_string(node.entity.id), !expanded); ui_ctx_menu_close(); }
       if(ui_clicked(ui_button(str8_lit("Remove pin"))))
-      { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
-    }
-    if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
-  }
-  else if(close_kind != UIShell_SidebarCloseKind_None || dismissible || has_inbox)
-  {
-    // A row's ⋯ opens this too; inline action chips have only this menu. It
-    // leads with the close the core chooses (detach keeps the layout).
-    UI_Key menu_key = ui_key_from_stringf(sig.box->key, "workspace_menu");
-    UIShell_SidebarMenu(menu_key, uishell_sidebar_row_menu_width(node, close_kind))
-    {
-      if(close_kind != UIShell_SidebarCloseKind_None && ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
-      { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
-      if(dismissible && ui_clicked(ui_button(str8_lit("Dismiss"))))
-      { action = uishell_sidebar_dismiss_intent(node); ui_ctx_menu_close(); }
-      if(has_inbox && ui_clicked(ui_button(str8_lit("Open its inbox"))))
       {
-        uishell_inbox_open_of(state, cfg_node_from_id(ws->cfg_id), node.entity, full_label);
+        uishell_sidebar_pin_remove(cfg_node_from_id(ws->cfg_id), uishell_sidebar_string(node.entity.id));
         ui_ctx_menu_close();
+        rd_request_frame();
       }
-      uishell_sidebar_discard_button(ws, node, close_kind);
     }
     if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
+  // A row's ⋯ opens this too; inline action chips have only this.
+  else if(ui_right_clicked(sig))
+  { uishell_row_menu_open(ws, node, header || subject, sig.box->key, sub_2f32(ui_mouse(), sig.box->rect.p0), 0); }
   // A ghost's hover card is its subject's, as on its home row; Pin there
   // pins the subject, not the ghost.
   UIShell_SidebarNode hover_node = node;
-  if(close_kind == UIShell_SidebarCloseKind_RemovePin)
+  if(pin)
   {
     UIShell_LocalPin *saved = uishell_sidebar_pin_by_ghost(cfg_node_from_id(ws->cfg_id), uishell_sidebar_string(node.entity.id));
     if(saved)
@@ -3634,6 +3533,8 @@ uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r
 }
 
 #define UIShell_SidebarCloseAll "Close all"
+// While one of its owner's verbs runs on a row.
+#define UIShell_SidebarActing "Sending…"
 
 // How wide a row's trailing slot is: a change request's badge, how a
 // crew ended or that it failed, and its group's Close all are words; the rest, a mark.
@@ -3644,7 +3545,8 @@ uishell_sidebar_status_width(UIShell_SidebarNode node, B32 header)
   if(header) { return 0; }
   F32 em = ui_top_font_size();
   String8 kind = uishell_sidebar_string(node.entity.kind);
-  String8 words = str8_match(kind, str8_lit(".finished"), 0) ? str8_lit(UIShell_SidebarCloseAll) : uishell_sidebar_string(node.outcome);
+  String8 words = str8_match(kind, str8_lit(".finished"), 0) ? str8_lit(UIShell_SidebarCloseAll) :
+                  node.acting == WHEELHOUSE_ACTING_PENDING ? str8_lit(UIShell_SidebarActing) : uishell_sidebar_string(node.outcome);
   if(words.size) { return ceil_f32(fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, words).x + em*0.6f); }
   return em*(str8_match(kind, str8_lit("cr"), 0) ? 10.f : 1.2f);
 }
@@ -3683,7 +3585,8 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   // its ⋯ is a small control like its others.
   F32 menu_width = uishell_sidebar_row_menu_button_width();
   B32 pointed = r->menu_open || ui_engaged(r->row);
-  B32 more = r->menu && r->present && !r->project && pointed;
+  B32 acting = r->node.acting == WHEELHOUSE_ACTING_PENDING;
+  B32 more = r->menu && r->present && !r->project && pointed && !acting;
   // A change request's status is a badge, not a mark.
   String8 status = r->status, badge = str8_lit("~ pending");
   Vec4F32 color = uishell_sidebar_subject_color(status);
@@ -3708,6 +3611,7 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
       }
       r->more = uishell_sidebar_row_menu_button(r, menu_width);
     }
+    else if(acting) UI_TagF("weak") { ui_label(str8_lit(UIShell_SidebarActing)); }
     else if(change_request)
     {
       UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
@@ -4122,6 +4026,62 @@ uishell_sidebar_nav_reveal(UI_Box *body, UI_Box *nav_hot, UI_Box *slot, B32 was,
   return 1;
 }
 
+// What is said under a row of the last of its owner's verbs run on it: why it
+// was refused, until the person has read it, or, for what has no status slot
+// (`slotless`), that it runs.
+internal String8
+uishell_sidebar_said(UIShell_SidebarNode node, B32 slotless)
+{
+  return node.refusal.len ? uishell_sidebar_string(node.refusal) :
+         slotless && node.acting == WHEELHOUSE_ACTING_PENDING ? str8_lit(UIShell_SidebarActing) : str8_zero();
+}
+
+internal F32
+uishell_sidebar_said_width(F32 sidebar_width)
+{
+  return floor_f32(Max(sidebar_width - ui_top_font_size()*7.5f, ui_top_font_size()*6.f));
+}
+
+internal F32
+uishell_sidebar_said_height(UIShell_SidebarNode node, B32 slotless, F32 sidebar_width)
+{
+  String8 said = uishell_sidebar_said(node, slotless);
+  if(!said.size) { return 0; }
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_Look l = uishell_look();
+  F32 height = uishell_text_lines(scratch.arena, said, l.font, l.size, uishell_sidebar_said_width(sidebar_width)).count*l.line + l.space_xs;
+  scratch_end(scratch);
+  return height;
+}
+
+internal F32
+uishell_sidebar_said_ui(UIShell_SidebarState *state, UIShell_SidebarNode node, B32 slotless, F32 sidebar_width)
+{
+  F32 height = uishell_sidebar_said_height(node, slotless, sidebar_width), em = ui_top_font_size();
+  if(height == 0) { return 0; }
+  UIShell_Look l = uishell_look();
+  String8 key = uishell_sidebar_string(node.key);
+  F32 width = uishell_sidebar_said_width(sidebar_width), x = floor_f32(em*3.f);
+  UI_Box *box = &ui_nil_box;
+  UI_PrefHeight(ui_px(height, 1)) { box = ui_build_box_from_stringf(0, "###said_%S", key); }
+  uishell_text(&l, box, v2f32(x, 0), width, uishell_sidebar_said(node, slotless), node.refusal.len ? l.refusal : l.muted, str8_lit("said"), 0);
+  if(node.refusal.len)
+  {
+    B32 read = 0;
+    F32 size = floor_f32(em*1.4f);
+    UI_Parent(box) UI_Rect(r2f32p(x + width, 0, x + width + size, size)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
+    { read = ui_clicked(uishell_sidebar_button(push_str8f(ui_build_arena(), "×###said_read_%S", key))); }
+    if(read)
+    {
+      char *error = 0;
+      uishell_sidebar_result(state, wheelhouse_clear_refusal(state->core, node.entity, &error), error);
+      uishell_sidebar_refresh(state);
+      rd_request_frame();
+    }
+  }
+  return height;
+}
+
 internal void
 uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_SidebarRenderParams params)
 {
@@ -4165,7 +4125,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   // consumed after all Views finish rendering, including later pinned areas.
   UIShell_SidebarIntent action = {0};
   // What choosing a table section or a row of it opens, and which row.
-  U32 opened = WHEELHOUSE_OPENS_NONE;
+  WheelhouseText opened = {0};
   String8 opened_row = {0};
   Temp scratch = scratch_begin(0, 0);
   F32 em = ui_top_font_size(), row_height = uishell_sidebar_row_height();
@@ -4331,6 +4291,11 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       rows[n] += node_rows;
       F32 node_height = node_rows*row_height+card_height;
       node_height += uishell_sidebar_inline_height(state, uishell_sidebar_string(nodes[i].key));
+      if(!nodes[i].is_section)
+      {
+        node_height += uishell_sidebar_said_height(nodes[i], project_owner[i] == i, dim.x);
+        for(U64 c = inline_first[i]; c != WHEELHOUSE_NONE; c = inline_next[c]) { node_height += uishell_sidebar_said_height(nodes[c], 1, dim.x); }
+      }
       U64 owner = project_owner[i];
       row_extent[i] = node_height;
       // A card closes to the line down to its open subject: the rows off it
@@ -4558,7 +4523,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         // A table section's opens what it lists, and its indicator collapses it.
         if(list_sig.clicked == sel && !rd_drag_is_active())
         {
-          if(section_node->opens != WHEELHOUSE_OPENS_NONE) { opened = section_node->opens; }
+          if(section_node->opens.len) { opened = section_node->opens; }
           else { toggle = 1; }
         }
         else if(list_sig.clicked < tl->count && !rd_drag_is_active()) { uishell_sidebar_header_select(tabs.panel, tabs.v[list_sig.clicked]); }
@@ -4935,7 +4900,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           // Only a plain row is a spacer: a card's height is its content's,
           // and the focused row is built wherever it is.
           B32 plain = !node.is_section && project_owner[i] != i && u64_hash_from_str8(node_key) != states[n]->nav_row &&
-            !uishell_sidebar_inline_height(state, node_key);
+            !uishell_sidebar_inline_height(state, node_key) && !uishell_sidebar_said(node, 0).size;
+          for(U64 c = inline_first[i]; plain && c != WHEELHOUSE_NONE; c = inline_next[c]) { plain = !uishell_sidebar_said(nodes[c], 1).size; }
           if(cull && plain)
           {
             UIShell_LocalPin *ghost = uishell_sidebar_tree_ghost(split->owner_cfg, node);
@@ -5040,11 +5006,10 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
 
           if(project)
           {
-            Vec4F32 accent = uishell_sidebar_card_accent(node);
             // Keep rounded strokes and their antialiasing inside the viewport clip.
             UI_FixedX(2.f+card_inset) UI_PrefWidth(ui_px(Max(0.f, dim_2f32(region.viewport).x-4.f-side_margin-card_inset), 1))
             UI_PrefHeight(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(uishell_corner_group())
-            UI_BackgroundColor(mix_4f32(ui_color_from_name(str8_lit("background")), accent, 0.035f))
+            UI_BackgroundColor(uishell_sidebar_card_fill(node))
             {
               project_box = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground, "###project_%S", node_key);
             }
@@ -5138,7 +5103,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               .renaming = str8_match(kind, str8_lit(".group"), 0) &&
                 uishell_sidebar_local_renaming(state, uishell_sidebar_local_handle(str8_lit(".group"), uishell_sidebar_string(node.entity.id)))};
             r.background = owner != WHEELHOUSE_NONE && owner != i ?
-              mix_4f32(ui_color_from_name(str8_lit("background")), uishell_sidebar_card_accent(nodes[owner]), 0.035f) :
+              uishell_sidebar_card_fill(nodes[owner]) :
               ui_color_from_name(str8_lit("background"));
             // Persistent workspace selection remains visible while the terminal
             // has focus, without borrowing the keyboard-focus border.
@@ -5257,20 +5222,16 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
                 if(node.collapsed) { action = uishell_sidebar_toggle_intent(node); }
               }
             }
-            UIShell_SidebarCloseKind close = uishell_sidebar_close_kind(node);
-            // A header's menu is a right-click on it, or ⋯ in its status slot
-            // as a row's is: a group's, or a project's (its workspace's items
-            // and its level's view; uishell_sidebar_entry_signal builds them).
-            // Whether a project's has items is asked only as ⋯ is clicked, so
-            // an idle frame asks the core nothing.
-            B32 header_menu = local_header || project_header;
-            UI_Key menu_key = ui_key_from_stringf(r.row->key, local_header ? "group_menu" : project_header ? "project_menu" :
-                                                  uishell_sidebar_is_subject(node) ? "subject_menu" : "workspace_menu");
-            r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node) || (!node.is_section && (node.dismissible || wheelhouse_has_inbox(node.entity.kind, node.entity.id))));
-            // ⋯ stays while either of the row's menus is open: the row's
-            // own (⋯, a right-click on the row) or its label's.
-            r.menu_open = r.menu && (ui_ctx_menu_is_open(menu_key) || (!ui_box_is_nil(r.entry_sig.box) &&
-              ui_ctx_menu_is_open(ui_key_from_stringf(r.entry_sig.box->key, uishell_sidebar_is_subject(node) ? "subject_menu" : "workspace_menu"))));
+            // A row's menu is a right-click on it, or ⋯ in its status slot: a
+            // local group's, a pin's, or what can be done with what it shows
+            // (uishell_row_menu.c), which is asked only once it opens.
+            B32 pin = node.close == WHEELHOUSE_CLOSE_REMOVE_PIN;
+            UI_Key menu_key = ui_key_from_stringf(r.row->key, local_header ? "group_menu" : "pin_menu");
+            r.menu = project ? local_header || project_header : !node.is_section && !finished_group && !str8_match(kind, str8_lit(".summary"), 0);
+            // ⋯ stays while its menu is open: the row's own (⋯, a right-click
+            // on the row) or its label's.
+            r.menu_open = uishell_row_menu_is_open(state, node_key) || ((local_header || pin) && (ui_ctx_menu_is_open(menu_key) ||
+              (!ui_box_is_nil(r.entry_sig.box) && ui_ctx_menu_is_open(ui_key_from_stringf(r.entry_sig.box->key, "pin_menu")))));
             uishell_sidebar_row_end(state, &r);
             if(ui_clicked(r.toggle))
             {
@@ -5290,14 +5251,16 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             // Below ⋯, right-aligned to it, so the menu stays over the sidebar.
             if(ui_clicked(r.more))
             {
-              CFG_Node *window = cfg_node_from_id(ws->cfg_id);
-              UIShell_LocalGroup *group = local_header ? uishell_sidebar_local_group(window, uishell_sidebar_string(node.entity.id)) : 0;
-              F32 width = local_header ? uishell_sidebar_local_menu_width(state, window, 0, group) : uishell_sidebar_row_menu_width(node, close);
-              if(project_header || uishell_sidebar_is_subject(node)) { width = uishell_sidebar_level_menu_width(state, node, width); }
-              // An empty menu doesn't open.
-              B32 items = !project_header || close != UIShell_SidebarCloseKind_None || uishell_sidebar_level_menu_read(state, node);
-              state->confirm_delete = 0;
-              if(items) { ui_ctx_menu_open(menu_key, r.more.box->key, v2f32(dim_2f32(r.more.box->rect).x-width, dim_2f32(r.more.box->rect).y)); }
+              Vec2F32 at = dim_2f32(r.more.box->rect);
+              if(local_header || pin)
+              {
+                CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+                at.x -= pin ? uishell_sidebar_pin_menu_width() :
+                  uishell_sidebar_local_menu_width(state, window, 0, uishell_sidebar_local_group(window, uishell_sidebar_string(node.entity.id)));
+                state->confirm_delete = 0;
+                ui_ctx_menu_open(menu_key, r.more.box->key, at);
+              }
+              else { uishell_row_menu_open(ws, node, project || uishell_sidebar_is_subject(node), r.more.box->key, v2f32(0, at.y), 1); }
             }
             // Project cards already stop short of the margin.
             ui_spacer(ui_px(4.f+(owner == WHEELHOUSE_NONE ? side_margin : 0), 1));
@@ -5309,6 +5272,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             F32 inline_height = uishell_sidebar_inline_height(state, node_key);
             uishell_sidebar_inline_ui(ws, node_key, Max(0.f, dim_2f32(region.viewport).x-8));
             row_y += inline_height;
+            // Its chips have no room of their own to say it in.
+            row_y += uishell_sidebar_said_ui(state, node, project, dim.x);
+            for(U64 c = inline_first[i]; c != WHEELHOUSE_NONE; c = inline_next[c]) { row_y += uishell_sidebar_said_ui(state, nodes[c], 1, dim.x); }
           }
           if(project)
           {
@@ -5375,7 +5341,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   }
   state->placement_region = str8_zero();
   scratch_end(scratch);
-  uishell_section_table_open(split->owner_cfg, opened, opened_row);
+  uishell_section_table_open(split->owner_cfg, uishell_sidebar_string(opened), opened_row);
   // Intents go after the rows are built, before topology mutations.
   if(state->core != 0)
   {

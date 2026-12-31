@@ -83,6 +83,28 @@ async fn a_daemon_reports_its_own_inventory_after_its_heartbeat_is_stored() {
     assert!(names(&summary.inventory).contains(&"codex".to_string()), "{:?}", summary.inventory);
 }
 
+// A heartbeat describes this host from what the daemon holds: it asks no provider about a vessel.
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_asks_no_provider_about_the_running_vessels() {
+    use flotilla_environment::environment::dummy::{DummyEnvironmentProvider, DummyVendorChange};
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"heartbeat-vessels-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let host_id = daemon.local_host_id().expect("local host id").to_string();
+    let vendor = DummyEnvironmentProvider::cloud(Default::default());
+    for vessel in ["env-one", "env-two", "env-three"] {
+        let (mounts, environment) = (Vec::new(), Default::default());
+        vendor.restore(DummyVendorChange::Provisioned { id: vessel.into(), image: "dummy/crew".into(), mounts, environment });
+        let id = EnvironmentId::new(vessel);
+        let handle = vendor.inspect(&id).await.expect("inspect").expect("a running vessel");
+        daemon.register_provisioned_environment(id, handle, EnvironmentBag::new(), None).expect("register the vessel");
+    }
+
+    let before = vendor.counts().observed;
+    apply_host_heartbeat(&daemon, NAMESPACE, &manual_profile(&host_id, false), &test_health_identity()).await.expect("heartbeat");
+    assert_eq!(vendor.counts().observed, before);
+}
+
 #[tokio::test(start_paused = true)]
 async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     let temp = TempDir::new().expect("tempdir");
@@ -197,14 +219,14 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     let runtime_health = RuntimeHealth::default();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let (surface, lifecycles) = (daemon.resource_reads(), daemon.lifecycle_reads());
+    let surface = daemon.resource_reads();
     let probe_host = host_id.clone();
     let probe_pools = profile.available_pools.clone();
     let probe_runner = Arc::new(GatedProbeRunner { entered: Arc::clone(&entered), release: Arc::clone(&release) });
     let cache_runner = probe_runner.clone();
     let probe = tokio::spawn(async move {
         observe_fulfilment_facts(
-            &FulfilmentReads::of(&surface, lifecycles),
+            &FulfilmentReads::of(&surface),
             NAMESPACE,
             &probe_host,
             &probe_pools,
@@ -287,7 +309,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         );
     }
     let cached_facts = observe_fulfilment_facts(
-        &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
+        &FulfilmentReads::of(&daemon.resource_reads()),
         NAMESPACE,
         &host_id,
         &profile.available_pools,
@@ -313,7 +335,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     assert!(clean.harnesses["claude-code"].models.is_empty());
     assert_eq!(clean.harnesses["claude-code"].version, "2.1.300");
     assert_eq!(clean.toolchains, cached["host-direct-async-facts-test"].toolchains);
-    assert_eq!(clean.free_vessel_slots, cached["host-direct-async-facts-test"].free_vessel_slots);
+    assert_eq!(clean.crew_pool_missing, cached["host-direct-async-facts-test"].crew_pool_missing);
     assert_eq!(model_probes, ModelProbeState::default());
 
     let mut previous = status.fulfilment_facts;
@@ -321,7 +343,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         flotilla_resources::clock::now() - chrono::Duration::minutes(10);
     let failing_runner = Arc::new(DiscoveryMockRunner::builder().build());
     let after_failure = observe_fulfilment_facts(
-        &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
+        &FulfilmentReads::of(&daemon.resource_reads()),
         NAMESPACE,
         &host_id,
         &profile.available_pools,
@@ -623,7 +645,7 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
                     let pools = if pool { vec!["pool".into()] } else { Vec::new() };
                     let mut model_probes = ModelProbeState::default();
                     let observed = observe_fulfilment_facts(
-                        &FulfilmentReads::of(&surface, surface.lifecycle()),
+                        &FulfilmentReads::of(&surface),
                         NAMESPACE,
                         "host",
                         &pools,
@@ -651,7 +673,7 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
                     assert_eq!(facts.image_present, None);
                     assert!(facts.harnesses.is_empty() && facts.toolchains.is_empty());
                     assert!(facts.observed_at > prior_time);
-                    assert_eq!(facts.free_vessel_slots, (!pool).then_some(0));
+                    assert_eq!(facts.crew_pool_missing, Some(!pool));
                     assert_eq!(model_probes.total_requests, 0);
                 }
             }
@@ -679,7 +701,7 @@ async fn headless_host_is_not_granted_a_gui_session() {
     for (display, granted) in [(None, false), (Some(":0"), true)] {
         let env = TestEnvVars::new(display.map(|display| ("DISPLAY", display.to_string())));
         observe_fulfilment_facts(
-            &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
+            &FulfilmentReads::of(&daemon.resource_reads()),
             NAMESPACE,
             &host_id,
             &["fake-terminals".to_string()],
@@ -725,7 +747,7 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
     assert!(pins.contains_key("claude-code") && pins.contains_key("codex"), "{pins:?}");
     for (pinned, expected) in [(BTreeMap::new(), BTreeMap::new()), (pins.clone(), pins.clone())] {
         let facts = observe_fulfilment_facts(
-            &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
+            &FulfilmentReads::of(&daemon.resource_reads()),
             NAMESPACE,
             &host_id,
             &["fake-terminals".to_string()],
@@ -756,15 +778,13 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
     }
 }
 
-// #4002: a daemon host's capped Docker kind publishes the free slots counted
-// from every vessel placed on the host, host-direct ones included, and keeps
-// them current while a recent probe is reused.
+// Behaviour: what a host's probe publishes of a capped kind does not depend on what the host
+// holds, so its passes read no vessel or convoy, before or after a convoy is placed there.
 #[tokio::test(start_paused = true)]
-async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
+async fn a_capped_hosts_probe_reads_no_vessel_or_convoy() {
     let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"docker-cap-test\"\nmax_vessels = 2\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
-    // The host's vessels are counted from the engine's convoys.
     engine(&daemon);
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     ensure_host_exists(
@@ -797,12 +817,12 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
     let listings = tokio::sync::Mutex::new(ProbeListings::default());
     let observe = |previous: BTreeMap<String, FulfilmentFacts>| {
         let listings = &listings;
-        let (surface, lifecycles) = (daemon.resource_reads(), daemon.lifecycle_reads());
+        let surface = daemon.resource_reads();
         let host_id = host_id.clone();
         let runner = runner.clone();
         async move {
             observe_fulfilment_facts(
-                &FulfilmentReads::of(&surface, lifecycles),
+                &FulfilmentReads::of(&surface),
                 NAMESPACE,
                 &host_id,
                 &["cleat".to_string()],
@@ -826,8 +846,10 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
             .expect("observe the host")
         }
     };
-    let first = observe(BTreeMap::new()).await;
-    assert_eq!(first["docker-feta"].free_vessel_slots, Some(2));
+    let unread = |reads: &BTreeMap<_, _>| !reads.contains_key("Vessel") && !reads.contains_key("Convoy");
+    let (first, reads) = flotilla_store::load_metrics::measure(observe(BTreeMap::new())).await;
+    assert_eq!(first["docker-feta"].crew_pool_missing, Some(false));
+    assert!(unread(&reads), "{reads:?}");
 
     // A host-direct convoy admitted to the same host holds one of its slots.
     let decision = flotilla_protocol::PlacementDecision {
@@ -854,23 +876,8 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
     convoy.admission_mut().expect("started").placement_decision = Some(decision);
     admit_convoy(&daemon, convoy).await;
     let (reused, reads) = flotilla_store::load_metrics::measure(observe(first.clone())).await;
-    assert!(reads.contains_key("Vessel") && reads.contains_key("Convoy"), "the slots are counted again: {reads:?}");
-    assert_eq!(reused["docker-feta"].observed_at, first["docker-feta"].observed_at, "the recent probe is reused");
-    assert_eq!(reused["docker-feta"].free_vessel_slots, Some(1));
-
-    // With no vessel or convoy changed since, the next check reads none of them.
-    let (unchanged, reads) = flotilla_store::load_metrics::measure(observe(reused.clone())).await;
-    assert_eq!(unchanged["docker-feta"].free_vessel_slots, Some(1));
-    assert!(!reads.contains_key("Vessel") && !reads.contains_key("Convoy"), "{reads:?}");
-
-    // Removing the cap from daemon.toml clears it from the Host on the next
-    // registration, and the kind is unbounded again.
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "feta", &HostLimits::default())
-        .await
-        .expect("host re-registration");
-    let host = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host");
-    assert_eq!(host.spec.max_vessels, None);
-    assert_eq!(observe(reused).await["docker-feta"].free_vessel_slots, None);
+    assert_eq!(reused, first, "the recent probe is reused, and publishes nothing new");
+    assert!(unread(&reads), "{reads:?}");
 }
 
 // #4002: an unknown observation is not one. A host-direct kind keeps its GUI
@@ -890,7 +897,7 @@ async fn unknown_observation_keeps_a_gui_grant() {
     kinds.create(NAMESPACE, &empty_meta("host-direct-kiwi"), observed).await.expect("kind with an observed GUI");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let facts = observe_fulfilment_facts(
-        &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
+        &FulfilmentReads::of(&daemon.resource_reads()),
         NAMESPACE,
         &host_id,
         &["fake-terminals".to_string()],

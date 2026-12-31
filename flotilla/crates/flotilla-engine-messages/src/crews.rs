@@ -23,7 +23,7 @@ use flotilla_resources::convoy::engine::{convoy_records, seat_address, standing_
 use flotilla_schema::{
     read::{EngineRead, HeldRecord, Record, RefIn},
     reads::carry,
-    CreatedAt, ReadError, Timestamp,
+    By, CreatedAt, ReadError, Timestamp,
 };
 use flotilla_state_machines::{
     machines::{
@@ -35,7 +35,7 @@ use flotilla_state_machines::{
     Ref, Resource, Source, Transport, WriteError,
 };
 
-use super::MessagePrimitives;
+use super::{sweep::ended_seat, MessagePrimitives};
 
 /// One session of a crew.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +54,8 @@ pub struct Waiting {
     /// It, at the home that stores it.
     pub message: MessageRef,
     pub resource: Resource<Message>,
+    /// Who sent it.
+    pub made_by: By,
 }
 
 /// A message that an earlier turn to a crew may have carried: one that waits still, or one that waited
@@ -227,8 +229,10 @@ fn unreceived(read: &ViewRead, service: &Service, receipts: &StoreLog, pending: 
         if !receivers(service, receipts, &message)?.is_empty() {
             continue;
         }
-        match read.get::<Resource<Message>>(&message.name, &message.home) {
-            Ok(Some(held)) => waiting.push((at, Waiting { message, resource: Arc::unwrap_or_clone(held) })),
+        match read.found::<Resource<Message>>(&message.name, &message.home) {
+            Ok(Some(held)) => {
+                waiting.push((at, Waiting { message, resource: Arc::unwrap_or_clone(held.value), made_by: held.made_by }));
+            }
             Ok(None) | Err(StoreError::Unreadable { .. }) => {}
             Err(error) => return Err(error.to_string()),
         }
@@ -277,8 +281,8 @@ impl MessagePrimitives {
     /// `unsettled` may have: until then this one is given only what this home admitted after it
     /// started, which reached the other home behind its start, and none of that ahead of an earlier
     /// message while the other home is followed, as its session's end is on the way. One that a newer
-    /// session replaced is given nothing. Those `rules` only note are received here, and those `held`
-    /// are only named.
+    /// session replaced is given nothing, and nothing is given to a seat whose convoy has ended. Those
+    /// `rules` only note are received here, and those `held` are only named.
     pub async fn waiting_for(
         &self,
         consumer: &Receiver,
@@ -300,7 +304,13 @@ impl MessagePrimitives {
         if others.iter().any(|session| session.created_at > began) {
             return Ok(due);
         }
-        let (pending, typed) = pending_for(&read.in_place(), &self.home, inboxes, &crew, held).map_err(unread)?;
+        let mut open = BTreeSet::new();
+        for inbox in inboxes {
+            if ended_seat(&read.in_place(), inbox).map_err(unread)?.is_none() {
+                open.insert(inbox.clone());
+            }
+        }
+        let (pending, typed) = pending_for(&read.in_place(), &self.home, &open, &crew, held).map_err(unread)?;
         due.held = typed;
         let (service, receipts, views) = (Arc::clone(&self.service), self.receipts.clone(), read.clone());
         // SQLite reads: off the async workers.
@@ -327,7 +337,7 @@ impl MessagePrimitives {
     }
 
     /// Whether the end of each of `sessions` can still be heard: its home is this one or is followed.
-    fn settling<'a>(&self, mut sessions: impl Iterator<Item = &'a CrewSession>) -> bool {
+    pub(crate) fn settling<'a>(&self, mut sessions: impl Iterator<Item = &'a CrewSession>) -> bool {
         let followed = self.followed_homes();
         sessions.all(|session| session.home == self.home || followed.contains(&session.home))
     }
@@ -394,8 +404,8 @@ impl MessagePrimitives {
                 carriable.push(Carriable { message: waiting.clone(), sent, until: None, waits: true });
                 continue;
             }
-            let resource = match read.get::<Resource<Message>>(&message.name, &message.home) {
-                Ok(Some(held)) => Arc::unwrap_or_clone(held),
+            let (resource, made_by) = match read.found::<Resource<Message>>(&message.name, &message.home) {
+                Ok(Some(held)) => (Arc::unwrap_or_clone(held.value), held.made_by),
                 Ok(None) | Err(StoreError::Unreadable { .. }) => continue,
                 Err(error) => return Err(error.to_string()),
             };
@@ -404,7 +414,7 @@ impl MessagePrimitives {
                 continue;
             }
             let until = ended.and_then(|ended| ended.to_datetime());
-            carriable.push(Carriable { message: Waiting { message, resource }, sent, until, waits: false });
+            carriable.push(Carriable { message: Waiting { message, resource, made_by }, sent, until, waits: false });
         }
         Ok(carriable)
     }
@@ -449,6 +459,19 @@ impl MessagePrimitives {
     /// Who has a receipt for `message`, at any home, and by which transport.
     pub(crate) fn receivers(&self, message: &MessageRef) -> Result<Vec<(Receiver, Transport)>, String> {
         receivers(&self.service, &self.receipts, message)
+    }
+
+    /// Whether `message`, at whichever home, is to a seat whose convoy has ended: no launch follows there.
+    pub fn to_ended_seat(&self, message: &MessageRef) -> Result<bool, String> {
+        let read = self.read().map_err(|error| error.to_string())?;
+        let state = read.in_place();
+        let Some(held) = state.get::<MessageSpec>(&message.name, &message.home).map_err(|error| error.to_string())? else {
+            return Ok(false);
+        };
+        let inbox = held.get(MessageSpec::INBOX).map_err(|error| error.to_string())?;
+        Ok(ended_seat(&state, &inbox.as_str().parse::<Address>().map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?
+            .is_some())
     }
 
     /// Whether no session has received `message`.

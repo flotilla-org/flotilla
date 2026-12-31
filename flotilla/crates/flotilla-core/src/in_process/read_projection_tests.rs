@@ -5,12 +5,11 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{
-    commands::ExplainedSubjectObservation, EnvironmentId, FleetHostStaleness, FleetListRow, FleetStaleness, HostName, NodeId, Subject,
-    SubjectKind,
+    commands::ExplainedSubjectObservation, EnvironmentId, FleetHealthResponse, FleetHostStaleness, FleetListRow, FleetStaleness,
+    HostListResponse, HostName, NodeId, Subject, SubjectKind,
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -485,16 +484,15 @@ mod tests {
         receivers: super::super::projection_ports::MessageReceivers,
     }
 
-    #[async_trait]
     impl EnvironmentSummaries for ProjectionFixture {
         fn local_inventory(&self) -> flotilla_protocol::ToolInventory {
             crate::convert::inventory_from_bag(&self.environments.local_environment_bag())
         }
-        async fn host_summary_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
-            self.environments.host_summary_environments().await
+        fn host_summary_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
+            self.environments.host_summary_environments(&|_| flotilla_protocol::EnvironmentStatus::Running)
         }
-        async fn visible_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
-            self.environments.visible_environments().await
+        fn visible_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
+            self.environments.visible_environments(&|_| flotilla_protocol::EnvironmentStatus::Running)
         }
     }
     impl ProjectionFixture {
@@ -531,6 +529,7 @@ mod tests {
                     change_requests: resources.listed(),
                     convoys: Arc::clone(home.convoys.reads()),
                     ownership: ownership.clone(),
+                    crews: Arc::default(),
                 },
                 node_id.to_string(),
                 Arc::new(GhChangeRequestObservationSource::new(Arc::clone(&runner))),
@@ -585,6 +584,17 @@ mod tests {
         /// Admits convoy `name` with `spec` on this node's engine; returns the launch.
         async fn admit(&self, name: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
             self.home.admit(name, spec, workflow).await
+        }
+
+        /// Fleet health over every Host held, as the daemon asks it.
+        async fn fleet_health(
+            &self,
+            host_list: HostListResponse,
+            local: Option<String>,
+            now: DateTime<Utc>,
+        ) -> Result<FleetHealthResponse, String> {
+            let hosts = self.projections().hosts("flotilla").await?;
+            self.projections().fleet_health("flotilla", &hosts, host_list, local, now).await
         }
 
         fn projections(&self) -> ReadProjections<'_> {
@@ -703,11 +713,8 @@ mod tests {
         let fixture = ProjectionFixture::new();
         std::fs::write(fixture.temp.path().join("daemon.toml"), "credentials = \"not a table\"\n").expect("daemon config");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let error = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), None, flotilla_resources::clock::now())
-            .await
-            .expect_err("the configuration does not read");
+        let error =
+            fixture.fleet_health(host_list, None, flotilla_resources::clock::now()).await.expect_err("the configuration does not read");
         assert!(error.contains("read daemon config"), "{error}");
     }
 
@@ -755,11 +762,7 @@ mod tests {
             .await
             .expect("host status");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let response = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), Some(host_id), flotilla_resources::clock::now())
-            .await
-            .expect("fleet health");
+        let response = fixture.fleet_health(host_list, Some(host_id), flotilla_resources::clock::now()).await.expect("fleet health");
         let local = response.hosts.iter().find(|host| host.host == HostName::new("local")).expect("local host");
         // Local fleet health uses the fingerprint from its own persisted heartbeat.
         assert_eq!(local.interface_versions.as_deref(), Some("local-wire"));
@@ -950,11 +953,7 @@ mod tests {
         assert!(free.reachable);
 
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let health = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), Some("local-id".to_string()), now)
-            .await
-            .expect("fleet health");
+        let health = fixture.fleet_health(host_list, Some("local-id".to_string()), now).await.expect("fleet health");
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote health");
         assert_eq!(remote.daemon_generation.as_deref(), Some("trusted"));
         // Remote wire identity follows the selected self-report, not a third-party observation.
@@ -984,11 +983,7 @@ mod tests {
         assert_eq!(remote.generation.as_deref(), Some("newer-sync"));
         assert!(remote.reachable);
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let health = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), Some("local-id".to_string()), now)
-            .await
-            .expect("fleet health with mirror");
+        let health = fixture.fleet_health(host_list, Some("local-id".to_string()), now).await.expect("fleet health with mirror");
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote mirror health");
         assert_eq!(remote.daemon_generation.as_deref(), Some("newer-sync"));
         assert_eq!(remote.interface_versions.as_deref(), Some("newer-sync-wire"));
@@ -1344,7 +1339,7 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        fixture.convoy_engine.fail(&fixture.home.convoy(&launch).launch, "operator", "failed").await.expect("end the launch");
+        fixture.convoy_engine.fail(&fixture.home.convoy(&launch).launch, "failed").await.expect("end the launch");
         let response = fixture.projections().explain_convoy("flotilla", &launch).await.expect("explanation");
         assert_eq!(response.convoy, launch);
         assert_eq!(response.phase, "Failed");
@@ -1373,8 +1368,8 @@ mod tests {
                 .await;
             let (engine, launch) = (&fixture.convoy_engine, fixture.home.convoy(&newest).launch);
             match phase {
-                ConvoyPhase::Abandoned => engine.abandon(&launch, "operator", "abandoned").await,
-                _ => engine.fail(&launch, "operator", "failed").await,
+                ConvoyPhase::Abandoned => engine.abandon(&launch, "abandoned").await,
+                _ => engine.fail(&launch, "failed").await,
             }
             .expect("end the launch");
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
@@ -1816,7 +1811,7 @@ mod tests {
                         .display_name("Flotilla".into())
                         .role_definitions(BTreeMap::from([(
                             "target".into(),
-                            flotilla_resources::RoleDefinition { principal: Some("principal:target".into()), ..Default::default() },
+                            flotilla_resources::RoleDefinition { principal: Some("person:target".into()), ..Default::default() },
                         )]))
                         .build(),
                 )

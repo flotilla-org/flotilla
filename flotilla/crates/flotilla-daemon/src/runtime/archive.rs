@@ -483,6 +483,7 @@ pub(crate) fn readable(bundle: &Bundle, kinds: &KindRegistry) -> Result<Value, S
                 "cause": entry.cause.name(),
                 "change": entry.change,
                 "writer": change.map(|change| change.writer.clone()),
+                "by": change.filter(|change| !change.by.is_nobody()).map(|change| &change.by),
                 "at": change.map(|change| time(change.at)),
             });
             name_edge(set, &entry.cause, &mut value);

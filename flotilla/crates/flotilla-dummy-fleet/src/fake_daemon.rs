@@ -96,7 +96,7 @@ impl FakeDaemon {
             display_name,
             session_id: uuid::Uuid::new_v4(),
             connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-            surface: None,
+            agent: None,
             crew_claims: BTreeMap::new(),
         };
         if session.write(hello).await.is_err() {
@@ -162,7 +162,7 @@ impl FakeDaemon {
                 let proposal = if params.get("propose") == Some(&fail) { "fail" } else { "resume" };
                 (format!("stall:{proposal}"), ok())
             }
-            "convoy.supervise" if text("operation") == "resume" => {
+            "convoy.resolve_stall" if text("operation") == "resume" => {
                 // The scripts name a convoy by its record name, whose address is `convoy:<name>`.
                 let convoy = subject.rsplit('/').next().and_then(|segment| segment.strip_prefix("convoy:")).unwrap_or(subject);
                 (format!("resume:{convoy}/{}/{}", text("vessel"), text("role")), ok())

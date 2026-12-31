@@ -85,7 +85,7 @@ impl PendingChange {
     }
 
     /// A change that joins this home's newest change naming its first item, when that change has
-    /// the same writer and items: one reason, such as a root's pass at one revision, is one change
+    /// the same writer, items and asker: one reason, such as a root's pass at one revision, is one change
     /// however many writes carry it. A change with no items never joins. Only the newest change
     /// naming the item is joined, so another writer's change naming it in between starts a new one;
     /// a joined change keeps its first write's time, which is when the reason was first written.
@@ -118,9 +118,9 @@ impl PendingChange {
             return Ok((id, false));
         }
         if let Some(first) = self.change.items.first().filter(|_| self.joins) {
-            let joined = write
-                .latest_own_change_naming(&first.record)?
-                .filter(|existing| existing.writer == self.change.writer && existing.items == self.change.items);
+            let joined = write.latest_own_change_naming(&first.record)?.filter(|existing| {
+                existing.writer == self.change.writer && existing.items == self.change.items && existing.by == self.change.by
+            });
             if let Some(existing) = joined {
                 // Joined, not opened: a failed write leaves the existing change as it was.
                 let id = ChangeId(existing.seq);

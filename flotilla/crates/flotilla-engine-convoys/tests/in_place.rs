@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use flotilla_engine_convoys::{
     holds::holds,
     reads::{
-        ended_at, holding, holds_vessel, may_have_failed_since, open_without_role, over, over_named, role, unretired, unretired_names,
-        unretired_of, unstored_roles, Holding,
+        ended_at, failed_since, holding, holds_vessel, open_without_role, over, over_named, role, unretired, unretired_names, unretired_of,
+        unstored_roles, Holding,
     },
     retire::provisioned_names,
 };
@@ -259,7 +259,7 @@ fn a_listing_tells_every_convoy_not_retired() {
         ("unread#1", HERE, a_convoy(open())),
     ];
     let held = held(&all, &[]).later("convoy", "unread#1", "state", Cell::Text("zz"));
-    let read = |open| Some(ListedRecord { open, project: "p".into(), title: None, started_by: None });
+    let read = |open| Some(ListedRecord { open, project: "p".into(), title: None, made_by: Default::default() });
     let expected: Vec<ListedConvoy> =
         [("a#1", HERE, read(true)), ("b#1", HERE, read(false)), ("unread#1", HERE, None), ("open#1", THERE, read(true))]
             .into_iter()
@@ -303,7 +303,8 @@ fn for_role(stored: Option<&str>, state: ConvoyState) -> Resource<Convoy> {
 }
 
 // Behaviour: a convoy is told by its state, and one whose state does not read is among those not
-// known to have retired, and in no list of those that ended.
+// known to have retired, and in no list of those that ended. One that failed is told of by its
+// record alone, once retired too.
 #[test]
 fn convoys_are_named_by_what_their_state_says() {
     let all = [
@@ -312,6 +313,8 @@ fn convoys_are_named_by_what_their_state_says() {
         ("left#1", HERE, a_convoy(abandoned(AbandonCause::Operator))),
         ("lost#1", THERE, a_convoy(abandoned(AbandonCause::Failed))),
         ("gone#1", HERE, a_convoy(ConvoyState::Retired { cause: None })),
+        ("fell#1", HERE, a_convoy(ConvoyState::Retired { cause: Some(AbandonCause::Failed) })),
+        ("shut#1", HERE, a_convoy(ConvoyState::Retired { cause: Some(AbandonCause::Operator) })),
         ("unread#1", HERE, a_convoy(delivered())),
     ];
     let project = all[0].2.spec().project.clone();
@@ -322,10 +325,12 @@ fn convoys_are_named_by_what_their_state_says() {
         assert_eq!(unretired_names(read, None), Ok([here, vec![at(THERE, "lost#1"), at(THERE, "open#1")]].concat()), "{backend}");
         assert_eq!(unretired_of(read, ConvoySpec::open_by_project(&project)), Ok(vec![at(THERE, "open#1")]), "{backend}");
         assert_eq!(ended_at(read, HERE), Ok(["left#1", "over#1"].map(String::from).into()), "{backend}");
-        let failed = may_have_failed_since(read, [HERE, THERE].into_iter(), CreatedAt(i64::MIN)).expect("an answer");
-        let told: BTreeSet<_> = failed.iter().map(|(_, name, retired)| (name.as_str(), *retired)).collect();
-        assert_eq!(told, BTreeSet::from([("gone#1", true), ("lost#1", false)]), "{backend}");
-        assert_eq!(may_have_failed_since(read, [HERE].into_iter(), CreatedAt(i64::MAX)), Ok(vec![]), "{backend}");
+        assert_eq!(
+            failed_since(read, [HERE, THERE].into_iter(), CreatedAt(i64::MIN)),
+            Ok(vec![at(HERE, "fell#1"), at(THERE, "lost#1")]),
+            "{backend}"
+        );
+        assert_eq!(failed_since(read, [HERE].into_iter(), CreatedAt(i64::MAX)), Ok(vec![]), "{backend}");
     });
 }
 

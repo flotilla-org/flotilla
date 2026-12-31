@@ -24,7 +24,7 @@ pub async fn ask(runner: &dyn CommandRunner, command: &str, args: &[&str]) -> Re
         Ok(output) if output.success() => Ok(Some(output.stdout)),
         Ok(output) if output.ran_to_its_end() => Ok(None),
         Ok(output) => Err(NoAnswer(output.into_result(&asked()).expect_err("a command that did not run to its end failed"))),
-        Err(error) if crate::is_program_missing(&error) => Ok(None),
+        Err(error) if crate::is_program_missing(command, &error) => Ok(None),
         Err(error) => Err(NoAnswer(format!("`{}`: {error}", asked()))),
     }
 }

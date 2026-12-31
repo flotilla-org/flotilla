@@ -9,11 +9,12 @@ use std::{
     borrow::Cow,
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap, VecDeque},
+    sync::Arc,
 };
 
 use flotilla_schema::{
     engine::{Entry, EntryLog, History, Logged, PageLimit, What},
-    Cause, Code, Effect, Event, Filterable, KindRegistry, Table, TableSet, Timestamp, Value,
+    Cause, ChangeHeader, Code, Effect, Event, Filterable, KindRegistry, Table, TableSet, Value,
 };
 use rigging_condition::{Checked, Condition, Lookup, Path, Row, Timestamp as Instant, Type, Value as Cell};
 
@@ -202,8 +203,8 @@ impl<'v> Back<'v> {
         Self { view, kind: set.code.as_str(), home, next, threads }
     }
 
-    /// The next event, and when it was written.
-    fn next(&mut self) -> Result<Option<(Timestamp, Event)>, StoreError> {
+    /// The next event, and the change that wrote it.
+    fn next(&mut self) -> Result<Option<(Arc<ChangeHeader>, Event)>, StoreError> {
         while let Some((at, thread)) = self.next.pop() {
             let Thread { name, read, whole, later } = &mut self.threads[thread];
             if std::mem::take(later) && last_expunged(self.view, self.kind, self.home, name)? > at {
@@ -239,7 +240,7 @@ impl<'v> Back<'v> {
                     }
                 }
             }
-            return Ok(Some((written_at(self.view, &event)?, event)));
+            return Ok(Some((change_of(self.view, &event)?, event)));
         }
         Ok(None)
     }
@@ -277,8 +278,8 @@ impl<'k> Projection<'k> {
         self.columns.iter().map(cell).collect()
     }
 
-    /// `event` as a row, written at `at`.
-    fn row(&self, event: &Event, at: Timestamp) -> Vec<Value> {
+    /// `event`, which `change` wrote, as a row.
+    fn row(&self, event: &Event, change: &ChangeHeader) -> Vec<Value> {
         let (edge, from, to) = match event.cause {
             Cause::Edge { edge, from, to } => (self.names.edge(edge), self.names.label(from), self.names.label(to)),
             _ => (None, None, None),
@@ -290,7 +291,8 @@ impl<'k> Projection<'k> {
             "edge" => text(edge),
             "from" => text(from),
             "to" => text(to),
-            "at" => Value::Int(at.micros()),
+            "at" => Value::Int(change.at.micros()),
+            "by" => text(event.made_by(change).shown()),
             _ => Value::Null,
         })
     }
@@ -300,10 +302,10 @@ impl<'k> Projection<'k> {
     }
 }
 
-/// When `event` was written.
-fn written_at(view: &View<'_>, event: &Event) -> Result<Timestamp, StoreError> {
+/// The change that wrote `event`.
+fn change_of(view: &View<'_>, event: &Event) -> Result<Arc<ChangeHeader>, StoreError> {
     let missing = || StoreError::MissingChange { home: event.home.clone(), seq: event.change };
-    Ok(view.change(&event.home, event.change)?.ok_or_else(missing)?.at)
+    view.change(&event.home, event.change)?.ok_or_else(missing)
 }
 
 pub(crate) fn observed(
@@ -344,8 +346,8 @@ struct Page<'r> {
 impl Page<'_> {
     /// Takes `event`, after which its home's log goes on at `next`. False once the page is full and
     /// another row is known to follow it.
-    fn take(&mut self, event: &Event, at: Timestamp, next: u64) -> bool {
-        let row = self.projection.row(event, at);
+    fn take(&mut self, event: &Event, change: &ChangeHeader, next: u64) -> bool {
+        let row = self.projection.row(event, change);
         if self.projection.keeps(self.filter, &row) {
             if self.rows.len() == self.limit {
                 self.more = true;
@@ -387,7 +389,7 @@ pub(crate) fn read_log(
     match order {
         LogOrder::Oldest => {
             for (home, from) in page.next.clone() {
-                events(view, projection.set, &home, from, |event| Ok(page.take(event, written_at(view, event)?, event.home_seq + 1)))?;
+                events(view, projection.set, &home, from, |event| Ok(page.take(event, &*change_of(view, event)?, event.home_seq + 1)))?;
                 if page.more {
                     break;
                 }
@@ -399,13 +401,13 @@ pub(crate) fn read_log(
             let mut backs: Vec<_> = starts.iter().map(|(home, from)| Back::of(view, projection.set, home, *from)).collect();
             let mut heads = backs.iter_mut().map(Back::next).collect::<Result<Vec<_>, _>>()?;
             // The newest of the homes' next events, and of two as old the first home's.
-            let newest = |heads: &[Option<(Timestamp, Event)>]| {
-                let when = heads.iter().enumerate().filter_map(|(at, head)| Some((head.as_ref()?.0, Reverse(at))));
+            let newest = |heads: &[Option<(Arc<ChangeHeader>, Event)>]| {
+                let when = heads.iter().enumerate().filter_map(|(at, head)| Some((head.as_ref()?.0.at, Reverse(at))));
                 when.max().map(|(_, Reverse(at))| at)
             };
             while let Some(at) = newest(&heads) {
-                let (when, event) = heads[at].take().expect("the home's next event");
-                if !page.take(&event, when, event.home_seq - 1) {
+                let (change, event) = heads[at].take().expect("the home's next event");
+                if !page.take(&event, &change, event.home_seq - 1) {
                     break;
                 }
                 heads[at] = backs[at].next()?;
@@ -472,7 +474,7 @@ pub(crate) fn log_since(
         for logged in page.iter().filter(|logged| logged.position() <= through) {
             let Entry::Event(event) = &logged.entry else { continue };
             if !archived.holds(event)? {
-                let row = projection.row(event, written_at(view, event)?);
+                let row = projection.row(event, &*change_of(view, event)?);
                 if projection.keeps(filter, &row) {
                     rows.push(row);
                 }

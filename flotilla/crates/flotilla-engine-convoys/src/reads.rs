@@ -11,8 +11,8 @@ use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::{address_in, awaiting::STALL};
 use flotilla_engine_store::{store::MemoryReading, stream::Service};
 use flotilla_resources::{
-    convoy::admission::admitted_role,
-    convoy_records::{ListedConvoy, ListedRecord, Over},
+    convoy::admission::{admitted_role, admitted_works},
+    convoy_records::{ConvoyPlacement, ListedConvoy, ListedRecord, Over},
     launch_name::LaunchName,
 };
 use flotilla_schema::{
@@ -20,7 +20,6 @@ use flotilla_schema::{
     CreatedAt, IndexQuery, ReadError,
 };
 use flotilla_state_machines::machines::{
-    agent_session::StartedBy,
     awaiting_reply::AwaitingReplySpec,
     convoy::{AbandonCause, AdmissionBytes, ConvoyLabel, ConvoySpec, ConvoyState, Seat},
     lifecycle::{Ending, LifecycleLabel, LifecycleState},
@@ -118,34 +117,27 @@ pub fn ended_at(read: &impl EngineRead, home: &str) -> Result<BTreeSet<String>, 
     Ok(ended)
 }
 
-/// The home and name of each convoy at `homes`, admitted at `since` or later, that failed, and of
-/// each that has retired, which may have: its record no longer says how it ended. Whether it has
-/// retired is told with it. One that does not read is passed over.
-pub fn may_have_failed_since<'h>(
+/// The home and name of each convoy at `homes`, admitted at `since` or later, that failed, retired
+/// or not. One that does not read is passed over, as is one that a build which kept no cause
+/// retired: its record does not say that it failed.
+pub fn failed_since<'h>(
     read: &impl EngineRead,
     homes: impl Iterator<Item = &'h str>,
     since: CreatedAt,
-) -> Result<Vec<(String, String, bool)>, ReadError> {
+) -> Result<Vec<(String, String)>, ReadError> {
     let mut names = Vec::new();
     for home in homes {
         for convoy in read.every_at::<ConvoySpec>(home)? {
             let convoy = convoy?;
-            let retired = || {
+            let failed = || {
                 if convoy.created()?.is_none_or(|created| created < since) {
-                    return Ok(None);
+                    return Ok(false);
                 }
-                Ok(match convoy.get(ConvoySpec::STATE)? {
-                    ConvoyLabel::Open | ConvoyLabel::Delivered => None,
-                    ConvoyLabel::Abandoned => {
-                        let failed = convoy.datum(ConvoySpec::STATE, ConvoyState::CAUSE)? == Some(AbandonCause::Failed);
-                        failed.then_some(false)
-                    }
-                    ConvoyLabel::Retired => Some(true),
-                })
+                Ok(convoy.datum(ConvoySpec::STATE, ConvoyState::CAUSE)? == Some(AbandonCause::Failed))
             };
-            match retired() {
-                Ok(Some(retired)) => names.push((home.to_owned(), convoy.name().to_owned(), retired)),
-                Ok(None) | Err(ReadError::Unreadable { .. }) => {}
+            match failed() {
+                Ok(true) => names.push((home.to_owned(), convoy.name().to_owned())),
+                Ok(false) | Err(ReadError::Unreadable { .. }) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -295,7 +287,7 @@ fn listed_record(convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<
             open: convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open,
             project: project.as_ref().and_then(|project| project.get(AddressKind::Project)).unwrap_or_default().to_owned(),
             title: convoy.get(ConvoySpec::TITLE)?.map(str::to_owned),
-            started_by: convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?.map(|session| session.as_str().to_owned()),
+            made_by: convoy.made_by()?,
         })
     };
     match read() {
@@ -303,6 +295,51 @@ fn listed_record(convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<
         Err(ReadError::Unreadable { .. }) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// A convoy's placement, or the home and name of one some of which does not read.
+pub type PlacementRead = Result<ConvoyPlacement<Over>, (String, String)>;
+
+/// Where the works are placed of every convoy that has not ended, at every home, or of each named
+/// `name`, ended or not.
+pub fn placements(read: &impl EngineRead, name: Option<&str>) -> Result<Vec<PlacementRead>, ReadError> {
+    let mut placed = Vec::new();
+    let mut take = |convoy: &Record<ConvoySpec, _>| {
+        let identity = || (convoy.home().to_owned(), convoy.name().to_owned());
+        match placement(read, convoy) {
+            Ok(Some(ConvoyPlacement { over: Over::Ended, .. })) if name.is_none() => {}
+            Ok(read) => placed.push(read.ok_or_else(identity)),
+            Err(ReadError::Unreadable { .. }) => placed.push(Err(identity())),
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    };
+    if let Some(name) = name {
+        for convoy in read.named::<ConvoySpec>(name)? {
+            take(&convoy?)?;
+        }
+        return Ok(placed);
+    }
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        take(&convoy?)?;
+    }
+    for convoy in read.undeclared::<ConvoySpec>()? {
+        let convoy = convoy?;
+        placed.push(Err((convoy.home().to_owned(), convoy.name().to_owned())));
+    }
+    Ok(placed)
+}
+
+/// `None` when its admission does not decode. One that has ended is told so, its works too.
+fn placement(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<ConvoyPlacement<Over>>, ReadError> {
+    let over = over_of(read, convoy)?;
+    let works = match convoy.get(ConvoySpec::ADMISSION)? {
+        None => Some(Vec::new()),
+        Some(admission) => read
+            .document(admission)?
+            .and_then(|document| thaw::<AdmissionBytes>(&document).ok().and_then(|document| admitted_works(document.bytes()))),
+    };
+    Ok(works.map(|works| ConvoyPlacement { name: convoy.name().to_owned(), home: convoy.home().to_owned(), over, works }))
 }
 
 /// Whether the convoy `name` at `home` is over; `None` when it is not held.

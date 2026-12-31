@@ -376,7 +376,13 @@ pub struct FulfilmentRow {
     #[serde(default)]
     pub toolchains: BTreeMap<String, String>,
     pub gui_session_logged_in: Option<bool>,
+    /// Its host's cap less what the host holds, counted for this answer; none where no cap bounds
+    /// the kind.
     pub free_vessel_slots: Option<u32>,
+    /// Whether its crew terminal pool is missing on its host, so its crews cannot start; absent
+    /// when no probe has said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_pool_missing: Option<bool>,
     /// Its host's declared vessel cap, where that cap bounds this kind (#3793, #5159).
     #[serde(default)]
     pub max_vessels: Option<u32>,
@@ -431,6 +437,9 @@ pub struct FleetHostRow {
     pub daemon_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_uptime_seconds: Option<u64>,
+    /// When the daemon started: unlike its uptime, no two readings of one daemon differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_started_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -463,11 +472,29 @@ pub struct FleetHostRow {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub charters_not_fetched: Vec<String>,
+    /// Each program the projects held at the answering host need that is not there, with the
+    /// projects that need it; among its `degraded_conditions` too. Other hosts' rows name none.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_programs: Vec<String>,
     /// Expired or near-expiry credential material on this host, one entry per
     /// affected scope ("ambient claude login expired on 2026-07-30").
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credential_attention: Vec<CredentialAttention>,
+}
+
+impl FleetHostRow {
+    /// This row without the figures that differ at every reading of an unchanged host: a daemon's
+    /// uptime, for which its start stands, and the times a current host was last heard from.
+    pub fn settled(mut self) -> Self {
+        self.daemon_uptime_seconds = None;
+        if self.staleness == FleetHostStaleness::Current {
+            self.heartbeat_at = None;
+            self.replica_last_sync = None;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

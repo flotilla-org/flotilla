@@ -108,9 +108,13 @@ settings = { root = "/tmp/drydock-local" }
 ```
 
 No `credential` is needed: a provider configured without one and reported ready
-by its host holds none to deliver. Settings are both optional. `root` is where
+by its host holds none to deliver. Every setting is optional. `root` is where
 environment directories live (default: `local` under drydock's state directory)
-and `agent` is the `drydock-agent` build to run. Without `agent` the build is
+`agent` is the `drydock-agent` build to run, and `reserved_root` is a directory
+on a tmpfs that no other user can write to, where each vessel's agent is given
+`<reserved_root>/<id>` for the system's own writes ([reserved
+space](../drydock-agent/README.md#reserved-space)); without it a vessel has none.
+`root` must then be on another filesystem. Without `agent` the build is
 found the way drydock finds the one it pushes: `DRYDOCK_AGENT_BIN_<OS>_<ARCH>`,
 `DRYDOCK_AGENT_BIN`, then `drydock-agent` beside `drydock-host`. A provider with
 no build reports `missing_tool`.

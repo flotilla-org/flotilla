@@ -23,7 +23,7 @@ use flotilla_protocol::{
     commands::CrewPromiseOperation,
     result_set::{QueryChanges, QueryId, ResultDelta},
     versions::{Interface, VersionRange},
-    AgentEventType, AgentHarness, AgentHookEvent, AgentStatus, AttachableId, Command, CommandAction, CommandValue, CrewCommandContext,
+    AgentEventType, AgentHarness, AgentHookEvent, AgentStatus, AttachableId, By, Command, CommandAction, CommandValue, CrewCommandContext,
     DaemonEvent, EnvironmentId, HostName, Message, NodeId, QueryCursor, RepoIdentity, Request, Response, ResponseResult,
 };
 use flotilla_resources::{
@@ -230,7 +230,7 @@ fn hello_speaking(interface: Interface) -> Message {
         display_name: flotilla_protocol::hello_display_name("client", "intentionally-different-client-build"),
         session_id: uuid::Uuid::nil(),
         connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-        surface: None,
+        agent: None,
         crew_claims: Default::default(),
     }
 }
@@ -1071,7 +1071,7 @@ async fn a_framed_hello_from_no_client_is_refused() {
         display_name: "another-host".into(),
         session_id: uuid::Uuid::nil(),
         connection_role: None,
-        surface: None,
+        agent: None,
         crew_claims: Default::default(),
     };
     flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
@@ -1450,7 +1450,7 @@ async fn assert_client_hello_rejected(versions: VersionRange) {
         display_name: "client".into(),
         session_id: uuid::Uuid::nil(),
         connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-        surface: None,
+        agent: None,
         crew_claims: Default::default(),
     };
     flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
@@ -2167,12 +2167,9 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     );
     let mounts = caller_mountinfo(&EnvironmentId::new("placed-environment"), true);
     let evidence = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
+        by: By::NotKnown,
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
     let claims = std::collections::HashMap::from([
         ("FLOTILLA_NAMESPACE".into(), "flotilla".into()),
@@ -2397,14 +2394,7 @@ async fn crew_may(
     subject: &Address,
 ) -> Result<(), String> {
     use super::verbs::Policy;
-    let caller = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace(&crew.namespace),
-        process: None,
-        crew: Some(crew.clone()),
-        host: None,
-        via: None,
-        session: None,
-    };
+    let caller = flotilla_protocol::CommandCaller { by: By::NotKnown, crew: Some(crew.clone()), ..Default::default() };
     super::verbs::crew::CrewPolicy { daemon: Arc::clone(daemon) }.allows(&caller, "flotilla", verb, subject).await
 }
 
@@ -2429,7 +2419,7 @@ async fn supervisor_authority_is_a_project_bound_revocable_subject_check() {
     ordinary.role = "governor".into(); // A name alone is never a binding.
     ordinary.terminal_session = None;
     let convoy_verbs = [
-        crew_verb("convoy.supervise", Kind::Convoy, &[Supervised]),
+        crew_verb("convoy.resolve_stall", Kind::Convoy, &[Supervised]),
         crew_verb("convoy.abandon", Kind::Convoy, &[Started, Supervised]),
         crew_verb("convoy.resume", Kind::Convoy, &[Started, Supervised]),
         crew_verb("convoy.explain", Kind::Convoy, &[Own, Started, Supervised]),
@@ -2510,22 +2500,12 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
     let (_tmp, daemon) = empty_daemon().await;
     let host = daemon.local_host_id().expect("local host").to_string();
     // The seat that started a convoy: a session of `role` in convoy `launch`.
-    let seat = |launch: &str, role: &str| flotilla_protocol::StartedBy {
-        harness: "claude-code".into(),
-        thread: format!("thread-{role}"),
-        call: None,
-        session: Address::root(Kind::Host, &host)
-            .and_then(|host| host.child(Kind::Convoy, launch))
-            .and_then(|convoy| convoy.child(Kind::Role, role))
-            .and_then(|role| role.child(Kind::Session, "s1"))
-            .expect("a session address")
-            .to_string(),
-    };
-    let admit = async |name: &str, project: &str, started_by: Option<flotilla_protocol::StartedBy>| {
-        let mut spec = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref(project.into()).build();
-        spec.started_by = started_by;
+    let seat =
+        |launch: &str, role: &str| By::known(&flotilla_engine_messages::session_address(&host, launch, role, "s1").expect("address"));
+    let admit = async |name: &str, project: &str, made_by: Option<By>| {
+        let spec = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref(project.into()).build();
         let convoy = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-        admit_convoy(&daemon, convoy).await
+        flotilla_schema::by::asking(made_by.unwrap_or_default(), admit_convoy(&daemon, convoy)).await
     };
     let parent = admit("parent", "project-a", None).await;
     let own = admit("own", "project-a", Some(seat(&parent, "coder"))).await;
@@ -2543,7 +2523,6 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
         role: "coder".into(),
         crew_id: "crew-own".into(),
         terminal_session: None,
-        started_by: None,
     };
     let abandon = crew_verb("convoy.abandon", Kind::Convoy, &[Started]);
     for (launch, allowed) in
@@ -2556,12 +2535,11 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
         }
     }
     // One it started, named by its role, is still reached once it has ended and retired (#5152).
-    let mut ended = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref("project-a".into()).role("ended".into()).build();
-    ended.started_by = Some(seat(&own, "coder"));
+    let ended = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref("project-a".into()).role("ended".into()).build();
     let ended = flotilla_engine_convoys_testkit::convoy("ended", ended, flotilla_engine_convoys_testkit::single_agent("coder"));
-    let ended = admit_convoy(&daemon, ended).await;
+    let ended = flotilla_schema::by::asking(seat(&own, "coder"), admit_convoy(&daemon, ended)).await;
     let launch = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ended).unwrap().launch;
-    daemon.convoy_engine_path().delete(&launch, "operator").await.expect("retired");
+    daemon.convoy_engine_path().delete(&launch).await.expect("retired");
     assert!(convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ended).unwrap().launch.retired);
     let by_role = Address::project("project-a").and_then(|project| project.child(Kind::Convoy, "ended")).unwrap();
     crew_may(&daemon, &crew, &abandon, &by_role).await.expect("its own, retired");
@@ -2649,12 +2627,9 @@ async fn host_direct_caller_keeps_crew_stall_and_promise() {
     )
     .unwrap();
     let evidence = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
+        by: By::NotKnown,
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
     // A host-direct environment cannot establish container authority, even when realised under
     // the caller's container ID and its dedicated mount name matches.
@@ -2683,12 +2658,9 @@ async fn crew_commands_answer_on_acceptance_and_keyed_retries_run_once() {
     use futures::FutureExt;
     let (_tmp, daemon) = placed_crew_daemon("placed-environment").await;
     let evidence = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
+        by: By::NotKnown,
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
     let caller = super::caller::resolve_main_caller(&daemon, evidence, &placed_caller_claims(&daemon), None).await.unwrap().caller;
     let context = CrewCommandContext { crew_id: caller.crew.as_ref().map(|crew| crew.crew_id.clone()), ..Default::default() };
@@ -2748,12 +2720,9 @@ async fn contained_caller_needs_its_environment_socket_mount() {
         None,
     );
     let evidence = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
+        by: By::NotKnown,
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
     let claims = placed_caller_claims(&daemon);
     let environment = EnvironmentId::new("placed-environment");
@@ -2794,26 +2763,6 @@ async fn contained_caller_needs_its_environment_socket_mount() {
             .await
             .unwrap_err()
             .starts_with("CallerIdentityUnavailable:"));
-    }
-}
-
-// A client Hello cannot replace a transport-bound principal. Host-direct and
-// transitional legacy callers retain their previous surface declaration path.
-#[test]
-fn bound_caller_surface_cannot_replace_principal() {
-    let caller = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
-    };
-    for bound in [false, true] {
-        let mut surface = flotilla_protocol::SurfaceDeclaration::focal_for_namespace("forged");
-        let declared = surface.principal_ref.clone();
-        super::bind_surface_principal(&mut surface, &caller, bound);
-        assert_eq!(surface.principal_ref, if bound { caller.principal_ref.clone() } else { declared });
     }
 }
 

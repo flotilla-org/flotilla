@@ -25,10 +25,9 @@ use flotilla_config::NtfyConfig;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_engine_messages::{
     inbox_view::{spoken_for, waiting_on, waits_on},
-    MessagePrimitives, PERSON,
+    MessagePrimitives, PEOPLE,
 };
 use flotilla_engine_store::store::StoreError;
-use flotilla_protocol::PrincipalRef;
 use flotilla_provider_runtime::{ChannelLabel, HttpClient};
 use flotilla_schema::{read::EngineRead, ReadError};
 use flotilla_state_machines::machines::convoy::ConvoySpec;
@@ -62,7 +61,7 @@ pub(crate) struct Notification {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Waiting {
     address: String,
-    /// The person holding the inbox: the principal its charter declares, else the role's name.
+    /// The person holding the inbox: the person its charter declares, else the role's name.
     holder: Option<String>,
     title: String,
     body: String,
@@ -93,7 +92,7 @@ fn first_lines(body: &str) -> String {
 /// is every configured person's.
 fn holds(person: &str, holder: Option<&str>) -> bool {
     match holder {
-        Some(holder) => holder == person || holder == PrincipalRef::OPERATOR_ROLE,
+        Some(holder) => holder == person || holder == flotilla_resources::OPERATOR_ROLE,
         None => false,
     }
 }
@@ -253,7 +252,7 @@ async fn waiting(
 ) -> Result<Vec<Waiting>, String> {
     let mut holders: BTreeMap<Address, Option<String>> = BTreeMap::new();
     let mut waiting = Vec::new();
-    for row in waiting_on(inbox, PERSON).await?.iter().rev() {
+    for row in waiting_on(inbox, PEOPLE).await?.iter().rev() {
         let text = |column: &str| row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default();
         let receiver: Address = text("receiver").parse().map_err(|error| format!("message `{}`'s inbox: {error}", text("address")))?;
         let holder = match holders.get(&receiver) {
@@ -277,7 +276,7 @@ async fn waiting(
 /// Whether `change` starts or ends a Message's waiting on the person.
 fn touches_the_person(change: &KeyedChange) -> bool {
     match change {
-        KeyedChange::Row { before, after, .. } => before.iter().chain(after).any(|row| waits_on(row, PERSON)),
+        KeyedChange::Row { before, after, .. } => before.iter().chain(after).any(|row| waits_on(row, PEOPLE)),
         KeyedChange::Reset { .. } => true,
     }
 }

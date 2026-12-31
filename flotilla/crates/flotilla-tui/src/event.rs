@@ -28,7 +28,6 @@ pub enum Event {
         session_id: uuid::Uuid,
         result: Result<CommandValue, String>,
     },
-    FleetHealthRefreshed(Result<CommandValue, String>),
 }
 
 pub struct EventHandler {

@@ -294,7 +294,7 @@ async fn an_ended_convoys_crew_is_sent_no_card() {
     refresh().await.expect("baseline");
     source.0.write().await.insert("pinned service".into(), "127.0.0.1:7423".into());
     let convoy = held.convoy();
-    held.engine.engine().abandon(&convoy.launch, "operator", "torn down").await.expect("abandon");
+    held.engine.engine().abandon(&convoy.launch, "torn down").await.expect("abandon");
     let session = crew_sessions::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
     assert_eq!(session.state(), CrewState::Running, "its crew still runs");
     refresh().await.expect("refresh");

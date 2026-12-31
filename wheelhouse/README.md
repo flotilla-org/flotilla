@@ -487,9 +487,9 @@ instead.
 
 What a person does to a row happens in the row's own fleet and needs no default. Start,
 rename and attach run `flotilla` with the `--daemon` or `--socket` its subscription reads.
-Dismissing a failed convoy needs no `flotilla` here: it asks that fleet for
-`convoy.abandon` over the connection the subscription reads its tables on, and a notice
-says so if the fleet refuses or the convoy is still failed. A picker opened in no project uses the only subscription with projects;
+What a row's menu offers beyond opening it is what that fleet's own tables list for it, and
+needs no `flotilla` here: it runs over the connection the subscription reads its tables on,
+and the row says so if the fleet refuses. A picker opened in no project uses the only subscription with projects;
 with several it leaves the choice to `flotilla` (`flotilla fleet use`).
 
 Every row of a table the listing

@@ -241,6 +241,7 @@ fn unknown(provider: &str, id: &str, record: Record, error: ProtocolError) -> En
         mounts: None,
         image_user: record.image_user,
         devices: vec![],
+        disk: None,
     }
 }
 
@@ -395,6 +396,7 @@ impl Firecracker {
             mounts: None,
             image_user: record.image_user,
             devices: vec![],
+            disk: None,
         })
     }
 

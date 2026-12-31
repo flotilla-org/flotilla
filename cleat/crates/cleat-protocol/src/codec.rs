@@ -7,10 +7,11 @@ use crate::{
     message::{ClientMessage, DaemonMessage},
     packet::{
         Ack, CloseView, Input, PacketFrame, RenderPacket, RoleRequest, ViewFrame, Viewport, CHANNEL_CONTROL, DEFAULT_VIEW,
-        MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
-        MSG_CONTROL_OPEN_ATTACHMENT, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT, MSG_SESSION_ACK, MSG_SESSION_CLIPBOARD,
-        MSG_SESSION_CLIPBOARD_LOSS, MSG_SESSION_CLOSE_VIEW, MSG_SESSION_IMAGE, MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE_FILE_RESULT,
-        MSG_SESSION_INPUT, MSG_SESSION_OPEN_VIEW, MSG_SESSION_RENDER, MSG_SESSION_RENDER_VIRTUAL, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
+        MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA,
+        MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_OBSERVATION, MSG_CONTROL_OPEN_ATTACHMENT,
+        MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT, MSG_SESSION_ACK, MSG_SESSION_CLIPBOARD, MSG_SESSION_CLIPBOARD_LOSS,
+        MSG_SESSION_CLOSE_VIEW, MSG_SESSION_IMAGE, MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE_FILE_RESULT, MSG_SESSION_INPUT,
+        MSG_SESSION_OPEN_VIEW, MSG_SESSION_RENDER, MSG_SESSION_RENDER_VIRTUAL, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
         MSG_SESSION_SIZE_POLICY, MSG_SESSION_VIEW, MSG_SESSION_VIEWPORT, MSG_SESSION_VIEW_STATE,
     },
 };
@@ -55,6 +56,9 @@ fn decode_control(frame: &PacketFrame) -> Option<DaemonMessage> {
         MSG_CONTROL_REDIRECT => postcard::take_from_bytes::<u32>(&frame.payload).ok().map(|(channel, _)| DaemonMessage::Moved { channel }),
         MSG_CONTROL_EXIT => frame.decode().ok().map(DaemonMessage::Exited),
         MSG_CONTROL_ERROR => frame.decode().ok().map(DaemonMessage::ChannelError),
+        MSG_CONTROL_OBSERVATION => frame.decode().ok().map(DaemonMessage::Observation),
+        MSG_CONTROL_ACTIVITY_SNAPSHOT => frame.decode().ok().map(DaemonMessage::ActivitySnapshot),
+        MSG_CONTROL_ACTIVITY_EVENT => frame.decode().ok().map(DaemonMessage::Activity),
         _ => None,
     }
 }
@@ -161,6 +165,9 @@ pub fn encode_daemon(message: &DaemonMessage, views: bool) -> Result<PacketFrame
         DaemonMessage::DirectoryChanged(delta) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_DELTA, delta),
         DaemonMessage::Exited(exit) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_EXIT, exit),
         DaemonMessage::ChannelError(error) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, error),
+        DaemonMessage::Observation(event) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OBSERVATION, event),
+        DaemonMessage::ActivitySnapshot(snapshot) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_SNAPSHOT, snapshot),
+        DaemonMessage::Activity(event) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, event),
         DaemonMessage::ViewState { channel, view, state } => for_view(*view, PacketFrame::new(*channel, MSG_SESSION_VIEW_STATE, state)?),
         DaemonMessage::Role { channel, view, state } => for_view(*view, PacketFrame::new(*channel, MSG_SESSION_ROLE, state)?),
         // It names its view itself.
@@ -208,7 +215,7 @@ mod tests {
     /// Both ends read what the other wrote, with views and without.
     #[test]
     fn each_side_reads_the_other() {
-        use crate::packet::{ChannelExit, CloseChannel, ControlError, ImageFileResult, OpenAttachment, OpenChannel};
+        use crate::packet::{ChannelExit, CloseChannel, ControlError, ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel};
 
         let size = Resize { cols: 9, rows: 4 };
         let request = RoleRequest { role: ChannelRole::Controller, take: true };
@@ -265,6 +272,9 @@ mod tests {
         let error = ControlError { channel: 4, message: "gone".into() };
         let error = encode_daemon(&DaemonMessage::ChannelError(error), true).unwrap();
         assert!(matches!(decode(error), Ok(Some(DaemonMessage::ChannelError(read))) if read.message == "gone"));
+        let ended = ObservationEvent::Exited { session_id: "a".into(), exit_code: Some(7) };
+        let observed = encode_daemon(&DaemonMessage::Observation(ended.clone()), true).unwrap();
+        assert!(matches!(decode(observed), Ok(Some(DaemonMessage::Observation(read))) if read == ended));
         let refused = encode_daemon(&DaemonMessage::ViewRefused { channel: 4, view: 9 }, true).unwrap();
         assert!(matches!(decode(refused), Ok(Some(DaemonMessage::ViewRefused { channel: 4, view: 9 }))));
         assert!(encode_daemon(&DaemonMessage::Render { channel: 4, packet: render(7) }, true).is_err());

@@ -50,7 +50,7 @@ impl ChildLines {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|error| crate::spawn_error(error, cwd))?;
+            .map_err(|error| crate::spawn_error(command.as_std().get_program(), error, cwd))?;
         #[cfg(unix)]
         let group = crate::ProcessGroupGuard::for_child(&child)?;
         // Spawn above requested both pipes; neither has been taken.

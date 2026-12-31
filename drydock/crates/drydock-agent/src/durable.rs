@@ -9,10 +9,13 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     use std::{io::Write, os::unix::fs::PermissionsExt};
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let room = crate::disk::Room::at(path);
+    room.take(bytes.len())?;
     temporary.write_all(bytes)?;
     temporary.as_file().set_permissions(std::fs::Permissions::from_mode(mode))?;
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|e| e.error)?;
+    room.keep();
     sync_directory(parent)
 }
 /// Make the entries of `path` durable: a rename, link or removal inside it

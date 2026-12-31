@@ -15,12 +15,13 @@ use std::{
 };
 
 use flotilla_admission::project_ops::ProjectOperations;
-use flotilla_charter::charter_store::{read_charter_source, AuthoringLocks};
+use flotilla_charter::charter_store::{read_charter_at, source_head, AuthoringLocks, DirectoryListing, SourceHead};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
+    engine_records::{LogPosition, Since, Stamps},
     manifest_roots::{ManifestRoots, PassReport, RootDeclaration, RootView},
     CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ResolutionAction, ResolutionOutcome, ResourceError,
-    MANAGED_BY_LABEL,
+    MANAGED_BY_LABEL, ORIGIN_ROOT_ANNOTATION,
 };
 use flotilla_store::{read_resource_document, resource_document_spec_hash};
 use flotilla_vcs::vcs::Vcs;
@@ -29,6 +30,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
+
+use crate::charter_delegation::BoundCharterReader;
 
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
@@ -88,6 +91,38 @@ pub struct ManifestPassReport {
     pub errors: Vec<ManifestDocumentError>,
 }
 
+/// Where a root's documents are read from, and where that stood when it was last looked at.
+#[derive(PartialEq)]
+struct RootSource {
+    origin: RootOrigin,
+    head: SourceHead,
+}
+
+#[derive(PartialEq)]
+enum RootOrigin {
+    /// The root's own directory, applied as `revision` whatever it holds.
+    Unbound {
+        revision: String,
+    },
+    Charter {
+        source: CharterSource,
+        cache: PathBuf,
+    },
+}
+
+/// A pass that found nothing to do, and everything it read: the next finds the same while all of
+/// it stands.
+struct SettledPass {
+    root: RootView,
+    source: RootSource,
+    /// Each registered charter its documents name.
+    charters: Vec<(CharterSource, SourceHead)>,
+    /// Each kind it read, from before it read any.
+    positions: BTreeMap<&'static str, LogPosition>,
+    report: ManifestPassReport,
+    standing: BTreeMap<(String, String), Vec<DeclaredRole>>,
+}
+
 pub struct ResourceManifestReconciler {
     reads: ResourceReads,
     roots: Arc<dyn ManifestRoots>,
@@ -107,6 +142,7 @@ pub struct ResourceManifestReconciler {
     authoring: AuthoringLocks,
     /// Sends the standing roles registered charters declare to their projects' homes (#5633).
     operations: Option<Arc<dyn ProjectOperations>>,
+    settled: Option<SettledPass>,
 }
 
 /// The private cache unbound declared roots fetch their sources into, under the daemon's state
@@ -196,6 +232,7 @@ impl ResourceManifestReconciler {
             follow_cache: None,
             fleet: None,
             operations: None,
+            settled: None,
         }
     }
 
@@ -365,7 +402,7 @@ impl ResourceManifestReconciler {
             }
         }
         let delegated = self.root.with_extension("charter-cache");
-        if let Err(error) = (crate::charter_delegation::BoundCharterReader { cache: &delegated, vcs: Some(vcs) }).retire_unused().await {
+        if let Err(error) = BoundCharterReader::new(&delegated, Some(vcs)).retire_unused().await {
             warn!(cache = %delegated.display(), %error, "delegated charter cache retention failed");
         }
     }
@@ -379,16 +416,35 @@ impl ResourceManifestReconciler {
             .await
             .map_err(|error| format!("read ManifestRoot: {error}"))?
             .ok_or_else(|| format!("read ManifestRoot: {} is not declared", self.root_name()))?;
-        let inputs = self.load_inputs().await;
-        let (revision, mut files) = match inputs {
+        let source = match self.locate_source().await {
+            Ok(source) => source,
+            Err(error) => {
+                self.publish_source_failure(&error).await?;
+                return Err(error);
+            }
+        };
+        let delegated_cache = self.root.with_extension("charter-cache");
+        if let Some(settled) = self.settled.take() {
+            let reader = BoundCharterReader::new(&delegated_cache, self.vcs.as_deref());
+            if settled.source == source && settled.root == root_resource && reader.all_stand(&settled.charters).await {
+                if let Some(positions) = self.records_since(&settled.positions).await? {
+                    let judged = (settled.report.clone(), settled.standing.clone());
+                    self.settled = Some(SettledPass { positions, ..settled });
+                    return Ok(judged);
+                }
+            }
+        }
+        // Taken before the records are read: a change during the pass is after them.
+        let mut positions = BTreeMap::new();
+        let mut followed = self.follow_records(&mut positions, ["Project", "FleetDesignation", "ImageLayer"]).await;
+        let (revision, mut files) = match self.load_inputs(&source).await {
             Ok(inputs) => inputs,
             Err(error) => {
                 self.publish_source_failure(&error).await?;
                 return Err(error);
             }
         };
-        let reader =
-            crate::charter_delegation::BoundCharterReader { cache: &self.root.with_extension("charter-cache"), vcs: self.vcs.as_deref() };
+        let reader = BoundCharterReader::new(&delegated_cache, self.vcs.as_deref());
         let mut standing = BTreeMap::new();
         let registered = match flotilla_charter::charter_store::source_read(crate::charter_delegation::expand_registered_charters(
             &files,
@@ -476,6 +532,12 @@ impl ResourceManifestReconciler {
         });
         let mut report = ManifestPassReport::default();
         let previous = root_resource.status.documents.clone();
+        let charters = reader.into_read();
+        let declared = files.iter().filter_map(|(_, parsed)| parsed.as_ref().ok()).flatten();
+        let declared = declared.filter_map(|document| document.get("kind").and_then(Value::as_str));
+        let removed = previous.keys().map(|key| key.kind.as_str());
+        let kinds: BTreeSet<_> = declared.chain(removed).filter_map(|kind| flotilla_store::canonical_resource_kind(kind).ok()).collect();
+        followed &= self.follow_records(&mut positions, kinds).await;
         let mut documents = BTreeMap::new();
         // Files this revision holds but that did not yield every document's identity: they may
         // still declare a document the root applied, so none of theirs is judged removed.
@@ -580,32 +642,96 @@ impl ResourceManifestReconciler {
         // and orphans are judged from the records it leaves.
         let pass = PassReport { revision, complete: true, documents, at: flotilla_resources::clock::now() };
         self.roots.record_pass(&self.default_namespace, &self.root_name(), pass).await?;
+        let wrote = report.created + report.updated + report.deleted > 0;
+        if followed && !wrote && report.errors.is_empty() && source.head.tells_changes() {
+            let recorded = self.roots.root(&self.default_namespace, &self.root_name()).await?;
+            // A root changed since this pass read it may ask for something the pass did not do.
+            if recorded.as_ref() == Some(&root_resource) {
+                self.settled = Some(SettledPass {
+                    root: root_resource,
+                    source,
+                    charters,
+                    positions,
+                    report: report.clone(),
+                    standing: standing.clone(),
+                });
+            }
+        }
         Ok((report, standing))
     }
 
-    async fn load_inputs(&self) -> Result<(String, Vec<LoadedManifestFile>), String> {
-        if let Some(binding) = &self.binding {
-            return self.read_source(binding, &self.root).await;
+    /// Adds to `positions` where each of `kinds` it does not hold stands now; whether each could be
+    /// told.
+    async fn follow_records(
+        &self,
+        positions: &mut BTreeMap<&'static str, LogPosition>,
+        kinds: impl IntoIterator<Item = &'static str>,
+    ) -> bool {
+        for kind in kinds {
+            if positions.contains_key(kind) {
+                continue;
+            }
+            match self.reads.log_position(kind).await {
+                Ok(position) => positions.insert(kind, position),
+                Err(error) => {
+                    debug!(%kind, %error, "a manifest kind's records cannot be followed; the next pass reads them again");
+                    return false;
+                }
+            };
         }
-        if let Some(revision) = &self.fixed_revision {
-            let root = self.root.clone();
-            let files = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || load_manifest_files(&root)))
-                .await
-                .map_err(|error| format!("manifest file loading task failed: {error}"))??;
-            return Ok((revision.clone(), files));
-        }
-        // Shim `clean-checkout-manifest-fallback`: an unbound declared root follows its `source`
-        // repository's branch itself (#4862), fetched into the daemon's private cache; its
-        // checkout names only the branch and the path below its top level, and its working tree
-        // and HEAD are never read. Retires when every declared manifest source has an explicit
-        // binding; a local directory stays available only as an explicit `local_directory` pin.
-        let followed = self.followed_source().await?;
-        let cache = self.follow_cache.as_deref().ok_or("manifest source cache unavailable")?;
-        self.read_source(&followed, cache).await
+        true
     }
 
-    async fn read_source(&self, source: &CharterSource, cache: &Path) -> Result<(String, Vec<LoadedManifestFile>), String> {
-        let snapshot = read_charter_source(source, cache, self.vcs.as_deref()).await?;
+    /// Where each kind of `positions` stands now, if none of its records changed since.
+    async fn records_since(
+        &self,
+        positions: &BTreeMap<&'static str, LogPosition>,
+    ) -> Result<Option<BTreeMap<&'static str, LogPosition>>, String> {
+        let mut reached = BTreeMap::new();
+        for (kind, position) in positions {
+            match self.reads.changed_since(kind, position).await.map_err(|error| error.to_string())? {
+                Since::Changed { changes, through } if changes.is_empty() => reached.insert(*kind, through),
+                Since::Changed { .. } | Since::Expired(_) => return Ok(None),
+            };
+        }
+        Ok(Some(reached))
+    }
+
+    /// Finds where the root's documents are read from, and where that stands now.
+    async fn locate_source(&self) -> Result<RootSource, String> {
+        let (source, cache) = if let Some(binding) = &self.binding {
+            (binding.clone(), self.root.clone())
+        } else if let Some(revision) = &self.fixed_revision {
+            let root = self.root.clone();
+            let listing = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || DirectoryListing::read(&root)))
+                .await
+                .map_err(|error| format!("manifest directory listing task failed: {error}"))??;
+            return Ok(RootSource { origin: RootOrigin::Unbound { revision: revision.clone() }, head: SourceHead::Directory(listing) });
+        } else {
+            // Shim `clean-checkout-manifest-fallback`: an unbound declared root follows its `source`
+            // repository's branch itself (#4862), fetched into the daemon's private cache; its
+            // checkout names only the branch and the path below its top level, and its working tree
+            // and HEAD are never read. Retires when every declared manifest source has an explicit
+            // binding; a local directory stays available only as an explicit `local_directory` pin.
+            let cache = self.follow_cache.clone().ok_or("manifest source cache unavailable")?;
+            (self.followed_source().await?, cache)
+        };
+        let head = source_head(&source, &cache, self.vcs.as_deref()).await?;
+        Ok(RootSource { origin: RootOrigin::Charter { source, cache }, head })
+    }
+
+    async fn load_inputs(&self, source: &RootSource) -> Result<(String, Vec<LoadedManifestFile>), String> {
+        let (charter, cache) = match &source.origin {
+            RootOrigin::Unbound { revision } => {
+                let root = self.root.clone();
+                let files = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || load_manifest_files(&root)))
+                    .await
+                    .map_err(|error| format!("manifest file loading task failed: {error}"))??;
+                return Ok((revision.clone(), files));
+            }
+            RootOrigin::Charter { source, cache } => (source, cache),
+        };
+        let snapshot = read_charter_at(charter, &source.head, cache, self.vcs.as_deref()).await?;
         let files = snapshot
             .files
             .into_iter()
@@ -900,8 +1026,8 @@ impl ResourceManifestReconciler {
             }
         }
         if live_hash == desired_hash {
-            let settled = baseline.as_deref() == Some(live_hash.as_str())
-                && labels.get(MANAGED_BY_LABEL).map(String::as_str) == Some(MANIFEST_MANAGED_BY_VALUE)
+            let stamped = || {
+                labels.get(MANAGED_BY_LABEL).map(String::as_str) == Some(MANIFEST_MANAGED_BY_VALUE)
                 && annotations.get(MANIFEST_SOURCE_ANNOTATION).map(String::as_str) == Some(self.source.as_str())
                 && annotations.get(MANIFEST_PATH_ANNOTATION).map(String::as_str) == Some(path.to_string_lossy().as_ref())
                 && annotations.contains_key(MANIFEST_REVISION_ANNOTATION)
@@ -919,7 +1045,14 @@ impl ResourceManifestReconciler {
                 && ((self.binding.is_none()
                     && document["metadata"]["annotations"].get(crate::charter_delegation::CHARTER_REVISION).is_none())
                     || annotations.get(MANIFEST_REVISION_ANNOTATION).map(String::as_str) == Some(revision))
-                && annotations.get(MANIFEST_RECONCILER_ROOT_ANNOTATION).map(String::as_str) == Some(self.root_name().as_str());
+                && annotations.get(MANIFEST_RECONCILER_ROOT_ANNOTATION).map(String::as_str) == Some(self.root_name().as_str())
+            };
+            let settled = baseline.as_deref() == Some(live_hash.as_str())
+                && match self.reads.stamps(&identity.kind).map_err(|error| format!("{identity}: {error}"))? {
+                    Stamps::Kept => stamped(),
+                    // The root's baseline record alone says this home applied it.
+                    Stamps::Dropped => self.held_here(identity).await?,
+                };
             if settled {
                 report.unchanged += 1;
             } else {
@@ -976,6 +1109,13 @@ impl ResourceManifestReconciler {
         self.clear_warnings(identity);
         let actual_hash = self.stored_spec_hash(identity).await?;
         Ok(document_state(DocumentPhase::Applied, None, Some(actual_hash.clone()), Some(desired_hash), Some(actual_hash), previous))
+    }
+
+    /// Whether the record `identity` reads as is this home's own, not another home's copy.
+    async fn held_here(&self, identity: &ObjectIdentity) -> Result<bool, String> {
+        let read = self.reads.get_including_replicas(&identity.namespace, &identity.kind, &identity.name).await;
+        let read = read.map_err(|error| format!("{identity}: {error}"))?;
+        Ok(!string_map(&read.value, "annotations")?.contains_key(ORIGIN_ROOT_ANNOTATION))
     }
 
     fn clear_warnings(&mut self, identity: &ObjectIdentity) {
@@ -1277,7 +1417,7 @@ mod tests {
     use flotilla_discovery_testkit::FakeDiscoveryProviders;
     use flotilla_paths::path_context::ExecutionEnvironmentPath;
     use flotilla_protocol::HostName;
-    use flotilla_provider_runtime::ProcessCommandRunner;
+    use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, ProcessCommandRunner};
     use flotilla_read_surface::ResourceReads;
     use flotilla_resources::{
         FleetDesignation, FulfilmentCostClass, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, WorkflowTemplate,
@@ -1581,7 +1721,7 @@ mod tests {
     /// Requests `action` for `key` on the root, as `flotilla manifest` does; returns its token.
     async fn set_resolution(home: &EngineReads, key: DocumentKey, action: ResolutionAction) -> String {
         let root = test_root(home).await;
-        roots(home).request_resolution(NAMESPACE, &root.metadata.name, &key, action, "test").await.expect("set resolution")
+        roots(home).request_resolution(NAMESPACE, &root.metadata.name, &key, action).await.expect("set resolution")
     }
 
     /// Suspends `key` on the root, or resumes it, as `flotilla manifest` does.
@@ -2184,7 +2324,7 @@ mod tests {
         assert_eq!(root.charter_refusal(), None);
         assert_eq!(root.status.documents.keys().collect::<Vec<_>>(), [&key("sync-me")]);
 
-        let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync, "operator").await.expect("request");
+        let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync).await.expect("request");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("sync pass").updated, 1);
         assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "manifest-2");
         let root = roots.root(NAMESPACE, &name).await.expect("read").expect("root");
@@ -2237,6 +2377,179 @@ mod tests {
             .expect("live edit");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("drift pass").drifted, 1);
         assert!(forges.get(NAMESPACE, "lab").await.expect("forge").spec.hosts.contains("live.example"), "drift is left untouched");
+    }
+
+    /// A manifest directory holding documents of each kind a fleet's charter declares, two of them
+    /// repositories, written to `dir`; the kinds, one a document.
+    fn write_charter_of_every_kind(dir: &Path) -> Vec<&'static str> {
+        let repository = |remote: &str| {
+            let spec = flotilla_resources::RepositorySpec::remote(remote).expect("repository");
+            let document = serde_json::json!({
+                "apiVersion": "flotilla.work/v1", "kind": "Repository", "metadata": { "name": spec.key() }, "spec": spec,
+            });
+            (spec.key(), document.to_string())
+        };
+        let (alpha, alpha_document) = repository("https://github.com/example/alpha");
+        let (_, beta_document) = repository("https://github.com/example/beta");
+        let document = |kind: &str, name: &str, spec: &str| {
+            format!("apiVersion: flotilla.work/v1\nkind: {kind}\nmetadata: {{ name: {name} }}\nspec: {spec}\n")
+        };
+        let credential = "{ consumer: { adapter: gh }, source: { kind: file, path: /tokens/gh }, lifecycle: static }";
+        let forge = "{ forge_id: lab, kind: forgejo, hosts: [lab.example], https_url: 'https://lab.example', git_ssh_host: lab.example }";
+        let designation = format!("{{ fleet: a, project: alpha, homes: [{}] }}", "a".repeat(64));
+        let project = format!("{{ display_name: Alpha, default_workflow_ref: work, repositories: [{{ repo: {alpha} }}] }}");
+        let files = [
+            ("credential.yaml", "CredentialSpec", document("CredentialSpec", "gh", credential)),
+            ("grant.yaml", "CredentialGrant", document("CredentialGrant", "gh", "{ selector: { projects: [alpha] }, credentials: [gh] }")),
+            ("crew.yaml", "CrewDefaults", document("CrewDefaults", "fleet", "{ skills: {} }")),
+            ("the-fleet.yaml", "FleetDesignation", document("FleetDesignation", FLEET_DESIGNATION_NAME, &designation)),
+            ("forge.yaml", "Forge", document("Forge", "lab", forge)),
+            ("project.yaml", "Project", document("Project", "alpha", &project)),
+            ("alpha.json", "Repository", alpha_document),
+            ("beta.json", "Repository", beta_document),
+        ];
+        files
+            .map(|(file, kind, document)| {
+                write(&dir.join(file), &document);
+                kind
+            })
+            .to_vec()
+    }
+
+    // Behaviour: once applied, no document of any kind a charter declares is applied again
+    // while the directory stands, by this reconciler or the next daemon's, and nothing is logged.
+    #[tokio::test]
+    async fn an_unchanged_directory_of_every_kind_settles() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kinds = write_charter_of_every_kind(dir.path());
+        let backend = EngineReads::open(HOME);
+        let reconciler =
+            || ResourceManifestReconciler::new(backend.reads.clone(), roots(&backend), Default::default(), NAMESPACE, dir.path());
+        let mut first = reconciler();
+        let applied = first.reconcile_once_for_test().await.expect("first pass");
+        assert_eq!((applied.created, applied.errors.len()), (kinds.len(), 0), "{applied:?}");
+        let mut positions = Vec::new();
+        for kind in &kinds {
+            positions.push((*kind, backend.reads.log_position(kind).await.expect("position")));
+        }
+
+        for mut again in [first, reconciler()] {
+            for _ in 0..2 {
+                let report = again.reconcile_once_for_test().await.expect("later pass");
+                assert_eq!(report, ManifestPassReport { unchanged: kinds.len(), ..Default::default() });
+            }
+        }
+
+        for (kind, position) in positions {
+            let since = backend.reads.changed_since(kind, &position).await.expect("changes");
+            assert!(matches!(&since, Since::Changed { changes, .. } if changes.is_empty()), "{kind}: {since:?}");
+        }
+    }
+
+    /// Runs Git, keeping each command's arguments.
+    #[derive(Default)]
+    struct KeptCommands(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl CommandRunner for KeptCommands {
+        async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+            self.0.lock().expect("commands").push(args.join(" "));
+            ProcessCommandRunner.run(cmd, args, cwd, label).await
+        }
+        async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+            self.0.lock().expect("commands").push(args.join(" "));
+            ProcessCommandRunner.run_output(cmd, args, cwd, label).await
+        }
+        async fn run_to_file(&self, cmd: &str, args: &[&str], cwd: &Path, destination: &Path) -> Result<(), String> {
+            self.0.lock().expect("commands").push(args.join(" "));
+            ProcessCommandRunner.run_to_file(cmd, args, cwd, destination).await
+        }
+        async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+            ProcessCommandRunner.exists(cmd, args).await
+        }
+    }
+
+    // Behaviour: once a charter's branch has settled, a pass over the same commit and the
+    // same records fetches the branch and reads none of its files; a new commit is read and applied.
+    #[tokio::test]
+    async fn a_settled_branch_is_not_read_again() {
+        let repo = committed_manifest_repo();
+        git(repo.path(), &["branch", "-M", "main"]);
+        let cache = tempfile::tempdir().expect("charter cache");
+        let backend = EngineReads::open(HOME);
+        let runner = Arc::new(KeptCommands::default());
+        let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("git", "/usr/bin/git"));
+        let root = ExecutionEnvironmentPath::new(repo.path());
+        let vcs = GitVcsFactory.probe(&bag, &ConfigStore::with_base(repo.path()), &root, runner.clone()).await.expect("Git");
+        let mut reconciler =
+            ResourceManifestReconciler::new(backend.reads.clone(), roots(&backend), Default::default(), NAMESPACE, cache.path())
+                .with_vcs(vcs)
+                .with_binding(Some(CharterSource::Repository {
+                    repo: repo.path().to_string_lossy().into_owned().into(),
+                    branch: "main".into(),
+                    path: Default::default(),
+                }));
+        let mut pass = async || {
+            runner.0.lock().expect("commands").clear();
+            let report = reconciler.reconcile_once_for_test().await.expect("pass");
+            let commands = std::mem::take(&mut *runner.0.lock().expect("commands"));
+            let ran = |name: &str| commands.iter().any(|command| command.split(' ').any(|word| word == name));
+            (report.created + report.updated, report.unchanged, ran("fetch"), ran("ls-tree"))
+        };
+
+        assert_eq!(pass().await, (1, 0, true, true));
+        // The pass before wrote the record, so this one reads everything once more.
+        assert_eq!(pass().await, (0, 1, true, true));
+        assert_eq!(pass().await, (0, 1, true, false));
+        assert_eq!(pass().await, (0, 1, true, false));
+
+        write(&repo.path().join("policy.yaml"), &manifest("versioned", "next"));
+        git(repo.path(), &["commit", "-am", "next"]);
+        assert_eq!(pass().await, (1, 0, true, true));
+        assert_eq!(backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("policy").spec.pool, "next");
+    }
+
+    // Behaviour: a directory that has settled is still followed: an edit of a file's
+    // contents that leaves its size, a live edit of a record it declares, and an operator's request
+    // each reach the next pass.
+    #[tokio::test]
+    async fn a_settled_directory_still_applies_each_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("policy.yaml");
+        let backend = EngineReads::open(HOME);
+        let live = backend.listed::<FulfilmentKind>();
+        let mut reconciler =
+            ResourceManifestReconciler::new(backend.reads.clone(), roots(&backend), Default::default(), NAMESPACE, dir.path());
+        // A file written this moment may be written again unseen, so a pass over it never settles.
+        let put = |pool: &str| {
+            write(&path, &manifest("followed", pool));
+            let written = std::fs::File::options().write(true).open(&path).expect("manifest");
+            written.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)).expect("an old time");
+        };
+        let settle = async |reconciler: &mut ResourceManifestReconciler| {
+            for _ in 0..3 {
+                reconciler.reconcile_once_for_test().await.expect("settling pass");
+            }
+            assert_eq!(reconciler.reconcile_once_for_test().await.expect("settled pass").unchanged, 1);
+        };
+
+        put("one");
+        settle(&mut reconciler).await;
+        put("two");
+        assert_eq!(reconciler.reconcile_once_for_test().await.expect("edited file").updated, 1);
+        assert_eq!(live.get(NAMESPACE, "followed").await.expect("policy").spec.pool, "two");
+
+        settle(&mut reconciler).await;
+        let held = live.get(NAMESPACE, "followed").await.expect("policy");
+        let edited = InputMeta::from(&held.metadata);
+        live.update(NAMESPACE, &edited, &held.metadata.resource_version, kind_spec("live")).await.expect("live edit");
+        for _ in 0..3 {
+            assert_eq!(reconciler.reconcile_once_for_test().await.expect("edited record").drifted, 1);
+        }
+
+        set_resolution(&backend, key("followed"), ResolutionAction::Sync).await;
+        assert_eq!(reconciler.reconcile_once_for_test().await.expect("requested sync").updated, 1);
+        assert_eq!(live.get(NAMESPACE, "followed").await.expect("policy").spec.pool, "two");
     }
 
     #[tokio::test]

@@ -68,7 +68,7 @@ pub enum Caller {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
     /// The harness, as session logs name it.
-    pub harness: &'static str,
+    pub harness: String,
     pub id: String,
 }
 
@@ -78,7 +78,7 @@ impl Conversation {
     /// `threadId`.
     fn of_call(params: &Map<String, Value>) -> Option<Self> {
         let id = meta(params, "sessionId").or_else(|| meta(params, "threadId"))?;
-        Some(Self { harness: "codex", id: id.to_owned() })
+        Some(Self { harness: "codex".to_owned(), id: id.to_owned() })
     }
 }
 
@@ -247,7 +247,7 @@ impl<V: Verbs + 'static> Server<V> {
             Caller::User => {
                 format!(
                     "Each tool but `{}` is a flotilla verb; a call runs it with what the user of this host may do, \
-                     recorded as your own session when your harness names your conversation, else as the user.",
+                     recorded as your own session when your harness names your conversation, else as the user's.",
                     tables::TOOL
                 )
             }

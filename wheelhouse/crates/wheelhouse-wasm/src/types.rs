@@ -293,8 +293,6 @@ pub struct SidebarNode {
     pub stale: bool,
     /// Its subject has a URL: copy-subject-url of its entity copies it.
     pub has_url: bool,
-    /// Its subject is a failed convoy: dismiss-convoy of its entity abandons it.
-    pub dismissible: bool,
     /// How the crew it presents ended, or that it failed, as its row says it.
     pub outcome: Option<String>,
     /// Why the crew it presents failed, on one line.
@@ -335,7 +333,6 @@ impl From<&NodeContent> for SidebarNode {
             collapsed: n.collapsed,
             stale: n.stale,
             has_url: n.has_url,
-            dismissible: n.dismissible,
             outcome: n.outcome.map(|outcome| outcome.label().to_owned()),
             why: n.why.clone(),
             close: n.close.map(Into::into),
@@ -702,6 +699,11 @@ pub enum Effect {
         workspace_id: String,
         name: String,
     },
+    /// Open the Kept Workspace again, and show it.
+    ReopenWorkspace {
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+    },
     /// Close the workspace, keeping its layout when `kept`.
     CloseWorkspace {
         #[serde(rename = "workspaceId")]
@@ -732,13 +734,6 @@ pub enum Effect {
     RunCommand {
         argv: Vec<String>,
     },
-    /// Run the fleet's verb on the entity, then complete the request.
-    InvokeVerb {
-        request: u64,
-        entity: Entity,
-        verb: String,
-        reason: String,
-    },
     /// Say it where the person sees it.
     Say {
         text: String,
@@ -762,7 +757,8 @@ impl From<&HostEffect> for Effect {
                 cwd: cwd.clone(),
                 kept_workspace_id: kept.map(|id| id.to_string()),
             },
-            HostEffect::OpenWorkspace { workspace, name } => {
+            HostEffect::ReopenWorkspace { workspace } => Self::ReopenWorkspace { workspace_id: workspace.to_string() },
+            HostEffect::OpenWorkspace { workspace, name, .. } => {
                 Self::OpenWorkspace { workspace_id: workspace.to_string(), name: name.clone() }
             }
             HostEffect::CloseWorkspace { workspace, kept } => Self::CloseWorkspace { workspace_id: workspace.to_string(), kept: *kept },
@@ -774,9 +770,6 @@ impl From<&HostEffect> for Effect {
             HostEffect::OpenUrl { url } => Self::OpenUrl { url: url.clone() },
             HostEffect::CopyUrl { url } => Self::CopyUrl { url: url.clone() },
             HostEffect::RunCommand { argv } => Self::RunCommand { argv: argv.clone() },
-            HostEffect::InvokeVerb { request_id, entity, verb, reason } => {
-                Self::InvokeVerb { request: *request_id, entity: entity.into(), verb: verb.clone(), reason: reason.clone() }
-            }
             HostEffect::Say { text } => Self::Say { text: text.clone() },
             HostEffect::ReadOutcome { request_id, entity } => Self::ReadOutcome { request: *request_id, entity: entity.into() },
         }

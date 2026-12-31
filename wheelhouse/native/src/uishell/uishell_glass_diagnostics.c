@@ -55,7 +55,7 @@ uishell_glass_draw(RD_WindowState *ws)
   {
     Rng2F32 bg = r2f32p(menu->rect.x0 + menu->visual_margin.x, menu->rect.y0 + menu->visual_margin.y,
                         menu->rect.x1 - menu->visual_margin.x, menu->rect.y1 - menu->visual_margin.y);
-    Rng2F32 fill_rect = pad_2f32(bg, 1.f);
+    Rng2F32 fill_rect = pad_2f32(bg, 0.5f/Max(1.f, wm_window_facts(ws->os)->backing_scale));
     for(R_PassNode *p = ws->draw_bucket->passes.first; p != 0; p = p->next)
     {
       if(p->v.kind == R_PassKind_Blur)

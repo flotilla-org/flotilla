@@ -303,6 +303,7 @@ impl Daytona {
             vendor: Some(VendorState { state: v.state.into(), reason: v.error_reason, tags: v.labels }),
             mounts: None,
             devices: vec![],
+            disk: None,
         })
     }
     /// A route on the region's toolbox.

@@ -3,7 +3,7 @@
 //! verbs as buttons and forms.
 use super::*;
 use crate::tables::{nonnull, table_and_grid, WheelhouseTable};
-use wheelhouse_tables::{inbox, Acting, Acts, FieldKind, KEY_INBOX};
+use wheelhouse_tables::{inbox, Act, Acting, Acts, Button, FieldKind, KEY_INBOX};
 
 /// Text of several lines.
 pub const WHEELHOUSE_FIELD_TEXT: u32 = 0;
@@ -32,7 +32,7 @@ pub struct WheelhouseActField {
     pub options_len: usize,
 }
 
-/// A verb of the selected row, or of what it is about.
+/// A verb of a row, or of what it is about.
 #[repr(C)]
 pub struct WheelhouseAct {
     pub verb: Text,
@@ -42,6 +42,8 @@ pub struct WheelhouseAct {
     pub confirm: Text,
     /// Why it can't run on this row; empty when it can.
     pub unavailable: Text,
+    /// 1 when it destroys something.
+    pub destructive: u32,
     pub fields: *const WheelhouseActField,
     pub fields_len: usize,
 }
@@ -89,12 +91,12 @@ pub(crate) struct ActViews {
 }
 
 impl ActViews {
-    fn fill(&mut self, from: &Acts) {
+    pub(crate) fn fill(&mut self, acts: &[Act], buttons: &[Button]) {
         self.options.clear();
         self.fields.clear();
         self.acts.clear();
         self.buttons.clear();
-        let fields = || from.acts.iter().flat_map(|act| &act.fields);
+        let fields = || acts.iter().flat_map(|act| &act.fields);
         self.options.extend(fields().flat_map(|field| &field.options).map(|option| Text::borrowed(option)));
         // The vectors are whole before anything points into them.
         let mut at = 0;
@@ -117,7 +119,7 @@ impl ActViews {
             });
         }
         let mut at = 0;
-        for act in &from.acts {
+        for act in acts {
             let fields = &self.fields[at..at + act.fields.len()];
             at += fields.len();
             self.acts.push(WheelhouseAct {
@@ -126,11 +128,12 @@ impl ActViews {
                 help: Text::borrowed(&act.help),
                 confirm: Text::borrowed(&act.confirm),
                 unavailable: Text::borrowed(&act.unavailable),
+                destructive: act.destructive.into(),
                 fields: nonnull(fields),
                 fields_len: fields.len(),
             });
         }
-        let buttons = from.buttons.iter();
+        let buttons = buttons.iter();
         self.buttons.extend(buttons.map(|button| WheelhouseActButton {
             label: Text::borrowed(&button.label),
             takes_text: button.text.is_some() as u32,
@@ -138,6 +141,10 @@ impl ActViews {
             asks: button.asks as u32,
             act: button.act,
         }));
+    }
+
+    pub(crate) fn acts(&self) -> &[WheelhouseAct] {
+        &self.acts
     }
 
     /// What was filled from `from`, the last one run standing as `acting` (stands).
@@ -216,7 +223,7 @@ pub unsafe extern "C" fn wheelhouse_table_acts(table: *mut WheelhouseTable, out:
     }
     let stands = stands(t.table.acting(grid));
     let acts = t.table.acts();
-    t.acts.fill(acts);
+    t.acts.fill(&acts.acts, &acts.buttons);
     let acts = t.acts.view(acts, stands);
     // SAFETY: the caller's contract.
     unsafe { out.write(acts) };
@@ -301,7 +308,7 @@ pub unsafe extern "C" fn wheelhouse_table_message(
     let Some((address, acts)) = t.table.message() else {
         return 0;
     };
-    t.message.fill(acts);
+    t.message.fill(&acts.acts, &acts.buttons);
     let view = t.message.view(acts, stands);
     let address = Text::borrowed(address);
     // SAFETY: the caller's contract.
@@ -377,7 +384,7 @@ pub unsafe extern "C" fn wheelhouse_has_inbox(kind: Text, id: Text) -> u32 {
     inbox::has_one(kind, id) as u32
 }
 
-/// Whose inbox entity's is, the address wheelhouse_inbox_link takes. Free it
+/// Whose inbox entity's is, by address. Free it
 /// with wheelhouse_string_free; NULL, with error_out set, while its tables
 /// don't say.
 #[no_mangle]
@@ -394,12 +401,4 @@ pub unsafe extern "C" fn wheelhouse_inbox_participant(
         })
     };
     participant.map_or(ptr::null_mut(), string)
-}
-
-/// The table link of the inbox of the participant at address, or of whoever
-/// is reading when empty. Free it with wheelhouse_string_free.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_inbox_link(address: Text) -> *mut c_char {
-    // SAFETY: the caller's contract.
-    unsafe { address.borrow() }.map_or(ptr::null_mut(), |address| string(inbox::link(address)))
 }

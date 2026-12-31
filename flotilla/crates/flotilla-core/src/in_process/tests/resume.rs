@@ -56,7 +56,7 @@ async fn resume_stages_credentials_before_message_and_retries_failure() {
     // Native Message attribution is separate from its unframed body.
     assert_eq!(records[0].spec.body, "continue");
     // The engine addresses a principal no charter declares as the operator role (#3513).
-    assert_eq!(records[0].spec.sender, "principal:operator");
+    assert_eq!(records[0].spec.sender, "person:operator");
 }
 
 /// The runtime's time plus an offset the test only ever moves forward.
@@ -371,7 +371,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
 }
 
 // #3145: information after a claim neither stages credentials nor changes the
-// completion, even if no terminal session remains intact. Explicit reopen does.
+// completion. Once no terminal session is left to take it up it is refused, saying why (#5986).
 #[tokio::test(start_paused = true)]
 async fn claimed_resume_delivers_information_without_reopening() {
     let (daemon, resources, probe) = resume_staging_fixture().await;
@@ -391,26 +391,22 @@ async fn claimed_resume_delivers_information_without_reopening() {
     let launch = terminals.record("resume-staging-session").name;
     terminals.ready(&launch, "resume-staging-pool-session", &Default::default());
     terminals.failed(&launch, "pool lost the session");
-    daemon.convoy_resume_internal("flotilla", &probe.convoy, "duplicate reminder", None, None, ResumeIntent::Reminder).await.unwrap();
+    let late = daemon.convoy_resume_internal("flotilla", &probe.convoy, "late reminder", None, None, ResumeIntent::Reminder).await;
+    let refused = late.expect_err("no session is left to take it up").to_string();
+    assert!(refused.contains("can take no more work") && refused.contains("pool lost the session"), "{refused}");
     assert_eq!(held(&lifecycles, &probe.convoy), claimed);
+    assert_eq!(resources.listed::<flotilla_resources::Message>().local("flotilla").await.unwrap().len(), 1, "nothing is sent");
 }
 
 // #3145: the command reports information-only delivery without a lifecycle
-// mutation; --reopen records the principal and time through the existing audit.
+// mutation; --reopen reopens the work.
 #[tokio::test(start_paused = true)]
 async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
     use flotilla_daemon_api::daemon::DaemonHandle;
-    use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, PrincipalRef};
+    use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, DaemonEvent};
     let (daemon, _resources, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
-    let caller = CommandCaller {
-        principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
-    };
+    let caller = CommandCaller { by: flotilla_protocol::By::NotKnown, ..Default::default() };
     let mut events = daemon.subscribe();
     for reopen in [false, true] {
         let id = daemon

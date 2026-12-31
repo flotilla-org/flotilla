@@ -20,11 +20,11 @@ use cleat_protocol::{
     message::{ClientMessage, DaemonMessage},
     packet::{
         Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
-        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, OpenChannel, PacketFrame, PacketSubscribeRequest,
-        RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
-        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_HELLO,
-        MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
-        MSG_SESSION_VIEWPORT,
+        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, ObservationEvent, OpenChannel, PacketFrame,
+        PacketSubscribeRequest, RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, SessionObservation, CHANNEL_CONTROL,
+        MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_SNAPSHOT,
+        MSG_CONTROL_ERROR, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER,
+        MSG_SESSION_RESIZE, MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
     },
     protocol::{AttachmentIdentity, ChildExit, Frame, RecordingState, SeatState},
     provider::{DirtyState, TerminalInputEvent, TerminalMouseEventKind, TerminalRenderUpdate},
@@ -2830,6 +2830,12 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
 
         if let Some((session_id, should_keep_session_dir)) = exited_session.take() {
             cleanup_exited_session(&layout, &session_id, should_keep_session_dir);
+            if let Some(hosted) = sessions.get(&session_id) {
+                for client in packet_clients.iter_mut().filter(|client| client.observations) {
+                    client.tell_exit(hosted)?;
+                    client.told_exits.remove(&session_id);
+                }
+            }
             broadcast_directory_remove(&session_id, &mut packet_clients)?;
             let exit = sessions.remove(&session_id).and_then(|hosted| hosted.actor.observation().exit());
             close_exited_session_channels(&session_id, exit, &mut packet_clients);
@@ -3292,6 +3298,80 @@ fn matching_activity_sessions(
     activity_sessions
 }
 
+/// While output runs on, how often an observing client hears of a newer output time.
+const OBSERVED_OUTPUT_EVERY: Duration = Duration::from_secs(5);
+
+struct KnownObservation {
+    generation: u64,
+    sent: SessionObservation,
+    sent_at: Instant,
+}
+
+/// Tell an observing client what changed in the sessions it selects.
+fn service_observations(
+    layout: &RuntimeLayout,
+    sessions: &HashMap<String, HostedSession>,
+    client: &mut PacketClient,
+) -> Result<(), String> {
+    let stable_ms =
+        client.screen_activity_stable_ms.unwrap_or(crate::screen_activity::JSON_SCREEN_ACTIVITY_STABLE_AFTER.as_millis() as u64);
+    let mut selected = matching_activity_sessions(sessions, &client.selectors, stable_ms);
+    client.told_exits.retain(|id| sessions.contains_key(id));
+    // A session kept after its program ended: a client that connected since has yet to hear.
+    for session in selected.extract_if(.., |session| sessions[&session.session_id].exit_finalized) {
+        client.tell_exit(&sessions[&session.session_id])?;
+    }
+    let Some(admitted) = client.admit_activity(layout, &selected) else { return Ok(()) };
+    if let Err(message) = admitted {
+        client.observations = false;
+        client.known_observations.clear();
+        client.activity_output_leases.clear();
+        return client.send(DaemonMessage::ChannelError(ControlError { channel: CHANNEL_CONTROL, message }));
+    }
+    client.known_observations.retain(|id, _| selected.iter().any(|session| session.session_id == *id));
+    for session in selected {
+        let tracker = sessions[&session.session_id].actor.program_status_tracker();
+        let generation = tracker.map_or(0, |tracker| tracker.generation());
+        let output_changed_at_unix_ms = tracker.and_then(|tracker| tracker.output_changed_at());
+        let known = client.known_observations.get_mut(&session.session_id);
+        let output_due = known.as_ref().is_some_and(|known| {
+            known.sent.output_changed_at_unix_ms != output_changed_at_unix_ms && known.sent_at.elapsed() >= OBSERVED_OUTPUT_EVERY
+        });
+        if !output_due
+            && known.as_ref().is_some_and(|known| {
+                known.generation == generation && known.sent.activity == session.activity && known.sent.tags == session.tags
+            })
+        {
+            continue;
+        }
+        let (program_status, program_reported) =
+            tracker.and_then(|tracker| tracker.snapshot_since(None)).map(|(_, records, reported)| (records, reported)).unwrap_or_default();
+        let observation = SessionObservation {
+            session_id: session.session_id.clone(),
+            tags: session.tags,
+            activity: session.activity,
+            stable_since_unix_ms: session.stable_since_unix_ms,
+            output_changed_at_unix_ms,
+            program_status,
+            program_reported,
+            recognizer: tracker.and_then(|tracker| tracker.recognizer()),
+        };
+        if let Some(known) = known.filter(|_| !output_due) {
+            // Roles that only moved on the screen, or times.
+            let SessionObservation { stable_since_unix_ms, output_changed_at_unix_ms, .. } = known.sent;
+            if known.sent == (SessionObservation { stable_since_unix_ms, output_changed_at_unix_ms, ..observation.clone() }) {
+                known.generation = generation;
+                continue;
+            }
+        }
+        client
+            .known_observations
+            .insert(session.session_id, KnownObservation { generation, sent: observation.clone(), sent_at: Instant::now() });
+        client.send(DaemonMessage::Observation(ObservationEvent::Observed(observation)))?;
+    }
+    Ok(())
+}
+
 fn service_activity_subscriptions(
     layout: &RuntimeLayout,
     sessions: &HashMap<String, HostedSession>,
@@ -3324,6 +3404,10 @@ fn service_activity_subscriptions(
         }
         for frame in status_frames {
             client.enqueue_frame(&frame)?;
+        }
+        if client.observations {
+            service_observations(layout, sessions, client)?;
+            continue;
         }
         if client.program_status {
             let selected = matching_activity_sessions(sessions, &client.selectors, 500);
@@ -3949,6 +4033,29 @@ impl PendingHttpHandshake {
     }
 }
 
+/// Start a guarded clear of exactly `draft`; its answer goes out once the actor has decided.
+fn begin_composer_clear(
+    hosted: &mut HostedSession,
+    stream: &mut SessionStream,
+    draft: &str,
+    controller_idle_ms: u64,
+    marker_name: Option<String>,
+    keeping: crate::host::actor::DraftKeeping,
+) -> Result<(), String> {
+    let (selector, keys) = match crate::host::submission::composer_clear(draft) {
+        Ok(clear) => clear,
+        Err(error) => return http_uds::write_json(stream, StatusCode::BAD_REQUEST, &error).map_err(|e| e.to_string()),
+    };
+    let pending_stream = stream.try_clone().map_err(|err| format!("clone clear response: {err}"))?;
+    let preconditions = crate::host::actor::SendPreconditions {
+        controller_idle: Some(Duration::from_millis(controller_idle_ms)),
+        selector: Some(selector),
+    };
+    let result = hosted.actor.begin_clear_draft(draft, keys, preconditions, marker_name, keeping)?;
+    hosted.pending_sends.push(PendingSend { stream: pending_stream, result });
+    Ok(())
+}
+
 fn handle_http_request(
     stream: &mut SessionStream,
     request: &http_uds::HttpRequest,
@@ -4266,6 +4373,7 @@ fn handle_http_request(
             directory.sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
             let activity = subscribe
                 .screen_activity_stable_ms
+                .filter(|_| !subscribe.observations)
                 .map(|stable_threshold_ms| activity_snapshot_for_sessions(state.sessions, &selectors, stable_threshold_ms));
             let output_context = output_context.expect("validated packet output context");
             let observed: Vec<_> = activity.iter().flat_map(|activity| &activity.sessions).map(|session| &*session.session_id).collect();
@@ -4294,6 +4402,7 @@ fn handle_http_request(
             client.program_status = subscribe.program_status || subscribe.recognizer_roles;
             client.recognizer_roles = subscribe.recognizer_roles;
             client.views = subscribe.views && advertised_hello().version >= cleat_protocol::packet::VIEWS_PROTOCOL_VERSION;
+            client.observations = subscribe.observations;
             client.activity_output_leases = activity_output_leases;
             client.enqueue_control(
                 MSG_CONTROL_HELLO,
@@ -4643,20 +4752,28 @@ fn handle_http_request(
                     return Ok(());
                 }
                 http_uds::InputRequest::GuardedClear { draft, controller_idle_ms, marker_name } => {
-                    let (selector, keys) = match crate::host::submission::composer_clear(&draft) {
-                        Ok(clear) => clear,
-                        Err(error) => return http_uds::write_json(stream, StatusCode::BAD_REQUEST, &error).map_err(|e| e.to_string()),
-                    };
-                    let pending_stream = stream.try_clone().map_err(|err| format!("clone clear response: {err}"))?;
-                    let result = hosted.actor.begin_send(
-                        keys,
-                        crate::host::actor::SendMode::Type { enter: false },
-                        crate::host::actor::SendPreconditions {
-                            controller_idle: Some(Duration::from_millis(controller_idle_ms)),
-                            selector: Some(selector),
-                        },
+                    return begin_composer_clear(
+                        hosted,
+                        stream,
+                        &draft,
+                        controller_idle_ms,
                         marker_name,
-                    )?;
+                        crate::host::actor::DraftKeeping::Drop,
+                    );
+                }
+                http_uds::InputRequest::SetDraftAside { draft, controller_idle_ms, marker_name } => {
+                    return begin_composer_clear(
+                        hosted,
+                        stream,
+                        &draft,
+                        controller_idle_ms,
+                        marker_name,
+                        crate::host::actor::DraftKeeping::SetAside,
+                    );
+                }
+                http_uds::InputRequest::RestoreDrafts { controller_idle_ms } => {
+                    let pending_stream = stream.try_clone().map_err(|err| format!("clone restore response: {err}"))?;
+                    let result = hosted.actor.begin_restore_drafts(Duration::from_millis(controller_idle_ms))?;
                     hosted.pending_sends.push(PendingSend { stream: pending_stream, result });
                     return Ok(());
                 }
@@ -5210,6 +5327,10 @@ struct PacketClient {
     /// Opted in to views (protocol 16): channels open with a default view and
     /// may open more.
     views: bool,
+    observations: bool,
+    known_observations: HashMap<String, KnownObservation>,
+    /// Sessions still held whose program this observing client knows has ended.
+    told_exits: HashSet<String>,
     recognizer_roles: bool,
     known_roles: HashMap<String, Vec<cleat_protocol::recognizer::Role>>,
     program_status: bool,
@@ -5351,6 +5472,17 @@ impl PacketSessionChannel {
 }
 
 impl PacketClient {
+    /// Tell an observing client, once, that a session's program ended.
+    fn tell_exit(&mut self, hosted: &HostedSession) -> Result<(), String> {
+        let session_id = &hosted.metadata.id;
+        let Some(exit) = hosted.actor.observation().exit() else { return Ok(()) };
+        let selected = self.selectors.iter().all(|selector| hosted.metadata.tags.contains(selector));
+        if !selected || !self.told_exits.insert(session_id.clone()) {
+            return Ok(());
+        }
+        self.send(DaemonMessage::Observation(ObservationEvent::Exited { session_id: session_id.clone(), exit_code: exit.code() }))
+    }
+
     fn new(
         id: u64,
         stream: SessionStream,
@@ -5380,6 +5512,9 @@ impl PacketClient {
             line,
             virtual_placements: false,
             views: false,
+            observations: false,
+            known_observations: HashMap::new(),
+            told_exits: HashSet::new(),
             recognizer_roles: false,
             known_roles: HashMap::new(),
             program_status: false,
@@ -5449,6 +5584,7 @@ impl PacketClient {
             program_status: self.program_status,
             virtual_placements: self.virtual_placements,
             views: self.views,
+            observations: self.observations,
             selectors: self.selectors.clone(),
             screen_activity_stable_ms: self.screen_activity_stable_ms,
         }

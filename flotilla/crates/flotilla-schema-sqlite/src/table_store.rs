@@ -13,7 +13,7 @@ use std::{
 };
 
 use flotilla_schema::{
-    held_code, Cause, Cell, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, CreatedAt, Effect, Event, Hash, Identity, KindCode,
+    held_code, By, Cause, Cell, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, CreatedAt, Effect, Event, Hash, Identity, KindCode,
     KindRegistry, Row, Rows, Timestamp, Value, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN,
 };
 use rusqlite::{
@@ -1303,7 +1303,7 @@ impl Ctx<'_> {
                 Ok(ChangeItem { record: Identity { kind, name, home }, revision })
             })
             .collect::<Result<_, StoreError>>()?;
-        Ok(Some(ChangeHeader { home: home.to_owned(), seq, writer, at: Timestamp(at), items }))
+        Ok(Some(ChangeHeader { home: home.to_owned(), seq, writer, at: Timestamp(at), items, by: By::Nobody }))
     }
 
     /// The change of resource `id`'s newest entry: why it is as it is.
@@ -1429,6 +1429,7 @@ impl Ctx<'_> {
             rows,
             cause: None,
             created_at: None,
+            made_by: By::Nobody,
             entries: Vec::new(),
             receipts: Vec::new(),
             unread,

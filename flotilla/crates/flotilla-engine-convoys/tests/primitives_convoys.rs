@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flotilla_engine_convoys::convoys::Convoys;
 use flotilla_engine_store::stream::Service;
-use flotilla_protocol::{PrincipalRef, RepositoryKey};
+use flotilla_protocol::RepositoryKey;
 use flotilla_resources::convoy::{admission::AdmissionDocument, ConvoyRepositorySpec, WorkflowSnapshot};
 use flotilla_schema::{Address, Timestamp};
 use flotilla_state_machines::{
@@ -24,7 +24,6 @@ fn address(text: &str) -> Address {
 fn request() -> ConvoyRequest {
     ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
@@ -186,18 +185,13 @@ fn each_standing_generation_is_its_own_launch(tc: hegel::TestCase) {
                     Timestamp(3),
                 )
                 .expect("keep");
-            convoys.apply("standing", Deliver { disposition: "merged".into() }, Timestamp(4)).expect("deliver");
+            convoys.apply("standing", Deliver { disposition: "merged".into(), uncovered: None }, Timestamp(4)).expect("deliver");
         } else {
             convoys.world(|world| world.authority.put(&Ref::new("operator"), true));
             convoys
                 .apply(
                     "standing",
-                    Abandon {
-                        by: Some(SeatName::new("operator", "")),
-                        cause: AbandonCause::Operator,
-                        reason: "next generation".into(),
-                        authority: Ref::new("operator"),
-                    },
+                    Abandon { cause: AbandonCause::Operator, reason: "next generation".into(), authority: Ref::new("operator") },
                     Timestamp(4),
                 )
                 .expect("abandon");
@@ -245,7 +239,7 @@ fn admitted_before_roles_and_branches_were_stored(role: &str, repository: &str, 
         role: role.into(),
         standing: None,
         naming: None,
-        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() }),
+        dispatching_principal_ref: None,
         continuation: None,
         inputs: Default::default(),
         repositories: vec![ConvoyRepositorySpec {

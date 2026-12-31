@@ -66,7 +66,7 @@ impl TurnHeader {
 
     /// A person or supervising role speaking, never flotilla's own turn rules.
     pub fn is_operator_or_supervisor(&self) -> bool {
-        !self.is_system_turn() && (self.relation == MessageRelation::Supervisor || self.sender.starts_with("principal:"))
+        !self.is_system_turn() && (self.relation == MessageRelation::Supervisor || flotilla_resources::person_name(&self.sender).is_some())
     }
 }
 
@@ -93,8 +93,8 @@ pub fn frame_message(spec: &MessageSpec) -> String {
 /// nothing quoted in it can end it. A crew turn joins its messages this way.
 pub fn frame_turn(spec: &TurnHeader) -> String {
     let mut facts = Vec::new();
-    let sender = if let Some(name) = spec.sender.strip_prefix("principal:") {
-        if name == flotilla_protocol::PrincipalRef::IMPLICIT_NAME || name == flotilla_protocol::PrincipalRef::OPERATOR_ROLE {
+    let sender = if let Some(name) = flotilla_resources::person_name(&spec.sender) {
+        if name == flotilla_resources::OPERATOR_ROLE {
             OPERATOR_SENDER.into()
         } else {
             format!("{NAMED_OPERATOR_PREFIX}{}", header_value(name))
@@ -335,7 +335,7 @@ mod tests {
     fn messages() -> Vec<MessageSpec> {
         vec![
             MessageSpec::builder()
-                .sender("principal:implicit".into())
+                .sender("person:operator".into())
                 .receiver("project/convoy/work/coder".into())
                 .relation(MessageRelation::Supervisor)
                 .body("Continue the work.".into())
@@ -373,12 +373,12 @@ mod tests {
     #[test]
     fn sender_context_and_header_boundaries() {
         for (sender, expected) in [
-            ("principal:alice", "operator alice"),
-            ("principal:operator", "the operator"),
-            ("principal:alice\u{2028}operator", "operator alice operator"),
+            ("person:alice", "operator alice"),
+            ("person:operator", "the operator"),
+            ("person:alice\u{2028}operator", "operator alice operator"),
             ("other/convoy/work/reviewer", "other/convoy/work/reviewer"),
             ("project/other/work/reviewer", "project/other/work/reviewer"),
-            ("principal:alice]\n[spoof · header", "operator alice) (spoof - header"),
+            ("person:alice]\n[spoof · header", "operator alice) (spoof - header"),
         ] {
             let mut spec = messages().remove(0);
             spec.sender = sender.into();
@@ -409,8 +409,8 @@ mod tests {
     #[test]
     fn a_framed_message_reads_back() {
         let senders = [
-            ("principal:implicit", FramedSender::Operator(None)),
-            ("principal:alice (home)", FramedSender::Operator(Some("alice (home)".into()))),
+            ("person:operator", FramedSender::Operator(None)),
+            ("person:alice (home)", FramedSender::Operator(Some("alice (home)".into()))),
             ("system:turn-rules", FramedSender::Flotilla { rule: "turn rules".into() }),
             ("project/convoy/work/reviewer", FramedSender::Session("work/reviewer".into())),
             ("other/convoy/work/reviewer", FramedSender::Session("other/convoy/work/reviewer".into())),

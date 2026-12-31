@@ -27,6 +27,7 @@ use flotilla_protocol::{result_set::CleatEndpoint, ConfiguredResourceLimits, Lif
 pub use crate::clone_records::launched;
 use crate::{
     launch_observations::{Observations, Observed},
+    permission_asks::PermissionAsks,
     ScreenObstruction, Selector, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TerminalBrief, TerminalOccupancy,
 };
 
@@ -298,6 +299,8 @@ pub struct TerminalObservation {
     pub occupancy: TerminalOccupancy,
     /// Why its crew cannot reach this daemon, when it cannot (#3618).
     pub daemon_unreachable: Option<String>,
+    /// The permission prompts open there, as the harness's hooks tell of them (#6005).
+    pub asks: PermissionAsks,
 }
 
 impl TerminalObservation {

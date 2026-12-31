@@ -40,6 +40,10 @@ pub type WakeFn = Arc<dyn Fn() + Send + Sync + 'static>;
 /// it may carry input that its sender was told is sent.
 const LAST_WRITE: Duration = Duration::from_secs(1);
 
+/// How long a screen is unchanged before an observing client hears that it is stable: as
+/// long as `cleat list` waits.
+const OBSERVED_STABLE_MS: u64 = 1000;
+
 /// What is at the other end, and how messages get there.
 enum Peer {
     Stream(Box<dyn Open>),
@@ -126,7 +130,26 @@ impl Connection {
     /// Open a connection that lists the sessions with every tag in
     /// `selectors`, and keep it open until [`Self::shutdown`].
     pub fn open(opener: Box<dyn Open>, selectors: Vec<String>, wake: WakeFn) -> Arc<Self> {
-        let connection = Arc::new(Self::new(Client::new(opener.retry()), Peer::Stream(opener), selectors, wake));
+        Self::open_with(opener, PacketSubscribeRequest { selectors, virtual_placements: true, views: true, ..Default::default() }, wake)
+    }
+
+    /// As [`Self::open`], and hear what the daemon sees of those sessions, attached or not
+    /// ([`Client::observations`]). An older daemon is asked for what it can say of them.
+    pub fn open_observing(opener: Box<dyn Open>, selectors: Vec<String>, wake: WakeFn) -> Arc<Self> {
+        let subscribe = PacketSubscribeRequest {
+            selectors,
+            virtual_placements: true,
+            views: true,
+            observations: true,
+            program_status: true,
+            recognizer_roles: true,
+            screen_activity_stable_ms: Some(OBSERVED_STABLE_MS),
+        };
+        Self::open_with(opener, subscribe, wake)
+    }
+
+    fn open_with(opener: Box<dyn Open>, subscribe: PacketSubscribeRequest, wake: WakeFn) -> Arc<Self> {
+        let connection = Arc::new(Self::new(Client::new(opener.retry()), Peer::Stream(opener), subscribe, wake));
         let reading = Arc::clone(&connection);
         let reader = std::thread::Builder::new()
             .name("cleat-daemon-io".into())
@@ -142,10 +165,10 @@ impl Connection {
         let mut client = Client::new(Retry::UntilFailure);
         client.connected(Duration::ZERO, Connected { directory, warning: None, views: true });
         client.take_changed();
-        Arc::new(Self::new(client, Peer::Joined(host), Vec::new(), wake))
+        Arc::new(Self::new(client, Peer::Joined(host), PacketSubscribeRequest::default(), wake))
     }
 
-    fn new(client: Client, peer: Peer, selectors: Vec<String>, wake: WakeFn) -> Self {
+    fn new(client: Client, peer: Peer, subscribe: PacketSubscribeRequest, wake: WakeFn) -> Self {
         Self {
             state: Mutex::new(State {
                 client,
@@ -158,7 +181,7 @@ impl Connection {
                 stream: 0,
             }),
             peer,
-            subscribe: PacketSubscribeRequest { selectors, virtual_placements: true, views: true, ..Default::default() },
+            subscribe,
             started: Instant::now(),
             wake,
             changed: Condvar::new(),

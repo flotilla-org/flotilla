@@ -108,7 +108,7 @@ async fn contract(roots: &dyn ManifestRoots) {
     assert_eq!(root.status.stalled.as_ref().expect("stall").evidence, "fetch failed");
 
     // A resolution is requested under a token, claimed once, and settled by the pass that ran it.
-    let token = roots.request_resolution(NS, ROOT, &b, ResolutionAction::Sync, "operator").await.expect("request");
+    let token = roots.request_resolution(NS, ROOT, &b, ResolutionAction::Sync).await.expect("request");
     let root = roots.root(NS, ROOT).await.expect("read").expect("root");
     assert_eq!(root.spec.resolutions[&b].token, token);
     assert!(roots.claim_resolution(NS, ROOT, &b, &token).await.expect("claim"), "the request is claimed");

@@ -15,9 +15,8 @@ enum
   UIShell_HoverCardInlineFallbackHeightEM = 8,
   UIShell_HoverCardPinnedMinimumHeightEM = 4,
   UIShell_HoverCardPinnedGapPT = 8,
-  // A detail's actions: slot 0 (primary), slot 1 (copy URL) and slot 2
-  // (dismiss a failed convoy).
-  UIShell_HoverCardActionCount = 3,
+  // A detail's actions: slot 0 (primary) and slot 1 (copy URL).
+  UIShell_HoverCardActionCount = 2,
 };
 StaticAssert(UIShell_HoverCardNearGapPT > UIShell_HoverCardCorridorPaddingPT, hover_card_scan_gap);
 
@@ -788,7 +787,6 @@ uishell_sidebar_card_action_glyph(String8 intent)
 {
   if(str8_match(intent, str8_lit("copy-url"), 0)) { return str8_lit("⧉"); }
   if(str8_match(intent, str8_lit("open-url"), 0)) { return str8_lit("↗"); }
-  if(str8_match(intent, str8_lit("dismiss-convoy"), 0)) { return str8_lit("⊘"); }
   if(str8_match(intent, str8_lit("materialize-workspace"), 0)) { return str8_lit("+"); }
   return str8_lit("→");
 }
@@ -961,7 +959,7 @@ uishell_sidebar_card_lift(UI_Key seed, Rng2F32 rect, F32 radius)
     UI_Box *clip;
     UI_Parent(ui_state->root) UI_FixedX(strip.x0-origin.x) UI_FixedY(strip.y0-origin.y)
     UI_PrefWidth(ui_px(dim_2f32(strip).x, 1)) UI_PrefHeight(ui_px(dim_2f32(strip).y, 1))
-    { clip = ui_build_box_from_key(UI_BoxFlag_Clip, ui_key_from_stringf(seed, "lift_%I64u", i)); }
+    { clip = ui_build_box_from_key(UI_BoxFlag_Clip|UI_BoxFlag_ClipToRect, ui_key_from_stringf(seed, "lift_%I64u", i)); }
     UI_Parent(clip) UI_FixedX(rect.x0-strip.x0) UI_FixedY(rect.y0-strip.y0) UI_CornerRadius(radius)
     UI_PrefWidth(ui_px(dim_2f32(rect).x, 1)) UI_PrefHeight(ui_px(dim_2f32(rect).y, 1))
     { ui_build_box_from_key(UI_BoxFlag_DrawDropShadow, ui_key_zero()); }
@@ -1207,6 +1205,8 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
       if(cap) UI_Parent(root) { outline = uishell_sidebar_card_outline_begin(key); }
       if(cap) UI_Parent(root)
       { cap_action = uishell_sidebar_card_cap(state, card, index, card->rect, window, card->rect.p0, radius, reveal, live); }
+      // What is behind the header is blurred too.
+      if(cap) { ui_box_from_key(card->cap.key)->first->flags |= UI_BoxFlag_DrawBackgroundBlur; }
       UI_ScrollRegionParams params = ui_scroll_region_params(r2f32p(8, 8, width-8, height-8), UI_ScrollAxisPolicy_Off, UI_ScrollAxisPolicy_Auto);
       params.content_dim_px = v2f32(width-16, content_height);
       UI_ScrollRegion region = ui_scroll_region_layout(params);

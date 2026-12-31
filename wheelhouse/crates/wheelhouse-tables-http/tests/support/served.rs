@@ -6,11 +6,11 @@ use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use binnacle_core::{Action, Axis, Edge, Effect, Grid, Key, Viewport};
-use binnacle_described::{Row, Schema, Wire};
+use binnacle_described::{encoded, Row, Schema, Wire};
 use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::json;
-use wheelhouse_tables::{inbox, Link, Metrics};
+use wheelhouse_tables::{Link, Metrics};
 use wheelhouse_tables_http::{ServedLink, ServedTable};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
@@ -213,9 +213,15 @@ pub fn crewed(inbox: FakeTable, hands: Vec<Row>) -> Running {
     fake.heartbeat(Duration::from_secs(3600)).route("POST", "/verbs/ship.hail", hail).start().expect("the fake starts")
 }
 
+/// The link of the inbox of the participant at `address`.
+pub fn inbox_link(address: &str) -> String {
+    let scope = format!("to == {}", json!(address));
+    format!("flotilla:/tables/inbox?namespace=flotilla&rows=list&tab=state%3AWaiting%3Awaiting&scope={}", encoded(&scope))
+}
+
 pub fn inbox_of(fake: &Running, name: &str) -> Host {
     let endpoint = Endpoint::Tcp(fake.url().unwrap());
-    let link = Link::subscribed(&inbox::link(&format!("fleet:f/ship:s/hand:{name}")), "person:me").unwrap();
+    let link = Link::subscribed(&inbox_link(&format!("fleet:f/ship:s/hand:{name}")), "person:me").unwrap();
     Host::open_link(&ServedLink { endpoint, link })
 }
 

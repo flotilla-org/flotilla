@@ -12,7 +12,7 @@ use std::{
 
 use flotilla_schema::{
     engine::{Entry, EntryLog, History, Logged, StateRecord, What, Written},
-    Cause, ColumnDef, ColumnType, Event, KindCode, RecordName, Value,
+    By, Cause, ColumnDef, ColumnType, Event, KindCode, RecordName, Value,
 };
 
 use crate::{
@@ -225,13 +225,17 @@ impl Read<'_> {
             };
         };
         let state = &self.view().state;
-        let (mut held, mut at, mut marked) = (None, created, false);
+        let (mut held, mut at, mut marked, mut made_by) = (None, created, false, By::Nobody);
         let mut lost = false;
         self.entries_between(record, created, position, |event| {
             if lost {
                 return Ok(());
             }
             at = event.home_seq;
+            if at == created {
+                let missing = || StoreError::MissingChange { home: event.home.clone(), seq: event.change };
+                made_by = event.made_by(&*self.view().change(&event.home, event.change)?.ok_or_else(missing)?);
+            }
             match state.schema.lowering.move_rows(held.take(), &event) {
                 Ok(lowered) => {
                     held = lowered.map(|Lowered { rows, unread }| {
@@ -247,7 +251,7 @@ impl Read<'_> {
         let Some(mut rows) = held.filter(|_| !lost) else { return Ok(None) };
         rows.sort();
         let (kind, name) = (record.kind, record.name.to_owned());
-        let record = StateRecord { kind, name, position: at, created: None, why: None, rows, unread: false };
+        let record = StateRecord { kind, name, position: at, created: None, made_by, why: None, rows, unread: false };
         rebuilt(Some(state.schema.pack(Held { record, marked, extras: RecordExtras::default() })))
     }
 }

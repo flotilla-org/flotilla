@@ -345,7 +345,7 @@ async fn materialize(store: &Store, digest: &str, unpack: Unpack) -> Result<Arti
     let disk = |error: io::Error| {
         let message = match error.kind() {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
-                let free = crate::store::free_space(store.root()).map_or("unknown".into(), |free| free.to_string());
+                let free = crate::disk::free_space(store.root()).map_or("unknown".into(), |free| free.to_string());
                 format!("{error}; {free} bytes free on the filesystem of the store at {}", store.root().display())
             }
             _ => error.to_string(),
@@ -366,7 +366,9 @@ async fn materialize(store: &Store, digest: &str, unpack: Unpack) -> Result<Arti
             let (source, into) = (blob.clone(), staging.clone());
             let unpacked = tokio::task::spawn_blocking(move || -> io::Result<()> {
                 let reader = io::BufReader::with_capacity(256 * 1024, std::fs::File::open(source)?);
-                unpack_archive(reader, unpack == Unpack::TarGz, &into)?;
+                let room = crate::disk::Room::at(&into);
+                unpack_archive(room.metered(reader), unpack == Unpack::TarGz, &into)?;
+                room.keep();
                 read_only(&into)?;
                 // Every unpacked byte is durable before the entry appears.
                 sync_filesystem(&into)

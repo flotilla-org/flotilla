@@ -29,14 +29,12 @@ fn test_config(dir: std::path::PathBuf) -> Arc<ConfigStore> {
 
 fn convoy_spec(workflow_ref: &str, role: &str) -> ConvoySpec {
     ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: role.to_string(),
         generation: 1,
         workflow_ref: workflow_ref.to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: Vec::new(),

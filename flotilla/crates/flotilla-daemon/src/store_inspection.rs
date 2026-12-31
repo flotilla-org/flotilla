@@ -198,7 +198,11 @@ pub(crate) fn time(at: Timestamp) -> Json {
 fn why(kinds: &KindRegistry, change: &ChangeHeader) -> Json {
     let items: Vec<Json> =
         change.items.iter().map(|item| json!({"record": named(kinds, &item.record), "revision": item.revision})).collect();
-    json!({"writer": change.writer, "at": time(change.at), "items": items})
+    let mut why = json!({"writer": change.writer, "at": time(change.at), "items": items});
+    if !change.by.is_nobody() {
+        why["by"] = json!(change.by);
+    }
+    why
 }
 
 fn record_json(set: &TableSet, kinds: &KindRegistry, snapshot: &Snapshot) -> Json {
@@ -211,6 +215,9 @@ fn record_json(set: &TableSet, kinds: &KindRegistry, snapshot: &Snapshot) -> Jso
     });
     if let Some(created) = snapshot.created_at {
         record["created_at"] = json!(created.to_datetime().to_rfc3339());
+    }
+    if !snapshot.made_by.is_nobody() {
+        record["made_by"] = json!(snapshot.made_by);
     }
     if snapshot.unread {
         record["unread"] = json!(true);

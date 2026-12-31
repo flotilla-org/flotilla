@@ -53,7 +53,6 @@ fn lifetime(owner: &str) -> Duty {
 fn request(promises: &[(u32, PromiseSource)]) -> ConvoyRequest {
     ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
@@ -96,8 +95,16 @@ fn apply(
     home: &mut Home<Convoy>,
     edge: impl Into<flotilla_state_machines::machines::convoy::ConvoyEdge>,
 ) -> Result<(), WriteError<Convoy>> {
+    apply_in(home, edge, &world())
+}
+
+fn apply_in(
+    home: &mut Home<Convoy>,
+    edge: impl Into<flotilla_state_machines::machines::convoy::ConvoyEdge>,
+    world: &MemoryConvoyWorld,
+) -> Result<(), WriteError<Convoy>> {
     let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
-    home.apply(&launch, edge, &world(), at()).map(drop)
+    home.apply(&launch, edge, world, at()).map(drop)
 }
 
 fn refused(refusal: ConvoyRefusal) -> Result<(), WriteError<Convoy>> {
@@ -117,7 +124,7 @@ fn retract(id: u32, by: &str, authority: Authority) -> Retract {
 }
 
 fn merged() -> Deliver {
-    Deliver { disposition: "merged".into() }
+    Deliver { disposition: "merged".into(), uncovered: None }
 }
 
 fn verdict(id: u32, authority: Authority) -> Keep {
@@ -132,7 +139,7 @@ fn the_declaration_is_valid() {
 
 // State and edge codes are stable: renames never change them. Every label
 // until Retired carries the retired duties; Delivered also carries its
-// disposition, and Abandoned its cause and reason. Retired has room for the cause.
+// disposition, and Abandoned its cause and reason. Retired keeps the cause.
 // Codes kept from the earlier machine stay (`ke`, `rt`, `de`, `ab`).
 #[test]
 fn codes_are_pinned() {
@@ -447,16 +454,33 @@ fn deliver_waits_for_promises_then_duties() {
     assert_eq!(apply(&mut home, submit(0, "coder", YES)), refused(ConvoyRefusal::NotOpen));
 }
 
+// A landing waits for every message its claims do not cover, naming them, and unread is not
+// covered. One ended by hand waits for none.
+#[test]
+fn a_landing_waits_for_the_messages_no_claim_covers() {
+    let landing = || Deliver { uncovered: Some(Ref::new("uncovered")), ..merged() };
+    let kept = || {
+        let mut home = convoy(request(&[(0, PromiseSource::Template)]));
+        apply(&mut home, verdict(0, Authority::Operator)).expect("kept");
+        home
+    };
+    let mut home = kept();
+    assert_eq!(apply(&mut home, landing()), refused(ConvoyRefusal::UncoveredUnread));
+    let mut read = world();
+    let untaken = BTreeSet::from(["message:m".to_owned()]);
+    read.uncovered.put(&Ref::new("uncovered"), untaken.clone());
+    assert_eq!(apply_in(&mut home, landing(), &read), refused(ConvoyRefusal::WorkUncovered(untaken)));
+    read.uncovered.put(&Ref::new("uncovered"), BTreeSet::new());
+    apply_in(&mut home, landing(), &read).expect("landed");
+    apply(&mut kept(), merged()).expect("ended by hand");
+}
+
 // Abandon is an authorised decision with a cause and a reason, kept beside the work.
 #[test]
 fn abandon_is_an_authorised_decision() {
     let mut home = convoy(request(&[(0, PromiseSource::Template)]));
-    let abandon = |reason: &str, authority: &str| Abandon {
-        by: Some(seat("lead")),
-        cause: AbandonCause::Failed,
-        reason: reason.into(),
-        authority: Ref::new(authority),
-    };
+    let abandon =
+        |reason: &str, authority: &str| Abandon { cause: AbandonCause::Failed, reason: reason.into(), authority: Ref::new(authority) };
     assert_eq!(apply(&mut home, abandon("vessel failed", NO)), refused(ConvoyRefusal::Unauthorised));
     assert_eq!(apply(&mut home, abandon("", YES)), refused(ConvoyRefusal::Unauthorised));
     apply(&mut home, abandon("vessel failed", YES)).expect("abandoned");
@@ -488,6 +512,21 @@ fn an_ended_convoy_retires_once_nothing_holds_it() {
     assert_eq!(apply(&mut home, merged()), refused(ConvoyRefusal::NotOpen));
 }
 
+// Behaviour: a convoy that failed is told of from its record alone once it has retired.
+#[test]
+fn a_retired_convoy_keeps_why_it_was_abandoned() {
+    let mut home = convoy(request(&[(0, PromiseSource::Template)]));
+    let mut world = world();
+    world.holds.put(&Ref::new("free"), BTreeSet::new());
+    let abandon = Abandon { cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new(YES) };
+    apply(&mut home, abandon).expect("abandoned");
+    let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
+    home.apply(&launch, Retire { holds: Ref::new("free") }, &world, at()).expect("retired");
+    let retired = home.newest_launch("c", None).expect("the log reads").expect("exists");
+    assert_eq!(retired.state(), &ConvoyState::Retired { cause: Some(AbandonCause::Failed) });
+    assert_eq!(retired.state().cause(), Some(AbandonCause::Failed));
+}
+
 // An abandoned convoy's submitted promise still resolves by the world (#3108
 // ruling 1): a rejection returns it to Pending and evidence of its current
 // submission keeps it, the convoy staying Abandoned. No crew or supervisor
@@ -498,7 +537,7 @@ fn an_abandoned_convoys_submission_resolves_by_the_world_alone() {
     let mut home = convoy(request(&[(0, PromiseSource::Template), (1, PromiseSource::Template)]));
     apply(&mut home, submit(0, "coder", YES)).expect("submitted");
     apply(&mut home, submit(1, "coder", YES)).expect("submitted");
-    let abandon = Abandon { by: Some(seat("lead")), cause: AbandonCause::Operator, reason: "stop".into(), authority: Ref::new(YES) };
+    let abandon = Abandon { cause: AbandonCause::Operator, reason: "stop".into(), authority: Ref::new(YES) };
     apply(&mut home, abandon).expect("abandoned");
     // Refused edges write nothing, so each is tried on the convoy itself.
     let decides_nothing = |home: &mut Home<Convoy>| {
@@ -538,7 +577,7 @@ fn an_abandoned_convoys_submission_resolves_by_the_world_alone() {
 fn an_operator_decides_an_abandoned_convoys_promises() {
     let mut home = convoy(request(&[(0, PromiseSource::Template), (1, PromiseSource::Template)]));
     apply(&mut home, submit(0, "coder", YES)).expect("submitted");
-    let abandon = Abandon { by: Some(seat("lead")), cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new(YES) };
+    let abandon = Abandon { cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new(YES) };
     apply(&mut home, abandon).expect("abandoned");
     apply(&mut home, retract(0, "operator", Authority::Operator)).expect("the submitted promise retracted");
     apply(&mut home, verdict(1, Authority::Operator)).expect("the pending promise kept");
@@ -576,13 +615,8 @@ fn a_seat_fails_once_with_a_reason() {
 fn subjects_link_unlink_and_relink() {
     let mut home = convoy(request(&[(0, PromiseSource::Template)]));
     let change = address("change");
-    let link = |source: LinkSource, authority: &str| Link {
-        subject: address("change"),
-        source,
-        by: Some(seat("lead")),
-        authority: Ref::new(authority),
-    };
-    let unlink = |authority: &str| Unlink { subject: address("change"), by: Some(seat("lead")), authority: Ref::new(authority) };
+    let link = |source: LinkSource, authority: &str| Link { subject: address("change"), source, authority: Ref::new(authority) };
+    let unlink = |authority: &str| Unlink { subject: address("change"), authority: Ref::new(authority) };
     assert_eq!(apply(&mut home, link(LinkSource::Claim, NO)), refused(ConvoyRefusal::Unauthorised));
     assert_eq!(apply(&mut home, unlink(YES)), refused(ConvoyRefusal::UnknownSubject));
     apply(&mut home, link(LinkSource::Claim, YES)).expect("linked");
@@ -603,7 +637,7 @@ fn subjects_link_unlink_and_relink() {
 #[test]
 fn a_convoy_is_renamed_in_place() {
     let title = |home: &Home<Convoy>| home.newest_launch("c", None).expect("the log reads").expect("exists").spec().title.clone();
-    let rename = |to: &str, authority: &str| Rename { title: to.into(), by: Some(seat("lead")), authority: Ref::new(authority) };
+    let rename = |to: &str, authority: &str| Rename { title: to.into(), authority: Ref::new(authority) };
     let mut home = convoy(ConvoyRequest { title: Some("First".into()), ..request(&[(0, PromiseSource::Template)]) });
     assert_eq!(title(&home), Some(Text::from("First")));
     assert_eq!(apply(&mut home, rename("Second", NO)), refused(ConvoyRefusal::Unauthorised));
@@ -611,7 +645,7 @@ fn a_convoy_is_renamed_in_place() {
     assert_eq!(title(&home), Some(Text::from("Second")));
     apply(&mut home, rename("", YES)).expect("untitled");
     assert_eq!(title(&home), None);
-    let abandon = Abandon { by: Some(seat("lead")), cause: AbandonCause::Failed, reason: "done".into(), authority: Ref::new(YES) };
+    let abandon = Abandon { cause: AbandonCause::Failed, reason: "done".into(), authority: Ref::new(YES) };
     apply(&mut home, abandon).expect("abandoned");
     apply(&mut home, rename("Ended", YES)).expect("an ended convoy is renamed");
     let launch = home.newest_launch("c", None).expect("the log reads").expect("exists");
@@ -684,8 +718,7 @@ fn a_relaunch_counts_each_seats_launch_and_clears_its_verdict() {
     assert_eq!(spec.seat(&seat("lead")).expect("seat").1.replacements, 0, "only the named seats are relaunched");
     assert_eq!(apply(&mut home, relaunch(&["nobody"], None)), refused(ConvoyRefusal::UnknownSeat));
     assert_eq!(apply(&mut home, relaunch(&["coder", "coder"], None)), refused(ConvoyRefusal::SeatExists));
-    apply(&mut home, Abandon { by: Some(seat("lead")), cause: AbandonCause::Operator, reason: "stop".into(), authority: Ref::new(YES) })
-        .expect("abandoned");
+    apply(&mut home, Abandon { cause: AbandonCause::Operator, reason: "stop".into(), authority: Ref::new(YES) }).expect("abandoned");
     assert_eq!(apply(&mut home, relaunch(&["coder"], None)), refused(ConvoyRefusal::NotOpen));
 }
 

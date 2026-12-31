@@ -385,6 +385,7 @@ impl Archil {
             mounts: None,
             image_user,
             devices: vec![],
+            disk: None,
         }
     }
 }

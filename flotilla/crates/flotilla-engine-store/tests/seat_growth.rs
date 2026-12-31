@@ -37,7 +37,6 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
             name,
             ConvoyRequest {
                 wanted: None,
-                started_by: None,
                 title: None,
                 branches: Vec::new(),
                 role: String::new(),
@@ -109,9 +108,9 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
     let fail = FailSeat { seat: child.clone(), reason: "crashed".into(), by: by.clone(), authority: authority.clone() };
     home.apply(name, fail, &world, Timestamp(5)).unwrap();
     let change: Address = "project:change".parse().unwrap();
-    let link = || Link { subject: change.clone(), source: LinkSource::Claim, by: Some(by.clone()), authority: authority.clone() };
+    let link = || Link { subject: change.clone(), source: LinkSource::Claim, authority: authority.clone() };
     home.apply(name, link(), &world, Timestamp(5)).unwrap();
-    home.apply(name, Unlink { subject: change.clone(), by: Some(by.clone()), authority: authority.clone() }, &world, Timestamp(5)).unwrap();
+    home.apply(name, Unlink { subject: change.clone(), authority: authority.clone() }, &world, Timestamp(5)).unwrap();
     home.apply(name, link(), &world, Timestamp(5)).unwrap();
     let held = home.get(name).unwrap().unwrap();
     assert_eq!(held.spec().seats.len(), 3);

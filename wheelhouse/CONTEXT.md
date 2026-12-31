@@ -203,6 +203,10 @@ _Avoid_: Window config, wheelhouse_records
 A **Workspace** the user closed but chose to keep. It keeps its **Workspace ID** and **Workspace Overlay**, and activating its subject again reopens it rather than creating a new Workspace.
 _Avoid_: Detached workspace, archived workspace
 
+**Workspace Variable**:
+A named, typed value the **Views** of a **Workspace** share. One View sets it when a person chooses something there; others show it or are narrowed by it. Its name and what sets it are saved with the workspace; what it holds is **Presentation State**.
+_Avoid_: selection, binding, filter
+
 **Workspace Home**:
 Where a local (subjectless) **Workspace** lives in the sidebar: a local group, or a project, which wins over the group. A Workspace whose group is gone lives in the default group. A **Workspace** with a **Workspace Subject** lives where its subject is placed, and has no home.
 _Avoid_: lives_in, lives_with, parent group
@@ -296,7 +300,7 @@ A named, partial bundle of settings for how things look, never for what is shown
 _Avoid_: Preset, mode, View; profile for a whole **Named Presentation**
 
 **Item Action**:
-An action on an item. It comes from the item's kind (open, close, detach) or from its **Item Source**'s verbs, and has a role: primary (click or Enter), secondary (`⋯` or right-click) or inline (pills and buttons). An **Item View** chooses where to show them; it never defines its own. Every item's primary action is Open, into its **Best Workspace**; "open as its own workspace" and "open in split" are secondary. A source's verb that opens the item is that Open, not a second action. `item_actions` in the Core (#974).
+An action on an item. It comes from the item itself (open, open in split, its link, remove) or from its **Item Source**'s verbs, in the source's words, and has a role: primary (click or Enter), secondary (`⋯` or right-click) or inline (pills and buttons). An **Item View** chooses where to show them; it never defines its own. Every item's primary action is Open, into its **Best Workspace**; "open as its own workspace" and "open in split" are secondary. A source's verb that opens the item is that Open, not a second action. `item_actions` in the Core (#974).
 _Avoid_: Row action, intent (for the concept)
 
 **Best Workspace**:

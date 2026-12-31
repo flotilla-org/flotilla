@@ -54,7 +54,7 @@ Scope { name: "user", inherits: None, settings: &[
     amount("row_padding", 0.0, 0.0, 1.0).label("Row Padding").about("Extra height for the sidebar's and menus' rows, in ems. Terminals, tables and code keep their own density."),
     amount("section_padding", 0.0, 0.0, 2.0).label("Section Padding").about("Extra space around a page and the sidebar's groups, in ems."),
     amount("small_controls", 0.5, 0.0, 1.0).label("Small Controls").about("How strongly the sidebar's small buttons, such as + and ⋯, show while the pointer is elsewhere. 0 hides them until it is there."),
-    amount("inactive_panel_dim", 0.55, 0.0, 0.8).label("Inactive Panel Dim").about("Fades panels other than the keyboard-focused one toward the background, as a subtractive focus cue. 0 disables."),
+    amount("inactive_panel_dim", 0.3, 0.0, 0.8).label("Inactive Panel Dim").about("Fades panels other than the one with the keyboard toward their own background. 0 disables."),
     amount("panel_gap", 0.0, 0.0, 1.0).label("Panel Gap").about("Space between adjacent panels, in ems. 0 = flush (panels share a single seam); a larger value separates them as cards."),
     amount("panel_border_px", 1.0, 0.0, 4.0).label("Panel Border").about("Thickness of panel frame borders, in pixels (rounded down to whole pixels; values below 1 hide the borders)."),
     amount("tab_gap", 0.4, 0.0, 1.0).label("Tab Gap").about("Space between adjacent tabs, in ems. 0 = flush; larger values expose the tab bar background between tabs."),

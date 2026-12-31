@@ -292,7 +292,7 @@ async fn visible_environments_includes_direct_and_provisioned_environments_with_
         )
         .expect("register provisioned environment");
 
-    let visible = manager.visible_environments().await;
+    let visible = manager.visible_environments(&|_| EnvironmentStatus::Stopped);
     let ids: Vec<_> = visible
         .iter()
         .map(|environment| match environment {
@@ -335,7 +335,7 @@ async fn visible_environments_includes_direct_and_provisioned_environments_with_
             assert_eq!(id, &provisioned_environment_id);
             assert_eq!(display_name.as_deref(), Some("container-dev"));
             assert_eq!(image, &ImageId::new("mock:image"));
-            assert_eq!(status, &EnvironmentStatus::Running);
+            assert_eq!(status, &EnvironmentStatus::Stopped);
         }
         other => panic!("expected provisioned environment, got {other:?}"),
     }

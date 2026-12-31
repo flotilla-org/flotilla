@@ -78,7 +78,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
             &feta_host_id,
             &host.metadata.resource_version,
             &HostStatus {
-                description: Some(feta.local_host_description().await),
+                description: Some(feta.local_host_summary().await),
                 heartbeat_at: Some(reported_at),
                 daemon_generation: Some("feta-generation".to_string()),
                 ready: true,
@@ -415,7 +415,7 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
     );
     // feta's Host as its seed and heartbeat write it: its display name is its host name, which
     // kiwi names feta's rows by.
-    let description = feta.local_host_description().await;
+    let description = feta.local_host_summary().await;
     let feta_host_id = description.environment_id.host_id().expect("feta host id").to_string();
     let hosts = feta.resource_reads().listed::<Host>();
     let spec = HostSpec { display_name: feta.host_name().to_string(), ..HostSpec::default() };
@@ -707,11 +707,7 @@ mod governor_template {
         }
         assert_eq!(governor_snapshot(udder).await.1, first_snapshot, "replication must not rewrite an admitted snapshot");
         // A convoy ends on the engine and is never deleted: the first admission is retired by abandoning it.
-        udder
-            .convoy_engine_path()
-            .abandon(&first_convoy.launch, "operator", "retire first admission")
-            .await
-            .expect("retire first admission");
+        udder.convoy_engine_path().abandon(&first_convoy.launch, "retire first admission").await.expect("retire first admission");
         let result = admit_governor(udder).await;
         assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "re-admission failed: {result:?}");
         expected_snapshot = workflow.clone();

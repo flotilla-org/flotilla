@@ -167,10 +167,12 @@ uishell_sidebar_model_set_content(UIShell_SidebarModel *model, UIShell_SidebarMo
   v->status = uishell_sidebar_model_text(arena, view.status);
   v->icon = uishell_sidebar_model_text(arena, view.icon);
   v->outcome = uishell_sidebar_model_text(arena, view.outcome);
+  v->refusal = uishell_sidebar_model_text(arena, view.refusal);
   v->why = uishell_sidebar_model_text(arena, view.why);
   v->short_label = uishell_sidebar_model_text(arena, view.short_label);
   v->medium_label = uishell_sidebar_model_text(arena, view.medium_label);
   v->table = uishell_sidebar_model_text(arena, view.table);
+  v->opens = uishell_sidebar_model_text(arena, view.opens);
   v->first_field = v->first_detail = v->first_control = 0;
   node->fields = uishell_sidebar_model_fields(arena, fields, view.field_count);
   node->details = uishell_sidebar_model_fields(arena, details, view.detail_count);

@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use flotilla_engine_store::store::StoreHandle;
 use flotilla_engine_store::StoreLog;
-use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
     engine::{
         checkouts::EngineCheckouts,
@@ -74,7 +73,7 @@ fn empty_admission() -> Vec<u8> {
         role: String::new(),
         standing: None,
         naming: None,
-        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() }),
+        dispatching_principal_ref: None,
         continuation: None,
         inputs: Default::default(),
         repositories: Vec::new(),
@@ -177,7 +176,6 @@ impl CheckoutFixture {
         };
         let request = ConvoyRequest {
             wanted: None,
-            started_by: None,
             title: None,
             branches: Vec::new(),
             role: String::new(),
@@ -233,12 +231,14 @@ impl CheckoutFixture {
         let convoys = &self.convoys;
         let retire = RetireDuty { duty: DUTY, by: lead(), authority: Ref::new(AUTHORITY) };
         convoys.apply(name, retire, &convoy_world(), Self::now()).expect("duty retired");
-        convoys.apply(name, Deliver { disposition: "merged".into() }, &convoy_world(), Self::now()).expect("convoy delivered");
+        convoys
+            .apply(name, Deliver { disposition: "merged".into(), uncovered: None }, &convoy_world(), Self::now())
+            .expect("convoy delivered");
     }
 
     /// Ends the newest launch of engine Convoy `name` as abandoned by the operator, for `reason`.
     pub fn abandon_convoy(&self, name: &str, reason: &str) {
-        let abandon = Abandon { by: Some(lead()), cause: AbandonCause::Operator, reason: reason.into(), authority: Ref::new(AUTHORITY) };
+        let abandon = Abandon { cause: AbandonCause::Operator, reason: reason.into(), authority: Ref::new(AUTHORITY) };
         let launch = self.launch(name);
         self.convoys.apply(&launch, abandon, &convoy_world(), Self::now()).expect("convoy abandoned");
     }

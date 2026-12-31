@@ -61,7 +61,6 @@ use flotilla_schema::{
 use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
-use super::agent_session::StartedBy;
 use crate::{
     edges, states, Admission, EdgeDef, Ended, Handle, Kind, Machine, MachineDef, RecordWrite, Ref, Resource, Source, StoredWrite, Table,
     Version, WrongState,
@@ -503,11 +502,6 @@ pub struct ConvoySpec {
     /// on a launch an older build admitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Text>,
-    /// The session and thread that started the convoy (#4959), fixed at admission: absent when a
-    /// person or an ensure started it, and on a launch an older build admitted.
-    #[store(flatten)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_by: Option<StartedBy>,
 }
 
 states! {
@@ -673,9 +667,6 @@ pub struct ConvoyRequest {
     /// a Message, and from one started without a title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The session and thread that started it (#4959): absent when a person or an ensure did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_by: Option<StartedBy>,
 }
 
 /// The authority class a caller works out from seat relations, as the spec's
@@ -802,10 +793,6 @@ pub struct FailSeat {
 pub struct Link {
     pub subject: Address,
     pub source: LinkSource,
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -813,10 +800,6 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unlink {
     pub subject: Address,
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -826,10 +809,6 @@ pub struct Unlink {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rename {
     pub title: String,
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -915,21 +894,22 @@ pub struct CountFailures {
     pub last_failure_at: Option<Timestamp>,
 }
 
-/// Nothing is Pending or Submitted and no lifetime duty holds. The
-/// disposition says how the work was delivered, such as `merged`.
+/// Nothing is Pending or Submitted, no lifetime duty holds, and a landing's
+/// claims cover every message to its seats. The disposition says how the work
+/// was delivered, such as `merged`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deliver {
     pub disposition: String,
+    /// The messages a landing's claims do not cover, as its home read them. None where a
+    /// person or its own crew ended it, which waits for no message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncovered: Option<Ref<Uncovered>>,
 }
 
 /// An authorised decision to stop, with its cause and reason. Nothing
 /// abandons a convoy automatically.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abandon {
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub cause: AbandonCause,
     pub reason: String,
     pub authority: Ref<Authorisation>,
@@ -1260,6 +1240,10 @@ pub enum ConvoyRefusal {
     Held(BTreeSet<String>),
     /// Retire without the holds read: absent is not "nothing holds it".
     HoldsUnread,
+    /// Landing while these messages are covered by no claim.
+    WorkUncovered(BTreeSet<String>),
+    /// Landing without them read: absent is not "every message is covered".
+    UncoveredUnread,
     /// The convoy's crew has not started (#5633).
     NotStarted,
     /// Start on a convoy whose crew has started.
@@ -1343,9 +1327,24 @@ impl Kind for Holds {
     type Value = BTreeSet<String>;
 }
 
+/// The messages from people and agents to a convoy's running seats that no completion claim
+/// covers, by name: those not taken up, and those taken up since the claim in a turn still under
+/// way. Empty when the claims cover them all; absent when they were not read.
+pub struct Uncovered;
+impl Kind for Uncovered {
+    const NAME: &'static str = "uncovered";
+    type Value = BTreeSet<String>;
+}
+
 /// What convoy admission and gates read.
-pub trait ConvoyWorld: Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> {}
-impl<T: Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> + ?Sized> ConvoyWorld for T {}
+pub trait ConvoyWorld:
+    Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> + Source<Uncovered>
+{
+}
+impl<T: Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> + Source<Uncovered> + ?Sized>
+    ConvoyWorld for T
+{
+}
 
 /// An in-memory convoy world, for tests, replay and conformance.
 #[derive(Clone, Default)]
@@ -1355,6 +1354,7 @@ pub struct MemoryConvoyWorld {
     pub projects: Table<Project>,
     pub limits: Table<ConvoyLimits>,
     pub holds: Table<Holds>,
+    pub uncovered: Table<Uncovered>,
 }
 
 impl Source<ConvoyLimits> for MemoryConvoyWorld {
@@ -1399,6 +1399,12 @@ impl Source<Holds> for MemoryConvoyWorld {
     }
 }
 
+impl Source<Uncovered> for MemoryConvoyWorld {
+    fn lookup(&self, reference: &Ref<Uncovered>) -> Option<(Version, &BTreeSet<String>)> {
+        self.uncovered.lookup(reference)
+    }
+}
+
 /// The Convoy machine.
 pub struct Convoy;
 
@@ -1426,9 +1432,6 @@ impl Machine for Convoy {
             parts: &[Part::Otherwise { field: "title", parts: &[Part::Field { field: "launch_of", after: "", until: None }] }],
         },
         Described::Role { column: "named", role: "caption" },
-        // What started it (#4959): the starter's session row, so "what did this start" is a
-        // filter on the starter's address, derived on read.
-        Described::Parent { column: "started_by_session", table: "agent_session", key: "address" },
         Described::Retired { column: "state", state: "Retired" },
     ];
     // A subject link is a row under its convoy's subject row, named by its address. An unlinked
@@ -1650,7 +1653,7 @@ impl Machine for Convoy {
                     .from([Open])
                     .to([Delivered])
                     .changes(["disposition"])
-                    .gate("started, nothing open and no lifetime duty holding", gate_deliver)
+                    .gate("started, nothing open, no lifetime duty holding and, landing, no message uncovered", gate_deliver)
                     .effect(deliver),
             )
             .edge(
@@ -1679,7 +1682,7 @@ impl Machine for Convoy {
                     .to([Retired])
                     .changes(["cause"])
                     .gate("ended, and nothing holds it", gate_retire)
-                    .effect(|_, _, _| ConvoyState::Retired { cause: None }),
+                    .effect(|_, state, _| ConvoyState::Retired { cause: state.cause() }),
             )
             .end(Retired, "the convoy ended and nothing holds it")
     }
@@ -1740,7 +1743,6 @@ impl Machine for Convoy {
             promises: Records::new(),
             features: request.features.into_iter().map(|(name, source)| (name.into(), source)).collect(),
             title: request.title.filter(|title| !title.is_empty()).map(Text::from),
-            started_by: request.started_by,
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");
@@ -1950,7 +1952,7 @@ fn gate_resupervise(h: &mut Handle<'_, Convoy>, change: &Resupervise) -> Result<
     Ok(())
 }
 
-fn gate_deliver(h: &mut Handle<'_, Convoy>, _: &Deliver) -> Result<(), ConvoyRefusal> {
+fn gate_deliver(h: &mut Handle<'_, Convoy>, deliver: &Deliver) -> Result<(), ConvoyRefusal> {
     if !h.spec().started() {
         return Err(ConvoyRefusal::NotStarted);
     }
@@ -1962,7 +1964,12 @@ fn gate_deliver(h: &mut Handle<'_, Convoy>, _: &Deliver) -> Result<(), ConvoyRef
     if !holding.is_empty() {
         return Err(ConvoyRefusal::DutyHolds(holding));
     }
-    Ok(())
+    let Some(uncovered) = &deliver.uncovered else { return Ok(()) };
+    match h.read(uncovered) {
+        None => Err(ConvoyRefusal::UncoveredUnread),
+        Some(uncovered) if !uncovered.is_empty() => Err(ConvoyRefusal::WorkUncovered(uncovered.clone())),
+        Some(_) => Ok(()),
+    }
 }
 
 // Spec: an unauthorised verdict and an empty reason both refuse `Unauthorised`.

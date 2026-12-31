@@ -39,14 +39,20 @@ $ flotilla fleet list
 ```
 
 - **One fleet:** commands use it, with nothing set. This machine's own flotillad is used first, then
-  any home that can be reached.
+  any home of the fleet that can be reached.
 - **Several:** `--fleet <name>` chooses for one command, and `flotilla fleet use <name>` sets the
   default (`fleet` in `config.toml`). With neither, a command lists the fleets and does nothing. A
   default that cannot be reached is an error; no other fleet is used in its place. Each command says
   on stderr which fleet it acted on.
 - **Two fleets of one name** are listed apart, as `lab@kiwi` and `lab@feta`, by what this machine's
-  Tender calls a home of each. Homes are of one fleet when its designation lists them; a home that
-  cannot be asked is listed apart from the others of its name.
+  Tender calls a home of each. A door joins a fleet only on the word of a home already known to be in it:
+  - Where this machine runs a flotillad, that is its own: its designation lists the homes of its fleet.
+    Until it holds one it is joining, and every door of its fleet's name is of its fleet.
+  - Where none runs here, two homes are of one fleet when each one's designation lists the other, and a
+    third joins when it and either of them list each other.
+- **When a home that would say is not answering**, this machine's own flotillad included, a command
+  says it can't tell whether the fleets of that name are one, and does nothing. Choose one by its full
+  label (`--fleet lab@kiwi`); `lab` alone may be either.
 
 A daemon named outright wins over all of this, and nothing is looked up. It is the first of:
 
@@ -125,14 +131,21 @@ each start of flotillad, publishes them again, and everyone's open terminals and
 reconnect.
 
 On the main socket a home is a host caller, and a person's instance is that person. Their
-commands run with the full control of the fleet every listed person has, and a convoy they
-start records them as its starter. The connection's spans and each command's record show
+commands run with the full control of the fleet every listed person has, and each change they
+ask for records them: tables show `person:james` as `made_by` on what they made, and as `by` in
+a record's `.log` table. The connection's spans and each command's record show
 `james via <instance>`, the instance as the Trusted Group names it. Any other Tender caller is
-refused, naming its fingerprint. Messages to `principal:operator` wait in the fleet's person
+refused, naming its fingerprint. Messages to the fleet's `role:operator` wait in its person
 inbox: any connected person lists them with `flotilla message inbox`, and the first to
 acknowledge one takes it.
 
-An instance is listed once, as one home or one person's, and a person once; each instance is 64
+A home's own instance may be listed as a person's too. A local call at that home, from the account
+flotilla runs under, is then that person's. A local call at a home listed for nobody, or from any
+other account, is recorded as `not known`, and is refused nothing for it. An agent that runs the
+`flotilla` command, where its harness names its session (Claude Code, Codex), is recorded as that
+session, which works for the person whose account it calls from.
+
+An instance is listed once as a home and once as a person's, and a person once; each instance is 64
 lowercase hex digits. `flotilla manifest apply` refuses a designation that breaks either rule, and
 one that names no fleet or no homes, as a charter's is refused.
 
@@ -1260,6 +1273,7 @@ stops them at the next read. Removing the grant returns the project to the host
 login. `flotillad` closes, merges and edits change requests only as the host login,
 so those commands are refused for a granted project; its crews do them with their
 own tokens. The host needs the `gh` command, but not a login, for a granted project.
+`flotilla fleet check` names `gh` where it is not installed.
 
 ## Where links open
 

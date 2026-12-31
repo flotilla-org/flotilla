@@ -151,7 +151,6 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
             (Text::from(format!("{}{n}", name(tc))), code_enum(tc, pick, &[FeatureSource::Label, FeatureSource::Dispatcher]))
         }),
         title: pick.nth(8).some(tc, SHAPES / 2).then(|| text(tc)).map(Text::from),
-        started_by: super::agent_session::started_by(tc, pick.nth(9)),
     }
 }
 
@@ -236,7 +235,6 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
         promises,
         features: BTreeMap::new(),
         title: None,
-        started_by: None,
     };
     let open = ConvoyState::Open { retired_duties: BTreeSet::new() };
     resource(spec, State::new(open, Timestamp(0)))
@@ -357,12 +355,11 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
         }
     }
     if !spec.linked().contains(&place) {
-        let link =
-            Link { subject: place.clone(), source: LinkSource::Claim, by: Some(by.clone()), authority: Ref::new(authority.as_str()) };
+        let link = Link { subject: place.clone(), source: LinkSource::Claim, authority: Ref::new(authority.as_str()) };
         candidates.push((link.into(), yes(&authority), now));
     }
     if let Some(linked) = spec.linked().into_iter().next() {
-        let unlink = Unlink { subject: linked.clone(), by: Some(by.clone()), authority: Ref::new(authority.as_str()) };
+        let unlink = Unlink { subject: linked.clone(), authority: Ref::new(authority.as_str()) };
         candidates.push((unlink.into(), yes(&authority), now));
     }
     if let Some(duty) = spec.holding(convoy.state().retired()).into_iter().next() {
@@ -370,11 +367,11 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
     }
     // A rename always changes the title: to `word`, or away when it already holds it.
     let title = if spec.title.as_deref() == Some(word.as_str()) { String::new() } else { word.to_string() };
-    candidates.push((Rename { title, by: Some(by.clone()), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
+    candidates.push((Rename { title, authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     if spec.started() {
-        candidates.push((Deliver { disposition: word.clone() }.into(), yes(&authority), now));
+        candidates.push((Deliver { disposition: word.clone(), uncovered: None }.into(), yes(&authority), now));
     }
-    let abandon = Abandon { by: Some(by.clone()), cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
+    let abandon = Abandon { cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
     candidates.push((abandon.into(), yes(&authority), now));
     candidates.push((Retire { holds: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     candidates

@@ -250,6 +250,7 @@ fn resource_chunks(snapshot: &Snapshot, send: &mut dyn FnMut(&[u8]) -> Result<()
                 rows: chunk,
                 cause: snapshot.cause.clone(),
                 created_at: snapshot.created_at,
+                made_by: snapshot.made_by.clone(),
                 // The first chunk is the one the follower assembles the rest into.
                 entries: if sent == 1 { snapshot.entries.clone() } else { Vec::new() },
                 receipts: if sent == 1 { snapshot.receipts.clone() } else { Vec::new() },
@@ -706,6 +707,7 @@ mod tests {
             rows,
             cause: None,
             created_at: None,
+            made_by: flotilla_schema::By::Nobody,
             entries: Vec::new(),
             receipts: Vec::new(),
             unread: false,

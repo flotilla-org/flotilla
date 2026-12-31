@@ -365,7 +365,7 @@ impl OpenMessages {
             } else if [Resource::<AgentSession>::CODE, Resource::<Person>::CODE, Resource::<Service>::CODE].contains(&identity.kind) {
                 let since = self.cursors.get(&identity.home).copied().unwrap_or(0);
                 self.receipts(&views, &own, &identity, since)?;
-                if identity.kind == Resource::<AgentSession>::CODE && identity.home != own {
+                if identity.kind == Resource::<AgentSession>::CODE {
                     self.follow_end(&state, &identity);
                 }
             } else if identity.kind == Resource::<Convoy>::CODE {
@@ -417,8 +417,8 @@ impl OpenMessages {
         Ok(())
     }
 
-    /// Makes due what is pending here for the crew of session `identity`, once that has ended: its
-    /// inbox is bound at that home no longer.
+    /// Makes due what is pending here for the crew of session `identity`, once that has ended:
+    /// what it was given is settled by then, and its inbox is bound at its home no longer.
     fn follow_end(&mut self, read: &impl EngineRead, identity: &Identity) {
         // One that cannot be read is not known to have ended.
         let Ok(Some(session)) = read.get::<AgentSessionSpec>(&identity.name, &identity.home) else { return };
@@ -869,7 +869,23 @@ impl MessagePrimitives {
         // launch's authority, at the message's own home (#3108). A reply that did come settled
         // it above.
         if matches!(state, MessageState::Pending | MessageState::Awaiting { .. }) {
-            if let Some(convoy) = timed!(times.ended_seat, self.ended_seat(&spec.inbox))? {
+            let ended = timed!(times.ended_seat, self.ended_seat(&spec.inbox))?;
+            // A session still ending may yet be found to have taken it up: its end makes this due.
+            let undecided = ended.is_some() && state == MessageState::Pending;
+            let undecided = undecided
+                && self.may_be_taken(roles, &message).unwrap_or_else(|error| {
+                    tracing::debug!(message_name = %name, %error, "the crew a message was sent to could not be read");
+                    index.due.insert(name.to_owned());
+                    true
+                });
+            if let Some(convoy) = ended.filter(|_| !undecided) {
+                if state == MessageState::Pending {
+                    if let Err(error) = self.tell_untaken(roles, &message).await {
+                        tracing::warn!(message_name = %name, %error, "who sent a message its convoy ended without taking up was not told; that is tried again");
+                        index.due.insert(name.to_owned());
+                        return Ok(());
+                    }
+                }
                 self.world().update(|world| world.authority.put(&Ref::new(convoy.as_str()), true));
                 if drop_message(inbox, name, DropReason::Withdrawn { by: convoy.clone(), authority: convoy }).await {
                     report.convoy_ended += 1;
@@ -950,7 +966,7 @@ impl MessagePrimitives {
 
     /// The launch address of the ended convoy whose seat `inbox` is, read from the replica; `None`
     /// when it names no seat, or a convoy holding the seat under that name is still open.
-    fn ended_seat(&self, inbox: &Address) -> Result<Option<Address>, String> {
+    pub(crate) fn ended_seat(&self, inbox: &Address) -> Result<Option<Address>, String> {
         // Most inboxes are no seat's.
         if convoy_records(inbox).is_empty() {
             return Ok(None);
@@ -1171,7 +1187,7 @@ mod tests {
     fn operator_turns_supersede_only_held_system_turns(tc: hegel::TestCase) {
         use flotilla_resources::{MessageRelation, MessageSpec};
         use hegel::generators as gs;
-        let senders = ["system:turn-rules", "system:stall-judge", "principal:operator", "flotilla/convoy/work/bosun"];
+        let senders = ["system:turn-rules", "system:stall-judge", "person:operator", "flotilla/convoy/work/bosun"];
         let relations = [MessageRelation::System, MessageRelation::Supervisor, MessageRelation::Peer];
         let draw = |prefix: &str| {
             let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
@@ -1192,7 +1208,7 @@ mod tests {
         let due = draw("due");
         let held = draw("held");
         let successor = due.iter().find(|(_, spec)| {
-            !spec.sender.starts_with("system:") && (spec.relation == MessageRelation::Supervisor || spec.sender.starts_with("principal:"))
+            !spec.sender.starts_with("system:") && (spec.relation == MessageRelation::Supervisor || spec.sender.starts_with("person:"))
         });
         let system: Vec<_> = held.iter().filter(|(_, spec)| spec.sender.starts_with("system:")).map(|(name, _)| name.as_str()).collect();
         match held_turns_superseded(&due, &held) {

@@ -266,13 +266,15 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
     Ok(Holding::followed(ended, record))
 }
 
-/// The live terminal sessions held for engine Convoy `convoy`'s vessels.
+/// The live terminal sessions held for engine Convoy `convoy`'s vessels, each at its vessel's home:
+/// a holder names no home, and another home's vessel may have the same name.
 fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
     let (mut sessions, read) = (Vec::new(), &read.in_place());
     for vessel in live::<VesselKind>(read, VesselSpec::of_convoy(&of))? {
         let holder = Holder::vessel(&vessel.name);
-        sessions.extend(live::<TerminalSessionKind>(read, TerminalSessionRequest::by_holder(&holder))?);
+        let held = live::<TerminalSessionKind>(read, TerminalSessionRequest::by_holder(&holder))?;
+        sessions.extend(held.into_iter().filter(|session| session.home == vessel.home));
     }
     Ok(sessions)
 }

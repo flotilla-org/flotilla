@@ -3,7 +3,7 @@
 //!
 //! - `own`: its own convoy.
 //! - `started`: a convoy its seat started, or one started from such a convoy, to any depth,
-//!   followed down each convoy's `started_by` (#4959). The crew's own convoy is not one it started.
+//!   followed down each convoy's maker (#4959). The crew's own convoy is not one it started.
 //! - `project`: the project its convoy works in.
 //! - `supervised`: a convoy or project of the project it currently supervises, as stall
 //!   supervision of that project is routed to its seat ([`supervised_project`]).
@@ -156,8 +156,7 @@ impl Subjects<'_> {
             if current.launch.name == self.crew.convoy {
                 return Ok(Started::No);
             }
-            let Some(starter) = current.launch.started_by.as_ref() else { return Ok(Started::No) };
-            let Ok(session) = starter.session.parse::<Address>() else { return Ok(Started::No) };
+            let Some(session) = current.launch.starter() else { return Ok(Started::No) };
             let Some(parent) = session.get(Kind::Convoy) else { return Ok(Started::No) };
             if parent == self.crew.convoy {
                 // The chain reaches the crew's convoy: the convoy at its top was started by this

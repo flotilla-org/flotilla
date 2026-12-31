@@ -119,10 +119,7 @@ async fn produce(requester: &InProcessDaemon, name: &str) -> String {
         source: IssueSource { service: "github.com".into(), scope: "org/shared".into() },
         id: "330".into(),
     };
-    engine
-        .link(&convoy.launch, &produced, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan")
-        .await
-        .expect("the branch scan links it");
+    engine.link(&convoy.launch, &produced, flotilla_resources::SubjectDiscoverySource::Branch).await.expect("the branch scan links it");
     launch
 }
 
@@ -184,6 +181,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
                 change_requests: reads.listed(),
                 convoys: daemon.lifecycle_reads(),
                 ownership: daemon.forge_ownership(),
+                crews: Arc::default(),
             },
             daemon.node_id().to_string(),
             source,
@@ -308,7 +306,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         let (convoys, path) = (convoys.clone(), requester.convoy_engine_path());
         async move {
             let convoy = convoy_reads::held(convoys.as_ref(), &launch).expect("consumer");
-            path.abandon(&convoy.launch, "operator", "consumer removed").await.expect("end the consumer");
+            path.abandon(&convoy.launch, "consumer removed").await.expect("end the consumer");
         }
     };
     end(producer.clone()).await;

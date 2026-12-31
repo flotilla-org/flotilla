@@ -176,9 +176,6 @@ impl Fleet {
         let connected = self.provider.connected();
         self.read |= connected;
         sidebar.set_provider_stale(PROVIDER, !connected);
-        for answer in self.provider.answers() {
-            sidebar.complete(answer.ticket.request, answer.outcome.map(|_| None));
-        }
         self.mark(sidebar, ms)
     }
 
@@ -245,7 +242,7 @@ impl Fleet {
     /// The inbox at `now`, at `date`, where it reads otherwise than it did.
     pub fn inbox(&mut self, now: Duration, date: Timestamp) -> Option<InboxView> {
         if self.inbox.is_none() {
-            let link = self.provider.link(&inbox::link(""))?;
+            let link = self.provider.link(&inbox::link())?;
             self.inbox = Some(Inbox::open(&link, self.utc_offset, self.random));
         }
         let inbox = self.inbox.as_mut()?;
@@ -474,11 +471,6 @@ impl Fleet {
         rows.behind = feed.behind() || feed.unread().is_some();
         rows.says = feed.status(source).or_else(|| Some(format!("Part of the table couldn't be read: {}", feed.unread()?)));
         (stands && !std::mem::replace(&mut rows.laid_out, stands)).then(|| source.default_layout())
-    }
-
-    /// Runs the fleet's `verb` on the subject the sidebar's `request` is for.
-    pub fn run(&mut self, request: u64, verb: &str, subject: Subject, reason: &str) {
-        self.provider.run(Ticket { window: 0, request }, verb, subject, reason);
     }
 
     /// The tables flotillad lists, where they are not those last given.

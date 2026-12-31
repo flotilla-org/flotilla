@@ -32,7 +32,9 @@ use crate::convoy::{
     WorkflowSnapshot,
 };
 use crate::standing::{configuration_changes, standing_branch, StandingConfiguration};
-use flotilla_protocol::{PlacementDecision, PrincipalRef};
+use flotilla_address::{Address, Kind};
+use flotilla_protocol::{CanonicalHostId, PlacementDecision};
+use flotilla_schema::By;
 
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,8 +147,9 @@ pub struct ConvoyRecord {
     pub features: Vec<crate::ConvoyFeature>,
     /// What people call it, as renamed in place (#4959).
     pub title: Option<String>,
-    /// The session and thread that started it (#4959).
-    pub started_by: Option<flotilla_protocol::StartedBy>,
+    /// Who started it: a person, or the session of the agent that did. Nobody where flotilla did,
+    /// as for a standing convoy, or its record does not say.
+    pub made_by: By,
 }
 
 /// A launch whose record could not be read (its admission document does not decode, say): what
@@ -169,6 +172,48 @@ pub struct UnreadableLaunch {
     /// Whether it retired, where that reads: no listing holds one that did.
     pub retired: bool,
     pub reason: String,
+}
+
+/// A work of a launch and the canonical host admission placed it on; none where it placed it on none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkPlacement {
+    pub name: String,
+    pub host: Option<CanonicalHostId>,
+}
+
+/// Where admission placed a launch's works, and whether it is over (`O`): what a host's occupancy
+/// counts of it, and no more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvoyPlacement<O = bool> {
+    pub name: String,
+    pub home: String,
+    pub over: O,
+    pub works: Vec<WorkPlacement>,
+}
+
+impl<O> ConvoyPlacement<O> {
+    /// The canonical host `work` was placed on.
+    pub fn host_of(&self, work: &str) -> Option<&CanonicalHostId> {
+        self.works.iter().find(|placed| placed.name == work)?.host.as_ref()
+    }
+}
+
+/// The placement launch `record` was admitted with, `over` as given.
+pub fn placement_of<O>(record: &ConvoyRecord, over: O) -> ConvoyPlacement<O> {
+    let pins = record.admission.as_deref().map(|admission| &admission.vessel_placements);
+    let host = |work: &str| {
+        let pinned = pins.and_then(|pins| pins.get(work)).map(|pin| &pin.decision);
+        pinned.or(record.placement()).map(|decision| decision.target_host.reference.clone())
+    };
+    let works = record.workflow().vessels.iter().map(|work| WorkPlacement { name: work.name.clone(), host: host(&work.name) });
+    ConvoyPlacement { name: record.name.clone(), home: record.home.clone(), over, works: works.collect() }
+}
+
+/// Placements, beside the launches that cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementListing<O = bool> {
+    pub placements: Vec<ConvoyPlacement<O>>,
+    pub unreadable: Vec<UnreadableLaunch>,
 }
 
 /// What holds a launch from retiring (#3108 retirement): each dependent as `kind:name`.
@@ -254,9 +299,8 @@ pub struct ConvoyNotes {
     pub branch_subject_scan_error: Option<String>,
     /// By work, then role.
     pub crew: BTreeMap<String, BTreeMap<String, CrewNotes>>,
-    /// Until when a crew turn not yet delivered holds the convoy's delivery (#3894); a Message
-    /// change or this deadline wakes it.
-    pub delivery_held_until: Option<DateTime<Utc>>,
+    /// The convoy is ready to land but for its crews' messages, so a Message change wakes it.
+    pub lands_on_messages: bool,
     /// Where a repository landed on a target other than the one it declared, as observed when
     /// the convoy was delivered.
     pub target_mismatches: Vec<crate::TargetMismatch>,
@@ -281,9 +325,9 @@ impl ConvoyNotes {
         self.waiting.get(work).and_then(|roles| roles.get(role)).cloned().or_else(with_person)
     }
 
-    /// The launch's delivery is held on a crew turn not yet delivered.
-    pub fn holds_delivery(&self) -> bool {
-        self.delivery_held_until.is_some()
+    /// The launch lands once its crews' messages let it.
+    pub fn lands_on_messages(&self) -> bool {
+        self.lands_on_messages
     }
 }
 
@@ -325,7 +369,7 @@ impl ConvoyRecord {
             unlinked: Vec::new(),
             features: spec.features,
             title: spec.title,
-            started_by: spec.started_by,
+            made_by: By::current(),
         })
     }
 
@@ -401,15 +445,20 @@ impl ConvoyRecord {
         }
     }
 
-    /// Who asked for it, where admission recorded it.
-    pub fn dispatching_principal(&self) -> Option<&PrincipalRef> {
-        self.admission.as_deref()?.dispatching_principal_ref.as_ref()
+    /// The person who started it, by name, to whom what waits on its dispatcher is sent; without
+    /// one, that reaches the operator role. Shim `admission-dispatching-principal`: an earlier
+    /// build's launch names them in its document, `implicit` or `operator` where it knew nobody.
+    pub fn dispatcher(&self) -> Option<String> {
+        if let Some(person) = self.made_by.address().filter(|address| address.kind() == Kind::Person) {
+            return Some(person.name().to_owned());
+        }
+        let earlier = self.admission.as_deref()?.dispatching_principal_ref.as_ref()?;
+        Some(earlier.name.clone()).filter(|name| !["implicit", "operator"].contains(&name.as_str()))
     }
 
-    /// The name what waits on its dispatcher is sent to: who asked for it, else nobody's name,
-    /// which reaches the operator role.
-    pub fn dispatcher_name(&self) -> &str {
-        self.dispatching_principal().map_or(PrincipalRef::IMPLICIT_NAME, |principal| &principal.name)
+    /// The session of the agent that started it.
+    pub fn starter(&self) -> Option<Address> {
+        self.made_by.address().filter(|address| address.kind() == Kind::Session)
     }
 
     /// The document its crew was admitted with, to change before it is written.
@@ -715,8 +764,8 @@ pub struct ListedRecord {
     pub open: bool,
     pub project: String,
     pub title: Option<String>,
-    /// The address of the session that started it, when one did.
-    pub started_by: Option<String>,
+    /// Who started it.
+    pub made_by: By,
 }
 
 impl ListedConvoy {
@@ -733,7 +782,7 @@ impl From<&ConvoyRecord> for ListedConvoy {
             open: record.ended.is_none(),
             project: record.project.clone(),
             title: record.title.clone(),
-            started_by: record.started_by.as_ref().map(|starter| starter.session.clone()),
+            made_by: record.made_by.clone(),
         };
         Self { name: record.name.clone(), home: record.home.clone(), read: Some(read) }
     }
@@ -826,6 +875,14 @@ pub trait ConvoyRecords: Send + Sync {
             .records
             .retain(|record| record.subjects.iter().any(|linked| linked.subject == subject) || record.unlinked.contains(&subject));
         Ok(listing)
+    }
+    /// Where the works are placed of every home's launches that have not ended, or of launch `name`
+    /// at every home holding it, ended or not. The default tells [`ConvoyRecords::open`]'s and
+    /// [`ConvoyRecords::named`]'s, whether one that has not ended is over left to its works.
+    fn placements(&self, name: Option<&str>) -> Result<PlacementListing<Over>, String> {
+        let ConvoyListing { records, unreadable } = name.map_or_else(|| self.open(), |name| self.named(name, None))?;
+        let over = |record: &ConvoyRecord| if record.ended.is_some() { Over::Ended } else { Over::AsItsWorksRead };
+        Ok(PlacementListing { placements: records.iter().map(|record| placement_of(record, over(record))).collect(), unreadable })
     }
     /// Every home's launches that have not ended; one that cannot be read is listed as unreadable.
     /// The default filters [`ConvoyRecords::every`].

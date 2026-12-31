@@ -250,6 +250,7 @@ impl<M: Machine> Vessels<M> {
             mounts: None,
             image_user: None,
             devices: vec![],
+            disk: None,
         }
     }
     /// Start the vessel's agent and return once it answers hello.

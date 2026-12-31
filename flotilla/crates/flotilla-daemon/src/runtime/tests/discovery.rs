@@ -167,7 +167,6 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         accounts: Default::default(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
-        occupancy: Default::default(),
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
     register_ssh_host_resources(
@@ -384,7 +383,6 @@ async fn ssh_host_without_vessel_agents_is_refused_at_placement() {
         accounts: Default::default(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
-        occupancy: Default::default(),
         vessel_agent: reach,
     };
     let now = flotilla_resources::clock::now();
@@ -528,7 +526,7 @@ async fn tools_whose_probes_answer_late_are_activated_without_a_restart() {
     let state = || async {
         let status = hosts.get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
         let regressed = status.conditions.iter().any(|condition| condition.condition_type == "CapabilityRegression");
-        let summary = daemon.local_host_description().await;
+        let summary = daemon.local_host_summary().await;
         let reported = ["cleat", "claude"].map(|tool| summary.providers.iter().any(|provider| provider.implementation == tool));
         (status.agent_adapters().expect("adapters"), kinds.get(NAMESPACE, &kind).await.is_ok(), reported, regressed)
     };

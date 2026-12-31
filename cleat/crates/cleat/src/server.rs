@@ -463,6 +463,7 @@ impl SessionService {
             conpty: None,
             error: None,
             directory: None,
+            draft_set_aside: false,
         }
     }
 
@@ -922,6 +923,7 @@ impl SessionService {
                     conpty: None,
                     error: None,
                     directory: None,
+                    draft_set_aside: false,
                 }
             }
         };
@@ -1044,6 +1046,7 @@ impl SessionService {
                 screen_activity_stable_ms,
                 virtual_placements: false,
                 views: false,
+                observations: false,
             },
             &output_context,
         )
@@ -1387,6 +1390,7 @@ fn lost_session(id: String, directory: std::path::PathBuf) -> SessionInfo {
         conpty: None,
         error: Some("the process that hosted it is gone; session is recreatable".into()),
         directory: Some(directory),
+        draft_set_aside: false,
     }
 }
 
@@ -1465,6 +1469,7 @@ fn session_info_from_inspect(result: cleat_protocol::protocol::InspectResult, st
         conpty: result.session.conpty,
         error: None,
         directory: None,
+        draft_set_aside: result.draft_set_aside,
     }
 }
 

@@ -1738,7 +1738,9 @@ unsafe fn effects_of(h: *mut WheelhouseCore) -> Vec<HostEffect> {
             let e = e.assume_init();
             let workspace = WorkspaceId::from(e.workspace_id);
             match e.kind {
-                WHEELHOUSE_EFFECT_OPEN_WORKSPACE => HostEffect::OpenWorkspace { workspace, name: e.name.read().unwrap() },
+                WHEELHOUSE_EFFECT_OPEN_WORKSPACE => {
+                    HostEffect::OpenWorkspace { workspace, name: e.name.read().unwrap(), arranged: e.arranged != 0 }
+                }
                 WHEELHOUSE_EFFECT_CLOSE_WORKSPACE => HostEffect::CloseWorkspace { workspace, kept: e.kept != 0 },
                 WHEELHOUSE_EFFECT_SHOW_WORKSPACE => HostEffect::ShowWorkspace { workspace },
                 WHEELHOUSE_EFFECT_MATERIALIZE => HostEffect::Materialize {
@@ -1869,7 +1871,10 @@ fn the_lifecycle_crosses_the_abi() {
             IntentView { workspace_id: local.into(), name: text("Notes"), group: text("g"), ..intent_of(WHEELHOUSE_INTENT_NEW_WORKSPACE) };
         let rust =
             Intent::NewWorkspace { workspace: local, name: Some("Notes".into()), home: Home { group: Some("g".into()), project: None } };
-        assert_eq!(apply(&intent, rust, &mut twin), [HostEffect::OpenWorkspace { workspace: local, name: "Notes".into() }]);
+        assert_eq!(
+            apply(&intent, rust, &mut twin),
+            [HostEffect::OpenWorkspace { workspace: local, name: "Notes".into(), arranged: false }]
+        );
         open.push((local, "Notes".into()));
         observe(&open, &mut twin);
         let (c, rust) = roles(&mut twin, &mut twin_view);
@@ -2063,7 +2068,7 @@ fn a_following_slot_reaches_c() {
         list.path = text("/list");
         assert_eq!(wheelhouse_slot_set(h, id.into(), text("u:0"), &list, WHEELHOUSE_REBIND_REPLACE, &mut error), 1);
         let mut key = Bytes { data: ptr::null_mut(), len: 0 };
-        assert_eq!(wheelhouse_slot_add_selection(h, id.into(), text("u:0"), 0, &mut key, &mut error), 1);
+        assert_eq!(wheelhouse_slot_add_following(h, id.into(), text("u:0"), text("table"), 0, &mut key, &mut error), 1);
         assert_eq!(slice(key.data, key.len).unwrap(), b"u:1");
         wheelhouse_bytes_free(key);
 
@@ -2077,7 +2082,7 @@ fn a_following_slot_reaches_c() {
             about_count: 1,
             text: text("# Which file?"),
         };
-        assert_eq!(wheelhouse_select(h, id.into(), text("u:0"), &selection, &mut error), 1);
+        assert_eq!(wheelhouse_select(h, id.into(), text("u:0"), text("row"), &selection, &mut error), 1);
         assert_eq!(wheelhouse_draft_set(h, text("m:1"), text("that one"), &mut error), 1);
         assert_eq!(wheelhouse_followed(h, id.into(), text("u:1"), followed.as_mut_ptr()), 1);
         let shown = followed.assume_init_ref();
@@ -2094,11 +2099,11 @@ fn a_following_slot_reaches_c() {
 
         let mut spec: ViewSpecView = std::mem::zeroed();
         spec.content = WHEELHOUSE_SLOT_SELECTION;
-        spec.relative_to = text("u:0");
+        spec.relative_to = text("selection");
         assert_eq!(wheelhouse_slot_set(h, id.into(), text("u:1"), &spec, WHEELHOUSE_REBIND_REPLACE, &mut error), 1);
         let slots = wheelhouse_slots_get(h, id.into(), &mut error);
         let slot = &slice((*slots).slots, (*slots).slot_count).unwrap()[1];
-        assert_eq!((slot.spec.content, slot.spec.relative_to.read().unwrap()), (WHEELHOUSE_SLOT_SELECTION, "u:0".into()));
+        assert_eq!((slot.spec.content, slot.spec.relative_to.read().unwrap()), (WHEELHOUSE_SLOT_SELECTION, "selection".into()));
         assert_eq!(wheelhouse_slot_follows_provider(slot), 1, "its spec is not the View's to set");
         wheelhouse_slots_free(slots);
         assert!(error.is_null());

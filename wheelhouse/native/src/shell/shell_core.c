@@ -5984,7 +5984,9 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_sidebar.c"
 #include "uishell/uishell_picker.c"
 #include "uishell/uishell_follow.c"
-#include "uishell/uishell_inbox.c"
+#include "uishell/uishell_row_menu.c"
+#include "uishell/uishell_table_variables.c"
+#include "uishell/uishell_template.c"
 #include "uishell/uishell_section_table.c"
 #include "uishell/uishell_arrange.c"
 #include "uishell/uishell_touch.c"
@@ -6164,6 +6166,15 @@ rd_panel_leaf_count(RD_PanelTree *tree)
   for(RD_PanelNode *p = tree->root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree->root, p).next)
   { count += p->first == &rd_nil_panel_node; }
   return count;
+}
+
+// Fades what is in `rect`, drawn on `background`, toward it.
+internal void
+rd_panel_fade_ui(Rng2F32 rect, Vec4F32 background, Vec4F32 text, F32 fade)
+{
+  if(rect.x1 <= rect.x0 || rect.y1 <= rect.y0) { return; }
+  background.w = uishell_look_fade_alpha(background, text, fade);
+  UI_Rect(rect) UI_BackgroundColor(background) { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
 }
 
 internal void
@@ -6971,25 +6982,31 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //
           if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab))
           {
-            // uishell: dim non-Active panels — a scrim fading the whole panel toward
-            // the window background, so inactive content loses contrast and recedes
-            // (a black multiply would only darken). Built before panel_box so it
-            // draws in front (reverse-order sibling painting); non-clickable.
-            F32 inactive_dim = Clamp(0.f, rd_setting_f32_from_name(str8_lit("inactive_panel_dim")), 0.8f);
-            if(inactive_dim > 0.001f)
+            // uishell: dim non-Active panels: a scrim in front (built before
+            // panel_box, and siblings paint in reverse), non-clickable. Each part
+            // fades toward the background it is drawn on, so its contrast falls
+            // and its background stays: a dark terminal stays dark in a light theme.
+            F32 fade = Clamp(0.f, rd_setting_f32_from_name(str8_lit("inactive_panel_dim")), 0.8f);
+            if(fade > 0.001f)
             {
-              Vec4F32 dim_color = ui_color_from_name(str8_lit("background"));
-              dim_color.w = inactive_dim;
-              ui_set_next_background_color(dim_color);
-              UI_Rect(on_ground ? chrome_plan->card_rect : panel_rect)
-                ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero());
-              if(on_ground && chrome_plan->register_title_bar_tab_strip)
+              Vec4F32 text = ui_color_from_name(str8_lit("text"));
+              Vec4F32 surface = ui_color_from_name(str8_lit("background"));
+              Rng2F32 card = on_ground ? chrome_plan->card_rect : panel_rect;
+              Vec4F32 view = surface;
+              if(uishell_terminal_view_background(selected_tab_view_state, &view))
               {
-                dim_color = look.ground;
-                dim_color.w = inactive_dim;
-                UI_Rect(chrome_plan->header_rect) UI_BackgroundColor(dim_color)
-                { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
+                // The View, then what is around it: its strip, its banner and its dock.
+                Rng2F32 shown = chrome_plan->content_rect;
+                shown.y0 = Min(shown.y1, shown.y0 + uishell_slot_banner_height(selected_tab_cfg));
+                shown.x1 -= rd_view_has_dock(selected_tab) && !arranging ? rd_view_dock_width(selected_tab, dim_2f32(shown).x, rd_view_dock_share(selected_tab)) : chrome_plan->shown_dock_width;
+                rd_panel_fade_ui(shown, view, text, fade);
+                rd_panel_fade_ui(r2f32p(card.x0, card.y0, card.x1, shown.y0), surface, text, fade);
+                rd_panel_fade_ui(r2f32p(card.x0, shown.y1, card.x1, card.y1), surface, text, fade);
+                rd_panel_fade_ui(r2f32p(card.x0, shown.y0, shown.x0, shown.y1), surface, text, fade);
+                rd_panel_fade_ui(r2f32p(shown.x1, shown.y0, card.x1, shown.y1), surface, text, fade);
               }
+              else { rd_panel_fade_ui(card, surface, text, fade); }
+              if(on_ground && chrome_plan->register_title_bar_tab_strip) { rd_panel_fade_ui(chrome_plan->header_rect, look.ground, text, fade); }
             }
           }
           
@@ -7912,11 +7929,14 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   F32 border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
   if(border >= 1.f)
   {
+    // The footer has a section's line over it, except while arranging, when it
+    // has an outline of its own.
     Rng2F32 edges[] = {
       rd_panel_frame_segment_rect(Axis2_Y, Side_Min, rect.y0, r1f32(rect.x0, rect.x1), border),
       rd_panel_frame_segment_rect(Axis2_X, Side_Max, rect.x1, r1f32(rect.y0, rect.y1), border),
+      rd_panel_frame_segment_rect(Axis2_Y, Side_Min, rect.y1 - footer_height, r1f32(rect.x0, rect.x1), border),
     };
-    for(U64 i = 0; i < ArrayCount(edges); i++)
+    for(U64 i = 0; i < ArrayCount(edges) - !!uishell_footer_arranging(ws); i++)
     {
       ui_set_next_background_color(ui_color_from_name(str8_lit("border")));
       UI_Rect(edges[i]) { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
@@ -8580,6 +8600,7 @@ rd_window_frame(void)
     if(!ws->notices_in_title_bar) { notices_edge.y0 = Max(notices_edge.y0, notices_edge.y1 - uishell_sidebar_footer_height(ws, dim_2f32(notices_edge))); }
     uishell_notices_popup_ui(ws, window_rect, notices_edge);
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
+    uishell_row_menu_ui(ws);
     uishell_sidebar_cards_ui(ws, sidebar_shown || dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
 
     
@@ -10513,16 +10534,19 @@ rd_window_frame(void)
         // The window manager blurs what's behind the blurred part, as the
         // in-window blur pass can't see past the window.
         UI_Box *b = &ui_nil_box;
+        Rng2F32 blur_rect = {0};
         for(U64 k = 0; k < popup_part_count && ui_box_is_nil(b); k++)
         {
           if(popup_part_slots[k] != i) { continue; }
           UI_Box *p = popup_part_boxes[k];
-          if(p->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p; }
-          else if(!ui_box_is_nil(p->first) && p->first->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p->first; }
+          // A part's rect has what it draws past its box: a card's header.
+          if(p->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p; blur_rect = popup_part_rects[k]; }
+          else if(!ui_box_is_nil(p->first) && p->first->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p->first; blur_rect = b->rect; }
         }
         B32 blur = (!ui_box_is_nil(b) && b->blur_size > 0 && glass.glass >= RD_Glass_Blur);
-        wm_window_popup_blur(ws->popups[i].os, blur ? b->rect : r2f32p(0, 0, 0, 0), blur ? b->corner_radii[Corner_00] : 0,
-                             blur ? Clamp(0.f, 1-b->transparency, 1.f) : 0);
+        wm_window_popup_blur(ws->popups[i].os, blur ? blur_rect : r2f32p(0, 0, 0, 0),
+                             blur ? Max(b->corner_radii[Corner_00], b->corner_radii[Corner_01]) : 0,
+                             blur ? Clamp(0.f, 1-b->transparency, 1.f) : 0, uishell_look_luminance(b->background_color) < 0.2f);
       }
     }
   }
@@ -10825,7 +10849,11 @@ rd_window_frame(void)
         }
         
         // rjf: draw background
-        R_Rect2DInst *inst = dr_rect(pad_2f32(box_bg_rect, 1.f), box_background_color, 0, 0, border_softness*1.f);
+        // One with an outline, or a shadow round it, ends where they start: a
+        // softer edge would show past them as a pale rim.
+        B32 edged = !!(box->flags & (UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow|UI_BoxFlag_DrawBackgroundBlur));
+        F32 fill_softness = edged ? stroke_softness : border_softness;
+        R_Rect2DInst *inst = dr_rect(pad_2f32(box_bg_rect, fill_softness), box_background_color, 0, 0, fill_softness);
         MemoryCopyArray(inst->corner_radii, box_corner_radii);
         
         // increase contrast: an opaque floating surface is edged, so it stands

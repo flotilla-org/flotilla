@@ -128,8 +128,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Copy the URL in recipe; needs no completion.
 #define WHEELHOUSE_EFFECT_COPY_URL 4
 
-// Make a workspace with workspace_id, named name, with default panels, and
-// show it; needs no completion.
+// Make a workspace with workspace_id, named name, and show it, with default
+// panels unless it is arranged; needs no completion.
 #define WHEELHOUSE_EFFECT_OPEN_WORKSPACE 5
 
 // Close workspace_id: keep its layout when kept (a Kept Workspace), else
@@ -143,12 +143,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 // (empty for none yet) in cwd when has_cwd; needs no completion.
 #define WHEELHOUSE_EFFECT_OPEN_IN_SPLIT 8
 
-// Run the fleet's verb `name` on entity, giving recipe as its reason, on
-// the tables provider of entity's subscription
-// (wheelhouse_tables_provider_run), then complete request_id:
-// WHEELHOUSE_COMPLETE_VERB, or WHEELHOUSE_COMPLETE_ERROR with why not.
-#define WHEELHOUSE_EFFECT_INVOKE_VERB 9
-
 // Say recipe where the person sees it; needs no completion.
 #define WHEELHOUSE_EFFECT_SAY 10
 
@@ -156,6 +150,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // (wheelhouse_tables_provider_read_state of its provider), then
 // wheelhouse_complete_outcome with it.
 #define WHEELHOUSE_EFFECT_READ_OUTCOME 11
+
+// Reopen the Kept Workspace workspace_id and show it; needs no completion.
+#define WHEELHOUSE_EFFECT_REOPEN_WORKSPACE 12
 
 // Text of several lines.
 #define WHEELHOUSE_FIELD_TEXT 0
@@ -1100,6 +1097,19 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_RICH_INPUT_TEXT 3
 
+// The groups of a row's menu, in order, with a rule between them.
+#define WHEELHOUSE_ROW_MENU_OPENINGS 0
+
+#define WHEELHOUSE_ROW_MENU_VERBS 1
+
+#define WHEELHOUSE_ROW_MENU_LINK 2
+
+// Its owner's verbs that destroy something.
+#define WHEELHOUSE_ROW_MENU_DESTRUCTIVE 3
+
+// What only this Wheelhouse forgets.
+#define WHEELHOUSE_ROW_MENU_HERE 4
+
 // Where a setting's value comes from, most specific first: the first level
 // with one wins.
 #define WHEELHOUSE_SETTING_VIEW 0
@@ -1184,8 +1194,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 // WHEELHOUSE_SLOT_AGENT_SESSION's is: a subagent's, or a pinned View's.
 #define WHEELHOUSE_SLOT_AGENT_DOCUMENT 8
 
-// What the slot relative_to has selected (wheelhouse_select): HELD while it
-// has nothing. A plan resolves it to what the item is about, or to
+// What the workspace's variable relative_to holds (wheelhouse_select): HELD
+// while that is nothing. A plan resolves it to what the item is about, or to
 // WHEELHOUSE_SLOT_TEXT.
 #define WHEELHOUSE_SLOT_SELECTION 9
 
@@ -1318,11 +1328,13 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD 11
 
-#define WHEELHOUSE_INTENT_DISMISS_CONVOY 12
+#define WHEELHOUSE_INTENT_OPEN_IN_SPLIT 12
 
 #define WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY 13
 
 #define WHEELHOUSE_INTENT_CLOSE_FINISHED 14
+
+#define WHEELHOUSE_INTENT_OPEN_TEMPLATE 15
 
 // How a level menu item shows: a Show filter, on or off; or one of the
 // level's orders, the chosen one checked.
@@ -1359,13 +1371,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_ROLE_CONTAINER 4
 
 #define WHEELHOUSE_ROLE_PASS_THROUGH 5
-
-// What choosing a table section's heading or a row of it opens
-// (`WheelhouseStreamNode.opens`): nothing, or the inbox of whoever is here, at
-// the row chosen.
-#define WHEELHOUSE_OPENS_NONE 0
-
-#define WHEELHOUSE_OPENS_INBOX 1
 
 // wheelhouse_apply_intent's result: the intent was malformed, or the
 // sidebar unusable (error_out says why), and nothing changed.
@@ -1434,6 +1439,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The host's flotillad refuses a table, or lists them in a form this can't
 // read: the fleet isn't followed.
 #define WHEELHOUSE_STANDING_REFUSED 4
+
+// The host is reached, and offers this machine another front door than the
+// publication, which the status names.
+#define WHEELHOUSE_STANDING_MISNAMED 5
 
 #define WH_TEXT_FAMILY_MAIN 0
 
@@ -1605,6 +1614,8 @@ typedef struct WheelhouseRichDelta WheelhouseRichDelta;
 // the host.
 typedef struct WheelhouseRichText WheelhouseRichText;
 
+typedef struct WheelhouseRowMenu WheelhouseRowMenu;
+
 typedef struct WheelhouseSettings WheelhouseSettings;
 
 typedef struct WheelhouseSnapshot WheelhouseSnapshot;
@@ -1764,20 +1775,22 @@ typedef struct {
   // WHEELHOUSE_EFFECT_*.
   uint32_t kind;
   uint64_t request_id;
-  // A FOCUS, OPEN_WORKSPACE, CLOSE_WORKSPACE or SHOW_WORKSPACE effect's
-  // workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
+  // A FOCUS, OPEN_WORKSPACE, REOPEN_WORKSPACE, CLOSE_WORKSPACE or
+  // SHOW_WORKSPACE effect's workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
   // zeroes otherwise.
   WheelhouseWorkspaceId workspace_id;
   // CLOSE_WORKSPACE: the workspace is kept. MATERIALIZE: its subject has a
   // Kept Workspace, workspace_id, which the host reopens and completes
   // with rather than making a new one.
   uint32_t kept;
-  // A MATERIALIZE, INSPECT, INVOKE_VERB or READ_OUTCOME effect's entity; empty otherwise.
+  // OPEN_WORKSPACE: its slots and arrangement are the core's already.
+  uint32_t arranged;
+  // A MATERIALIZE, INSPECT, OPEN_IN_SPLIT or READ_OUTCOME effect's entity; empty otherwise.
   WheelhouseEntity entity;
-  // The workspace's name, or an INVOKE_VERB effect's verb.
+  // The workspace's name.
   WheelhouseText name;
   // A MATERIALIZE effect's recipe, an OPEN_URL or COPY_URL effect's URL,
-  // an INVOKE_VERB effect's reason, or what a SAY effect says.
+  // or what a SAY effect says.
   WheelhouseText recipe;
   uint32_t has_cwd;
   WheelhouseText cwd;
@@ -1800,7 +1813,7 @@ typedef struct {
   size_t options_len;
 } WheelhouseActField;
 
-// A verb of the selected row, or of what it is about.
+// A verb of a row, or of what it is about.
 typedef struct {
   WheelhouseText verb;
   WheelhouseText label;
@@ -1809,6 +1822,8 @@ typedef struct {
   WheelhouseText confirm;
   // Why it can't run on this row; empty when it can.
   WheelhouseText unavailable;
+  // 1 when it destroys something.
+  uint32_t destructive;
   const WheelhouseActField *fields;
   size_t fields_len;
 } WheelhouseAct;
@@ -2487,8 +2502,11 @@ typedef struct {
   WheelhouseText agent_transport;
   WheelhouseText agent_host;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
-  // WHEELHOUSE_SLOT_SELECTION: the followed slot's.
+  // WHEELHOUSE_SLOT_SELECTION: the name of the variable it shows.
   WheelhouseText relative_to;
+  // WHEELHOUSE_SLOT_SELECTION: the Facet of what the item is about to show
+  // before what it opens on; empty for none.
+  WheelhouseText prefer;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
   // document's key, such as "checklist".
   WheelhouseText document_key;
@@ -3401,6 +3419,32 @@ typedef struct {
   uint32_t end;
 } WheelhouseRichMatch;
 
+// Something the menu offers: an intent on its entity, or one of its acts.
+typedef struct {
+  WheelhouseText label;
+  // WHEELHOUSE_ROW_MENU_*.
+  uint32_t group;
+  // It is `act`, an index into the menu's acts; else `intent`, a
+  // WHEELHOUSE_INTENT_*, of its entity.
+  uint32_t is_act;
+  size_t act;
+  uint32_t intent;
+  // The act has a form to open: it asks for something, or whether to.
+  uint32_t asks;
+} WheelhouseRowMenuItem;
+
+// A row's menu, borrowed until the next wheelhouse_row_menu_read of it.
+typedef struct {
+  // What it acts on: what the row stands for.
+  WheelhouseEntity entity;
+  const WheelhouseRowMenuItem *items;
+  size_t items_len;
+  const WheelhouseAct *acts;
+  size_t acts_len;
+  // Why its owner's acts aren't known yet; empty once they are.
+  WheelhouseText wait;
+} WheelhouseRowMenuView;
+
 // A setting's value, in the field of the type it was read as.
 typedef struct {
   uint32_t on;
@@ -3643,8 +3687,10 @@ typedef struct {
   uint32_t openable;
   // Its subject has a URL: COPY_SUBJECT_URL of its entity copies it.
   uint32_t has_url;
-  // Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
-  uint32_t dismissible;
+  // WHEELHOUSE_ACTING_*: how the last of its owner's verbs run on its
+  // subject stands, and why it was refused if it FAILED.
+  uint32_t acting;
+  WheelhouseText refusal;
   // How the crew it presents ended, or that it failed, in the words its
   // row says it with (Landed, Abandoned, Failed, Finished); empty for any
   // other node.
@@ -3688,10 +3734,10 @@ typedef struct {
   // collapsed row, where its siblings don't.
   uint32_t open_line;
   // The link of the table whose rows a section lists in place of nodes
-  // (wheelhouse_tables_provider_open_table), else empty; and what choosing one
-  // opens (WHEELHOUSE_OPENS_*).
+  // (wheelhouse_tables_provider_open_table), else empty; and the workspace
+  // template that choosing one opens, empty for none.
   WheelhouseText table;
-  uint32_t opens;
+  WheelhouseText opens;
 } WheelhouseStreamNode;
 
 // A list op (WHEELHOUSE_LIST_*): INSERT reads `at` and `key`, REMOVE `at`,
@@ -3725,7 +3771,7 @@ typedef struct {
 // An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
 // ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`, and
 // CLOSE_FINISHED a finished group's; COPY_SUBJECT_URL,
-// ACTIVATE, REMOVE_ENDED and DISMISS_CONVOY an `entity`; SET_VARIABLE `key`, the variable's `name`, and
+// ACTIVATE, OPEN_IN_SPLIT and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 // `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 // A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
 // host makes it), `name` (empty: the default name), `group` and
@@ -3735,7 +3781,10 @@ typedef struct {
 // leaving its group). ADOPT_STARTED_CONVOY reads `workspace_id`, a
 // picker's that started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
 // `workspace_id`, and `value`, the name or the mood's theme code name,
-// when `has_value` (none drops the user's).
+// when `has_value` (none drops the user's). OPEN_TEMPLATE shows the
+// workspace opened from the workspace template `name` on `key` (empty: on
+// nothing), or opens it as `workspace_id`, named `value` when `has_value`
+// (none: the template's name).
 typedef struct {
   uint32_t kind;
   WheelhouseText key;
@@ -3920,9 +3969,9 @@ typedef struct {
 // Returns what the host's ingress apply returns.
 typedef uint32_t (*WheelhouseTablesProviderApply)(void *context, const uint8_t *json, size_t len);
 
-// What came of a verb wheelhouse_tables_provider_run sent.
+// What came of a verb wheelhouse_row_menu_run ran.
 typedef struct {
-  // As given to wheelhouse_tables_provider_run.
+  // The window it was given, and its core's request.
   uint64_t window;
   uint64_t request;
   // The fleet says it did it.
@@ -4269,8 +4318,6 @@ typedef struct {
 
 
 
-
-
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -4400,7 +4447,7 @@ uint32_t wheelhouse_complete_outcome(WheelhouseCore *h,
                                      WheelhouseText state,
                                      char **error_out);
 
-// Complete a FOCUS, MATERIALIZE or INVOKE_VERB effect's request (every one, including
+// Complete a FOCUS or MATERIALIZE effect's request, or a wheelhouse_row_menu_run's (every one, including
 // cancellation and timeout). Unknown or repeated request IDs are ignored.
 uint32_t wheelhouse_complete(WheelhouseCore *h,
                              uint64_t request_id,
@@ -4563,14 +4610,10 @@ size_t wheelhouse_table_lines(WheelhouseTable *table,
 // 1 when an entity has an inbox: messages can be sent to it.
 uint32_t wheelhouse_has_inbox(WheelhouseText kind, WheelhouseText id);
 
-// Whose inbox entity's is, the address wheelhouse_inbox_link takes. Free it
+// Whose inbox entity's is, by address. Free it
 // with wheelhouse_string_free; NULL, with error_out set, while its tables
 // don't say.
 char *wheelhouse_inbox_participant(WheelhouseCore *h, WheelhouseEntity entity, char **error_out);
-
-// The table link of the inbox of the participant at address, or of whoever
-// is reading when empty. Free it with wheelhouse_string_free.
-char *wheelhouse_inbox_link(WheelhouseText address);
 
 // The thread's state documents, unknown keys included; none for markdown.
 // Free them with wheelhouse_agent_documents_free.
@@ -4824,11 +4867,10 @@ uint32_t wheelhouse_card_is_current(WheelhouseCore *h,
 
 uint32_t wheelhouse_card(const WheelhouseCard *c, WheelhouseCardInfo *out);
 
-// A card's action, one of its subject's Item Actions: index 0 is its
+// A card's action: index 0 is its
 // primary action, Open (intent open-url, focus-workspace,
 // materialize-workspace or inspect; kind ACTIVATE), index 1 copies its URL
-// (kind COPY_SUBJECT_URL; 0 when it has none), index 2 dismisses a failed
-// convoy (kind DISMISS_CONVOY; 0 for any other).
+// (kind COPY_SUBJECT_URL; 0 when it has none).
 uint32_t wheelhouse_card_action(const WheelhouseCard *c, size_t index, WheelhouseCardAction *out);
 
 uint32_t wheelhouse_card_field(const WheelhouseCard *c, size_t field, WheelhouseDetailField *out);
@@ -5178,27 +5220,40 @@ uint64_t wheelhouse_core_identity(WheelhouseCore *h);
 
 // Add the user's own slot showing what slot `of` has selected
 // (WHEELHOUSE_SLOT_SELECTION), keyed as wheelhouse_slot_add_host_document's
-// is; the key goes to key_out.
-uint32_t wheelhouse_slot_add_selection(WheelhouseCore *h,
+// is; the key goes to key_out. view_kind is the kind of of's View, refused
+// where that sets nothing.
+uint32_t wheelhouse_slot_add_following(WheelhouseCore *h,
                                        WheelhouseWorkspaceId workspace,
                                        WheelhouseText of,
+                                       WheelhouseText view_kind,
                                        uint64_t at_least,
                                        WheelhouseBytes *key_out,
                                        char **error_out);
 
-// Report what slot `of`'s View has selected (NULL: nothing), once each time
-// that changes. A View that closes reports nothing.
+// Whether Views of a kind set anything another can follow.
+uint32_t wheelhouse_view_kind_sets(WheelhouseText view_kind);
+
+// Report what a person chose in slot `of`'s View (NULL: nothing) as its
+// `output`, once each time that changes. A View that closes reports nothing.
 uint32_t wheelhouse_select(WheelhouseCore *h,
                            WheelhouseWorkspaceId workspace,
                            WheelhouseText of,
+                           WheelhouseText output,
                            const WheelhouseSelection *selection,
                            char **error_out);
 
-// Whether slot `of`'s View has reported a selection: a View that outlives
+// Whether slot `of`'s View has reported its `output`: a View that outlives
 // the core it told reports to the next. Allocates nothing.
 uint32_t wheelhouse_selection_known(WheelhouseCore *h,
                                     WheelhouseWorkspaceId workspace,
-                                    WheelhouseText of);
+                                    WheelhouseText of,
+                                    WheelhouseText output);
+
+// The first slot of a workspace whose View sets a variable: where what it
+// shows is chosen. The key goes to key_out; 0, writing nothing, without one.
+uint32_t wheelhouse_choosing_slot(WheelhouseCore *h,
+                                  WheelhouseWorkspaceId workspace,
+                                  WheelhouseBytes *key_out);
 
 // What slot `key` shows of the selection it follows: 0, writing nothing,
 // for a slot that follows none. Cheap enough to read every frame.
@@ -6322,6 +6377,60 @@ uint32_t wheelhouse_rich_text_reveal(WheelhouseRichText *h,
                                      uint32_t byte,
                                      char **error_out);
 
+// The menu of a row presenting `entity`, about to open. `provider`, NULL for
+// none, is the tables provider of the entity's subscription, which reads what
+// its fleet's verbs are if it hasn't. Release it with
+// wheelhouse_row_menu_close.
+//
+// # Safety
+// `provider` is NULL or a live handle; `entity` is valid for the call.
+WheelhouseRowMenu *wheelhouse_row_menu_open(WheelhouseCore *h,
+                                            WheelhouseTablesProvider *provider,
+                                            WheelhouseEntity entity,
+                                            char **error_out);
+
+// What the menu holds now. Read each frame it is open: with nothing changed
+// it allocates nothing.
+//
+// # Safety
+// The handles are NULL or live; `out` is NULL or writable.
+uint32_t wheelhouse_row_menu_read(WheelhouseRowMenu *menu,
+                                  WheelhouseCore *h,
+                                  const WheelhouseTablesProvider *provider,
+                                  WheelhouseRowMenuView *out);
+
+// Runs act `act` of the menu with a text for each of its fields, in order,
+// over the connection its provider's tables are read on. The row says how it
+// goes, and why it was refused if it was. Its answer comes with a later poll,
+// from wheelhouse_tables_provider_answer, with this `window` and its core's
+// request. `drafts` are the drafts dropped once it is done. 0, with
+// `error_out` set, when nothing ran: the error says what can't be sent as it
+// is.
+//
+// # Safety
+// The handles are NULL or live; the texts are valid for the call.
+uint32_t wheelhouse_row_menu_run(const WheelhouseRowMenu *menu,
+                                 WheelhouseCore *h,
+                                 WheelhouseTablesProvider *provider,
+                                 size_t act,
+                                 const WheelhouseText *given,
+                                 size_t given_len,
+                                 const WheelhouseText *drafts,
+                                 size_t drafts_len,
+                                 uint64_t window,
+                                 char **error_out);
+
+// # Safety
+// `menu` is NULL or a live handle, not used again.
+void wheelhouse_row_menu_close(WheelhouseRowMenu *menu);
+
+// The person has read why the last verb on the entity was refused: its row
+// says it no longer.
+//
+// # Safety
+// `entity` is valid for the call.
+uint32_t wheelhouse_clear_refusal(WheelhouseCore *h, WheelhouseEntity entity, char **error_out);
+
 // Reads settings, holds "You" (what a person changed, the same on every
 // device), and remembers which saved values it has said it can't read. Free
 // it with wheelhouse_settings_free.
@@ -6834,6 +6943,13 @@ void wheelhouse_table_set_metrics(WheelhouseTable *table, float line, float digi
 // table changes by itself, or WHEELHOUSE_TABLE_NEVER.
 uint64_t wheelhouse_table_frame(WheelhouseTable *table, float width, float height, uint64_t now_us);
 
+// Narrows the table by the variables of the workspace it is in that its link
+// names: before each wheelhouse_table_frame. With none changed it compares
+// and allocates nothing.
+void wheelhouse_table_bind(WheelhouseTable *table,
+                           WheelhouseCore *core,
+                           WheelhouseWorkspaceId workspace);
+
 // Selects the row whose subject has address item, now or when it comes: a
 // View restores what it had selected with this.
 void wheelhouse_table_select(WheelhouseTable *table, WheelhouseText item);
@@ -7097,21 +7213,6 @@ uint32_t wheelhouse_tables_provider_standing(const WheelhouseTablesProvider *pro
 // # Safety
 // `provider` is NULL or a live handle.
 void wheelhouse_tables_provider_retry(WheelhouseTablesProvider *provider);
-
-// Runs the fleet's verb `verb` on `entity`, one of the provider's, giving
-// `reason`, over the connection its tables are read on (wheelhouse-tables'
-// `Provider::run`). Its answer comes with a later poll, from
-// wheelhouse_tables_provider_answer, with this `window` and `request`.
-// Returns 0, and runs nothing, for a NULL provider or malformed text.
-//
-// # Safety
-// `provider` is NULL or a live handle; the texts are valid for the call.
-uint32_t wheelhouse_tables_provider_run(WheelhouseTablesProvider *provider,
-                                        WheelhouseText verb,
-                                        WheelhouseEntity entity,
-                                        WheelhouseText reason,
-                                        uint64_t window,
-                                        uint64_t request);
 
 // The next verb that ended, borrowed until the next call: 0 for none. With
 // `closing`, as the provider is about to stop, those still running end too.

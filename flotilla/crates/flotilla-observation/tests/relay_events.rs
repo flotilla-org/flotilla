@@ -22,7 +22,7 @@ use flotilla_forge_github::{
 use flotilla_github_providers::{change_request::GitHubChangeRequest, issue_tracker::GitHubIssueProvider};
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_observation::{
-    change_request_observer::{BranchProbe, ChangeRequestObserverReads, ChangeRequestRefreshCadence, ChangeRequestRefresher},
+    change_request_observer::{BranchProbe, ChangeRequestObserverReads, ChangeRequestRefreshCadence, ChangeRequestRefresher, RequestCrews},
     forge_events::{ChangedPart, ForgeEvent, ForgeEvents},
     forge_observation::{ForgeReads, ObservedIssueProvider},
     issue_observer::{IssueKey, IssueObserverReads, IssueRefreshCadence, IssueRefresher},
@@ -235,11 +235,11 @@ impl Observing {
             home.keyed::<Repository>().create(NS, &meta, repository).await.expect("the repository");
         }
         let state = tempfile::tempdir().expect("state directory");
+        let crews = Arc::<RequestCrews>::default();
         let reads = ChangeRequestSourceReads {
             change_requests: home.listed(),
             repositories: home.listed(),
-            convoys: Arc::clone(home.convoys.reads()),
-            forges: home.listed(),
+            crews: Arc::clone(&crews),
             credentials: home.listed(),
         };
         let ownership = home.engine.source_ownership();
@@ -254,6 +254,7 @@ impl Observing {
             change_requests: home.listed(),
             convoys: Arc::clone(home.convoys.reads()),
             ownership: ownership.clone(),
+            crews,
         };
         let observer = ChangeRequestRefresher::new(reads, "node".into(), source, ChangeRequestRefreshCadence::default());
         let source =

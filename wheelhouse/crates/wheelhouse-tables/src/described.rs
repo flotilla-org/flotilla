@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use std::borrow::Cow;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -12,9 +11,7 @@ use binnacle_core::{Axis, Grid, Key, ParamValue};
 use binnacle_described::{decoded, Column, DescribedSource, Listing, Received, Scope, Verbs};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
-use rigging_verbs::for_person;
-
-use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
+use wheelhouse_core::variables::{bind, bound, conjuncts};
 
 use crate::addressee::Addressee;
 use crate::feed::{Fed, Feed};
@@ -33,6 +30,9 @@ pub struct Link {
     pub table: String,
     pub namespace: String,
     pub wheres: Vec<String>,
+    /// The conditions that name variables of the workspace the table is in,
+    /// each in force while they hold something.
+    pub narrowed_by: Vec<String>,
     /// It is laid out as a list.
     pub list: Option<List>,
     /// It keeps the rows of whoever is reading.
@@ -79,7 +79,8 @@ impl Link {
 
     /// Reads what follows a link's server: `/tables/{table}[?query]`. The
     /// query may give `namespace` (`default` without one, as the server
-    /// reads it) and any number of `where` clauses. `rows=list` lays it out
+    /// reads it) and any number of `where` clauses, or `scope` ones, which may
+    /// name variables ([`Table::bind`](crate::Table::bind)). `rows=list` lays it out
     /// as a list, with a `tab={field}:{label}:{value}` for each view of it
     /// and a `sort` of its fields, `-` before one that descends, and what to
     /// say when it is `empty`.
@@ -91,7 +92,7 @@ impl Link {
             return None;
         }
         let mut namespace = None;
-        let mut wheres = Vec::new();
+        let (mut wheres, mut narrowed_by) = (Vec::new(), Vec::new());
         let (mut listed, mut list, mut own) = (false, List::default(), false);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -99,6 +100,11 @@ impl Link {
             match name {
                 "namespace" => namespace = Some(value),
                 "where" => wheres.push(value),
+                "scope" => {
+                    for clause in conjuncts(&value) {
+                        if bound(clause).next().is_some() { &mut narrowed_by } else { &mut wheres }.push(clause.to_owned());
+                    }
+                }
                 "reader" => {
                     wheres.push(format!("{value} == {}", serde_json::json!(reader?)));
                     own = true;
@@ -115,7 +121,7 @@ impl Link {
             }
         }
         let namespace = namespace.unwrap_or_else(|| "default".into());
-        Some(Link { table, namespace, wheres, list: listed.then_some(list), own, source: None, listing: Arc::default() })
+        Some(Link { table, namespace, wheres, narrowed_by, list: listed.then_some(list), own, source: None, listing: Arc::default() })
     }
 
     fn scope(&self) -> Scope {
@@ -137,6 +143,8 @@ pub struct Described {
     zone: FixedOffset,
     /// The columns have been laid out: once, when they are first described.
     laid_out: bool,
+    /// Each variable its link is narrowed by, and what it held when last read.
+    bound: Vec<(String, Option<String>)>,
 }
 
 impl Described {
@@ -157,6 +165,24 @@ impl Described {
             now: Timestamp::from_unix_nanos(0),
             zone: FixedOffset(utc_offset),
             laid_out: false,
+            bound: link.narrowed_by.iter().flat_map(|clause| bound(clause)).map(|name| (name.to_owned(), None)).collect(),
+        }
+    }
+
+    /// Narrows the rows by what the variables its link names hold, as
+    /// `value` gives them.
+    pub fn bind<'a>(&mut self, value: impl Fn(&str) -> Option<&'a str>) {
+        let mut changed = false;
+        for (name, held) in &mut self.bound {
+            let now = value(name);
+            if held.as_deref() != now {
+                *held = now.map(str::to_owned);
+                changed = true;
+            }
+        }
+        if changed {
+            let narrowed = self.link.narrowed_by.iter().filter_map(|clause| bind(clause, &value));
+            self.source.set_scope(narrowed.fold(self.link.scope(), Scope::with_where));
         }
     }
 
@@ -214,26 +240,6 @@ impl Described {
         let verb = self.source.invoke(grid, action, rows, values);
         self.serve();
         verb
-    }
-
-    /// Row `row`'s Item Actions: its kind's, then its server's verbs for its
-    /// subject kind, the one marked default inline. `None` for a row with
-    /// no subject. Built when asked, never each frame.
-    pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
-        let kind = self.source.row_subject_kind(row)?;
-        let fields = self.source.row_fields(row)?;
-        let verbs = (self.feed.served.verbs.catalogue(|catalogue| {
-            (catalogue.verbs_for(kind))
-                .filter(|verb| for_person(verb, &fields))
-                .map(|verb| SourceVerb {
-                    verb: verb.name.clone(),
-                    label: Cow::Owned(verb.label.clone()),
-                    role: if verb.default { Role::Inline } else { Role::Secondary },
-                })
-                .collect::<Vec<_>>()
-        }))
-        .unwrap_or_default();
-        Some(item_actions(kind, verbs))
     }
 
     /// How the columns start: binnacle's own Layout for the description, or its list's.

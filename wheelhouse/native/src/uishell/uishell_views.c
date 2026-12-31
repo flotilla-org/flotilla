@@ -4099,7 +4099,11 @@ WH_VIEW_UI_FUNCTION_DEF(scroll_region_fixture)
       {
         UI_Rect(r2f32p(x*160.f, y*60.f, (x+1)*160.f, (y+1)*60.f)) UI_Flags(UI_BoxFlag_DrawBorder)
         {
-          ui_labelf("Column %u / Row %u", x+1, y+1);
+          if(ui_clicked(ui_buttonf("Column %u / Row %u", x+1, y+1)))
+          {
+            String8 cell = push_str8f(ui_build_arena(), "Column %u / Row %u", x+1, y+1);
+            uishell_follow_choose(ctx->settings.view, str8_lit("cell"), cell, cell);
+          }
         }
       }
     }

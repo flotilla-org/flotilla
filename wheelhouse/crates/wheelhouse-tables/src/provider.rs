@@ -14,29 +14,34 @@
 //! column. One refused still is opened again when the listing changes,
 //! when the Binding comes back, and when the host asks ([`Provider::retry`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use binnacle_described::{Event, Listing, Message};
+use binnacle_described::{Event, Listing, Message, Scope, Verbs};
+use fleet_doors::front_door;
 use tender_types::api::{self, Event as TenderEvent, PeerState, PeerStatus};
 use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason, Unnamed};
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::MetadataPatch;
 
+use crate::acts::{applicable, Act};
+use crate::feed::ServerVerbs;
 use crate::linked::{offers, Offer};
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
+use crate::row_menu::Asked;
 use crate::runs::{Answer, Runs, Ticket};
 use crate::states::{Convoy, CrewRead, StateRead, States, LAUNCHES};
-use crate::subjects::{Crew, Subject, Subjects, TableId, SOURCE};
+use crate::subjects::{Crew, Subject, Subjects, TableId, NAMESPACE, SOURCE};
 use crate::{Link, Random};
 
-/// The slot the listing is read in, the one Tender's feed is followed in,
-/// and each table's watch has its own after them.
+/// The slot the listing is read in, the one Tender's feed is followed in
+/// ([`ServerVerbs`] has those between), and each table's watch has its own
+/// after them.
 const LISTING: Slot = 0;
-const FEED: Slot = 1;
+const FEED: Slot = 3;
 /// The one the server's root is read in, which says who is reading.
-const ROOT: Slot = 2;
+const ROOT: Slot = 4;
 
 fn slot(table: TableId) -> Slot {
     table.0 + ROOT + 1
@@ -76,9 +81,12 @@ pub enum Standing {
     /// This machine's Tender has no route to the publication's host.
     NoRoute,
     /// The host is reached, and doesn't let this machine in: its Tender or its
-    /// flotillad says so, or it offers this machine no such publication, as a
-    /// front door is offered only to the fleet's own homes and people.
+    /// flotillad says so, or it offers this machine no front door, as one is
+    /// offered only to the fleet's own homes and people.
     NotAdmitted,
+    /// The host is reached, and offers this machine another front door than the
+    /// publication: its name is likely wrong, or from before it changed.
+    Misnamed,
     /// flotillad refuses a table, or lists them in a form this can't read:
     /// the fleet isn't followed until a retry, or another flotillad there,
     /// puts it right.
@@ -103,12 +111,14 @@ struct Following {
     /// and how it stands as a member of this machine's Trusted Group.
     publisher: Option<Fingerprint>,
     peer: Option<PeerState>,
+    /// The other front doors that instance offers this machine.
+    doors: BTreeSet<PublicationId>,
 }
 
 impl Following {
     fn new(publication: PublicationId) -> Following {
         let publisher = publication.scope.owner();
-        Following { publication, lost: None, current: false, state: None, unnamed: None, publisher, peer: None }
+        Following { publication, lost: None, current: false, state: None, unnamed: None, publisher, peer: None, doors: BTreeSet::new() }
     }
 
     fn following(&self) -> bool {
@@ -147,10 +157,45 @@ impl Following {
             // Another host may carry a publication that no instance's scope names.
             None if self.publisher.is_none() => (Standing::Waiting, "waiting: Tender has no Binding of it yet".to_owned()),
             None => (Standing::NoRoute, "waiting: no route to its host: this machine's Tender isn't paired with it".to_owned()),
-            Some(PeerState::Following { .. }) => {
-                (Standing::NotAdmitted, "waiting: its host is reached, and hasn't let this machine in to it".to_owned())
-            }
+            // Tender doesn't say whether a publication isn't there or isn't
+            // for this machine, but another door there tells them apart.
+            Some(PeerState::Following { .. }) => match self.other_door() {
+                Some(door) => (
+                    Standing::Misnamed,
+                    format!("waiting: its host offers this machine no such publication, but does offer {door}: check the name"),
+                ),
+                None => (
+                    Standing::NotAdmitted,
+                    "waiting: its host is reached, and offers this machine no such publication: it isn't published there, or doesn't admit this machine"
+                        .to_owned(),
+                ),
+            },
             _ => self.unrouted(),
+        }
+    }
+
+    /// The front door its host offers this machine instead: its own home's, if
+    /// there is one. A door's name ends with its home, as it did before it
+    /// carried the fleet.
+    fn other_door(&self) -> Option<&PublicationId> {
+        let home = self.publication.name.rsplit('/').next();
+        let same = |door: &&PublicationId| front_door(&door.name).map(|(_, home)| home) == home;
+        self.doors.iter().find(same).or_else(|| self.doors.first())
+    }
+
+    /// Takes how another publication's Binding stands, if it is a front door
+    /// of the same host.
+    fn heard_other(&mut self, publication: PublicationId, state: Option<BindingState>) {
+        if publication.scope != self.publication.scope || front_door(&publication.name).is_none() {
+            return;
+        }
+        match state {
+            None | Some(BindingState::Revoked | BindingState::Unavailable { reason: UnavailableReason::Withdrawn, .. }) => {
+                self.doors.remove(&publication);
+            }
+            Some(_) => {
+                self.doors.insert(publication);
+            }
         }
     }
 
@@ -174,6 +219,7 @@ impl Following {
                 self.current = false;
                 self.state = None;
                 self.peer = None;
+                self.doors.clear();
             }
             // Tender tries an unreachable member again every few seconds; why
             // it failed still stands until a try succeeds.
@@ -185,7 +231,9 @@ impl Following {
                 self.state = Some(binding.state);
                 self.unnamed = binding.unnamed;
             }
+            TenderEvent::Binding { binding } => self.heard_other(binding.publication, Some(binding.state)),
             TenderEvent::BindingRemoved { publication } if publication == self.publication => self.state = None,
+            TenderEvent::BindingRemoved { publication } => self.heard_other(publication, None),
             TenderEvent::Current => self.current = true,
             _ => {}
         }
@@ -217,6 +265,8 @@ pub struct Provider {
     unread: Option<String>,
     /// Why the first line of Tender's feed that couldn't be read was skipped.
     skipped: Option<String>,
+    /// What can be done to its subjects, once a menu has asked.
+    verbs: Option<ServerVerbs>,
     runs: Runs,
     states: States,
     /// What it last said it lists whole.
@@ -246,6 +296,7 @@ impl Provider {
             unlisted: None,
             unread: None,
             skipped: None,
+            verbs: None,
             runs: Runs::new(random),
             states: States::default(),
             listed: None,
@@ -310,6 +361,12 @@ impl Provider {
     /// date.
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         while let Some((slot, came)) = self.port.take() {
+            if ServerVerbs::holds(slot) {
+                if let (Some(verbs), Came::Event(event)) = (&mut self.verbs, came) {
+                    verbs.came(slot, event);
+                }
+                continue;
+            }
             self.moved = true;
             if States::holds(slot) {
                 self.states.came(slot, came, &mut self.port);
@@ -388,6 +445,9 @@ impl Provider {
                 _ => {}
             }
         }
+        if let Some(verbs) = &mut self.verbs {
+            verbs.serve(&mut self.port);
+        }
         for (table, request) in self.subjects.requests() {
             self.port.watch(slot(table), request);
             self.watches.insert(table, Watch::Opening);
@@ -418,14 +478,55 @@ impl Provider {
         patches
     }
 
-    /// Runs the fleet's `verb` on `subject`, `reason` its one parameter,
-    /// over the connection its tables are read on. What came of it is one of
-    /// [`Provider::answers`], under `ticket`. While the Binding isn't
-    /// following, nothing is sent and the answer says so at once.
-    pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
-        match self.binding.as_ref().and_then(Following::status) {
-            Some((_, says)) => self.runs.refuse(ticket, format!("the fleet can't be reached ({says})")),
-            None => self.runs.start(ticket, verb, subject, reason, &mut self.port),
+    /// Reads what the fleet's verbs are, if nothing has asked before or it
+    /// refused to say: a menu is about to open. They are kept up from then on.
+    pub fn read_verbs(&mut self) {
+        if self.verbs.as_ref().is_none_or(|verbs| verbs.refused) {
+            let mut verbs = ServerVerbs::new(Verbs::new(Scope::new(NAMESPACE)));
+            verbs.serve(&mut self.port);
+            self.verbs = Some(verbs);
+        }
+    }
+
+    /// The verbs have come, or the server offers none.
+    fn verbs_read(&self) -> bool {
+        self.verbs.as_ref().is_some_and(|verbs| verbs.refused || verbs.verbs.catalogue(|_| ()).is_some())
+    }
+
+    /// Why [`Provider::acts`] can't say yet what there is to do, where it can't.
+    pub fn acts_wait(&self) -> Option<String> {
+        if self.verbs_read() {
+            return None;
+        }
+        Some(self.unreached().unwrap_or_else(|| "Reading what can be done…".to_owned()))
+    }
+
+    fn unreached(&self) -> Option<String> {
+        let (_, says) = self.binding.as_ref().and_then(Following::status)?;
+        Some(format!("the fleet can't be reached ({says})"))
+    }
+
+    /// Moves whenever [`Provider::acts`] may say something else.
+    pub fn acts_revision(&self) -> (u64, u64) {
+        (self.verbs.as_ref().map_or(0, |verbs| verbs.catalogue), self.subjects.revision())
+    }
+
+    /// What a person can do now with `subject`, by its own rows and its
+    /// server's verbs: nothing before those have come.
+    pub fn acts(&self, subject: &Subject) -> Vec<Act> {
+        let (Some(served), Some(fields)) = (&self.verbs, self.subjects.fields(subject)) else { return Vec::new() };
+        served.verbs.catalogue(|catalogue| applicable(catalogue, &subject.kind, &fields)).unwrap_or_default()
+    }
+
+    /// Sends `asked` over the connection the fleet's tables are read on. What
+    /// came of it is one of [`Provider::answers`], under `window` and its
+    /// request. While the Binding isn't following, nothing is sent and the
+    /// answer says so at once.
+    pub fn run(&mut self, window: u64, asked: Asked) {
+        let ticket = Ticket { window, request: asked.request };
+        match self.unreached() {
+            Some(why) => self.runs.refuse(ticket, why),
+            None => self.runs.start(ticket, asked, &mut self.port),
         }
     }
 
@@ -655,6 +756,49 @@ mod tests {
         );
         binding.heard(TenderEvent::Epoch { epoch: "2".into() });
         assert!(!binding.current && binding.state.is_none());
+    }
+
+    /// A host that offers another front door was misnamed, not closed to this
+    /// machine; the door of the same home is the one meant.
+    #[test]
+    fn a_publication_its_host_doesnt_offer_names_the_door_it_does() {
+        let mut binding = Following { current: true, ..Following::new(PublicationId::new("tender/ab12", "flotilla/http/home-2")) };
+        binding.peer = Some(PeerState::Following { publications: 1 });
+        let heard = |binding: &mut Following, scope: &str, name: &str, state: BindingState| {
+            let binding_entry = api::BindingEntry {
+                publication: PublicationId::new(scope, name),
+                label: tender_types::Label("http".into()),
+                display: String::new(),
+                local_endpoint: PathBuf::new(),
+                protection: None,
+                unnamed: None,
+                state,
+            };
+            binding.heard(TenderEvent::Binding { binding: binding_entry });
+        };
+        let unavailable = |reason| BindingState::Unavailable { reason, route: None };
+        let up = || BindingState::Available { route: tender_types::Route { instance: Fingerprint("ab12".into()), via: None } };
+        let standing = |binding: &Following| binding.status().expect("not following");
+
+        // Another host's door, what isn't a door, and doors closed to this machine are no help.
+        heard(&mut binding, "tender/other", "flotilla/http/lab/home-2", up());
+        heard(&mut binding, "tender/ab12", "cleat/default", up());
+        heard(&mut binding, "tender/ab12", "flotilla/http/lab/home-3", BindingState::Revoked);
+        heard(&mut binding, "tender/ab12", "flotilla/http/lab/home-4", unavailable(UnavailableReason::Withdrawn));
+        let (stands, said) = standing(&binding);
+        assert!(stands == Standing::NotAdmitted && said.contains("isn't published there, or doesn't admit this machine"), "{said}");
+
+        heard(&mut binding, "tender/ab12", "flotilla/http/lab/home-1", up());
+        let (stands, said) = standing(&binding);
+        assert!(stands == Standing::Misnamed && said.contains("does offer tender/ab12:flotilla/http/lab/home-1:"), "{said}");
+        // Its flotillad being down makes it no less the door meant.
+        heard(&mut binding, "tender/ab12", "flotilla/http/lab/home-2", unavailable(UnavailableReason::PublisherUnavailable));
+        assert!(standing(&binding).1.contains("does offer tender/ab12:flotilla/http/lab/home-2:"));
+
+        binding.heard(TenderEvent::BindingRemoved { publication: PublicationId::new("tender/ab12", "flotilla/http/lab/home-2") });
+        assert!(standing(&binding).1.contains("home-1:"));
+        binding.heard(TenderEvent::Epoch { epoch: "2".into() });
+        assert!(binding.doors.is_empty());
     }
 
     #[test]

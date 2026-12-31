@@ -18,15 +18,16 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
     },
 };
 
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
+    follow::Followed,
     plain::{PendingChange, PlainError, PlainLog},
-    views::{Counted, ViewRead},
+    views::{Counted, ViewCursor, ViewRead, Views},
 };
 use flotilla_protocol::{
     provider::{ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness},
@@ -34,9 +35,9 @@ use flotilla_protocol::{
     EnvironmentId, HostSummary, NodeId, NodeInfo, SystemInfo,
 };
 use flotilla_resources::{
-    engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
+    engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Stamps, Ticks, UnloggedJournal, WriteError},
     host_records::{HostFacts, HostRecords, ObserverHost, ObserverHosts, HOST_CHANGES},
-    lifecycle_reads::{RecordChange, Told},
+    lifecycle_reads::RecordChange,
     ownership::Ownership,
     unreadable::UnreadableRecord,
     CapabilityFinding, CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus,
@@ -233,7 +234,6 @@ fn judged(
                         })
                         .collect(),
                     gui_session_logged_in: facts.gui_session_logged_in,
-                    free_vessel_slots: (facts.crew_pool_missing == Some(true)).then_some(0),
                     crew_pool_missing: facts.crew_pool_missing,
                     image: None,
                     image_present: None,
@@ -335,9 +335,12 @@ pub struct EngineHosts {
     /// What [`EngineHosts::follow`] finds changed, for the planners' wakes.
     host_changes: tokio::sync::broadcast::Sender<RecordChange>,
     _host_changes_held: rigging_alloc::held::Claim,
-    /// The writes of the records an observer's election reads, counted from the first election: a store
-    /// is opened without its views. See [`ObserverHosts::told`].
-    election_writes: OnceLock<Counted>,
+    /// The writes of the declarations an observer's election reads, counted from the first
+    /// election: a store is opened without its views. See [`ObserverHosts::told`].
+    declared: OnceLock<Counted>,
+    /// How often the daemons' Hosts an election may choose have changed, and those Hosts, followed
+    /// from the first election.
+    candidates: Mutex<(u64, Option<Candidates>)>,
     /// How many times [`EngineHosts::follow`] found hosts heard from again.
     heard_again: Arc<AtomicU64>,
     /// Held across a write's read and its edit, so the observers at this home write one at a time.
@@ -363,7 +366,8 @@ impl EngineHosts {
             rigging_alloc::held::made("record changes being told", || tokio::sync::broadcast::channel(HOST_CHANGES).0);
         let reads = StoreReads::new(service.store());
         Ok(Self {
-            election_writes: OnceLock::new(),
+            declared: OnceLock::new(),
+            candidates: Mutex::default(),
             heard_again: Arc::default(),
             changes: SharedChanges::new(Arc::clone(&service), [HOST, OBSERVATION], "hosts"),
             host_changes,
@@ -551,6 +555,10 @@ impl KindRecords<Host> for EngineHosts {
         vec![HOST, OBSERVATION]
     }
 
+    fn stamps(&self) -> Stamps {
+        Stamps::Dropped
+    }
+
     /// From the shared follower of the log.
     fn ticks(&self) -> Ticks {
         Ticks::Followed
@@ -686,60 +694,146 @@ impl HostRecords for EngineHosts {
     }
 }
 
+/// What an election reads of one daemon's own Host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Candidate {
+    /// Whether it has an observation: a home is heard from only once it has made one.
+    pub(super) observed: bool,
+    /// Whether one of its conditions keeps it from observing forges.
+    pub(super) withdrawn: bool,
+}
+
 /// The daemon's own Host `name`, homed at `home`, as an election reads it: its connection, its
-/// observation's presence and what withdraws it are read in place.
-pub(super) fn observer(
-    read: &impl EngineRead,
-    name: &str,
-    home: &str,
-    heard: impl FnOnce() -> Option<DateTime<Utc>>,
-) -> Result<Option<ObserverHost>, ReadError> {
+/// observation's presence and what withdraws it are read in place. None for another host.
+pub(super) fn candidate(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<Candidate>, ReadError> {
     let Some(host) = read.get::<HostRecord>(name, home)? else { return Ok(None) };
     if host.get(HostRecord::CONNECTION)? != Connection::DAEMON {
         return Ok(None);
     }
-    let mut observer = ObserverHost { home: home.to_owned(), heard: None, withdrawn: false };
+    let mut candidate = Candidate { observed: false, withdrawn: false };
     if let Some(observation) = read.get::<HostObservation>(name, home)? {
-        observer.heard = heard();
+        candidate.observed = true;
         for condition in observation.values(HostObservation::CONDITIONS)? {
-            observer.withdrawn |=
+            candidate.withdrawn |=
                 condition.get(Condition::BLOCKS_FORGE_OBSERVATION)? && condition.get(Condition::VALUE)? == ConditionValue::False;
         }
     }
-    Ok(Some(observer))
+    Ok(Some(candidate))
+}
+
+/// The daemons' Hosts an election may choose, by home and name. A Host is read when it is written,
+/// and no other time.
+struct Candidates {
+    cursor: ViewCursor,
+    /// Every write of a Host or an observation, and how many of them the last pass had in it.
+    written: Counted,
+    read: u64,
+    of: BTreeMap<(String, String), Candidate>,
+}
+
+impl Candidates {
+    fn start(views: Views) -> Result<Self, String> {
+        let mut cursor = ViewCursor::start(views, [HOST, OBSERVATION]).map_err(|error| error.to_string())?;
+        let written = cursor.counted();
+        let through = written.current();
+        let (read, _) = cursor.pass().map_err(|error| error.to_string())?;
+        Ok(Self { cursor, written, read: through, of: Self::every(&read)? })
+    }
+
+    /// `name` at `home`; none for one this build cannot read, which is passed over.
+    fn at(read: &ViewRead, name: &str, home: &str) -> Result<Option<Candidate>, String> {
+        if [HOST, OBSERVATION].into_iter().any(|kind| read.unreadable(kind, name, home).is_some()) {
+            return Ok(None);
+        }
+        match candidate(&read.in_place(), name, home) {
+            Err(ReadError::Unreadable { .. }) => Ok(None),
+            found => found.map_err(|error| error.to_string()),
+        }
+    }
+
+    fn every(read: &ViewRead) -> Result<BTreeMap<(String, String), Candidate>, String> {
+        let mut of = BTreeMap::new();
+        for home in read.homes() {
+            for name in read.names(HOST, "", home) {
+                if let Some(found) = Self::at(read, name, home)? {
+                    of.insert((home.to_owned(), name.to_owned()), found);
+                }
+            }
+        }
+        Ok(of)
+    }
+
+    /// Reads again the Hosts written since the last pass; every one, where a home's records were
+    /// loaded afresh. Whether any changed as an election sees it.
+    fn pass(&mut self) -> Result<bool, String> {
+        // Counted before the records are read, so a write during the pass is read by the next.
+        let written = self.written.current();
+        if written == self.read {
+            return Ok(false);
+        }
+        self.read = written;
+        let (read, followed) = self.cursor.pass().map_err(|error| error.to_string())?;
+        if followed.iter().any(|followed| matches!(followed, Followed::Rescan(_))) {
+            let of = Self::every(&read)?;
+            let changed = of != self.of;
+            self.of = of;
+            return Ok(changed);
+        }
+        let mut changed = false;
+        for followed in followed {
+            let Followed::Changed(written) = followed else { continue };
+            let found = Self::at(&read, &written.name, &written.home)?;
+            let key = (written.home, written.name);
+            let before = match found {
+                Some(found) => self.of.insert(key, found),
+                None => self.of.remove(&key),
+            };
+            changed |= before != found;
+        }
+        Ok(changed)
+    }
+}
+
+impl EngineHosts {
+    /// `answer` of the election's candidates as of now, every write made here before in them, and of
+    /// how often they have changed. A pass that fails is made again from the start, which counts as
+    /// a change: what it would have found is not known.
+    fn candidates<T>(&self, answer: impl FnOnce(u64, &Candidates) -> T) -> Result<T, String> {
+        let mut held = self.candidates.lock().unwrap_or_else(PoisonError::into_inner);
+        let (changes, candidates) = &mut *held;
+        let (changed, current) = match candidates.take() {
+            Some(mut candidates) => (candidates.pass()?, candidates),
+            None => (true, Candidates::start(self.reads.views().map_err(|error| error.to_string())?)?),
+        };
+        *changes += u64::from(changed);
+        Ok(answer(*changes, candidates.insert(current)))
+    }
 }
 
 #[async_trait::async_trait]
 impl ObserverHosts for EngineHosts {
     fn observers(&self) -> Result<Vec<ObserverHost>, String> {
-        let read = self.reads.viewed()?;
-        let mut observers = Vec::new();
-        for home in read.homes() {
-            for name in read.names(HOST, "", home) {
-                if [HOST, OBSERVATION].into_iter().any(|kind| read.unreadable(kind, name, home).is_some()) {
-                    continue;
-                }
-                match observer(&read.in_place(), name, home, || self.heard(home)) {
-                    Ok(found) => observers.extend(found),
-                    Err(ReadError::Unreadable { .. }) => {}
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
-        }
-        Ok(observers)
+        self.candidates(|_, candidates| {
+            let of = candidates.of.iter().map(|((home, _), candidate)| ObserverHost {
+                heard: candidate.observed.then(|| self.heard(home)).flatten(),
+                withdrawn: candidate.withdrawn,
+                home: home.clone(),
+            });
+            of.collect()
+        })
     }
 
-    fn told(&self) -> Result<Told, String> {
-        let writes = match self.election_writes.get() {
-            Some(writes) => writes.clone(),
+    fn told(&self) -> Result<u64, String> {
+        let declared = match self.declared.get() {
+            Some(declared) => declared,
             None => {
-                let kinds = [HOST, OBSERVATION, ForgeDefinition::CODE, repositories::CODE].into_iter().chain(projects::READ_FROM);
+                let kinds = [ForgeDefinition::CODE, repositories::CODE].into_iter().chain(projects::READ_FROM);
                 let counted = self.reads.views().map_err(|error| error.to_string())?.count(kinds);
-                self.election_writes.get_or_init(|| counted).clone()
+                self.declared.get_or_init(|| counted)
             }
         };
-        let again = Arc::clone(&self.heard_again);
-        Ok(Told::new(move || writes.current().saturating_add(again.load(Ordering::SeqCst))))
+        let hosts = self.candidates(|changes, _| changes)?;
+        Ok(declared.current().saturating_add(hosts).saturating_add(self.heard_again.load(Ordering::SeqCst)))
     }
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {

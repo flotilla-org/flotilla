@@ -181,7 +181,10 @@ uishell_acts_layout(UIShell_Acts *a, B32 done, F32 width)
   {
     const WheelhouseAct *act = a->form;
     y += l->line + l->space_xs;
-    if(act->help.len) { y += uishell_text_lines(arena, uishell_sidebar_string(act->help), l->font, l->size, inner).count*l->line; }
+    if(a->of.size) { y += uishell_text_lines(arena, a->of, l->font, l->size, inner).count*l->line + l->space_xs; }
+    // A question says what its help would.
+    a->help = act->confirm.len ? str8_zero() : uishell_sidebar_string(act->help);
+    if(a->help.size) { y += uishell_text_lines(arena, a->help, l->font, l->size, inner).count*l->line; }
     a->fields = push_array(arena, UIShell_TextBoxFrame, act->fields_len);
     a->choices = push_array(arena, UIShell_ActPlace *, act->fields_len);
     a->field_y = push_array(arena, F32, act->fields_len);
@@ -280,6 +283,18 @@ uishell_message_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Acts *item,
   return uishell_acts_layout(a, done, width);
 }
 
+// Lays out the open form of one of a row menu's acts, set before with what runs
+// them, and returns the height it needs at `width`; 0 once none is open.
+internal F32
+uishell_acts_form_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Box *page, UIShell_PageFocus *focus, WheelhouseCore *core,
+                        String8 item, F32 width)
+{
+  a->state = s, a->look = l, a->page = page, a->focus = focus, a->core = core, a->item = item, a->id = str8_lit("acts");
+  F32 height = uishell_acts_layout(a, 0, width);
+  if(!a->form) { a->height = 0; }
+  return a->form ? height : 0;
+}
+
 // The verbs' menu over the More button.
 internal void
 uishell_acts_menu(UIShell_Acts *a, Rng2F32 card)
@@ -323,7 +338,14 @@ uishell_acts_run_form(UIShell_Acts *a)
   WheelhouseText *given = push_array(ui_build_arena(), WheelhouseText, act->fields_len);
   for(U64 i = 0; i < act->fields_len; i += 1) { given[i] = uishell_sidebar_text(uishell_text_box_text(&s->boxes[i])); }
   char *error = 0;
-  if(wheelhouse_table_act_run(a->table, a->form_index, given, act->fields_len, &error)) { uishell_acts_ran(s, a->item, act); }
+  if(a->row)
+  {
+    WheelhouseText *drafts = push_array(ui_build_arena(), WheelhouseText, act->fields_len);
+    for(U64 i = 0; i < act->fields_len; i += 1) { drafts[i] = uishell_sidebar_text(uishell_acts_draft_key(ui_build_arena(), a->item, act, i)); }
+    if(wheelhouse_row_menu_run(a->row, a->core, a->provider, a->form_index, given, act->fields_len, drafts, act->fields_len, a->window, &error))
+    { uishell_acts_open(s, a->core, a->item, 0); }
+  }
+  else if(wheelhouse_table_act_run(a->table, a->form_index, given, act->fields_len, &error)) { uishell_acts_ran(s, a->item, act); }
   uishell_acts_say(s, error);
   rd_request_frame();
 }
@@ -339,7 +361,8 @@ uishell_acts_form(UIShell_Acts *a, UI_Box *card)
   UI_Parent(card) RD_Font(RD_FontSlot_MainSemibold) UI_TextColor(l->text) UI_TextPadding(0) UI_Rect(r2f32p(l->space_m, y, l->space_m + inner, y + l->line))
   { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###acts_title"), uishell_sidebar_string(act->label)); }
   y += l->line + l->space_xs;
-  if(act->help.len) { uishell_text(l, card, v2f32(l->space_m, y), inner, uishell_sidebar_string(act->help), l->muted, str8_lit("acts_help"), 0); }
+  if(a->of.size) { y += uishell_text(l, card, v2f32(l->space_m, y), inner, a->of, l->text, str8_lit("acts_of"), 0) + l->space_xs; }
+  if(a->help.size) { uishell_text(l, card, v2f32(l->space_m, y), inner, a->help, l->muted, str8_lit("acts_help"), 0); }
   B32 run = 0;
   for(U64 i = 0; i < act->fields_len; i += 1)
   {
@@ -381,7 +404,7 @@ uishell_acts_form(UIShell_Acts *a, UI_Box *card)
   UI_Parent(card)
   {
     cancel = uishell_button_quiet(l, a->places[0].rect, a->places[0].label, str8_lit("acts_cancel")) || cancel;
-    run = uishell_button_primary(l, a->places[1].rect, a->places[1].label, str8_lit("acts_run"), busy) || (run && !busy);
+    run = (act->destructive ? uishell_button_destructive : uishell_button_primary)(l, a->places[1].rect, a->places[1].label, str8_lit("acts_run"), busy) || (run && !busy);
   }
   if(run) { uishell_acts_run_form(a); }
   else if(cancel)
@@ -465,7 +488,10 @@ uishell_acts_end(UIShell_Acts *a, Rng2F32 rect)
   UIShell_Look *l = a->look;
   Rng2F32 at = r2f32p(rect.x0 + l->space_s, rect.y0, rect.x1 - l->space_s, rect.y0 + a->height);
   if(a->form == 0 && a->more && a->more->state->more) { uishell_acts_menu(a, at); }
-  UI_Box *card = uishell_card(l, a->page, at, l->surface, a->id, 0);
+  UI_Box *card = &ui_nil_box;
+  // A row menu's popup is a card already.
+  if(a->row) UI_Parent(a->page) UI_Rect(at) { card = ui_build_box_from_stringf(UI_BoxFlag_Floating, "###%S", a->id); }
+  else { card = uishell_card(l, a->page, at, l->surface, a->id, 0); }
   if(a->said.size)
   {
     uishell_text(l, card, v2f32(l->space_m, l->space_m), a->width - 2*l->space_m, a->said,

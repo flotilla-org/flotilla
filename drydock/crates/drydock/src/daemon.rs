@@ -622,6 +622,16 @@ impl Daemon {
             limit.seconds = limit.seconds.saturating_add(own);
         }
     }
+    /// What the agents of `provider`'s vessels are to watch their disks for.
+    pub(crate) fn disk_watch(&self, provider: &str) -> DiskWatch {
+        let root = self.declared(provider, &self.statuses()).capabilities.workspace_root;
+        let low = self.config.providers.get(provider).map(|p| p.disk_low.clone()).unwrap_or_default();
+        DiskWatch {
+            workspace: Some(root).filter(|root| root.starts_with('/')),
+            low_percent: low.percent,
+            low_bytes: low.free.and_then(|free| free.bytes().ok()),
+        }
+    }
     /// What the provider's host declares, or why there is no declaration.
     fn declared(&self, name: &str, statuses: &[crate::HostStatus]) -> ProviderDeclaration {
         let carrier = self.carrier(name);
@@ -1136,7 +1146,7 @@ impl ProviderApi for Daemon {
             Some(_) => self.runtime(p)?.list(p).await?,
             None => self.cache(p).await?.list(p).await?,
         };
-        Ok(rows.into_iter().map(|row| self.with_devices(p, row)).collect())
+        Ok(rows.into_iter().map(|row| self.stated(p, row)).collect())
     }
     async fn inspect(&self, p: &str, id: &str) -> Result<Environment, Error> {
         let row = match self.credential {
@@ -1418,11 +1428,11 @@ impl Daemon {
         Box::pin(async_stream::stream! {
             let mut streams=futures::stream::select_all(streams);
             loop {
-                enum Next<T> { Host(T), Exposure(crate::exposures::Notice), Skip, End }
+                enum Next<T> { Host(T), Exposure(Box<crate::exposures::Notice>), Skip, End }
                 let next=tokio::select! {
                     value=streams.next()=>value.map_or(Next::End, Next::Host),
                     notice=exposures.recv()=>match notice {
-                        Ok(notice)=>Next::Exposure(notice),
+                        Ok(notice)=>Next::Exposure(Box::new(notice)),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>Next::Skip,
                         Err(tokio::sync::broadcast::error::RecvError::Closed)=>Next::End,
                     },
@@ -1535,6 +1545,7 @@ mod tests {
             mounts: None,
             image_user: None,
             devices: vec![],
+            disk: None,
         };
         assert_eq!(vessel_platform(None, &environment, std::slice::from_ref(&amd)), Some(amd.clone()));
         assert_eq!(vessel_platform(None, &environment, &[amd.clone(), arm.clone()]), None);

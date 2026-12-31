@@ -30,7 +30,7 @@ use flotilla_engine_store::{
 use flotilla_resources::{
     address::record_name,
     engine_records::{
-        BranchChangeRequest, ChangeRequestBranches, KindRecords, LogPosition, ObservationFailures, Record, Since, Ticks, WriteError,
+        BranchChangeRequest, ChangeRequestBranches, KindRecords, LogPosition, ObservationFailures, Record, Since, Stamps, Ticks, WriteError,
     },
     ownership::{Owners, Ownership, Subject},
     unreadable::UnreadableRecord,
@@ -587,6 +587,10 @@ impl flotilla_store::ServesKinds for EngineObservations {
 impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     fn codes(&self) -> Vec<KindCode> {
         vec![R::Record::CODE]
+    }
+
+    fn stamps(&self) -> Stamps {
+        Stamps::Dropped
     }
 
     fn ownership(&self) -> Ownership {

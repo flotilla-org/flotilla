@@ -245,7 +245,7 @@ internal B32 wm_window_frame_pending(WM_Window window);\
 internal WM_Window wm_window_popup_open(WM_Window owner, U32 layer);\
 internal B32 wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust);\
 internal Rng2F32 wm_window_popup_rect(WM_Window popup);\
-internal B32 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
+internal B32 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity, B32 dark);\
 internal B32 wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);\
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner);\
 internal void wm_window_open_text_menu(WM_Window window, WM_Menu *menu, Vec2F32 pos);\
@@ -305,7 +305,7 @@ B32 (*window_frame_pending)(WM_Window window);\
 WM_Window (*window_popup_open)(WM_Window owner, U32 layer);\
 B32 (*window_popup_place)(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust);\
 Rng2F32 (*window_popup_rect)(WM_Window popup);\
-B32 (*window_popup_blur)(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
+B32 (*window_popup_blur)(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity, B32 dark);\
 B32 (*window_popup_input)(WM_Window popup, Rng2F32 *rects, U64 count);\
 Rng2F32 (*window_popup_bounds)(WM_Window owner);\
 void (*window_open_text_menu)(WM_Window window, WM_Menu *menu, Vec2F32 pos);\

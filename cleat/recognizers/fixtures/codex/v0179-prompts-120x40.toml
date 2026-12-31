@@ -1,0 +1,41 @@
+# Executable marker contract for codex-cli 0.179.0; see README.md.
+
+[[marker]]
+name = "command"
+state = "blocked"
+agree_osc = true
+role = [
+  { role = "dialog", value = "", kind = "approval", state = "blocked" },
+]
+
+[[marker]]
+name = "edit"
+state = "blocked"
+agree_osc = true
+role = [
+  { role = "dialog", value = "", kind = "approval", state = "blocked" },
+]
+
+[[marker]]
+name = "permissions"
+state = "blocked"
+agree_osc = true
+role = [
+  { role = "dialog", value = "", kind = "permission", state = "blocked" },
+]
+
+[[marker]]
+name = "question"
+state = "blocked"
+agree_osc = true
+role = [
+  { role = "dialog", value = "", kind = "question", state = "blocked" },
+]
+
+[[marker]]
+name = "questions"
+state = "blocked"
+agree_osc = true
+role = [
+  { role = "dialog", value = "", kind = "question", state = "blocked" },
+]

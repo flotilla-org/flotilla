@@ -55,6 +55,9 @@ pub(super) struct RuntimeHealth {
     pub(super) host_observations: HostObservations,
     /// Wakes the heartbeat to publish a condition straight away, before its next tick.
     pub(super) heartbeat_now: Arc<tokio::sync::Notify>,
+    /// Told after each heartbeat, whether or not it published: a host's own figures (its free disk,
+    /// which hosts it still hears from) are read again then.
+    pub(super) heartbeats: Arc<tokio::sync::watch::Sender<()>>,
     /// What the heartbeat last published, and the Hosts it last listed.
     pub(super) heartbeat: Arc<tokio::sync::Mutex<HeartbeatMemory>>,
     /// Where the heartbeat publishes; the store's, unless a test counts the calls.
@@ -458,7 +461,7 @@ async fn beat(
         // Every adapter expected here is back: a probe answered late, or the tool was installed.
         runtime_health.clear_capability_regression();
     }
-    let summary = daemon.local_host_description().await;
+    let summary = daemon.local_host_summary().await;
     let (held_credentials, credential_expiry) = match credential_store {
         Some(store) => (store.held_credentials().await?, store.credential_expiry().await),
         None => (BTreeSet::new(), BTreeMap::new()),

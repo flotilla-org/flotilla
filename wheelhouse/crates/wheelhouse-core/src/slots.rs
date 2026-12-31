@@ -7,6 +7,7 @@
 //! override and no longer follows the provider. Its arrangement is one typed
 //! document the host commits whole, at an expected generation.
 use crate::suggested_layout::{self, Axis, BaselineVersion, Content, RebindPolicy, SuggestedLayout, ViewSpec};
+use crate::variables::Variable;
 use crate::versioned::Versioned;
 use crate::workspace_layout::{LayoutDefinition, LayoutPlan, Route, TEMPLATE_PREFIX};
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,10 @@ pub struct WorkspaceSlots {
     /// Untouched slots the provider removed, with the rebind policy their
     /// live instance follows, until the host releases the instance.
     pub departed: BTreeMap<String, RebindPolicy>,
+    /// The variables the user's own slots brought, by name. A template's are
+    /// read from it, and never here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, Variable>,
 }
 
 impl WorkspaceSlots {
@@ -160,6 +165,7 @@ impl WorkspaceSlots {
             && self.name.is_none()
             && self.mood.is_none()
             && self.departed.is_empty()
+            && self.variables.is_empty()
     }
 
     /// Every live slot, in default placement order: the baseline's (less
@@ -234,15 +240,18 @@ impl WorkspaceSlots {
         self.slots().into_iter().map(|slot| slot.key).collect()
     }
 
-    /// The slot whose selection slot `key` shows, if it follows one: only
-    /// the user makes such a slot. Allocates nothing.
-    pub fn followed(&self, key: &str) -> Option<&str> {
+    /// The variable slot `key` shows, if it shows one, and the Facet it
+    /// prefers of what that holds. Allocates nothing.
+    pub fn shown_variable(&self, key: &str) -> Option<(&str, Option<&str>)> {
         let spec = match self.user.iter().find(|slot| slot.key == key) {
             Some(slot) => &slot.spec,
-            None => self.edits.get(key)?.overridden()?,
+            None => match self.edits.get(key).and_then(SlotEdit::overridden) {
+                Some(spec) => spec,
+                None => &self.baseline.as_ref()?.slot(key)?.spec,
+            },
         };
         match &spec.content {
-            Content::Selection { of } => Some(of),
+            Content::Variable { name, prefer } => Some((name, prefer.as_deref())),
             _ => None,
         }
     }
@@ -294,7 +303,7 @@ impl WorkspaceSlots {
     /// anything changed.
     pub fn set(&mut self, key: &str, spec: ViewSpec, rebind: RebindPolicy) -> Result<bool, String> {
         check_spec(&spec)?;
-        if matches!(&spec.content, Content::HostDocument { relative_to: other, .. } | Content::Selection { of: other } if other == key) {
+        if matches!(&spec.content, Content::HostDocument { relative_to, .. } if relative_to == key) {
             return Err(format!("slot {key:?} can't be its own host"));
         }
         if let Some(id) = key.strip_prefix(USER_PREFIX) {
@@ -509,7 +518,7 @@ fn check_spec(spec: &ViewSpec) -> Result<(), String> {
             CommandLine::Argv(argv) if argv.is_empty() => return empty("a command"),
             _ => {}
         },
-        Content::Selection { of } => check_slot(of)?,
+        Content::Variable { name, .. } => check_key(name).map_err(|_| format!("a view spec's variable {name:?} is no name"))?,
         Content::HostDocument { relative_to, key } => {
             check_slot(relative_to)?;
             if key.is_empty() {

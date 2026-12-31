@@ -171,3 +171,28 @@ template "worktree/git" {
   field "dirty" key="git.dirty"
   field "state" key="status.state"
 }
+
+// The inbox of whoever is reading, and that of the participant whose address
+// it is opened on (docs/core/sidebar-design/inbox.md): what is chosen in the
+// list shows beside it, its sender's conversation where it has one.
+
+workspace kind="inbox" name="Inbox" {
+  slot "list" kind="table" link="flotilla:/tables/inbox?namespace=flotilla&rows=list&sort=-state,-at&reader=to&empty=Nothing%20is%20waiting%20on%20you.&tab=state%3AWaiting%20on%20you%3Awaiting&tab=state%3ASet%20aside%3Aset%20aside&tab=state%3AEverything%3A" { sets "message" from="row"; }
+  slot "item" show="message" prefer="conversation"
+  layout "beside" {
+    split axis="row" {
+      tabs id="list" weight=42 { slots key="t:list"; };
+      tabs id="item" weight=58 { slots key="t:item"; slots rest=true; };
+    };
+  }
+}
+workspace kind="inbox-of" name="Inbox" {
+  slot "list" kind="table" link="flotilla:/tables/inbox?namespace=flotilla&rows=list&sort=-state,-at&tab=state%3AWaiting%3Awaiting&tab=state%3ASet%20aside%3Aset%20aside&tab=state%3AEverything%3A" scope="to == {id}" { sets "message" from="row"; }
+  slot "item" show="message" prefer="conversation"
+  layout "beside" {
+    split axis="row" {
+      tabs id="list" weight=42 { slots key="t:list"; };
+      tabs id="item" weight=58 { slots key="t:item"; slots rest=true; };
+    };
+  }
+}

@@ -152,7 +152,7 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     let convoy = held(&lifecycles, &two_crew);
     let engine_convoys = convoy_engine(&daemon);
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
-    engine_convoys.keep_by_verdict(&convoy.launch, &scope, "operator", "reviewed").await.expect("promises kept");
+    engine_convoys.keep_by_verdict(&convoy.launch, &scope, "reviewed").await.expect("promises kept");
     let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine_convoys.position().expect("position"));
     engine_convoys.deliver(&convoy.launch, "claim", &evidence).await.expect("landed convoy");
     let terminal_status = held(&lifecycles, &two_crew);

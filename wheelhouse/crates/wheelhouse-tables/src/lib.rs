@@ -21,6 +21,7 @@ mod port;
 mod provider;
 mod readiness;
 mod replies;
+mod row_menu;
 mod runs;
 mod selecting;
 mod states;
@@ -37,12 +38,10 @@ pub use port::{refusal, Ask, Came, Reads, Refused, Slot};
 pub use provider::{Provider, Standing};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use replies::{Replies, Reply, Sending};
+pub use row_menu::{Asked, RowMenu};
 pub use runs::{Answer, Ticket};
 pub use selecting::Item;
 pub use states::{Convoy, CrewRead, StateRead};
-/// An Item Action of a described table's row: a verb is named as its
-/// server names it.
-pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
 pub use subjects::{
     conversation_of, has_crew, Crew, Member, Subject, Subjects, TableId, KEY_BADGES, KEY_INBOX, KEY_PARENT, KEY_STATE, SOURCE,
 };
@@ -61,7 +60,6 @@ use binnacle_format::Timestamp;
 use binnacle_memory::column_filter::value_label;
 use binnacle_memory::copy::{gather, CopyText};
 use binnacle_memory::{pump, FindCount, FindStep, IdentitySource, MemorySource, Moved, PumpSource, Viewed};
-use wheelhouse_core::item_actions::ItemActions;
 
 /// The tables, by the name a host opens them with.
 pub const NAMES: [&str; 3] = ["records", "huge", "live"];
@@ -636,6 +634,15 @@ impl Table {
         self.copied.take()
     }
 
+    /// Narrows a described table by the variables its link names, as `value`
+    /// gives what each holds; one that holds nothing narrows it by nothing.
+    /// Before each [`Table::tick`]: with none changed it only compares.
+    pub fn bind<'a>(&mut self, value: impl Fn(&str) -> Option<&'a str>) {
+        if let Kind::Described(described) = &mut self.kind {
+            described.bind(value);
+        }
+    }
+
     /// Advances the table's own clock to `now` (the host's, from any fixed
     /// start), and draws its dates as they read at `date`, telling `grid` what changed. Returns how long until it
     /// changes again by itself, or `None` if it never does.
@@ -772,15 +779,6 @@ impl Table {
         }
         if let Some(copy) = copy {
             self.copy(grid, &copy);
-        }
-    }
-
-    /// Row `row`'s Item Actions, for a described table's row with a subject:
-    /// its kind's, then its server's verbs for that kind. Built when asked.
-    pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
-        match &self.kind {
-            Kind::Described(d) => d.item_actions(row),
-            _ => None,
         }
     }
 

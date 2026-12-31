@@ -65,7 +65,7 @@ pub(crate) async fn run_fleets(format: OutputFormat) -> Result<()> {
         println!("{}", known.lines(&known.fleets));
     }
     if let Some(default) = known.default.as_ref().filter(|_| !known.fleets.iter().any(|fleet| known.is_default(fleet))) {
-        println!("the default, {default}, is not one of them");
+        println!("the default, {default}, names no one of them");
     }
     Ok(())
 }

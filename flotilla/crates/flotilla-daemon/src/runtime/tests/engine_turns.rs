@@ -4,7 +4,7 @@
 //! after the submission, or this daemon saw a prompt submitted or a tool called after it.
 //! A session's pending messages go in one turn;
 //! an operator's turn supersedes held system turns; cleat's refusal leaves the turn queued; an
-//! abandoned composer draft is set aside in memory and typed back after the turn; and delivery
+//! abandoned composer draft is set aside and typed back after the turn; and delivery
 //! passes run on events, never on a timer.
 
 use flotilla_engine_messages::MessagePrimitives;
@@ -13,7 +13,7 @@ use flotilla_schema::Timestamp;
 use flotilla_state_machines::machines::agent_session::Activity;
 use flotilla_store::load_metrics::ControllerLoadMetrics;
 
-use super::*;
+use super::{account_binding::end_convoy, *};
 mod claude_code_prompts;
 mod codex_prompts;
 
@@ -205,7 +205,7 @@ impl EngineCrew {
     }
 
     /// Sends `body` to the crew from `sender`: a fleet role (`system:<role>`) or a person
-    /// (`principal:<name>`), who sends as the role they hold in the convoy's project.
+    /// (`person:<name>`), who sends as the role they hold in the convoy's project.
     async fn send(&self, name: &str, sender: &str, relation: MessageRelation, body: &str) {
         self.send_to(&self.convoy, name, sender, relation, body).await;
     }
@@ -236,16 +236,14 @@ impl EngineCrew {
     async fn intent_at(&self, receiver: &str, sender: &str, relation: MessageRelation, body: &str) -> flotilla_messaging::Intent {
         use flotilla_crew::leaf_engine::Party;
         let messages: &dyn flotilla_messaging::EngineMessages = self.primitives.as_ref();
-        let party = match (sender.strip_prefix("system:"), sender.strip_prefix("principal:")) {
+        let party = match (sender.strip_prefix("system:"), flotilla_resources::person_name(sender)) {
             (Some(role), _) => Party::fleet(role),
-            (_, Some(principal)) => Party::Person(principal.to_owned()),
+            (_, Some(person)) => Party::Person(Some(person.to_owned())),
             _ => panic!("`{sender}` is no fleet role or person"),
         };
         let sender = party.inbox(messages, NAMESPACE, NAMESPACE).await.expect("the sender's inbox");
         let inbox = self.primitives.roles(NAMESPACE).await.expect("the fleet's roles").inbox(receiver).expect("the receiver's inbox");
-        let mut intent = flotilla_messaging::Intent::new(sender, inbox, relation, body);
-        intent.principal = party.principal();
-        intent
+        flotilla_messaging::Intent::new(sender, inbox, relation, body)
     }
 
     async fn phase(&self, name: &str) -> Option<MessagePhase> {
@@ -360,7 +358,7 @@ async fn a_sessions_pending_messages_are_typed_as_one_turn() {
     let mut delivery = crew.delivery();
     let sent = [
         ("first", "system:turn-rules", MessageRelation::System, "Complete this turn."),
-        ("second", "principal:alice", MessageRelation::Supervisor, "Continue the work."),
+        ("second", "person:alice", MessageRelation::Supervisor, "Continue the work."),
         ("third", "system:nudge", MessageRelation::System, "Please continue."),
     ];
     for (name, sender, relation, body) in sent {
@@ -405,7 +403,7 @@ async fn a_turn_from_two_inboxes_is_typed_in_admission_order() {
     let standing = format!("{NAMESPACE}/coder");
     let sent = [("one", &seat), ("two", &standing), ("three", &seat), ("four", &standing)];
     for (name, receiver) in sent {
-        crew.send_at(receiver, name, "principal:operator", MessageRelation::Supervisor, name).await;
+        crew.send_at(receiver, name, "person:operator", MessageRelation::Supervisor, name).await;
     }
     passes(&mut crew.delivery(), 20).await;
     let inputs = pool.inputs.lock().expect("typed inputs").clone();
@@ -422,7 +420,7 @@ async fn read_typing_turns(count: usize) -> (u64, u64) {
     for index in 0..count {
         let (sender, relation) = match index % 2 {
             0 => ("system:turn-rules", MessageRelation::System),
-            _ => ("principal:alice", MessageRelation::Supervisor),
+            _ => ("person:alice", MessageRelation::Supervisor),
         };
         crew.send(&format!("turn-{index}"), sender, relation, "Continue the work.").await;
     }
@@ -859,10 +857,11 @@ async fn a_turn_codex_drops_is_not_confirmed_by_the_next_and_two_it_joins_are_bo
 
 // Behaviour: a launch can report taking its turn up and end while a pass runs, after that pass
 // confirmed what it had heard. Its end judges the turn again: received where its log closed, and
-// due again where it never did, since the next launch may not find the turn there.
+// due again where it never did, since the next launch may not find the turn there. In a convoy that
+// ended no launch follows, so it is received either way.
 #[tokio::test(start_paused = true)]
 async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_closed() {
-    for closed in [true, false] {
+    for (closed, convoy_ended) in [(true, false), (false, false), (true, true), (false, true)] {
         let pool = lossy_pool();
         let crew = engine_crew("codex", pool.clone()).await;
         finish_brief(&crew.daemon, &crew.launch).await;
@@ -874,10 +873,14 @@ async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_cl
         if !closed {
             delivery.logs.never_closes(&crew.launch);
         }
+        if convoy_ended {
+            end_convoy(&crew.daemon, &crew.convoy).await;
+        }
         // The step a pass takes just before it ends the launch's session.
-        assert_eq!(delivery.settle_held(&crew.launch).await, !closed, "due again only from a log never closed");
+        let received = closed || convoy_ended;
+        assert_eq!(delivery.settle_held(&crew.launch).await, !received, "closed {closed}, convoy ended {convoy_ended}: due again");
         delivery.state.daemon.views().caught_up().await;
-        assert_eq!(crew.delivered("late-report").await, closed, "received only in a closed log");
+        assert_eq!(crew.delivered("late-report").await, received, "closed {closed}, convoy ended {convoy_ended}: received");
     }
 }
 
@@ -933,7 +936,7 @@ async fn an_operator_turn_supersedes_the_sessions_held_system_turns() {
     passes(&mut delivery, 20).await;
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
     assert!(!crew.delivered("rule-turn").await, "the system turn is held");
-    crew.send("operator-turn", "principal:alice", MessageRelation::Supervisor, "Stop and rebase.").await;
+    crew.send("operator-turn", "person:alice", MessageRelation::Supervisor, "Stop and rebase.").await;
     passes(&mut delivery, 20).await;
     assert_eq!(crew.phase("rule-turn").await, Some(MessagePhase::Superseded), "the held system turn is dropped");
     let inputs = pool.inputs.lock().expect("typed inputs").clone();
@@ -1041,8 +1044,8 @@ async fn send_hook_from(
 
 // Cleat refuses the guarded write while the operator's controller is attached or typing: no input
 // is sent and the turn stays queued. Once the controller detaches, a later pass types it once,
-// with no relaunch or restart. A draft the person abandoned in the composer is held in memory,
-// cleared under the guard, and typed back unsubmitted after the turn.
+// with no relaunch or restart. A draft the person abandoned in the composer is set aside
+// as it is cleared under the guard, and typed back unsubmitted after the turn.
 #[tokio::test(start_paused = true)]
 async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_is_idle() {
     const DRAFT: &str = "--half a thought\nwith 'quotes' and \\";
@@ -1056,7 +1059,7 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
         }
         probe.screens = vec!["› Ask Codex to do anything".into()];
         let probe = Arc::new(probe);
-        let runner = Arc::new(ControllerCleatRunner { probe: probe.clone(), recognizer_installed: AtomicBool::new(false) });
+        let runner = Arc::new(ControllerCleatRunner::new(probe.clone()));
         let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner, "cleat", &EnvironmentBag::new()));
         let crew = engine_crew("codex", cleat).await;
         // The TerminalSession reconciler's observation attaches the crew's recognizer.
@@ -1084,6 +1087,77 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
         assert!(crew.state.composer_drafts.held("agent").is_empty(), "nothing left held in memory");
         assert_eq!(crew.session().launch().name(), crew.launch);
     }
+}
+
+// Behaviour (#6013): the daemon stops after it cleared a person's draft for a turn and before it typed
+// it back. The daemon that starts again types it back as it looks at the session: once, and not
+// submitted. While the person types something else it waits, and leaves what they typed alone.
+#[tokio::test(start_paused = true)]
+async fn a_draft_cleared_for_a_turn_is_typed_back_by_the_daemon_that_starts_again() {
+    const DRAFT: &str = "half a thought";
+    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
+    probe.working_after_delivery = true;
+    *probe.draft.lock().expect("composer") = Some(DRAFT.into());
+    probe.screens = vec!["› Ask Codex to do anything".into()];
+    let probe = Arc::new(probe);
+    let runner = Arc::new(ControllerCleatRunner::new(probe.clone()));
+    let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner.clone(), "cleat", &EnvironmentBag::new()));
+    let crew = engine_crew("codex", cleat).await;
+    let runtime = TerminalControllerRuntime { state: Arc::clone(&crew.state) };
+    refresh_message_test_attention(&runtime, "agent").await;
+    runner.stopped_before_submission.store(true, Ordering::SeqCst);
+    let mut delivery = crew.delivery();
+    crew.send("queued-turn", "system:turn-rules", MessageRelation::System, "recover this turn").await;
+    passes(&mut delivery, 4).await;
+    assert_eq!(probe.submission_attempts.load(Ordering::SeqCst), 1, "the turn is being typed");
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), None, "the draft is cleared for it");
+    drop(delivery);
+
+    let state = runtime_state(&crew.daemon, &crew.config, &crew.registry, &crew.profile);
+    let restarted = TerminalControllerRuntime { state: Arc::clone(&state) };
+    runner.stopped_before_submission.store(false, Ordering::SeqCst);
+    *probe.draft.lock().expect("composer") = Some("something else".into());
+    refresh_message_test_attention(&restarted, "agent").await;
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some("something else"), "what the person types is left alone");
+    *probe.draft.lock().expect("composer") = None;
+    for _ in 0..2 {
+        refresh_message_test_attention(&restarted, "agent").await;
+        assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some(DRAFT), "the draft is typed back once");
+    }
+    assert!(probe.inputs.lock().expect("typed inputs").is_empty(), "and not submitted");
+
+    let mut delivery = MessageDelivery::new(state, Arc::clone(&crew.primitives), NAMESPACE.into(), RuntimeHealth::default());
+    for _ in 0..40 {
+        passes(&mut delivery, 1).await;
+        if crew.delivered("queued-turn").await {
+            break;
+        }
+    }
+    assert!(crew.delivered("queued-turn").await, "the turn is typed after the restart");
+    assert_eq!(probe.inputs.lock().expect("typed inputs").len(), 1);
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some(DRAFT), "and the draft typed back after it");
+}
+
+// Behaviour (#6013): a cleat that cannot keep a draft is asked only to clear it, and the draft is typed
+// back from memory.
+#[tokio::test(start_paused = true)]
+async fn a_draft_an_older_cleat_cannot_keep_is_typed_back_from_memory() {
+    const DRAFT: &str = "half a thought";
+    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
+    probe.working_after_delivery = true;
+    *probe.draft.lock().expect("composer") = Some(DRAFT.into());
+    probe.screens = vec!["› Ask Codex to do anything".into()];
+    let probe = Arc::new(probe);
+    let runner = Arc::new(ControllerCleatRunner { set_aside: None, ..ControllerCleatRunner::new(probe.clone()) });
+    let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner, "cleat", &EnvironmentBag::new()));
+    let crew = engine_crew("codex", cleat).await;
+    refresh_message_test_attention(&TerminalControllerRuntime { state: Arc::clone(&crew.state) }, "agent").await;
+    let mut delivery = crew.delivery();
+    crew.send("queued-turn", "system:turn-rules", MessageRelation::System, "recover this turn").await;
+    passes(&mut delivery, 20).await;
+    assert_eq!(probe.inputs.lock().expect("typed inputs").len(), 1, "the turn is typed");
+    assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some(DRAFT), "the draft is typed back");
+    assert!(crew.state.composer_drafts.held("agent").is_empty(), "nothing left held in memory");
 }
 
 // Delivery passes run on events, never on a timer: an idle adapter runs no pass however long it
@@ -1335,7 +1409,7 @@ async fn a_message_waiting_on_a_crews_phase_settles_when_its_session_or_its_note
     };
     let messages: &dyn flotilla_messaging::EngineMessages = crew.primitives.as_ref();
     let sender = Party::fleet("turn-rules").inbox(messages, NAMESPACE, NAMESPACE).await.expect("the sender's inbox");
-    let person = Party::Person("alice".into()).inbox(messages, NAMESPACE, NAMESPACE).await.expect("a person's inbox");
+    let person = Party::Person(Some("alice".into())).inbox(messages, NAMESPACE, NAMESPACE).await.expect("a person's inbox");
     for phase in ["Working", "Stalled"] {
         let mut intent = flotilla_messaging::Intent::new(sender.clone(), person.clone(), MessageRelation::System, phase);
         let condition = flotilla_resources::address::leaf_condition(&reaches(phase), Some(NAMESPACE), &[]).expect("a condition");

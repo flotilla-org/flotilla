@@ -21,11 +21,11 @@ use flotilla_resources::outside_session;
 use flotilla_schema::{
     read::{EngineRead, HeldRecord, Record},
     reads::carry,
-    ReadError, Timestamp,
+    By, ReadError, Timestamp,
 };
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSessionLabel, AgentSessionSpec, StartedBy},
+        agent_session::{AgentSessionLabel, AgentSessionSpec},
         consumer::Receiver,
         convoy::{ConvoyLabel, ConvoySpec},
         message::{Expectation, Message, MessageLabel, MessageSpec, MessageState},
@@ -101,6 +101,14 @@ impl MessagePrimitives {
         let Some((home, name)) = outside_session(address) else { return Ok(None) };
         let read = self.read().map_err(|error| error.to_string())?;
         outside_at(&read.in_place(), name, home).map_err(|error| error.to_string())
+    }
+
+    /// The person `by` acts for: the one the session says it works for, or whoever its convoy's
+    /// makers, one after another, work for. None for a person, who acts for no one else, and where
+    /// this replica does not hold what says so.
+    pub fn acts_for(&self, by: &By) -> Result<Option<Address>, String> {
+        let read = self.read().map_err(|error| error.to_string())?;
+        acts_for(&read.in_place(), by).map_err(|error| error.to_string())
     }
 
     /// How question `message`, sent to a session, stands in this replica.
@@ -185,6 +193,28 @@ pub fn outside_at(read: &impl EngineRead, name: &str, home: &str) -> Result<Opti
     }))
 }
 
+/// As [`MessagePrimitives::acts_for`].
+fn acts_for(read: &impl EngineRead, by: &By) -> Result<Option<Address>, ReadError> {
+    let mut asker = by.address().filter(|asker| asker.kind() == Kind::Session);
+    let mut convoys = BTreeSet::new();
+    while let Some(session) = asker {
+        if let Some((home, name)) = outside_session(&session) {
+            return Ok(outside_at(read, name, home)?.and_then(|session| session.on_behalf_of));
+        }
+        let (Some(home), Some(convoy)) = (session.get(Kind::Host), session.get(Kind::Convoy)) else { return Ok(None) };
+        if !convoys.insert((home.to_owned(), convoy.to_owned())) {
+            return Ok(None);
+        }
+        let Some(convoy) = read.get::<ConvoySpec>(convoy, home)? else { return Ok(None) };
+        asker = convoy.made_by()?.address();
+        if asker.as_ref().is_some_and(|maker| maker.kind() == Kind::Person) {
+            return Ok(asker);
+        }
+        asker = asker.filter(|asker| asker.kind() == Kind::Session);
+    }
+    Ok(None)
+}
+
 /// How the question `id` homed at `home`, sent to a session, stands.
 pub fn asked(read: &impl EngineRead, id: &str, home: &str) -> Result<AskedSession, ReadError> {
     let Some(message) = read.get::<MessageSpec>(id, home)? else { return Ok(AskedSession::Unheld) };
@@ -205,8 +235,7 @@ pub fn owes_its_end(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl Hel
     if !matches!(convoy.get(ConvoySpec::STATE)?, ConvoyLabel::Delivered | ConvoyLabel::Abandoned) {
         return Ok(false);
     }
-    let Some(starter) = convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))? else { return Ok(false) };
-    let Ok(address) = starter.as_str().parse::<Address>() else { return Ok(false) };
+    let Some(address) = convoy.made_by()?.address() else { return Ok(false) };
     let Some((home, session)) = outside_session(&address) else { return Ok(false) };
     let Some(session) = read.get::<AgentSessionSpec>(session, home)? else { return Ok(false) };
     if session.get(AgentSessionSpec::STATE)? != AgentSessionLabel::Live {
@@ -215,14 +244,14 @@ pub fn owes_its_end(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl Hel
     let Some(ended) = convoy.since(ConvoySpec::STATE)?.to_datetime() else { return Ok(false) };
     let key = flotilla_resources::child_ended_key(convoy.name(), ended);
     for label in [MessageLabel::Pending, MessageLabel::Awaiting, MessageLabel::Settled, MessageLabel::Dropped] {
-        for message in read.walk(MessageSpec::by_inbox(starter, &label))? {
+        for message in read.walk(MessageSpec::by_inbox(&address, &label))? {
             let message = message?;
             let sender = message.get(MessageSpec::SENDER)?.as_str();
             // An address ends in its own name.
             if sender.strip_suffix(STARTED_CONVOYS.name).is_none_or(|kind| !kind.ends_with(':')) {
                 continue;
             }
-            let record = flotilla_address::message_record_name(starter.as_str(), sender, &key);
+            let record = flotilla_address::message_record_name(address.as_str(), sender, &key);
             if Address::message(&address, &record).is_ok_and(|told| told.as_str() == message.name()) {
                 return Ok(false);
             }

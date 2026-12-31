@@ -45,9 +45,9 @@ struct UIShell_ViewSpec
   // A state document (#700): by key of the thread host Slot `relative_to`
   // shows (WHEELHOUSE_SLOT_HOST_DOCUMENT), or of the agent thread above
   // (WHEELHOUSE_SLOT_AGENT_DOCUMENT).
-  // Another Slot's selection (WHEELHOUSE_SLOT_SELECTION) names that Slot by
-  // `relative_to` too.
-  String8 relative_to, document_key;
+  // A workspace variable (WHEELHOUSE_SLOT_SELECTION) is named by
+  // `relative_to` too, with the Facet it is shown as before others.
+  String8 relative_to, document_key, prefer;
   // Markdown by value (WHEELHOUSE_SLOT_TEXT).
   String8 text;
 };
@@ -105,6 +105,8 @@ internal String8 uishell_slot_badge(Arena *arena, CFG_Node *view);
 // Builds a one-line banner for `view`'s first notice at the top of `rect`,
 // and returns what is left of `rect` for the View.
 internal Rng2F32 uishell_slot_banner(CFG_Node *view, Rng2F32 rect);
+// The height that banner takes; 0 without one.
+internal F32 uishell_slot_banner_height(CFG_Node *view);
 
 // A workspace's Workspace Layouts (uishell_workspace_store.c, "Workspace
 // Layouts"), in its template's order: none when its subject's kind has no

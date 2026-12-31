@@ -28,6 +28,9 @@ use crate::{
 };
 
 mod fleet_canary;
+mod whole_prompt;
+
+pub use whole_prompt::{BriefShape, ForgejoAccess, PushAccess, RepositoryStanding, SeatPlace, VesselNature};
 
 /// Shared delimiter for the appended card and oversized-brief fallback.
 pub const CAPABILITIES_HEADING: &str = "\n\n## Your capabilities";
@@ -241,6 +244,32 @@ struct CrewBriefTemplateContext<'a> {
     is_standing: bool,
 }
 
+impl<'a> CrewBriefTemplateContext<'a> {
+    fn of(
+        context: &'a flotilla_resources::TerminalCrewContext,
+        vessel: &'a str,
+        role: &'a str,
+        assignment_text: &'a str,
+        members: &'a [CrewBriefMember],
+        options: &'a CrewBriefRenderOptions,
+    ) -> Self {
+        Self {
+            role,
+            convoy: &context.convoy,
+            vessel,
+            vessel_ref: &context.vessel_ref,
+            assignment_text,
+            charter_prose: &options.charter_prose,
+            charter_commit: options.charter_commit.as_deref(),
+            members,
+            handoff_members: handoff_members(members, role),
+            has_credential_scope: options.has_credential_scope,
+            has_in_crew_reviewer: members.iter().any(|member| member.is_agent && member.role == "reviewer"),
+            is_standing: options.is_standing,
+        }
+    }
+}
+
 #[cfg(test)]
 fn build_crew_brief(
     context: &flotilla_resources::TerminalCrewContext,
@@ -272,23 +301,8 @@ fn build_crew_brief_with_options(
         CrewAssignment::Unassigned =>
             "No assignment was provided with this dispatch. Check `## Human instruction` below if present; otherwise run `flotilla crew stall --reason decision --message 'No assignment was provided'` rather than inventing work.",
     };
-    let mut content = render_crew_brief_template(
-        options,
-        &CrewBriefTemplateContext {
-            role,
-            convoy: &context.convoy,
-            vessel,
-            vessel_ref: &context.vessel_ref,
-            assignment_text,
-            charter_prose: &options.charter_prose,
-            charter_commit: options.charter_commit.as_deref(),
-            members,
-            handoff_members: handoff_members(members, role),
-            has_credential_scope: options.has_credential_scope,
-            has_in_crew_reviewer: members.iter().any(|member| member.is_agent && member.role == "reviewer"),
-            is_standing: options.is_standing,
-        },
-    )?;
+    let template_context = CrewBriefTemplateContext::of(context, vessel, role, assignment_text, members, options);
+    let mut content = render_crew_brief_template(options, &template_context)?;
     if !options.charter_prose.is_empty() || options.charter_commit.is_some() {
         content.push_str("\n\n");
         content.push_str(&prompts::render(
@@ -352,7 +366,8 @@ pub fn seat_members(
 
 /// One seat's launch brief: what every brief pipeline (admission's brief artifact, a vessel's
 /// seating, a handoff and a charter notice) assembles, in one order. The role template renders
-/// first, then the charter, the convoy's work context and the seat's address book.
+/// first, then the charter, the convoy's work context and the seat's address book; a
+/// [`BriefShape::Whole`] one renders alone.
 #[derive(Debug, Clone, Copy)]
 pub struct SeatBrief<'a> {
     pub convoy: &'a ConvoyRecord,
@@ -367,12 +382,17 @@ pub struct SeatBrief<'a> {
     pub credential_scopes: &'a BTreeMap<String, BTreeSet<flotilla_resources::RepositoryKey>>,
     /// The seat's work directory, once placement has chosen it.
     pub work_dir: Option<&'a str>,
+    /// Where it works, once its vessel is placed: what a [`BriefShape::Whole`] prompt needs.
+    pub place: Option<&'a SeatPlace>,
 }
 
 impl SeatBrief<'_> {
     /// The brief, ending in `address_book` (a `flotilla_messaging::CrewAddressBook`, passed as a
     /// value so this crate needs no messaging dependency).
     pub fn render(&self, address_book: &impl Serialize) -> Result<TerminalBrief, String> {
+        if BriefShape::of_template(Some(&self.options.template)) == BriefShape::Whole {
+            return self.whole();
+        }
         let mut brief = build_convoy_crew_brief_with_options(
             self.convoy,
             self.context,
@@ -389,7 +409,7 @@ impl SeatBrief<'_> {
     }
 }
 
-fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBriefTemplateContext<'_>) -> Result<String, String> {
+fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &impl Serialize) -> Result<String, String> {
     let mut env = prompts::environment();
     let mut skip_overrides = 0;
     let mut current_template = match options.template.as_str() {
@@ -618,6 +638,7 @@ pub struct AgentLaunchRequest {
     pub role: String,
     pub model: Option<String>,
     pub brief: TerminalBrief,
+    pub shape: BriefShape,
     pub environment: TerminalEnvVars,
     /// Grants of the selected fulfilment kind; standalone launches may omit it.
     pub fulfilment_grants: Option<BTreeSet<FulfilmentGrant>>,
@@ -752,10 +773,14 @@ fn read_at(path: &str) -> String {
     format!("Read your crew brief at {path} and follow it. Re-read that file after a context compaction.")
 }
 
-/// Whether the prompt `text` is the brief at `path`, as [`AgentAdapter::deliver_brief`] gives it.
-pub fn is_delivered_brief(text: &str, path: &str) -> bool {
+/// Whether the prompt `text` is `brief`, as [`AgentAdapter::deliver_brief`] gives it: one that does
+/// not say where it is kept is told by its content, which its launch may add to.
+pub fn is_delivered_brief(text: &str, brief: &TerminalBrief) -> bool {
     let text = text.trim();
-    text.ends_with(also_at(path).trim_start()) || text.starts_with(&read_at(path))
+    let stored = brief.content.trim();
+    text.ends_with(also_at(&brief.path).trim_start())
+        || text.starts_with(&read_at(&brief.path))
+        || (!stored.is_empty() && text.starts_with(stored))
 }
 
 #[async_trait]
@@ -809,7 +834,7 @@ pub trait AgentAdapter: Send + Sync {
         Ok(())
     }
     /// The first run a feeder of this harness is given: the brief, as its terminal is given it.
-    fn feeder_prompt(&self, brief: &TerminalBrief) -> String {
+    fn feeder_prompt(&self, brief: &TerminalBrief, _shape: BriefShape) -> String {
         brief.content.clone()
     }
     /// The project directory of the harness's home a new thread of crew `crew_id` is kept in, where
@@ -817,11 +842,12 @@ pub trait AgentAdapter: Send + Sync {
     fn new_project(&self, _crew_id: &str) -> Option<String> {
         None
     }
-    fn deliver_brief(&self, brief: &TerminalBrief) -> String {
+    fn deliver_brief(&self, brief: &TerminalBrief, shape: BriefShape) -> String {
         // Linux limits an individual exec argument to 128 KiB, including its NUL.
         // Both Claude and Codex receive the prompt as one argument. Leave room
         // for UTF-8, quoting and harness additions within a conservative 64 KiB.
-        let prompt = format!("{}{}", brief.content, also_at(&brief.path));
+        let also_at = if shape == BriefShape::Whole { String::new() } else { also_at(&brief.path) };
+        let prompt = format!("{}{also_at}", brief.content);
         if flotilla_protocol::arg::shell_quote(&prompt).len() <= 64 * 1024 {
             prompt
         } else {
@@ -838,6 +864,11 @@ pub trait AgentAdapter: Send + Sync {
                 format!("{read} Run `flotilla crew capabilities` for your live capabilities card.")
             }
         }
+    }
+    /// Whether this harness's screens tell anything: where not, the readings below are all none, and
+    /// no screen is captured for them.
+    fn reads_screens(&self) -> bool {
+        false
     }
     fn classify_screen_attention(&self, _screen: &str) -> Option<TerminalAttentionState> {
         None
@@ -1060,7 +1091,7 @@ impl CliAgentAdapter {
                 args: self.host_args(),
                 resume: request.resume.as_ref().map(|resumed| resumed.thread.clone()),
                 project: request.project.clone(),
-                prompt: Some(notice.unwrap_or_else(|| self.deliver_brief(&request.brief))),
+                prompt: Some(notice.unwrap_or_else(|| self.deliver_brief(&request.brief, request.shape))),
                 ..LaunchRequest::default()
             },
         )?;
@@ -1131,8 +1162,8 @@ impl AgentAdapter for CliAgentAdapter {
         remove_agent_files(&*self.runner, cwd.as_path(), brief, self.flavor.managed_files(Prepared::Feeder)).await
     }
 
-    fn feeder_prompt(&self, brief: &TerminalBrief) -> String {
-        self.deliver_brief(brief)
+    fn feeder_prompt(&self, brief: &TerminalBrief, shape: BriefShape) -> String {
+        self.deliver_brief(brief, shape)
     }
 
     fn new_project(&self, crew_id: &str) -> Option<String> {
@@ -1145,6 +1176,10 @@ impl AgentAdapter for CliAgentAdapter {
 
     fn posts_claude_code_hooks(&self) -> bool {
         matches!(self.flavor, AdapterFlavor::ClaudeCode { .. })
+    }
+
+    fn reads_screens(&self) -> bool {
+        matches!(self.flavor, AdapterFlavor::Codex { .. })
     }
 
     fn classify_screen_attention(&self, screen: &str) -> Option<TerminalAttentionState> {
@@ -1828,6 +1863,7 @@ mod tests {
     use crate::adapter::AgentAdapterRegistry;
     use crate::adapter::AgentLaunchRequest;
     use crate::adapter::AgentRequirement;
+    use crate::adapter::BriefShape;
     use crate::adapter::CrewAssignment;
     use crate::adapter::CrewBriefMember;
     use crate::adapter::CrewBriefRenderOptions;
@@ -2482,13 +2518,11 @@ mod tests {
             },
         };
         let mut spec = ConvoySpec {
-            started_by: None,
             title: None,
             continuation: None,
             workflow_ref: "workflow".to_string(),
             role: "work".to_string(),
             generation: 1,
-            dispatching_principal_ref: Default::default(),
             inputs: BTreeMap::new(),
             placement_policy: None,
             repositories: vec![ConvoyRepositorySpec {
@@ -2728,12 +2762,17 @@ mod tests {
         for adapter_id in ["codex", "claude-code"] {
             let registry = discovered_registry();
             let adapter = registry.get(adapter_id).expect("adapter");
-            let prompt = adapter.deliver_brief(&brief);
+            let prompt = adapter.deliver_brief(&brief, BriefShape::Sectioned);
             assert!(flotilla_protocol::arg::shell_quote(&prompt).len() <= 64 * 1024);
             assert!(prompt.contains(&brief.path));
             assert!(prompt.contains("context compaction"));
-            assert!(is_delivered_brief(&prompt, &brief.path) && is_delivered_brief(prompt.trim(), &brief.path));
-            assert!(!is_delivered_brief(&prompt, ".flotilla/briefs/reviewer.md"));
+            assert!(is_delivered_brief(&prompt, &brief) && is_delivered_brief(prompt.trim(), &brief));
+            let another = flotilla_resources::TerminalBrief {
+                path: ".flotilla/briefs/reviewer.md".into(),
+                content: "Review.".into(),
+                ..brief.clone()
+            };
+            assert!(!is_delivered_brief(&prompt, &another));
             let inline = format!("{}\n\nThis is also at `{}`; re-read that file after a context compaction.", brief.content, brief.path);
             if flotilla_protocol::arg::shell_quote(&inline).len() <= 64 * 1024 {
                 assert_eq!(prompt, inline);
@@ -2750,15 +2789,15 @@ mod tests {
         let adapter = registry.get("codex").expect("codex");
         let mut brief =
             flotilla_resources::TerminalBrief { path: "brief.md".into(), content: String::new(), artifact_digest: None, copies: vec![] };
-        let overhead = flotilla_protocol::arg::shell_quote(&adapter.deliver_brief(&brief)).len();
+        let overhead = flotilla_protocol::arg::shell_quote(&adapter.deliver_brief(&brief, BriefShape::Sectioned)).len();
         brief.content = "x".repeat(64 * 1024 - overhead);
-        assert!(adapter.deliver_brief(&brief).starts_with(&brief.content));
+        assert!(adapter.deliver_brief(&brief, BriefShape::Sectioned).starts_with(&brief.content));
         brief.content.push('x');
-        assert!(adapter.deliver_brief(&brief).starts_with("Read your crew brief at"));
+        assert!(adapter.deliver_brief(&brief, BriefShape::Sectioned).starts_with("Read your crew brief at"));
         // Quoted headings in the assignment must not replace the final appended card.
         brief.content.push_str(&format!("{CAPABILITIES_HEADING}\nQuoted assignment card."));
         brief.content.push_str(&format!("{CAPABILITIES_HEADING}\nYou can write issues."));
-        let prompt = adapter.deliver_brief(&brief);
+        let prompt = adapter.deliver_brief(&brief, BriefShape::Sectioned);
         assert!(prompt.contains("You can write issues."));
         assert!(!prompt.contains("Quoted assignment card."));
         assert!(flotilla_protocol::arg::shell_quote(&prompt).len() < 64 * 1024);
@@ -2782,6 +2821,7 @@ mod tests {
         codex.prepare(&cwd, &brief).await.expect("prepare brief");
         let plan = codex
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -2799,6 +2839,7 @@ mod tests {
         assert_eq!(plan.stance, "trusted-implicit");
         let restricted = codex
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: Some(BTreeSet::from([flotilla_resources::FulfilmentGrant::platform("linux".to_string())])),
                 resume: None,
                 project: None,
@@ -2813,6 +2854,7 @@ mod tests {
         let claude = registry.get("claude-code").expect("claude adapter");
         let plan = claude
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -2838,6 +2880,7 @@ mod tests {
         // into the command line even if that boundary regressed.
         let plan = claude
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -2872,6 +2915,7 @@ mod tests {
             .get(adapter)
             .expect("adapter")
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 role: "coder".into(),
                 model: None,
@@ -2961,6 +3005,7 @@ mod tests {
                 copies: Vec::new(),
             };
             let request = AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 role: "coder".into(),
                 model: None,
@@ -3029,6 +3074,7 @@ mod tests {
             .get("claude-code")
             .expect("claude adapter")
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -3081,6 +3127,7 @@ mod tests {
         // against the session's working directory.
         let plan = claude
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -3183,7 +3230,7 @@ mod tests {
             assert!(shared.as_object_mut().expect("an object").remove(terminals_own).is_some(), "{terminals_own}: {terminal}");
         }
         assert_eq!(feeder, shared, "all else is the same");
-        assert_eq!(claude.feeder_prompt(&brief), claude.deliver_brief(&brief));
+        assert_eq!(claude.feeder_prompt(&brief, BriefShape::Sectioned), claude.deliver_brief(&brief, BriefShape::Sectioned));
         assert_eq!(claude.new_project("feeder-work-coder#1"), Some(super::claude_project_dir_name("feeder-work-coder#1")));
 
         let codex = registry.get("codex").expect("codex adapter");
@@ -3253,6 +3300,7 @@ mod tests {
             assert_eq!(settings["hooks"]["SessionStart"][0]["hooks"][0]["command"], "flotilla hook claude-code session-start", "{name}");
             let plan = claude
                 .launch(&AgentLaunchRequest {
+                    shape: BriefShape::Sectioned,
                     fulfilment_grants: None,
                     resume: None,
                     project: None,
@@ -3300,6 +3348,7 @@ mod tests {
         assert_eq!(missing, refusal);
         let launch = |environment: Vec<(String, String)>| {
             claude.launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -3353,6 +3402,7 @@ mod tests {
         claude.prepare_with_environment(&cwd, &brief, &environment).await.expect("prepare the terminal");
         let plan = claude
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -3504,6 +3554,7 @@ mod tests {
         }
         let plan = adapter
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 role: "coder".into(),
                 model: None,
@@ -3553,6 +3604,7 @@ mod tests {
         let home = "/state/flotilla/agent-homes/requesters/c1/coder/claude";
         let plan = claude
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 resume: None,
                 project: None,
@@ -3672,6 +3724,7 @@ mod tests {
             .get("codex")
             .expect("adapter")
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: restricted.then(BTreeSet::new),
                 resume: None,
                 project: None,
@@ -3722,6 +3775,7 @@ mod tests {
 
         let plan = codex
             .launch(&AgentLaunchRequest {
+                shape: BriefShape::Sectioned,
                 fulfilment_grants: None,
                 role: "coder".into(),
                 model: None,
@@ -3780,6 +3834,7 @@ mod tests {
             adapter.prepare_with_environment(&ExecutionEnvironmentPath::new(&workspace), &brief, &session).await.unwrap();
             let plan = adapter
                 .launch(&AgentLaunchRequest {
+                    shape: BriefShape::Sectioned,
                     fulfilment_grants: None,
                     role: "coder".into(),
                     model: None,

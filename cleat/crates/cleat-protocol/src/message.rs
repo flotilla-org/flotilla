@@ -15,8 +15,9 @@ use crate::{
     clipboard::ClipboardEvent,
     image_delivery,
     packet::{
-        ChannelExit, ClipboardLoss, CloseChannel, ControlError, DirectoryDelta, DirectorySnapshot, ImageChunk, ImageFile, ImageFileResult,
-        OpenAttachment, OpenChannel, OpenView, RenderPacket, Resize, RoleRequest, RoleState,
+        ActivityEvent, ActivitySnapshot, ChannelExit, ClipboardLoss, CloseChannel, ControlError, DirectoryDelta, DirectorySnapshot,
+        ImageChunk, ImageFile, ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel, OpenView, RenderPacket, Resize, RoleRequest,
+        RoleState,
     },
     provider::{TerminalInputEvent, ViewState, ViewportCommand},
 };
@@ -81,6 +82,11 @@ pub enum DaemonMessage {
         channel: u32,
         loss: ClipboardLoss,
     },
+    /// Only to a client that asked for observations.
+    Observation(ObservationEvent),
+    /// What a daemon without observations says instead, to a client that asked for these.
+    ActivitySnapshot(ActivitySnapshot),
+    Activity(ActivityEvent),
 }
 
 /// From a client to the daemon.

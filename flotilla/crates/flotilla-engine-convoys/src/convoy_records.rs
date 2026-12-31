@@ -32,8 +32,8 @@ use flotilla_resources::{
         engine::{seat_address, split_launch, CrewRelaunch, RelaunchCause as OldCause},
     },
     convoy_records::{
-        several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, ListedConvoy, Over,
-        SeatRecord, UnreadableLaunch,
+        placement_of, several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds,
+        ListedConvoy, Over, PlacementListing, SeatRecord, UnreadableLaunch,
     },
     lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, CursorSince},
@@ -243,6 +243,24 @@ impl ConvoyRecords for EngineConvoyRecords {
         newest.map_or(Ok(None), |launch| self.record(launch))
     }
 
+    fn placements(&self, name: Option<&str>) -> Result<PlacementListing<Over>, String> {
+        let placed = in_place(&self.service, |read| reads::placements(read, name))?;
+        let mut listing = PlacementListing { placements: Vec::new(), unreadable: Vec::new() };
+        for placed in placed.map_err(|error| format!("engine convoys' placements: {error}"))? {
+            match placed {
+                Ok(placement) => listing.placements.push(placement),
+                // Read whole, for why it does not read.
+                Err((home, name)) => {
+                    let ConvoyListing { records, unreadable } = self.named(&name, Some(&home))?;
+                    let over = |record: &ConvoyRecord| if record.ended.is_some() { Over::Ended } else { Over::AsItsWorksRead };
+                    listing.placements.extend(records.iter().map(|record| placement_of(record, over(record))));
+                    listing.unreadable.extend(unreadable);
+                }
+            }
+        }
+        Ok(listing)
+    }
+
     fn open(&self) -> Result<ConvoyListing, String> {
         let read = self.read()?;
         let named = reads::open_names(&read.in_place()).map_err(|error| format!("engine convoys: {error}"))?;
@@ -351,18 +369,9 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn failed_since(&self, since: DateTime<Utc>) -> Result<Vec<ConvoyRecord>, String> {
         let read = self.read()?;
-        // Only one that failed since then is read whole: a retired one's log says how it ended.
+        // Only one that failed since then is read whole, a retired one with its log's end entry.
         let since = CreatedAt::from_datetime(&since);
-        let named = reads::may_have_failed_since(&read.in_place(), read.homes(), since);
-        let mut failed = Vec::new();
-        for (home, name, retired) in named.map_err(|error| format!("engine convoys: {error}"))? {
-            let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name, home };
-            let ended = retired.then(|| self.views.history(&identity, end_entry)).transpose();
-            let ended = ended.map_err(|error| format!("engine convoys {} at {}: {error}", identity.name, identity.home))?;
-            if ended.is_none_or(|end| matches!(end, Some((ConvoyEnd::Failed { .. }, _)))) {
-                failed.push((identity.home, identity.name));
-            }
-        }
+        let failed = reads::failed_since(&read.in_place(), read.homes(), since).map_err(|error| format!("engine convoys: {error}"))?;
         Ok(self.listing_of(&read, failed, Retired::Read)?.records)
     }
 
@@ -735,7 +744,7 @@ fn entry(
     launch: Launch,
     retired: Retired,
 ) -> Result<Option<Result<ConvoyRecord, UnreadableLaunch>>, StoreError> {
-    let Found { home, version, value: convoy, created_at, .. } = launch;
+    let Found { home, version, value: convoy, created_at, made_by, .. } = launch;
     let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.name().to_owned(), home: home.to_string() };
     let ended = match convoy.state() {
         ConvoyState::Retired { .. } if retired == Retired::Skip => return Ok(None),
@@ -879,7 +888,7 @@ fn entry(
             .map(|(name, source)| flotilla_resources::ConvoyFeature { name: name.to_string(), source: map::old_feature_source(*source) })
             .collect(),
         title: spec.title.as_ref().map(ToString::to_string),
-        started_by: spec.started_by.as_ref().map(map::old_started_by),
+        made_by,
         admission,
         stored_role: spec.role.as_ref().map(ToString::to_string),
         name: convoy.name().to_owned(),

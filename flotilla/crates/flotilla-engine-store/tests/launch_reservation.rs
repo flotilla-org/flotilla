@@ -30,7 +30,6 @@ fn project() -> Address {
 fn request(of: &str) -> ConvoyRequest {
     ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),

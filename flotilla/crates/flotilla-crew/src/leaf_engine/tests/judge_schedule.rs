@@ -55,9 +55,14 @@ impl EngineMessages for CountedMessages {
         self.count("fleet_role");
         self.inner.fleet_role(namespace, role).await
     }
-    async fn person(&self, namespace: &str, principal: &str, project: Option<&str>) -> Result<flotilla_address::Address, ResourceError> {
+    async fn person(
+        &self,
+        namespace: &str,
+        person: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<flotilla_address::Address, ResourceError> {
         self.count("person");
-        self.inner.person(namespace, principal, project).await
+        self.inner.person(namespace, person, project).await
     }
     async fn admitted(&self, inbox: &flotilla_address::Address, record: &str) -> Result<Option<AdmittedMessage>, ResourceError> {
         self.count("admitted");
@@ -153,9 +158,14 @@ impl EngineMessages for CountedMessages {
         self.settled.lock().expect("settled").push(seats.to_vec());
         self.inner.end_stalls(namespace, seats, stalled, reason).await
     }
-    async fn delivery_hold(&self, namespace: &str, receiver: &str) -> Result<flotilla_messaging::DeliveryHold, String> {
-        self.count("delivery_hold");
-        self.inner.delivery_hold(namespace, receiver).await
+    async fn uncovered_work(
+        &self,
+        namespace: &str,
+        receiver: &str,
+        claimed: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<flotilla_messaging::UncoveredWork, String> {
+        self.count("uncovered_work");
+        self.inner.uncovered_work(namespace, receiver, claimed).await
     }
     fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {
         self.inner.changes()
@@ -389,8 +399,7 @@ async fn a_seat_change_reads_only_that_seat() {
     let reads = (agents.reads(&coder), agents.reads(&reviewer));
     let inbox = flotilla_resources::convoy::engine::role_inbox(&reviewer_seat).expect("the reviewer's inbox");
     let operator = flotilla_engine_messages_testkit::party("project:wheelhouse/role:operator");
-    let mut spec = flotilla_messaging::Intent::new(operator, inbox, flotilla_resources::MessageRelation::Supervisor, "Review the plan.");
-    spec.principal = Some("implicit".into());
+    let spec = flotilla_messaging::Intent::new(operator, inbox, flotilla_resources::MessageRelation::Supervisor, "Review the plan.");
     case.home.messages().primitives().admit("note-to-reviewer", &spec).await.expect("message accepted");
     elapse(1, &loop_task).await;
     let after = standings();

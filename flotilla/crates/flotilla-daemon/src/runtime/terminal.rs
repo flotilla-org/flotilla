@@ -14,6 +14,7 @@ use flotilla_agent::adapter::AgentAdapter;
 use flotilla_agent::adapter::AgentAdapterRegistry;
 use flotilla_agent::adapter::AgentLaunchRequest;
 use flotilla_agent::adapter::AgentRequirement;
+use flotilla_agent::adapter::BriefShape;
 use flotilla_agent::{attachable::terminal_hook_id, CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
 use flotilla_agent_connector::TUI_SHAPE;
 use flotilla_credentials::crew_git_identity_environment;
@@ -160,7 +161,7 @@ async fn read_terminal_screen(
     let mut output_digest = None;
     let mut state = None;
     let mut obstruction = None;
-    if let Some(adapter) = adapter {
+    if let Some(adapter) = adapter.filter(|adapter| adapter.reads_screens()) {
         match pool.capture_screen(session_id).await {
             Ok(Some(screen)) => {
                 output_digest = adapter.screen_output_digest(&screen);
@@ -291,7 +292,7 @@ pub(super) async fn submit(
     message: &str,
     key: &str,
 ) -> Result<TerminalDeliveryOutcome, String> {
-    // An abandoned draft is set aside in memory and typed back after the turn.
+    // An abandoned draft is set aside and typed back after the turn.
     let submission = drafts.guarded_deliver(pool, session_id, message, key).await;
     match submission {
         // Logged at info, as a keyed repeat is (run 5 R5-3): whether the pool took the turn as new,
@@ -540,11 +541,16 @@ impl TerminalControllerRuntime {
                 bound_material.extend(accessed.iter().cloned());
                 credential_env.extend(accessed);
                 let holder = self.holder(launch)?;
+                let shape = BriefShape::of_seat(
+                    &vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &holder.name)?,
+                    &launch.role,
+                );
                 let briefed = BriefedCrew {
                     session: name,
                     vessel: &holder,
                     seat: CardSeat { role: &launch.role, cwd: &launch.cwd, env_ref: &launch.environment },
                     credential_refs: &credential_refs,
+                    shape,
                 };
                 let assigned = materialized_brief.content.clone();
                 complete_brief(&self.state, &briefed, &credential_env, &mut materialized_brief.content).await;
@@ -604,6 +610,7 @@ impl TerminalControllerRuntime {
                     role: launch.role.clone(),
                     model: requirement.model.clone(),
                     brief: materialized_brief,
+                    shape,
                     environment: credential_env.clone(),
                     fulfilment_grants,
                     project: rebuilt.project(),
@@ -770,6 +777,9 @@ impl TerminalControllerRuntime {
         let now = flotilla_resources::clock::now();
         let listing = pools.of(&pool).await?;
         let Some(session) = listing.session(session_id) else { return Ok(None) };
+        if session.draft_set_aside {
+            self.state.composer_drafts.restore_set_aside(&*pool, session_id).await;
+        }
         let (observation, agent) = read_terminal_screen(&*pool, adapter.as_deref(), session, now).await;
         if let (Some(record), Some(activity)) = (launch.agent_session.as_deref(), agent.and_then(screen_activity)) {
             self.observe_agent_screen(launch, record, activity, now).await;
@@ -861,6 +871,9 @@ impl TerminalControllerRuntime {
         }
         let requirement = requirement_of(launch)?;
         let adapter = self.session_adapter(launch, &requirement.adapter).await?;
+        if !adapter.reads_screens() {
+            return Ok(None);
+        }
         let pool = self.pool_for_launch(launch).await?;
         let listing = pools.of(&pool).await?;
         let stable = listing.session(session_id).and_then(|session| session.screen_activity) == Some(ScreenActivity::Stable);

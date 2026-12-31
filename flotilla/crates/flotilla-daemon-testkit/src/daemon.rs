@@ -388,11 +388,18 @@ fn harness_options(resync: Duration) -> RuntimeOptions {
 }
 
 /// The skill supply an installed generation carries (`FLOTILLA_SKILLS_DIR`), which a crew whose
-/// harness keeps a home needs to launch: one pinned source, which no crew here selects from.
+/// harness keeps a home needs to launch: its pinned source is flotilla's, whose one skill is the one
+/// a conversation's prompt names.
 fn skill_supply(dir: &HostDir) -> std::path::PathBuf {
     let skills = dir.path().join("generation/skills");
-    std::fs::create_dir_all(&skills).expect("skill supply directory");
-    let source = serde_json::json!({ "name": "skills", "repository": "https://forge.invalid/skills.git", "revision": "1".repeat(40) });
+    let (repository, revision, path) = ("flotilla-org/flotilla", "1".repeat(40), "skills/flotilla-commands");
+    let skill = skills.join("flotilla").join(path);
+    std::fs::create_dir_all(&skill).expect("skill supply directory");
+    std::fs::write(skill.join("SKILL.md"), "---\nname: flotilla-commands\n---\n").expect("a skill");
+    let entry = serde_json::json!({ "source": "flotilla", "repository": repository, "revision": revision, "name": "flotilla-commands", "path": path });
+    std::fs::write(skills.join(".flotilla-skill-catalog.json"), serde_json::json!([entry]).to_string()).expect("skill catalogue");
+    let source =
+        serde_json::json!({ "name": "flotilla", "repository": format!("https://github.com/{repository}.git"), "revision": revision });
     let manifest = serde_json::json!({ "schema_version": 5, "sources": [source] });
     std::fs::write(skills.join(".flotilla-sources.json"), manifest.to_string()).expect("skill supply manifest");
     skills
@@ -743,7 +750,8 @@ impl TestDaemon {
         } else {
             fleet.stop();
         }
-        let ended = fleet.snapshot();
+        // Observations change nothing at the vendor, so its state file does not count them.
+        let ended = DummyFleetSnapshot { environments_observed: 0, ..fleet.snapshot() };
         let store = daemon.decided_store();
         drop(daemon);
         process.end();
@@ -1612,8 +1620,8 @@ impl<'a, T: 'a> std::future::IntoFuture for Wait<'a, T> {
 pub const OPERATOR: &str = "test operator";
 
 /// The operator's connection: a framed client session served by the
-/// daemon's request dispatcher, as its socket serves one, with the principal
-/// the socket resolves for an operator's process.
+/// daemon's request dispatcher, as its socket serves one a
+/// process of the operator's.
 struct Operator {
     client: Arc<SocketDaemon>,
     resources: ResourceClient,

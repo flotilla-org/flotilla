@@ -6,7 +6,7 @@ use flotilla_address::{Address, Kind};
 use flotilla_protocol::{
     table::Row,
     verbs::{Invocation, Invoked, Status},
-    CommandCaller, PrincipalRef,
+    By, CommandCaller,
 };
 use flotilla_schema::{ColumnDef, ColumnType, Table};
 use flotilla_verbs::{Call, Failure, NativeVerb, ParamPresentation, Picks, Presentation, Verb, VerbRegistry};
@@ -163,7 +163,7 @@ async fn the_registered_verbs_are_not_broken() {
     let explain = verbs.iter().find(|row| row["name"] == "convoy.explain").expect("convoy.explain");
     assert_eq!((&explain["label"], &explain["picks"]), (&json!("Explain convoy"), &json!("each")));
     let abandon = verbs.iter().find(|row| row["name"] == "convoy.abandon").expect("convoy.abandon");
-    assert_eq!((&abandon["label"], &abandon["person_when"][3]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
+    assert_eq!((&abandon["label"], &abandon["person_when"][2]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
 }
 
 /// A verb over a set of convoys.
@@ -277,6 +277,41 @@ async fn a_set_held_at_different_homes_runs_nowhere() {
     assert_eq!(statuses(&invoked), [Status::Done]);
 }
 
+/// `convoy.settle_promise`'s parameters.
+#[derive(Verb, Deserialize, Serialize)]
+#[verb(name = "convoy.settle_promise", subject = "convoy", effect = "write")]
+struct Settle {
+    promise: String,
+    outcome: String,
+}
+
+/// `convoy.resolve_stall`, by name.
+#[derive(Verb, Deserialize, Serialize)]
+#[verb(name = "convoy.resolve_stall", subject = "convoy", effect = "write")]
+struct Resolve {}
+
+// Behaviour (#5979): a caller from before two verbs were renamed runs them by their former names,
+// `ruling` read as `outcome`. The catalog lists only the new ones.
+#[tokio::test]
+async fn a_renamed_verb_runs_by_its_former_name() {
+    let mut registry = VerbRegistry::new();
+    registry.register(echo::<Settle>()).unwrap();
+    registry.register(echo::<Resolve>()).unwrap();
+    registry
+        .present(
+            ["convoy.settle_promise", "convoy.resolve_stall"].map(|name| Presentation { picks: Picks::Each, ..Presentation::new(name) }),
+        )
+        .unwrap();
+    let catalog = Catalog::new(registry, &Rows);
+    let verbs = Verbs { catalog, subjects: Arc::new(Rows), policy: Arc::new(AllowAll), homes: Arc::new(Running) };
+    assert_eq!(verbs.catalog.entries().count(), 2);
+
+    let settled = call(&verbs, "convoy.promise_verdict", &[RUNNING], json!({"promise": "p", "ruling": "keep"})).await.unwrap();
+    assert_eq!(settled.outcomes[0].result, Some(json!({"subjects": [RUNNING], "params": {"promise": "p", "outcome": "keep"}})));
+    let resolved = call(&verbs, "convoy.supervise", &[RUNNING], json!({})).await.unwrap();
+    assert_eq!(statuses(&resolved), [Status::Done]);
+}
+
 /// A verb run where the caller connects, as an artifact's put is.
 #[derive(Verb, Deserialize, Serialize)]
 #[verb(name = "convoy.peek", subject = "convoy", effect = "read", here)]
@@ -361,14 +396,7 @@ async fn call(verbs: &Verbs, verb: &str, subjects: &[&str], params: Value) -> Re
     verbs
         .invoke(
             Arrival::Client,
-            &CommandCaller {
-                principal_ref: PrincipalRef::implicit_for_namespace("default"),
-                process: None,
-                crew: None,
-                host: None,
-                via: None,
-                session: None,
-            },
+            &CommandCaller { by: By::NotKnown, ..Default::default() },
             "default",
             verb,
             Invocation { invocation: "id".into(), subjects: subjects.iter().map(|s| (*s).to_owned()).collect(), params },

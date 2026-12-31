@@ -58,7 +58,7 @@ use crate::{
     roles::{FleetRoles, TURN_RULES},
     session_address,
     sweep::{ended_convoy, replies_to},
-    MessagePrimitives, PERSON,
+    MessagePrimitives, PEOPLE,
 };
 
 pub const INBOX: &str = "inbox";
@@ -374,7 +374,7 @@ impl<'a> Reader<'a> {
     /// `address` as the table names a party.
     fn called(&self, address: &Address) -> String {
         if self.people.contains(address) {
-            PERSON.to_owned()
+            PEOPLE.to_owned()
         } else {
             address.to_string()
         }
@@ -490,7 +490,9 @@ impl<'a> Reader<'a> {
             _ if !to_person => "message",
             _ if undelivered => "fault",
             Expectation::Outcome { .. } => "approval",
-            _ if spec.subject().is_some_and(|subject| subject.address.kind() == AddressKind::Session) => "fault",
+            _ if spec.subject().is_some_and(|subject| matches!(subject.address.kind(), AddressKind::Session | AddressKind::Message)) => {
+                "fault"
+            }
             // The turn rules tell a person of nothing else but turns held until they rule on them.
             Expectation::Nothing if role == Some(TURN_RULES.name) => "approval",
             Expectation::Nothing if role.is_some() => "fault",
@@ -532,7 +534,8 @@ impl<'a> Reader<'a> {
             match line::stop(&said) {
                 Stop::Said(reason) => reason.to_owned(),
                 Stop::Idle => format!("Stopped without finishing {}", work()),
-                Stop::NeedsInput => format!("Waiting for input in {}", work()),
+                Stop::NeedsInput(None) => format!("Waiting for input in {}", work()),
+                Stop::NeedsInput(Some(asked)) => format!("Waiting for input in {}: {asked}", work()),
                 Stop::SessionEnded(why) => format!("Session ended in {}: {why}", work()),
             }
         } else {

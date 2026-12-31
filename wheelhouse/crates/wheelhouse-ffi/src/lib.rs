@@ -15,9 +15,9 @@ use std::{
         Arc, Mutex,
     },
 };
-use wheelhouse_core::item_actions::{primary_action, ItemAction};
+use wheelhouse_core::item_actions::primary_action;
 use wheelhouse_core::overview::{navigation::Navigation, spatial::SpatialInputs};
-use wheelhouse_core::subject_source::{subject_kind, SubjectVerb};
+use wheelhouse_core::subject_source::subject_kind;
 use wheelhouse_core::{
     detail::{DetailCard, DetailField},
     host::PaneObservation,
@@ -53,6 +53,7 @@ pub mod notices;
 pub mod overview;
 pub mod picker;
 pub mod rich_text;
+pub mod row_menu;
 pub mod settings;
 pub mod slots;
 pub mod source;
@@ -714,7 +715,7 @@ pub const WHEELHOUSE_COMPLETE_ERROR: u32 = 2;
 /// The fleet ran the verb.
 pub const WHEELHOUSE_COMPLETE_VERB: u32 = 3;
 
-/// Complete a FOCUS, MATERIALIZE or INVOKE_VERB effect's request (every one, including
+/// Complete a FOCUS or MATERIALIZE effect's request, or a wheelhouse_row_menu_run's (every one, including
 /// cancellation and timeout). Unknown or repeated request IDs are ignored.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_complete(
@@ -828,8 +829,8 @@ pub const WHEELHOUSE_EFFECT_INSPECT: u32 = 2;
 pub const WHEELHOUSE_EFFECT_OPEN_URL: u32 = 3;
 /// Copy the URL in recipe; needs no completion.
 pub const WHEELHOUSE_EFFECT_COPY_URL: u32 = 4;
-/// Make a workspace with workspace_id, named name, with default panels, and
-/// show it; needs no completion.
+/// Make a workspace with workspace_id, named name, and show it, with default
+/// panels unless it is arranged; needs no completion.
 pub const WHEELHOUSE_EFFECT_OPEN_WORKSPACE: u32 = 5;
 /// Close workspace_id: keep its layout when kept (a Kept Workspace), else
 /// discard it; needs no completion.
@@ -839,17 +840,14 @@ pub const WHEELHOUSE_EFFECT_SHOW_WORKSPACE: u32 = 7;
 /// Open entity's primary in a split of the workspace shown: run recipe
 /// (empty for none yet) in cwd when has_cwd; needs no completion.
 pub const WHEELHOUSE_EFFECT_OPEN_IN_SPLIT: u32 = 8;
-/// Run the fleet's verb `name` on entity, giving recipe as its reason, on
-/// the tables provider of entity's subscription
-/// (wheelhouse_tables_provider_run), then complete request_id:
-/// WHEELHOUSE_COMPLETE_VERB, or WHEELHOUSE_COMPLETE_ERROR with why not.
-pub const WHEELHOUSE_EFFECT_INVOKE_VERB: u32 = 9;
 /// Say recipe where the person sees it; needs no completion.
 pub const WHEELHOUSE_EFFECT_SAY: u32 = 10;
 /// Read the state of entity, a finished crew, from its row
 /// (wheelhouse_tables_provider_read_state of its provider), then
 /// wheelhouse_complete_outcome with it.
 pub const WHEELHOUSE_EFFECT_READ_OUTCOME: u32 = 11;
+/// Reopen the Kept Workspace workspace_id and show it; needs no completion.
+pub const WHEELHOUSE_EFFECT_REOPEN_WORKSPACE: u32 = 12;
 
 /// A placement key as hosts see it ([`PlacementKey::encode`]).
 pub(crate) fn encode_key(key: &PlacementKey) -> String {
@@ -1010,13 +1008,12 @@ impl WheelhouseSnapshot {
     fn node(&mut self, n: &PlacementNode, parent: usize) {
         let (fields, field_count, controls, control_count) = self.content(&n.content);
         let (details, detail_count, _, _) = self.content(&n.detail);
-        // A row's click is its subject's primary Item Action and its Copy URL
-        // a secondary one; the rest are built when a menu asks.
+        // A row's click is its subject's primary action; its menu's are built
+        // when it opens.
         let primary = primary_action(subject_kind(&n.entity));
-        let activate = self.action(Sidebar::placement_intent(&n.key, &primary, &n.entity));
+        let activate = self.action(Sidebar::placement_intent(&n.key, primary, &n.entity));
         let has_url = n.has_url;
-        let copy_url =
-            if has_url { self.action(Sidebar::placement_intent(&n.key, &ItemAction::Verb(SubjectVerb::CopyUrl), &n.entity)) } else { NONE };
+        let copy_url = if has_url { self.action(Action::CopySubjectUrl { entity: n.entity.clone() }) } else { NONE };
         let toggle = self.action(Action::TogglePlacement { key: n.key.clone() });
         let key = encode_key(&n.key);
         let (state, workspace, selected, openable) = state_view(&n.state);
@@ -1369,20 +1366,22 @@ pub struct EffectView {
     /// WHEELHOUSE_EFFECT_*.
     pub kind: u32,
     pub request_id: u64,
-    /// A FOCUS, OPEN_WORKSPACE, CLOSE_WORKSPACE or SHOW_WORKSPACE effect's
-    /// workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
+    /// A FOCUS, OPEN_WORKSPACE, REOPEN_WORKSPACE, CLOSE_WORKSPACE or
+    /// SHOW_WORKSPACE effect's workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
     /// zeroes otherwise.
     pub workspace_id: WorkspaceIdView,
     /// CLOSE_WORKSPACE: the workspace is kept. MATERIALIZE: its subject has a
     /// Kept Workspace, workspace_id, which the host reopens and completes
     /// with rather than making a new one.
     pub kept: u32,
-    /// A MATERIALIZE, INSPECT, INVOKE_VERB or READ_OUTCOME effect's entity; empty otherwise.
+    /// OPEN_WORKSPACE: its slots and arrangement are the core's already.
+    pub arranged: u32,
+    /// A MATERIALIZE, INSPECT, OPEN_IN_SPLIT or READ_OUTCOME effect's entity; empty otherwise.
     pub entity: EntityView,
-    /// The workspace's name, or an INVOKE_VERB effect's verb.
+    /// The workspace's name.
     pub name: Text,
     /// A MATERIALIZE effect's recipe, an OPEN_URL or COPY_URL effect's URL,
-    /// an INVOKE_VERB effect's reason, or what a SAY effect says.
+    /// or what a SAY effect says.
     pub recipe: Text,
     pub has_cwd: u32,
     pub cwd: Text,
@@ -1412,6 +1411,7 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
         request_id: 0,
         workspace_id: workspace_view(None),
         kept: 0,
+        arranged: 0,
         entity: EntityView::empty(),
         name: Text::borrowed(""),
         recipe: Text::borrowed(""),
@@ -1440,9 +1440,14 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
             v.workspace_id = workspace_view(*kept);
             v.kept = kept.is_some() as u32;
         }
-        HostEffect::OpenWorkspace { workspace, name } => {
+        HostEffect::ReopenWorkspace { workspace } => {
+            v.kind = WHEELHOUSE_EFFECT_REOPEN_WORKSPACE;
+            v.workspace_id = (*workspace).into();
+        }
+        HostEffect::OpenWorkspace { workspace, name, arranged } => {
             v.kind = WHEELHOUSE_EFFECT_OPEN_WORKSPACE;
             v.workspace_id = (*workspace).into();
+            v.arranged = *arranged as u32;
             v.name = Text::borrowed(name);
         }
         HostEffect::CloseWorkspace { workspace, kept } => {
@@ -1468,13 +1473,6 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
         HostEffect::Inspect { entity } => {
             v.kind = WHEELHOUSE_EFFECT_INSPECT;
             v.entity = EntityView::of(entity);
-        }
-        HostEffect::InvokeVerb { request_id, entity, verb, reason } => {
-            v.kind = WHEELHOUSE_EFFECT_INVOKE_VERB;
-            v.request_id = *request_id;
-            v.entity = EntityView::of(entity);
-            v.name = Text::borrowed(verb);
-            v.recipe = Text::borrowed(reason);
         }
         HostEffect::Say { text } => {
             v.kind = WHEELHOUSE_EFFECT_SAY;

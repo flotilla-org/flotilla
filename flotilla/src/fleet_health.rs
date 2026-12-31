@@ -3,40 +3,51 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use flotilla_protocol::CommandValue;
 
-/// What `flotilla fleet check` exits with when the daemon serves this host and only its charter is
-/// refused. `fleet-install` reads it (`CHARTER_REFUSED` in `generation_validation.py`): the build
-/// runs, so it stays installed.
-pub const CHARTER_REFUSED_EXIT: i32 = 3;
+/// What `flotilla fleet check` exits with when the daemon serves this host and what is wrong is no
+/// fault of the build: its charter is refused, or it lacks a program its projects need.
+/// `fleet-install` reads it (`NOT_THE_BUILD` in `generation_validation.py`): the build stays
+/// installed.
+pub const NOT_THE_BUILD_EXIT: i32 = 3;
 
-/// This host's charters that need attention, of a daemon that answers for it.
+/// What needs attention on this host, of a daemon that answers for it.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Charters {
+pub struct Attention {
     pub refused: Vec<String>,
     /// Their source could not be fetched; what was last applied stands, and the host is healthy.
     pub not_fetched: Vec<String>,
+    pub missing_programs: Vec<String>,
 }
 
-impl Charters {
+impl Attention {
+    pub fn healthy(&self) -> bool {
+        self.refused.is_empty() && self.missing_programs.is_empty()
+    }
+
     /// One line for each, as `fleet-install` finds and prints them.
     pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
-        let refused = self.refused.iter().map(|reason| ("refused", reason));
-        let every = refused.chain(self.not_fetched.iter().map(|reason| ("not fetched", reason)));
-        every.map(|(what, reason)| format!("charter {what}: {}", reason.split_whitespace().collect::<Vec<_>>().join(" ")))
+        let refused = self.refused.iter().map(|reason| ("charter refused", reason));
+        let not_fetched = self.not_fetched.iter().map(|reason| ("charter not fetched", reason));
+        let missing = self.missing_programs.iter().map(|reason| ("program missing", reason));
+        refused
+            .chain(not_fetched)
+            .chain(missing)
+            .map(|(what, reason)| format!("{what}: {}", reason.split_whitespace().collect::<Vec<_>>().join(" ")))
     }
 }
 
 /// The matching CLI/daemon handshake has already succeeded. Readiness additionally
-/// requires the control plane to return a fleet response containing this host. Its charters that
-/// need attention are returned: one refused is not healthy, but is no fault of the build.
-pub fn check(result: Result<CommandValue, String>) -> Result<Charters, String> {
+/// requires the control plane to return a fleet response containing this host. What needs attention
+/// there is returned: it may not be healthy, but is no fault of the build.
+pub fn check(result: Result<CommandValue, String>) -> Result<Attention, String> {
     match result? {
         CommandValue::FleetHealth(response) if response.hosts.iter().any(|host| host.is_local) => {
-            let mut charters = Charters::default();
+            let mut attention = Attention::default();
             for host in response.hosts.into_iter().filter(|host| host.is_local) {
-                charters.refused.extend(host.charter_refusals);
-                charters.not_fetched.extend(host.charters_not_fetched);
+                attention.refused.extend(host.charter_refusals);
+                attention.not_fetched.extend(host.charters_not_fetched);
+                attention.missing_programs.extend(host.missing_programs);
             }
-            Ok(charters)
+            Ok(attention)
         }
         CommandValue::Error { message } => Err(message),
         _ => Err("daemon did not return fleet health containing the local host".into()),
@@ -138,19 +149,26 @@ mod tests {
         }
     }
 
-    // Behaviour (#5840): the check names this host's charters that are refused or could not be
-    // fetched, apart and a line each; another host's are that host's to report.
+    // Behaviour: the check names this host's charters that are refused or could not be fetched, and
+    // the programs it lacks, apart and a line each; another host's are that host's to report.
     #[test]
-    fn the_check_names_this_hosts_charters_that_need_attention() {
+    fn the_check_names_what_needs_attention_on_this_host() {
         let troubled = |local| FleetHostRow {
             charter_refusals: vec!["ManifestRoot/m: a.yaml: bad\n  at line 2".into()],
             charters_not_fetched: vec!["ManifestRoot/n: no route".into()],
+            missing_programs: vec!["cannot run `gh`".into()],
             ..host("feta", local, None)
         };
-        let charters = check(Ok(response(vec![troubled(true)]))).expect("ready");
-        let lines: Vec<_> = charters.lines().collect();
-        assert_eq!(lines, ["charter refused: ManifestRoot/m: a.yaml: bad at line 2", "charter not fetched: ManifestRoot/n: no route"]);
-        assert_eq!(check(Ok(response(vec![host("kiwi", true, None), troubled(false)]))), Ok(Charters::default()));
+        let attention = check(Ok(response(vec![troubled(true)]))).expect("ready");
+        let lines: Vec<_> = attention.lines().collect();
+        let expected = [
+            "charter refused: ManifestRoot/m: a.yaml: bad at line 2",
+            "charter not fetched: ManifestRoot/n: no route",
+            "program missing: cannot run `gh`",
+        ];
+        assert_eq!(lines, expected);
+        assert!(!Attention { missing_programs: attention.missing_programs, ..Default::default() }.healthy());
+        assert_eq!(check(Ok(response(vec![host("kiwi", true, None), troubled(false)]))), Ok(Attention::default()));
     }
 
     // A converged fleet groups by its interface versions even though each

@@ -1,4 +1,4 @@
-use crate::{SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSize, TerminalSubmission};
+use crate::{DraftClear, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSize, TerminalSubmission};
 use async_trait::async_trait;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::result_set::CleatEndpoint;
@@ -103,8 +103,12 @@ impl TerminalPool for SharedTerminalPool {
         self.inner.abandoned_draft(session).await
     }
 
-    async fn clear_draft(&self, session: &str, draft: &str) -> Result<bool, String> {
+    async fn clear_draft(&self, session: &str, draft: &str) -> Result<DraftClear, String> {
         self.inner.clear_draft(session, draft).await
+    }
+
+    async fn restore_drafts(&self, session: &str, settle: Duration) -> Result<(), String> {
+        self.inner.restore_drafts(session, settle).await
     }
 
     async fn capture_screen(&self, session_name: &str) -> Result<Option<String>, String> {

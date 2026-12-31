@@ -318,7 +318,6 @@ impl ConvoyStartArgs {
             surface,
             invocation: None,
             title,
-            started_by: None,
         })
     }
 }
@@ -359,7 +358,6 @@ impl ConvoyCreateArgs {
     pub fn intent(self, name: String) -> ConvoyStartIntent {
         let ConvoyCreateArgs { template, inputs, r#ref, project_ref, placement_policy, escalation_reason, .. } = self;
         ConvoyStartIntent {
-            started_by: None,
             title: None,
             continuation: None,
             standing_role: None,
@@ -466,15 +464,15 @@ pub struct ConvoyPromiseNoun {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum ConvoyPromiseVerb {
-    /// Keep the promise by an operator's verdict
-    Keep(ConvoyPromiseVerdictArgs),
-    /// Retract the promise by an operator's verdict
-    Retract(ConvoyPromiseVerdictArgs),
+    /// Settle the promise as kept, in its crew's place
+    Keep(ConvoySettlePromiseArgs),
+    /// Settle the promise as retracted, in its crew's place
+    Retract(ConvoySettlePromiseArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
-pub struct ConvoyPromiseVerdictArgs {
-    /// Why, recorded with the verdict
+pub struct ConvoySettlePromiseArgs {
+    /// Why, recorded with the promise
     #[arg(long)]
     pub reason: String,
 }
@@ -491,8 +489,8 @@ impl ConvoyExplainArgs {
 }
 
 impl ConvoyPromiseVerb {
-    /// Whether the verdict keeps the promise, and why.
-    pub fn verdict(&self) -> (bool, &str) {
+    /// Whether the promise is kept, and why.
+    pub fn outcome(&self) -> (bool, &str) {
         match self {
             ConvoyPromiseVerb::Keep(args) => (true, &args.reason),
             ConvoyPromiseVerb::Retract(args) => (false, &args.reason),
@@ -520,7 +518,7 @@ impl ConvoyNoun {
         }
         let blank = |text: &str| text.trim().is_empty();
         let refused = match &self.verb {
-            ConvoyVerb::Promise(promise) if blank(promise.verb.verdict().1) => "a promise verdict requires a non-empty --reason",
+            ConvoyVerb::Promise(promise) if blank(promise.verb.outcome().1) => "settling a promise requires a non-empty --reason",
             ConvoyVerb::Abandon(args) if blank(&args.reason) => "convoy abandon requires a non-empty --reason",
             ConvoyVerb::Resume(args) if args.prompt.as_deref().is_some_and(blank) => "convoy resume requires a non-empty --prompt",
             ConvoyVerb::Start(args) if args.project.is_empty() => "convoy start needs --project",
@@ -551,7 +549,7 @@ impl ConvoyNoun {
                 })),
             },
             ConvoyVerb::Promise(promise) => {
-                let (keep, reason) = promise.verb.verdict();
+                let (keep, reason) = promise.verb.outcome();
                 Ok(Resolved::local(CommandAction::ConvoyPromiseVerdict {
                     convoy: self.subject.ok_or_else(|| "convoy name is required before `promise`".to_string())?,
                     promise: promise.subject,
@@ -717,7 +715,7 @@ mod tests {
     // Behaviour (#3587 layer 6): an operator keeps or retracts one promise by its label, with a
     // reason; an empty reason is refused before anything is sent.
     #[test]
-    fn convoy_promise_verdicts_resolve() {
+    fn settling_a_convoys_promise_resolves() {
         for (verb, keep) in [("keep", true), ("retract", false)] {
             let resolved =
                 parse(&["convoy", "convoy-a", "promise", "template/pr", verb, "--reason", "merged by hand"]).resolve().expect("resolve");
@@ -734,7 +732,7 @@ mod tests {
             );
         }
         let error = parse(&["convoy", "convoy-a", "promise", "template/pr", "keep", "--reason", " "]).resolve().expect_err("empty reason");
-        assert_eq!(error, "a promise verdict requires a non-empty --reason");
+        assert_eq!(error, "settling a promise requires a non-empty --reason");
     }
 
     // Behaviour (#4958): `convoy end <convoy>` ends the convoy it names, with the reason given; a
@@ -1060,7 +1058,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1105,7 +1102,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1145,7 +1141,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1194,7 +1189,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1288,7 +1282,6 @@ mod tests {
             command.action,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,

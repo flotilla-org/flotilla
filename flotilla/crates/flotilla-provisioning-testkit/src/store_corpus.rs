@@ -35,7 +35,7 @@ use std::{
 use flotilla_engine_store::store::{CarriedEntry, Read, Snapshot, Store, TableHeader, MAX_PAGE};
 use flotilla_schema::{
     engine::{Entry, EntryLog},
-    Cause, Change, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, Effect, Event, Hash, Identity, KindCode, KindRegistry, Named,
+    By, Cause, Change, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, Effect, Event, Hash, Identity, KindCode, KindRegistry, Named,
     Row, Rows, Step, TableSet, Value,
 };
 use serde::{
@@ -161,7 +161,7 @@ impl Feeds<'_> {
             let entries = entries.iter().map(|entry| Ok(json!({"event": self.event(&entry.event)?, "change": change(&entry.change)})));
             entries.collect::<Result<Vec<_>, String>>()
         };
-        Ok(json!({
+        let mut json = json!({
             "name": snapshot.name,
             "home": snapshot.home,
             "version": snapshot.version,
@@ -171,7 +171,11 @@ impl Feeds<'_> {
             "tables": tables,
             "entries": carried(&snapshot.entries)?,
             "receipts": carried(&snapshot.receipts)?,
-        }))
+        });
+        if !snapshot.made_by.is_nobody() {
+            json["made_by"] = json!(snapshot.made_by);
+        }
+        Ok(json)
     }
 
     fn event(&self, event: &Event) -> Result<Json, String> {
@@ -307,7 +311,11 @@ fn reference(identity: &Identity) -> Json {
 
 fn change(change: &ChangeHeader) -> Json {
     let items: Vec<Json> = change.items.iter().map(|item| json!({"record": reference(&item.record), "revision": item.revision})).collect();
-    json!({"home": change.home, "seq": change.seq, "writer": change.writer, "at": change.at.0, "items": items})
+    let mut json = json!({"home": change.home, "seq": change.seq, "writer": change.writer, "at": change.at.0, "items": items});
+    if !change.by.is_nobody() {
+        json["by"] = json!(change.by);
+    }
+    json
 }
 
 fn unhex(text: &str) -> Result<Vec<u8>, String> {
@@ -634,7 +642,13 @@ fn rebuild_change(json: &Json) -> Result<ChangeHeader, String> {
         writer: text(json, "writer")?.to_owned(),
         at: flotilla_schema::Timestamp(json["at"].as_i64().ok_or("at: expected a number")?),
         items,
+        by: rebuild_by(json, "by")?,
     })
+}
+
+/// Who asked, by `field`: nobody where a corpus says nothing.
+fn rebuild_by(json: &Json, field: &str) -> Result<By, String> {
+    json.get(field).map_or(Ok(By::Nobody), |by| serde_json::from_value(by.clone()).map_err(|error| format!("{field}: {error}")))
 }
 
 fn text_of(json: &Json) -> Result<&str, String> {
@@ -782,6 +796,7 @@ fn rebuild_snapshot(kind: KindCode, json: &Json) -> Result<Snapshot, String> {
         created_at: optional(&json["created_at"], |created| {
             created.as_i64().map(flotilla_schema::CreatedAt).ok_or_else(|| "created_at: expected a number".to_owned())
         })?,
+        made_by: rebuild_by(json, "made_by")?,
         entries: carried(list(json, "entries")?)?,
         // A corpus captured before snapshots carried them names none.
         receipts: json["receipts"].as_array().map(carried).transpose()?.unwrap_or_default(),

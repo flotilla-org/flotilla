@@ -33,10 +33,11 @@ def _on(oses):
     return {"compatible_with": oses} if len(oses) > 1 else {"target_compatible_with": oses}
 
 def _on_display(cmd):
-    """`cmd` under Xvfb on Linux, as is elsewhere."""
+    """`cmd` under Xvfb on Linux, as is elsewhere. The server doesn't reset when
+    a test's last client leaves: the next one can find no display meanwhile."""
     return select({
         "DEFAULT": cmd,
-        "prelude//os:linux": ["xvfb-run", "-a"] + cmd,
+        "prelude//os:linux": ["xvfb-run", "-a", "-s", "-screen 0 1280x1024x24 -noreset"] + cmd,
     })
 
 def _run(name, cmd, oses, srcs = [], env = {}, **kwargs):

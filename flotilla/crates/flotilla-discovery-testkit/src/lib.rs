@@ -874,6 +874,8 @@ pub struct FakeTerminalPool {
     pub delivered: Arc<TokioMutex<Vec<(String, String, bool)>>>,
     pub ensured: Arc<TokioMutex<Vec<EnsuredTerminalSession>>>,
     pub captured_screens: Arc<TokioMutex<HashMap<String, String>>>,
+    /// How many times a screen was captured.
+    pub captures: Arc<AtomicUsize>,
 }
 
 pub struct EnsuredTerminalSession {
@@ -910,6 +912,7 @@ impl FakeTerminalPool {
             delivered: Arc::new(TokioMutex::new(Vec::new())),
             ensured: Arc::new(TokioMutex::new(Vec::new())),
             captured_screens: Arc::new(TokioMutex::new(HashMap::new())),
+            captures: Arc::default(),
         }
     }
 
@@ -951,6 +954,7 @@ impl FakeTerminalPool {
             status: TerminalStatus::Running,
             working_directory: Some(cwd.clone()),
             screen_activity: None,
+            draft_set_aside: false,
         });
         Ok(())
     }
@@ -1014,6 +1018,7 @@ impl TerminalPool for FakeTerminalPool {
     }
 
     async fn capture_screen(&self, session_name: &str) -> Result<Option<String>, String> {
+        self.captures.fetch_add(1, Ordering::Relaxed);
         Ok(self.captured_screens.lock().await.get(session_name).cloned())
     }
 

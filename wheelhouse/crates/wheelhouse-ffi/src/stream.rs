@@ -6,12 +6,12 @@
 //! the sidebar doesn't know (never given, or unsubscribed) is an error from
 //! both calls; a host that gets one follows again from a new subscription.
 use super::*;
+use crate::acts::{WHEELHOUSE_ACTING_FAILED, WHEELHOUSE_ACTING_IDLE, WHEELHOUSE_ACTING_PENDING};
 use wheelhouse_core::{
     lifecycle::{CloseKind, Home, HomeEdit, Outcome},
-    presentation::{Content, Presented, Role},
+    presentation::{Content, Presented, Role, VerbRun},
     sidebar::{Intent, IntentReceipt, LevelMenuKind},
     stream::{ListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, SubscriptionId},
-    template_config::SectionOpens,
 };
 
 /// A section's content, new or changed (`node` is its content).
@@ -54,9 +54,10 @@ pub const WHEELHOUSE_INTENT_SET_WORKSPACE_HOME: u32 = 8;
 pub const WHEELHOUSE_INTENT_REMOVE_ENDED: u32 = 9;
 pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
-pub const WHEELHOUSE_INTENT_DISMISS_CONVOY: u32 = 12;
+pub const WHEELHOUSE_INTENT_OPEN_IN_SPLIT: u32 = 12;
 pub const WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY: u32 = 13;
 pub const WHEELHOUSE_INTENT_CLOSE_FINISHED: u32 = 14;
+pub const WHEELHOUSE_INTENT_OPEN_TEMPLATE: u32 = 15;
 
 /// How a level menu item shows: a Show filter, on or off; or one of the
 /// level's orders, the chosen one checked.
@@ -83,12 +84,6 @@ pub const WHEELHOUSE_ROLE_CHIP: u32 = 2;
 pub const WHEELHOUSE_ROLE_SECTION: u32 = 3;
 pub const WHEELHOUSE_ROLE_CONTAINER: u32 = 4;
 pub const WHEELHOUSE_ROLE_PASS_THROUGH: u32 = 5;
-
-/// What choosing a table section's heading or a row of it opens
-/// (`WheelhouseStreamNode.opens`): nothing, or the inbox of whoever is here, at
-/// the row chosen.
-pub const WHEELHOUSE_OPENS_NONE: u32 = 0;
-pub const WHEELHOUSE_OPENS_INBOX: u32 = 1;
 
 /// wheelhouse_apply_intent's result: the intent was malformed, or the
 /// sidebar unusable (error_out says why), and nothing changed.
@@ -164,7 +159,7 @@ struct StreamNode {
     selected: bool,
     openable: bool,
     has_url: bool,
-    dismissible: bool,
+    verb_run: Option<VerbRun>,
     outcome: &'static str,
     why: String,
     close: u32,
@@ -172,7 +167,7 @@ struct StreamNode {
     pinned: bool,
     default_host: String,
     table: String,
-    opens: u32,
+    opens: String,
     order: Option<i64>,
     fields: (usize, usize),
     details: (usize, usize),
@@ -334,7 +329,7 @@ impl WheelhouseDelta {
             selected: false,
             openable: false,
             has_url: false,
-            dismissible: false,
+            verb_run: None,
             outcome: "",
             why: String::new(),
             close: WHEELHOUSE_CLOSE_NONE,
@@ -342,7 +337,7 @@ impl WheelhouseDelta {
             pinned: section.pinned,
             default_host: section.default_host.clone().unwrap_or_default(),
             table: section.table.as_ref().map(|table| table.link.clone()).unwrap_or_default(),
-            opens: section.table.as_ref().map_or(WHEELHOUSE_OPENS_NONE, |table| opens_code(table.opens)),
+            opens: section.table.as_ref().map_or_else(String::new, |table| table.opens.clone()),
             order: section.order,
             fields,
             details: (self.fields.len(), 0),
@@ -377,7 +372,7 @@ impl WheelhouseDelta {
             selected,
             openable: openable || node.has_url,
             has_url: node.has_url,
-            dismissible: node.dismissible,
+            verb_run: node.verb_run.clone(),
             outcome: node.outcome.map_or("", Outcome::label),
             why: node.why.clone().unwrap_or_default(),
             close: close_code(node.close),
@@ -385,7 +380,7 @@ impl WheelhouseDelta {
             pinned: false,
             default_host: String::new(),
             table: String::new(),
-            opens: WHEELHOUSE_OPENS_NONE,
+            opens: String::new(),
             order: None,
             fields,
             details,
@@ -492,8 +487,10 @@ pub struct StreamNodeView {
     pub openable: u32,
     /// Its subject has a URL: COPY_SUBJECT_URL of its entity copies it.
     pub has_url: u32,
-    /// Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
-    pub dismissible: u32,
+    /// WHEELHOUSE_ACTING_*: how the last of its owner's verbs run on its
+    /// subject stands, and why it was refused if it FAILED.
+    pub acting: u32,
+    pub refusal: Text,
     /// How the crew it presents ended, or that it failed, in the words its
     /// row says it with (Landed, Abandoned, Failed, Finished); empty for any
     /// other node.
@@ -537,10 +534,10 @@ pub struct StreamNodeView {
     /// collapsed row, where its siblings don't.
     pub open_line: u32,
     /// The link of the table whose rows a section lists in place of nodes
-    /// (wheelhouse_tables_provider_open_table), else empty; and what choosing one
-    /// opens (WHEELHOUSE_OPENS_*).
+    /// (wheelhouse_tables_provider_open_table), else empty; and the workspace
+    /// template that choosing one opens, empty for none.
     pub table: Text,
-    pub opens: u32,
+    pub opens: Text,
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index: usize, out: *mut StreamNodeView) -> u32 {
@@ -562,7 +559,12 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         selected: n.selected as u32,
         openable: n.openable as u32,
         has_url: n.has_url as u32,
-        dismissible: n.dismissible as u32,
+        acting: match n.verb_run {
+            None => WHEELHOUSE_ACTING_IDLE,
+            Some(VerbRun::Pending) => WHEELHOUSE_ACTING_PENDING,
+            Some(VerbRun::Refused { .. }) => WHEELHOUSE_ACTING_FAILED,
+        },
+        refusal: Text::borrowed(if let Some(VerbRun::Refused { why }) = &n.verb_run { why } else { "" }),
         outcome: Text::borrowed(n.outcome),
         why: Text::borrowed(&n.why),
         close: n.close,
@@ -590,7 +592,7 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         revealed: n.revealed as u32,
         open_line: n.open_line as u32,
         table: Text::borrowed(&n.table),
-        opens: n.opens,
+        opens: Text::borrowed(&n.opens),
     };
     1
 }
@@ -700,7 +702,7 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 /// An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
 /// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`, and
 /// CLOSE_FINISHED a finished group's; COPY_SUBJECT_URL,
-/// ACTIVATE, REMOVE_ENDED and DISMISS_CONVOY an `entity`; SET_VARIABLE `key`, the variable's `name`, and
+/// ACTIVATE, OPEN_IN_SPLIT and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 /// `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 /// A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
 /// host makes it), `name` (empty: the default name), `group` and
@@ -710,7 +712,10 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 /// leaving its group). ADOPT_STARTED_CONVOY reads `workspace_id`, a
 /// picker's that started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
 /// `workspace_id`, and `value`, the name or the mood's theme code name,
-/// when `has_value` (none drops the user's).
+/// when `has_value` (none drops the user's). OPEN_TEMPLATE shows the
+/// workspace opened from the workspace template `name` on `key` (empty: on
+/// nothing), or opens it as `workspace_id`, named `value` when `has_value`
+/// (none: the template's name).
 #[repr(C)]
 pub struct IntentView {
     pub kind: u32,
@@ -746,6 +751,12 @@ impl IntentView {
                 name: Some(self.name.read()?).filter(|name| !name.is_empty()),
                 home: Home { group: Some(self.group.read()?), project: Some(self.project.read()?) }.normalized(),
             },
+            WHEELHOUSE_INTENT_OPEN_TEMPLATE => Intent::OpenTemplate {
+                workspace: self.workspace_id.into(),
+                template: self.name.read()?,
+                id: Some(self.key.read()?).filter(|id| !id.is_empty()),
+                name: self.optional_value()?,
+            },
             WHEELHOUSE_INTENT_CLOSE_WORKSPACE => Intent::CloseWorkspace { workspace: self.workspace_id.into(), keep: self.keep != 0 },
             WHEELHOUSE_INTENT_SET_WORKSPACE_HOME => Intent::SetWorkspaceHome {
                 workspace: self.workspace_id.into(),
@@ -755,7 +766,7 @@ impl IntentView {
                 },
             },
             WHEELHOUSE_INTENT_REMOVE_ENDED => Intent::RemoveEnded { entity: self.entity.read()? },
-            WHEELHOUSE_INTENT_DISMISS_CONVOY => Intent::DismissConvoy { entity: self.entity.read()? },
+            WHEELHOUSE_INTENT_OPEN_IN_SPLIT => Intent::OpenInSplit { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
                 Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
             }
@@ -915,12 +926,6 @@ pub unsafe extern "C" fn wheelhouse_level_menu_choose(
             WHEELHOUSE_INTENT_REFUSED
         }
         None => WHEELHOUSE_INTENT_INVALID,
-    }
-}
-
-fn opens_code(opens: SectionOpens) -> u32 {
-    match opens {
-        SectionOpens::Inbox => WHEELHOUSE_OPENS_INBOX,
     }
 }
 

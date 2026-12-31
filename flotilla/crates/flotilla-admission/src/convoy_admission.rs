@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, CrewBriefTemplateResolver};
+use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, BriefShape, CrewBriefTemplateResolver};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
@@ -33,7 +33,7 @@ use flotilla_protocol::NodeId;
 use flotilla_protocol::{
     AgentOverride, CanonicalHostId, CommandValue, ConvoyNaming, ConvoyStartIntent, EnvironmentId, FulfilmentAllocation,
     FulfilmentAllocationCandidate, LifecycleReading, PlacementDecision, PlacementRefusal, PlacementTargetHost, PlacementViableCandidate,
-    PrincipalRef, SourceKind, ViewAddress,
+    SourceKind, ViewAddress,
 };
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
 use flotilla_resources::account_access::PendingBinding;
@@ -52,8 +52,8 @@ use flotilla_resources::{
     ConvoyRepositorySpec, ConvoySpec, CredentialConsumer, CredentialGrant, CredentialSpec, CrewSource, CrewSpec, Forge, FulfilmentGrant,
     FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, InputValue, IssueSnapshot, IssueSourceResolution,
     IssueSourceUnavailable, ObservedChangeRequestState, Platform, Project, ProjectSpec, Repository, RepositoryKey, RepositoryTrust,
-    ResourceError, ResourceObject, RoleHandoff, StandingAdmission, SupervisionTarget, TerminalCrewContext, VesselRequirement,
-    WorkflowTemplate, WorkflowTemplateSpec, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
+    ResourceError, ResourceObject, ResourceProvenance, RoleHandoff, StandingAdmission, SupervisionTarget, TerminalCrewContext,
+    VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
 };
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
@@ -139,7 +139,6 @@ pub struct ConvoyCreateAdmission<'a> {
     adopted_checkout_refs: BTreeMap<RepositoryKey, String>,
     /// The checkout the convoy adopts, recorded on it for its vessel to request (#3108).
     adopted_checkout: Option<flotilla_resources::ObservedCheckoutSpec>,
-    dispatching_principal_ref: Option<PrincipalRef>,
     /// Per-vessel composed-image pins when vessels resolve to different images.
     #[builder(default)]
     vessel_placements: BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>,
@@ -199,6 +198,45 @@ pub struct ConvoyAdmission {
     /// earlier's launch (#4968).
     #[builder(default)]
     invocations: std::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+}
+
+/// The projects that need each program on their home.
+#[derive(Debug, Default)]
+pub struct NeededPrograms {
+    /// Those with a repository.
+    pub git: BTreeSet<String>,
+    /// Those with a repository, or issues, on GitHub.
+    pub gh: BTreeSet<String>,
+}
+
+/// Each GitHub service `project` reads with `gh`, and the repositories it reads there: of those
+/// named `repositories`, their code and issues, and its other issue sources.
+async fn github_reads(
+    kinds: &AdmissionKinds,
+    config: &ConfigStore,
+    namespace: &str,
+    project: &ProjectSpec,
+    repositories: BTreeSet<String>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let forges = kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
+    let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
+    let repositories =
+        kinds.repositories.query(namespace, &StoreQuery::names(repositories, true)).await.map_err(|error| error.to_string())?;
+    let specs = || repositories.iter().map(|repository| &repository.object.spec);
+    let mut reads = BTreeMap::<String, BTreeSet<String>>::new();
+    for service in ObservationCredentials::repository_services(specs(), &forges)? {
+        let service = service.trim_end_matches('/').to_owned();
+        let read = ObservationCredentials::repositories_of(specs(), &service);
+        reads.entry(service).or_default().extend(read);
+    }
+    if let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&*kinds.repositories, namespace, project).await {
+        for source in bindings.into_iter().map(|binding| binding.source) {
+            reads.entry(source.service.trim_end_matches('/').to_owned()).or_default().insert(source.scope);
+        }
+    }
+    let overrides = config.load_daemon_config()?.forge_overrides;
+    reads.retain(|service, _| !overrides.contains_key(service) && ObservationCredentials::github_service(service, &forges));
+    Ok(reads)
 }
 
 /// Decisions use one explicit inventory per participating kind. Runtime
@@ -358,6 +396,27 @@ impl ConvoyAdmission {
 
     async fn provisioning_namespace(&self) -> String {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
+    }
+
+    /// The projects held here that need each program on this host.
+    pub async fn needed_programs(&self, namespace: &str) -> Result<NeededPrograms, String> {
+        let mut needed = NeededPrograms::default();
+        let projects = self.kinds.projects.listed(namespace).await.map_err(|error| error.to_string())?;
+        for project in projects.into_iter().filter(|project| matches!(project.provenance, ResourceProvenance::Local)) {
+            let ResourceObject { metadata, spec, .. } = &project.object;
+            if spec.repositories.is_empty() {
+                continue;
+            }
+            needed.git.insert(metadata.name.clone());
+            let names = spec.repositories.iter().map(|repository| repository.repo.to_string()).collect();
+            match github_reads(&self.kinds, &self.config, namespace, spec, names).await {
+                Ok(reads) if reads.is_empty() => {}
+                Ok(_) => drop(needed.gh.insert(metadata.name.clone())),
+                // A start in the project is refused for the same reason.
+                Err(error) => warn!(project = %metadata.name, %error, "could not tell whether the project reads GitHub"),
+            }
+        }
+        Ok(needed)
     }
 
     /// The repositories a convoy of project `project_ref` is admitted with, as they stand now.
@@ -703,9 +762,8 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
     ) -> Result<PreparedConvoyAdmission, String> {
-        self.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await
+        self.prepare_convoy_admission_with_preferences(namespace, intent, None).await
     }
 
     /// The harness adapters the project's default workflow's agent roles
@@ -792,11 +850,10 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
         repositories: Option<&[RepositoryKey]>,
     ) -> Result<PreparedConvoyAdmission, String> {
         let reads = AdmissionReadContext::load(self, namespace, intent, repositories, false).await?;
-        reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, repositories).await
+        reads.prepare_convoy_admission_with_preferences(namespace, intent, repositories).await
     }
 
     /// What a start of `intent` would use now, where each value comes from, and what it would
@@ -807,7 +864,6 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
     ) -> flotilla_protocol::ConvoyPreview {
         let projects = flotilla_store::read_definition_catalog(&*self.kinds.projects, namespace).await.unwrap_or_default();
         let mut project_source = SourceKind::Request;
@@ -820,24 +876,24 @@ impl ConvoyAdmission {
             }
         }
         let intent = &named;
-        let (log, notes, prepared) = self.resolve_preview(namespace, intent, dispatching_principal_ref, None).await;
+        let (log, notes, prepared) = self.resolve_preview(namespace, intent, None).await;
         let mut accounts = None;
         let mut open = Vec::new();
         match &prepared {
             Ok(admission) => {
                 accounts = Some(self.preview_accounts(namespace, intent, admission).await);
-                open = self.judge_open_harnesses(namespace, intent, dispatching_principal_ref, &log, admission).await;
+                open = self.judge_open_harnesses(namespace, intent, &log, admission).await;
             }
             // Resolved without its account pins, a start they refuse still shows the accounts there are.
             Err(_) if !intent.account_pins.is_empty() => {
                 let unpinned = ConvoyStartIntent { account_pins: Vec::new(), ..intent.clone() };
-                if let (_, _, Ok(admission)) = self.resolve_preview(namespace, &unpinned, dispatching_principal_ref, None).await {
+                if let (_, _, Ok(admission)) = self.resolve_preview(namespace, &unpinned, None).await {
                     accounts = Some(self.preview_accounts(namespace, intent, &admission).await);
                 }
             }
             Err(_) => {}
         }
-        let clashes = self.judge_machine_choices(namespace, intent, dispatching_principal_ref, &log).await;
+        let clashes = self.judge_machine_choices(namespace, intent, &log).await;
         crate::preview::document(crate::preview::Resolved {
             intent,
             project_source,
@@ -860,7 +916,6 @@ impl ConvoyAdmission {
         &'a self,
         namespace: &'a str,
         intent: &'a ConvoyStartIntent,
-        dispatching_principal_ref: &'a PrincipalRef,
         supposed: Option<(&'a str, &'a str)>,
     ) -> futures::future::BoxFuture<'a, (PreviewLog, Vec<String>, Result<PreparedConvoyAdmission, String>)> {
         // Boxed: a preview resolves its start several times over, and each is a deep future.
@@ -875,7 +930,7 @@ impl ConvoyAdmission {
                     log.suppose(role, harness);
                 }
             });
-            let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await;
+            let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, None).await;
             let notes = reads.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let log = reads.preview.expect("a preview's resolution keeps its log");
             (log.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()), notes, prepared)
@@ -885,13 +940,7 @@ impl ConvoyAdmission {
     /// Which machines and agents do not go together, among what the request chose: each machine
     /// the chosen agents rule out, and each harness the chosen machine rules out, told by the same
     /// resolution made without the choice, or with the other one.
-    async fn judge_machine_choices(
-        &self,
-        namespace: &str,
-        intent: &ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
-        log: &PreviewLog,
-    ) -> MachineClashes {
+    async fn judge_machine_choices(&self, namespace: &str, intent: &ConvoyStartIntent, log: &PreviewLog) -> MachineClashes {
         let mut clashes = MachineClashes::default();
         let unplaced = ConvoyStartIntent { placement_policy: None, escalation_reason: None, ..intent.clone() };
         let machines = log.all_machines();
@@ -922,7 +971,7 @@ impl ConvoyAdmission {
                 }
             }
             without.agent_overrides.retain(|choice| choice.model.is_some());
-            let (freed_log, _, _) = self.resolve_preview(namespace, &without, dispatching_principal_ref, None).await;
+            let (freed_log, _, _) = self.resolve_preview(namespace, &without, None).await;
             let freed_machines = freed_log.all_machines();
             for (kind, reason) in &refused {
                 if freed_machines.get(*kind).is_some_and(|machine| machine.refused.is_none()) && !clashes.machines.contains_key(*kind) {
@@ -946,7 +995,7 @@ impl ConvoyAdmission {
                         shape: None,
                     }),
                 }
-                let (with_log, _, _) = self.resolve_preview(namespace, &with, dispatching_principal_ref, None).await;
+                let (with_log, _, _) = self.resolve_preview(namespace, &with, None).await;
                 if let Some(reason) = with_log.all_machines().remove(pinned).and_then(|machine| machine.refused) {
                     clashes.harnesses.insert((capability, harness), reason);
                 }
@@ -961,7 +1010,6 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
         log: &crate::preview::PreviewLog,
         admission: &PreparedConvoyAdmission,
     ) -> Vec<crate::preview::OpenHarness> {
@@ -975,7 +1023,7 @@ impl ConvoyAdmission {
         let mut open = log.open_harnesses(&admission.workflow);
         for harness in &mut open {
             let supposed = Some((&*harness.role, &*harness.harness));
-            let (_, _, other) = self.resolve_preview(namespace, intent, dispatching_principal_ref, supposed).await;
+            let (_, _, other) = self.resolve_preview(namespace, intent, supposed).await;
             harness.outcome = other.map(|other| Some(placed(&other)).filter(|other| *other != placed(admission)).flatten());
         }
         open
@@ -985,7 +1033,6 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
     ) -> Result<(String, String, Option<ConvoyNaming>, Vec<String>), String> {
         // A start keyed by an invocation reserves under a name the invocation fixes, and a repeat
         // answers with the launch the first admitted, admitting nothing (#4968).
@@ -1002,7 +1049,7 @@ impl ConvoyAdmission {
                 return Ok((existing.name, address, None, Vec::new()));
             }
         }
-        let mut admission = self.prepare_convoy_admission(namespace, intent, dispatching_principal_ref).await?;
+        let mut admission = self.prepare_convoy_admission(namespace, intent).await?;
         let launch_of = keyed.as_ref().map_or_else(convoy_record_name, |(_, launch_of)| launch_of.clone());
         admission.name = self.reserve_launch(&launch_of).await?;
         let bindings = self
@@ -1363,6 +1410,10 @@ impl ConvoyAdmission {
             });
             for process in &requirement.crew {
                 let CrewSource::Agent { prompt, brief_template, .. } = &process.source else { continue };
+                // A whole prompt says where its crew was placed, so it is rendered as the crew is seated.
+                if BriefShape::of_template(brief_template.as_deref()) == BriefShape::Whole {
+                    continue;
+                }
                 let mut options =
                     templates.render_options_with_fork_stance(brief_template.as_deref(), Some(project), roots.clone(), fork_stance);
                 options.apply_cascade(workflow.cascade.as_deref(), &process.role);
@@ -1400,6 +1451,7 @@ impl ConvoyAdmission {
                     repository_refs: &repository_refs,
                     credential_scopes: &requirement.credential_scopes,
                     work_dir: None,
+                    place: None,
                 }
                 .render(&book)?;
                 writer.put_brief(namespace, name, &process.role, name, brief.content.as_bytes(), options.charter_commit.as_deref()).await?;
@@ -1564,7 +1616,6 @@ impl ConvoyAdmission {
             project_ref,
             adopted_checkout_refs,
             adopted_checkout,
-            dispatching_principal_ref,
             vessel_placements,
             image_builds,
         } = request;
@@ -1581,13 +1632,11 @@ impl ConvoyAdmission {
             Err(message) => return CommandValue::Error { message },
         };
         let spec = ConvoySpec {
-            started_by: None,
             title: None,
             continuation: None,
             workflow_ref: workflow_ref.to_string(),
             role: role.to_string(),
             generation: 0,
-            dispatching_principal_ref: dispatching_principal_ref.unwrap_or_else(|| PrincipalRef::implicit_for_namespace(namespace)),
             inputs,
             placement_policy: placement.selected.as_ref().map(|placement| placement.metadata.name.clone()),
             repositories,
@@ -2076,6 +2125,9 @@ pub async fn installation_image_defaults(
     Ok(defaults.into_iter().find_map(|defaults| defaults.spec.image))
 }
 
+/// The skill a whole prompt points its crew to.
+const PROMPT_SKILL: &str = "flotilla-org/flotilla@flotilla-commands";
+
 impl AdmissionRuntime<'_> {
     async fn resolve_convoy_skills(
         &self,
@@ -2083,8 +2135,19 @@ impl AdmissionRuntime<'_> {
         intent: &flotilla_protocol::ConvoyStartIntent,
         workflow: &mut WorkflowTemplateSpec,
     ) -> Result<(), String> {
-        use flotilla_resources::{resolve_skills, SkillCatalogEntry};
-        let required = cascade.skill_layers.iter().any(|(_, refs)| !refs.is_empty()) || !intent.skills.is_empty();
+        use flotilla_resources::{resolve_skills, SkillCatalogEntry, SkillLayer};
+        // A whole prompt names the skill that explains what it leaves out. Below every declared
+        // layer, so a fleet or project may still take it away.
+        let explained = |crew: &CrewSpec| {
+            let CrewSource::Agent { brief_template, .. } = &crew.source else { return None };
+            let whole = BriefShape::of_template(brief_template.as_deref()) == BriefShape::Whole;
+            let layer = SkillLayer::Cascade { project: "builtin".into(), role: crew.role.clone() };
+            whole.then(|| (layer, vec![PROMPT_SKILL.to_owned()]))
+        };
+        let mut crews = workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew));
+        let required = crews.any(|crew| explained(crew).is_some())
+            || cascade.skill_layers.iter().any(|(_, refs)| !refs.is_empty())
+            || !intent.skills.is_empty();
         let catalog: Vec<SkillCatalogEntry> = if required {
             let bundle =
                 self.discovery.env.get("FLOTILLA_SKILLS_DIR").ok_or_else(|| "skill admission requires FLOTILLA_SKILLS_DIR".to_string())?;
@@ -2106,8 +2169,8 @@ impl AdmissionRuntime<'_> {
         };
         for crew in workflow.roles.iter_mut().chain(workflow.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
             if matches!(crew.source, CrewSource::Agent { .. }) {
-                crew.skills =
-                    resolve_skills(&catalog, &cascade.skills_for(&crew.role, &intent.skills)).map_err(|error| error.to_string())?;
+                let layers = explained(crew).into_iter().chain(cascade.skills_for(&crew.role, &intent.skills)).collect::<Vec<_>>();
+                crew.skills = resolve_skills(&catalog, &layers).map_err(|error| error.to_string())?;
             }
         }
         Ok(())
@@ -2472,7 +2535,7 @@ impl AdmissionReadContext<'_> {
         *self.placed_here.lock().expect("admission placement count lock poisoned").entry(chosen.host.clone()).or_default() += 1;
     }
 
-    async fn vessel_occupancy(&self, host: &str) -> Result<flotilla_resources::HostOccupancy, String> {
+    fn vessel_occupancy(&self, host: &str) -> Result<flotilla_resources::HostOccupancy, String> {
         match self.occupancy.get(host) {
             Some(occupancy) => Ok(occupancy.clone()),
             None => host_occupancy(self.kinds.crews.as_ref(), host),
@@ -3344,14 +3407,13 @@ impl AdmissionReadContext<'_> {
                     continue;
                 }
             }
-            // A capped SSH host's slots are counted afresh: the
-            // published fact trails the admissions just made (#3793).
-            let free_slots = match (vessel_cap, host, purpose) {
-                (Some(cap), Some(host), PlacementPurpose::Admission) => {
-                    Some(self.vessel_occupancy(&host.metadata.name).await?.free_slots(cap).saturating_sub(self.placed_here(&host_ref)))
+            let free_slots = match (vessel_cap, host) {
+                (Some(cap), Some(host)) => {
+                    Some(self.vessel_occupancy(&host.metadata.name)?.free_slots(cap).saturating_sub(self.placed_here(&host_ref)))
                 }
-                _ => facts.and_then(|facts| facts.free_vessel_slots),
+                _ => None,
             };
+            let crew_pool_missing = facts.is_some_and(|facts| facts.crew_pool_missing == Some(true));
             let missing_agents = host
                 .and_then(|host| host.status.as_ref())
                 .filter(|status| status.sleeping_until.is_none_or(|until| until <= self.runtime.clock.now()))
@@ -3393,6 +3455,7 @@ impl AdmissionReadContext<'_> {
                 host_ref,
                 placement: PlacementResolution::selected(selected),
                 free_slots,
+                crew_pool_missing,
                 vessel_cap,
                 single_tenant,
                 host_ready,
@@ -3705,57 +3768,36 @@ impl AdmissionReadContext<'_> {
         project: &ResourceObject<Project>,
         repositories: BTreeSet<String>,
     ) -> Result<(), String> {
-        let forges = self.kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
-        let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
-        let repositories = self
-            .kinds
-            .repositories
-            .query(namespace, &flotilla_store::StoreQuery::names(repositories, true))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut services =
-            ObservationCredentials::repository_services(repositories.iter().map(|repository| &repository.object.spec), &forges)?;
-        let mut sources = BTreeSet::new();
-        if let IssueSourceResolution::Available { bindings } =
-            resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.spec).await
-        {
-            for source in bindings.into_iter().map(|binding| binding.source) {
-                services.insert(source.service.clone());
-                sources.insert((source.service.trim_end_matches('/').to_owned(), source.scope));
-            }
-        }
-        let overrides = self.runtime.config.load_daemon_config()?.forge_overrides;
-        if self.previewing() && !services.is_empty() {
+        let reads = github_reads(&self.kinds, self.runtime.config, namespace, &project.spec, repositories).await?;
+        if self.previewing() && !reads.is_empty() {
             self.unchecked("the forge credentials are checked at start");
-            services.clear();
         }
-        for service in services {
-            if !overrides.contains_key(service.trim_end_matches('/')) && ObservationCredentials::github_service(&service, &forges) {
-                let credentials = &self.runtime.discovery.observation_credentials;
-                let service = service.trim_end_matches('/');
-                let specs = repositories.iter().map(|repository| &repository.object.spec);
-                let mut read = ObservationCredentials::repositories_of(specs, service);
-                read.extend(sources.iter().filter(|(source, _)| source == service).map(|(_, repository)| repository.clone()));
-                let mut readers = BTreeMap::new();
-                for repository in &read {
-                    let subject = ReadSubject::builder()
-                        .namespace(namespace)
-                        .project(&project.metadata.name)
-                        .service(service)
-                        .repository(repository)
-                        .build();
-                    let reader = credentials.reader(&subject).await?;
-                    readers.entry(reader.credential().map(str::to_owned)).or_insert_with(Vec::new).push(reader);
-                }
-                if readers.is_empty() {
-                    readers.insert(None, vec![GithubReader::HostLogin]);
-                }
-                // The host login is one check however many repositories it reads.
-                if let Some(host) = readers.get_mut(&None) {
-                    host.truncate(1);
-                }
-                for reader in readers.into_values().flatten() {
-                    credentials.require(self.runtime.discovery.runner.as_ref(), service, &reader).await?;
+        let credentials = &self.runtime.discovery.observation_credentials;
+        let host = self.runtime.discovery.runner.as_ref();
+        for (service, read) in &reads {
+            let mut readers = BTreeMap::new();
+            for repository in read {
+                let subject = ReadSubject::builder()
+                    .namespace(namespace)
+                    .project(&project.metadata.name)
+                    .service(service)
+                    .repository(repository)
+                    .build();
+                let reader = credentials.reader(&subject).await?;
+                readers.entry(reader.credential().map(str::to_owned)).or_insert_with(Vec::new).push(reader);
+            }
+            if readers.is_empty() {
+                readers.insert(None, vec![GithubReader::HostLogin]);
+            }
+            // The host login is one check however many repositories it reads.
+            if let Some(host) = readers.get_mut(&None) {
+                host.truncate(1);
+            }
+            for reader in readers.into_values().flatten() {
+                match (&reader, self.previewing()) {
+                    (_, false) => credentials.require(host, service, &reader).await?,
+                    (GithubReader::HostLogin, true) => ObservationCredentials::require_gh(host, service).await?,
+                    (GithubReader::Credential(_), true) => {}
                 }
             }
         }
@@ -3766,7 +3808,6 @@ impl AdmissionReadContext<'_> {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
         repositories: Option<&[RepositoryKey]>,
     ) -> Result<PreparedConvoyAdmission, String> {
         let project_ref = required_admission_value(&intent.project_ref, "project")?;
@@ -4043,12 +4084,10 @@ impl AdmissionReadContext<'_> {
         let mut spec = ConvoySpec {
             title: (intent.title.clone().filter(|title| !title.trim().is_empty()))
                 .or_else(|| crate::convoy_title::default_title(&issues, intent.instruction.as_deref())),
-            started_by: intent.started_by.clone(),
             continuation,
             workflow_ref,
             role,
             generation: 0,
-            dispatching_principal_ref: dispatching_principal_ref.clone(),
             inputs,
             placement_policy,
             repositories: repositories_snapshot,
@@ -4081,7 +4120,6 @@ impl AdmissionReadContext<'_> {
 pub struct ConvoyStartTask {
     pub command_id: u64,
     pub intent: flotilla_protocol::ConvoyStartIntent,
-    pub dispatching_principal_ref: PrincipalRef,
 }
 
 #[derive(bon::Builder)]
@@ -4531,7 +4569,10 @@ pub struct KindCandidate {
     /// The canonical host it places on: its own, or the one driving its drydockd.
     pub host_ref: String,
     pub placement: PlacementResolution,
+    /// Its host's cap less what the host holds, counted for this admission; none without a cap.
     pub free_slots: Option<u32>,
+    /// Its crew terminal pool was found missing on the host, so its crews cannot start.
+    pub crew_pool_missing: bool,
     /// The host's declared vessel cap for this kind's realisation (#3793, #4002).
     pub vessel_cap: Option<u32>,
     /// The host is declared dedicated and single-tenant (#4002).
@@ -4610,6 +4651,7 @@ impl PlacementTieBreak<'_> {
     fn available(&self, candidate: &KindCandidate) -> bool {
         candidate.host_ready
             && candidate.sleeping_until.is_none_or(|until| until <= self.now)
+            && !candidate.crew_pool_missing
             && candidate.free_slots.is_none_or(|slots| slots > 0)
     }
 }
@@ -5768,8 +5810,7 @@ fn source_reads(engine: &flotilla_engine_convoys_testkit::EngineHome) -> flotill
     flotilla_observation::sources::ChangeRequestSourceReads {
         change_requests: engine.reads().listed(),
         repositories: engine.reads().listed(),
-        convoys: Arc::clone(engine.convoys.reads()),
-        forges: engine.reads().listed(),
+        crews: Arc::default(),
         credentials: engine.reads().listed(),
     }
 }
@@ -6561,18 +6602,14 @@ mod tests {
             .name("public-work".into())
             .branch("public-work".into())
             .build();
-        let result = fixture.owner.prepare_convoy_admission("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await;
+        let result = fixture.owner.prepare_convoy_admission("flotilla", &intent).await;
         let error = result.err().expect("missing controller credential must refuse admission");
         assert!(error.contains("GitHub observation credential"), "{error}");
         assert!(error.contains("https://github.com"), "{error}");
         assert!(!error.contains("secret diagnostic"), "subprocess diagnostics must not leak");
         assert!(fixture.engine.convoys.listed().is_empty());
         tokio::time::advance(std::time::Duration::from_secs(31)).await;
-        assert!(fixture
-            .owner
-            .prepare_convoy_admission("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla"))
-            .await
-            .is_ok());
+        assert!(fixture.owner.prepare_convoy_admission("flotilla", &intent).await.is_ok());
         assert!(fixture.owner.discovery.observation_credentials.failures().is_empty());
     }
 
@@ -6655,12 +6692,7 @@ mod tests {
                 .branch("bounded".into())
                 .build();
             let listings = fixture.engine.convoys.convoy_listings();
-            let (prepared, reads, decoded) = engine_reads(fixture.owner.prepare_convoy_admission(
-                "flotilla",
-                &intent,
-                &PrincipalRef::implicit_for_namespace("flotilla"),
-            ))
-            .await;
+            let (prepared, reads, decoded) = engine_reads(fixture.owner.prepare_convoy_admission("flotilla", &intent)).await;
             let prepared = prepared.expect("prepare");
             assert_eq!(prepared.workflow.vessels.len(), 2);
             for (kind, count) in &reads {
@@ -6912,6 +6944,7 @@ mod tests {
                 kind: kind.clone(),
                 placement: PlacementResolution::selected(kind),
                 free_slots: slots,
+                crew_pool_missing: false,
                 vessel_cap: None,
                 single_tenant: false,
                 host_ready: ready,
@@ -6971,7 +7004,7 @@ mod tests {
         }
         let mut fuller = candidate("a-fuller", FulfilmentCostClass::OwnedIdle, true, None, Some(1));
         let mut emptier = candidate("b-emptier", FulfilmentCostClass::OwnedIdle, true, None, Some(3));
-        assert!(placement_tiebreak.compare(&fuller, &emptier).is_lt(), "uncapped kinds are not spread by published slots");
+        assert!(placement_tiebreak.compare(&fuller, &emptier).is_lt(), "uncapped kinds are not spread by free slots");
         fuller.vessel_cap = Some(4);
         emptier.vessel_cap = Some(4);
         assert!(placement_tiebreak.compare(&fuller, &emptier).is_gt(), "capped hosts spread to the most free slots");
@@ -6996,6 +7029,11 @@ mod tests {
         let uncapped = candidate("c-uncapped", FulfilmentCostClass::OwnedIdle, true, None, Some(2));
         big_host.vessel_cap = Some(20);
         assert!(placement_tiebreak.compare(&uncapped, &big_host).is_lt(), "uncapped ranks fully free, ahead of a partly used capped host");
+        let mut without_pool = candidate("a-no-pool", FulfilmentCostClass::OwnedIdle, true, None, Some(3));
+        without_pool.vessel_cap = Some(4);
+        without_pool.crew_pool_missing = true;
+        assert!(!placement_tiebreak.available(&without_pool), "its crews cannot start, whatever its host has free");
+        assert!(placement_tiebreak.compare(&fuller, &without_pool).is_lt(), "a missing terminal pool ranks last");
     }
 
     // Issue #3645: tracker labels are untrusted hints; malformed needs must
@@ -7494,14 +7532,7 @@ impl ConvoyAdmission {
             .agent_overrides(configuration.agent_overrides.clone())
             .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
             .build();
-        let mut admission = self
-            .prepare_convoy_admission_with_preferences(
-                namespace,
-                &intent,
-                &PrincipalRef::implicit_for_namespace(namespace),
-                Some(&configuration.repositories),
-            )
-            .await?;
+        let mut admission = self.prepare_convoy_admission_with_preferences(namespace, &intent, Some(&configuration.repositories)).await?;
         match admission.workflow.exit {
             Some(flotilla_resources::ExitDeclaration::Table(_)) => {
                 return Err(format!(

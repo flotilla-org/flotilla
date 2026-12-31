@@ -9,6 +9,7 @@ use common::{
     create_ready_host_direct_environment, meta, owing_tool, single_task_convoy, DockerKindFixture, ReadyCheckoutFixture,
 };
 use flotilla_crew::reconcilers::vessel::{VesselPlanning, VesselPlanningReads, WorktreeMetadataResolver};
+use flotilla_crew::seat_place::PlaceReads;
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_protocol::LifecycleReading;
 use flotilla_protocol::{CanonicalHostId, IssueRef, IssueSource, IssueState, PlacementDecision, PlacementTargetHost};
@@ -245,6 +246,7 @@ fn planning_reads(home: &EngineHome) -> VesselPlanningReads {
         kinds: home.keyed(),
         artifacts: home.keyed(),
         cascade: CascadeCatalog { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
+        place: PlaceReads { credentials: home.keyed(), forges: Arc::clone(&home.engine.ports.forges) },
     }
 }
 
@@ -307,14 +309,12 @@ async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
     let home = &open_home();
     let lease_engine = engine(home);
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "scratch".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: Vec::new(),
@@ -481,14 +481,12 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
         ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), repository).await.expect("repository should create");
     }
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: vec![
@@ -646,14 +644,12 @@ async fn multi_repository_convoy(
         ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), repository).await.expect("repository should create");
     }
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: vec![
@@ -897,14 +893,12 @@ async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
                 .expect("repository should create");
         }
         let spec = ConvoySpec {
-            started_by: None,
             title: None,
             continuation: None,
             subjects: Vec::new(),
             role: String::new(),
             generation: 1,
             workflow_ref: "wf".to_string(),
-            dispatching_principal_ref: Default::default(),
             inputs: BTreeMap::new(),
             placement_policy: None,
             repositories: vec![
@@ -2054,14 +2048,12 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
     let repository_key = repository_spec.key();
     ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository_key, &repository_spec).await.expect("repository create");
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: vec![ConvoyRepositorySpec {
@@ -2270,14 +2262,12 @@ async fn create_convoy_with_labeled_processes(home: &EngineHome, name: &str, rep
         .await
         .expect("repository create should succeed");
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: Default::default(),
         placement_policy: None,
         repositories: vec![ConvoyRepositorySpec {
