@@ -663,9 +663,10 @@ on a private address is refused, except:
 - **The host of a credential bound to the vessel**, such as the lab's Forgejo, on that
   credential's port. It needs no entry.
 - **A host in `private`**, such as a build cache that takes no flotilla credential. An
-  entry is one `host:port`, written as the vessel's tools name the host: a name does
-  not cover its address, nor an address its name. The port may be any, not only 443.
-  Patterns and address ranges are refused.
+  entry is one `host:port`, as the vessel's tools reach the host: its full name, domain
+  included, or its address where they use that. A name does not cover its address, nor
+  an address its name. The port may be any, not only 443. Patterns, address ranges, a
+  name's trailing dot and an IPv6 address not in its shortest form are refused.
 
 Neither lets a vessel reach the addresses purser never does, such as cloud metadata
 and the purser host's own loopback (`rigging/crates/purser/README.md`). `daemon.toml`

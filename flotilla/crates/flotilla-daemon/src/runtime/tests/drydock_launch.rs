@@ -978,7 +978,8 @@ async fn an_answer_lost_in_the_egress_capture_keeps_the_vessel_for_the_next_try(
 }
 
 // #5829: a purser that gives no answer while a new vessel is captured costs it nothing: the next try
-// captures that vessel, for a client that reaches the private hosts its instance declares (#6047).
+// takes that vessel past purser, with a client that reaches the private hosts its instance declares
+// (#6047). The stand-in declares no egress route, so drydock then refuses the capture.
 #[tokio::test(start_paused = true)]
 async fn a_purser_answer_lost_in_the_capture_keeps_the_vessel_for_the_next_try() {
     let (mut stand_in, wire) = stand_in_over(vec![("egress", Fate::Slow(Duration::from_secs(1)))]).await;
@@ -1003,9 +1004,11 @@ async fn a_purser_answer_lost_in_the_capture_keeps_the_vessel_for_the_next_try()
         tokio::time::advance(Duration::from_secs(1)).await;
         (made, clients)
     };
-    let (_, (made, clients)) =
+    let (captured, (made, clients)) =
         held(async { tokio::join!(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec), capturing) }).await;
 
+    let refused = captured.expect_err("the stand-in captures nothing").to_string();
+    assert!(refused.contains("transparent_proxy egress route"), "{refused}");
     assert_eq!(made.iter().map(|backing| backing.backing_id.as_str()).collect::<Vec<_>>(), ["environment-1"], "the vessel first made");
     let client = clients.get(&format!("controller/{}", stand_in.env_id)).expect("the vessel's client");
     assert_eq!(client.private, ["cache.lab:9092"]);

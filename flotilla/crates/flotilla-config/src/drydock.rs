@@ -93,13 +93,14 @@ impl TryFrom<CaptureFields> for Capture {
     }
 }
 
-/// Whether `entry` is a hostname, an IPv4 address or a bracketed IPv6 one, and a nonzero port.
-/// Purser refuses a whole client over an entry it cannot read, and matches no pattern or range.
+/// Whether `entry` is a hostname, an IPv4 address or a bracketed IPv6 one, and a nonzero port, in
+/// the form a vessel's agent asks purser for it, which purser compares as text: no trailing dot, an
+/// IPv6 address in its shortest form, and no pattern or range.
 fn names_one_port(entry: &str) -> bool {
     let Some((host, port)) = entry.rsplit_once(':') else { return false };
     let named = match host.strip_prefix('[').and_then(|host| host.strip_suffix(']')) {
-        Some(address) => address.parse::<Ipv6Addr>().is_ok(),
-        None => !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)),
+        Some(address) => address.parse::<Ipv6Addr>().is_ok_and(|parsed| parsed.to_string() == address),
+        None => host.split('.').all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))),
     };
     named && port.parse::<u16>().is_ok_and(|port| port != 0)
 }
@@ -157,6 +158,8 @@ mod tests {
         }
         for entry in [
             "cache.lab",
+            "cache.lab.:443",
+            "[fd00:0:0::31]:443",
             "cache.lab:0",
             "cache.lab:https",
             ":443",

@@ -101,20 +101,16 @@ impl Purser {
             // Named, so that a port `unnamed` leaves out is reached too.
             reach(&mut spec, host, port, Action::Tunnel);
         }
-        let captured = async {
-            let ca_pem = link.put_client(&client, spec).await?;
-            let capture = EgressCapture { upstream: endpoints.proxy, ca_pem, proxy_authorization: format!("{client}:{secret}") };
-            apply(&capture).await.map_err(|error| error.within(format_args!("capture the vessel's egress through purser `{scope}`")))
-        }
-        .await;
-        if let Err(error) = captured {
+        let ca_pem = link.put_client(&client, spec).await?;
+        let capture = EgressCapture { upstream: endpoints.proxy, ca_pem, proxy_authorization: format!("{client}:{secret}") };
+        if let Err(error) = apply(&capture).await {
             // One captured before is still `release`'s to forget.
             if !self.captured(environment) {
                 if let Err(forgotten) = link.forget(&client).await {
                     warn!(%environment, error = %forgotten, "the client of a vessel that was not captured stays at purser until its lease lapses");
                 }
             }
-            return Err(error);
+            return Err(error.within(format_args!("capture the vessel's egress through purser `{scope}`")));
         }
         self.vessels.lock().expect("captured vessels").insert(environment.to_owned(), Captured { scope: scope.to_owned(), client });
         info!(%environment, %scope, "vessel egress captured");
@@ -234,8 +230,8 @@ impl Drop for Link {
 
 impl Link {
     /// Puts `client` and returns the CA its vessel trusts. A client put again (a re-capture) keeps
-    /// reaching the destinations of the credentials still bound to it, and stays held as it was,
-    /// with the secret its vessel has, when the put fails.
+    /// reaching the destinations of the credentials still bound to it. When the put fails, what was
+    /// held stays: the client as it was, with the secret its vessel has, or none.
     async fn put_client(&self, id: &str, mut client: Client) -> Result<String, VesselError> {
         let mut state = self.state.lock().await;
         let held = &state.held;
@@ -251,8 +247,11 @@ impl Link {
             Ok(control) => control.put_client(id, &client).await.map_err(|error| self.failed("client", error)),
             Err(error) => Err(error),
         };
-        if let (Err(_), Some(before)) = (&put, before) {
-            state.held.clients.insert(id.to_owned(), before);
+        if put.is_err() {
+            match before {
+                Some(before) => state.held.clients.insert(id.to_owned(), before),
+                None => state.held.clients.remove(id),
+            };
         }
         put.map(|()| state.ca_pem.clone())
     }
@@ -263,11 +262,10 @@ impl Link {
         let mut state = self.state.lock().await;
         let held = &mut state.held;
         let mut spec = held.clients.get(client).cloned().ok_or_else(|| format!("purser `{}` holds no client {client}", self.scope))?;
-        let mut widened = false;
         for destination in &credential.destinations {
             let (host, port) =
                 purser_types::destination(destination).ok_or_else(|| format!("credential destination {destination} is not host:port"))?;
-            widened |= reach(&mut spec, host, port, Action::Terminate);
+            reach(&mut spec, host, port, Action::Terminate);
         }
         held.clients.insert(client.to_owned(), spec.clone());
         held.credentials.insert(id.to_owned(), credential.clone());
@@ -279,9 +277,7 @@ impl Link {
         held.bindings.insert(binding_id.clone(), binding.clone());
         let control = self.connected(&mut state).await?;
         control.put_credential(id, &credential).await.map_err(|error| self.failed("credential", error))?;
-        if widened {
-            control.put_client(client, &spec).await.map_err(|error| self.failed("client", error))?;
-        }
+        control.put_client(client, &spec).await.map_err(|error| self.failed("client", error))?;
         control.put_binding(&binding_id, &binding).await.map_err(|error| self.failed("binding", error))
     }
 
@@ -323,13 +319,13 @@ impl Link {
         let status = control.status().await.map_err(|error| self.failed("status", error))?;
         let held = &state.held;
         for (id, credential) in &held.credentials {
-            control.put_credential(id, credential).await.map_err(|error| self.failed("credential", error))?;
+            self.replayed("credential", id, control.put_credential(id, credential).await)?;
         }
         for (id, client) in &held.clients {
-            control.put_client(id, client).await.map_err(|error| self.failed("client", error))?;
+            self.replayed("client", id, control.put_client(id, client).await)?;
         }
         for (id, binding) in &held.bindings {
-            control.put_binding(id, binding).await.map_err(|error| self.failed("binding", error))?;
+            self.replayed("binding", id, control.put_binding(id, binding).await)?;
         }
         let clients: Vec<String> = held.clients.keys().cloned().collect();
         control.put_controller_clients(&self.controller, &clients).await.map_err(|error| self.failed("full client set", error))?;
@@ -366,8 +362,19 @@ impl Link {
         warn!(scope = %self.scope, "purser unreachable after {RECONNECT_LIMIT} reconnects; the next put reconnects");
     }
 
-    /// The outcome of deleting a `what`, which may be gone already: its put failed, or purser
-    /// started again since.
+    /// The outcome of putting a held `what` again. One purser refuses fails its own vessel's puts
+    /// alone, never the connection every vessel shares.
+    fn replayed(&self, what: &str, id: &str, outcome: Result<(), ControlError>) -> Result<(), VesselError> {
+        match outcome.map_err(|error| self.failed(what, error)) {
+            Err(VesselError::Refused(error)) => {
+                warn!(%id, %error, "purser refused what this daemon holds there; going on without it");
+                Ok(())
+            }
+            outcome => outcome,
+        }
+    }
+
+    /// The outcome of deleting a `what`, which a purser that started again since no longer has.
     fn deleted(&self, what: &str, outcome: Result<(), ControlError>) -> Result<(), VesselError> {
         match outcome {
             Err(error) if error.status() != Some(404) => Err(self.failed(&format!("{what} deletion"), error)),
@@ -445,23 +452,16 @@ fn bound(bindings: &[BindingEntry], scope: &str, name: &str) -> Result<PathBuf, 
 }
 
 /// Has `client` reach `host:port`, on a private address too, by `action`, or by ending TLS where it
-/// already does. Returns whether that widened it.
-fn reach(client: &mut Client, host: String, port: u16, action: Action) -> bool {
+/// already does.
+fn reach(client: &mut Client, host: String, port: u16, action: Action) {
     let address = format!("{host}:{port}");
-    let private = !client.private.contains(&address);
-    if private {
+    if !client.private.contains(&address) {
         client.private.push(address);
     }
     match client.destinations.iter_mut().find(|named| named.host == host && named.port == port) {
-        Some(named) if named.action == action || named.action == Action::Terminate => private,
-        Some(named) => {
-            named.action = action;
-            true
-        }
-        None => {
-            client.destinations.push(Destination { host, port, action });
-            true
-        }
+        Some(named) if named.action == Action::Terminate => {}
+        Some(named) => named.action = action,
+        None => client.destinations.push(Destination { host, port, action }),
     }
 }
 
@@ -682,6 +682,19 @@ mod tests {
         assert!(!applied);
     }
 
+    /// Whether `endpoints`' purser comes to admit `capture`'s vessel. The reconnect is the
+    /// controller's own task: this waits for its outcome, with no timer, so paused time never jumps
+    /// under the reconnect's socket traffic.
+    async fn admitted_in_time(endpoints: &Endpoints, capture: &EgressCapture) -> bool {
+        for _ in 0..1000 {
+            if connect(&endpoints.proxy, UNNAMED, &capture.proxy_authorization).await == 403 {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+        false
+    }
+
     // Behaviour: when purser's control stream ends, the controller reconnects at once to the
     // purser its scope now names and puts all it holds there, so a vessel captured before is
     // admitted by the purser that replaced the first.
@@ -696,16 +709,7 @@ mod tests {
         fixed.lock().expect("fixed endpoints").insert(SCOPE.to_owned(), replaced.clone());
 
         first.stop().await.expect("first purser stops");
-        // The reconnect is the controller's own task: wait for its outcome. No timer here, so
-        // paused time never jumps under the reconnect's socket traffic.
-        let mut admitted = false;
-        for _ in 0..1000 {
-            admitted = connect(&replaced.proxy, UNNAMED, &capture.proxy_authorization).await == 403;
-            if admitted {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        let admitted = admitted_in_time(&replaced, &capture).await;
 
         assert_eq!(unknown_before, 407);
         assert!(admitted, "the replaced purser never admitted the captured vessel");
@@ -868,11 +872,12 @@ mod tests {
         // Its client of `env-1` has the id of `node-a`'s of `b/env-1`, which purser then refuses.
         let (other, other_fixed) = Purser::fixed("node-a/b");
         other_fixed.lock().expect("fixed endpoints").insert(SCOPE.to_owned(), endpoints.clone());
-        captured(&other, "env-1").await;
+        let others = captured(&other, "env-1").await;
         let (purser, _) = controller(&endpoints);
 
         let refused = purser.capture("b/env-1", SCOPE, &[], None, async |_| Ok(())).await;
         let held_refused = purser.clients(SCOPE).await;
+        let still_admitted = connect(&endpoints.proxy, UNNAMED, &others.proxy_authorization).await;
         running.stop().await.expect("purser stops");
         let (unreached, _) = controller(&endpoints);
         let unanswered = unreached.capture("env-2", SCOPE, &[], None, async |_| Ok(())).await;
@@ -880,7 +885,45 @@ mod tests {
 
         assert!(matches!(&refused, Err(VesselError::Refused(why)) if why.contains("other_controller")), "{refused:?}");
         assert!(matches!(unanswered, Err(VesselError::Unanswered(_))), "{unanswered:?}");
+        assert_eq!(still_admitted, 403, "the client whose id was asked for stays its own controller's");
         assert!(held_refused.is_empty() && held_unanswered.is_empty(), "{held_refused:?} {held_unanswered:?}");
+    }
+
+    // Behaviour: a credential purser refuses fails its own put alone. The purser that replaces that
+    // one still takes the rest of what is held, and captures other vessels.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_credential_costs_no_other_vessel_its_capture() {
+        let dir = TempDir::new().expect("temporary directory");
+        let (first, endpoints) = start_purser(dir.path(), "one").await;
+        let (purser, fixed) = controller(&endpoints);
+        let capture = captured(&purser, "env-1").await;
+        let header = InjectedHeader { destination: "localhost:1".into(), name: "authorization", form: HeaderForm::Bearer };
+        let credential = CapturedCredential { name: "account", shared: true, headers: vec![header], material: "to\nken" };
+
+        let refused = purser.put_credential("env-1", credential).await;
+        let (_second, replaced) = start_purser(dir.path(), "two").await;
+        fixed.lock().expect("fixed endpoints").insert(SCOPE.to_owned(), replaced.clone());
+        first.stop().await.expect("first purser stops");
+        let admitted = admitted_in_time(&replaced, &capture).await;
+
+        assert!(matches!(refused, Err(VesselError::Refused(_))), "{refused:?}");
+        assert!(admitted, "the refused credential kept the replaced purser from the captured vessel");
+        captured(&purser, "env-2").await;
+    }
+
+    // Behaviour: a vessel whose client purser no longer has, as one that started again under the
+    // release does not, is released all the same.
+    #[tokio::test(start_paused = true)]
+    async fn a_vessel_whose_client_purser_lost_is_released() {
+        let dir = TempDir::new().expect("temporary directory");
+        let (_running, endpoints) = start_purser(dir.path(), "one").await;
+        let (purser, _) = controller(&endpoints);
+        captured(&purser, "env-1").await;
+        Control::new(&endpoints.control).expect("control").delete_client("node-a/env-1").await.expect("client lost");
+
+        purser.release("env-1").await.expect("released");
+
+        assert!(!purser.captured("env-1"));
     }
 
     // Behaviour: a vessel captured before whose capture again gets no answer keeps the client and
