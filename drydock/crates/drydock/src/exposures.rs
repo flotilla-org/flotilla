@@ -1429,7 +1429,8 @@ mod tests {
         let mark = HOSTS_MARKER;
         let line = |line: &str| line.to_owned();
         let own = "127.0.0.1 localhost\n\n10.0.0.1 taken.test\n\n\n";
-        let old = format!("127.0.0.1 localhost\n127.77.0.1 a.test{mark}\n\n10.0.0.1 taken.test\n127.77.0.9 stale-and-longer.test{mark}\n\n\n");
+        let old =
+            format!("127.0.0.1 localhost\n127.77.0.1 a.test{mark}\n\n10.0.0.1 taken.test\n127.77.0.9 stale-and-longer.test{mark}\n\n\n");
         let new = format!("{own}127.77.0.2 a.test{mark}\n");
         for (before, lines, said, expected) in [
             (old.as_str(), vec![line("127.77.0.2 a.test"), line("127.77.0.3 taken.test")], "taken.test\n", new.as_str()),

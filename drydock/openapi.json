@@ -4041,15 +4041,6 @@
             },
             "description": "Each filesystem that matters once, whatever it holds."
           },
-          "read_at_ms": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "When, in Unix milliseconds by the vessel's clock. Absent before the\nfirst reading.",
-            "minimum": 0
-          },
           "reserved": {
             "oneOf": [
               {
@@ -7481,14 +7472,6 @@
         "type": "object",
         "description": "A small filesystem that a vessel's builds do not write to, for what must\nbe written even when its disks are full: credentials, and the state of the\nagent and of its clients.",
         "properties": {
-          "free_bytes": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
           "path": {
             "type": [
               "string",
@@ -7501,22 +7484,6 @@
               "string",
               "null"
             ]
-          },
-          "size_bytes": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
-          "used_bytes": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
           }
         }
       },

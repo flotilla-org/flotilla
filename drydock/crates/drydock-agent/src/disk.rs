@@ -111,7 +111,14 @@ struct Known {
 impl Monitor {
     pub(crate) fn new(events: Arc<Events>, state: PathBuf) -> Self {
         let reserved = Err("none was set up when the agent started".to_owned());
-        let known = Known { watch: DiskWatch::default(), rewatched: false, reserved, report: DiskReport::default(), low: BTreeMap::new(), devices: BTreeMap::new() };
+        let known = Known {
+            watch: DiskWatch::default(),
+            rewatched: false,
+            reserved,
+            report: DiskReport::default(),
+            low: BTreeMap::new(),
+            devices: BTreeMap::new(),
+        };
         Self { events, state, reading: Mutex::default(), known: Mutex::new(known) }
     }
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
@@ -194,10 +201,8 @@ impl Monitor {
         }
         known.low = low;
         known.devices = devices;
-        known.report = DiskReport {
-            filesystems: filesystems.into_iter().map(|(_, filesystem)| filesystem).collect(),
-            reserved: Some(reserved),
-        };
+        known.report =
+            DiskReport { filesystems: filesystems.into_iter().map(|(_, filesystem)| filesystem).collect(), reserved: Some(reserved) };
         known.report.clone()
     }
 }
