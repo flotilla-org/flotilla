@@ -234,13 +234,8 @@ async fn a_stalled_crew_is_listed_alike_by_its_home_and_by_a_host_following_it()
     let other = TestDaemon::builder().settings("host_name = \"other\"\n").tender(true).start().await;
     TestDaemon::trust(&home, &other).await;
     let convoy = start(&home, "asked", "reporter ask=Which-file?").await;
-    told(&home, "Which file?").await;
-    let mut waited = 0;
-    while stalled(&other).await[0].as_array().is_some_and(Vec::is_empty) {
-        assert!(waited < 600, "the stall never reached the host following its home");
-        waited += 1;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let item = told(&home, "Which file?").await;
+    other.wait("the message about the stall replicated", |message: &ResourceObject<Message>| message.metadata.name == item.message).await;
     let [at_home, by_verb] = stalled(&home).await;
     assert_eq!(at_home, by_verb);
     assert_eq!((&at_home[0]["convoy"], &at_home[0]["vessel"], &at_home[0]["role"]), (&json!(convoy), &json!("work"), &json!("worker")));
