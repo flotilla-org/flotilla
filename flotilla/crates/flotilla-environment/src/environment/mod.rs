@@ -550,7 +550,11 @@ pub enum EnvironmentProvisionError {
 impl std::fmt::Display for EnvironmentProvisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Failed(message) | Self::RetryAdoption(message) | Self::Unanswered(message) | Self::NotUp(message) | Self::Held(message) => f.write_str(message),
+            Self::Failed(message)
+            | Self::RetryAdoption(message)
+            | Self::Unanswered(message)
+            | Self::NotUp(message)
+            | Self::Held(message) => f.write_str(message),
         }
     }
 }
