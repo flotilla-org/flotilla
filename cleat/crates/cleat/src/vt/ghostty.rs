@@ -9,8 +9,7 @@ use cleat_protocol::{
         DirtyState, TerminalCellFlags, TerminalCellWidth, TerminalCursor as ProviderCursor, TerminalCursorStyle as ProviderCursorStyle,
         TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle, TerminalRenderUpdate,
         TerminalRenderUpdateOp, TerminalRenderUpdateOpKind, TerminalRgb, TerminalScrollbackExtent, TerminalScrollbarState,
-        TerminalStyleColor, TerminalStyleColorTag, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
-        TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
+        TerminalStyleColor, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome, TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
     },
     vt::{
         CellFlags, CellWidth, CursorState, CursorStyle, MouseReportFormat, MouseTrackingMode, ResolvedCell, Rgb, ScreenGrid,
