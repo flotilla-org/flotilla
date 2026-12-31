@@ -1123,6 +1123,7 @@ impl SessionActor {
         self.request_result(|reply| SessionCommand::ControllerInput { source, event: Box::new(event), reply })
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_send(
         &self,
         text: Vec<u8>,
