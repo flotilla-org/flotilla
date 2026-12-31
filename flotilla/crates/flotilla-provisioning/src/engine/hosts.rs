@@ -40,9 +40,9 @@ use flotilla_resources::{
     ownership::Ownership,
     unreadable::UnreadableRecord,
     CapabilityFinding, CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus,
-    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
-    ENVIRONMENT_PROVIDERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY,
-    PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
+    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
+    HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
+    TRANSPORT_CAPABILITY,
 };
 use flotilla_schema::{read::EngineRead, reads, Kind, KindCode, NewChange, ReadError, Text, Timestamp};
 use futures::stream::BoxStream;

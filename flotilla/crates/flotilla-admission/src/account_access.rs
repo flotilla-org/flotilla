@@ -14,7 +14,7 @@ use flotilla_agent::{
     account_access::{AccountDeclarations, AccountProvisioners},
     adapter::{harness_binary, is_harness_binary, AgentRequirement},
 };
-use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
+use flotilla_protocol::{provider::ProviderAdvertisement, PlacementDecision, PlacementTargetHost};
 use flotilla_resources::{
     account_access::{
         binding_name, requester_address, requester_parts, AccessName, AccountBindingSpec, AccountRecords, BindingRecord, BindingState,
@@ -22,8 +22,10 @@ use flotilla_resources::{
     },
     convoy_reads::{self, ConvoyRead},
     lifecycle_reads::LifecycleReads,
+    provider_placement::match_provider,
     ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec,
     FulfilmentRealisation, Host as ResourceHost, Repository, RepositoryKey, RepositoryTrust, ResourceObject, WorkflowTemplateSpec,
+    ENVIRONMENT_PROVIDERS_CAPABILITY,
 };
 use flotilla_schema::{Records, State, Timestamp};
 use flotilla_store::{
@@ -151,6 +153,24 @@ pub struct AccountAccessReads {
 
 /// Who pinned a binding chosen from `convoy start --account`.
 pub const CONVOY_START_PIN: &str = "convoy start --account";
+
+/// Whether the provider that realises `realisation` on `host` captures its vessels' requests. A
+/// provider `host` does not advertise is refused where it is resolved.
+pub(crate) fn captures(realisation: &FulfilmentRealisation, host: &ResourceObject<ResourceHost>) -> bool {
+    let advertised = host.status.as_ref().and_then(|status| status.capabilities.get(ENVIRONMENT_PROVIDERS_CAPABILITY));
+    let providers: Vec<ProviderAdvertisement> = advertised.and_then(|value| serde_json::from_value(value.clone()).ok()).unwrap_or_default();
+    match_provider(&host.spec.display_name, realisation, None, &providers).is_ok_and(|provider| provider.capture.is_some())
+}
+
+/// Why a captured kind is refused: the access of one of `requesters` cannot be written on a
+/// vessel's requests. The kind drops out of placement with this reason.
+pub(crate) fn capture_refusal<'a>(requesters: impl IntoIterator<Item = &'a Requester>) -> Option<String> {
+    let provisioners = AccountProvisioners::seeded();
+    requesters.into_iter().find_map(|requester| {
+        let reason = provisioners.for_access(&requester.access)?.injected().err()?;
+        Some(format!("role `{}` needs `{}`: {reason}", requester.role, requester.access))
+    })
+}
 
 /// The requesters in a workflow whose items declare account access; an error where an agent's
 /// selector names nothing that runs.
@@ -423,6 +443,11 @@ async fn check_at_host(
     placement_name: &str,
 ) -> Result<(), String> {
     let host = authoritative_placement_host(&*reads.hosts, namespace, target, placement_name).await.ok();
+    if host.as_ref().is_some_and(|host| captures(&spec.realisation, host)) {
+        if let Some(reason) = capture_refusal(alternatives.iter().map(|alternative| &alternative.requester)) {
+            return Err(reason);
+        }
+    }
     let status = host.as_ref().and_then(|host| host.status.as_ref());
     let held = status.and_then(|status| status.held_credentials().ok());
     let site =

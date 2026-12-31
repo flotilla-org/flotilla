@@ -1,20 +1,17 @@
-//! Central Codex credential refresher.
+//! The Codex logins this host's `codex-oauth` credentials name: each `auth.json` kept fresh here,
+//! and the copy of it a crew gets.
 //!
-//! Codex only refreshes an `auth.json` on use, and only once its access
-//! token is within 5 minutes of expiry (`proactive_refresh_reason` in
-//! codex-rs). A crew's read-only copy carries no refresh token, so it can
-//! never refresh (`crew_copy` in `agent_material.rs`, #4037). This module runs the same direct OAuth
-//! `grant_type=refresh_token` exchange `scripts/codex-token-refresh`
-//! performs, halfway through the access token's remaining life, so a single
-//! central login's `auth.json` stays fresh forever. flotilla-org/flotilla#1912 delivers the
-//! resulting file to crews read-only.
+//! Codex refreshes an `auth.json` only on use, and only near its access token's expiry
+//! (`proactive_refresh_reason` in codex-rs). A crew's copy carries no refresh token
+//! ([`crew_copy`]), so it can never refresh. This module makes the exchange Codex would, halfway
+//! through the access token's remaining life, as `scripts/codex-token-refresh` does by hand.
 //!
-//! Codex's refresh tokens are single-use: exactly one refresher may ever
-//! touch a given token, or the two touching it race to invalidate each
-//! other's rotation. That is why a crew never receives this file itself,
-//! only a read-only copy of it — see [`codex_central_auth_path`].
+//! A Codex refresh token is used once: of two refreshers holding one, the slower loses the login.
+//! So each file has one refresher ([`CodexLoginRefreshers`]), its only writer, and one that is
+//! stopped ends between refreshes, never inside one.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -28,11 +25,13 @@ use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
 use flotilla_provider_runtime::ReqwestHttpClient;
 use flotilla_resources::{Clock, SystemClock};
-use futures::future::BoxFuture;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 use tracing::{info, warn};
 
 /// Same token endpoint codex-rs itself refreshes against for a login that records no issuer
@@ -44,34 +43,9 @@ const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 /// The first retry after a transient refresh failure, doubling to the cap.
 const RETRY_INITIAL: std::time::Duration = std::time::Duration::from_secs(30);
 const RETRY_MAXIMUM: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-/// Transient failures retried when the access token's expiry cannot be read; with a known
-/// expiry, retries stop at it.
-const RETRY_LIMIT: u32 = 10;
-/// When the access token's expiry cannot be read, the next refresh falls due this long after
-/// the file last changed: the cadence the retired interval kept.
-const UNKNOWN_EXPIRY_REFRESH: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
-
 /// Mirrors `codex-rs`'s `classify_refresh_token_failure` dead-token codes,
 /// also encoded in `scripts/codex-token-refresh`'s `DEAD_REFRESH_TOKEN_REASONS`.
 const DEAD_REFRESH_TOKEN_REASONS: &[&str] = &["refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"];
-
-/// Well-known location of the central Codex `auth.json` this host keeps
-/// fresh. This file lives outside any crew's `CODEX_HOME`, and the refresh
-/// task is its sole writer; `CodexMaterialAdapter`
-/// (`crates/flotilla-credentials/src/agent_material.rs`) reads from this same
-/// path to deliver read-only `0400` copies into crew homes.
-pub fn codex_central_auth_path(env: &dyn EnvVars) -> PathBuf {
-    env.get("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/var/lib/flotilla"))
-        .join(".config/flotilla/credentials/codex-central/auth.json")
-}
-
-/// Whether this host keeps a central Codex login: what Codex crews on the SSH hosts it
-/// owns are delivered (#4037).
-pub async fn has_codex_central_login(env: &dyn EnvVars) -> bool {
-    tokio::fs::metadata(codex_central_auth_path(env)).await.is_ok_and(|metadata| metadata.is_file())
-}
 
 #[derive(Debug, Default, Clone)]
 struct CodexRefreshResponse {
@@ -82,18 +56,20 @@ struct CodexRefreshResponse {
 
 /// A refresh attempt failed. Mirrors the three-way classification
 /// `scripts/codex-token-refresh` uses (`EXIT_LOCAL`/`EXIT_PERMANENT`/`EXIT_TRANSIENT`)
-/// so a WARN log line tells an operator whether to expect the next tick to
-/// self-heal or whether the central slot needs a fresh login.
+/// so a WARN log line tells an operator whether a retry may mend it or whether
+/// the file needs a fresh login.
 #[derive(Debug)]
-pub enum CodexRefreshFailure {
-    /// Local problem with the central `auth.json` itself (missing, invalid,
+enum CodexRefreshFailure {
+    /// Local problem with the `auth.json` itself (missing, invalid,
     /// no refresh token, or a write failure) — not the token endpoint's fault.
     Local(String),
     /// The refresh token is dead (expired, already rotated by another
-    /// refresher, or revoked); an operator must re-authenticate the central slot.
+    /// refresher, or revoked); an operator must log in again.
     DeadRefreshToken(String),
-    /// A network or server hiccup; safe to retry on the next tick.
+    /// A network or server hiccup; safe to retry.
     Transient(String),
+    /// A new login was written while this one was being refreshed: the new one is kept.
+    Superseded,
 }
 
 impl std::fmt::Display for CodexRefreshFailure {
@@ -102,15 +78,9 @@ impl std::fmt::Display for CodexRefreshFailure {
             Self::Local(message) => write!(formatter, "local: {message}"),
             Self::DeadRefreshToken(message) => write!(formatter, "dead refresh token: {message}"),
             Self::Transient(message) => write!(formatter, "transient: {message}"),
+            Self::Superseded => write!(formatter, "a new login replaced the one being refreshed"),
         }
     }
-}
-
-/// A successful refresh, reported so the caller can log what moved.
-#[derive(Debug)]
-pub struct CodexRefreshSuccess {
-    pub rotated_fields: Vec<&'static str>,
-    pub access_token_expires_at: Option<DateTime<Utc>>,
 }
 
 /// Where one refresh is sent, and as which OAuth client.
@@ -238,150 +208,209 @@ impl CodexTokenRefresher for RealCodexTokenRefresher {
     }
 }
 
-/// Refreshes a single host-owned Codex `auth.json` by direct OAuth
-/// `grant_type=refresh_token`, the same primitive as `scripts/codex-token-refresh`.
-pub struct CodexCentralRefresher {
+/// The refreshers of the files this host's Codex logins are in: one for each file.
+pub struct CodexLoginRefreshers {
+    endpoints: TokenEndpoints,
+    refresher: Arc<dyn CodexTokenRefresher>,
+    clock: Arc<dyn Clock>,
+    rotated: mpsc::UnboundedSender<PathBuf>,
+    running: BTreeMap<PathBuf, Running>,
+    _client_held: Option<rigging_alloc::held::Claim>,
+}
+
+/// A refresher at work. Dropped, it ends at its next wait.
+struct Running {
+    _stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl CodexLoginRefreshers {
+    /// Refreshers that say on `rotated` which file holds a new live login, whether a refresh or
+    /// an operator wrote it. Each refresh's endpoint is chosen as codex-rs chooses it, from the
+    /// login and the same `CODEX_REFRESH_TOKEN_URL_OVERRIDE` and `CODEX_APP_SERVER_LOGIN_CLIENT_ID`.
+    pub fn new(env: &dyn EnvVars, rotated: mpsc::UnboundedSender<PathBuf>) -> Self {
+        let (http, held) = rigging_alloc::held::made("Codex token client", || Arc::new(ReqwestHttpClient::new()));
+        let refresher = Arc::new(RealCodexTokenRefresher { http });
+        Self { _client_held: Some(held), ..Self::new_with_refresher(env, refresher, Arc::new(SystemClock), rotated) }
+    }
+
+    fn new_with_refresher(
+        env: &dyn EnvVars,
+        refresher: Arc<dyn CodexTokenRefresher>,
+        clock: Arc<dyn Clock>,
+        rotated: mpsc::UnboundedSender<PathBuf>,
+    ) -> Self {
+        Self { endpoints: TokenEndpoints::from_env(env), refresher, clock, rotated, running: BTreeMap::new(), _client_held: None }
+    }
+
+    /// Refreshes `files` and no other from here on. A refresher whose file is not among them has
+    /// ended when this returns, a refresh under way finished; one whose file still is runs on.
+    pub async fn follow(&mut self, files: &BTreeSet<PathBuf>) {
+        let ended: Vec<PathBuf> = self.running.keys().filter(|path| !files.contains(*path)).cloned().collect();
+        for path in ended {
+            let Some(Running { _stop, task }) = self.running.remove(&path) else { continue };
+            drop(_stop);
+            if let Err(error) = task.await {
+                warn!(path = %path.display(), %error, "a Codex login's refresher failed");
+            }
+        }
+        for path in files {
+            if self.running.contains_key(path) {
+                continue;
+            }
+            let (stop, stopped) = oneshot::channel();
+            let login = CodexLoginRefresher {
+                auth_path: path.clone(),
+                endpoints: self.endpoints.clone(),
+                refresher: Arc::clone(&self.refresher),
+                clock: Arc::clone(&self.clock),
+            };
+            let (rotated, file) = (self.rotated.clone(), path.clone());
+            let task = tokio::spawn(login.run(stopped, move || drop(rotated.send(file.clone()))));
+            self.running.insert(path.clone(), Running { _stop: stop, task });
+        }
+    }
+}
+
+/// Keeps one `auth.json` fresh by direct OAuth `grant_type=refresh_token`.
+struct CodexLoginRefresher {
     auth_path: PathBuf,
     endpoints: TokenEndpoints,
     refresher: Arc<dyn CodexTokenRefresher>,
     clock: Arc<dyn Clock>,
-    _client_held: Option<rigging_alloc::held::Claim>,
 }
 
-impl CodexCentralRefresher {
-    /// Chooses each refresh's endpoint as codex-rs does, honouring the same
-    /// `CODEX_REFRESH_TOKEN_URL_OVERRIDE` / `CODEX_APP_SERVER_LOGIN_CLIENT_ID` overrides
-    /// codex-rs and `scripts/codex-token-refresh` do, so this and a real `codex` CLI
-    /// agree on where to refresh against without inventing new knobs.
-    pub fn new(auth_path: PathBuf, env: &dyn EnvVars) -> Self {
-        let (http, held) = rigging_alloc::held::made("Codex token client", || Arc::new(ReqwestHttpClient::new()));
-        let refresher = Arc::new(RealCodexTokenRefresher { http });
-        Self { _client_held: Some(held), ..Self::new_with_refresher(auth_path, env, refresher, Arc::new(SystemClock)) }
-    }
-
-    fn new_with_refresher(auth_path: PathBuf, env: &dyn EnvVars, refresher: Arc<dyn CodexTokenRefresher>, clock: Arc<dyn Clock>) -> Self {
-        Self { auth_path, endpoints: TokenEndpoints::from_env(env), refresher, clock, _client_held: None }
-    }
-
-    pub fn refresh_once(&self) -> BoxFuture<'_, Result<CodexRefreshSuccess, CodexRefreshFailure>> {
-        Box::pin(async move {
-            let mut auth = load_auth(&self.auth_path).await?;
-            let refresh_token = extract_refresh_token(&auth)?;
-            let provenance = OAuthProvenance::of(&auth);
-            let endpoint = self.endpoints.for_login(provenance.as_ref());
-            let response = self.refresher.refresh(&endpoint, &refresh_token).await?;
-            let rotated_fields = apply_refresh(&mut auth, &response)?;
-            // codex-rs keeps the recorded authority only while the refresh went to it.
-            if provenance.is_some_and(|provenance| provenance.token_url() != endpoint.url) {
-                if let Some(tokens) = auth.get_mut("tokens").and_then(Value::as_object_mut) {
-                    tokens.remove("oauth_provenance");
-                }
+impl CodexLoginRefresher {
+    /// Exchanges the file's refresh token once and writes what came back, naming what it rotated.
+    async fn refresh_once(&self) -> Result<Vec<&'static str>, CodexRefreshFailure> {
+        let raw = read_auth(&self.auth_path).await?;
+        let mut auth: Value = serde_json::from_slice(&raw)
+            .map_err(|error| CodexRefreshFailure::Local(format!("auth.json at {} is not valid JSON: {error}", self.auth_path.display())))?;
+        let refresh_token = extract_refresh_token(&auth)?;
+        let provenance = OAuthProvenance::of(&auth);
+        let endpoint = self.endpoints.for_login(provenance.as_ref());
+        let response = self.refresher.refresh(&endpoint, &refresh_token).await?;
+        let rotated_fields = apply_refresh(&mut auth, &response, self.clock.now())?;
+        // codex-rs keeps the recorded authority only while the refresh went to it.
+        if provenance.is_some_and(|provenance| provenance.token_url() != endpoint.url) {
+            if let Some(tokens) = auth.get_mut("tokens").and_then(Value::as_object_mut) {
+                tokens.remove("oauth_provenance");
             }
-            write_auth_atomic(&self.auth_path, &auth).await?;
-            let access_token_expires_at = response.access_token.as_deref().and_then(decode_jwt_exp);
-            Ok(CodexRefreshSuccess { rotated_fields, access_token_expires_at })
-        })
+        }
+        // An operator's login written meanwhile is newer than what this refresh made of the old one.
+        if tokio::fs::read(&self.auth_path).await.is_ok_and(|now| now != raw) {
+            return Err(CodexRefreshFailure::Superseded);
+        }
+        write_auth_atomic(&self.auth_path, &auth).await?;
+        Ok(rotated_fields)
     }
-}
 
-impl CodexCentralRefresher {
-    /// Keeps the file fresh as its sole writer, for as long as the future is polled.
+    /// Keeps the file fresh as its sole writer until `stopped` resolves, which it looks at only
+    /// between refreshes.
     ///
     /// A refresh falls due halfway through the access token's remaining life, so a failed one
     /// has the other half to be retried in before crews' copies expire. A transient failure is
     /// retried at a backoff until the token expires. A dead refresh token, a local fault, an
     /// expired token or a missing file waits for the file to change, as an operator's new login
-    /// changes it, or for a restart. `rotated` is called whenever the file's tokens change,
-    /// whether this refresher or an operator's login changed them, so the crews' copies follow.
-    pub async fn run(self, rotated: impl Fn() + Send) {
+    /// changes it. `rotated` is called whenever the file has a new live login.
+    async fn run(self, mut stopped: oneshot::Receiver<()>, rotated: impl Fn() + Send) {
         let (changes, mut changed) = mpsc::unbounded_channel();
-        let mut watcher = self.watch(changes);
+        // Watched before it is read, so no change after the read is missed.
+        let mut _watcher = self.watch(&changes);
         let mut held = read_held(&self.auth_path).await;
         let mut next = held.as_ref().map(|held| due(held, self.clock.now()));
         let mut failures = 0u32;
         loop {
             tokio::select! {
-                () = sleep_until(next, &*self.clock) => {}
+                biased;
+                _ = &mut stopped => return,
                 Some(()) = changed.recv() => {
                     while changed.try_recv().is_ok() {}
+                    _watcher = self.watch(&changes);
                     let seen = read_held(&self.auth_path).await;
                     // This refresher's own write, or a change that left the tokens as they were.
                     if seen.as_ref().map(|seen| seen.digest) == held.as_ref().map(|held| held.digest) {
                         continue;
                     }
-                    info!(present = seen.is_some(), "the central Codex login changed on disk");
+                    info!(path = %self.auth_path.display(), present = seen.is_some(), "a Codex login changed on disk");
                     held = seen;
                     failures = 0;
                     next = held.as_ref().map(|held| due(held, self.clock.now()));
-                    self.rearm(&mut watcher);
-                    if held.is_some() {
+                    if held.as_ref().is_some_and(|held| held.live(self.clock.now())) {
                         rotated();
                     }
                     continue;
                 }
+                () = sleep_until(next, &*self.clock) => {}
             }
+            let expired_at = held.as_ref().and_then(|held| held.expires_at);
             match self.refresh_once().await {
-                Ok(success) => {
-                    info!(
-                        rotated = ?success.rotated_fields,
-                        access_token_expires_at = ?success.access_token_expires_at,
-                        "refreshed central Codex credential"
-                    );
-                    failures = 0;
+                Ok(rotated_fields) => {
                     held = read_held(&self.auth_path).await;
-                    next = held.as_ref().map(|held| due(held, self.clock.now()));
-                    self.rearm(&mut watcher);
-                    rotated();
+                    let expires_at = held.as_ref().and_then(|held| held.expires_at);
+                    info!(path = %self.auth_path.display(), rotated = ?rotated_fields, access_token_expires_at = ?expires_at, "refreshed a Codex login");
+                    if expires_at > expired_at && held.as_ref().is_some_and(|held| held.live(self.clock.now())) {
+                        failures = 0;
+                        next = held.as_ref().map(|held| due(held, self.clock.now()));
+                    } else {
+                        // The login lives no longer for it: asking again at once would ask without end.
+                        failures = failures.saturating_add(1);
+                        next = retry_at(failures, expires_at, self.clock.now());
+                    }
+                    if held.as_ref().is_some_and(|held| held.live(self.clock.now())) {
+                        rotated();
+                    }
+                }
+                Err(CodexRefreshFailure::Superseded) => {
+                    next = None;
+                    let _ = changes.send(());
                 }
                 Err(error) => {
                     failures = failures.saturating_add(1);
                     next = match error {
-                        CodexRefreshFailure::Transient(_) => {
-                            retry_at(failures, held.as_ref().and_then(|held| held.expires_at), self.clock.now())
-                        }
-                        CodexRefreshFailure::Local(_) | CodexRefreshFailure::DeadRefreshToken(_) => None,
+                        CodexRefreshFailure::Transient(_) => retry_at(failures, expired_at, self.clock.now()),
+                        _ => None,
                     };
-                    warn!(%error, attempts = failures, retry_at = ?next, "failed to refresh central Codex credential");
+                    warn!(path = %self.auth_path.display(), %error, attempts = failures, retry_at = ?next, "failed to refresh a Codex login");
                 }
             }
         }
     }
 
-    /// Watches the file's directory, since a refresh replaces the file while a login may write it
-    /// in place. The watch is recursive because kqueue sees a write to an existing file only
-    /// through a watch on that file, which a recursive watch adds for each entry present when it
-    /// starts; [`Self::rearm`] starts it again once the file is replaced. Without a watch only a
-    /// restart notices a new login.
-    fn watch(&self, changes: mpsc::UnboundedSender<()>) -> Option<RecommendedWatcher> {
-        let directory = self.auth_path.parent()?;
-        let name = self.auth_path.file_name()?.to_owned();
+    /// Watches the file and its directory: a refresh replaces the file, while a login may write
+    /// it in place, which kqueue sees only through a watch on the file itself. While the
+    /// directory is missing, its nearest ancestor is watched for it. Each change ends what the
+    /// old watch can see, so each is followed by a new one.
+    fn watch(&self, changes: &mpsc::UnboundedSender<()>) -> Option<RecommendedWatcher> {
+        let nearest = || self.auth_path.ancestors().skip(1).find(|directory| directory.is_dir());
+        let directory = nearest()?;
+        let (file, changed) = (self.auth_path.clone(), changes.clone());
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             // An error may hide a change: read the file again. An access cannot change it, and
             // inotify reports this refresher's own reads as opens, so acting on one would spin.
             if event.map_or(true, |event| {
-                !matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|path| path.file_name() == Some(&name))
+                !matches!(event.kind, EventKind::Access(_))
+                    && event.paths.iter().filter_map(|path| path.file_name()).any(|name| file.iter().any(|part| part == name))
             }) {
-                let _ = changes.send(());
+                let _ = changed.send(());
             }
         });
-        let watched = watcher.and_then(|mut watcher| watcher.watch(directory, RecursiveMode::Recursive).map(|()| watcher));
-        match watched {
-            Ok(watcher) => Some(watcher),
-            Err(error) => {
-                warn!(directory = %directory.display(), %error, "not watching the central Codex login; only a restart notices a new one");
-                None
+        let watched = watcher.and_then(|mut watcher| {
+            watcher.watch(directory, RecursiveMode::NonRecursive)?;
+            if self.auth_path.is_file() {
+                watcher.watch(&self.auth_path, RecursiveMode::NonRecursive)?;
             }
+            Ok(watcher)
+        });
+        // A directory made before the watch began would not be seen.
+        if watched.is_ok() && nearest() != Some(directory) {
+            return self.watch(changes);
         }
-    }
-
-    /// Watches the file that replaced the one watched: kqueue's watch stays on the old one.
-    fn rearm(&self, watcher: &mut Option<RecommendedWatcher>) {
-        let (Some(active), Some(directory)) = (watcher.as_mut(), self.auth_path.parent()) else { return };
-        let _ = active.unwatch(directory);
-        if let Err(error) = active.watch(directory, RecursiveMode::Recursive) {
-            warn!(directory = %directory.display(), %error, "stopped watching the central Codex login; only a restart notices a new one");
-            *watcher = None;
-        }
+        watched
+            .inspect_err(|error| {
+                warn!(directory = %directory.display(), %error, "not watching a Codex login; only a restart notices a new one");
+            })
+            .ok()
     }
 }
 
@@ -393,33 +422,76 @@ struct Held {
     expires_at: Option<DateTime<Utc>>,
 }
 
-/// The file as it is now; none while it is missing or unreadable.
-async fn read_held(path: &Path) -> Option<Held> {
-    let raw = tokio::fs::read(path).await.ok()?;
-    let expires_at = serde_json::from_slice::<Value>(&raw)
-        .ok()
-        .and_then(|auth| auth.get("tokens")?.get("access_token")?.as_str().and_then(decode_jwt_exp));
-    Some(Held { digest: Sha256::digest(&raw).into(), expires_at })
+impl Held {
+    fn of(raw: &[u8]) -> Self {
+        let expires_at = serde_json::from_slice::<Value>(raw)
+            .ok()
+            .and_then(|auth| auth.get("tokens")?.get("access_token")?.as_str().and_then(decode_jwt_exp));
+        Self { digest: Sha256::digest(raw).into(), expires_at }
+    }
+
+    /// Whether the access token can still be used at `now`: an expiry that cannot be read says not.
+    fn live(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|expires_at| now < expires_at)
+    }
 }
 
-/// Halfway through the access token's remaining life, or the fixed cadence when its expiry is
-/// unknown; now once it has expired.
-fn due(held: &Held, now: DateTime<Utc>) -> DateTime<Utc> {
-    match held.expires_at {
-        Some(expires_at) => now + (expires_at - now).max(chrono::TimeDelta::zero()) / 2,
-        None => now + chrono::TimeDelta::from_std(UNKNOWN_EXPIRY_REFRESH).unwrap_or_default(),
+/// The file as it is now; none while it is missing or unreadable.
+async fn read_held(path: &Path) -> Option<Held> {
+    Some(Held::of(&tokio::fs::read(path).await.ok()?))
+}
+
+/// Whether the file at `path` has a login a crew could use at `now`.
+pub(crate) async fn is_live(path: &Path, now: DateTime<Utc>) -> bool {
+    read_held(path).await.is_some_and(|held| held.live(now))
+}
+
+/// A crew's copy of the login at `path`: its `auth.json` with the refresh token blanked, so this
+/// host's refresher alone ever holds it. Refused once the access token has expired.
+///
+/// codex-rs requires the field but accepts it empty (`TokenData::refresh_token` in
+/// `codex-rs/login/src/token_data.rs`, read at the release flotilla-agent's `CODEX_VERIFIED`
+/// names), loading the copy as ChatGPT auth that runs on its access token. A refresh it then
+/// attempts sends the empty token, which the endpoint rejects. A crew's `logout` revokes the
+/// shared access token in place of the absent refresh token (`revocable_token` in
+/// `codex-rs/login/src/auth/revoke.rs`), which every crew on the account holds until the next
+/// rotation. However long deliveries fail, a copy fails closed at its access token's expiry.
+pub(crate) async fn crew_copy(path: &Path, now: DateTime<Utc>) -> Result<String, String> {
+    let raw = tokio::fs::read(path).await.map_err(|error| format!("read the Codex login at {}: {error}", path.display()))?;
+    if !Held::of(&raw).live(now) {
+        return Err(format!("the Codex login at {} has expired and could not be refreshed: log in again", path.display()));
     }
+    copy_without_refresh_token(&raw).map_err(|error| format!("the Codex login at {} {error}", path.display()))
+}
+
+fn copy_without_refresh_token(login: &[u8]) -> Result<String, String> {
+    let mut auth: Value = serde_json::from_slice(login).map_err(|_| "is not valid JSON".to_string())?;
+    if let Some(tokens) = auth.get_mut("tokens").and_then(Value::as_object_mut) {
+        tokens.insert("refresh_token".to_string(), Value::String(String::new()));
+    }
+    serde_json::to_string_pretty(&auth).map_err(|error| format!("cannot be copied: {error}"))
+}
+
+/// The `auth.json` that logs Codex in with an API key: codex-rs takes one with no recorded mode
+/// and a key to be an API-key login (`AuthDotJson::resolved_mode` in
+/// `codex-rs/login/src/auth/manager.rs`).
+pub(crate) fn api_key_login(key: &str) -> String {
+    serde_json::json!({ "OPENAI_API_KEY": key }).to_string()
+}
+
+/// Halfway through the access token's remaining life; now once it has expired, or when its expiry
+/// cannot be read.
+fn due(held: &Held, now: DateTime<Utc>) -> DateTime<Utc> {
+    let left = held.expires_at.map_or(chrono::TimeDelta::zero(), |expires_at| expires_at - now);
+    now + left.max(chrono::TimeDelta::zero()) / 2
 }
 
 /// When to retry after `failures` transient failures in a row: at the backoff, while that is
-/// before the access token expires, or within the limit when its expiry is unknown.
+/// before the access token expires.
 fn retry_at(failures: u32, expires_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let delay = RETRY_INITIAL.saturating_mul(1 << failures.saturating_sub(1).min(8)).min(RETRY_MAXIMUM);
     let at = now + chrono::TimeDelta::from_std(delay).unwrap_or_default();
-    match expires_at {
-        Some(expires_at) => (at < expires_at).then_some(at),
-        None => (failures <= RETRY_LIMIT).then_some(at),
-    }
+    expires_at.is_some_and(|expires_at| at < expires_at).then_some(at)
 }
 
 async fn sleep_until(at: Option<DateTime<Utc>>, clock: &dyn Clock) {
@@ -429,16 +501,8 @@ async fn sleep_until(at: Option<DateTime<Utc>>, clock: &dyn Clock) {
     }
 }
 
-async fn load_auth(path: &Path) -> Result<Value, CodexRefreshFailure> {
-    let raw = tokio::fs::read_to_string(path).await.map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            CodexRefreshFailure::Local(format!("no auth.json at {}", path.display()))
-        } else {
-            CodexRefreshFailure::Local(format!("read auth.json at {}: {error}", path.display()))
-        }
-    })?;
-    serde_json::from_str(&raw)
-        .map_err(|error| CodexRefreshFailure::Local(format!("auth.json at {} is not valid JSON: {error}", path.display())))
+async fn read_auth(path: &Path) -> Result<Vec<u8>, CodexRefreshFailure> {
+    tokio::fs::read(path).await.map_err(|error| CodexRefreshFailure::Local(format!("read auth.json at {}: {error}", path.display())))
 }
 
 fn extract_refresh_token(auth: &Value) -> Result<String, CodexRefreshFailure> {
@@ -450,7 +514,7 @@ fn extract_refresh_token(auth: &Value) -> Result<String, CodexRefreshFailure> {
         .ok_or_else(|| CodexRefreshFailure::Local("auth.json has no tokens.refresh_token".to_string()))
 }
 
-fn apply_refresh(auth: &mut Value, response: &CodexRefreshResponse) -> Result<Vec<&'static str>, CodexRefreshFailure> {
+fn apply_refresh(auth: &mut Value, response: &CodexRefreshResponse, now: DateTime<Utc>) -> Result<Vec<&'static str>, CodexRefreshFailure> {
     let Some(tokens) = auth.get_mut("tokens").and_then(Value::as_object_mut) else {
         return Err(CodexRefreshFailure::Local("auth.json 'tokens' field is not an object".to_string()));
     };
@@ -469,7 +533,7 @@ fn apply_refresh(auth: &mut Value, response: &CodexRefreshResponse) -> Result<Ve
     let Some(root) = auth.as_object_mut() else {
         return Err(CodexRefreshFailure::Local("auth.json root is not an object".to_string()));
     };
-    root.insert("last_refresh".to_string(), Value::String(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)));
+    root.insert("last_refresh".to_string(), Value::String(now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)));
     Ok(rotated)
 }
 
@@ -482,9 +546,7 @@ async fn write_auth_atomic(path: &Path, auth: &Value) -> Result<(), CodexRefresh
         .map_err(|error| CodexRefreshFailure::Local(format!("write auth.json at {}: {error}", path.display())))
 }
 
-/// Best-effort `exp` claim readout, for tracing and for when the next refresh
-/// falls due. Never fails the refresh; an unreadable expiry falls back to
-/// [`UNKNOWN_EXPIRY_REFRESH`].
+/// The token's `exp` claim, if it can be read.
 fn decode_jwt_exp(token: &str) -> Option<DateTime<Utc>> {
     let payload = token.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
@@ -532,6 +594,15 @@ mod tests {
 
     const NO_ENV: TestEnv = TestEnv(&[]);
 
+    fn refresher_of(
+        auth_path: PathBuf,
+        env: &dyn EnvVars,
+        refresher: Arc<dyn CodexTokenRefresher>,
+        clock: Arc<dyn Clock>,
+    ) -> CodexLoginRefresher {
+        CodexLoginRefresher { auth_path, endpoints: TokenEndpoints::from_env(env), refresher, clock }
+    }
+
     fn jwt_with_exp(exp: DateTime<Utc>) -> String {
         let header = URL_SAFE_NO_PAD.encode(b"{}");
         let payload = URL_SAFE_NO_PAD.encode(serde_json::json!({ "exp": exp.timestamp() }).to_string());
@@ -565,14 +636,14 @@ mod tests {
             })])),
             requests: StdMutex::new(Vec::new()),
         });
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
+        let login = refresher_of(path.clone(), &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
 
-        let success = central.refresh_once().await.expect("refresh succeeds");
+        let rotated_fields = login.refresh_once().await.expect("refresh succeeds");
 
         let default = TokenEndpoint { url: DEFAULT_TOKEN_URL.to_string(), client_id: DEFAULT_CLIENT_ID.to_string() };
         assert_eq!(refresher.requests.lock().expect("requests lock").as_slice(), [(default, "refresh-token-one".to_string())]);
-        assert_eq!(success.rotated_fields, vec!["access_token", "refresh_token"]);
-        assert_eq!(success.access_token_expires_at.expect("expiry decoded").timestamp(), new_expiry.timestamp());
+        assert_eq!(rotated_fields, vec!["access_token", "refresh_token"]);
+        assert_eq!(read_held(&path).await.and_then(|held| held.expires_at).expect("expiry").timestamp(), new_expiry.timestamp());
 
         let rotated: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read rotated auth")).expect("parse rotated auth");
         assert_eq!(rotated["tokens"]["refresh_token"], "refresh-token-two");
@@ -598,9 +669,9 @@ mod tests {
         let path = write_login_with_provenance(&dir);
         let refresher = fake(vec![rotated_to(flotilla_resources::clock::now() + Duration::hours(1))]);
         let env = TestEnv(&[("CODEX_APP_SERVER_LOGIN_CLIENT_ID", "app_configured")]);
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
+        let login = refresher_of(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
 
-        central.refresh_once().await.expect("refresh succeeds");
+        login.refresh_once().await.expect("refresh succeeds");
 
         let recorded = TokenEndpoint { url: "https://issuer.example/oauth/token".to_string(), client_id: "app_recorded".to_string() };
         assert_eq!(refresher.requests.lock().expect("requests lock")[0].0, recorded);
@@ -615,9 +686,9 @@ mod tests {
         let path = write_login_with_provenance(&dir);
         let refresher = fake(vec![rotated_to(flotilla_resources::clock::now() + Duration::hours(1))]);
         let env = TestEnv(&[("CODEX_REFRESH_TOKEN_URL_OVERRIDE", "https://override.example/token")]);
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
+        let login = refresher_of(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
 
-        central.refresh_once().await.expect("refresh succeeds");
+        login.refresh_once().await.expect("refresh succeeds");
 
         let overridden = TokenEndpoint { url: "https://override.example/token".to_string(), client_id: "app_recorded".to_string() };
         assert_eq!(refresher.requests.lock().expect("requests lock")[0].0, overridden);
@@ -633,9 +704,9 @@ mod tests {
             responses: StdMutex::new(VecDeque::from([Err(CodexRefreshFailure::DeadRefreshToken("refresh_token_expired".to_string()))])),
             requests: StdMutex::new(Vec::new()),
         });
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &NO_ENV, refresher, Arc::new(PausedClock::start()));
+        let login = refresher_of(path.clone(), &NO_ENV, refresher, Arc::new(PausedClock::start()));
 
-        let failure = central.refresh_once().await.expect_err("refresh fails");
+        let failure = login.refresh_once().await.expect_err("refresh fails");
 
         assert!(matches!(failure, CodexRefreshFailure::DeadRefreshToken(_)));
         let untouched: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read auth")).expect("parse auth");
@@ -648,9 +719,9 @@ mod tests {
         let path = dir.path().join("missing").join("auth.json");
         let refresher =
             Arc::new(FakeCodexTokenRefresher { responses: StdMutex::new(VecDeque::new()), requests: StdMutex::new(Vec::new()) });
-        let central = CodexCentralRefresher::new_with_refresher(path, &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
+        let login = refresher_of(path, &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
 
-        let failure = central.refresh_once().await.expect_err("refresh fails");
+        let failure = login.refresh_once().await.expect_err("refresh fails");
 
         assert!(matches!(failure, CodexRefreshFailure::Local(_)));
         assert!(refresher.requests.lock().expect("requests lock").is_empty(), "a missing local file must never reach the token endpoint");
@@ -681,13 +752,17 @@ mod tests {
         clock: Arc<PausedClock>,
     ) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedReceiver<()>) {
         let (rotations, rotated) = mpsc::unbounded_channel();
-        let central = CodexCentralRefresher::new_with_refresher(path, &NO_ENV, refresher, clock);
-        (
-            tokio::spawn(central.run(move || {
-                let _ = rotations.send(());
-            })),
-            rotated,
-        )
+        let login = refresher_of(path, &NO_ENV, refresher, clock);
+        let task = tokio::spawn(async move {
+            // Held for as long as the refresher runs.
+            let (_stop, stopped) = oneshot::channel();
+            login
+                .run(stopped, move || {
+                    let _ = rotations.send(());
+                })
+                .await;
+        });
+        (task, rotated)
     }
 
     fn requests(refresher: &FakeCodexTokenRefresher) -> usize {
@@ -783,15 +858,140 @@ mod tests {
         task.abort();
     }
 
-    #[test]
-    fn codex_central_auth_path_is_the_contract_the_adapter_delivers_from() {
-        let path = codex_central_auth_path(&TestEnv(&[("HOME", "/home/crew")]));
+    /// Refreshers that share `refresher`, and the files whose login they say changed.
+    fn refreshers(refresher: Arc<FakeCodexTokenRefresher>) -> (CodexLoginRefreshers, mpsc::UnboundedReceiver<PathBuf>) {
+        let (rotations, rotated) = mpsc::unbounded_channel();
+        (CodexLoginRefreshers::new_with_refresher(&NO_ENV, refresher, Arc::new(PausedClock::start()), rotations), rotated)
+    }
 
-        assert_eq!(path, PathBuf::from("/home/crew/.config/flotilla/credentials/codex-central/auth.json"));
-        assert!(
-            !path.starts_with("/home/crew/.local/share/flotilla/agent-homes"),
-            "the refresher's file must never sit inside a crew home, which crews may write"
-        );
+    // Behaviour: every file declared is refreshed, one no longer declared is not, and one that
+    // stays is not started again.
+    #[tokio::test(start_paused = true)]
+    async fn the_declared_files_alone_are_refreshed() {
+        let now = flotilla_resources::clock::now();
+        let (first, second) = (TempDir::new().expect("tempdir"), TempDir::new().expect("tempdir"));
+        let one = write_auth_file(&first, "refresh-one", &jwt_with_exp(now + Duration::hours(2)));
+        let two = write_auth_file(&second, "refresh-two", &jwt_with_exp(now + Duration::hours(4)));
+        let refresher = fake((0..2).map(|_| rotated_to(now + Duration::hours(48))).collect());
+        let (mut logins, mut rotated) = refreshers(refresher.clone());
+
+        logins.follow(&BTreeSet::from([one.clone()])).await;
+        logins.follow(&BTreeSet::from([one.clone(), two.clone()])).await;
+        assert_eq!(rotated.recv().await, Some(one));
+        logins.follow(&BTreeSet::from([two.clone()])).await;
+        assert_eq!(rotated.recv().await, Some(two));
+        logins.follow(&BTreeSet::new()).await;
+
+        tokio::time::sleep(std::time::Duration::from_secs(72 * 60 * 60)).await;
+        assert_eq!(requests(&refresher), 2, "no file is refreshed once it is not declared");
+    }
+
+    /// A token endpoint that answers when it is let to.
+    struct HeldRefresher {
+        asked: tokio::sync::Notify,
+        answer: tokio::sync::Notify,
+        response: StdMutex<Option<CodexRefreshResponse>>,
+    }
+
+    #[async_trait]
+    impl CodexTokenRefresher for HeldRefresher {
+        async fn refresh(&self, _: &TokenEndpoint, _: &str) -> Result<CodexRefreshResponse, CodexRefreshFailure> {
+            self.asked.notify_one();
+            self.answer.notified().await;
+            Ok(self.response.lock().expect("response lock").take().expect("one refresh"))
+        }
+    }
+
+    // Behaviour: a refresh token is spent as it is used, so a refresher told to stop during an
+    // exchange writes what came back first.
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_under_way_is_written_before_its_refresher_ends() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = write_auth_file(&dir, "refresh-one", &jwt_with_exp(flotilla_resources::clock::now()));
+        let response = rotated_to(flotilla_resources::clock::now() + Duration::hours(2)).ok();
+        let endpoint = Arc::new(HeldRefresher { asked: Default::default(), answer: Default::default(), response: StdMutex::new(response) });
+        let (rotations, _rotated) = mpsc::unbounded_channel();
+        let mut logins = CodexLoginRefreshers::new_with_refresher(&NO_ENV, endpoint.clone(), Arc::new(PausedClock::start()), rotations);
+        logins.follow(&BTreeSet::from([path.clone()])).await;
+        endpoint.asked.notified().await;
+
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            endpoint.answer.notify_one();
+        };
+        let none = BTreeSet::new();
+        tokio::join!(logins.follow(&none), release);
+
+        assert!(std::fs::read_to_string(&path).expect("login").contains("refresh-token-two"));
+    }
+
+    // Behaviour: a login an operator writes while the old one is being refreshed is kept.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_written_during_a_refresh_is_kept() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = write_auth_file(&dir, "refresh-one", &jwt_with_exp(flotilla_resources::clock::now()));
+        let response = rotated_to(flotilla_resources::clock::now() + Duration::hours(2)).ok();
+        let endpoint = Arc::new(HeldRefresher { asked: Default::default(), answer: Default::default(), response: StdMutex::new(response) });
+        let login = refresher_of(path.clone(), &NO_ENV, endpoint.clone(), Arc::new(PausedClock::start()));
+        let operator = async {
+            endpoint.asked.notified().await;
+            write_auth_file(&dir, "refresh-operator", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
+            endpoint.answer.notify_one();
+        };
+
+        let (refreshed, ()) = tokio::join!(login.refresh_once(), operator);
+
+        assert!(matches!(refreshed, Err(CodexRefreshFailure::Superseded)));
+        assert!(std::fs::read_to_string(&path).expect("login").contains("refresh-operator"));
+    }
+
+    // Behaviour: a refresh that brings no longer-lived token is retried at the backoff, not at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_that_brings_no_new_access_token_is_not_asked_for_without_end() {
+        let dir = TempDir::new().expect("tempdir");
+        let now = flotilla_resources::clock::now();
+        let path = write_auth_file(&dir, "refresh-one", &jwt_with_exp(now));
+        let without = CodexRefreshResponse { refresh_token: Some("refresh-two".into()), ..Default::default() };
+        let refresher = fake(vec![Ok(without)]);
+        let (task, _rotated) = run(path, refresher.clone());
+
+        tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
+
+        assert_eq!(requests(&refresher), 1);
+        task.abort();
+    }
+
+    // Behaviour: a crew's copy never carries the refresh token, and there is none of a login whose
+    // access token has expired or cannot be read.
+    #[tokio::test]
+    async fn a_crew_gets_a_live_login_without_its_refresh_token() {
+        let dir = TempDir::new().expect("tempdir");
+        let now = flotilla_resources::clock::now();
+        let path = write_auth_file(&dir, "refresh-one", &jwt_with_exp(now + Duration::hours(1)));
+        let copy: Value = serde_json::from_str(&crew_copy(&path, now).await.expect("copy")).expect("JSON copy");
+        assert_eq!(copy["tokens"]["refresh_token"], "");
+        assert_eq!(copy["tokens"]["id_token"], "id-token-original");
+        assert!(crew_copy(&path, now + Duration::hours(2)).await.is_err(), "an expired login");
+        for unreadable in ["not json", r#"{"tokens":{"access_token":"opaque"}}"#, r#"{"OPENAI_API_KEY":"key"}"#] {
+            std::fs::write(&path, unreadable).expect("login");
+            assert!(crew_copy(&path, now).await.is_err() && !is_live(&path, now).await, "{unreadable}");
+        }
+    }
+
+    // Real time and the real watcher.
+    #[tokio::test]
+    async fn a_login_in_a_directory_made_later_is_seen() {
+        let dir = TempDir::new().expect("tempdir");
+        let home = dir.path().join("logins/codex");
+        let (task, mut rotated) = run(home.join("auth.json"), fake(vec![]));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        std::fs::create_dir_all(&home).expect("directory");
+        let login = write_auth_file(&dir, "refresh-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
+        std::fs::rename(login, home.join("auth.json")).expect("login");
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), rotated.recv()).await.expect("announced").expect("the refresher runs");
+        task.abort();
     }
 
     struct FixedHttpClient {
@@ -878,9 +1078,9 @@ mod tests {
     async fn reading_the_login_does_not_wake_the_refresher() {
         let dir = TempDir::new().expect("tempdir");
         let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &NO_ENV, fake(vec![]), Arc::new(PausedClock::start()));
+        let login = refresher_of(path.clone(), &NO_ENV, fake(vec![]), Arc::new(PausedClock::start()));
         let (changes, mut changed) = mpsc::unbounded_channel();
-        let _watcher = central.watch(changes).expect("the directory is watched");
+        let _watcher = login.watch(&changes).expect("the directory is watched");
 
         for _ in 0..3 {
             read_held(&path).await.expect("the login is readable");
