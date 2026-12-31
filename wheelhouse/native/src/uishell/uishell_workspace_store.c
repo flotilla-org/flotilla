@@ -3208,19 +3208,36 @@ uishell_slot_badge(Arena *arena, CFG_Node *view)
   return str8_zero();
 }
 
+// `view`'s first notice with words, which its banner shows.
+internal B32
+uishell_slot_banner_notice(Arena *arena, CFG_Node *view, UIShell_SlotNotice *out)
+{
+  if(cfg_node_child_from_string(view, str8_lit("slot")) == &cfg_nil_node &&
+     cfg_node_child_from_string(view, str8_lit("previous_of")) == &cfg_nil_node) { return 0; }
+  UIShell_SlotNotice notices[8];
+  U64 count = uishell_store_notices(arena, view, notices, ArrayCount(notices));
+  for(U64 i = 0; i < count; i++) { if(notices[i].text.size) { *out = notices[i]; return 1; } }
+  return 0;
+}
+
+internal F32
+uishell_slot_banner_height(CFG_Node *view)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_SlotNotice notice = {0};
+  B32 shown = uishell_slot_banner_notice(scratch.arena, view, &notice);
+  scratch_end(scratch);
+  return shown ? floor_f32(ui_top_font_size()*2.2f) : 0;
+}
+
 internal Rng2F32
 uishell_slot_banner(CFG_Node *view, Rng2F32 rect)
 {
-  if(cfg_node_child_from_string(view, str8_lit("slot")) == &cfg_nil_node &&
-     cfg_node_child_from_string(view, str8_lit("previous_of")) == &cfg_nil_node) { return rect; }
   Temp scratch = scratch_begin(0, 0);
-  UIShell_SlotNotice notices[8];
-  U64 count = uishell_store_notices(scratch.arena, view, notices, ArrayCount(notices));
-  UIShell_SlotNotice *notice = 0;
-  for(U64 i = 0; i < count && !notice; i++) { if(notices[i].text.size) { notice = &notices[i]; } }
-  if(notice)
+  UIShell_SlotNotice first = {0}, *notice = &first;
+  if(uishell_slot_banner_notice(scratch.arena, view, notice))
   {
-    F32 height = floor_f32(ui_top_font_size()*2.2f);
+    F32 height = uishell_slot_banner_height(view);
     UI_WidthFill UI_PrefHeight(ui_px(height, 1)) UI_NamedRow(push_str8f(scratch.arena, "slot_banner_%I64x", view->id))
     {
       ui_spacer(ui_em(0.5f, 1));

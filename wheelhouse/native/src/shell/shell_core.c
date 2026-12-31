@@ -6995,8 +6995,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               Vec4F32 view = surface;
               if(uishell_terminal_view_background(selected_tab_view_state, &view))
               {
-                // The View, then what is around it: its strip and its dock.
+                // The View, then what is around it: its strip, its banner and its dock.
                 Rng2F32 shown = chrome_plan->content_rect;
+                shown.y0 = Min(shown.y1, shown.y0 + uishell_slot_banner_height(selected_tab_cfg));
                 shown.x1 -= rd_view_has_dock(selected_tab) && !arranging ? rd_view_dock_width(selected_tab, dim_2f32(shown).x, rd_view_dock_share(selected_tab)) : chrome_plan->shown_dock_width;
                 rd_panel_fade_ui(shown, view, text, fade);
                 rd_panel_fade_ui(r2f32p(card.x0, card.y0, card.x1, shown.y0), surface, text, fade);
@@ -7930,13 +7931,12 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   {
     // The footer has a section's line over it, except while arranging, when it
     // has an outline of its own.
-    F32 footer_y = uishell_footer_arranging(ws) ? rect.y0 : rect.y1 - footer_height;
     Rng2F32 edges[] = {
       rd_panel_frame_segment_rect(Axis2_Y, Side_Min, rect.y0, r1f32(rect.x0, rect.x1), border),
       rd_panel_frame_segment_rect(Axis2_X, Side_Max, rect.x1, r1f32(rect.y0, rect.y1), border),
-      rd_panel_frame_segment_rect(Axis2_Y, Side_Min, footer_y, r1f32(rect.x0, rect.x1), border),
+      rd_panel_frame_segment_rect(Axis2_Y, Side_Min, rect.y1 - footer_height, r1f32(rect.x0, rect.x1), border),
     };
-    for(U64 i = 0; i < ArrayCount(edges); i++)
+    for(U64 i = 0; i < ArrayCount(edges) - !!uishell_footer_arranging(ws); i++)
     {
       ui_set_next_background_color(ui_color_from_name(str8_lit("border")));
       UI_Rect(edges[i]) { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }

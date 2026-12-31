@@ -100,6 +100,8 @@ internal String8 uishell_slot_badge(Arena *arena, CFG_Node *view);
 // Builds a one-line banner for `view`'s first notice at the top of `rect`,
 // and returns what is left of `rect` for the View.
 internal Rng2F32 uishell_slot_banner(CFG_Node *view, Rng2F32 rect);
+// The height that banner takes; 0 without one.
+internal F32 uishell_slot_banner_height(CFG_Node *view);
 
 // A workspace's Workspace Layouts (uishell_workspace_store.c, "Workspace
 // Layouts"), in its template's order: none when its subject's kind has no
