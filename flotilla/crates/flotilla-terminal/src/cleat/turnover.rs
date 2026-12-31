@@ -28,6 +28,11 @@ use flotilla_provider_runtime::CommandRunner;
 const CLEAT_ROLE: &str = "cleat";
 const LIBRARY_ROLE: &str = "cleat-library";
 
+/// Longer than Cleat's own limits on a handover: a minute for the command and
+/// another for the moves. When those run out, Cleat says which sessions have not
+/// moved; a command ended from here says nothing.
+const HANDOVER_TIMEOUT: Duration = Duration::from_secs(150);
+
 /// Cleat's generation turnover: descriptor handover to the installed daemon generation.
 pub struct CleatGenerationTurnover;
 
@@ -277,7 +282,7 @@ async fn drain(incoming: &IncomingBuild, targets: &[CleatTarget], errors: Vec<St
         let selected_incoming = incoming_for_target(target, incoming).await;
         let output = match &selected_incoming {
             Ok(incoming) => match incoming.to_str() {
-                Some(binary) => command(target, binary, &["server", "handover", "--json"], Duration::from_secs(30)).await,
+                Some(binary) => command(target, binary, &["server", "handover", "--json"], HANDOVER_TIMEOUT).await,
                 None => Err("installed cleat path is not UTF-8".into()),
             },
             Err(error) => Err(error.clone()),
