@@ -436,6 +436,24 @@ class FollowTests(unittest.TestCase):
             self.assertEqual(committed_dev()["sequence"], sequence)
         self.assertEqual(committed_dev()["generations"], self.stand_in.candidate["generations"])
 
+    def test_a_stopped_canary_is_no_result_and_runs_again(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        committed_dev = self.canary_runner()
+        self.stand_in.candidate = channel(4, GENERATION_TWO, name="candidate")
+        # The canary's own status once a service manager's SIGTERM has ended it.
+        follower = self.follow(FLEET_CANARY_EXIT="143")
+        _, events = self.connected()
+        self.assertEqual(self.stand_in.candidate_reads.get(timeout=WAIT), 200)
+        self.assertEqual(self.read(), 200)
+        events.put("m1")
+        self.assertEqual(self.stand_in.candidate_reads.get(timeout=WAIT), 200)
+        self.assertEqual(self.read(), 304)
+        output = self.ended(follower, events)
+        self.assertIn(f"the canary of generation {GENERATION_TWO} was stopped (exit 143); channel dev was not moved", output)
+        self.assertTrue(self.stand_in.posts.empty())
+        self.assertEqual(committed_dev()["sequence"], 1)
+        self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 2)
+
     def test_only_a_canary_runner_reruns_a_canary(self):
         self.install_from_channel(1, GENERATION_ONE)
         self.assertIn("this host is no canary runner", self.install("rerun-canary", expect=1))
