@@ -2,8 +2,9 @@ use super::*;
 use crate::runtime::discovery::Probed;
 use crate::runtime::health::{HeartbeatPublish, HostStatusPublish};
 use crate::runtime::local_host::LocalHost;
-use crate::runtime::tasks::{probe_on_changes, LocalFulfilmentProbe};
+use crate::runtime::tasks::{probe_on_changes, probed_records, LateLook, LocalFulfilmentProbe};
 use crate::testkits::engine::{admit_convoy, engine};
+use flotilla_admission::support::ensure_prepared_placement_snapshot;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::FulfilmentGrant;
 
@@ -1219,6 +1220,45 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
     let (_, reads, written) = host_tick_cost(&daemon, probe.tick()).await;
     assert!(reads.once(), "an idle probe read the Hosts more than once: {reads:?}");
     assert_eq!(written, 0, "an idle probe wrote");
+}
+
+// Behaviour: a kind written or removed has the fulfilment probes look again; the placement snapshot
+// admission writes for each convoy, which no probe reads, does not.
+#[tokio::test(start_paused = true)]
+async fn a_convoys_placement_snapshot_wakes_no_fulfilment_probe() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"probed-kinds-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let kinds = daemon.resource_reads().keyed::<FulfilmentKind>();
+    let spec = host_direct_kind_spec("host", "linux");
+    let mut changes = probed_records(&daemon, NAMESPACE).await;
+    let mut told = async || tokio::time::timeout(Duration::from_secs(60), changes.next()).await.is_ok();
+
+    ensure_prepared_placement_snapshot(&*kinds, NAMESPACE, "a-snapshot", "a-convoy", &spec).await.expect("snapshot");
+    assert!(!told().await, "a snapshot written");
+    kinds.delete(NAMESPACE, "a-snapshot").await.expect("released");
+    assert!(!told().await, "a snapshot removed");
+    kinds.create(NAMESPACE, &empty_meta("a-kind"), spec).await.expect("kind");
+    assert!(told().await, "a kind written");
+    kinds.delete(NAMESPACE, "a-kind").await.expect("removed");
+    assert!(told().await, "a kind removed");
+}
+
+// Behaviour: however many environments change, one look a grace covers them, and the last to change
+// is looked for a whole grace after it.
+#[tokio::test(start_paused = true)]
+async fn environments_changing_all_the_time_are_looked_for_once_a_grace() {
+    let start = tokio::time::Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut late = LateLook::default();
+    (0..=500).for_each(|second| late.changed(at(second)));
+    assert_eq!(late.due, Some(at(600)));
+    late.looked(at(300));
+    assert_eq!(late.due, Some(at(600)), "a look before then is too early for some");
+    late.looked(at(600));
+    assert_eq!(late.due, Some(at(1100)));
+    late.looked(at(1100));
+    assert_eq!(late.due, None);
 }
 
 // Behaviour: a fulfilment probe looks again as it is told of a change, on a backoff while something
