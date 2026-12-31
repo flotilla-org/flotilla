@@ -1210,3 +1210,10 @@ fn a_refused_preview_says_its_summary_over_its_details() {
         "refused placement: No machine here has a GPU\n    feta: no\n    b3: no\nrefused title: it is empty\nnot ready\n"
     );
 }
+
+#[test]
+fn an_unknown_environment_status_is_not_called_failed() {
+    use flotilla_protocol::EnvironmentStatus;
+    assert_eq!(super::environment_status_label(&EnvironmentStatus::unknown("no record")), "unknown: no record");
+    assert_eq!(super::environment_status_label(&EnvironmentStatus::Failed("no disk".into())), "failed: no disk");
+}

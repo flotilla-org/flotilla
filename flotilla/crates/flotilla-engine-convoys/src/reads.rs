@@ -11,8 +11,8 @@ use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::{address_in, awaiting::STALL};
 use flotilla_engine_store::{store::MemoryReading, stream::Service};
 use flotilla_resources::{
-    convoy::admission::admitted_role,
-    convoy_records::{ListedConvoy, ListedRecord, Over},
+    convoy::admission::{admitted_role, admitted_works},
+    convoy_records::{ConvoyPlacement, ListedConvoy, ListedRecord, Over},
     launch_name::LaunchName,
 };
 use flotilla_schema::{
@@ -303,6 +303,51 @@ fn listed_record(convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<
         Err(ReadError::Unreadable { .. }) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// A convoy's placement, or the home and name of one some of which does not read.
+pub type PlacementRead = Result<ConvoyPlacement<Over>, (String, String)>;
+
+/// Where the works are placed of every convoy that has not ended, at every home, or of each named
+/// `name`, ended or not.
+pub fn placements(read: &impl EngineRead, name: Option<&str>) -> Result<Vec<PlacementRead>, ReadError> {
+    let mut placed = Vec::new();
+    let mut take = |convoy: &Record<ConvoySpec, _>| {
+        let identity = || (convoy.home().to_owned(), convoy.name().to_owned());
+        match placement(read, convoy) {
+            Ok(Some(ConvoyPlacement { over: Over::Ended, .. })) if name.is_none() => {}
+            Ok(read) => placed.push(read.ok_or_else(identity)),
+            Err(ReadError::Unreadable { .. }) => placed.push(Err(identity())),
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    };
+    if let Some(name) = name {
+        for convoy in read.named::<ConvoySpec>(name)? {
+            take(&convoy?)?;
+        }
+        return Ok(placed);
+    }
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        take(&convoy?)?;
+    }
+    for convoy in read.undeclared::<ConvoySpec>()? {
+        let convoy = convoy?;
+        placed.push(Err((convoy.home().to_owned(), convoy.name().to_owned())));
+    }
+    Ok(placed)
+}
+
+/// `None` when its admission does not decode. One that has ended is told so, its works too.
+fn placement(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<ConvoyPlacement<Over>>, ReadError> {
+    let over = over_of(read, convoy)?;
+    let works = match convoy.get(ConvoySpec::ADMISSION)? {
+        None => Some(Vec::new()),
+        Some(admission) => read
+            .document(admission)?
+            .and_then(|document| thaw::<AdmissionBytes>(&document).ok().and_then(|document| admitted_works(document.bytes()))),
+    };
+    Ok(works.map(|works| ConvoyPlacement { name: convoy.name().to_owned(), home: convoy.home().to_owned(), over, works }))
 }
 
 /// Whether the convoy `name` at `home` is over; `None` when it is not held.

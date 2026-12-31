@@ -38,6 +38,13 @@ pub enum Event {
     /// A forward stopped working: its listener failed, or a connection to it
     /// was closed because nobody claimed it in time.
     ForwardFailed { forward: String, reason: String },
+    /// A filesystem of the vessel became low on space, or stopped being so:
+    /// its `low` says which. Told once a crossing, and at once by an agent that
+    /// starts on a low one.
+    DiskSpace {
+        #[serde(default)]
+        filesystem: drydock_protocol::Filesystem,
+    },
 }
 /// One line of `/events`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

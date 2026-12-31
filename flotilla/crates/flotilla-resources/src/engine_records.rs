@@ -401,6 +401,15 @@ impl std::fmt::Display for WriteError {
     }
 }
 
+/// Whether a kind's records read back the labels and annotations their writers stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stamps {
+    Kept,
+    /// The records hold only what the kind itself names: who applied one, and from where, is known
+    /// to its applier alone.
+    Dropped,
+}
+
 /// An engine port serving resource kind `R`. A name several homes hold reads as this home's
 /// record, else the lexically first home's; writes are this home's alone.
 #[async_trait::async_trait]
@@ -427,6 +436,10 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     /// that moved since its reader read it is no conflict there.
     fn ownership(&self) -> crate::ownership::Ownership {
         crate::ownership::Ownership::home(R::API_PATHS.kind)
+    }
+    /// Whether a record reads back the stamps [`KindRecords::apply`] was given.
+    fn stamps(&self) -> Stamps {
+        Stamps::Kept
     }
     /// This home: the writer of the records it holds.
     fn home(&self) -> String;
@@ -477,7 +490,7 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
         None
     }
     /// Writes this home's record `name` from its metadata and spec: created, or replaced, keeping
-    /// its status. Stamps the kind does not keep are not kept. With a `version`, only a record
+    /// its status. Stamps a kind drops ([`KindRecords::stamps`]) are not kept. With a `version`, only a record
     /// still at it is replaced, checked in the port's own order of writes.
     async fn apply(
         &self,

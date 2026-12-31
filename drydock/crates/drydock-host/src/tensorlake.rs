@@ -338,6 +338,7 @@ impl Tensorlake {
             mounts: None,
             image_user,
             devices: vec![],
+            disk: None,
         })
     }
     // The SDK reads a 400 from the name lookup as "not registered", as it does a 404.
@@ -765,6 +766,7 @@ impl Provider for Tensorlake {
             mounts: None,
             image_user: user,
             devices: vec![],
+            disk: None,
         }))
     }
     /// Every sandbox Tensorlake lists, in whatever state it reports.

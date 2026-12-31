@@ -77,6 +77,16 @@ pub trait EnvironmentRecords: Send + Sync {
     fn vessel_of(&self, name: &str) -> Result<Option<String>, String> {
         Ok(self.find(name)?.and_then(|environment| environment.vessel))
     }
+    /// The host whose provider the environment [`EnvironmentRecords::find`] finds is asked of; none
+    /// for an account's. Read without the rest of it where the port can.
+    fn provider_host(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.find(name)?.and_then(|environment| environment.spec.host_ref().map(str::to_owned)))
+    }
+    /// How `name` held at this home reads, and the power its launch settled into; `None` when it is
+    /// not held here. Read without the rest of it where the port can.
+    fn standing(&self, name: &str) -> Result<Option<(flotilla_protocol::LifecycleReading, Option<crate::VesselPower>)>, String> {
+        Ok(self.get(name, None)?.map(|environment| (environment.reading, environment.power)))
+    }
     /// This home's environments that have not ended; refused while one of them cannot be read, for
     /// a reader that acts on what is not among them.
     fn live(&self) -> Result<Vec<EnvironmentRecord>, String>;

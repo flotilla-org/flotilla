@@ -100,7 +100,7 @@ fn event_observation(event: wire::EventKind) -> Option<ObservationState> {
         wire::EventKind::Created => ObservationState::Unknown {
             reason: UnknownReason::ProviderApiError { message: "environment created; awaiting running".into() },
         },
-        wire::EventKind::Exposure { .. } => return None,
+        wire::EventKind::Exposure { .. } | wire::EventKind::Other => return None,
     })
 }
 
@@ -125,6 +125,13 @@ mod tests {
         let read = |kind: &str| event_observation(serde_json::from_value(serde_json::json!({ "kind": kind })).expect("an event"));
         assert_eq!(read("stopped"), Some(ObservationState::Stopped { cause: None }));
         assert_eq!(read("gone"), Some(ObservationState::Gone { cause: None }));
+    }
+    // An event this client does not read is no observation, and no error,
+    // which would end the stream it came on.
+    #[test]
+    fn an_event_of_another_kind_is_passed_over() {
+        let event = serde_json::json!({"kind": "disk_space", "filesystem": {"path": "/", "low": true}});
+        assert_eq!(event_observation(serde_json::from_value(event).expect("an event")), None);
     }
     // A provider owns one stream across inventory handles, resumes its opaque
     // cursor after disconnect, and never turns unavailable inventory into Gone.

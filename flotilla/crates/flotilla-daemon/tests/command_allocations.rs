@@ -1,8 +1,8 @@
 //! #5962: what a command allocates counts for its own name, wherever it runs. Its own target: the
-//! subscriber and the allocation counters are the whole process's, so its one test owns them.
+//! subscriber and the allocation counters are the whole process's. Each test asks its own commands.
 #![cfg(unix)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use flotilla_config::{
     log_file::{DAEMON_LOG_DIRECTORY, DAEMON_LOG_FILE},
@@ -10,8 +10,11 @@ use flotilla_config::{
 };
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
+use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_daemon_testkit::server::{spawn_in_memory_request_mesh_unreplicated, HomedDaemon};
-use flotilla_protocol::{commands::DaemonLogQuery, Command, CommandAction, CommandValue, HostName, NodeId};
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::{commands::DaemonLogQuery, table::Row, Command, CommandAction, CommandValue, HostName, NodeId};
+use flotilla_resources::{Host, HostSpec};
 use flotilla_tracing::{allocations, SdkTracerProvider, TracerProvider as _};
 use tracing::{info_span, Instrument};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -34,6 +37,18 @@ async fn host(name: &str) -> (HomedDaemon, usize) {
     std::fs::write(directory.join(DAEMON_LOG_FILE), &log).expect("log");
     let daemon = InProcessDaemon::new(vec![], config, flotilla_discovery_testkit::fake_discovery(false), HostName::new(name)).await;
     (HomedDaemon::new(daemon, home), log.len())
+}
+
+/// Counts what each operation allocates, from the first test on.
+fn count_operations() {
+    static COUNTING: Once = Once::new();
+    COUNTING.call_once(|| {
+        let provider = SdkTracerProvider::builder().build();
+        tracing_subscriber::registry()
+            .with(allocations::layer())
+            .with(flotilla_tracing::layer().with_tracer(provider.tracer("commands")))
+            .init();
+    });
 }
 
 /// How often `operation` has run, and the bytes it has allocated.
@@ -60,11 +75,7 @@ async fn logs(client: &dyn DaemonHandle, node: Option<NodeId>, target: Option<&s
 // figure is left under a name that covers every command.
 #[tokio::test]
 async fn a_command_s_allocations_count_for_its_name() {
-    let provider = SdkTracerProvider::builder().build();
-    tracing_subscriber::registry()
-        .with(allocations::layer())
-        .with(flotilla_tracing::layer().with_tracer(provider.tracer("commands")))
-        .init();
+    count_operations();
     let ((near, near_bytes), (far, _)) = (host("near").await, host("far").await);
     let far_node = far.node_id().clone();
     let mesh = spawn_in_memory_request_mesh_unreplicated(vec![near, far]).await.expect("mesh");
@@ -89,4 +100,42 @@ async fn a_command_s_allocations_count_for_its_name() {
     for covers_all in ["client Execute", "commands", "answer", "execute_impl"] {
         assert_eq!(cost(covers_all), (0, 0), "{covers_all}");
     }
+}
+
+/// The bytes one fleet health answer allocates with `convoys` crews at work on a capped host.
+async fn fleet_health_bytes(daemon: &TestDaemon) -> u64 {
+    const HEALTH: &str = "command query_fleet_health";
+    let before = cost(HEALTH);
+    let answer = daemon.execute(CommandAction::QueryFleetHealth {}).await;
+    assert!(matches!(answer, CommandValue::FleetHealth(_)), "{answer:?}");
+    let after = cost(HEALTH);
+    assert_eq!(after.0 - before.0, 1);
+    after.1 - before.1
+}
+
+/// The most one more crew may add to a fleet health answer: under half of what reading its convoy
+/// whole once takes.
+const HEALTH_BYTES_A_CREW: u64 = 80 * 1024;
+
+// Behaviour: a fleet health answer reads each convoy, vessel and environment in place, once: a crew
+// more adds to it the little its counts take, on a host that declares a cap, whose free slots every
+// live convoy counts against.
+#[tokio::test(start_paused = true)]
+async fn a_fleet_health_answer_reads_each_crew_in_place() {
+    count_operations();
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 6000000").start().await;
+    let host = daemon.list::<Host>().await.into_iter().next().expect("the local host");
+    daemon.apply::<Host>(&host.metadata.name, HostSpec { max_vessels: Some(64), ..host.spec.clone() }).await;
+    let mut bytes = Vec::new();
+    for crews in [0, 4, 12] {
+        while (daemon.counts().live_sessions as usize) < crews {
+            let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+            let runs = |row: &Row| row["convoy"] == convoy.as_str() && row["state"] == "Realised";
+            daemon.wait_row("its crew running", "terminal_session", "", runs).await;
+        }
+        fleet_health_bytes(&daemon).await;
+        bytes.push((crews, fleet_health_bytes(&daemon).await));
+    }
+    let [(_, none), .., (crews, all)] = bytes[..] else { unreachable!("three measures") };
+    assert!((all - none) / crews as u64 <= HEALTH_BYTES_A_CREW, "bytes by crews: {bytes:?}");
 }

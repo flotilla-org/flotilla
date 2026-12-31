@@ -105,3 +105,63 @@ impl App {
         self.close_tab(self.views.active_index())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flotilla_protocol::{DaemonEvent, FleetHostRow, HostName, QueryId, ResultSet, Rows, ViewAddress};
+
+    use crate::app::{test_support::stub_app, App};
+
+    fn asks_for_the_hosts(app: &App) -> bool {
+        app.query_cursors().iter().any(|cursor| cursor.query == QueryId::FleetHosts)
+    }
+
+    // Behaviour: a view asks for nothing it does not show. The fleet's hosts are the Overview's, so
+    // project views, however many, leave them unasked, though the Overview stays open behind them.
+    #[test]
+    fn only_the_overview_asks_for_the_fleets_hosts() {
+        let mut app = stub_app();
+        app.open_view(ViewAddress::Overview);
+        assert!(asks_for_the_hosts(&app));
+
+        app.subscriptions_dirty = false;
+        for name in ["a", "b", "c"] {
+            app.open_view(ViewAddress::Project { namespace: "flotilla".into(), name: name.into() });
+            assert!(!asks_for_the_hosts(&app));
+        }
+        assert!(app.subscriptions_dirty, "the daemon is told the hosts are not shown");
+
+        for (tab, shown) in [(0, true), (1, false), (2, false), (0, true)] {
+            app.subscriptions_dirty = false;
+            let before = asks_for_the_hosts(&app);
+            app.switch_tab(tab);
+            assert_eq!((asks_for_the_hosts(&app), app.subscriptions_dirty), (shown, before != shown), "tab {tab}");
+        }
+    }
+
+    // Behaviour: the Overview shows the hosts as the daemon sends them, and keeps those it has while
+    // the daemon has yet to read them.
+    #[test]
+    fn the_overview_follows_the_fleets_hosts() {
+        let mut app = stub_app();
+        let mut sent = |rows: Vec<FleetHostRow>| {
+            let set = ResultSet { seq: 1, rows: Rows::FleetHosts { rows }, state: Default::default() };
+            app.handle_daemon_event(DaemonEvent::ResultSet(Box::new(set)));
+            app.model.fleet_hosts.iter().map(|row| row.crew_count).collect::<Vec<_>>()
+        };
+        let host = |crews| {
+            FleetHostRow::builder()
+                .host(HostName::new("desk"))
+                .is_local(true)
+                .linked(true)
+                .crew_count(crews)
+                .convoy_count(crews)
+                .staleness(flotilla_protocol::FleetHostStaleness::Current)
+                .observation_agreement(flotilla_protocol::FleetObservationAgreement::Agree)
+                .build()
+        };
+        assert_eq!(sent(vec![host(1)]), [1]);
+        assert_eq!(sent(vec![]), [1]);
+        assert_eq!(sent(vec![host(2)]), [2]);
+    }
+}

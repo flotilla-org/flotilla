@@ -101,9 +101,9 @@ use self::seed::{own_kinds, own_unreadable, past_unreadable, register_startup_re
 use self::state::ControllerRuntimeState;
 use self::tasks::{
     run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
-    spawn_environment_orphan_sweep_task, spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task,
-    spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller, spawn_periodic_task,
-    spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
+    spawn_environment_orphan_sweep_task, spawn_fleet_hosts_task, spawn_heartbeat_task_with_credentials,
+    spawn_host_description_projection_task, spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller,
+    spawn_periodic_task, spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
     spawn_standing_convoys_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep,
     PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
 };
@@ -551,6 +551,7 @@ impl DaemonRuntime {
                 options.heartbeat_interval,
             ),
             spawn_host_description_projection_task(Arc::clone(&daemon)),
+            spawn_fleet_hosts_task(Arc::clone(&daemon), aggregator_projection_state.clone(), runtime_health.clone()),
             spawn_sleep_inhibitor_task(
                 daemon.resource_reads(),
                 daemon.lifecycle_reads(),
@@ -1701,6 +1702,10 @@ fn spawn_convoy_controller(
             let evidence = vec![
                 (flotilla_provisioning::engine::observations::change_request_code(), flotilla_resources::ChangeRequest::API_PATHS.kind),
                 (flotilla_provisioning::engine::artifacts::code(), flotilla_resources::Artifact::API_PATHS.kind),
+                (
+                    <flotilla_state_machines::Resource<flotilla_state_machines::machines::agent_session::AgentSession> as flotilla_schema::Kind>::CODE,
+                    flotilla_crew::convoy::AGENT_SESSIONS,
+                ),
             ];
             let policy = convoy_controller::ConvoyPolicy::new(reconciler, Arc::clone(&home), daemon.lifecycle_reads(), evidence)
                 .map_err(ResourceError::other);
