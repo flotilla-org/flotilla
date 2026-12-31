@@ -14,7 +14,7 @@ use flotilla_dummy_fleet::{
 };
 use flotilla_protocol::{CommandAction, CommandValue, CrewSupervisionAction, PersonInboxItem};
 use flotilla_resources::{CrewWorkPhase, Message, ResourceObject, StallNudgePolicy, SupervisionTarget, WorkflowTemplate};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::dummy_fleet::convoy_named;
 
@@ -28,9 +28,16 @@ pub(crate) async fn fleet() -> TestDaemon {
 
 /// [`fleet`], its dummy VCS set as `vcs` says.
 async fn fleet_whose_vcs(vcs: &str) -> TestDaemon {
+    fleet_set(vcs, "", false).await
+}
+
+/// [`fleet`], its dummy VCS set as `vcs` says and its daemon as `settings` do, with a Tender of its
+/// own if `tender`.
+async fn fleet_set(vcs: &str, settings: &str, tender: bool) -> TestDaemon {
     // No resync falls in a test: what ends a message is the event, not a pass over everything.
     let resync = Duration::from_secs(7 * 24 * 60 * 60);
-    let fleet = TestDaemon::builder().agent("turn_delay_ms = 60000").vcs(vcs).resync(resync).start().await;
+    let fleet =
+        TestDaemon::builder().agent("turn_delay_ms = 60000").vcs(vcs).settings(settings).tender(tender).resync(resync).start().await;
     let task = flotilla_resources::TASK_WORKFLOW;
     let mut workflow = fleet.get::<WorkflowTemplate>(task).await.expect("the task workflow").spec;
     workflow.supervision = Some(vec![
@@ -195,6 +202,62 @@ async fn a_persons_answer_reaches_a_crew_that_asked_and_one_judged_stopped() {
         inbox_holds(&fleet, 0).await;
         end(&fleet, &convoy, End::Abandoned).await;
     }
+}
+
+/// The stalled crews `fleet` lists to an operator, and to a caller of the `project.stalls` verb, each
+/// without its age: the listings are read at different moments.
+async fn stalled(fleet: &TestDaemon) -> [Value; 2] {
+    let CommandValue::CrewStalls(listed) = fleet.execute(CommandAction::QueryCrewStalls { full: true }).await else {
+        panic!("the stalled crews")
+    };
+    let sockets = tempfile::Builder::new().prefix("sp-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let project = format!("project:{}", catalog::FLEET_PROJECT);
+    let (_, invoked) = invoke_verb(&socket, "project.stalls", &project, json!({ "full": true })).await;
+    let mut verb = invoked["outcomes"][0]["result"].clone();
+    assert_eq!(verb["kind"], "crew_stalls", "{invoked}");
+    [json!(listed.rows), verb["rows"].take()].map(|mut rows| {
+        rows.as_array_mut().expect("rows").iter_mut().for_each(|row| row["age_seconds"] = Value::Null);
+        rows
+    })
+}
+
+// Behaviour (#5961): a stalled crew is listed alike by its convoy's home and by a host following it,
+// to an operator and through the verb. A home asked by another host gives only its own stalls. Once
+// the home does not answer, what replicated is listed, naming the home as the reason for the rest.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_crew_is_listed_alike_by_its_home_and_by_a_host_following_it() {
+    // The home's copy of the Fleet project is the earliest, so convoys are admitted there.
+    let home = fleet_set("", "host_name = \"home\"\n", true).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let other = TestDaemon::builder().settings("host_name = \"other\"\n").tender(true).start().await;
+    TestDaemon::trust(&home, &other).await;
+    let convoy = start(&home, "asked", "reporter ask=Which-file?").await;
+    let item = told(&home, "Which file?").await;
+    other.wait("the message about the stall replicated", |message: &ResourceObject<Message>| message.metadata.name == item.message).await;
+    let [at_home, by_verb] = stalled(&home).await;
+    assert_eq!(at_home, by_verb);
+    assert_eq!((&at_home[0]["convoy"], &at_home[0]["vessel"], &at_home[0]["role"]), (&json!(convoy), &json!("work"), &json!("worker")));
+    assert!(at_home[0]["evidence"].as_str().is_some_and(|evidence| evidence.contains("Which file?")), "{at_home}");
+    assert!(at_home[0]["began_at"].is_string(), "{at_home}");
+    assert_eq!(stalled(&other).await, [at_home.clone(), at_home.clone()], "the host following it lists the same");
+
+    let ask = flotilla_protocol::Command::builder().action(CommandAction::QueryCrewStalls { full: true }).build();
+    let ask = flotilla_protocol::call::CommandCall { command: ask, on_behalf_of: None };
+    let (answered, _) = home.call_home(&other.home(), ask).await;
+    let flotilla_core::owner_calls::Called::Answered(answered, _) = answered else { panic!("{answered:?}") };
+    let CommandValue::CrewStalls(answered) = *answered else { panic!("{answered:?}") };
+    assert!(answered.rows.is_empty(), "a home answers another with its own stalls alone: {:?}", answered.rows);
+
+    home.stop_answering();
+    let [listed, by_verb] = stalled(&other).await;
+    assert_eq!(listed, by_verb);
+    let row = &listed[0];
+    assert_eq!((&row["convoy"], &row["vessel"], &row["role"]), (&json!(convoy), &json!("work"), &json!("worker")));
+    assert!(row["evidence"].as_str().is_some_and(|evidence| evidence.contains("Which file?")), "{row}");
+    assert_eq!((&row["began_at"], &row["supervisor_absence_reason"]), (&Value::Null, &Value::Null), "{row}");
+    assert!(row["not_known_here"].as_str().is_some_and(|why| why.starts_with("home did not answer: ")), "{row}");
 }
 
 /// Sends the person what an earlier build sent for a stop of `seat` in `convoy`: the seat's own

@@ -104,9 +104,9 @@ pub trait ConvoyCommands: Send + Sync {
         unserved("fleets are read")
     }
 
-    /// The fleet's stalled crew work.
-    async fn stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
-        let _ = full;
+    /// `project`'s stalled crew work, each convoy's as its home gives it.
+    async fn stalls(&self, project: &str, full: bool) -> Result<CrewStallsResponse, String> {
+        let _ = (project, full);
         unserved("stalls are read")
     }
 

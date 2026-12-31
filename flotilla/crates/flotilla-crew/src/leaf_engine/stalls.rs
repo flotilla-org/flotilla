@@ -2836,13 +2836,12 @@ impl super::LeafSubscriptionTable {
                 continue;
             }
             told.insert((name.clone(), role.clone()));
-            let works: Vec<_> = convoy.crew.iter().filter(|(_, roles)| roles.contains_key(&role)).map(|(work, _)| work).collect();
-            let [work] = works.as_slice() else {
-                tracing::warn!(namespace, convoy = %name, %role, works = works.len(), "a told stall names no single seat; not noted again");
+            let Some(work) = convoy.sole_work_of(&role) else {
+                tracing::warn!(namespace, convoy = %name, %role, "a told stall names no single seat; not noted again");
                 continue;
             };
             // A seat already noted keeps its note.
-            if convoy.notes.stalls.about(Some((work.as_str(), role.as_str()))).is_some() {
+            if convoy.notes.stalls.about(Some((work, role.as_str()))).is_some() {
                 continue;
             }
             let ladder = self.seat_ladder(namespace, convoy, None).await.inspect_err(|error| {
@@ -2850,12 +2849,12 @@ impl super::LeafSubscriptionTable {
             });
             let condition = StalledCondition {
                 leaves: vec![Leaf {
-                    address: LeafAddress::Work { convoy: name.clone(), work: (*work).clone() },
+                    address: LeafAddress::Work { convoy: name.clone(), work: work.to_owned() },
                     field_path: format!(".crew.{role}.phase"),
                     operator: LeafOperator::Equal,
                     literal: "Done".into(),
                 }],
-                maker: Some(LeafMaker::Actor { vessel: (*work).clone(), role: role.clone() }),
+                maker: Some(LeafMaker::Actor { vessel: work.to_owned(), role: role.clone() }),
                 evidence: attention.reason,
                 source: StallEvidenceSource::Crew,
                 cause: None,
