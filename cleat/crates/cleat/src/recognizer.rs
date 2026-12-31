@@ -1271,7 +1271,7 @@ state='idle'"#,
                 cols,
                 rows,
                 ops: vec![TerminalRenderUpdateOp {
-                    rows: vec![TerminalRenderRow { row, cells: vec![TerminalRenderCell::default(); count], ..Default::default() }],
+                    rows: vec![TerminalRenderRow { row, cells: vec![TerminalRenderCell::default(); count].into(), ..Default::default() }],
                     ..Default::default()
                 }],
                 ..Default::default()

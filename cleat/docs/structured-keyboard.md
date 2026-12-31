@@ -52,8 +52,8 @@ Disconnect, channel close, demotion, exclusive takeover, explicit session detach
 and entry into history release the affected attachment's holds. Other drivers'
 holds remain active. Returning from history or regaining control does not replay
 held inputs; a fresh press is required. A stray release/repeat does not return a
-history viewer to live view. In-process providers use a single source; destroying
-that session terminates its actor and child.
+history viewer to live view. Destroying the handle of a session that the app
+runs itself ends its program.
 
 The ownership layer is independent of the PTY and encoder. Synthetic releases
 use the application's current modes: legacy applications do not receive Kitty
@@ -126,7 +126,7 @@ text-only sources should use text input instead.
 
 Encoder contracts exercise live legacy/Kitty mode changes, repeat and release,
 application cursor mode, modifier keys and differing logical/physical identities.
-FFI tests compare in-process actor events with daemon packet events. Ownership
+The C interface's tests check that a host is given the key itself. Ownership
 contracts cover shared holds, layout changes and orphan releases/repeats.
 
 A daemon/PTY contract runs the same two-driver keyboard and mouse scenarios with final disconnect,

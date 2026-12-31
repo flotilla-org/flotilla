@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define CLEAT_PROVIDER_ABI_VERSION 13u
+#define CLEAT_PROVIDER_ABI_VERSION 14u
 /* Explicit daemon transports (cleat_provider_transport.kind). */
 #define CLEAT_TRANSPORT_UNIX_SOCKET 1u
 #define CLEAT_TRANSPORT_COMMAND 2u
@@ -534,80 +534,75 @@ uint32_t cleat_provider_abi_version(void);
  */
 cleat_provider *cleat_provider_open_transport(const cleat_connection_desc *desc, const cleat_provider_transport *transport);
 /*
- * Transport state as UTF-8 JSON, no NUL:
+ * The connection's state as UTF-8 JSON, no NUL:
  * {"kind","connected","error","warning","retrying"}. error says why the
  * transport is down (for a command, its last stderr line once it exits);
  * warning is the daemon's output-admission warning, kept out of rendered
- * content; retrying is false once a command transport has failed. NULL
- * buffer queries the size. False for non-daemon providers.
+ * content; retrying is false once a command transport has failed. A provider
+ * that runs its sessions in this process is of kind in_process and connected.
+ * NULL buffer queries the size.
  */
 bool cleat_provider_transport_state_json(const cleat_provider *provider, uint8_t *buffer, size_t capacity, size_t *out_len);
 /*
- * The transport state as fields: connected, retrying, and the error and
- * warning texts copied into the caller's buffers. False for non-daemon
- * providers or a state->size too small for this ABI.
+ * The connection's state as fields: connected, retrying, and the error and
+ * warning texts copied into the caller's buffers. False for a state->size too
+ * small for this ABI.
  */
 bool cleat_provider_transport_state(const cleat_provider *provider, cleat_transport_state *state);
 /*
  * Registers an edge-triggered provider wake callback. The callback is a
  * scheduling nudge, not a rendering callback: it may be invoked synchronously
- * from the Cleat call that dirtied a session, and future backends may invoke it
- * from provider-owned IO threads. Keep it non-blocking and bounce to the
+ * from the Cleat call that dirtied a session, or from a provider-owned thread. Keep it non-blocking and bounce to the
  * session-owner/UI thread before calling session APIs.
  */
 void cleat_provider_set_wake_callback(cleat_provider *provider, cleat_wake_fn *wake, void *user_data);
 void cleat_provider_close(cleat_provider *provider);
 
 /*
- * Daemon directory subscription (Workspace Inventory feed). The generation
+ * Directory subscription (Workspace Inventory feed). The generation
  * counter starts at 0 before the first snapshot and bumps on every snapshot or
  * delta (including retags); poll it and re-read the directory on change. Only
  * one directory may be live per provider; release before requesting again.
- * Entries are sorted by session id. Always 0/false for non-daemon providers.
+ * Entries are sorted by session id.
  */
 uint64_t cleat_provider_directory_generation(const cleat_provider *provider);
 bool cleat_provider_directory_snapshot(cleat_provider *provider, cleat_directory *out);
 void cleat_provider_directory_release(cleat_provider *provider, cleat_directory *directory);
 
 /*
- * Attach to a daemon's session. If the session does not exist the daemon
- * closes the channel and the session reports CLEAT_SESSION_CLOSED. NULL for a
- * provider with no daemon.
+ * Attach to a session of the provider's host. If the session does not exist
+ * the host closes the channel and the session reports CLEAT_SESSION_CLOSED.
  */
 cleat_session *cleat_session_attach(cleat_provider *provider, const cleat_attach_desc *desc);
 void cleat_session_destroy(cleat_session *session);
 /*
- * Daemon session id for attach-by-id and directory correlation (borrows from
- * the session; valid until destroy). False for non-daemon sessions.
+ * Session id for attach-by-id and directory correlation (borrows from the
+ * session; valid until destroy).
  */
 bool cleat_session_id(const cleat_session *session, cleat_str *out);
 /*
- * Transport state (CLEAT_SESSION_*). In-process sessions are always
- * STREAMING. Daemon sessions report CONNECTING until the first render packet,
- * DISCONNECTED while the connection is down (it reconnects with backoff and
- * recovers on its own), and CLOSED once the daemon reported the session gone.
+ * Stream state (CLEAT_SESSION_*): CONNECTING until the first render packet,
+ * DISCONNECTED while the connection to a daemon is down (it reconnects with
+ * backoff and recovers on its own), and CLOSED once the host reported the
+ * session gone, or that its VT has no screen to show.
  * Whether the program still runs is cleat_session_program_state.
  */
 uint32_t cleat_session_connection_state(const cleat_session *session);
 /*
  * Whether the session's program still runs (CLEAT_PROGRAM_*). EXITED writes
  * the exit status to exit_code when it is non-null; EXITED_STATUS_UNKNOWN
- * means the host saw the exit but not its status. Mock sessions simulate a
- * live program and always report RUNNING. In-process sessions report
- * their own child, and keep reporting STREAMING as their transport state.
- * Daemon sessions learn the exit from a notice just before they report
- * CLOSED; they are UNKNOWN while disconnected and when closed for another
- * reason or by a daemon that predates the notice. Once the program exited,
+ * means the host saw the exit but not its status. A daemon closes the session
+ * just after; one that this process runs stays STREAMING, with its history,
+ * until its handle is destroyed. UNKNOWN while disconnected, and when closed
+ * for another reason or by a daemon that predates the notice. Once the program exited,
  * resizes no longer change the session's screen: its last frame stays, and a
  * smaller client clips it. Additive export; no ABI version change.
  */
 uint32_t cleat_session_program_state(const cleat_session *session, int32_t *exit_code);
 /*
- * Granted attachment role (CLEAT_ROLE_*). In-process sessions are their own
- * controllers. Daemon sessions report UNKNOWN until the daemon's grant
+ * Granted attachment role (CLEAT_ROLE_*). UNKNOWN until the host's grant
  * arrives; the role can change later (another client may take control — the
- * wake callback fires on the change). Watcher input, resize, and viewport
- * commands are dropped daemon-side.
+ * wake callback fires on the change). Watcher input is refused.
  */
 uint32_t cleat_session_role(const cleat_session *session);
 /*
@@ -636,21 +631,12 @@ bool cleat_session_send_input_batch(cleat_session *session, const cleat_input_ev
 bool cleat_session_write_bytes(cleat_session *session, const uint8_t *bytes, size_t size);
 
 /*
- * Services provider/session progress and returns known dirty state. For the
- * in-process backend this currently pumps PTY output; cleat_session_dirty does
- * not. Call this from the session-owner thread.
+ * Returns known dirty state: whether a render update waits. Taking the update
+ * clears it. Call this from the session-owner thread.
  */
 cleat_dirty_state cleat_session_poll(cleat_session *session);
-/*
- * Returns already-known dirty state without pumping provider IO.
- */
+/* As cleat_session_poll. */
 cleat_dirty_state cleat_session_dirty(const cleat_session *session);
-/*
- * Marks the render_generation of a session this process runs as observed:
- * neither a snapshot nor a render update of one clears its dirty state by
- * itself. A daemon's session is observed by cleat_session_render_update.
- */
-bool cleat_session_mark_observed(cleat_session *session, uint64_t generation);
 /*
  * Reports VT-owned live scrollback state. This is not derived from session
  * recordings. Providers may report zero normal scrollback rows until the VT
@@ -705,9 +691,8 @@ bool cleat_session_image_resource_backing_error(const cleat_session *session, cl
 /*
  * Borrows image bytes for an image resource reported by
  * cleat_session_render_update. The callback is invoked synchronously and the
- * data pointer is valid only for the duration of that callback. In-process and
- * daemon sessions serve bytes for the requested image id and generation;
- * unavailable resources return false. The callback must not call back into
+ * data pointer is valid only for the duration of that callback. Unavailable
+ * resources return false. The callback must not call back into
  * this session.
  */
 bool cleat_session_with_image_resource_data(cleat_session *session,
@@ -718,7 +703,7 @@ bool cleat_session_with_image_resource_data(cleat_session *session,
 void cleat_session_release_render_update(cleat_session *session, cleat_render_update *update);
 
 /*
- * Views (daemon sessions, packet protocol 16). A session handle is one
+ * Views (packet protocol 16). A session handle is one
  * attachment to its session and keeps a default view, on which every
  * per-view cleat_session_* call above acts, unless it attached with
  * CLEAT_ROLE_NO_VIEW. Each cleat_view is another place
@@ -728,8 +713,8 @@ void cleat_session_release_render_update(cleat_session *session, cleat_render_up
  * attachments; take control on a view demotes every other controller view.
  * Clipboard effects reach the session handle once while any of its views
  * drives. Ending the session, fixed size, clipboard, transfer and adoption
- * stay on the session handle; adoption and transfer refuse while views are
- * open. Destroy views before their session; after the session is destroyed a
+ * stay on the session handle; adoption and transfer take the views along.
+ * Destroy views before their session; after the session is destroyed a
  * view reports CLOSED and its calls fail. Additive exports; no existing struct
  * layout or ABI version changes.
  */
@@ -744,8 +729,7 @@ typedef struct {
     uint32_t role;
 } cleat_view_desc;
 
-/* NULL for in-process and mock sessions, an invalid desc, or a closed
- * attachment. Against a daemon before views the view reports CLOSED with a
+/* NULL for an invalid desc or a closed attachment. Against a daemon before views the view reports CLOSED with a
  * reason (cleat_view_close_reason); the session's default view is unaffected. */
 cleat_view *cleat_session_open_view(cleat_session *session, const cleat_view_desc *desc);
 /* Close the session handle's default view; its per-view calls then fail and

@@ -336,14 +336,14 @@ uishell_row_cache_step_matches(Arena *arena, UIShell_RowCacheFixture *f, U64 exp
 }
 
 // Scrolls the fixture up one row as SCROLL_COPY does: every row keeps its
-// generation and moves up, and a new row (a copy of snapshot row 3) enters at
+// generation and moves up, and a new row (a copy of the source's row 3) enters at
 // the bottom with a new generation.
 internal void
-uishell_row_cache_scroll_one(UIShell_RowCacheFixture *f, cleat_cell *cells, U64 *gens, cleat_snapshot const *snapshot, U64 *next_gen)
+uishell_row_cache_scroll_one(UIShell_RowCacheFixture *f, UIShell_TerminalCell *cells, U64 *gens, UIShell_TerminalCellFeed const *source, U64 *next_gen)
 {
   U64 cols = f->feed.cols, rows = f->feed.rows;
   MemoryCopy(cells, cells + cols, sizeof(*cells)*cols*(rows - 1));
-  for(U64 c = 0; c < cols; c += 1) { cells[(rows - 1)*cols + c] = snapshot->cells[3*cols + c]; }
+  for(U64 c = 0; c < cols; c += 1) { cells[(rows - 1)*cols + c] = source->cells[3*cols + c]; }
   MemoryCopy(gens, gens + 1, sizeof(*gens)*(rows - 1));
   gens[rows - 1] = (*next_gen)++;
 }
@@ -366,14 +366,14 @@ uishell_check_terminal_row_cache(U32 *failures)
 
   // The glyph fixture: styles, wide and emoji cells, Powerline caps, cursors.
   U16 cols = 80, rows = 24;
-  cleat_snapshot snapshot = uishell_terminal_fixture_snapshot(scratch.arena, cols, rows);
+  UIShell_TerminalCellFeed fixture = uishell_terminal_fixture_feed(scratch.arena, cols, rows);
   U64 cell_count = (U64)cols*rows;
-  cleat_cell *cells = push_array(scratch.arena, cleat_cell, cell_count);
-  MemoryCopy(cells, snapshot.cells, sizeof(*cells)*cell_count);
+  UIShell_TerminalCell *cells = push_array(scratch.arena, UIShell_TerminalCell, cell_count);
+  MemoryCopy(cells, fixture.cells, sizeof(*cells)*cell_count);
   U64 *gens = push_array(scratch.arena, U64, rows);
   U64 next_gen = 1;
   for(U64 r = 0; r < rows; r += 1) { gens[r] = next_gen++; }
-  f.feed = uishell_terminal_cell_feed_from_cleat_snapshot(&snapshot);
+  f.feed = fixture;
   f.feed.cells = cells;
   f.feed.row_generations = gens;
   f.cursors = uishell_terminal_fixture_cursor_array(scratch.arena, cols, rows);
@@ -396,7 +396,7 @@ uishell_check_terminal_row_cache(U32 *failures)
   // One row's cells replaced.
   for(U64 c = 0; c < cols; c += 1)
   {
-    cleat_cell *cell = &cells[7*(U64)cols + c];
+    UIShell_TerminalCell *cell = &cells[7*(U64)cols + c];
     cell->fg = (cleat_rgb){250, 120, 40};
     cell->flags ^= CLEAT_CELL_FLAG_UNDERLINE;
   }
@@ -407,7 +407,7 @@ uishell_check_terminal_row_cache(U32 *failures)
   // Cursors stay out of it (they'd damage the rows they sit on).
   f.cursors.count = 0;
   uishell_row_cache_step_matches(scratch.arena, &f, 3, 0, "cursors hidden", failures);
-  uishell_row_cache_scroll_one(&f, cells, gens, &snapshot, &next_gen);
+  uishell_row_cache_scroll_one(&f, cells, gens, &fixture, &next_gen);
   uishell_row_cache_step_matches(scratch.arena, &f, 1, rows - 1, "scrolled one row", failures);
 
   // A cursor that stays on screen row 10 while the rows scroll under it: the
@@ -417,7 +417,7 @@ uishell_check_terminal_row_cache(U32 *failures)
   f.cursors.v[0].row = 10;
   f.cursors.v[0].visible = 1;
   uishell_row_cache_step_matches(scratch.arena, &f, 1, 0, "cursor shown on row 10", failures);
-  uishell_row_cache_scroll_one(&f, cells, gens, &snapshot, &next_gen);
+  uishell_row_cache_scroll_one(&f, cells, gens, &fixture, &next_gen);
   uishell_row_cache_step_matches(scratch.arena, &f, 3, rows - 3, "scrolled under the cursor", failures);
   f.cursors.count = 0;
   uishell_row_cache_step_matches(scratch.arena, &f, 1, 0, "cursor hidden again", failures);
@@ -475,7 +475,7 @@ uishell_check_terminal_row_cache(U32 *failures)
   f.style_key = 4;
   uishell_row_cache_step_matches(scratch.arena, &f, rows - 4, 0, "fractional cell height", failures);
   uishell_row_cache_step_matches(scratch.arena, &f, 0, 0, "fractional cell height, unchanged", failures);
-  uishell_row_cache_scroll_one(&f, cells, gens, &snapshot, &next_gen);
+  uishell_row_cache_scroll_one(&f, cells, gens, &fixture, &next_gen);
   uishell_row_cache_step_matches(scratch.arena, &f, rows - 4, 0, "scrolled, fractional cell height", failures);
 
   uishell_terminal_row_cache_release(&f.rows);

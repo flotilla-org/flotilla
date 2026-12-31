@@ -67,7 +67,10 @@ own session without killing siblings; the PTY fd survives in-process).
 **Embedded** (hosting):
 A host running inside the client's own process (e.g. uishell), which may hold many
 sessions. Lowest latency; a session ends with the client unless recovered from its
-recording.
+recording. The client reaches it as it does a daemon, with the same messages, but
+handed over in memory rather than encoded: there is one way to use a session.
+Where a session's bytes come from is replaceable: a system PTY, or a program built
+into the app on a device that allows no other.
 
 **Daemon** (hosting):
 A standalone host process — an embedded host minus the UI, reachable over a socket.

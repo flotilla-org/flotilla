@@ -98,9 +98,10 @@ impl<K: Copy + Ord> AttachmentControl<K> {
     }
 
     /// Use the oldest connected driver's cell units for the one PTY's pixel
-    /// geometry. Input from other clients is converted into these units.
+    /// geometry, once it has told them. Input from other clients is converted
+    /// into these units.
     pub fn application_cell_size(&self) -> Option<(u32, u32)> {
-        self.controllers().next().map(|key| self.cell_size(key))
+        self.attachments.values().find(|a| a.driving)?.cell_size
     }
 
     /// None means keep the last PTY size. Watcher sizes are retained for a

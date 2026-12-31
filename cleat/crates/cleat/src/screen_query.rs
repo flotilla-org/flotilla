@@ -170,7 +170,7 @@ mod tests {
                             ops: vec![TerminalRenderUpdateOp {
                                 rows: vec![TerminalRenderRow {
                                     row,
-                                    cells: vec![TerminalRenderCell::default(); usize::from(width)],
+                                    cells: vec![TerminalRenderCell::default(); usize::from(width)].into(),
                                     ..Default::default()
                                 }],
                                 ..Default::default()

@@ -2,39 +2,39 @@
 //! and the sessions on them, runs terminals itself, and moves sessions between
 //! the two (`include/cleat_host.h`). It adds these to the client's handles
 //! ([`cleat_client::ffi`]), which do the rest.
-use std::{path::PathBuf, ptr};
+use std::{path::PathBuf, ptr, sync::Arc, time::Duration};
 
 use cleat_client::connection::Connection;
 pub use cleat_client::ffi::*;
 use cleat_protocol::{
-    provider::{ProviderFeatures, TerminalGeometry, TerminalSnapshot},
+    provider::TerminalGeometry,
     vt::{Rgb, TerminalColors, VtEngineKind},
 };
 
 use crate::{
     daemon_connection::RuntimeDaemon,
+    host::actor::SessionActor,
     proxy_command::ProxyTarget,
-    runtime::{ChildEnvironmentPolicy, RuntimeLayout, TerminalSize},
+    runtime::{validate_program, ChildEnvironmentPolicy, RuntimeLayout, TerminalSize},
     server::SessionService,
-    session::{ensure_session_started, SessionStartOptions},
+    session::{ensure_session_started, in_app::InAppHost, SessionStartOptions},
+    session_runtime::SessionRuntime,
     vt,
 };
 
-mod in_process;
-mod mock;
 mod transfer;
 
-use in_process::InProcessSession;
-use mock::MockSession;
 use transfer::Transfer;
 pub use transfer::{cleat_session_adopt, cleat_session_hosting, cleat_session_transfer, cleat_session_transfer_error};
 
-pub const CLEAT_PROVIDER_BACKEND_MOCK: u32 = 0;
 pub const CLEAT_PROVIDER_BACKEND_IN_PROCESS: u32 = 1;
 pub const CLEAT_PROVIDER_BACKEND_DAEMON: u32 = 2;
 pub const CLEAT_PROVIDER_VT_DEFAULT: u32 = 0;
 pub const CLEAT_PROVIDER_VT_PASSTHROUGH: u32 = 1;
 pub const CLEAT_PROVIDER_VT_GHOSTTY: u32 = 2;
+
+/// How long to wait for the first frame of a session that this process runs.
+const FIRST_FRAME: Duration = Duration::from_secs(5);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -94,11 +94,10 @@ pub struct CleatSessionDesc {
     pub colors: *const CleatSessionColors,
     pub tags: *const CleatStr,
     pub tag_count: usize,
-    /// Requested attachment role for daemon sessions: CLEAT_ROLE_UNKNOWN /
-    /// CLEAT_ROLE_CONTROLLER request control (the daemon may grant watcher if
+    /// Requested attachment role: CLEAT_ROLE_UNKNOWN /
+    /// CLEAT_ROLE_CONTROLLER request control (the host may grant watcher if
     /// another controller holds exclusive control); CLEAT_ROLE_WATCHER attaches
-    /// read-only; CLEAT_ROLE_NO_VIEW attaches with no default view. Ignored by
-    /// other backends.
+    /// read-only; CLEAT_ROLE_NO_VIEW attaches with no default view.
     pub role: u32,
     /// UTF-8 name used in seat status and watcher banners.
     pub attachment_name: *const u8,
@@ -123,154 +122,69 @@ pub struct CleatSessionColors {
     pub cursor: CleatRgb,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CleatCell {
-    pub graphemes: *const u32,
-    pub grapheme_count: usize,
-    pub fg: CleatRgb,
-    pub bg: CleatRgb,
-    pub flags: u32,
-    pub width: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CleatSnapshot {
-    pub cols: u16,
-    pub rows: u16,
-    pub geometry: CleatTerminalGeometry,
-    pub viewport_kind: u32,
-    pub scrollback_offset_rows: u64,
-    pub scrollbar: CleatTerminalScrollbarState,
-    pub terminal_modes: CleatTerminalModeState,
-    pub render_generation: u64,
-    pub cells: *const CleatCell,
-    pub cell_count: usize,
-    pub dirty_rows: *const u16,
-    pub dirty_row_count: usize,
-    pub cursor: CleatCursor,
-    pub dirty: CleatDirtyState,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CleatViewportRequest {
-    pub kind: u32,
-    pub scrollback_offset_rows: u64,
-}
-
 /// What hosting keeps with a provider.
 struct Host {
-    backend: HostBackend,
     runtime_root: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum HostBackend {
-    Mock,
-    InProcess,
-    Daemon,
 }
 
 /// What hosting keeps with a session.
 #[derive(Default)]
 struct Hosting {
+    /// The session's program, if this process runs it for the handle.
+    program: Option<InAppProgram>,
     transfer: Transfer,
     end_error: String,
-    last_snapshot: Option<Box<OwnedSnapshot>>,
 }
 
-struct OwnedSnapshot {
-    snapshot: CleatSnapshot,
-    cells: Vec<CleatCell>,
-    dirty_rows: Vec<u16>,
-    _graphemes: Vec<Vec<u32>>,
-    virtual_placements: Vec<CleatVirtualPlacement>,
+/// A session that an in-app host runs, until this is dropped.
+struct InAppProgram {
+    connection: Arc<Connection>,
+    id: String,
 }
 
-impl OwnedSnapshot {
-    fn from_snapshot(snapshot: TerminalSnapshot) -> Box<Self> {
-        let graphemes: Vec<Vec<u32>> = snapshot.cells.iter().map(|cell| cell.graphemes.clone()).collect();
-        let cells: Vec<CleatCell> = snapshot
-            .cells
-            .iter()
-            .zip(graphemes.iter())
-            .map(|(cell, graphemes)| CleatCell {
-                graphemes: graphemes.as_ptr(),
-                grapheme_count: graphemes.len(),
-                fg: CleatRgb { r: cell.fg.r, g: cell.fg.g, b: cell.fg.b },
-                bg: CleatRgb { r: cell.bg.r, g: cell.bg.g, b: cell.bg.b },
-                flags: cell.flags.bits(),
-                width: cell_width_tag(cell.width),
-            })
-            .collect();
-        let mut owned = Box::new(Self {
-            snapshot: CleatSnapshot {
-                cols: snapshot.cols,
-                rows: snapshot.rows,
-                geometry: snapshot.geometry.into(),
-                viewport_kind: viewport_kind_to_ffi(snapshot.viewport_kind),
-                scrollback_offset_rows: snapshot.scrollback_offset_rows,
-                scrollbar: scrollbar_to_ffi(snapshot.scrollbar),
-                terminal_modes: terminal_modes_to_ffi(snapshot.terminal_modes),
-                render_generation: snapshot.render_generation,
-                cells: ptr::null(),
-                cell_count: cells.len(),
-                dirty_rows: ptr::null(),
-                dirty_row_count: snapshot.dirty_rows.len(),
-                cursor: cursor_to_ffi(snapshot.cursor),
-                dirty: snapshot.dirty.into(),
-            },
-            cells,
-            dirty_rows: snapshot.dirty_rows,
-            virtual_placements: snapshot.virtual_placements.iter().map(virtual_placement_to_ffi).collect(),
-            _graphemes: graphemes,
-        });
-        owned.snapshot.cells = owned.cells.as_ptr();
-        owned.snapshot.dirty_rows = if owned.dirty_rows.is_empty() { ptr::null() } else { owned.dirty_rows.as_ptr() };
-        owned
+impl InAppProgram {
+    fn host(&self) -> Result<&InAppHost, String> {
+        self.connection.joined().ok_or_else(|| "session is not in-process".into())
+    }
+}
+
+impl Drop for InAppProgram {
+    fn drop(&mut self) {
+        let id = self.id.clone();
+        // A host that has stopped has no sessions.
+        let _ = self.host().and_then(|host| host.run(move |sessions| sessions.remove(&id, &format!("session {id} was closed"), None)));
     }
 }
 
 /// # Safety
 ///
-/// `desc` may be null. When non-null, it must point to a valid `CleatProviderDesc`.
+/// `desc` must be null, which opens nothing, or point to a valid
+/// `CleatProviderDesc`.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_provider_open(desc: *const CleatProviderDesc) -> *mut CleatProvider {
-    let requested = unsafe { desc.as_ref() }.copied().unwrap_or(CleatProviderDesc {
-        abi_version: CLEAT_PROVIDER_ABI_VERSION,
-        requested_features: ProviderFeatures::CELL_SNAPSHOTS.bits(),
-        backend: CLEAT_PROVIDER_BACKEND_MOCK,
-        runtime_root: ptr::null(),
-        runtime_root_len: 0,
-        daemon_name: ptr::null(),
-        daemon_name_len: 0,
-        directory_selectors: ptr::null(),
-        directory_selector_count: 0,
-    });
-    open_provider(requested).map_or(ptr::null_mut(), |provider| Box::into_raw(Box::new(provider)))
+    let provider = unsafe { desc.as_ref() }.and_then(|desc| open_provider(*desc));
+    provider.map_or(ptr::null_mut(), |provider| Box::into_raw(Box::new(provider)))
 }
 
 fn open_provider(requested: CleatProviderDesc) -> Option<CleatProvider> {
     if requested.abi_version != CLEAT_PROVIDER_ABI_VERSION {
         return None;
     }
-    let backend = match requested.backend {
-        CLEAT_PROVIDER_BACKEND_MOCK => HostBackend::Mock,
-        CLEAT_PROVIDER_BACKEND_IN_PROCESS => HostBackend::InProcess,
-        CLEAT_PROVIDER_BACKEND_DAEMON => HostBackend::Daemon,
-        _ => return None,
-    };
     let runtime_root = match unsafe { read_optional_utf8(requested.runtime_root, requested.runtime_root_len) }.ok()? {
         Some(path) => PathBuf::from(path),
         None => RuntimeLayout::discover().ok()?.root().to_path_buf(),
     };
     let daemon_name = unsafe { read_optional_utf8(requested.daemon_name, requested.daemon_name_len) }.ok()?;
     let selectors = unsafe { read_strings(requested.directory_selectors, requested.directory_selector_count) }.ok()?;
-    let host = Box::new(Host { backend, runtime_root: runtime_root.clone() });
-    if backend != HostBackend::Daemon {
-        return Some(CleatProvider::new(None, Wake::default(), Some(host)));
+    let host = Box::new(Host { runtime_root: runtime_root.clone() });
+    match requested.backend {
+        CLEAT_PROVIDER_BACKEND_IN_PROCESS => {
+            let wake = Wake::default();
+            let layout = RuntimeLayout::new(runtime_root.join(".embedded"));
+            return Some(CleatProvider::new(InAppHost::open(layout, selectors, &wake), wake, Some(host)));
+        }
+        CLEAT_PROVIDER_BACKEND_DAEMON => {}
+        _ => return None,
     }
     let mut layout = RuntimeLayout::new(runtime_root);
     if let Some(name) = daemon_name {
@@ -281,7 +195,7 @@ fn open_provider(requested: CleatProviderDesc) -> Option<CleatProvider> {
 
 /// The layout a connection's daemon runs under, if this process manages it.
 fn managed_layout(connection: &Connection) -> Option<&RuntimeLayout> {
-    (connection.opener() as &dyn std::any::Any).downcast_ref::<RuntimeDaemon>().map(|daemon| &daemon.0)
+    connection.opener::<RuntimeDaemon>().map(|daemon| &daemon.0)
 }
 
 fn proxy_target_from_ffi(target: &CleatProxyTarget) -> Option<ProxyTarget> {
@@ -355,19 +269,11 @@ pub unsafe extern "C" fn cleat_session_create(provider: *mut CleatProvider, desc
 
 fn create_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Result<CleatSession, String> {
     let host = provider.host::<Host>().ok_or("sessions cannot be created over a remote transport; create them on the daemon's host")?;
-    let identity = unsafe { attachment_identity(&attach_desc(desc, "")) }?;
-    let (cols, rows) = (desc.cols.max(1), desc.rows.max(1));
-    let geometry = TerminalGeometry::from_cell_size(cols, rows, desc.cell_width_px, desc.cell_height_px);
-    let wake = provider.wake().clone();
-    let mut session = match host.backend {
-        HostBackend::Mock => CleatSession::hosted(Box::new(MockSession::new(cols, rows, wake.clone())), geometry, wake),
-        HostBackend::InProcess => {
-            let hosted = InProcessSession::spawn(&host.runtime_root, desc, geometry, &wake)?;
-            CleatSession::hosted(Box::new(hosted), geometry, wake)
-        }
-        HostBackend::Daemon => create_daemon_session(provider, desc)?,
+    let mut session = match provider.connection().joined::<InAppHost>() {
+        Some(in_app) => create_in_app_session(provider, in_app, desc)?,
+        None => create_daemon_session(provider, desc)?,
     };
-    session.host::<Hosting>().transfer = Transfer::new(host.runtime_root.clone(), identity);
+    session.host::<Hosting>().transfer = Transfer::new(host.runtime_root.clone());
     Ok(session)
 }
 
@@ -415,9 +321,45 @@ impl Program {
     }
 }
 
+/// Start a session in this process and attach to it.
+fn create_in_app_session(provider: &CleatProvider, host: &InAppHost, desc: CleatSessionDesc) -> Result<CleatSession, String> {
+    let program = Program::read(desc)?;
+    let (vt_engine, colors) = (program.vt_engine, program.colors);
+    vt::ensure_available(vt_engine)?;
+    validate_program(program.command.as_deref(), program.argv.as_deref())?;
+    let layout = host.run(|sessions| sessions.layout().clone())?;
+    let mut metadata = layout.create_session(program.id, vt_engine, program.cwd, program.command)?;
+    metadata.argv = program.argv;
+    metadata.record = desc.record;
+    metadata.colors = colors;
+    metadata.tags = program.tags;
+    let (cols, rows) = (desc.cols.max(1), desc.rows.max(1));
+    metadata.initial_size = TerminalSize { cols, rows };
+    let session_dir = layout.session_dir(&metadata.id);
+    let epoch = crate::runtime::hosting_epoch(&session_dir)?;
+    let cell_size = geometry_cell_size_to_backend(TerminalGeometry::from_cell_size(cols, rows, desc.cell_width_px, desc.cell_height_px));
+    let started = metadata.clone();
+    let actor = SessionActor::spawn(rows, host.wake(), move || {
+        let mut vt_engine = vt::make_vt_engine_with_colors(vt_engine, cols, rows, colors)?;
+        vt_engine.set_cell_size(cell_size.0, cell_size.1)?;
+        let mut runtime = SessionRuntime::spawn(session_dir, &started, vt_engine)?;
+        runtime.resize(cols, rows)?;
+        Ok(runtime)
+    })
+    .map_err(|err| err.replace("session actor", "in-process session actor"))?;
+    let id = metadata.id.clone();
+    host.run(move |sessions| sessions.insert(metadata, actor, epoch, cell_size))??;
+    let program = InAppProgram { connection: Arc::clone(provider.connection()), id };
+    let mut session = unsafe { CleatSession::attach(provider, &attach_desc(desc, &program.id)) }?;
+    session.host::<Hosting>().program = Some(program);
+    // What the caller does next then finds the role it was granted.
+    session.attached().wait_until_open(FIRST_FRAME);
+    Ok(session)
+}
+
 /// Start a session on the provider's daemon and attach to it.
 fn create_daemon_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Result<CleatSession, String> {
-    let layout = provider.connection().and_then(|connection| managed_layout(connection)).ok_or("provider has no daemon connection")?;
+    let layout = managed_layout(provider.connection()).ok_or("provider has no daemon connection")?;
     let program = Program::read(desc)?;
     let metadata = ensure_session_started(
         layout,
@@ -466,8 +408,8 @@ fn rgb_from_ffi(rgb: CleatRgb) -> Rgb {
 }
 
 /// Request whole-tree termination without destroying the handle or recording.
-/// Only controller handles may end sessions. In-process and mock backends are
-/// unsupported; errors are available through `cleat_session_end_error`.
+/// Only controller handles may end sessions; errors are available through
+/// `cleat_session_end_error`.
 /// # Safety
 /// `session` must be live and exclusively owned for the duration of this call.
 #[no_mangle]
@@ -487,13 +429,13 @@ fn end_session(session: &mut CleatSession, role: u32) -> Result<(), String> {
         let role = if role == CLEAT_ROLE_WATCHER { "watcher" } else { "unknown" };
         return Err(format!("session role {role} cannot end a session; controller role required"));
     }
-    let Some(attached) = session.attached() else {
-        let kind = if session.hosted_as::<MockSession>().is_some() { "mock" } else { "in-process" };
-        return Err(format!("ending {kind} sessions is unsupported"));
-    };
-    let layout = managed_layout(attached.connection())
-        .ok_or("ending sessions over a remote transport is unsupported; end them on the daemon's host")?;
-    SessionService::new(layout.clone()).request_end(attached.id())
+    let (id, connection) = (session.attached().id().to_owned(), session.attached().connection());
+    if let Some(host) = connection.joined::<InAppHost>() {
+        return host.run(move |sessions| sessions.end(&id))?;
+    }
+    let layout =
+        managed_layout(&connection).ok_or("ending sessions over a remote transport is unsupported; end them on the daemon's host")?;
+    SessionService::new(layout.clone()).request_end(&id)
 }
 
 /// Error from the last end attempt, empty after success.
@@ -507,102 +449,6 @@ pub unsafe extern "C" fn cleat_session_end_error(session: *const CleatSession, o
     };
     *out = str_to_ffi(session.host_ref::<Hosting>().map_or("", |hosting| &hosting.end_error));
     true
-}
-
-/// Always returns false for daemon-backed sessions: they are fed by render
-/// updates rather than snapshots, and no full-grid state is held client-side.
-/// Use `cleat_session_render_update` instead; the first update after a channel
-/// opens is full-dirty and carries the complete grid.
-///
-/// A snapshot reads current state even inside a synchronized-output batch
-/// (mode 2026); hosts that present frames should use render updates, which
-/// withhold intermediate state until the batch completes.
-///
-/// # Safety
-///
-/// `session` must be a valid session pointer. `out` must point to writable
-/// storage for a `CleatSnapshot`. Only one snapshot may be live per session;
-/// callers must release the previous snapshot before requesting another one.
-#[no_mangle]
-pub unsafe extern "C" fn cleat_session_snapshot(session: *mut CleatSession, out: *mut CleatSnapshot) -> bool {
-    let (Some(session), Some(out)) = (unsafe { session.as_mut() }, unsafe { out.as_mut() }) else {
-        return false;
-    };
-    if session.host::<Hosting>().last_snapshot.is_some() {
-        return false;
-    }
-    let snapshot = if let Some(mock) = session.hosted_as::<MockSession>() {
-        Some(mock.snapshot())
-    } else {
-        session.hosted_as::<InProcessSession>().and_then(|session| session.snapshot())
-    };
-    let Some(mut snapshot) = snapshot else {
-        return false;
-    };
-    snapshot.geometry = session.geometry();
-    let owned = OwnedSnapshot::from_snapshot(snapshot);
-    *out = owned.snapshot;
-    session.host::<Hosting>().last_snapshot = Some(owned);
-    true
-}
-
-/// Borrow the declarations belonging to the outstanding snapshot.
-/// # Safety
-/// `session` must be a valid session pointer; `count` must be writable.
-/// The result is valid until that snapshot is released or the session destroyed.
-#[no_mangle]
-pub unsafe extern "C" fn cleat_session_snapshot_virtual_placements(
-    session: *mut CleatSession,
-    count: *mut usize,
-) -> *const CleatVirtualPlacement {
-    let Some(count) = (unsafe { count.as_mut() }) else {
-        return ptr::null();
-    };
-    *count = 0;
-    let Some(owned) = (unsafe { session.as_ref() }).and_then(|session| session.host_ref::<Hosting>()?.last_snapshot.as_ref()) else {
-        return ptr::null();
-    };
-    *count = owned.virtual_placements.len();
-    if *count == 0 {
-        ptr::null()
-    } else {
-        owned.virtual_placements.as_ptr()
-    }
-}
-
-/// # Safety
-///
-/// `session` must be a valid session pointer. `request`, when non-null, must
-/// point to a valid `CleatViewportRequest`. `out` must point to writable
-/// storage for a `CleatSnapshot`.
-#[no_mangle]
-pub unsafe extern "C" fn cleat_session_viewport_snapshot(
-    session: *mut CleatSession,
-    request: *const CleatViewportRequest,
-    out: *mut CleatSnapshot,
-) -> bool {
-    let request = unsafe { request.as_ref() }
-        .copied()
-        .unwrap_or(CleatViewportRequest { kind: CLEAT_VIEWPORT_LIVE_NORMAL, scrollback_offset_rows: 0 });
-    if !matches!(request.kind, 0 | CLEAT_VIEWPORT_LIVE_NORMAL) || request.scrollback_offset_rows != 0 {
-        return false;
-    }
-    unsafe { cleat_session_snapshot(session, out) }
-}
-
-/// # Safety
-///
-/// `session` must be a valid session pointer. `snapshot` may be null; when
-/// non-null, it must point to a `CleatSnapshot` previously filled by
-/// `cleat_session_snapshot` for this session.
-#[no_mangle]
-pub unsafe extern "C" fn cleat_session_release_snapshot(session: *mut CleatSession, snapshot: *mut CleatSnapshot) {
-    if let Some(session) = unsafe { session.as_mut() } {
-        session.host::<Hosting>().last_snapshot = None;
-    }
-    if let Some(snapshot) = unsafe { snapshot.as_mut() } {
-        *snapshot = CleatSnapshot::default();
-    }
 }
 
 #[cfg(test)]
