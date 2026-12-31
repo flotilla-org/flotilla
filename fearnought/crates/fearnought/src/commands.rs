@@ -520,8 +520,10 @@ fn found(target: Option<&str>, all: bool) -> Result<Vec<Listed>, String> {
 }
 
 fn open_screen(args: Open) -> Done {
-    let titled =
-        |crew: &Crew| [&crew.convoy, &crew.role].into_iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+    let titled = |crew: &Crew| {
+        let convoy = if crew.name.is_empty() { &crew.convoy } else { &crew.name };
+        [convoy, &crew.role].into_iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+    };
     let source = match args.target {
         Some(target) => {
             let Conversation { endpoint, thread, crew } = Target { target, thread: args.thread, json: false }.conversation()?;

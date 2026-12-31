@@ -133,7 +133,9 @@ impl Canvas<'_> {
                 let (x, y) = (self.area.x + at as u16, self.area.y + row as u16);
                 let style = style(i);
                 if g == "\t" {
-                    (0..wide as u16).for_each(|d| drop(self.buffer[(x + d, y)].set_symbol(" ").set_style(style)));
+                    for x in x..x + wide as u16 {
+                        self.buffer[(x, y)].set_symbol(" ").set_style(style);
+                    }
                 } else {
                     self.buffer.set_stringn(x, y, g, wide, style);
                 }

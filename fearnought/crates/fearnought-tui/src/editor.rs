@@ -86,12 +86,17 @@ impl Editor {
         if self.laid.as_ref().is_none_or(|(at, _)| *at != width) {
             self.laid = Some((width, rows(&self.text, width, Wrap::Words)));
         }
+        self.laid()
+    }
+
+    /// The rows as last laid out.
+    pub fn laid(&self) -> &[Range<usize>] {
         self.laid.as_ref().map_or(&[], |(_, rows)| rows)
     }
 
     /// The cursor's row and column, at the width last laid out for.
     pub fn caret(&self) -> (usize, usize) {
-        self.laid.as_ref().map_or((0, 0), |(_, rows)| caret(&self.text, rows, self.cursor))
+        caret(&self.text, self.laid(), self.cursor)
     }
 
     fn go(&mut self, to: usize) {
@@ -102,9 +107,8 @@ impl Editor {
         self.rows(self.laid.as_ref().map_or(80, |(width, _)| *width));
         let (row, column) = self.caret();
         let goal = self.goal.unwrap_or(column);
-        let rows = self.laid.as_ref().map_or(&[][..], |(_, rows)| rows);
         let to = if down { row + 1 } else { row.wrapping_sub(1) };
-        let byte = match rows.get(to) {
+        let byte = match self.laid().get(to) {
             Some(range) => byte_at(&self.text, range, goal),
             None if down => self.text.len(),
             None => 0,

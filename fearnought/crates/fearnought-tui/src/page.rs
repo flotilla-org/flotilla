@@ -508,7 +508,9 @@ fn draw_table(
             let mut at = left;
             for (column, wide) in widths.iter().enumerate() {
                 if column > 0 {
-                    (row..row + height).for_each(|row| drop(canvas.text(row, at - 2, "│", DIM)));
+                    for row in row..row + height {
+                        canvas.text(row, at - 2, "│", DIM);
+                    }
                 }
                 for (down, range) in cells.get(column).into_iter().flatten().enumerate() {
                     let (mut styles, marks) = spans(doc, view, id, range.clone());

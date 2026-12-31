@@ -44,7 +44,7 @@ impl InTerminal {
         let mut size = winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: openpty fills in the two descriptors, which these files own.
         let (master, terminal) = unsafe {
-            assert_eq!(openpty(&mut master, &mut slave, null_mut(), null_mut(), &mut size), 0);
+            assert_eq!(openpty(&mut master, &mut slave, null_mut(), null_mut(), &raw mut size), 0);
             (File::from_raw_fd(master), File::from_raw_fd(slave))
         };
         let before = modes(&terminal);

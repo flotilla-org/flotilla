@@ -10,7 +10,7 @@ use std::thread;
 use crossterm::cursor::Show;
 use crossterm::event::{
     read, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::style::Print;
@@ -113,7 +113,12 @@ fn listen(came: Sender<Came>) -> io::Result<()> {
         });
     }
     thread::spawn(move || loop {
-        let next = read().map_or(Came::Closed, Came::Event);
+        let next = match read() {
+            // The pointer moves far more often than anything here is drawn for.
+            Ok(Event::Mouse(mouse)) if !matches!(mouse.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) => continue,
+            Ok(event) => Came::Event(event),
+            Err(_) => Came::Closed,
+        };
         let closed = matches!(next, Came::Closed);
         if came.send(next).is_err() || closed {
             return;

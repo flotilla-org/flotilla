@@ -347,6 +347,30 @@ fn a_server_lost_and_back_leaves_the_reader_where_they_were() {
 }
 
 #[test]
+fn a_server_lost_and_back_leaves_what_was_opened_and_half_answered() {
+    let mut served = Served::start(&[test_feeder("--thread t1 --prompt show --prompt form")], &[]);
+    let mut viewer = Viewer::open(&served, 80, 60);
+    viewer.shows("What shall it be?");
+    viewer.key(KeyCode::BackTab);
+    while viewer.row("▌▸ Edit src/parser.rs").is_none() {
+        viewer.key(KeyCode::Up);
+    }
+    viewer.key(KeyCode::Enter);
+    viewer.key(KeyCode::Tab);
+    viewer.key(KeyCode::Tab);
+    // Past the approval's three buttons, and red and green.
+    (0..5).for_each(|_| viewer.key(KeyCode::Down));
+    viewer.key(KeyCode::Char(' '));
+    let before = viewer.draw();
+    assert!(before.contains("start + len;") && before.contains("(•) blue"), "{before}");
+    served.kill();
+    viewer.shows("lost its server");
+    served.restart();
+    let after = viewer.until("it all again", |shown| shown.contains("waiting for an answer") && shown.contains("(•) blue"));
+    assert!(after.contains("start + len;"), "{after}");
+}
+
+#[test]
 fn wide_text_a_large_paste_and_resizes_while_it_streams_draw_as_if_drawn_afresh() {
     let served = served("--thread t1");
     let mut viewer = Viewer::open(&served, 60, 24);

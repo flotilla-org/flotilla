@@ -1,7 +1,7 @@
 //! A scripted feeder for the server's tests, and the smallest example of the
 //! interface (docs/feeders.md). Synthetic content only: the repo is public.
 //!
-//! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
+//! fearnought-test-feeder [--thread ID]... [--history TURNS] [--prompt TEXT]... [--watch-only]
 //!   [--title-env VAR] [--ignore-term] [--start-after MS] [--no-withdraw]
 //!   [--resume] [--undeclared] [--with-child ADDRESS]
 //!
@@ -359,12 +359,14 @@ fn title(thread: &str, env: Option<&str>) -> String {
 fn main() {
     let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
     let (mut start_after, mut withdraw, mut undeclared) = (0, true, false);
-    let mut with_child = None;
+    let (mut with_child, mut prompts) = (None, vec![]);
     let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--thread" => threads.extend(args.next()),
             "--history" => history = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+            // Taken as it starts, so that it comes to the same again.
+            "--prompt" => prompts.extend(args.next()),
             "--watch-only" => watch_only = true,
             // Titles the threads with this variable's value, to show what the feeder inherited.
             "--title-env" => title_env = args.next(),
@@ -436,6 +438,9 @@ fn main() {
         status(thread, "idle");
     }
     let mut feeder = Feeder { runs: 0, waiting: HashSet::new(), hanging: HashMap::new(), queued: vec![], late: None };
+    for (thread, prompt) in threads.iter().flat_map(|thread| prompts.iter().map(move |prompt| (thread, prompt))) {
+        feeder.run("", thread, &json!({"messages": [{"role": "user", "content": prompt}]}));
+    }
     for line in stdin().lock().lines() {
         let Ok(line) = line else { break };
         if watch_only {

@@ -443,12 +443,12 @@ impl Talk {
         view.scroll_by(doc, rows);
     }
 
-    pub fn to_end(&mut self) {
+    pub fn go_to_end(&mut self) {
         self.moves();
         self.view().1.scroll_to_end();
     }
 
-    pub fn to_start(&mut self) {
+    pub fn go_to_start(&mut self) {
         self.scroll(-self.window.total);
     }
 
@@ -483,7 +483,7 @@ impl Talk {
             false => (0..at).rev().find(|&entry| self.stops(entry)),
         };
         let Some(next) = next else {
-            return if down { self.to_end() } else { self.to_start() };
+            return if down { self.go_to_end() } else { self.go_to_start() };
         };
         self.selected = self.doc().entry_key(next);
         let (from, height) = (self.shown().heights().offset_of(next), self.shown().heights().get(next).size());
@@ -781,7 +781,7 @@ impl Talk {
         self.sent.push(Sent { id, text, how, accepted: false, withdrawing: false });
         self.draft = Editor::default();
         self.recalled = None;
-        self.to_end();
+        self.go_to_end();
         self.complete();
     }
 
@@ -858,7 +858,7 @@ impl Talk {
             }
             What::Withdrawn(id, Ok(true)) => self.back_to_draft(&id),
             What::Withdrawn(id, taken) => {
-                let why = taken.err().map_or("the prompt has started".to_owned(), |why| why);
+                let why = taken.err().unwrap_or_else(|| "the prompt has started".to_owned());
                 if let Some(sent) = self.sent.iter_mut().find(|sent| sent.id == id) {
                     sent.withdrawing = false;
                     self.notice = Some(format!("Couldn't take it back: {why}"));

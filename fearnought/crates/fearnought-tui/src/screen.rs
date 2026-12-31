@@ -259,6 +259,7 @@ impl Screen {
             KeyCode::Char('f') if control => {
                 self.over = Some(Over::Find(Editor::default()));
             }
+            KeyCode::Char('t') if control && matches!(self.over, Some(Over::Work(_))) => self.close(),
             KeyCode::Char('t') if control => {
                 self.close();
                 self.talk().threads_stale = true;
@@ -425,8 +426,8 @@ impl Screen {
         match key.code {
             KeyCode::Up => self.talk().step(false),
             KeyCode::Down => self.talk().step(true),
-            KeyCode::Home => self.talk().to_start(),
-            KeyCode::End => self.talk().to_end(),
+            KeyCode::Home => self.talk().go_to_start(),
+            KeyCode::End => self.talk().go_to_end(),
             KeyCode::Enter => {
                 let selected = self.shown().selected.map(|(key, _)| key);
                 if selected.is_some_and(|key| crate::page::items(self.shown().doc(), key).is_some()) && self.talk().enter_question() {
@@ -591,9 +592,11 @@ impl Screen {
             let share = |rows: f64| (rows / window.total * body as f64) as usize;
             let (from, tall) = (share(window.top), share(window.viewport).max(1));
             let from = if window.at_end { body - tall } else { from.min(body - tall) };
-            (from..from + tall).for_each(|row| drop(whole.text(1 + row as i64, whole.width() - 1, "┃", DIM)));
+            for row in from..from + tall {
+                whole.text(1 + row as i64, whole.width() - 1, "┃", DIM);
+            }
         }
-        if !window.at_end && window.total > window.viewport {
+        if !window.at_end && window.total - window.top - window.viewport > 0.5 {
             let new = if window.new > 0 { format!(" ↓ {} new ", window.new) } else { " ↓ ".to_owned() };
             whole.text(divider as i64, whole.width().saturating_sub(2 + width(&new)), &new, FOCUS);
         }
@@ -652,6 +655,7 @@ impl Screen {
             (Some(Over::Work(_)), _) => " Enter open · Esc close ",
             (None, Area::Composer) if self.shown().has_question() => " Tab to answer ",
             (None, Area::Question) => " Enter choose · Esc back ",
+            (None, Area::Conversation) if self.talks.len() > 1 => " Enter fold · Backspace back ",
             (None, Area::Conversation) => " Enter fold ",
             _ if self.talks.len() > 1 => " Backspace back ",
             _ => "",
@@ -672,9 +676,9 @@ impl Screen {
         let end = canvas.right(0, &found, DIM);
         let room = end.saturating_sub(at + 2).max(1);
         // The end typed at is what shows of a long query.
-        let rows = query.rows(room).to_vec();
+        query.rows(room);
         let (line, column) = query.caret();
-        canvas.text(0, at, &query.text()[rows[line].clone()], PLAIN);
+        canvas.text(0, at, &query.text()[query.laid()[line].clone()], PLAIN);
         (2 + at + column, row)
     }
 
@@ -690,9 +694,9 @@ impl Screen {
         canvas.text(0, 0, "> ", if focused { PROMPT } else { DIM });
         let hint = self.shown().completion().hint().map(|(at, hint)| (at, hint.to_owned()));
         let draft = &mut self.talk().draft;
-        let rows = draft.rows(canvas.width() - 2).to_vec();
+        draft.rows(canvas.width() - 2);
         let first = line.saturating_sub(shown - 1);
-        for (n, range) in rows.iter().skip(first).take(shown).enumerate() {
+        for (n, range) in draft.laid().iter().skip(first).take(shown).enumerate() {
             canvas.text(n as i64, 2, &draft.text()[range.clone()], PLAIN);
         }
         if let Some((_, hint)) = hint.filter(|(at, _)| *at == draft.cursor()) {
