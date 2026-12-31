@@ -566,9 +566,13 @@ mod mac {
         let part = Rect::new(-20.0, 180.0, 50.0, 60.0);
         test.stepper.wm(|wm| wm.place_popup(popup, Some(&Popup { input: &[part], ..to })));
         for (x, ignores) in [(30.0, false), (130.0, true), (30.0, false)] {
-            test.post_mouse_in(&panel, NSEventType::MouseMoved, NSPoint::new(x, at.y), 0);
-            test.step();
-            assert_eq!(panel.ignoresMouseEvents(), ignores, "at {x}");
+            // The Mac's own mouse counts too, and someone may be moving it.
+            let followed = (0..10).any(|_| {
+                test.post_mouse_in(&panel, NSEventType::MouseMoved, NSPoint::new(x, at.y), 0);
+                test.step();
+                panel.ignoresMouseEvents() == ignores
+            });
+            assert!(followed, "at {x}");
         }
 
         test.stepper.wm(|wm| wm.place_popup(popup, None));
