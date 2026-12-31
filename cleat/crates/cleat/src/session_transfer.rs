@@ -1084,13 +1084,13 @@ mod tests {
     fn a_second_try_waits_until_the_first_has_ended() {
         let temp = tempfile::tempdir().unwrap();
         let layout = RuntimeLayout::new(temp.path().to_path_buf());
-        let mut hosted = running(&layout, "moving");
+        let hosted = running(&layout, "moving");
         let mut target = TransferHub::new();
         target.expected.insert("moving".into());
         let mut arrived = HashMap::new();
 
         // Each try as the source's own hub makes it, up to its descriptors.
-        let mut offer = || {
+        let offer = || {
             let (near, far) = UnixStream::pair().unwrap();
             let source = hosted.actor.prepare_transfer().unwrap();
             let manifest = FdTransferManifest {
