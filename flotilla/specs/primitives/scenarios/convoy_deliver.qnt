@@ -59,7 +59,8 @@ module convoy_deliver {
       all { C::resupervise(1, "b", "op", auth), keepWorld },
       all { C::retireSeat(1, seat, auth), keepWorld },
       all { C::replaceSeat(1, "a"), now' = now, replacedA' = replacedA + 1 },
-      all { C::deliver(1, "merged"), keepWorld },
+      { nondet uncovered = Set(C::ByHand, C::Landing(C::Unread), C::Landing(C::Read(Set())), C::Landing(C::Read(Set("message:m")))).oneOf()
+        all { C::deliver(1, "merged", uncovered), keepWorld } },
       all { C::abandon(1, auth, C::OperatorDecision, reason), keepWorld },
       { nondet holds = Set(C::Unread, C::Read(Set()), C::Read(Set("message:m"))).oneOf() all { C::retire(1, holds), keepWorld } },
       all { C::unchanged, tick },
@@ -74,6 +75,9 @@ module convoy_deliver {
     | Delivered(_) => C::openPromises(id).size() == 0 and C::holdingDuties(id).size() == 0
     | _ => true
   })
+  // No landing leaves behind a message no claim covers, nor passes over one unread.
+  val landingCovered = everyConvoy(id => Set(C::Unread, C::Read(Set("message:m"))).forall(messages =>
+    not(C::accepts(id, C::Deliver({ disposition: "merged", uncovered: C::Landing(messages) })))))
   // Finality is checked through the machine's outcomes: an operator, who may
   // settle anything open, can neither submit, reject, keep, retract nor
   // reassign a settled promise, and the crew cannot declare its id again.
@@ -93,7 +97,7 @@ module convoy_deliver {
   // A retired convoy holds no retired duties, and takes no edge, Retire included.
   val retiredFinal = everyConvoy(id => C::phase.get(id) != C::Retired or and {
     C::retired.get(id) == Set(),
-    Set(C::Retire(C::Read(Set())), C::Deliver({ disposition: "merged" }), C::Abandon({ authorised: true, cause: C::OperatorDecision, reason: "decision" }))
+    Set(C::Retire(C::Read(Set())), C::Deliver({ disposition: "merged", uncovered: C::ByHand }), C::Abandon({ authorised: true, cause: C::OperatorDecision, reason: "decision" }))
       .forall(e => not(C::accepts(id, e))),
   })
   // An ended convoy takes no crew or supervisor decision on a promise. Only an
@@ -140,12 +144,12 @@ module convoy_deliver {
   // Replacement counts stay within the limit, and seat "a" carries every replacement granted to it.
   val replacementsWithinLimit = everyConvoy(id => C::seats.get(id).keys().forall(seat => C::seatRecord(id, seat).replacements <= C::REPLACEMENT_LIMIT))
   val replacementsCarried = everyConvoy(id => not(C::known(id, "a")) or C::seatRecord(id, "a").replacements == replacedA)
-  val safety = replacementsWithinLimit and replacementsCarried and seatsWithinLimit and retiredSeatsHoldNothing and ownersAreSeats and seatTreeClosed and seatTreeAcyclic and everyConvoyObliged and deliveredSettled and settledPromisesFinal and retiredFinal and endedDecidesNothing and submittedHasSubmission and ownerRetractsOnlyUnsubmitted
+  val safety = replacementsWithinLimit and replacementsCarried and seatsWithinLimit and retiredSeatsHoldNothing and ownersAreSeats and seatTreeClosed and seatTreeAcyclic and everyConvoyObliged and deliveredSettled and landingCovered and settledPromisesFinal and retiredFinal and endedDecidesNothing and submittedHasSubmission and ownerRetractsOnlyUnsubmitted
   // No inductive invariant: a universe of every owned-promise shape is beyond
   // Apalache in a crew's memory, and the fast tier exhausts this scenario's
   // complete finite graph, which covers every depth at its bounds.
   val view = (C::phase, C::project, C::priority, C::duties, C::retired, C::promises, C::seats, C::subjects, now, replacedA)
-  action deliverReady(id: int): bool = all { C::deliver(id, "merged"), keepWorld }
+  action deliverReady(id: int): bool = all { C::deliver(id, "merged", C::Landing(C::Read(Set()))), keepWorld }
   // Once nothing is open and no lifetime duty holds, fair delivery ends the convoy.
   temporal liveness = Set(1).forall(id => weakFair(deliverReady(id), view) implies always(
     (C::phase.keys().contains(id) and C::isOpen(id) and C::openPromises(id).size() == 0 and C::holdingDuties(id).size() == 0)

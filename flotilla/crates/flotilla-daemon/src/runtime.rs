@@ -1699,6 +1699,10 @@ fn spawn_convoy_controller(
             let evidence = vec![
                 (flotilla_provisioning::engine::observations::change_request_code(), flotilla_resources::ChangeRequest::API_PATHS.kind),
                 (flotilla_provisioning::engine::artifacts::code(), flotilla_resources::Artifact::API_PATHS.kind),
+                (
+                    <flotilla_state_machines::Resource<flotilla_state_machines::machines::agent_session::AgentSession> as flotilla_schema::Kind>::CODE,
+                    flotilla_crew::convoy::AGENT_SESSIONS,
+                ),
             ];
             let policy = convoy_controller::ConvoyPolicy::new(reconciler, Arc::clone(&home), daemon.lifecycle_reads(), evidence)
                 .map_err(ResourceError::other);

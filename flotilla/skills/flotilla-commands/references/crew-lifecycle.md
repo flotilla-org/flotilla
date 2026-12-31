@@ -36,4 +36,8 @@ For an authorized follow-up to an existing convoy session, deliver a new brief:
 flotilla convoy resume CONVOY --vessel VESSEL --role ROLE --prompt BRIEF
 ```
 
+A convoy lands only after its crew has taken up every message people and agents
+sent it, and finished the turn that took up any that came after its completion
+claim. One that ends without taking a message up tells its sender, with the text.
+
 To hand work to a reachable crew, use the addressing procedure in [messages](messages.md).
