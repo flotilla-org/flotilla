@@ -6,10 +6,9 @@ use binnacle_described::{DescribedSource, Event, HostRequest, Message, Scope, St
 use crate::addressee::Addressee;
 use crate::port::{Ask, Came, Port, Reads, Slot};
 
-/// The slots: the rows' watch, each verbs table's, the
+/// The slots: the rows' watch, each verbs table's ([`ServerVerbs`]), the
 /// addressee's, then one per verb request from [`FIRST_RUN`] on.
 const ROWS: Slot = 0;
-const VERB_TABLES: [(Slot, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
 /// The watch of whom an inbox's messages go to.
 const ADDRESSEE: Slot = 3;
 const FIRST_RUN: Slot = 16;
@@ -37,13 +36,62 @@ pub enum Fed {
     Ended,
 }
 
-/// A server's verbs, and the port that what uses them asks through.
-pub(crate) struct VerbPort {
+/// The verbs a server offers, read from the watches of its two tables of them.
+pub(crate) struct ServerVerbs {
     /// Built once from the `verbs` and `verbs_params` tables, and shared with
     /// the sources whose rows offer them.
     pub(crate) verbs: Verbs,
     /// Counts what came for `verbs`.
     pub(crate) catalogue: u64,
+    /// The server refused one of the tables: it offers no verbs.
+    pub(crate) refused: bool,
+}
+
+impl ServerVerbs {
+    /// The slots its watches are in, whatever port they are asked through.
+    const TABLES: [(Slot, &'static str); 2] = [(1, "verbs"), (2, "verbs_params")];
+
+    pub(crate) fn new(verbs: Verbs) -> ServerVerbs {
+        ServerVerbs { verbs, catalogue: 0, refused: false }
+    }
+
+    pub(crate) fn holds(slot: Slot) -> bool {
+        ServerVerbs::TABLES.iter().any(|(held, _)| *held == slot)
+    }
+
+    /// Takes what came in `slot`, one it holds.
+    pub(crate) fn came(&mut self, slot: Slot, event: Event) {
+        let Some(&(_, table)) = ServerVerbs::TABLES.iter().find(|(held, _)| *held == slot) else { return };
+        match event {
+            Event::Message(message) => {
+                self.refused = false;
+                self.verbs.receive(table, message);
+                self.catalogue += 1;
+            }
+            Event::Ended => self.verbs.ended(table),
+            // A server without verbs: its rows' menus offer none.
+            Event::Failed { .. } | Event::Unserved(_) => {
+                self.refused = true;
+                self.catalogue += 1;
+            }
+            _ => {}
+        }
+    }
+
+    /// Asks through `port` for what the verbs ask.
+    pub(crate) fn serve(&mut self, port: &mut Port) {
+        while let Some(request) = self.verbs.poll_request() {
+            let HostRequest::OpenWatch(watch) = &request else { continue };
+            if let Some(&(slot, _)) = ServerVerbs::TABLES.iter().find(|(_, table)| *table == watch.table) {
+                port.watch(slot, request);
+            }
+        }
+    }
+}
+
+/// A server's verbs, and the port that what uses them asks through.
+pub(crate) struct VerbPort {
+    pub(crate) server: ServerVerbs,
     /// The next slot nothing has asked in.
     next: Slot,
     pub(crate) port: Port,
@@ -51,7 +99,7 @@ pub(crate) struct VerbPort {
 
 impl VerbPort {
     pub(crate) fn new(verbs: Verbs) -> VerbPort {
-        VerbPort { verbs, catalogue: 0, next: FIRST_RUN, port: Port::default() }
+        VerbPort { server: ServerVerbs::new(verbs), next: FIRST_RUN, port: Port::default() }
     }
 
     /// A slot of its own.
@@ -75,28 +123,17 @@ impl VerbPort {
     pub(crate) fn take(&mut self) -> Option<(Slot, Event)> {
         while let Some((slot, came)) = self.port.take() {
             let Came::Event(event) = came else { continue };
-            let Some(&(_, table)) = VERB_TABLES.iter().find(|(s, _)| *s == slot) else { return Some((slot, event)) };
-            match event {
-                Event::Message(message) => {
-                    self.verbs.receive(table, message);
-                    self.catalogue += 1;
-                }
-                Event::Ended => self.verbs.ended(table),
-                // A server without verbs: its rows' menus offer none.
-                _ => {}
+            if !ServerVerbs::holds(slot) {
+                return Some((slot, event));
             }
+            self.server.came(slot, event);
         }
         None
     }
 
     /// Asks for what the verbs ask.
     pub(crate) fn serve(&mut self) {
-        while let Some(request) = self.verbs.poll_request() {
-            let HostRequest::OpenWatch(watch) = &request else { continue };
-            if let Some(&(slot, _)) = VERB_TABLES.iter().find(|(_, table)| *table == watch.table) {
-                self.port.watch(slot, request);
-            }
-        }
+        self.server.serve(&mut self.port);
     }
 }
 
@@ -178,7 +215,7 @@ impl Feed {
 
     /// Whether anything came for the verbs since this was last asked.
     pub fn learned(&mut self) -> bool {
-        std::mem::replace(&mut self.learned, self.served.catalogue) != self.served.catalogue
+        std::mem::replace(&mut self.learned, self.served.server.catalogue) != self.served.server.catalogue
     }
 
     /// Asks for what `source`, the addressee and the verbs ask.

@@ -11,7 +11,6 @@ use binnacle_surface::{Call, Socket};
 use rigging_alloc::allocations;
 use serde_json::{json, Value as Json};
 use wheelhouse_core::{stream::StreamView, Sidebar};
-use wheelhouse_tables::Subject;
 use wheelhouse_wasm::conversation::{ConversationView, Follow, Follows, Sent};
 use wheelhouse_wasm::fleet::{Fleet, Reading, Standing, NAMESPACE};
 use wheelhouse_wasm::inbox::InboxView;
@@ -461,19 +460,6 @@ fn the_sidebar_has_what_the_page_shows_as_open() {
     page.fleet.show(None);
     page.settle();
     assert_eq!(open(&page), []);
-}
-
-// A verb goes as its own request, and the sidebar's request ends with it.
-#[test]
-fn a_run_from_the_sidebar_is_posted_with_its_subject() {
-    let mut page = Page::open(true);
-    let subject = Subject { kind: "project".into(), address: "project:p".into() };
-    page.fleet.run(9, "project.close", subject, "done");
-    page.settle();
-    let call = page.server.called.last().expect("a call");
-    assert_eq!((call.method, call.path.as_str()), ("POST", "/verbs/project.close"));
-    let body: Json = serde_json::from_slice(call.body.as_ref().unwrap()).unwrap();
-    assert_eq!(body["subjects"], json!(["project:p"]));
 }
 
 // The page takes a turn each second though nothing comes, and an idle one

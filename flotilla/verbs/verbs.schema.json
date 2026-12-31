@@ -83,6 +83,11 @@
             "null"
           ]
         },
+        "order": {
+          "description": "Where the action comes among its kind's, lowest first; those of one place go by name.",
+          "type": "integer",
+          "format": "int64"
+        },
         "params": {
           "description": "How subject parameters are picked, by parameter name.",
           "type": "object",
@@ -101,6 +106,10 @@
           "description": "How the verb takes the rows it is offered.",
           "$ref": "#/$defs/Picks",
           "default": "one"
+        },
+        "unlisted": {
+          "description": "Whether a surface leaves the action out of what it offers a person, who can still call the\nverb by name: another of the kind's does the same for them.",
+          "type": "boolean"
         },
         "verb": {
           "description": "The native verb presented: `<kind>.<verb>`, where `<kind>` names the file.",

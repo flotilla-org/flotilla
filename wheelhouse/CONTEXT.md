@@ -296,7 +296,7 @@ A named, partial bundle of settings for how things look, never for what is shown
 _Avoid_: Preset, mode, View; profile for a whole **Named Presentation**
 
 **Item Action**:
-An action on an item. It comes from the item's kind (open, close, detach) or from its **Item Source**'s verbs, and has a role: primary (click or Enter), secondary (`⋯` or right-click) or inline (pills and buttons). An **Item View** chooses where to show them; it never defines its own. Every item's primary action is Open, into its **Best Workspace**; "open as its own workspace" and "open in split" are secondary. A source's verb that opens the item is that Open, not a second action. `item_actions` in the Core (#974).
+An action on an item. It comes from the item itself (open, open in split, its link, remove) or from its **Item Source**'s verbs, in the source's words, and has a role: primary (click or Enter), secondary (`⋯` or right-click) or inline (pills and buttons). An **Item View** chooses where to show them; it never defines its own. Every item's primary action is Open, into its **Best Workspace**; "open as its own workspace" and "open in split" are secondary. A source's verb that opens the item is that Open, not a second action. `item_actions` in the Core (#974).
 _Avoid_: Row action, intent (for the concept)
 
 **Best Workspace**:

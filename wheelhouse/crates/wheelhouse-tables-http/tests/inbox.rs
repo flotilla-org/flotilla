@@ -14,7 +14,7 @@ use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::{json, Value as Json};
 use served::{crewed, hand, inbox_of, param, text, verb, verbs, verbs_params, Host};
-use wheelhouse_tables::{inbox, Acting, ItemAction, Link};
+use wheelhouse_tables::{inbox, Acting, Link};
 use wheelhouse_tables_http::{ServedLink, ServedProvider};
 
 fn letter(id: &str, state: &str, day: u32) -> Row {
@@ -211,10 +211,6 @@ fn a_person_is_offered_only_what_a_person_can_do() {
         host.until("its verbs", |h| !h.table.acts().acts.is_empty());
         let acts: Vec<_> = host.table.acts().acts.iter().map(|act| act.label.clone()).collect();
         assert_eq!(acts, offered, "{id}");
-        let row = host.grid.snapshot().strip(Axis::Rows).iter().filter_map(|row| row.key).nth(usize::from(id == "crews")).unwrap();
-        let menu = host.table.item_actions(row).unwrap();
-        let menu: Vec<_> = menu.iter().filter(|a| matches!(a.action, ItemAction::Verb(_))).map(|a| a.label.to_string()).collect();
-        assert_eq!(menu, &offered[..offered.len() - 1], "{id}'s menu");
     }
 }
 

@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use std::borrow::Cow;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -12,9 +11,6 @@ use binnacle_core::{Axis, Grid, Key, ParamValue};
 use binnacle_described::{decoded, Column, DescribedSource, Listing, Received, Scope, Verbs};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
-use rigging_verbs::for_person;
-
-use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
 
 use crate::addressee::Addressee;
 use crate::feed::{Fed, Feed};
@@ -214,26 +210,6 @@ impl Described {
         let verb = self.source.invoke(grid, action, rows, values);
         self.serve();
         verb
-    }
-
-    /// Row `row`'s Item Actions: its kind's, then its server's verbs for its
-    /// subject kind, the one marked default inline. `None` for a row with
-    /// no subject. Built when asked, never each frame.
-    pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
-        let kind = self.source.row_subject_kind(row)?;
-        let fields = self.source.row_fields(row)?;
-        let verbs = (self.feed.served.verbs.catalogue(|catalogue| {
-            (catalogue.verbs_for(kind))
-                .filter(|verb| for_person(verb, &fields))
-                .map(|verb| SourceVerb {
-                    verb: verb.name.clone(),
-                    label: Cow::Owned(verb.label.clone()),
-                    role: if verb.default { Role::Inline } else { Role::Secondary },
-                })
-                .collect::<Vec<_>>()
-        }))
-        .unwrap_or_default();
-        Some(item_actions(kind, verbs))
     }
 
     /// How the columns start: binnacle's own Layout for the description, or its list's.

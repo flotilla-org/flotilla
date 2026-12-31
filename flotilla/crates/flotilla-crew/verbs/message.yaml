@@ -3,6 +3,11 @@
   label: Send message
   help: Send the convoy's crew member a message, as yourself
   picks: one
+  person_when:
+    - .status.phase != Landed
+    - .status.phase != Failed
+    - .status.phase != Abandoned
+    - .status.phase != Ended
   params:
     vessel:
       pick_where: convoy == row.subject

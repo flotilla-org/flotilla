@@ -11,10 +11,10 @@ use binnacle_group::items::{
     RelationField, Response, Version,
 };
 
-use crate::item_actions::{item_actions, ItemAction, ItemActions, Opening, Role, SourceVerb};
+use crate::item_actions::{row_menu, MenuItem, Opening, SourceVerb};
 use crate::metadata::{MetadataStore, ResolvedFacts};
 use crate::presentation::KEY_SUBJECT_NUMBER;
-use crate::sidebar::{Intent, IntentReceipt, Sidebar};
+use crate::sidebar::{Intent, Sidebar};
 pub use crate::state::{KEY_DISPLAY_LABEL, KEY_SUBJECT_PARENT, KEY_SUBJECT_STATE};
 use crate::{EntityRef, FastHashMap, MetadataValue, PlacementKey};
 
@@ -400,108 +400,26 @@ impl ItemSource for NarrowedSource<'_> {
     }
 }
 
-/// A subject's verbs: the workspace actions on a subject, each the intent it
-/// has always been.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SubjectVerb {
-    /// [`Intent::Activate`]: open its workspace, or focus it.
-    Activate,
-    /// [`Intent::CopySubjectUrl`].
-    CopyUrl,
-    /// [`Intent::DismissConvoy`], for a failed convoy.
-    DismissConvoy,
-    /// [`Intent::RemoveEnded`], for one that has ended.
-    RemoveEnded,
-}
-
-impl SubjectVerb {
-    pub const ALL: [SubjectVerb; 4] = [SubjectVerb::Activate, SubjectVerb::CopyUrl, SubjectVerb::DismissConvoy, SubjectVerb::RemoveEnded];
-
-    /// Its name: the intent's.
-    pub fn name(self) -> &'static str {
-        self.intent(EntityRef::local("", "")).name()
-    }
-
-    /// It as one of a subject's Item Actions: none for activate, which is
-    /// the subject's Open. Dismiss is a pill on the row; the others wait in
-    /// its `⋯`.
-    pub fn source_verb(self) -> Option<SourceVerb<SubjectVerb>> {
-        let (label, role) = match self {
-            SubjectVerb::Activate => return None,
-            SubjectVerb::CopyUrl => ("Copy URL", Role::Secondary),
-            SubjectVerb::DismissConvoy => ("Dismiss", Role::Inline),
-            SubjectVerb::RemoveEnded => ("Remove", Role::Secondary),
-        };
-        Some(SourceVerb { verb: self, label: Cow::Borrowed(label), role })
-    }
-
-    /// The intent it sends for `entity`.
-    pub fn intent(self, entity: EntityRef) -> Intent {
-        match self {
-            SubjectVerb::Activate => Intent::Activate { entity },
-            SubjectVerb::CopyUrl => Intent::CopySubjectUrl { entity },
-            SubjectVerb::DismissConvoy => Intent::DismissConvoy { entity },
-            SubjectVerb::RemoveEnded => Intent::RemoveEnded { entity },
-        }
-    }
-}
-
 impl Sidebar {
     /// The workspace subjects, as an Item Source.
     pub fn subjects(&self) -> SubjectSource<'_> {
         SubjectSource::new(self.controller_state().metadata_store())
     }
 
-    /// The verbs subject `id` offers now: activate always, and each other
-    /// where the core would act on it.
-    pub fn subject_verbs(&self, id: ItemId) -> Vec<SubjectVerb> {
-        let Some(entity) = self.subjects().entity(id) else {
-            return Vec::new();
-        };
-        (SubjectVerb::ALL.into_iter()).filter(|verb| self.offers(entity, *verb)).collect()
+    /// The menu of a row standing for `entity`, whose owner offers `verbs`.
+    /// Built when asked, as the menu opens.
+    pub fn row_menu<V>(&self, entity: &EntityRef, verbs: impl IntoIterator<Item = SourceVerb<V>>) -> Vec<MenuItem<V>> {
+        row_menu(self.offers(entity), verbs)
     }
 
-    /// `entity`'s Item Actions: its kind's, then the verbs it offers now.
-    /// Built when asked, as a card or menu opens.
-    pub fn entity_actions(&self, entity: &EntityRef) -> ItemActions<SubjectVerb> {
-        let verbs = (SubjectVerb::ALL.into_iter()).filter(|verb| self.offers(entity, *verb)).filter_map(SubjectVerb::source_verb);
-        item_actions(subject_kind(entity), verbs)
-    }
-
-    fn offers(&self, entity: &EntityRef, verb: SubjectVerb) -> bool {
-        match verb {
-            SubjectVerb::Activate => true,
-            SubjectVerb::RemoveEnded => self.removable_ended(entity),
-            SubjectVerb::CopyUrl => self.subject_url(entity).is_some(),
-            SubjectVerb::DismissConvoy => self.convoy_dismissible(entity),
-        }
-    }
-
-    /// The intent Item Action `action` sends for `entity`.
-    pub fn item_intent(action: &ItemAction<SubjectVerb>, entity: EntityRef) -> Intent {
-        match action {
-            ItemAction::Open(Opening::Best) => Intent::Activate { entity },
-            ItemAction::Open(Opening::OwnWorkspace) => Intent::OpenOwnWorkspace { entity },
-            ItemAction::Open(Opening::InSplit) => Intent::OpenInSplit { entity },
-            ItemAction::Verb(verb) => verb.intent(entity),
-        }
-    }
-
-    /// The intent Item Action `action` sends from the sidebar row at `key`
-    /// presenting `entity`: opening it in its best workspace goes through
-    /// the row, which may already show it live.
-    pub fn placement_intent(key: &PlacementKey, action: &ItemAction<SubjectVerb>, entity: &EntityRef) -> Intent {
-        match action {
-            ItemAction::Open(Opening::Best) => Intent::ActivatePlacement { key: key.clone() },
-            _ => Sidebar::item_intent(action, entity.clone()),
-        }
-    }
-
-    /// Run `verb` on subject `id`: its intent, applied as any other.
-    pub fn invoke_subject_verb(&mut self, id: ItemId, verb: SubjectVerb) -> IntentReceipt {
-        match self.subjects().entity(id) {
-            Some(entity) => self.apply_intent(verb.intent(entity.clone())),
-            None => IntentReceipt::Refused { reason: format!("no subject {}", id.0) },
+    /// The intent that opens `entity` from the sidebar row at `key`
+    /// presenting it: its best workspace is reached through the row, which may
+    /// already show it live.
+    pub fn placement_intent(key: &PlacementKey, opening: Opening, entity: &EntityRef) -> Intent {
+        match opening {
+            Opening::Best => Intent::ActivatePlacement { key: key.clone() },
+            Opening::OwnWorkspace => Intent::OpenOwnWorkspace { entity: entity.clone() },
+            Opening::InSplit => Intent::OpenInSplit { entity: entity.clone() },
         }
     }
 }

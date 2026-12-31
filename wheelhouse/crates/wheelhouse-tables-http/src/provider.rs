@@ -3,7 +3,7 @@ use std::ops::{Deref, DerefMut};
 use binnacle_described::std_random;
 use binnacle_described_http::{Endpoint, Options};
 use wheelhouse_core::MetadataPatch;
-use wheelhouse_tables::{Provider, Subject, Ticket};
+use wheelhouse_tables::{Asked, Provider, Subject, Ticket};
 
 use crate::watcher::Watcher;
 use crate::{Binding, Route, ServedLink, Wake};
@@ -75,8 +75,14 @@ impl ServedProvider {
     }
 
     /// As [`Provider::run`].
-    pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
-        self.provider.run(ticket, verb, subject, reason);
+    pub fn run(&mut self, window: u64, asked: Asked) {
+        self.provider.run(window, asked);
+        self.watcher.send(&mut self.provider);
+    }
+
+    /// As [`Provider::read_verbs`].
+    pub fn read_verbs(&mut self) {
+        self.provider.read_verbs();
         self.watcher.send(&mut self.provider);
     }
 

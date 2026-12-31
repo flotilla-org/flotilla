@@ -44,6 +44,21 @@ fn a_verb_only_a_crew_runs_is_no_persons() {
 }
 
 #[test]
+fn a_kinds_verbs_come_in_their_order_without_the_unlisted() {
+    let mut catalogue = Catalogue::new();
+    for (name, order, unlisted) in
+        [("convoy.abandon", 2, false), ("convoy.end", 1, false), ("convoy.rename", 0, false), ("convoy.poke", 0, true)]
+    {
+        let mut row = verb_row(name, "convoy", unlisted, &[]);
+        row.extend([("order".to_owned(), json!(order)), ("unlisted".to_owned(), json!(unlisted))]);
+        catalogue.upsert_verb(row).unwrap();
+    }
+    assert_eq!(names(&catalogue, "convoy"), ["convoy.rename", "convoy.end", "convoy.abandon"]);
+    assert!(catalogue.default_for("convoy").is_none(), "no row runs an unlisted verb");
+    assert!(catalogue.verb("convoy.poke").is_some(), "still catalogued");
+}
+
+#[test]
 fn a_row_reads_as_its_columns() {
     let mut catalogue = Catalogue::new();
     catalogue.upsert_verb(verb_row("convoy.abandon", "convoy", true, &[".status.phase != Landed"])).unwrap();
