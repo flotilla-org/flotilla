@@ -697,6 +697,8 @@ pub struct ExplainedDeliveryRetry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedAccountProvision {
     pub place: String,
+    /// Shim `explained-provision-environment-kind`: sent empty for clients that require it; nothing
+    /// shows it.
     pub environment_kind: String,
     pub implementation: String,
     pub effective_access: String,

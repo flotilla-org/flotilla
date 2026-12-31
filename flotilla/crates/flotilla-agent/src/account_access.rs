@@ -5,8 +5,8 @@
 //!   naming the access in its provider family's vocabulary. Core never switches on item ids: it
 //!   reads what the harnesses the daemon registered declare ([`AccountDeclarations`]).
 //! - A provider family registers an [`AccountProvisioner`]: which declared credentials supply its
-//!   access, the plan (or refusal) it returns per candidate environment kind (#3881), and the
-//!   delivery that carries out the plan at a place.
+//!   access, the plan it makes (#3881), the delivery that carries out the plan at a place, and the
+//!   headers its credential goes in where a captured place's proxy holds it.
 //!
 //! Selection, bindings and their records are core's; the access description, mechanism and
 //! delivery are the family's.
@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use flotilla_protocol::arg::{flatten, Arg};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_resources::{
-    account_access::{AccessName, ProvisionPlan, UpdateMode},
-    CredentialConsumer, EnvironmentSpec, FulfilmentRealisation,
+    account_access::{AccessName, HeaderForm, InjectedHeader, ProvisionPlan, UpdateMode},
+    CredentialConsumer,
 };
 
 use crate::adapter::Harness;
@@ -63,53 +63,6 @@ pub struct SuppliedAccess {
     pub account: Option<String>,
 }
 
-/// The candidate environment kind a plan is resolved against: one vocabulary for admission's
-/// placement candidates and a launch's place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnvironmentKind {
-    /// A container vessel; its vessel agent writes into it (#3756).
-    Docker,
-    /// A bare host reached over SSH through its vessel agent (#3792).
-    SshHost,
-    /// The daemon's own host, written by the daemon.
-    HostDirect,
-    /// A provider-hosted sandbox.
-    CloudSandbox,
-}
-
-impl EnvironmentKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Docker => "docker",
-            Self::SshHost => "ssh-host",
-            Self::HostDirect => "host-direct",
-            Self::CloudSandbox => "cloud-sandbox",
-        }
-    }
-
-    /// A fulfilment kind's realisation, on a host that is or is not an SSH host.
-    pub fn of_realisation(realisation: &FulfilmentRealisation, ssh_host: bool) -> Self {
-        match realisation {
-            FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => Self::CloudSandbox,
-            FulfilmentRealisation::DockerPerVessel { .. } => Self::Docker,
-            FulfilmentRealisation::HostDirect if ssh_host => Self::SshHost,
-            FulfilmentRealisation::HostDirect => Self::HostDirect,
-        }
-    }
-
-    /// A launch's place: its Environment record, if readable here. An unknown shape gets no
-    /// kind, so no plan; an unreadable record is a provisioned container vessel.
-    pub fn of_environment(environment: Option<&EnvironmentSpec>) -> Result<Self, String> {
-        match environment {
-            Some(spec) if spec.cloud_sandbox.is_some() => Ok(Self::CloudSandbox),
-            Some(spec) if spec.host_direct.is_some() => Ok(Self::HostDirect),
-            Some(spec) if spec.docker.is_some() => Ok(Self::Docker),
-            Some(_) => Err("the environment has a shape no account plan knows".to_string()),
-            None => Ok(Self::Docker),
-        }
-    }
-}
-
 /// A registered implementation that supplies one family's access (#3881).
 #[async_trait]
 pub trait AccountProvisioner: Send + Sync {
@@ -123,8 +76,11 @@ pub trait AccountProvisioner: Send + Sync {
     fn home_name(&self) -> &'static str;
     /// The delivered material's file name within the material directory.
     fn material_file(&self) -> &'static str;
-    /// The plan for an environment kind, or the reason there is none.
-    fn plan(&self, kind: EnvironmentKind) -> Result<ProvisionPlan, String>;
+    /// How it supplies its access, wherever the crew runs.
+    fn plan(&self) -> ProvisionPlan;
+    /// The headers its harness sends the material in, and to which destinations: what the proxy
+    /// writes for a captured place, which holds only a placeholder.
+    fn injected(&self) -> Vec<InjectedHeader>;
     /// The session variables that point the harness at its durable `home` and at the material
     /// delivered into the material directory `dir` (#4012). Never the material itself.
     fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)>;
@@ -224,15 +180,17 @@ impl AccountProvisioner for ClaudeDirect {
         CLAUDE_OAUTH_TOKEN_FILE
     }
 
-    fn plan(&self, _: EnvironmentKind) -> Result<ProvisionPlan, String> {
-        // Every kind's vessel agent writes the requester's home, a cloud sandbox's
-        // through drydock's agent (#3980), so one plan serves them all.
-        Ok(ProvisionPlan {
+    fn plan(&self) -> ProvisionPlan {
+        ProvisionPlan {
             implementation: Self::IMPLEMENTATION.into(),
             effective_access: "account".into(),
             mechanism: Self::MECHANISM.into(),
             update_mode: UpdateMode::Push,
-        })
+        }
+    }
+
+    fn injected(&self) -> Vec<InjectedHeader> {
+        vec![InjectedHeader { destination: "api.anthropic.com:443".into(), name: "authorization", form: HeaderForm::Bearer }]
     }
 
     fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)> {
@@ -314,18 +272,20 @@ impl AccountProvisioner for OpenCodeKey {
         OPENCODE_KEY_FILE
     }
 
-    fn plan(&self, kind: EnvironmentKind) -> Result<ProvisionPlan, String> {
-        // A cloud sandbox's account material is put into its requests to Anthropic, never into the
-        // sandbox, and nothing does that for OpenCode's.
-        if kind == EnvironmentKind::CloudSandbox {
-            return Err("an OpenCode Go key is not delivered to a cloud sandbox".to_string());
-        }
-        Ok(ProvisionPlan {
+    fn plan(&self) -> ProvisionPlan {
+        ProvisionPlan {
             implementation: Self::IMPLEMENTATION.into(),
             effective_access: "account".into(),
             mechanism: Self::MECHANISM.into(),
             update_mode: UpdateMode::Push,
-        })
+        }
+    }
+
+    fn injected(&self) -> Vec<InjectedHeader> {
+        // OpenCode 2.7.0 serves every Go model from one host, and sends the key in the header of the
+        // model's wire format: OpenAI's, Anthropic's Messages or Google's.
+        let header = |name, form| InjectedHeader { destination: "opencode.ai:443".into(), name, form };
+        vec![header("authorization", HeaderForm::Bearer), header("x-api-key", HeaderForm::Raw), header("x-goog-api-key", HeaderForm::Raw)]
     }
 
     fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)> {
@@ -372,15 +332,6 @@ mod tests {
         assert!(!AccountProvisioners::seeded().supplies_any(&CredentialConsumer::Codex));
     }
 
-    // #3980: every kind's vessel agent writes the requester's home, so the Claude plan is
-    // the same wherever the crew is placed, a cloud sandbox included.
-    #[test]
-    fn the_claude_plan_is_the_same_for_every_kind() {
-        let kinds = [EnvironmentKind::Docker, EnvironmentKind::SshHost, EnvironmentKind::HostDirect, EnvironmentKind::CloudSandbox];
-        let plans = kinds.map(|kind| ClaudeDirect.plan(kind).expect("a plan"));
-        assert!(plans.iter().all(|plan| *plan == plans[0]), "{plans:?}");
-    }
-
     // Behaviour (#5758): an agent service's key supplies the access of its own service alone.
     #[test]
     fn a_service_key_supplies_only_its_services_access() {
@@ -410,8 +361,6 @@ mod tests {
         assert!(!environment.values().any(|value| value.contains("sk-key")));
         provisioner.remove(&dir, &runner).await.expect("removed");
         assert!(!file.exists());
-        assert!(provisioner.plan(EnvironmentKind::Docker).is_ok());
-        assert!(provisioner.plan(EnvironmentKind::CloudSandbox).is_err());
     }
 
     // Review #3910: requesters whose names differ only in characters a path cannot carry get
