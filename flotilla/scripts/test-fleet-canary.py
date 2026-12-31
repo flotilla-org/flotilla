@@ -240,11 +240,6 @@ class Processes:
             return [row for row, _ in records]
         return [{'name': row['resource.name'], 'to': state} for row, states in records for state in states]
 
-    def reap_host_cleat(self, root, binary):
-        if root != self.root:
-            raise AssertionError('cleanup escaped the canary root')
-        self.calls.append(['reap-host-cleat', str(root)])
-
     def run(self, args, *, cwd=None):
         self.calls.append(args)
         if args[0] == 'git':
@@ -743,8 +738,7 @@ credential = { kind = "file", path = "/token" }
             (release / 'bin/docker').chmod(0o755)
             environment = canary.isolated_environment(release, root)
             canary.Canary(release, root, None).hide_docker()
-            self.assertEqual({key for key in environment if key.startswith('DOCKER')}, {'DOCKER_HOST'})
-            self.assertFalse(Path(environment['DOCKER_HOST'].removeprefix('unix://')).exists())
+            self.assertFalse([key for key in environment if key.startswith('DOCKER')])
             found = subprocess.run(['docker', '--version'], env=environment, capture_output=True, text=True)
             self.assertEqual((found.returncode, found.stdout), (127, ''))
 
@@ -865,7 +859,6 @@ credential = { kind = "file", path = "/token" }
                 self.assertEqual(sorted(processes.running), ['drydockd', 'flotillad', 'git'])
                 for process in processes.running.values():
                     self.assertIsNotNone(process.poll())
-                self.assertIn(['reap-host-cleat', str(root)], processes.calls)
                 self.assertEqual(result, 1 if failure else 0)
                 if failure:
                     self.assertTrue((root / 'crew-report.json').is_file())
@@ -980,40 +973,6 @@ credential = { kind = "file", path = "/token" }
                     gate.remove_container('c')
                 finally:
                     server.shutdown()
-
-    # PID files are not authority to signal arbitrary processes. Cleanup must
-    # match both the candidate executable and the private runtime before reaping.
-    def test_host_cleat_cleanup_preserves_unrelated_processes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            runtime = root / 'cleat'
-            (runtime / 'default').mkdir(parents=True)
-            binary = root / 'cleat-binary'
-            binary.symlink_to('/bin/sleep')
-            owned = subprocess.Popen(['/bin/sleep', '60'], env={'CLEAT_RUNTIME_DIR': str(runtime)})
-            unrelated = subprocess.Popen(['/bin/sleep', '60'], env={})
-            commands = canary.Commands({}, io.StringIO())
-            pid_file = runtime / 'default/daemon.pid'
-            try:
-                pid_file.write_text(str(unrelated.pid))
-                commands.reap_host_cleat(root, binary)
-                self.assertIsNone(unrelated.poll())
-                with patch.object(Path, 'read_bytes', side_effect=PermissionError('other user')):
-                    commands.reap_host_cleat(root, binary)
-                self.assertIsNone(unrelated.poll())
-                pid_file.write_text(str(owned.pid))
-                with patch.object(signal, 'pidfd_send_signal', side_effect=PermissionError('signal denied')):
-                    with self.assertRaisesRegex(canary.CanaryFailure, 'host Cleat daemon could not be reaped.*signal denied'):
-                        commands.reap_host_cleat(root, binary)
-                self.assertIsNone(owned.poll())
-                commands.reap_host_cleat(root, binary)
-                self.assertIsNotNone(owned.poll())
-                self.assertIsNone(unrelated.poll())
-            finally:
-                for process in (owned, unrelated):
-                    if process.poll() is None:
-                        process.terminate()
-                    process.wait()
 
     # A hung process is translated at the process boundary so the wait loop
     # retains the assertion being checked in its timeout diagnostic.

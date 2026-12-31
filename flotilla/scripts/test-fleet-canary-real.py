@@ -218,7 +218,7 @@ def run(root, release, engine, *, made, expect=None, image=IMAGE):
         finally:
             made += named(probe)
             gate.stop()
-            commands.reap_host_cleat(probe, release / 'bin/cleat')
+            canary.kill_processes_of(probe)
     if (failure is None) != (expect is None) or any(words not in failure for words in expect or ()):
         for name in ('drydockd.log', 'flotillad.log'):
             print(f'--- {name}\n' + (probe / name).read_text()[-6000:], file=sys.stderr)

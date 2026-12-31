@@ -737,8 +737,7 @@ host already has.
 daemon removes, after ten minutes, every flotilla container on its engine that it
 has no record of, and to the canary's those are the live crews'. It finds an engine
 by the `docker` on its PATH, so one that only refuses comes first there, and
-`DOCKER_HOST` names a socket that does not exist, whatever the host's own
-environment, contexts and default socket. The canary fails if its daemon advertises
+no `DOCKER_HOST` or context of the host's is passed on. The canary fails if its daemon advertises
 a container engine all the same. Its `drydockd` reaches the engine by the socket
 in its instance's settings.
 
@@ -776,10 +775,10 @@ either still has one. Every run then removes the environments through its
 the engine and the short name `flotillad` keeps in `/tmp` for its state directory. It asks the engine last because a service manager that stops the canary
 stops its `drydockd` too. Its containers are those with the label
 `drydock.provider=fleet-canary-<8 hex digits>`, which it prints as it starts; it never
-prunes, and never touches another's. It reaps the host Cleat daemon started by
-discovery, checking both its executable and private runtime environment, using Linux
-pidfds (Linux 5.3+ and Python 3.9+) to avoid PID reuse; stale or inaccessible PID
-files never authorize signalling another process.
+prunes, and never touches another's. The keeper
+then ends what is left of its processes, such as the host Cleat daemon that discovery
+starts: those with the canary's private `HOME`, held by a pidfd as that is read (Linux
+5.3+ and Python 3.9+), so that a reused PID is never signalled.
 
 SIGTERM, SIGINT and SIGHUP stop the canary: it cleans up, removes its scratch
 directory and exits with 128 and the signal's number, even where something could not

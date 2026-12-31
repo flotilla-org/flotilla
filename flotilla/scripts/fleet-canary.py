@@ -182,43 +182,6 @@ class Commands:
         return subprocess.Popen(args, cwd='/', env=self.environment, stdout=log, stderr=log, start_new_session=True,
                                 preexec_fn=prepare)
 
-    def reap_host_cleat(self, root, binary):
-        # Host discovery can start an empty Cleat daemon even though the crew
-        # endpoint is contained. Signal only a process whose executable AND
-        # private runtime match, using a pidfd to guard against PID reuse.
-        runtime = root / 'cleat'
-        for pid_file in runtime.glob('*/daemon.pid'):
-            if pid_file.is_symlink() or not pid_file.resolve().is_relative_to(runtime.resolve()):
-                raise CanaryFailure('host Cleat cleanup found an unsafe pid file')
-            value = pid_file.read_text().strip()
-            if not value.isdecimal() or int(value) <= 0:
-                raise CanaryFailure('host Cleat cleanup found an invalid pid')
-            pid = int(value)
-            try:
-                descriptor = os.pidfd_open(pid)
-            except ProcessLookupError:
-                continue
-            try:
-                process = Path('/proc') / str(pid)
-                try:
-                    matches = ((process / 'exe').resolve() == binary.resolve()
-                               and f'CLEAT_RUNTIME_DIR={runtime}'.encode() in (process / 'environ').read_bytes().split(b'\0'))
-                except (FileNotFoundError, ProcessLookupError, PermissionError):
-                    continue  # Stale or inaccessible identity evidence.
-                if not matches:
-                    continue  # Stale PID file; never signal an unrelated process.
-                signal.pidfd_send_signal(descriptor, signal.SIGTERM)
-                if not select.select([descriptor], [], [], 10)[0]:
-                    signal.pidfd_send_signal(descriptor, signal.SIGKILL)
-                    if not select.select([descriptor], [], [], 10)[0]:
-                        raise CanaryFailure('host Cleat daemon was not reaped')
-            except ProcessLookupError:
-                pass  # The verified process exited before signalling.
-            except OSError as error:
-                raise CanaryFailure(f'host Cleat daemon could not be reaped: {error}') from error
-            finally:
-                os.close(descriptor)
-
 
 def kill_processes_of(root):
     """Kill whatever runs with the private HOME of the canary at `root`, which it gives all it starts and
@@ -952,8 +915,6 @@ def isolated_environment(release, root):
     # probe at a directory where no Tender runs, so it never publishes its front door on the
     # account's Tender nor follows, or routes to, a fleet home through it.
     environment = {'HOME': str(root / 'home'), 'PATH': f'{root}/bin:{release}/bin:/usr/local/bin:/usr/bin:/bin',
-                   # Should anything run another `docker` than the canary's, that has no engine either.
-                   'DOCKER_HOST': f'unix://{root}/no-docker.sock',
                    'CLEAT_RUNTIME_DIR': str(root / 'cleat'), 'TENDER_ROOT': str(root / 'tender'),
                    'FLOTILLA_FLEET_CANARY': '1',
                    'FLOTILLA_SKILLS_DIR': str(release / 'share/flotilla/skills'),
@@ -1029,13 +990,11 @@ def probe(args, root, commands, log):
         for signum in STOPS:
             signal.signal(signum, lambda *_: None)
         BUDGET.start(CLEANUP)
-        for what, remove in (('', canary.stop),
-                             (' Cleat', lambda: commands.reap_host_cleat(root, args.release / 'bin/cleat'))):
-            try:
-                remove()
-            except (CanaryFailure, OSError, ValueError, subprocess.SubprocessError) as error:
-                result, clean = result or 1, False
-                print(f'fleet-install: canary{what} cleanup failed: {error}; logs: {root}', file=sys.stderr)
+        try:
+            canary.stop()
+        except (CanaryFailure, OSError, ValueError, subprocess.SubprocessError) as error:
+            result, clean = result or 1, False
+            print(f'fleet-install: canary cleanup failed: {error}; logs: {root}', file=sys.stderr)
     return result, clean
 
 
