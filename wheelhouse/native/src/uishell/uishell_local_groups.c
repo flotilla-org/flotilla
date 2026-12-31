@@ -285,7 +285,7 @@ uishell_sidebar_name_field(UIShell_SidebarState *state, String8 key, U32 *outcom
   UI_Box *box;
   ui_push_focus_active(UI_FocusKind_Root);
   ui_push_focus_active(UI_FocusKind_On);
-  UI_CornerRadius(3.f)
+  UI_CornerRadius(uishell_corner_small())
   {
     box = ui_build_box_from_string(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|UI_BoxFlag_MouseClickable|
                                    UI_BoxFlag_Clip|UI_BoxFlag_AllowOverflowX, key);
@@ -432,7 +432,7 @@ uishell_sidebar_make_footer(UIShell_SidebarState *state, CFG_Node *window, Strin
       {
         String8 label = push_str8f(ui_build_arena(), "+ %S###make_%S_%I64u", actions[i].label, key, i);
         UI_Signal sig;
-        UI_PrefWidth(ui_text_dim(10.f, 1)) UI_CornerRadius(3.f) UI_PrefHeight(ui_px(row_height-4.f, 1))
+        UI_PrefWidth(ui_text_dim(10.f, 1)) UI_CornerRadius(uishell_corner_small()) UI_PrefHeight(ui_px(row_height-4.f, 1))
         { sig = uishell_sidebar_button(label); }
         if(ui_clicked(sig)) { uishell_sidebar_make_begin(state, key, (U32)i); }
       }

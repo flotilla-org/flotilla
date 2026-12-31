@@ -8562,21 +8562,15 @@ rd_window_frame(void)
     Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
     Vec2F32 window_rect_dim = dim_2f32(window_rect);
     F32 top_bar_dim_px = floor_f32(ui_top_font_size()*3.f);
-    // status bar is optional (default off): when hidden it occupies no height &
-    // the content area extends to the window bottom.
-    B32 show_status_bar = rd_setting_b32_from_name(str8_lit("show_status_bar"));
-    F32 bottom_bar_dim_px = show_status_bar ? top_bar_dim_px : 0.f;
     Rng2F32 top_bar_rect = r2f32p(window_rect.x0, window_rect.y0, window_rect.x0+window_rect_dim.x+1, window_rect.y0+top_bar_dim_px);
-    Rng2F32 bottom_bar_rect = r2f32p(window_rect.x0, window_rect_dim.y - bottom_bar_dim_px, window_rect.x0+window_rect_dim.x, window_rect.y0+window_rect_dim.y);
-    Rng2F32 content_rect = r2f32p(window_rect.x0, top_bar_rect.y1, window_rect.x0+window_rect_dim.x, bottom_bar_rect.y0);
+    Rng2F32 content_rect = r2f32p(window_rect.x0, top_bar_rect.y1, window_rect.x0+window_rect_dim.x, window_rect_dim.y);
     B32 on_ground = rd_panels_on_ground();
     F32 window_edge_px = rd_window_edge_inset_px(ws);
     content_rect = pad_2f32(content_rect, -window_edge_px);
     // Window-edge padding belongs at the outer edges, not at the internal seams
-    // with title-bar chrome and the status bar. Panel spacing is applied by
+    // with title-bar chrome. Panel spacing is applied by
     // the panel layout.
     content_rect.y0 = top_bar_rect.y1;
-    if(show_status_bar) { content_rect.y1 = bottom_bar_rect.y0; }
     B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
@@ -9923,85 +9917,6 @@ rd_window_frame(void)
       }
     }
 
-    ////////////////////////////
-    //- rjf: @window_ui_part bottom bar
-    //
-    ProfScope("build bottom bar") if(show_status_bar)
-    {
-      String8 tag = str8_lit("pop");
-      CFG_NodePtrList tasks = cfg_node_top_level_list_from_string(scratch.arena, str8_lit("conversion_task"));
-      CFG_NodePtrList long_running_tasks = {0};
-      F32 alive_t_rate = 1 - pow_f32(2, (-5.f * rd_state->frame_dt));
-      for(CFG_NodePtrNode *n = tasks.first; n != 0; n = n->next)
-      {
-        CFG_Node *task = n->v;
-        F32 task_t = ui_anim(ui_key_from_stringf(ui_key_zero(), "task_anim_%I64u", task->id), 1.f, .rate = alive_t_rate);
-        if(task_t > 0.5f)
-        {
-          cfg_node_ptr_list_push(scratch.arena, &long_running_tasks, task);
-        }
-      }
-      if(rd_state->bind_change_active)
-      {
-        tag = str8_lit("pop");
-      }
-      //- rjf: compute fstrs for status explanation
-      DR_FStrList status_fstrs = {0};
-      {
-        if(rd_state->bind_change_active)
-        {
-          UIShell_AppCmdInfo info = uishell_app_cmd_info_from_string(rd_state->bind_change_cmd_name);
-          String8 display_name = rd_display_from_code_name(info.string);
-          if(display_name.size == 0)
-          {
-            display_name = rd_state->bind_change_cmd_name;
-          }
-          String8 string = push_str8f(scratch.arena, "Currently rebinding \"%S\"", display_name);
-          DR_FStrParams params = {ui_top_font(), ui_top_text_raster_flags(), ui_color_from_name(str8_lit("text")), ui_top_font_size()};
-          dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, string);
-        }
-      }
-
-      //- rjf: build bottom bar
-      UI_Flags(UI_BoxFlag_DrawBackground) UI_CornerRadius(0)
-        UI_Tag(tag)
-        UI_Pane(bottom_bar_rect, str8_lit("###bottom_bar")) UI_WidthFill UI_Row
-        UI_Flags(0)
-      {
-        Temp scratch = scratch_begin(0, 0);
-        
-        // rjf: developer frame-time indicator
-        if(DEV_updating_indicator)
-        {
-          F32 animation_t = pow_f32(sin_f32(rd_state->time_in_seconds/2.f), 2.f);
-          ui_spacer(ui_em(0.3f, 1.f));
-          ui_spacer(ui_em(1.5f*animation_t, 1.f));
-          UI_PrefWidth(ui_text_dim(10, 1)) ui_labelf("*");
-          ui_spacer(ui_em(1.5f*(1-animation_t), 1.f));
-        }
-        
-        // rjf: build status
-        UI_PrefWidth(ui_text_dim(10, 1))
-        {
-          ui_spacer(ui_em(1.f, 1.f));
-          UI_Box *box = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
-          ui_box_equip_display_fstrs(box, &status_fstrs);
-        }
-        
-        ui_spacer(ui_pct(1, 0));
-        
-        // rjf: version
-        UI_FontSize(ui_top_font_size()*0.85f)
-          UI_PrefWidth(ui_text_dim(10, 1))
-          UI_TextAlignment(UI_TextAlign_Center)
-        {
-          ui_label(str8_lit(BUILD_TITLE_STRING_LITERAL));
-        }
-        
-        scratch_end(scratch);
-      }
-    }
-    
     ////////////////////////////
     //- rjf: @window_ui_part panel area
     //

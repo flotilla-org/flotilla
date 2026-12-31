@@ -357,6 +357,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     Rng2F32 row_rects[2] = {0};
     // Boxes not rebuilt are recycled, so record what each hover phase drew.
     B32 more_seen[3] = {0}, more_inside[3] = {0};
+    F32 more_faint[3] = {0};
     for(U32 frame = 0; frame < 6; frame++)
     {
       UI_IconInfo icons = ws->ui->icon_info;
@@ -391,6 +392,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
           if(frame % 2 == 1 && str8_ends_with(box->string, push_str8f(scratch.arena, "###more_%S", row_keys[r]), 0))
           {
             more_seen[hover] = 1;
+            more_faint[hover] = box->transparency;
             Rng2F32 row = row_rects[slot];
             more_inside[hover] = box->rect.x0 >= row.x0 && box->rect.x1 <= row.x1+0.5f;
           }
@@ -398,7 +400,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       }
     }
     LifecycleCheck(row_centers[0].x > 0 && row_centers[1].x > 0, "subject and subjectless rows are rendered");
-    LifecycleCheck(!more_seen[0], "no ⋯ without hover");
+    LifecycleCheck(more_seen[0] && more_inside[0] && more_faint[0] == uishell_control_transparency(0) && more_faint[0] > 0, "⋯ is faint without hover");
     LifecycleCheck(more_seen[1] && more_inside[1], "hovering a subject row shows ⋯ inside it");
     LifecycleCheck(more_seen[2] && more_inside[2], "hovering a subjectless row shows ⋯ inside it");
     LifecycleCheck(ws->chrome_section_header_frame == rd_state->frame_index+1, "Workspaces records the frame it hosted chrome");

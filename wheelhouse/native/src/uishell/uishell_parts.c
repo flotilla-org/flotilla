@@ -54,6 +54,68 @@ uishell_look_section_pad(F32 size)
   return floor_f32(size*Clamp(0.f, rd_setting_f32_from_name(str8_lit("section_padding")), 2.f));
 }
 
+// A corner of `share` of the text's em, in the theme's corners: `share` is for
+// the default theme's panels, and a theme with square ones has square rows.
+internal F32
+uishell_corner(F32 size, F32 share)
+{
+  F32 theme = Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_corner_radius")), 2.f);
+  return floor_f32(floor_f32(size)*(96.f/72.f)*share*(theme/0.7f));
+}
+
+// A row's, a button's and a badge's corners, and those of a box around rows.
+internal F32
+uishell_corner_small(void)
+{
+  return uishell_corner(ui_top_font_size(), 0.3f);
+}
+
+internal F32
+uishell_corner_group(void)
+{
+  return uishell_corner(ui_top_font_size(), 0.6f);
+}
+
+// The fill of what is selected: the theme's selection colour, brought toward
+// its text's, over the background. `strong` where it is the thing itself, not
+// a row that holds it.
+internal Vec4F32
+uishell_sidebar_selection_fill(B32 strong)
+{
+  Vec4F32 tint = mix_4f32(ui_color_from_name(str8_lit("selection")), ui_color_from_name(str8_lit("text")), 0.65f);
+  Vec4F32 color = mix_4f32(ui_color_from_name(str8_lit("background")), tint, strong ? 0.30f : 0.14f);
+  color.w = 1.f;
+  return color;
+}
+
+// Text of what is over.
+internal Vec4F32
+uishell_quiet_color(void)
+{
+  return mix_4f32(ui_color_from_name(str8_lit("background")), ui_color_from_name(str8_lit("text")), 0.55f);
+}
+
+// Text that says how something is, in the theme's colour for `meaning`:
+// good, bad or neutral.
+internal Vec4F32
+uishell_meaning_color(String8 meaning)
+{
+  Vec4F32 text = ui_color_from_name(str8_lit("text")), color = text;
+  UI_TagF("%S", meaning) { color = mix_4f32(ui_color_from_name(str8_lit("text")), text, 0.2f); }
+  return color;
+}
+
+// How far a small control beside something steps back: not at all while
+// what it belongs to is `pointed` at or has the keys.
+internal F32
+uishell_control_transparency(B32 pointed)
+{
+  F32 back = pointed ? 0.f : 1.f - Clamp(0.f, rd_setting_f32_from_name(str8_lit("small_controls")), 1.f);
+  // Dark on light loses more by the same step than light on dark does.
+  B32 light = uishell_look_luminance(ui_color_from_name(str8_lit("background"))) > uishell_look_luminance(ui_color_from_name(str8_lit("text")));
+  return light ? back*back : back;
+}
+
 internal UIShell_Look
 uishell_look_from_font(FNT_Tag font, F32 size)
 {
@@ -73,8 +135,8 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.item_gap = floor_f32(l.px*0.2f);
   l.run_gap = l.space_m;
   l.speaker_gap = floor_f32(l.px*1.5f);
-  l.radius_small = floor_f32(l.px*0.3f);
-  l.radius_card = floor_f32(l.px*0.9f);
+  l.radius_small = uishell_corner(size, 0.3f);
+  l.radius_card = uishell_corner(size, 0.9f);
   l.radius_pill = 1e6f;
   l.radius_panel = floor_f32(l.px*Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_corner_radius")), 2.f)*Clamp(0.f, rd_setting_f32_from_name(str8_lit("rounded_corner_amount")), 1.f));
   l.section_pad = uishell_look_section_pad(size);

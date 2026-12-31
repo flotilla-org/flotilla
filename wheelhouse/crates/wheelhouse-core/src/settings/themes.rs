@@ -127,6 +127,7 @@ pub(super) fn default_from(shape: &Shape, name: &str, want: Want) -> Option<Valu
         "rounded_corner_amount" => Value::Amount(shape.rounding),
         "row_padding" => Value::Amount(shape.row_padding),
         "section_padding" => Value::Amount(shape.section_padding),
+        "small_controls" => Value::Amount(shape.controls),
         "tab_style" => Value::Text(shape.tabs.name()),
         _ => return None,
     };
