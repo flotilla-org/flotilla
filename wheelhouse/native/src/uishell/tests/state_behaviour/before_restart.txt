@@ -79,7 +79,7 @@ window 1
         section "Builds"
           row .group "Builds" untitled
             row .workspace "Build logs" live
-            row .ref "Example project"
+            row .ref "Example project" openable
     orders
       order under "Workspaces"
         .workspace "Notes"
