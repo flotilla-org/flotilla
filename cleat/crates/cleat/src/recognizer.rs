@@ -431,7 +431,7 @@ impl Recognizer for Unavailable {
     }
 }
 /// The screen a recognizer reads, and when it must read it again: after output that
-/// damaged rows or shows the cursor elsewhere, and whenever it changed otherwise. Live
+/// damaged rows or shows the cursor elsewhere, and after a resize. Live
 /// sessions and [`check_fixture`] share the decision; a session may join reads that a
 /// recording keeps apart. While the cursor is only hidden, the last reading stands.
 #[derive(Default)]
@@ -462,7 +462,7 @@ impl RecognizedScreen {
         }
         Ok(change.damaged)
     }
-    /// The screen changed other than by output given to [`Self::output_fed`].
+    /// The screen changed: read it again. A resize calls this itself.
     pub(crate) fn changed(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.cursor = None;

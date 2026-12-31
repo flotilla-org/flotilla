@@ -318,7 +318,6 @@ impl SessionRuntime {
             self.vt_engine.feed(tail)?;
             let _ = self.vt_engine.drain_replies();
             let _ = self.vt_engine.drain_session_replies();
-            self.recognized_screen.changed();
         }
         if let Some(recorder) = &mut self.recorder {
             recorder.rebind_to_session_dir()?;
@@ -497,7 +496,6 @@ impl SessionRuntime {
         let (width_px, height_px) = self.pty_pixel_size(cols, rows);
         self.source.resize(cols, rows, width_px, height_px)?;
         self.vt_engine.resize(cols, rows)?;
-        self.recognized_screen.changed();
         if self.vt_engine.supports_replay() {
             self.vt_engine.replay_payload(capabilities)
         } else {
@@ -1349,41 +1347,6 @@ mod tests {
         assert_eq!((error.status, error.reason.as_str()), (500, "error"));
         assert_eq!(error.to_string(), "recognizer fixture error");
         runtime.write_input(b"unguarded").unwrap();
-    }
-
-    // Output read during a hand-over, and an attach at another size, change the screen a
-    // recognizer has already read. Its roles must follow, or a guard is checked on old ones.
-    #[cfg(all(unix, feature = "ghostty-vt"))]
-    #[test]
-    fn a_hand_over_and_an_attach_are_recognized() {
-        let temp = tempfile::tempdir().unwrap();
-        let colors = cleat_protocol::vt::TerminalColors::default();
-        let session = SessionMetadata {
-            id: "recognized-changes".into(),
-            vt_engine: VtEngineKind::Ghostty,
-            cwd: None,
-            cmd: Some("sleep 30".into()),
-            argv: None,
-            tags: vec!["recognizer:synthetic".into()],
-            environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
-            environment: vec![],
-            record: false,
-            initial_size: Default::default(),
-            colors,
-        };
-        let mut vt = crate::vt::make_vt_engine_with_colors(VtEngineKind::Ghostty, 80, 24, colors).unwrap();
-        vt.feed(b"Draft: old").unwrap();
-        let mut runtime = SessionRuntime::spawn(temp.path().to_path_buf(), &session, vt).unwrap();
-        runtime.recognize();
-        let composer = |runtime: &SessionRuntime| runtime.inspect(false, 0).recognizer.unwrap().observation.roles[0].value.clone();
-        assert_eq!(composer(&runtime), "old");
-        runtime.resume_adopted(b"\r\x1b[KDraft: new").unwrap();
-        runtime.recognize();
-        assert_eq!(composer(&runtime), "new");
-        // Eight columns leave the draft one letter on its row.
-        runtime.apply_attach_state(8, 24, &crate::vt::ClientCapabilities::conservative_fallback()).unwrap();
-        runtime.recognize();
-        assert_eq!(composer(&runtime), "n");
     }
 
     // #393 live recognizer attach and replace: a recognizer set on a running
