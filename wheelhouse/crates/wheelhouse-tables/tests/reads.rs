@@ -6,14 +6,12 @@ mod support;
 use std::time::Duration;
 
 use binnacle_core::{Action, Axis, Edge, Grid, Key, Viewport};
-use binnacle_described::{decode_json_line, Event, HostRequest, Message, VerbRequest};
+use binnacle_described::Event;
 use binnacle_format::Timestamp;
 use serde_json::{json, Value as Json};
 use support::*;
 use wheelhouse_core::Sidebar;
-use wheelhouse_tables::{
-    Acting, Ask, Asked, Came, Convoy, Link, Metrics, Provider, Reads, Refused, Slot, StateRead, Subject, Table, Ticket,
-};
+use wheelhouse_tables::{Acting, Ask, Asked, Came, Convoy, Link, Metrics, Provider, Reads, Refused, StateRead, Subject, Table, Ticket};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
 const HOUR: i64 = 3600;

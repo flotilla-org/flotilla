@@ -16,7 +16,6 @@ use binnacle_group::items::{
 use common::{entity, list, refs, text, update, Feed, CONFIG};
 use hegel::generators as gs;
 use hegel::TestCase;
-use wheelhouse_core::sidebar::{Intent, IntentReceipt};
 use wheelhouse_core::subject_source::{
     subject_id, Narrowed, Polled, FIELD_ADDRESS, FIELD_BADGES, FIELD_KIND, FIELD_LABEL, FIELD_NUMBER, FIELD_PARENT, FIELD_PROVIDER,
     FIELD_STATE, KEY_BADGES, KEY_DISPLAY_LABEL as KEY_LABEL, KEY_SUBJECT_PARENT as KEY_PARENT, KEY_SUBJECT_STATE as KEY_STATE,

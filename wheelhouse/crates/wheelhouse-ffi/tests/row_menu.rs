@@ -73,7 +73,9 @@ fn an_open_menu_allocates_only_when_something_changed() {
         let mut busy = 0;
         for now in 0..100 {
             assert_eq!(wheelhouse_apply_patch_json(h, 200 + now, text("fixture"), text(other), &mut error), 1);
-            busy = busy.max(allocations(|| drop(std::hint::black_box(frame(menu, h, provider)))));
+            busy = busy.max(allocations(|| {
+                std::hint::black_box(frame(menu, h, provider));
+            }));
         }
         println!("row menu: {idle} allocations a thousand idle frames, at most {busy} a busy one");
         assert!(busy <= 60, "a busy frame made {busy} allocations");
