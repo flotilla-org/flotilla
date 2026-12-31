@@ -62,7 +62,7 @@ fn document() -> AdmissionDocument {
         placement_decision: None,
         placement_policy: None,
         role: "fixer".into(),
-        ensure_admission: None,
+        standing: None,
         naming: None,
         dispatching_principal_ref: None,
         continuation: None,
