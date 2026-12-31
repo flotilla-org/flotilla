@@ -237,8 +237,8 @@ fn conversation_title(daemon: &InProcessDaemon, sender: &Address) -> String {
 /// it, else the role it was started as.
 fn convoy_title(read: &impl EngineRead, name: &str) -> Result<Option<String>, ReadError> {
     let (mut title, mut role) = (None, None);
-    for convoy in read.named::<ConvoySpec>(name)? {
-        let convoy = convoy?;
+    // A copy that can't be read leaves the others to say.
+    for convoy in read.named::<ConvoySpec>(name)?.flatten() {
         let text = |read: Result<Option<&str>, ReadError>| read.ok().flatten().map(str::to_owned);
         title = title.or_else(|| text(convoy.get(ConvoySpec::TITLE)));
         role = role.or_else(|| text(convoy.get(ConvoySpec::ROLE)));

@@ -2624,16 +2624,18 @@ impl CrewService {
         if request.stall_of.is_some() || request.sender.is_operator() {
             return reason;
         }
-        let to = self.convoy(&request.convoy).map(|convoy| convoy.launch.crew_called(&request.role));
-        let to = to.unwrap_or_else(|_| format!("{} in a convoy that can't be read here", request.role));
-        let evidence = format!("A message to {to} cannot be delivered.\n\nIts `{}` turn: {reason}", request.source);
         if let Party::Seat { convoy, role, .. } = &request.sender {
+            // The same refusal is the same stall whatever its convoy is called by then.
+            let evidence = format!(
+                "A message to {} cannot be delivered.\n\nIts `{}` turn to {}/{0} in convoy `{}`: {reason}",
+                request.role, request.source, request.vessel, request.convoy
+            );
             match self.stall_sender_seat(&request.namespace, convoy, role, &evidence).await {
                 Ok(()) => return reason,
                 Err(error) => warn!(%convoy, %role, %error, "an undeliverable turn's sender could not stall; telling the operator"),
             }
         }
-        if let Err(error) = self.tell_operator_undeliverable(request, evidence).await {
+        if let Err(error) = self.tell_operator_undeliverable(request, &reason).await {
             warn!(convoy = %request.convoy, role = %request.role, %error, "an undeliverable turn could not be told to the operator");
         }
         reason
@@ -2681,11 +2683,13 @@ impl CrewService {
     /// Tells the operator of `request`'s convoy's project that its turn cannot be delivered, once
     /// per turn. A system turn to a convoy that has ended tells no one: the operator heard of its
     /// end, and the turn's condition outlived it.
-    async fn tell_operator_undeliverable(&self, request: &CrewTurnIntent, evidence: String) -> Result<(), String> {
+    async fn tell_operator_undeliverable(&self, request: &CrewTurnIntent, reason: &str) -> Result<(), String> {
         let convoy = self.convoy(&request.convoy)?;
         if convoy.is_over() {
             return Ok(());
         }
+        let to = convoy.launch.crew_called(&request.role);
+        let evidence = format!("A message to {to} cannot be delivered.\n\nIts `{}` turn: {reason}", request.source);
         let project = convoy.launch.project;
         let operator = self.party_inbox(&request.namespace, &Party::Person(None), &project).await?;
         let sender = self.party_inbox(&request.namespace, &request.sender, &project).await?;
