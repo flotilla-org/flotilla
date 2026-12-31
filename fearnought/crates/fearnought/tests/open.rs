@@ -187,7 +187,11 @@ fn the_composer_takes_several_lines_and_a_paste_and_recalls_prompts() {
     viewer.key(KeyCode::Down);
     viewer.key(KeyCode::Down);
     assert_eq!(viewer.composer(), ">");
-    viewer.types("draft");
+    // From the end of a row to one that wraps before that column.
+    viewer.types(&format!("{} {}", "a".repeat(30), "b".repeat(40)));
+    viewer.key(KeyCode::Up);
+    viewer.types("X");
+    assert!(viewer.composer().starts_with(&format!("> {}X", "a".repeat(30))), "{}", viewer.composer());
     assert_eq!(viewer.control('c'), Next::Stay, "it clears the draft first");
     assert_eq!(viewer.control('d'), Next::Leave);
 }
@@ -325,7 +329,8 @@ fn commands_and_files_complete() {
 
 #[test]
 fn a_server_lost_and_back_leaves_the_reader_where_they_were() {
-    let mut served = Served::start(&[test_feeder("--thread t1 --history 200")], &["--page", "3000"]);
+    // Its feeder is slower than the server, which refuses the thread until then.
+    let mut served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 300")], &["--page", "3000"]);
     let mut viewer = Viewer::open(&served, 60, 20);
     viewer.shows("answer 200");
     viewer.types("half a thought");
@@ -342,8 +347,48 @@ fn a_server_lost_and_back_leaves_the_reader_where_they_were() {
     served.restart();
     let after = viewer.shows("idle");
     assert_eq!(body(&after), body(&before));
+    viewer.key(KeyCode::BackTab);
+    let deadline = Instant::now() + WITHIN;
+    while !viewer.draw().contains("question 1 ") {
+        assert!(Instant::now() < deadline, "never the first question:\n{}", viewer.draw());
+        viewer.key(KeyCode::Home);
+        viewer.screen.pump();
+    }
+    viewer.key(KeyCode::Esc);
     viewer.key(KeyCode::Enter);
     viewer.shows("echo: half a thought");
+}
+
+#[test]
+fn a_prompt_queued_on_a_server_that_is_lost_comes_back() {
+    let mut served = served("--thread t1");
+    let mut viewer = Viewer::open(&served, 60, 24);
+    viewer.shows("idle");
+    viewer.sends("hang");
+    viewer.shows("working");
+    viewer.types("later");
+    viewer.press(KeyCode::Enter, KeyModifiers::ALT);
+    served.until("/threads/t1/given", "the queued prompt", |given| given.to_string().contains("later"));
+    served.kill();
+    viewer.shows("lost its server");
+    served.restart();
+    viewer.shows("back in the com");
+    assert_eq!(viewer.composer(), "> later");
+}
+
+#[test]
+fn a_form_taller_than_the_screen_shows_the_input_with_the_keyboard() {
+    let served = served("--thread t1");
+    let mut viewer = Viewer::open(&served, 60, 11);
+    viewer.shows("idle");
+    viewer.sends("form");
+    viewer.shows("waiting for an answer");
+    viewer.key(KeyCode::Tab);
+    let inputs = ["( ) red", "( ) green", "( ) blue", "( ) grey", "Name", "[ ] Say it loudly", "[ Submit ]"];
+    for input in inputs {
+        assert!(viewer.draw().contains(input), "no {input}:\n{}", viewer.draw());
+        viewer.key(KeyCode::Down);
+    }
 }
 
 #[test]

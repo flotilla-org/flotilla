@@ -1,4 +1,6 @@
 //! An A2UI surface's Items in cells.
+use std::ops::Range;
+
 use ratatui::style::Style;
 use surface::{Item, ItemKind, Variant};
 
@@ -113,6 +115,19 @@ fn lay(items: &[Item], room: usize) -> Vec<Vec<Bit>> {
 
 pub fn height(items: &[Item], room: usize) -> usize {
     lay(items, room).len()
+}
+
+/// The rows of the Item `at`, with those that introduce and explain it.
+pub fn around(items: &[Item], room: usize, at: usize) -> Range<usize> {
+    let laid = lay(items, room);
+    let has = |row: &Vec<Bit>| row.iter().any(|bit| bit.item == Some(at));
+    let first = laid.iter().position(has).unwrap_or(0);
+    let last = laid.iter().rposition(has).unwrap_or(first);
+    let input = |row: &Vec<Bit>| row.iter().any(|bit| bit.item.is_some());
+    let start = laid[..first].iter().rposition(input).map_or(0, |before| before + 1);
+    let end = laid[last + 1..].iter().position(input).map_or(laid.len(), |next| last + 1 + next);
+    // Of a long text only what is nearest.
+    start.max(first.saturating_sub(4))..end.min(last + 3).max(last + 1)
 }
 
 /// Draws the form from `row`, column `column` on. `focus` is the Item with

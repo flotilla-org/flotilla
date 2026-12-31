@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-use conversation_events::{Event, Interrupt, Outcome, StateSnapshot, ToolKind, TASKS};
+use conversation_events::{Event, Interrupt, StateSnapshot, ToolKind, STATUS, STATUS_IDLE, TASKS};
 use fearnought_client::{
     retry_after, Completion, Connection, Edit, Endpoint, Moment, Post, Search, Standing, Thread, Update, Wake, Watch, FILE_LIMIT,
 };
@@ -24,6 +24,7 @@ use crate::form::takes_input;
 use crate::page::{entry as entry_at, folds, items, Focus, Page};
 
 const PAGE_ITEMS: u32 = 50;
+const STOPPING: &str = "Stopping…";
 
 /// What came of something asked of the server, for the thread it was asked of.
 pub struct Settled {
@@ -81,6 +82,8 @@ struct Read {
     rich: RichText,
     view: SubscriptionId,
     standing: Standing,
+    /// Its status has come.
+    told: bool,
 }
 
 impl Read {
@@ -89,7 +92,7 @@ impl Read {
         let view = rich.subscribe();
         let (doc, shown) = rich.view_mut(view).expect("just subscribed");
         shown.fold_as_they_come(doc);
-        Read { rich, view, standing: Standing::default() }
+        Read { rich, view, standing: Standing::default(), told: false }
     }
 
     fn view(&mut self) -> (&Tree, &mut View) {
@@ -119,6 +122,8 @@ struct Sent {
     text: String,
     how: Pending,
     accepted: bool,
+    /// The thread went idle without having shown it.
+    dropped: bool,
     withdrawing: bool,
 }
 
@@ -126,6 +131,8 @@ struct Sent {
 struct Kept {
     /// None while following the end.
     anchor: Option<Anchor>,
+    /// The reader has gone elsewhere since in what is still shown.
+    moved: bool,
     folds: Vec<(Key, bool)>,
     forms: Vec<(Key, Vec<Item>)>,
 }
@@ -165,10 +172,13 @@ pub struct Talk {
     /// How far back in the prompts the draft is, and the text it brought.
     recalled: Option<(usize, String)>,
     sent: Vec<Sent>,
-    /// A turn was stopped, which drops what was queued behind it.
-    stopped: bool,
+    /// The prompt last given back as not sent, which may have arrived for all
+    /// that: under the same id the server takes it once.
+    unsure: Option<(String, String)>,
     answering: Vec<Key>,
     pub control: Option<Control>,
+    /// The control is yet to be scrolled to.
+    to_control: bool,
     field: Option<(Control, Editor)>,
     find: Option<String>,
     /// The threads there are may have changed.
@@ -204,9 +214,10 @@ impl Talk {
             search: None,
             recalled: None,
             sent: vec![],
-            stopped: false,
+            unsure: None,
             answering: vec![],
             control: None,
+            to_control: false,
             field: None,
             find: None,
             threads_stale: true,
@@ -275,6 +286,8 @@ impl Talk {
         }
         let open = self.read.open_surfaces();
         self.answering.retain(|key| open.contains(key));
+        let stopping = self.connection == Some(Connection::Open) && matches!(self.moment(), Moment::Running | Moment::NeedsInput);
+        self.notice.take_if(|notice| notice == STOPPING && !stopping);
         self.complete();
     }
 
@@ -295,11 +308,13 @@ impl Talk {
 
     fn note(&mut self, event: &Event) {
         self.newest().standing.push(event);
+        self.newest().told |= matches!(event, Event::StateSnapshot(document) if document.key.as_deref() == Some(STATUS));
         match event {
             Event::ToolCallStart(call) => self.threads_stale |= call.kind == Some(ToolKind::Agent),
-            Event::RunFinished(run) => {
-                self.threads_stale = true;
-                self.stopped |= run.outcome == Some(Outcome::Cancelled);
+            Event::RunFinished(_) => self.threads_stale = true,
+            // An idle thread holds nothing it was given.
+            Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == STATUS && snapshot == STATUS_IDLE => {
+                self.sent.iter_mut().for_each(|sent| sent.dropped |= sent.accepted);
             }
             Event::StateSnapshot(StateSnapshot { key: Some(key), .. }) => self.threads_stale |= key == TASKS,
             _ => {}
@@ -321,13 +336,12 @@ impl Talk {
     /// it reaches as far back.
     fn restart(&mut self) {
         self.stale_pages += u32::from(self.asking);
-        (self.asking, self.page_failures, self.stopped) = (false, 0, false);
+        (self.asking, self.page_failures) = (false, 0);
         let (width, height) = (self.shown().metrics().width as usize, self.shown().viewport() as usize);
         if self.next.is_none() {
             let forms = self.read.open_surfaces().into_iter().filter_map(|key| Some((key, items(self.doc(), key)?.to_vec()))).collect();
-            let unreached = self.kept.take().and_then(|kept| kept.anchor);
-            let anchor = unreached.or_else(|| self.shown().anchor().filter(|_| !self.shown().at_end()));
-            self.kept = Some(Kept { anchor, folds: vec![], forms });
+            let anchor = self.kept.take().and_then(|kept| kept.anchor).or_else(|| self.place());
+            self.kept = Some(Kept { anchor, moved: false, folds: vec![], forms });
         }
         if let Some(kept) = &mut self.kept {
             kept.folds = self.toggled.iter().map(|(&key, &folded)| (key, folded)).collect();
@@ -337,16 +351,21 @@ impl Talk {
         self.next = Some(next);
     }
 
+    /// None at the end.
+    fn place(&self) -> Option<Anchor> {
+        self.shown().anchor().filter(|_| !self.shown().at_end())
+    }
+
     /// Puts back what the reader had, as far as it has been read again.
     fn restore(&mut self) {
         let Some(mut kept) = self.kept.take() else { return };
-        let newest = self.next.as_mut().unwrap_or(&mut self.read);
-        kept.folds.retain(|&(key, folded)| {
-            let (doc, view) = newest.view();
-            view.set_collapsed(doc, key, folded).is_err()
-        });
+        if kept.moved {
+            (kept.anchor, kept.moved) = (self.place(), false);
+        }
+        let newest = self.next.as_ref().unwrap_or(&self.read);
         let doc = newest.rich.doc();
-        let empty = doc.entries().is_empty();
+        // Of a thread with nothing in it, only its status comes.
+        let empty = doc.entries().is_empty() && !(newest.told && newest.rich.conversation_earlier().0 == 0);
         let reached = kept.anchor.is_none_or(|anchor| doc.entry_of(anchor.key, anchor.part).is_some());
         let whole = newest.rich.earlier_wanted(newest.view).is_none();
         if self.next.is_some() {
@@ -356,10 +375,16 @@ impl Talk {
             }
             self.read = self.next.take().expect("it is there");
             self.page = Page::default();
-            self.read.view().1.scroll_to_end();
+            self.view().1.scroll_to_end();
             if let Some(query) = self.find.clone() {
                 self.find(&query);
             }
+        }
+        let (doc, view) = self.view();
+        let at_end = view.at_end();
+        kept.folds.retain(|&(key, folded)| view.set_collapsed(doc, key, folded).is_err());
+        if at_end {
+            view.scroll_to_end();
         }
         if reached {
             if let Some(anchor) = kept.anchor.take() {
@@ -408,9 +433,13 @@ impl Talk {
     pub fn draw(&mut self, canvas: &mut Canvas, editing: bool, reading: bool) -> Option<(i64, usize)> {
         let Rect { width, height, .. } = canvas.area;
         self.read.set_size(usize::from(width), usize::from(height));
-        let (doc, view) = self.read.rich.view_mut(self.read.view).expect("the View is this one's own");
-        let placed = view.place(doc, f32::from(width), &mut self.page.measure(doc, usize::from(width)), &mut self.window);
-        debug_assert_eq!(placed, Ok(()));
+        self.place_rows(usize::from(width));
+        if std::mem::take(&mut self.to_control) {
+            if let Some(rows) = self.control_off_screen(usize::from(width)) {
+                self.scroll(rows);
+                self.place_rows(usize::from(width));
+            }
+        }
         self.page.retain(&self.window);
         let asked = self.control.as_ref().filter(|_| editing).and_then(|control| {
             let editor = self.field.as_ref().filter(|(of, _)| of == control).map(|(_, editor)| editor);
@@ -418,6 +447,23 @@ impl Talk {
         });
         let focus = Focus { selected: self.selected.filter(|_| reading), asked };
         self.page.draw(canvas, self.doc(), self.shown(), &self.window, &focus)
+    }
+
+    fn place_rows(&mut self, width: usize) {
+        let (doc, view) = self.read.rich.view_mut(self.read.view).expect("the View is this one's own");
+        let placed = view.place(doc, width as f32, &mut self.page.measure(doc, width), &mut self.window);
+        debug_assert_eq!(placed, Ok(()));
+    }
+
+    /// How far to scroll for the control to be in view.
+    fn control_off_screen(&self, width: usize) -> Option<f64> {
+        let control = self.control.as_ref()?;
+        let held = self.window.entries.iter().find(|e| e.key == control.surface)?;
+        let rows = self.page.control(self.doc(), control.surface, self.index(control)?, width)?;
+        let (top, bottom) = (held.top + rows.start as f64, held.top + rows.end as f64);
+        let below = (bottom - self.window.top - self.window.viewport).max(0.0);
+        let by = below.min(top - self.window.top);
+        (by.abs() > 0.5).then_some(by)
     }
 
     /// Asks for older items where the reader is near the start of what there
@@ -434,6 +480,7 @@ impl Talk {
     fn moves(&mut self) {
         if let Some(kept) = &mut self.kept {
             kept.anchor = None;
+            kept.moved = self.next.is_some();
         }
     }
 
@@ -624,7 +671,8 @@ impl Talk {
             .entries
             .iter()
             .find(|e| e.key == control.surface)
-            .is_some_and(|e| e.top >= self.window.top && e.top + f64::from(e.height) <= self.window.top + self.window.viewport);
+            .is_some_and(|e| e.top < self.window.top + self.window.viewport && e.top + f64::from(e.height) > self.window.top);
+        self.to_control = true;
         if !on_screen {
             self.moves();
             let (doc, view) = self.view();
@@ -679,6 +727,11 @@ impl Talk {
     }
 
     // ---- the composer
+
+    /// Whether it holds text that was written and has yet to arrive.
+    pub fn unsent(&self) -> bool {
+        !(self.draft.is_empty() && self.sent.is_empty())
+    }
 
     pub fn takes_input(&self) -> bool {
         self.read.rich.conversation_takes_input()
@@ -773,12 +826,15 @@ impl Talk {
             (Moment::Running, false) if self.offers("steer") => (Some("steer"), Pending::Steering),
             _ => (None, Pending::Sent),
         };
-        let (id, text) = (format!("fn-{}", Uuid::new_v4()), self.draft.text().to_owned());
+        let text = self.draft.text().to_owned();
+        let again = self.unsure.take().filter(|(_, was)| *was == text);
+        // The Claude SDK's log keeps only a UUID.
+        let id = again.map_or_else(|| Uuid::new_v4().to_string(), |(id, _)| id);
         let post = self.endpoint.prompt(&self.thread, &id, &text, mode);
         let prompt = id.clone();
         self.settling.run(&self.thread, move || What::Prompt(prompt, post.wait().map(drop).map_err(refusal)));
         self.read.rich.pend_user_message(&id, &text, how);
-        self.sent.push(Sent { id, text, how, accepted: false, withdrawing: false });
+        self.sent.push(Sent { id, text, how, accepted: false, dropped: false, withdrawing: false });
         self.draft = Editor::default();
         self.recalled = None;
         self.go_to_end();
@@ -816,22 +872,19 @@ impl Talk {
         let rich = &mut self.read.rich;
         self.sent.retain(|sent| !rich.has_user_message(&sent.id));
         self.sent.iter().for_each(|sent| rich.pend_user_message(&sent.id, &sent.text, sent.how));
-        if !self.stopped {
+        if let Some((_, text)) = self.unsure.take_if(|(id, _)| rich.has_user_message(id)) {
+            if self.draft.text() == text {
+                self.draft.set("");
+            }
+        }
+        if self.next.is_some() {
             return;
         }
-        match self.moment() {
-            Moment::Running => self.stopped = false,
-            Moment::Idle => {
-                self.stopped = false;
-                let dropped: Vec<String> =
-                    self.sent.iter().filter(|s| s.accepted && s.how == Pending::Queued).map(|s| s.id.clone()).collect();
-                if !dropped.is_empty() {
-                    self.notice = Some("The stop dropped what was queued: it is back in the composer".to_owned());
-                }
-                dropped.iter().rev().for_each(|id| self.back_to_draft(id));
-            }
-            _ => {}
+        let dropped: Vec<String> = self.sent.iter().filter(|sent| sent.dropped).map(|sent| sent.id.clone()).collect();
+        if !dropped.is_empty() {
+            self.notice = Some("What had yet to run is back in the composer".to_owned());
         }
+        dropped.iter().rev().for_each(|id| self.back_to_draft(id));
     }
 
     /// Asks for the turn to stop. False where none runs.
@@ -841,23 +894,31 @@ impl Talk {
         }
         let post = self.endpoint.stop(&self.thread);
         self.settling.run(&self.thread, move || What::Stop(flag(post, "stopped")));
-        self.notice = Some("Stopping…".to_owned());
+        self.notice = Some(STOPPING.to_owned());
         true
     }
 
     pub fn settled(&mut self, what: What) {
         match what {
             What::Prompt(id, Ok(())) => {
+                // An idle that came before is not about this prompt.
+                self.pump();
                 self.sent.iter_mut().filter(|sent| sent.id == id).for_each(|sent| sent.accepted = true);
             }
             What::Prompt(id, Err(why)) => {
-                if self.sent.iter().any(|sent| sent.id == id) {
+                if let Some(sent) = self.sent.iter().find(|sent| sent.id == id) {
+                    self.unsure = Some((id.clone(), sent.text.clone()));
                     self.notice = Some(format!("Couldn't send: {why}"));
                     self.back_to_draft(&id);
                 }
             }
             What::Withdrawn(id, Ok(true)) => self.back_to_draft(&id),
             What::Withdrawn(id, taken) => {
+                self.pump();
+                // Neither queued nor running: it was lost with its server.
+                if taken == Ok(false) && self.moment() == Moment::Idle {
+                    return self.back_to_draft(&id);
+                }
                 let why = taken.err().unwrap_or_else(|| "the prompt has started".to_owned());
                 if let Some(sent) = self.sent.iter_mut().find(|sent| sent.id == id) {
                     sent.withdrawing = false;
@@ -872,7 +933,11 @@ impl Talk {
             What::Stop(Ok(true)) | What::Threads(_) => {}
             What::Stop(Ok(false)) => self.notice = Some("No turn was running".to_owned()),
             What::Stop(Err(why)) => self.notice = Some(format!("Couldn't stop it: {why}")),
-            What::Reopen => self.watch = self.endpoint.watch(&self.thread, self.settling.wake.clone()),
+            What::Reopen => {
+                // A page asked for before would have come to the watch given up.
+                (self.asking, self.stale_pages) = (false, 0);
+                self.watch = self.endpoint.watch(&self.thread, self.settling.wake.clone());
+            }
         }
     }
 

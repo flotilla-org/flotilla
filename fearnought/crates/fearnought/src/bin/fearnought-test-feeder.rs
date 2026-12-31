@@ -16,8 +16,8 @@
 //! next control comes; `show`, a turn of one of each thing a harness reports,
 //! which ends waiting on a call's approval; `form`, which asks for more than a
 //! choice; `stream`, which writes a long answer in small pieces; and `exit`,
-//! which exits mid-run with 3. An answer of `slow` is refused after a second, and task `cut`'s output fails after its first
-//! part.
+//! which exits mid-run with 3. An answer of `slow` is refused after a second, and
+//! task `cut`'s output fails after its first part.
 use std::collections::{HashMap, HashSet};
 use std::env::{args, current_exe, var};
 use std::io::{stdin, stdout, BufRead, Write};

@@ -54,6 +54,8 @@ pub struct Screen {
     name: String,
     /// The conversation opened, then each subagent's gone into.
     talks: Vec<Talk>,
+    /// Subagents left with text that has yet to arrive.
+    left: Vec<Talk>,
     settling: Settling,
     settled: Receiver<Settled>,
     threads: Vec<Thread>,
@@ -93,6 +95,7 @@ impl Screen {
         Screen {
             name: name.to_owned(),
             talks: vec![talk],
+            left: vec![],
             settling,
             settled,
             threads: vec![],
@@ -119,11 +122,12 @@ impl Screen {
                     Ok(threads) => self.threads = threads,
                     Err(why) => self.talk().notice = Some(format!("Couldn't list its subagents: {}", refusal(why))),
                 }
-            } else if let Some(talk) = self.talks.iter_mut().find(|talk| talk.thread == thread) {
+            } else if let Some(talk) = self.talks.iter_mut().chain(&mut self.left).find(|talk| talk.thread == thread) {
                 talk.settled(what);
             }
         }
-        self.talks.iter_mut().for_each(Talk::pump);
+        self.talks.iter_mut().chain(&mut self.left).for_each(Talk::pump);
+        self.left.retain(Talk::unsent);
         self.list_threads();
         if self.area == Area::Question && self.shown().control.is_none() {
             self.area = Area::Composer;
@@ -304,7 +308,7 @@ impl Screen {
             return false;
         }
         self.close();
-        self.talks.pop();
+        self.left.extend(self.talks.pop().filter(Talk::unsent));
         self.go(if self.shown().takes_input() { Area::Composer } else { Area::Conversation });
         true
     }
@@ -352,7 +356,8 @@ impl Screen {
 
     fn open_thread(&mut self, thread: String) {
         self.close();
-        let mut talk = Talk::open(self.shown().endpoint.clone(), thread, self.settling.clone());
+        let left = self.left.iter().position(|talk| talk.thread == thread).map(|at| self.left.remove(at));
+        let mut talk = left.unwrap_or_else(|| Talk::open(self.shown().endpoint.clone(), thread, self.settling.clone()));
         talk.threads_stale = true;
         self.talks.push(talk);
         self.area = Area::Composer;
@@ -638,7 +643,7 @@ impl Screen {
         };
         let done = checklist.iter().filter(|item| item.status == ChecklistStatus::Completed).count();
         let tasks = tasks.iter().filter(|task| task.child_thread_id.is_none() && !finished(task.status)).count();
-        let agents = self.subagents().iter().filter(|(.., status)| !status.is_some_and(finished)).count();
+        let agents = self.subagents().iter().filter(|(.., status)| status.is_some_and(|status| !finished(status))).count();
         let parts = [
             Some(moment),
             (!checklist.is_empty()).then(|| format!("checklist {done}/{}", checklist.len())),

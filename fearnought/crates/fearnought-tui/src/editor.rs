@@ -109,7 +109,16 @@ impl Editor {
         let goal = self.goal.unwrap_or(column);
         let to = if down { row + 1 } else { row.wrapping_sub(1) };
         let byte = match self.laid().get(to) {
-            Some(range) => byte_at(&self.text, range, goal),
+            Some(range) => {
+                let byte = byte_at(&self.text, range, goal);
+                // Where a row wraps, its end is the next one's start.
+                let wraps = self.laid().get(to + 1).is_some_and(|next| next.start == byte);
+                if wraps && byte > range.start {
+                    self.boundary_before(byte)
+                } else {
+                    byte
+                }
+            }
             None if down => self.text.len(),
             None => 0,
         };
@@ -117,8 +126,12 @@ impl Editor {
         self.goal = Some(goal);
     }
 
+    fn boundary_before(&self, byte: usize) -> usize {
+        GraphemeCursor::new(byte, self.text.len(), true).prev_boundary(&self.text, 0).ok().flatten().unwrap_or(0)
+    }
+
     fn before(&self) -> usize {
-        GraphemeCursor::new(self.cursor, self.text.len(), true).prev_boundary(&self.text, 0).ok().flatten().unwrap_or(0)
+        self.boundary_before(self.cursor)
     }
 
     fn after(&self) -> usize {

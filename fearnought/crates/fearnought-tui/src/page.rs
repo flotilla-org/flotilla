@@ -238,7 +238,7 @@ impl Page {
         let gap = gap(doc, view, at);
         let mut hasher = DefaultHasher::new();
         let around = doc.parent(node).map_or(0, |parent| doc.version(parent));
-        (doc.version(node), around, gap, room).hash(&mut hasher);
+        (doc.version(node), around, has_row(doc, node), gap, room).hash(&mut hasher);
         let stamp = hasher.finish();
         let key = (doc.key(node), part);
         if let Some(laid) = self.laid.get(&key).filter(|laid| laid.stamp == stamp) {
@@ -259,12 +259,23 @@ impl Page {
         height
     }
 
-    fn block(doc: &Tree, id: NodeId, room: usize) -> Shape {
+    fn room(doc: &Tree, id: NodeId, wide: usize) -> usize {
         let marked = match pending(doc, id) {
             "" => 0,
             mark => width(mark) + 2,
         };
-        let room = room.saturating_sub(1 + Lead::of(doc, id).width + marked);
+        wide.saturating_sub(1 + Lead::of(doc, id).width + marked)
+    }
+
+    /// The rows of a surface's Item, from the top of the surface's entry.
+    pub fn control(&self, doc: &Tree, surface: Key, item: usize, wide: usize) -> Option<Range<usize>> {
+        let gap = self.laid.get(&(surface, Part::Block))?.gap;
+        let rows = form::around(items(doc, surface)?, Page::room(doc, doc.get(surface)?, wide), item);
+        Some(gap + rows.start..gap + rows.end)
+    }
+
+    fn block(doc: &Tree, id: NodeId, wide: usize) -> Shape {
+        let room = Page::room(doc, id, wide);
         let text = |wrap| Shape::Text(rows(doc.text(id), room, wrap));
         match (doc.kind(id), doc.detail(id)) {
             (Kind::Input, _) if repeats(doc, id) => Shape::Rows(0),
@@ -535,5 +546,49 @@ fn draw_table(
             canvas.text(row, left, &"─".repeat(across), DIM);
             row += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use conversation_events::Event;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use rich_text::{Metrics, RichText};
+    use serde_json::{from_value, json};
+
+    use super::*;
+
+    // As a component: over the wire what is drawn between two pieces is
+    // left to chance.
+    #[test]
+    fn a_list_item_drawn_before_its_text_came_shows_its_marker_once() {
+        let mut rich = RichText::watch_conversation(None);
+        let piece = |seq: u64, kind: &str, text: &str| {
+            from_value::<Event>(json!({"type": kind, "threadId": "t", "seq": seq, "messageId": "a", "role": "assistant", "delta": text}))
+                .unwrap()
+        };
+        rich.receive(vec![piece(1, "TextMessageStart", ""), piece(2, "TextMessageContent", "1. one\n2.")]);
+        let id = rich.subscribe();
+        let area = Rect::new(0, 0, 12, 6);
+        let (mut page, mut window) =
+            (Page::default(), Window { top: 0.0, viewport: 0.0, total: 0.0, at_end: false, new: 0, entries: vec![] });
+        let mut shown = |rich: &mut RichText| {
+            let (doc, view) = rich.view_mut(id).unwrap();
+            view.set_metrics(doc, Metrics { width: 12.0, line_height: 1.0, chars_per_line: 12.0 });
+            view.set_viewport(6.0);
+            view.place(doc, 12.0, &mut page.measure(doc, 12), &mut window).unwrap();
+            let mut buffer = Buffer::empty(area);
+            let focus = Focus { selected: None, asked: None };
+            page.draw(&mut Canvas { buffer: &mut buffer, area }, rich.doc(), rich.view(id).unwrap(), &window, &focus);
+            buffer
+                .content
+                .chunks(12)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>().trim().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut rich)[..3], ["1. one", "2.", ""]);
+        rich.receive(vec![piece(3, "TextMessageContent", " two")]);
+        assert_eq!(shown(&mut rich)[..3], ["1. one", "2. two", ""]);
     }
 }
