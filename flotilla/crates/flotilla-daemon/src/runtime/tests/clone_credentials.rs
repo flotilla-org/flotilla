@@ -246,7 +246,7 @@ async fn a_captured_vessels_clone_has_its_grant_put_to_its_purser() {
     let _logging = tracing::dispatcher::set_default(&dispatch);
     let mut authorization = String::new();
     purser
-        .capture("cloud-vessel", "fleet", None, async |capture| {
+        .capture("cloud-vessel", "fleet", &[], None, async |capture| {
             authorization.clone_from(&capture.proxy_authorization);
             Ok(())
         })
