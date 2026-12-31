@@ -290,8 +290,11 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for AllocationLayer {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
         let Some(span) = context.span(id) else { return };
         let operation = operation(attributes);
-        // A span begun in one of its own operation is part of that run.
-        let again = |entered: &RefCell<Entered>| entered.borrow().spans.iter().any(|at| std::ptr::eq(at.cost.operation, operation));
+        // A span begun in one of its own operation, with no other named scope between, is part of that run.
+        let same = |at: &&Inside| std::ptr::eq(at.cost.operation, operation);
+        let again = |entered: &RefCell<Entered>| {
+            entered.borrow().spans.iter().rev().find(|at| at.cost.starts_over || same(at)).as_ref().is_some_and(same)
+        };
         if !ENTERED.try_with(again).unwrap_or(false) {
             operation.runs.fetch_add(1, Ordering::Relaxed);
         }
