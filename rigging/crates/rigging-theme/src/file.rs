@@ -39,15 +39,8 @@ pub(crate) struct Theme {
 }
 
 /// What `shape` measures, with the most each may be.
-const MEASURES: [(&str, f32); 7] = [
-    ("corner", 2.0),
-    ("gap", 1.0),
-    ("border", 4.0),
-    ("rounding", 1.0),
-    ("row-padding", 1.0),
-    ("section-padding", 2.0),
-    ("controls", 1.0),
-];
+const MEASURES: [(&str, f32); 7] =
+    [("corner", 2.0), ("gap", 1.0), ("border", 4.0), ("rounding", 1.0), ("row-padding", 1.0), ("section-padding", 2.0), ("controls", 1.0)];
 
 /// The first answer to each, from the theme to what it is based on.
 pub(crate) fn shape(line: &[&Theme]) -> Shape {
