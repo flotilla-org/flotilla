@@ -173,7 +173,6 @@ fn consume_render(session: *mut CleatSession) -> String {
                     }
                 }
             }
-            cleat_session_mark_observed(session, update.render_generation);
             cleat_session_release_render_update(session, &mut update);
         }
         text
@@ -435,12 +434,6 @@ fn history_resize_refresh_and_hosting_transfer_never_reemit_effects() {
     }
     std::thread::sleep(Duration::from_millis(100));
     let _ = consume_render(s);
-    unsafe {
-        let mut snapshot = CleatSnapshot::default();
-        if cleat_session_snapshot(s, &mut snapshot) {
-            cleat_session_release_snapshot(s, &mut snapshot);
-        }
-    }
     assert!(unsafe { cleat_session_acquire_clipboard_event(s) }.is_null());
     send(s, "copy\n");
     std::thread::sleep(Duration::from_millis(100));

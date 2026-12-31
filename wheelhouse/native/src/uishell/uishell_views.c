@@ -45,27 +45,23 @@ struct UIShell_TerminalViewState
   U64 clipboard_rejected, clipboard_provider_dropped;
   B32 clipboard_identity_valid;
   UIShell_TerminalPreviewRequest preview_start, preview_update;
-  cleat_provider *provider;
   // The Automation Endpoint builds its Semantic Tree only when its input
   // stamp moves, and the stamp reads uishell_terminal_automation_generation,
-  // not these: whatever sets session, shared (or a shared attachment's
-  // session), cols or rows calls uishell_terminal_automation_touch, or event
-  // streams miss the change.
-  cleat_session *session;
+  // not these: whatever sets shared (or its attachment's session), cols or
+  // rows calls uishell_terminal_automation_touch, or event streams miss the
+  // change.
   // Test double only at the provider input boundary. Native views use Cleat.
   B32 (*input_sink)(void *user, cleat_input_event const *input, cleat_input_result *result);
   void *input_sink_user;
   void (*input_state_sink)(void *user, U32 *connection, U32 *role);
-  // daemon-backed session: the session survives uishell; connection state is
-  // surfaced. Its own session handle holds a use of the daemon's shared
-  // connection (daemon_connection), released with it.
+  // It started on a daemon's session, which survives uishell.
   B32 daemon_backend;
-  UIShell_CleatConnection *daemon_connection;
-  // A Cleat endpoint (`cleat_session`, #104), attached directly: the View
-  // holds a reference to the session's shared attachment and shows it with
-  // its own Cleat view (uishell_cleat_attachments.c); session and provider
-  // stay 0. Its connection owns reconnecting.
+  // The View's reference to its session's shared attachment, which it shows
+  // with its own Cleat view (uishell_cleat_attachments.c). Its connection owns
+  // reconnecting. 0 until it starts, and when it couldn't.
   UIShell_CleatViewRef *shared;
+  // It attached a Cleat endpoint (`cleat_session`) directly.
+  B32 endpoint;
   // A remote Cleat endpoint (a Tender Binding, cleat_transport "ssh", or one
   // this build doesn't know). One with no connection (an unknown transport) re-reads its
   // settings when asked (remote_reconnect).
@@ -90,7 +86,7 @@ struct UIShell_TerminalViewState
   U64 retained_bucket_frame; // the shell frame that built retained_bucket
   FNT_AtlasUse retained_bucket_atlases; // the run atlases its glyphs come from
   UIShell_TerminalRowCache row_cache; // retained_bucket's rows, rebuilt only where damaged
-  // Call uishell_terminal_automation_touch with these (see session).
+  // Call uishell_terminal_automation_touch with these (see above).
   U16 cols;
   U16 rows;
   F32 cell_width_px;
@@ -160,16 +156,14 @@ internal void uishell_terminal_clipboard_unregister(UIShell_TerminalViewState *t
 internal void uishell_terminal_clipboard_register(UIShell_TerminalViewState *tv, RD_ViewAddress view, CFG_ID window);
 internal void uishell_terminal_clipboard_dispatch(void);
 
-// The session handle a View's calls go to: the shared attachment's for a
-// directly attached View, else its own.
+// The session handle a View's calls go to: its shared attachment's.
 internal cleat_session *
 uishell_terminal_session(UIShell_TerminalViewState *tv)
 {
-  return tv->shared != 0 ? tv->shared->attachment->session : tv->session;
+  return tv->shared != 0 ? tv->shared->attachment->session : 0;
 }
 
-// The View's own Cleat view on a shared attachment, 0 otherwise (and while
-// its attachment is down).
+// The View's own Cleat view on its attachment, 0 while that is down.
 internal cleat_view *
 uishell_terminal_cleat_view(UIShell_TerminalViewState *tv)
 {
@@ -179,8 +173,8 @@ uishell_terminal_cleat_view(UIShell_TerminalViewState *tv)
 internal U32
 uishell_terminal_connection_state(UIShell_TerminalViewState *tv)
 {
-  if(tv->shared != 0) { return tv->shared->view ? cleat_view_connection_state(tv->shared->view) : CLEAT_SESSION_CLOSED; }
-  return tv->session ? cleat_session_connection_state(tv->session) : CLEAT_SESSION_CLOSED;
+  cleat_view *view = uishell_terminal_cleat_view(tv);
+  return view ? cleat_view_connection_state(view) : CLEAT_SESSION_CLOSED;
 }
 
 // Whether the session's program still runs (CLEAT_PROGRAM_*), and its exit
@@ -188,15 +182,15 @@ uishell_terminal_connection_state(UIShell_TerminalViewState *tv)
 internal U32
 uishell_terminal_program_state(UIShell_TerminalViewState *tv, S32 *exit_code)
 {
-  cleat_session *session = tv->shared != 0 ? tv->shared->attachment->session : tv->session;
+  cleat_session *session = uishell_terminal_session(tv);
   return session ? cleat_session_program_state(session, exit_code) : CLEAT_PROGRAM_UNKNOWN;
 }
 
 internal U32
 uishell_terminal_role(UIShell_TerminalViewState *tv)
 {
-  if(tv->shared != 0) { return tv->shared->view ? cleat_view_role(tv->shared->view) : CLEAT_ROLE_UNKNOWN; }
-  return tv->session ? cleat_session_role(tv->session) : CLEAT_ROLE_UNKNOWN;
+  cleat_view *view = uishell_terminal_cleat_view(tv);
+  return view ? cleat_view_role(view) : CLEAT_ROLE_UNKNOWN;
 }
 
 // A shared View the policy just gave control to drives before Cleat's grant
@@ -256,8 +250,8 @@ uishell_terminal_edit_enabled(void *user, String8 command)
   if(str8_match(command, str8_lit("select_all"), 0))
   { return tv->cell_cache.cells && tv->cell_cache.rows && tv->cell_cache.cols; }
   // The pinned provider exposes stopped/disconnected daemon transport state.
-  // In-process sessions always report STREAMING, even after child exit: Paste
-  // stays enabled until the lifecycle API in flotilla-org/cleat#277 is available.
+  // A session this process runs reports STREAMING even after its program
+  // exits, so Paste stays enabled.
   if(str8_match(command, str8_lit("paste"), 0))
   { return uishell_terminal_input_available(tv); }
   return 0;
@@ -279,7 +273,7 @@ uishell_terminal_register_edit_owner(UI_Key key, UIShell_TerminalViewState *tv, 
 }
 
 internal B32
-uishell_terminal_cell_text_matches(cleat_cell const *a, cleat_cell const *b)
+uishell_terminal_cell_text_matches(UIShell_TerminalCell const *a, UIShell_TerminalCell const *b)
 {
   return a->width == b->width && a->grapheme_count == b->grapheme_count &&
     (a->grapheme_count == 0 || MemoryMatch(a->graphemes, b->graphemes, a->grapheme_count*sizeof(U32)));
@@ -364,8 +358,7 @@ uishell_terminal_send_input(UIShell_TerminalViewState *tv, cleat_input_event con
   if(!uishell_terminal_input_available(tv)) { return 0; }
   cleat_input_result result = {0};
   B32 accepted = tv->input_sink ? tv->input_sink(tv->input_sink_user, input, &result) :
-    uishell_terminal_cleat_view(tv) ? cleat_view_send_input_ex(uishell_terminal_cleat_view(tv), input, &result) :
-    (tv->session && cleat_session_send_input_ex(tv->session, input, &result));
+    uishell_terminal_cleat_view(tv) && cleat_view_send_input_ex(uishell_terminal_cleat_view(tv), input, &result);
   uishell_terminal_input_result(tv, input, accepted, result.count);
   return accepted && result.count != 0;
 }
@@ -380,7 +373,6 @@ uishell_terminal_scroll_rows(UIShell_TerminalViewState *tv, S64 rows)
   cleat_viewport_command_result result = {0};
   if(tv->viewport_sink) { tv->viewport_sink(tv->viewport_sink_user, &command, &result); }
   else if(uishell_terminal_cleat_view(tv)) { cleat_view_scroll_viewport(uishell_terminal_cleat_view(tv), &command, &result); }
-  else if(tv->session) { cleat_session_scroll_viewport(tv->session, &command, &result); }
   if(result.outcome == CLEAT_VIEWPORT_OUTCOME_MOVED) { uishell_terminal_clear_selection(tv); }
   // Do not accumulate an overscroll debt at either bound or without history.
   else { tv->local_scroll_rows = 0; }
@@ -554,10 +546,9 @@ uishell_terminal_preview_admit_update(UIShell_TerminalViewState *tv, B32 backgro
 internal void uishell_terminal_cancel_gesture(UIShell_TerminalViewState *tv);
 internal void uishell_terminal_cancel_buttons(UIShell_TerminalViewState *tv);
 
-// Release only resources owned by this view. Daemon providers are shared;
-// destroying their session handle detaches this view without killing the
-// session, and a shared attachment closes at the end of the frame if no
-// other View holds it.
+// Release only resources owned by this view. Its attachment closes at the end
+// of the frame if no other View holds it, ending its program if this process
+// hosts it; a daemon's session goes on.
 internal void
 uishell_terminal_runtime_release(void *data)
 {
@@ -567,13 +558,8 @@ uishell_terminal_runtime_release(void *data)
   uishell_edit_owner_forget(tv);
   uishell_terminal_preview_dequeue(&uishell_terminal_preview_starts, &tv->preview_start);
   uishell_terminal_preview_dequeue(&uishell_terminal_preview_updates, &tv->preview_update);
-  B32 owns_provider = !tv->daemon_backend;
-  if(tv->provider && owns_provider) { cleat_provider_set_wake_callback(tv->provider, 0, 0); }
   uishell_terminal_cancel_buttons(tv);
-  if(tv->session) { cleat_session_destroy(tv->session); }
-  if(tv->provider && owns_provider) { cleat_provider_close(tv->provider); }
   uishell_cleat_view_release(tv->shared);
-  uishell_cleat_connection_release(tv->daemon_connection);
   for(UIShell_TerminalImageResource *r = tv->image_cache.first_resource; r; r = r->next)
   { if(r->valid) { r_tex2d_release(r->texture); } }
   Arena *arenas[] = {tv->retained_bucket_arena, tv->glyph_cache.arena, tv->cell_cache.arena,
@@ -2388,37 +2374,114 @@ uishell_terminal_rgb_from_linear_rgba(Vec4F32 linear)
   return result;
 }
 
-// Hosting is a session property. The provider ownership flag remains fixed:
-// a transferred session can outlive its original in-process provider backend.
+// Whether the View may move its session between this process and a daemon: an
+// endpoint's is other clients' to host.
+internal B32
+uishell_terminal_movable(UIShell_TerminalViewState *tv)
+{
+  return tv->shared != 0 && !tv->endpoint;
+}
+
+// Opens a tab beside `view`'s that shows the same live terminal, with a role,
+// size and scroll position of its own.
+internal void
+uishell_terminal_open_view(RD_ViewAddress view)
+{
+  RD_ViewState *state = rd_view_state_from_view(view);
+  B32 terminal = str8_match(rd_cfg_from_view(view)->string, str8_lit("terminal"), 0);
+  UIShell_TerminalViewState *tv = terminal && state != &rd_nil_view_state ? state->user_data : 0;
+  cleat_str id = {0};
+  if(tv == 0 || uishell_terminal_session(tv) == 0 || !cleat_session_id(uishell_terminal_session(tv), &id))
+  {
+    log_user_errorf("This tab shows no live terminal");
+    return;
+  }
+  Temp scratch = scratch_begin(0, 0);
+  String8 saved = push_str8_copy(scratch.arena, rd_view_setting_from_view(view, str8_lit("session")));
+  String8 daemon = push_str8_copy(scratch.arena, rd_view_setting_from_view(view, str8_lit("daemon_name")));
+  B32 endpoint = rd_view_setting_from_view(view, str8_lit("cleat_session")).size != 0;
+  RD_ViewAddress copy = rd_tab_duplicate(view);
+  if(!rd_view_address_is_nil(copy))
+  {
+    // An endpoint's copy names its session already.
+    if(endpoint) {}
+    else if(saved.size != 0)
+    {
+      rd_view_setting_set(copy, str8_lit("session"), saved);
+      if(daemon.size != 0) { rd_view_setting_set(copy, str8_lit("daemon_name"), daemon); }
+    }
+    else { uishell_store_set_setting(rd_cfg_from_view(copy), str8_lit("shows_session"), str8((U8 *)id.ptr, id.len)); }
+  }
+  scratch_end(scratch);
+}
+
+internal void
+uishell_terminal_save_view_session(CFG_Node *view, UIShell_CleatAttachment *attachment)
+{
+  if(view == &cfg_nil_node || uishell_store_setting(view, str8_lit("cleat_session")).size != 0) { return; }
+  uishell_store_set_setting(view, str8_lit("session"), attachment->session_id);
+  uishell_store_set_setting(view, str8_lit("daemon_name"), attachment->route.daemon);
+}
+
+// Has every View of `attachment`, drawn or not, remember the daemon session it
+// was handed to: what each reattaches to when Wheelhouse next starts. An
+// endpoint names its own.
+internal void
+uishell_terminal_save_session(UIShell_CleatAttachment *attachment)
+{
+  for(U64 slot = 0; slot < rd_state->view_state_slots_count; slot++)
+  {
+    for(RD_ViewState *vs = rd_state->view_state_slots[slot].first; vs != 0; vs = vs->hash_next)
+    {
+      if(vs->release_user_data != uishell_terminal_runtime_release) { continue; }
+      UIShell_TerminalViewState *tv = vs->user_data;
+      if(tv == 0 || tv->shared == 0 || tv->shared->attachment != attachment) { continue; }
+      uishell_terminal_save_view_session(rd_cfg_from_view(vs->view), attachment);
+    }
+  }
+  // Another View of it that has yet to start.
+  CFG_Node *root = cfg_node_root();
+  for(CFG_Node *n = root; n != &cfg_nil_node; n = cfg_node_rec__depth_first(root, n).next)
+  {
+    if(!str8_match(n->string, str8_lit("terminal"), 0) ||
+       !str8_match(uishell_store_setting(n, str8_lit("shows_session")), attachment->session_id, 0)) { continue; }
+    uishell_store_drop_setting(n, str8_lit("shows_session"));
+    uishell_terminal_save_view_session(n, attachment);
+  }
+}
+
+// Hosting is a session property: the handle, and every View of it here, stay
+// as the session moves.
 internal void
 uishell_terminal_move(UIShell_TerminalViewState *tv, B32 adopt)
 {
+  cleat_session *session = uishell_terminal_session(tv);
   String8 daemon = rd_view_setting_from_name(str8_lit("daemon_name"));
   if(daemon.size == 0) { daemon = str8_lit("default"); }
-  B32 moved = adopt ? cleat_session_adopt(tv->session) : cleat_session_transfer(tv->session, daemon.str, daemon.size);
+  B32 moved = adopt ? cleat_session_adopt(session) : cleat_session_transfer(session, daemon.str, daemon.size);
   if(!moved)
   {
     cleat_str error = {0};
-    cleat_session_transfer_error(tv->session, &error);
+    cleat_session_transfer_error(session, &error);
     log_user_errorf("Terminal hosting: %S", str8((U8 *)error.ptr, error.len));
   }
   else
   {
     uishell_terminal_automation_touch();
-    // Hosting transfer has no stable provider document identity at this pin.
-    // Conservatively clear coordinates; the handle and retained content survive.
-    uishell_terminal_clear_selection(tv);
-    uishell_terminal_cancel_buttons(tv);
-    // Force retained drawing to consume the new host's full frame.
-    tv->retained_bucket_key = 0;
     if(!adopt)
     {
-      cleat_str id = {0};
-      if(cleat_session_id(tv->session, &id))
-      {
-        rd_store_view_param(str8_lit("session"), str8((U8 *)id.ptr, id.len));
-        rd_store_view_param(str8_lit("daemon_name"), daemon);
-      }
+      uishell_cleat_attachment_handed(tv->shared->attachment, daemon);
+      uishell_terminal_save_session(tv->shared->attachment);
+    }
+    // Hosting transfer has no stable provider document identity at this pin.
+    // Conservatively clear coordinates; the handle and retained content survive.
+    for(UIShell_TerminalViewState *view = uishell_terminal_clipboard_views; view != 0; view = view->clipboard_next)
+    {
+      if(uishell_terminal_session(view) != session) { continue; }
+      uishell_terminal_clear_selection(view);
+      uishell_terminal_cancel_buttons(view);
+      // Force retained drawing to consume the new host's full frame.
+      view->retained_bucket_key = 0;
     }
   }
   rd_request_frame();
@@ -2470,8 +2533,7 @@ uishell_runtime_setting(Arena *arena, CFG_Node *cfg, String8 name)
     if(session != 0 && cleat_session_hosting(session, &hosting) && hosting.len != 0)
     {
       result = uishell_terminal_hosting_setting(arena, str8((U8 *)hosting.ptr, hosting.len));
-      // A shared attachment is other Views' too: it moves nowhere from one.
-      if(tv->shared != 0) { result.action = str8_lit("Attached directly"); result.command = str8_zero(); }
+      if(!uishell_terminal_movable(tv)) { result.action = str8_lit("Attached directly"); result.command = str8_zero(); }
     }
   }
   return result;
@@ -2585,6 +2647,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     }
     B32 daemon_backend = (attach_session_id.size != 0 || wh_view_setting_b32(ctx, str8_lit("daemon")));
     tv->daemon_backend = daemon_backend;
+    tv->endpoint = endpoint_session.size != 0;
     tv->remote_backend = remote_backend;
     cleat_session_colors session_colors =
     {
@@ -2597,6 +2660,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       .cursor = uishell_terminal_rgb_from_linear_rgba(terminal_cursor_color),
     };
     tv->session_colors = session_colors;
+    UIShell_CleatAttachment *attachment = 0;
     if(endpoint_unknown) {}
     // An endpoint is attached directly: one attachment per session and one
     // connection per daemon route, shared with every other View of them.
@@ -2612,27 +2676,12 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
         .runtime_root = endpoint_root,
         .daemon = daemon_name,
       };
-      tv->shared = uishell_cleat_view_acquire(route, endpoint_session, cols, rows, cell_width_px, cell_height_px);
-      tv->cols = cols;
-      tv->rows = rows;
-      uishell_terminal_automation_touch();
+      attachment = uishell_cleat_attachment_acquire(route, endpoint_session);
     }
-    else if(daemon_backend)
-    {
-      tv->daemon_connection = uishell_cleat_connection_acquire((UIShell_CleatRoute){.daemon = daemon_name});
-      tv->provider = tv->daemon_connection->provider;
-    }
-    else
-    {
-      cleat_provider_desc provider_desc =
-      {
-        .abi_version = CLEAT_PROVIDER_ABI_VERSION,
-        .requested_features = UISHELL_CLEAT_PROVIDER_FEATURES,
-        .backend = CLEAT_PROVIDER_BACKEND_IN_PROCESS,
-      };
-      tv->provider = cleat_provider_open(&provider_desc);
-      cleat_provider_set_wake_callback(tv->provider, uishell_terminal_provider_wake, tv);
-    }
+    // A session saved when it was handed to a daemon, or opened from the
+    // Sessions View: shared with its other Views too, wherever it is now.
+    else if(attach_session_id.size != 0)
+    { attachment = uishell_cleat_attachment_acquire((UIShell_CleatRoute){.daemon = daemon_name}, attach_session_id); }
     // the terminal view's expression is the command its session runs (empty ->
     // the default shell), which makes commands part of the workspace config:
     // reproducible layouts (e.g. perf workloads) & a step toward recreation
@@ -2651,35 +2700,34 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       .cwd_len = session_cwd.size,
       .colors = &session_colors,
     };
-    if(tv->provider != 0 && attach_session_id.size != 0 && endpoint_session.size == 0)
+    // An endpoint or a saved session names one that exists; neither creates one.
+    if(attach_session_id.size != 0) {}
+    else if(daemon_backend)
     {
-      cleat_attach_desc attach_desc =
-      {
-        .id = attach_session_id.str,
-        .id_len = attach_session_id.size,
-        .cols = cols,
-        .rows = rows,
-        .cell_width_px = cell_width_px,
-        .cell_height_px = cell_height_px,
-      };
-      tv->session = cleat_session_attach(tv->provider, &attach_desc);
-      uishell_terminal_automation_touch();
-    }
-    // An endpoint names a session that exists; it never creates one.
-    else if(tv->provider != 0 && endpoint_session.size == 0)
-    {
-      tv->session = cleat_session_create(tv->provider, &session_desc);
-      uishell_terminal_automation_touch();
+      attachment = uishell_cleat_session_start((UIShell_CleatRoute){.daemon = daemon_name}, session_desc);
       // persist the daemon session's identity so reopening this workspace
       // reattaches to the still-running session instead of spawning a new one
-      if(daemon_backend && tv->session != 0)
+      if(attachment != 0) { rd_store_view_param(str8_lit("session"), attachment->session_id); }
+    }
+    else
+    {
+      // Another View of a terminal this process already runs
+      // (`terminal_open_view`), or a terminal of its own.
+      String8 shown = wh_view_setting(ctx, str8_lit("shows_session"));
+      if(shown.size != 0)
       {
-        cleat_str session_id = {0};
-        if(cleat_session_id(tv->session, &session_id) && session_id.len != 0)
-        {
-          rd_store_view_param(str8_lit("session"), str8((U8 *)session_id.ptr, session_id.len));
-        }
+        attachment = uishell_cleat_attachment_from_session((UIShell_CleatRoute){.in_process = 1}, shown);
+        // It says where this View starts; a copy of the tab runs its own.
+        uishell_store_drop_setting(view_cfg, str8_lit("shows_session"));
       }
+      if(attachment == 0) { attachment = uishell_cleat_session_start((UIShell_CleatRoute){.in_process = 1}, session_desc); }
+    }
+    if(attachment != 0)
+    {
+      tv->shared = uishell_cleat_view_acquire(attachment, cols, rows, cell_width_px, cell_height_px);
+      tv->cols = cols;
+      tv->rows = rows;
+      uishell_terminal_automation_touch();
     }
     if(metrics != 0) { metrics->provider_start_us += now_time_us()-provider_start_us; }
   }
@@ -2687,7 +2735,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
   // connection hasn't started or its attach failed.
   cleat_view *shared_view = uishell_terminal_cleat_view(tv);
   UIShell_CleatConnection *shared_connection = tv->shared != 0 ? tv->shared->attachment->connection : 0;
-  B32 session_ready = !fixture_mode && (tv->shared != 0 ? shared_view != 0 : (tv->provider != 0 && tv->session != 0));
+  B32 session_ready = !fixture_mode && shared_view != 0;
   if(session_ready) { uishell_terminal_clipboard_register(tv, uishell_regs()->view, uishell_regs()->window); }
   cleat_str hosting = {0};
   B32 has_hosting = session_ready && cleat_session_hosting(uishell_terminal_session(tv), &hosting);
@@ -2696,13 +2744,12 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
   for(UIShell_Cmd *cmd = 0; uishell_next_view_cmd(&cmd);)
   {
     // A remote session's hosting is its daemon's, there: it moves nowhere.
-    // Nor does a shared attachment, which other Views show too.
-    B32 movable = session_ready && !remote_hosted && tv->shared == 0;
+    B32 movable = session_ready && !remote_hosted && uishell_terminal_movable(tv);
     if(str8_match(cmd->name, str8_lit("terminal_transfer"), 0)) { if(movable) { uishell_terminal_move(tv, 0); } }
     else if(str8_match(cmd->name, str8_lit("terminal_adopt"), 0)) { if(movable) { uishell_terminal_move(tv, 1); } }
     else if(session_ready) { uishell_terminal_page_command(tv, cmd->name, rows); }
   }
-  if((session_ready || tv->shared != 0) && (tv->cols != cols || tv->rows != rows))
+  if(tv->shared != 0 && (tv->cols != cols || tv->rows != rows))
   {
     uishell_terminal_clear_selection(tv);
     tv->cols = cols;
@@ -2712,8 +2759,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     if(metrics != 0 && (view_dim.x <= 0 || view_dim.y <= 0))
     { metrics->empty_layout_resizes++; }
     if(metrics != 0) { metrics->provider_resizes++; }
-    if(tv->shared != 0) { uishell_cleat_view_resize(tv->shared, cols, rows); }
-    else { cleat_session_resize(tv->session, cols, rows); }
+    uishell_cleat_view_resize(tv->shared, cols, rows);
     if(metrics != 0) { metrics->provider_resize_us += now_time_us()-resize_begin_us; }
   }
   UI_Box *terminal_root_box = &ui_nil_box;
@@ -2725,7 +2771,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
 
   if(session_ready && hosting.len != 0 && wh_view_setting_b32(ctx, str8_lit("show_hosting_overlay")))
   {
-    String8 title = remote_hosted || tv->shared != 0 ? push_str8_copy(scratch.arena, str8((U8 *)hosting.ptr, hosting.len)) :
+    String8 title = remote_hosted || !uishell_terminal_movable(tv) ? push_str8_copy(scratch.arena, str8((U8 *)hosting.ptr, hosting.len)) :
                     push_str8f(scratch.arena, "%S · %s", str8((U8 *)hosting.ptr, hosting.len),
                                daemon_hosted ? "Adopt" : "Hand to daemon");
     F32 height = floor_f32(ui_bottom_font_size()*1.8f);
@@ -2740,7 +2786,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
                                              UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects,
                                              str8_lit("terminal_hosting"));
       ui_box_equip_display_string(box, title);
-      if(ui_clicked(ui_signal_from_box(box)) && !remote_hosted && tv->shared == 0) { uishell_terminal_move(tv, daemon_hosted); }
+      if(ui_clicked(ui_signal_from_box(box)) && !remote_hosted && uishell_terminal_movable(tv)) { uishell_terminal_move(tv, daemon_hosted); }
     }
   }
 
@@ -2765,8 +2811,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     U32 role = remote_unstarted ? CLEAT_ROLE_WATCHER : uishell_terminal_role(tv);
     B32 role_pending = uishell_terminal_role_pending(tv);
     B32 watching = (connection_state == CLEAT_SESSION_STREAMING && role == CLEAT_ROLE_WATCHER &&
-                    (tv->shared == 0 || (uishell_cleat_view_policy_controller(tv->shared) && !role_pending)));
-    cleat_provider *transport_provider = shared_connection != 0 ? shared_connection->provider : tv->provider;
+                    uishell_cleat_view_policy_controller(tv->shared) && !role_pending);
     if(shared_connection != 0 && tv->remote_logged_opens != shared_connection->opens)
     {
       // A reopened connection logs its own warning and give-up.
@@ -2778,7 +2823,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     UIShell_CleatTransportState transport = {1};
     if(tv->remote_backend && ((connection_state == CLEAT_SESSION_STREAMING && !tv->remote_warning_logged) || connection_state == CLEAT_SESSION_DISCONNECTED))
     {
-      transport = uishell_cleat_transport_state(scratch.arena, transport_provider);
+      transport = uishell_cleat_transport_state(scratch.arena, shared_connection != 0 ? shared_connection->provider : 0);
     }
     if(tv->remote_backend && connection_state == CLEAT_SESSION_STREAMING && !tv->remote_warning_logged)
     {
@@ -2788,8 +2833,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     }
     // A shared connection decides when its transport has given up: one that
     // streamed reopens by itself (uishell_cleat_connection_watch).
-    B32 given_up = tv->remote_backend && (remote_unstarted || (shared_connection != 0 ? shared_connection->given_up :
-                                                               (connection_state == CLEAT_SESSION_DISCONNECTED && !transport.retrying)));
+    B32 given_up = tv->remote_backend && (remote_unstarted || (shared_connection != 0 && shared_connection->given_up));
     if(given_up && !tv->remote_disconnect_logged)
     {
       log_infof("Remote terminal %S disconnected: %S\n", wh_view_setting(ctx, str8_lit("cleat_host")).size ? wh_view_setting(ctx, str8_lit("cleat_host")) : wh_view_setting(ctx, str8_lit("cleat_name")), transport.error);
@@ -2846,11 +2890,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
         }
         UI_Box *status_box = ui_build_box_from_string(status_flags, str8_lit("terminal_connection_status"));
         ui_box_equip_display_string(status_box, status_text);
-        if(watching && ui_clicked(ui_signal_from_box(status_box)))
-        {
-          if(tv->shared != 0) { uishell_cleat_view_take_control(tv->shared); }
-          else { cleat_session_take_control(tv->session); }
-        }
+        if(watching && ui_clicked(ui_signal_from_box(status_box))) { uishell_cleat_view_take_control(tv->shared); }
         else if(given_up && ui_clicked(ui_signal_from_box(status_box)))
         {
           // A shared connection reopens for all its Views; a View that has
@@ -2915,8 +2955,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       .content_width_px = canvas_dim.x,
       .content_height_px = canvas_dim.y,
     };
-    if(tv->shared != 0) { uishell_cleat_view_update_geometry(tv->shared, &geometry); }
-    else { cleat_session_update_geometry(tv->session, &geometry); }
+    uishell_cleat_view_update_geometry(tv->shared, &geometry);
     if(tv->selecting && (tv->cell_width_px != cell_width_px || tv->cell_height_px != cell_height_px))
     { uishell_terminal_clear_selection(tv); }
     tv->cell_width_px = cell_width_px;
@@ -3043,8 +3082,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
 
     if(fixture_mode)
     {
-      cleat_snapshot snapshot = uishell_terminal_fixture_snapshot(scratch.arena, cols, rows);
-      UIShell_TerminalCellFeed feed = uishell_terminal_cell_feed_from_cleat_snapshot(&snapshot);
+      UIShell_TerminalCellFeed feed = uishell_terminal_fixture_feed(scratch.arena, cols, rows);
       UIShell_TerminalCursorArray cursors = uishell_terminal_fixture_cursor_array(scratch.arena, cols, rows);
       UIShell_TerminalDrawParams draw_params =
       {
@@ -3084,7 +3122,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       if(benchmark_mode) { uishell_overview_benchmark_feed(view_cfg, &tv->cell_cache, &tv->image_cache, cols, rows); }
       U64 update_begin_us = metrics != 0 ? now_time_us() : 0;
       // All views of an attachment share its wake: each polls its own.
-      cleat_dirty_state dirty = benchmark_mode ? CLEAT_DIRTY_CLEAN : shared_view != 0 ? cleat_view_poll(shared_view) : cleat_session_poll(tv->session);
+      cleat_dirty_state dirty = benchmark_mode ? CLEAT_DIRTY_CLEAN : cleat_view_poll(shared_view);
       B32 needs_update = !benchmark_mode && (dirty != CLEAT_DIRTY_CLEAN || tv->cell_cache.cells == 0);
       if(!background_preview || !needs_update) { uishell_terminal_preview_dequeue(&uishell_terminal_preview_updates, &tv->preview_update); }
       B32 admit_update = needs_update && uishell_terminal_preview_admit_update(tv, background_preview);
@@ -3092,7 +3130,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       if(admit_update)
       {
         cleat_render_update update = {0};
-        if(shared_view != 0 ? cleat_view_render_update(shared_view, &update) : cleat_session_render_update(tv->session, &update))
+        if(cleat_view_render_update(shared_view, &update))
         {
           if(metrics != 0)
           {
@@ -3100,14 +3138,8 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
             metrics->background_updates += background_preview;
           }
           uishell_terminal_apply_update(tv, &update);
-          uishell_terminal_image_cache_apply_render_update(&tv->image_cache, tv->session, shared_view, &update);
-          // A daemon render is observed by consuming it, as a view's is.
-          if(shared_view != 0) { cleat_view_release_render_update(shared_view, &update); }
-          else
-          {
-            cleat_session_mark_observed(tv->session, update.render_generation);
-            cleat_session_release_render_update(tv->session, &update);
-          }
+          uishell_terminal_image_cache_apply_render_update(&tv->image_cache, shared_view, &update);
+          cleat_view_release_render_update(shared_view, &update);
         }
       }
       if(metrics != 0) { metrics->provider_update_us += now_time_us()-update_begin_us; }

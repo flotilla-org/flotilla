@@ -1,37 +1,30 @@
-//! A session handle: an attachment and its default view, or a session that
-//! this process runs.
-use std::{any::Any, ffi::c_void, ptr, sync::Arc};
+//! A session handle: an attachment and its default view.
+use std::{any::Any, ffi::c_void, ptr, sync::Arc, time::Duration};
 
 use cleat_protocol::{
     packet::{ChannelRole, Resize, DEFAULT_VIEW},
     protocol::{AttachmentIdentity, AttachmentKind, ChildExit},
-    provider::{TerminalGeometry, TerminalResizeEvent, ViewportCommandOutcome},
+    provider::{DirtyState, TerminalGeometry, TerminalResizeEvent, ViewportCommandOutcome},
 };
 
 use super::{
-    hosted::HostedSession,
     provider::{CleatProvider, Wake},
     text::{copy_whole, read_optional_utf8, str_to_ffi},
     types::*,
-    view::{channel_role, raw_bytes, view_size, AttachedView, InputSequence, Lent},
+    view::{channel_role, raw_bytes, view_size, AttachedView, InputSequence, Lent, Place},
 };
 use crate::{
-    client::{Client, Program},
+    client::{Client, Program, Stream},
     connection::Connection,
 };
 
 pub struct CleatSession {
-    pub(super) backend: Backend,
+    attached: AttachedSession,
     geometry: TerminalGeometry,
     inputs: InputSequence,
     pub(super) wake: Wake,
     lent: Lent,
     host: Option<Box<dyn Any>>,
-}
-
-pub(super) enum Backend {
-    Attached(AttachedSession),
-    Hosted(Box<dyn HostedSession>),
 }
 
 /// An attachment and its default view. Dropping it detaches.
@@ -53,30 +46,47 @@ impl AttachedSession {
         view: Option<(TerminalResizeEvent, ChannelRole)>,
     ) -> Result<Self, String> {
         let channel = connection.update(|client| client.attach(id.clone(), identity, view))?;
-        Ok(Self { view: AttachedView::new(connection, channel, DEFAULT_VIEW), id, owns_connection: false })
+        Ok(Self { view: AttachedView::new(Place::new(connection, channel), DEFAULT_VIEW), id, owns_connection: false })
     }
 
-    /// End the connection with the session.
-    pub fn owning_connection(self) -> Self {
-        let mut session = self;
-        session.owns_connection = true;
-        session
+    /// Go on over `connection`, which ends with the session, with every view.
+    pub fn carry_to(&mut self, connection: Arc<Connection>) {
+        let left = self.connection();
+        self.view.place.carry_to(connection);
+        if std::mem::replace(&mut self.owns_connection, true) {
+            left.shutdown();
+        }
+    }
+
+    /// Wait until the default view has its role and a frame, or none is to
+    /// come: what the caller does next then counts.
+    pub fn wait_until_open(&self, limit: Duration) {
+        let (connection, channel) = self.view.place.get();
+        let viewless = connection.read(|client| client.closed_reason(channel, DEFAULT_VIEW).is_some());
+        connection.wait(limit, |client| {
+            viewless
+                || match client.stream(channel, DEFAULT_VIEW) {
+                    Stream::Closed => true,
+                    _ => client.role(channel, DEFAULT_VIEW).is_some() && client.dirty(channel, DEFAULT_VIEW) != DirtyState::Clean,
+                }
+        });
     }
 
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    pub fn connection(&self) -> &Connection {
-        &self.view.connection
+    pub fn connection(&self) -> Arc<Connection> {
+        self.view.place.get().0
+    }
+
+    /// The attachment's channel on [`Self::connection`].
+    pub fn channel(&self) -> u32 {
+        self.view.place.get().1
     }
 
     pub fn identity(&self) -> AttachmentIdentity {
         self.view.read(|client, channel, _| client.attachment(channel).map(|attachment| attachment.identity().clone())).unwrap_or_default()
-    }
-
-    pub fn has_other_views(&self) -> bool {
-        self.view.read(|client, channel, _| client.attachment(channel).is_some_and(|attachment| attachment.has_other_views()))
     }
 }
 
@@ -84,59 +94,34 @@ impl Drop for AttachedSession {
     fn drop(&mut self) {
         self.view.update(|client, channel, _| client.detach(channel));
         if self.owns_connection {
-            self.view.connection.shutdown();
+            self.connection().shutdown();
         }
     }
 }
 
 impl CleatSession {
-    fn new(backend: Backend, geometry: TerminalGeometry, wake: Wake) -> Self {
-        Self { backend, geometry, inputs: InputSequence::new(), wake, lent: Lent::default(), host: None }
-    }
-
-    pub fn hosted(hosted: Box<dyn HostedSession>, geometry: TerminalGeometry, wake: Wake) -> Self {
-        Self::new(Backend::Hosted(hosted), geometry, wake)
-    }
-
     /// Attach to the session `desc` names.
     ///
     /// # Safety
     ///
     /// `desc`'s text must be readable for the lengths it gives.
     pub unsafe fn attach(provider: &CleatProvider, desc: &CleatAttachDesc) -> Result<Self, String> {
-        let connection = provider.connection().ok_or("provider has no daemon connection")?;
         let id = unsafe { read_optional_utf8(desc.id, desc.id_len) }
             .map_err(|err| format!("id is not valid UTF-8: {err}"))?
             .ok_or("attach requires a session id")?;
         let identity = unsafe { attachment_identity(desc) }?;
         let (geometry, size) = view_size(desc.cols, desc.rows, desc.cell_width_px, desc.cell_height_px);
         let view = if desc.role == CLEAT_ROLE_NO_VIEW { None } else { Some((size, channel_role(desc.role)?)) };
-        let attached = AttachedSession::open(Arc::clone(connection), id, identity, view)?;
-        Ok(Self::new(Backend::Attached(attached), geometry, provider.wake().clone()))
+        let attached = AttachedSession::open(Arc::clone(provider.connection()), id, identity, view)?;
+        Ok(Self { attached, geometry, inputs: InputSequence::new(), wake: provider.wake().clone(), lent: Lent::default(), host: None })
     }
 
-    pub fn attached(&self) -> Option<&AttachedSession> {
-        match &self.backend {
-            Backend::Attached(attached) => Some(attached),
-            Backend::Hosted(_) => None,
-        }
+    pub fn attached(&self) -> &AttachedSession {
+        &self.attached
     }
 
-    /// The session this process runs, if it is a `T`.
-    pub fn hosted_as<T: HostedSession>(&self) -> Option<&T> {
-        match &self.backend {
-            Backend::Attached(_) => None,
-            Backend::Hosted(hosted) => (&**hosted as &dyn Any).downcast_ref(),
-        }
-    }
-
-    /// Keep the handle and change what is behind it.
-    pub fn move_to_daemon(&mut self, attached: AttachedSession) {
-        self.backend = Backend::Attached(attached);
-    }
-
-    pub fn move_here(&mut self, hosted: Box<dyn HostedSession>) {
-        self.backend = Backend::Hosted(hosted);
+    pub fn attached_mut(&mut self) -> &mut AttachedSession {
+        &mut self.attached
     }
 
     pub fn geometry(&self) -> TerminalGeometry {
@@ -197,9 +182,7 @@ pub unsafe extern "C" fn cleat_session_attach(provider: *mut CleatProvider, desc
     unsafe { CleatSession::attach(provider, desc) }.map_or(ptr::null_mut(), |session| Box::into_raw(Box::new(session)))
 }
 
-/// Daemon session id (the identity used for attach-by-id and shown in the
-/// directory). False for in-process and mock sessions, which have no daemon
-/// identity.
+/// The session's id: what attaches to it, and what the directory shows.
 ///
 /// # Safety
 ///
@@ -211,27 +194,20 @@ pub unsafe extern "C" fn cleat_session_id(session: *const CleatSession, out: *mu
     let (Some(session), Some(out)) = (unsafe { session.as_ref() }, unsafe { out.as_mut() }) else {
         return false;
     };
-    let Some(attached) = session.attached() else {
-        return false;
-    };
-    *out = str_to_ffi(&attached.id);
+    *out = str_to_ffi(&session.attached.id);
     true
 }
 
-/// Granted attachment role (CLEAT_ROLE_*). In-process and mock sessions are
-/// their own controllers. Daemon sessions report CLEAT_ROLE_UNKNOWN until the
-/// daemon's grant arrives, then the granted role — which may change later
-/// (another client can take control; the wake callback fires on the change).
+/// Granted attachment role (CLEAT_ROLE_*): CLEAT_ROLE_UNKNOWN until the grant
+/// arrives, then the granted role, which may change later (another client can
+/// take control; the wake callback fires on the change).
 ///
 /// # Safety
 ///
 /// `session` must be a valid session pointer.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_role(session: *const CleatSession) -> u32 {
-    unsafe { session.as_ref() }.map_or(CLEAT_ROLE_UNKNOWN, |session| match &session.backend {
-        Backend::Hosted(_) => CLEAT_ROLE_CONTROLLER,
-        Backend::Attached(attached) => attached.view.role(),
-    })
+    unsafe { session.as_ref() }.map_or(CLEAT_ROLE_UNKNOWN, |session| session.attached.view.role())
 }
 
 /// Request exclusive control, demoting other driving attachments to watchers. The
@@ -252,19 +228,16 @@ pub unsafe extern "C" fn cleat_session_take_control(session: *mut CleatSession) 
 /// `session` must be a valid session pointer.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_set_role(session: *mut CleatSession, role: u32, take: bool) -> bool {
-    unsafe { session.as_ref() }.is_some_and(|session| match &session.backend {
-        Backend::Hosted(_) => role == CLEAT_ROLE_CONTROLLER,
-        Backend::Attached(attached) => attached.view.set_role(role, take),
-    })
+    unsafe { session.as_ref() }.is_some_and(|session| session.attached.view.set_role(role, take))
 }
 
 /// Set a shared fixed grid, or restore controller sizing with zero/zero.
-/// Requires a driving daemon attachment; the resulting resize is asynchronous.
+/// Requires a driving attachment; the resulting resize is asynchronous.
 /// # Safety
 /// `session` must be a valid session pointer.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_set_fixed_size(session: *mut CleatSession, cols: u16, rows: u16) -> bool {
-    let Some(attached) = (unsafe { session.as_ref() }).and_then(CleatSession::attached) else {
+    let Some(session) = (unsafe { session.as_ref() }) else {
         return false;
     };
     let fixed = match (cols, rows) {
@@ -272,7 +245,7 @@ pub unsafe extern "C" fn cleat_session_set_fixed_size(session: *mut CleatSession
         (0, _) | (_, 0) => return false,
         (cols, rows) => Some(Resize { cols, rows }),
     };
-    attached.view.connection.act(|client| client.set_fixed_size(attached.view.channel, fixed)).is_ok()
+    session.attached.view.act(|client, channel, _| client.set_fixed_size(channel, fixed)).is_ok()
 }
 
 /// Copy attachment presence, view status and current frame's links as UTF-8 JSON.
@@ -289,16 +262,15 @@ pub unsafe extern "C" fn cleat_session_attachment_state_json(
     let (Some(session), Some(out_len)) = (unsafe { session.as_ref() }, unsafe { out_len.as_mut() }) else {
         return false;
     };
-    let state = session.attached().and_then(|attached| attached.view.state_json());
+    let state = session.attached.view.state_json();
     state.is_some_and(|bytes| unsafe { copy_whole(&bytes, buffer, capacity, out_len) })
 }
 
-/// Connection state of the session's transport. In-process and mock sessions
-/// are always `CLEAT_SESSION_STREAMING`. Daemon sessions report
-/// `CLEAT_SESSION_CONNECTING` until the first render packet arrives,
-/// `CLEAT_SESSION_DISCONNECTED` while the daemon connection is down (it
-/// reconnects with backoff and recovers the stream), and
-/// `CLEAT_SESSION_CLOSED` once the daemon reported the session gone.
+/// State of the session's stream: `CLEAT_SESSION_CONNECTING` until the first
+/// frame arrives, `CLEAT_SESSION_DISCONNECTED` while the connection to a daemon
+/// is down (it reconnects with backoff and recovers the stream), and
+/// `CLEAT_SESSION_CLOSED` once the host reported the session gone, or that it
+/// has no screen to show.
 /// Whether the program still runs is `cleat_session_program_state`.
 ///
 /// # Safety
@@ -306,21 +278,17 @@ pub unsafe extern "C" fn cleat_session_attachment_state_json(
 /// `session` must be a valid session pointer.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_connection_state(session: *const CleatSession) -> u32 {
-    unsafe { session.as_ref() }.map_or(CLEAT_SESSION_CLOSED, |session| match &session.backend {
-        Backend::Hosted(_) => CLEAT_SESSION_STREAMING,
-        Backend::Attached(attached) => attached.view.connection_state(),
-    })
+    unsafe { session.as_ref() }.map_or(CLEAT_SESSION_CLOSED, |session| session.attached.view.connection_state())
 }
 
 /// Whether the session's program is still running. `CLEAT_PROGRAM_EXITED`
 /// writes the exit status to `exit_code` (when non-null);
 /// `CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN` means the host saw the exit but not
-/// its status. Mock sessions simulate a live program and always report
-/// `CLEAT_PROGRAM_RUNNING`. In-process sessions report their own child. Daemon sessions
-/// report the daemon's exit notice, which precedes `CLEAT_SESSION_CLOSED`;
-/// they are `CLEAT_PROGRAM_UNKNOWN` while disconnected and when closed for
+/// its status. `CLEAT_PROGRAM_UNKNOWN` while disconnected and when closed for
 /// another reason (or by a daemon that predates the notice). Once exited, a
-/// session's screen keeps its last frame: resizes no longer change it.
+/// session's screen keeps its last frame: resizes no longer change it. A
+/// daemon then closes the session (`CLEAT_SESSION_CLOSED`); one that this
+/// process runs stays open, with its history, until it is destroyed.
 ///
 /// # Safety
 ///
@@ -331,11 +299,7 @@ pub unsafe extern "C" fn cleat_session_program_state(session: *const CleatSessio
     let Some(session) = (unsafe { session.as_ref() }) else {
         return CLEAT_PROGRAM_UNKNOWN;
     };
-    let program = match &session.backend {
-        Backend::Hosted(hosted) => hosted.exit().map_or(Program::Running, Program::Exited),
-        Backend::Attached(attached) => attached.view.read(|client, channel, _| client.program(channel)),
-    };
-    match program {
+    match session.attached.view.read(|client, channel, _| client.program(channel)) {
         Program::Unknown => CLEAT_PROGRAM_UNKNOWN,
         Program::Running => CLEAT_PROGRAM_RUNNING,
         Program::Exited(ChildExit::Unknown) => CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN,
@@ -364,10 +328,7 @@ pub unsafe extern "C" fn cleat_session_destroy(session: *mut CleatSession) {
 /// `session` must be a valid session pointer.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_resize(session: *mut CleatSession, cols: u16, rows: u16) -> bool {
-    unsafe { session.as_mut() }.is_some_and(|session| match &mut session.backend {
-        Backend::Hosted(hosted) => hosted.resize(cols.max(1), rows.max(1)),
-        Backend::Attached(attached) => attached.view.resize(cols, rows),
-    })
+    unsafe { session.as_ref() }.is_some_and(|session| session.attached.view.resize(cols, rows))
 }
 
 /// # Safety
@@ -383,21 +344,10 @@ pub unsafe extern "C" fn cleat_session_update_geometry(session: *mut CleatSessio
     if session.geometry == geometry {
         return true;
     }
-    let accepted = match &mut session.backend {
-        Backend::Hosted(hosted) => {
-            let (width, height) = geometry_cell_size_to_backend(geometry);
-            hosted.set_cell_size(width, height)
-        }
-        Backend::Attached(attached) => {
-            let accepted = attached.view.set_cell_size(geometry);
-            if accepted {
-                session.wake.notify();
-            }
-            accepted
-        }
-    };
+    let accepted = session.attached.view.set_cell_size(geometry);
     if accepted {
         session.geometry = geometry;
+        session.wake.notify();
     }
     accepted
 }
@@ -438,15 +388,10 @@ pub unsafe extern "C" fn cleat_session_send_input_batch(
     event_count: usize,
     out: *mut CleatInputResult,
 ) -> bool {
-    let Some(CleatSession { backend, inputs, .. }) = (unsafe { session.as_mut() }) else {
+    let Some(CleatSession { attached, inputs, .. }) = (unsafe { session.as_mut() }) else {
         return false;
     };
-    unsafe {
-        inputs.send(events, event_count, out, |event| match backend {
-            Backend::Hosted(hosted) => hosted.input(event),
-            Backend::Attached(attached) => attached.view.input(event),
-        })
-    }
+    unsafe { inputs.send(events, event_count, out, |event| attached.view.input(event)) }
 }
 
 /// # Safety
@@ -455,21 +400,17 @@ pub unsafe extern "C" fn cleat_session_send_input_batch(
 /// `size == 0` or point to `size` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_write_bytes(session: *mut CleatSession, bytes: *const u8, size: usize) -> bool {
-    let (Some(session), Some(bytes)) = (unsafe { session.as_mut() }, unsafe { raw_bytes(bytes, size) }) else {
+    let (Some(session), Some(bytes)) = (unsafe { session.as_ref() }, unsafe { raw_bytes(bytes, size) }) else {
         return false;
     };
-    match &mut session.backend {
-        Backend::Hosted(hosted) => hosted.input(bytes).is_some(),
-        Backend::Attached(attached) => attached.view.input(bytes).is_some(),
-    }
+    session.attached.view.input(bytes)
 }
 
 /// # Safety
 ///
 /// `session` must be a valid session pointer.
 ///
-/// Returns known dirty state. In-process sessions are progressed by their
-/// provider-owned actor; this no longer pumps PTY output on the caller thread.
+/// Returns known dirty state.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_poll(session: *mut CleatSession) -> CleatDirtyState {
     unsafe { cleat_session_dirty(session) }
@@ -482,26 +423,7 @@ pub unsafe extern "C" fn cleat_session_poll(session: *mut CleatSession) -> Cleat
 /// Returns already-known dirty state without pumping provider IO.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_dirty(session: *const CleatSession) -> CleatDirtyState {
-    unsafe { session.as_ref() }.map_or(CleatDirtyState::Full, |session| {
-        match &session.backend {
-            Backend::Hosted(hosted) => hosted.dirty(),
-            Backend::Attached(attached) => attached.view.dirty(),
-        }
-        .into()
-    })
-}
-
-/// # Safety
-///
-/// `session` must be a valid session pointer. `generation` should be a render
-/// generation returned by `cleat_session_snapshot`.
-#[no_mangle]
-pub unsafe extern "C" fn cleat_session_mark_observed(session: *mut CleatSession, generation: u64) -> bool {
-    unsafe { session.as_mut() }.is_some_and(|session| match &mut session.backend {
-        Backend::Hosted(hosted) => hosted.mark_observed(generation),
-        // Taking a frame is what observes it, and tells the daemon so.
-        Backend::Attached(_) => true,
-    })
+    unsafe { session.as_ref() }.map_or(CleatDirtyState::Full, |session| session.attached.view.dirty().into())
 }
 
 /// # Safety
@@ -513,10 +435,7 @@ pub unsafe extern "C" fn cleat_session_scrollback_extent(session: *mut CleatSess
     let (Some(session), Some(out)) = (unsafe { session.as_ref() }, unsafe { out.as_mut() }) else {
         return false;
     };
-    *out = scrollback_extent_to_ffi(match &session.backend {
-        Backend::Hosted(hosted) => hosted.scrollback_extent(),
-        Backend::Attached(attached) => attached.view.read(Client::scrollback_extent),
-    });
+    *out = scrollback_extent_to_ffi(session.attached.view.read(Client::scrollback_extent));
     true
 }
 
@@ -529,10 +448,7 @@ pub unsafe extern "C" fn cleat_session_scrollbar_state(session: *mut CleatSessio
     let (Some(session), Some(out)) = (unsafe { session.as_ref() }, unsafe { out.as_mut() }) else {
         return false;
     };
-    *out = scrollbar_to_ffi(match &session.backend {
-        Backend::Hosted(hosted) => hosted.scrollbar(),
-        Backend::Attached(attached) => attached.view.read(Client::scrollbar),
-    });
+    *out = scrollbar_to_ffi(session.attached.view.read(Client::scrollbar));
     true
 }
 
@@ -547,13 +463,12 @@ pub unsafe extern "C" fn cleat_session_scroll_viewport(
     command: *const CleatViewportCommand,
     out: *mut CleatViewportCommandResult,
 ) -> bool {
-    let (Some(session), Some(command)) = (unsafe { session.as_mut() }, unsafe { command.as_ref() }.copied()) else {
+    let (Some(session), Some(command)) = (unsafe { session.as_ref() }, unsafe { command.as_ref() }.copied()) else {
         return false;
     };
-    let outcome = match (viewport_command_from_ffi(command), &mut session.backend) {
-        (None, _) => ViewportCommandOutcome::Unsupported,
-        (Some(command), Backend::Hosted(hosted)) => hosted.scroll(command),
-        (Some(command), Backend::Attached(attached)) => attached.view.scroll(command),
+    let outcome = match viewport_command_from_ffi(command) {
+        Some(command) => session.attached.view.scroll(command),
+        None => ViewportCommandOutcome::Unsupported,
     };
     if let Some(out) = unsafe { out.as_mut() } {
         out.outcome = viewport_command_outcome_to_ffi(outcome);
@@ -574,11 +489,7 @@ pub unsafe extern "C" fn cleat_session_render_update(session: *mut CleatSession,
     if session.lent.has_update() {
         return false;
     }
-    let update = match &mut session.backend {
-        Backend::Hosted(hosted) => hosted.render_update(),
-        Backend::Attached(attached) => attached.view.render_update(),
-    };
-    let Some(mut update) = update else {
+    let Some(mut update) = session.attached.view.render_update() else {
         return false;
     };
     update.geometry = session.geometry;
@@ -634,19 +545,10 @@ pub unsafe extern "C" fn cleat_session_with_image_resource_data(
     let (Some(session), Some(callback)) = (unsafe { session.as_ref() }, callback) else {
         return false;
     };
-    match &session.backend {
-        Backend::Hosted(hosted) => {
-            let user_data = user_data as usize;
-            let read = move |bytes: &[u8]| unsafe { callback(user_data as *mut c_void, bytes.as_ptr(), bytes.len()) };
-            hosted.with_image_data(image_id, generation, Box::new(read))
-        }
-        Backend::Attached(attached) => {
-            attached.view.with_image_data(image_id, generation, |bytes| unsafe { callback(user_data, bytes.as_ptr(), bytes.len()) })
-        }
-    }
+    session.attached.view.with_image_data(image_id, generation, |bytes| unsafe { callback(user_data, bytes.as_ptr(), bytes.len()) })
 }
 
-/// Acquire a client-chosen backing for a generation in the committed daemon view.
+/// Acquire a client-chosen backing for a generation in the frame last taken.
 /// # Safety
 /// `session` must be valid and `out` writable. Release each successful result
 /// once on this session; its name is borrowed until release/session destruction.
@@ -661,11 +563,7 @@ pub unsafe extern "C" fn cleat_session_image_resource_backing(
     let (Some(session), Some(out)) = (unsafe { session.as_mut() }, unsafe { out.as_mut() }) else {
         return false;
     };
-    let view = match &session.backend {
-        Backend::Attached(attached) => Some(&attached.view),
-        Backend::Hosted(_) => None,
-    };
-    session.lent.lend_backing(view, (image_id, generation, kind), out)
+    session.lent.lend_backing(&session.attached.view, (image_id, generation, kind), out)
 }
 
 /// # Safety
