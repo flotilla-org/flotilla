@@ -1,0 +1,4 @@
+set nocompatible number cursorline laststatus=2 noswapfile viminfo= termguicolors hlsearch incsearch background=dark
+filetype plugin off
+syntax on
+silent! colorscheme habamax

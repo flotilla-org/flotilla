@@ -1,0 +1,9 @@
+[package]
+name = "cleat-view"
+version = "0.1.0"
+edition = "2021"
+description = "What shows a Cleat terminal, short of drawing it: its screen laid out in cells, selection, links, panning and input"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+cleat-protocol.workspace = true

@@ -106,6 +106,16 @@ impl PacketRenderCache {
         self.latest.as_ref()
     }
 
+    /// The grid as it now is, by row.
+    pub fn rows(&self) -> &[TerminalRenderRow] {
+        &self.rows
+    }
+
+    /// Whether a row has been written since `generation`.
+    pub fn row_changed(&self, row: usize, generation: u64) -> bool {
+        self.row_generations.get(row).is_some_and(|changed| *changed > generation)
+    }
+
     /// Whether catching up from `generation` replaces the whole visible grid.
     pub fn full_since(&self, generation: u64) -> bool {
         generation < self.reset_generation
