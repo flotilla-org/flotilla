@@ -150,11 +150,14 @@ module promises {
 
   // Code that counts as done is code that really merged and that the reviewer really approved, or a
   // person decided it is and the promise says so.
-  val keptIsReviewedAndMerged = (promises.get(1).progress == Kept and not(promises.get(1).decided)) implies {
-    val work = latest(promises.get(1)).work
-    forge.get(work.pr).state == Merged and approved.get(1).contains({ pr: work.pr, commit: forge.get(work.pr).head })
-  }
-  val keptIsReviewed = (promises.get(2).progress == Kept and not(promises.get(2).decided)) implies approved.get(2).contains(latest(promises.get(2)).work)
+  // Ifs, as in `met`: with nothing handed in there is no latest try to ask about.
+  val keptIsReviewedAndMerged = (promises.get(1).progress == Kept and not(promises.get(1).decided)) implies
+    (if (promises.get(1).tries.length() == 0) false else {
+      val work = latest(promises.get(1)).work
+      forge.get(work.pr).state == Merged and approved.get(1).contains({ pr: work.pr, commit: forge.get(work.pr).head })
+    })
+  val keptIsReviewed = (promises.get(2).progress == Kept and not(promises.get(2).decided)) implies
+    (if (promises.get(2).tries.length() == 0) false else approved.get(2).contains(latest(promises.get(2)).work))
   val settledIsFinal = promises.keys().forall(i => settled(promises.get(i)) implies not(or {
     maySubmit(promises.get(i)), mayAnswer(promises.get(i), promises.get(i).tries.length()),
     mayKeep(i, promises.get(i), seen), mayDecide(promises.get(i)), mayDrop(promises.get(i)), mayAsk(convoy, promises.get(i)),
