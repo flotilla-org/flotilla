@@ -13,6 +13,9 @@
 //! the vessel's connections and the supervisor splices each to the caller's
 //! proxy. The proxy's client credential lives only in this process's memory
 //! and in a file in the vessel only the agent can read.
+//!
+//! While it is connected it also keeps what the agent says of the room on the
+//! vessel's filesystems, in memory alone, and tells of each that becomes low.
 use crate::{api::ProviderApi, client::Error, daemon::Daemon};
 use drydock_agent::{Endpoint, Exec, FileOptions, InwardForward, OutwardForward};
 use drydock_protocol::*;
@@ -36,7 +39,8 @@ pub struct GuestLayout {
     pub hosts: PathBuf,
     /// The vessel directory for the Unix listeners behind guest names.
     pub sockets: PathBuf,
-    /// The file holding egress capture's proxy credential, in a directory
+    /// The file holding egress capture's proxy credential, where the agent
+    /// reports no space reserved for the system's writes: in a directory
     /// only the agent's user can enter: the agent's socket directory, which
     /// the agent makes mode 0700 when it starts. drydock never creates it.
     pub authorization: PathBuf,
@@ -205,6 +209,11 @@ impl Exposures {
                 Err(error) => eprintln!("unreadable exposures record {}: {error}", file.display()),
             }
         }
+    }
+
+    /// The room on a vessel's filesystems, while its agent is connected.
+    pub(crate) fn disk(&self, provider: &str, id: &str) -> Option<DiskReport> {
+        self.find(provider, id)?.disk.lock().unwrap().clone()
     }
 
     fn find(&self, provider: &str, id: &str) -> Option<Arc<Vessel>> {
@@ -552,6 +561,11 @@ struct Vessel {
     local: PathBuf,
     state: tokio::sync::Mutex<State>,
     agent: watch::Sender<Option<Arc<drydock_agent::Client>>>,
+    /// The same once what stands is set up on it. Its events are followed only
+    /// then: followed sooner, connections already waiting would find no endpoint.
+    settled: watch::Sender<Option<Arc<drydock_agent::Client>>>,
+    /// The room on its filesystems, as the connected agent last said.
+    disk: Mutex<Option<DiskReport>>,
     poke: Notify,
     task: Mutex<Option<tokio::task::AbortHandle>>,
 }
@@ -627,6 +641,8 @@ impl Vessel {
                 egress: EgressState::default(),
             }),
             agent: watch::channel(None).0,
+            settled: watch::channel(None).0,
+            disk: Mutex::default(),
             poke: Notify::new(),
             task: Mutex::new(None),
         });
@@ -803,6 +819,43 @@ impl Vessel {
     fn disconnect(&self, state: &mut State) {
         state.connected = None;
         self.agent.send_replace(None);
+        self.settled.send_replace(None);
+        *self.disk.lock().unwrap() = None;
+    }
+
+    /// Keep what the agent says of its filesystems, telling of each that is
+    /// low now and was not when last known, or the other way round.
+    async fn read_disk(&self, shared: &Shared, client: &drydock_agent::Client, reading: &mut DiskReading) {
+        if !client.hello().features.iter().any(|feature| feature == "disk") {
+            return;
+        }
+        let boot = &client.hello().boot_id;
+        let asked = async {
+            if reading.watched.as_ref() == Some(boot) {
+                return client.disk().await;
+            }
+            let watch = shared.daemon().map(|daemon| daemon.disk_watch(&self.provider)).unwrap_or_default();
+            client.watch_disk(&watch).await
+        };
+        let report = match tokio::time::timeout(shared.timing.connect, asked).await {
+            Ok(Ok(report)) => report,
+            Ok(Err(error)) => return tracing::warn!(%error, provider = %self.provider, id = %self.id, "the vessel's disks were not read"),
+            Err(_) => return tracing::warn!(provider = %self.provider, id = %self.id, "the vessel's disks were not read in time"),
+        };
+        reading.watched = Some(boot.clone());
+        reading.low.retain(|path, _| report.filesystems.iter().any(|filesystem| filesystem.path == *path));
+        for filesystem in &report.filesystems {
+            // One the agent can't read is as it was.
+            let Some(low) = filesystem.low else { continue };
+            if reading.low.insert(filesystem.path.clone(), low).unwrap_or(false) != low {
+                self.send(shared, EventKind::DiskSpace { filesystem: filesystem.clone() });
+            }
+        }
+        // Not kept for a connection that ended meanwhile.
+        let agent = self.settled.borrow();
+        if agent.as_ref().is_some_and(|current| std::ptr::eq(&**current, client)) {
+            *self.disk.lock().unwrap() = Some(report);
+        }
     }
 
     /// Set one exposure up within a request, as the supervisor would: on the
@@ -853,7 +906,16 @@ impl Vessel {
                 let pending: Vec<Key> = keys.into_iter().filter(|key| !matches!(state.status.get(key), Some(Ok(())))).collect();
                 let hosts = pending.iter().any(|key| key.0 == Direction::Outward && named(state, &key.1)) || state.record.stale_hosts;
                 let exposures = self.apply_all(shared, state, &client, pending, hosts).await;
-                return exposures.and(self.capture(shared, state, &client).await);
+                let outcome = exposures.and(self.capture(shared, state, &client).await);
+                // The request that connected may have ended before it said so.
+                self.settled.send_if_modified(|settled| {
+                    let new = !settled.as_ref().is_some_and(|settled| Arc::ptr_eq(settled, &client));
+                    if new {
+                        *settled = Some(client.clone());
+                    }
+                    new
+                });
+                return outcome;
             }
             self.disconnect(state);
         }
@@ -869,7 +931,9 @@ impl Vessel {
         prune(&client, state).await;
         // A fresh connection always brings the hosts file to the record.
         let exposures = self.apply_all(shared, state, &client, keys, true).await;
-        exposures.and(self.capture(shared, state, &client).await)
+        let outcome = exposures.and(self.capture(shared, state, &client).await);
+        self.settled.send_replace(Some(client));
+        outcome
     }
 
     /// Bring the agent's egress capture to the record: applied again to an
@@ -952,6 +1016,15 @@ impl Vessel {
     }
 }
 
+/// What the supervisor knows of the vessel's disks between readings.
+#[derive(Default)]
+struct DiskReading {
+    /// The agent process that was told what to watch.
+    watched: Option<String>,
+    /// Whether each filesystem was low when last known, by path.
+    low: BTreeMap<String, bool>,
+}
+
 /// What a reconcile found.
 #[derive(PartialEq, Clone, Copy)]
 enum Outcome {
@@ -974,6 +1047,7 @@ impl Outcome {
 
 /// Re-establish the vessel's exposures whenever they need it, until it is forgotten.
 async fn supervise(vessel: Weak<Vessel>, shared: Arc<Shared>) {
+    let mut disk = DiskReading::default();
     loop {
         let Some(current) = vessel.upgrade() else { return };
         let outcome = {
@@ -992,17 +1066,36 @@ async fn supervise(vessel: Weak<Vessel>, shared: Arc<Shared>) {
         // The agent's connection ending is how a new agent process is noticed
         // (its hello brings a new boot ID), so its exposures and capture are
         // put again at once.
-        let connected = current.state.lock().await.connected.clone();
-        let closed = async {
-            match &connected {
-                Some(client) => client.closed().await,
-                None => std::future::pending().await,
+        let mut agent = current.settled.subscribe();
+        let wait = tokio::time::sleep(wait);
+        tokio::pin!(wait);
+        loop {
+            // A request may connect while this waits, so the connection is
+            // read anew each time.
+            let connected = agent.borrow_and_update().clone();
+            let closed = async {
+                match &connected {
+                    Some(client) => client.closed().await,
+                    None => std::future::pending().await,
+                }
+            };
+            // Given up for whatever else comes: the next pass reads anew.
+            let crossed = async {
+                let Some(client) = &connected else { return std::future::pending().await };
+                // Taken before the reading, so that no crossing falls between.
+                let mut crossings = client.disk_crossings();
+                current.read_disk(&shared, client, &mut disk).await;
+                if crossings.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                _ = current.poke.notified() => break,
+                _ = &mut wait => break,
+                _ = closed => break,
+                _ = crossed => {}
+                _ = agent.changed() => {}
             }
-        };
-        tokio::select! {
-            _ = current.poke.notified() => {}
-            _ = tokio::time::sleep(wait) => {}
-            _ = closed => {}
         }
     }
 }
@@ -1083,18 +1176,28 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
     // Left registered if what follows fails: the agent only uses it once
     // configured, and the next pass registers it again.
     client.register_shared_host_endpoint(EGRESS_ID.into(), upstream).map_err(agent_failure)?;
+    let reserved = reserved_authorization(client).await.map_err(agent_failure)?;
+    // Without the credential, whichever file an earlier drydock wrote.
+    let mut authorization = match &reserved {
+        Some(path) if secret.is_some() || client.stat(path).await.is_ok() => path,
+        _ => &guest.authorization,
+    };
     if let Some(secret) = secret {
         // No parents: the directory is the agent's private one, which a
         // directory made here (mode 0755) would not be.
         let options = FileOptions { mode: Some(0o600), ..FileOptions::default() };
-        client
-            .write_bytes(&guest.authorization, secret.expose().to_owned(), &options)
-            .await
-            .map_err(agent_failure)
-            .map_err(|e| error(e.code, format!("write the proxy credential: {}", e.reason)))?;
+        let mut written = client.write_bytes(authorization, secret.expose().to_owned(), &options).await;
+        if let Err(error) = &written
+            && authorization != &guest.authorization
+        {
+            tracing::warn!(%error, "the reserved space takes no proxy credential; it goes beside the agent's socket");
+            authorization = &guest.authorization;
+            written = client.write_bytes(authorization, secret.expose().to_owned(), &options).await;
+        }
+        written.map_err(agent_failure).map_err(|e| error(e.code, format!("write the proxy credential: {}", e.reason)))?;
     }
     let part = drydock_agent::EgressConfiguration {
-        egress: Some(drydock_agent::Egress { upstream: EGRESS_ID.into(), authorization: Some(guest.authorization.clone()) }),
+        egress: Some(drydock_agent::Egress { upstream: EGRESS_ID.into(), authorization: Some(authorization.clone()) }),
         ca: entry.ca_pem.clone(),
     };
     client.configure_egress(&part).await.map_err(agent_failure).map_err(|e| match secret {
@@ -1102,17 +1205,41 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
         // vessel restarted while drydock (and the credential) was away.
         None => error(e.code, format!("{}; put egress again to give the vessel its credential", e.reason)),
         Some(_) => e,
-    })
+    })?;
+    // An earlier one in the other place, which nothing reads now.
+    if secret.is_some() {
+        for path in reserved.iter().chain([&guest.authorization]).filter(|path| *path != authorization) {
+            if let Err(error) = remove_if_there(client, path).await {
+                tracing::warn!(%error, path = %path.display(), "an earlier copy of the proxy credential stays in the vessel");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Turn capture off and remove the credential file.
 async fn release(client: &drydock_agent::Client, guest: &GuestLayout) -> io::Result<()> {
     client.configure_egress(&drydock_agent::EgressConfiguration::default()).await?;
     client.release_host_endpoint(EGRESS_ID);
-    match client.remove(&guest.authorization, false).await {
+    if let Some(reserved) = reserved_authorization(client).await? {
+        remove_if_there(client, &reserved).await?;
+    }
+    remove_if_there(client, &guest.authorization).await
+}
+async fn remove_if_there(client: &drydock_agent::Client, path: &Path) -> io::Result<()> {
+    match client.remove(path, false).await {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+/// The credential's file in the space the agent reserves for the system's
+/// writes, which a full disk does not refuse, if the vessel has any.
+async fn reserved_authorization(client: &drydock_agent::Client) -> io::Result<Option<PathBuf>> {
+    if !client.hello().features.iter().any(|feature| feature == "disk") {
+        return Ok(None);
+    }
+    let reserved = client.disk().await?.reserved.and_then(|reserved| reserved.path);
+    Ok(reserved.map(|path| Path::new(&path).join(drydock_agent::RESERVED_AGENT_DIRECTORY).join("proxy-authorization")))
 }
 
 /// Remove forwards an earlier drydock left for exposures that no longer exist.
@@ -1130,6 +1257,42 @@ async fn prune(client: &drydock_agent::Client, state: &State) {
     }
 }
 
+/// The script that brings the hosts file `$1` to the lines `$2`…, for any POSIX
+/// shell. It writes over the file in place: that keeps its inode, as a
+/// bind-mounted one needs, and on a full disk the lines that are not drydock's,
+/// which come first, stay whatever does not fit.
+fn hosts_script() -> String {
+    format!(
+        r#"f=$1; shift; t=
+if [ -s "$f" ]; then
+  # The x keeps the last blank lines, which the shell would drop.
+  t=$(grep -v '{HOSTS_MARKER}$' "$f"; s=$?; echo x; exit $s); [ $? -le 1 ] || exit 1
+  t=${{t%x}}
+fi
+k=$t
+for l in "$@"; do
+  n=${{l#* }}
+  # A name another line already gives would shadow ours: report it instead.
+  if printf '%s' "$t" | awk -v n="$n" '$1 !~ /^#/ {{ for (i = 2; i <= NF; i++) if ($i == n) found = 1 }} END {{ exit !found }}'; then
+    printf '%s\n' "$n"
+  else
+    t="$t$l{HOSTS_MARKER}
+"
+  fi
+done
+[ -n "$t" ] || [ -s "$f" ] || exit 0
+same() {{ printf '%s' "$t" | cmp -s - "$f"; }}
+end() {{ dd if=/dev/null of="$f" bs=1 count=0 seek=$(($(printf '%s' "$1" | wc -c))) 2>/dev/null; }}
+same && exit
+printf '%s' "$t" 1<> "$f"
+end "$t"
+same && exit
+end "$k"
+echo "it could not be written whole" >&2
+exit 1"#
+    )
+}
+
 /// Make the vessel's hosts file name exactly the current guest names. Only
 /// lines drydock marked are touched, and an unchanged file is not written.
 async fn sync_hosts(client: &drydock_agent::Client, guest: &GuestLayout, record: &Record) -> Result<BTreeSet<String>, ExposureError> {
@@ -1142,23 +1305,7 @@ async fn sync_hosts(client: &drydock_agent::Client, guest: &GuestLayout, record:
             _ => None,
         })
         .collect();
-    // Writing through the file keeps its inode, as a bind-mounted hosts file needs.
-    let script = format!(
-        r#"f=$1; shift; t=$(mktemp) || exit 1
-{{ grep -v '{HOSTS_MARKER}$' "$f" 2>/dev/null || true; }} > "$t"
-for l in "$@"; do
-  n=${{l#* }}
-  # A name another line already gives would shadow ours: report it instead.
-  if awk -v n="$n" '$1 !~ /^#/ {{ for (i = 2; i <= NF; i++) if ($i == n) found = 1 }} END {{ exit !found }}' "$t"; then
-    printf '%s\n' "$n"
-  else
-    printf '%s{HOSTS_MARKER}\n' "$l" >> "$t"
-  fi
-done
-if cmp -s "$t" "$f"; then s=0; else cat "$t" > "$f"; s=$?; fi
-rm -f "$t"; exit $s"#
-    );
-    let mut args = vec!["-c".to_owned(), script, "sh".into(), guest.hosts.to_string_lossy().into_owned()];
+    let mut args = vec!["-c".to_owned(), hosts_script(), "sh".into(), guest.hosts.to_string_lossy().into_owned()];
     args.extend(lines);
     let (stdout, stderr, status) = client
         .run(Exec::new("sh", args), 64 * 1024)
@@ -1248,6 +1395,86 @@ mod tests {
             address,
             resolved: None,
             unresolved: None,
+        }
+    }
+
+    /// Run [`hosts_script`] after `limits` in each shell found here that
+    /// vessels use, on a file that is `before`: whether it did, what it said,
+    /// and the file after.
+    #[cfg(unix)]
+    fn sync_in_each_shell(limits: &str, before: &str, lines: &[String], check: impl Fn(&str, bool, &str, &str)) {
+        let mut ran = 0;
+        for shell in [&["dash"][..], &["bash"], &["busybox", "sh"], &["sh"]] {
+            let dir = tempfile::tempdir().unwrap();
+            let hosts = dir.path().join("hosts");
+            std::fs::write(&hosts, before).unwrap();
+            let script = format!("{limits}{}", hosts_script());
+            let mut command = std::process::Command::new(shell[0]);
+            let Ok(output) = command.args(&shell[1..]).args(["-c", &script, "sh"]).arg(&hosts).args(lines).output() else {
+                eprintln!("{} is not here, so not checked", shell[0]);
+                continue;
+            };
+            ran += 1;
+            let after = std::fs::read_to_string(&hosts).unwrap();
+            check(shell[0], output.status.success(), &String::from_utf8_lossy(&output.stdout), &after);
+        }
+        assert!(ran > 0);
+    }
+
+    // Only drydock's own lines change: the others stay, blank ones too, and a
+    // name that one of them gives is reported and not given again.
+    #[cfg(unix)]
+    #[test]
+    fn the_hosts_file_keeps_every_line_that_is_not_drydocks() {
+        let mark = HOSTS_MARKER;
+        let line = |line: &str| line.to_owned();
+        let own = "127.0.0.1 localhost\n\n10.0.0.1 taken.test\n\n\n";
+        let old =
+            format!("127.0.0.1 localhost\n127.77.0.1 a.test{mark}\n\n10.0.0.1 taken.test\n127.77.0.9 stale-and-longer.test{mark}\n\n\n");
+        let new = format!("{own}127.77.0.2 a.test{mark}\n");
+        for (before, lines, said, expected) in [
+            (old.as_str(), vec![line("127.77.0.2 a.test"), line("127.77.0.3 taken.test")], "taken.test\n", new.as_str()),
+            (&old, vec![], "", own),
+            (own, vec![], "", own),
+            (own, vec![line("127.77.0.2 a.test")], "", &new),
+            ("127.0.0.1 localhost", vec![line("127.77.0.2 a.test")], "", &format!("127.0.0.1 localhost\n127.77.0.2 a.test{mark}\n")),
+            ("", vec![line("127.77.0.2 a.test")], "", &format!("127.77.0.2 a.test{mark}\n")),
+            (&format!("127.77.0.2 a.test{mark}\n"), vec![], "", ""),
+        ] {
+            sync_in_each_shell("", before, &lines, |shell, ok, stdout, after| {
+                assert_eq!((ok, stdout, after), (true, said, expected), "{shell} on {before:?}");
+            });
+        }
+    }
+
+    // A file that may not grow stands in for a full disk. What does not fit is
+    // left out whole, and no line that is not drydock's is lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_hosts_file_that_cannot_grow_loses_no_line() {
+        let own = format!("127.0.0.1 localhost\n#{}\n\n", "x".repeat(900));
+        let before = format!("{own}127.77.0.1 old.test{HOSTS_MARKER}\n");
+        let lines: Vec<String> = (1..60).map(|n| format!("127.77.0.{n} name-{n}.test")).collect();
+        // Blocks are of 512 or 1024 bytes, by the shell.
+        sync_in_each_shell("trap '' XFSZ; ulimit -f 2; ", &before, &lines, |shell, ok, _, after| {
+            assert_eq!((ok, after), (false, own.as_str()), "{shell}");
+        });
+        sync_in_each_shell("trap '' XFSZ; ulimit -f 2; ", &before, &[], |shell, ok, _, after| {
+            assert_eq!((ok, after), (true, own.as_str()), "{shell}");
+        });
+    }
+
+    // A directory in the hosts file's place is a failure, and is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_in_place_of_the_hosts_file_is_refused() {
+        for shell in [&["dash"][..], &["bash"], &["busybox", "sh"], &["sh"]] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("kept"), "").unwrap();
+            let mut command = std::process::Command::new(shell[0]);
+            command.args(&shell[1..]).args(["-c", &hosts_script(), "sh"]).arg(dir.path()).arg("127.77.0.2 a.test");
+            let Ok(output) = command.output() else { continue };
+            assert!(!output.status.success() && dir.path().join("kept").exists(), "{shell:?}: {output:?}");
         }
     }
 

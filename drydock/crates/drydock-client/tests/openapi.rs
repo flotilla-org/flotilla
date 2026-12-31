@@ -38,6 +38,7 @@ fn serialized_values_match_the_document() {
         mounts: None,
         image_user: None,
         devices: vec![],
+        disk: None,
     };
     let size = Size { cpus: 1., memory_bytes: 1024, disk_bytes: None };
     let prepared = Prepared {

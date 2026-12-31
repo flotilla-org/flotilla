@@ -499,6 +499,7 @@ impl E2b {
             vendor: v.state.map(|state| VendorState { state: state.into(), reason, tags: v.metadata }),
             mounts: None,
             devices: vec![],
+            disk: None,
         })
     }
     /// What a listed paused row's pause kept: held from an earlier detail

@@ -616,6 +616,7 @@ impl DockerEngine {
             mounts: None,
             image_user: None,
             resources: None,
+            disk: None,
         }
     }
     /// The memory a container uses now; none when the engine does not say.
@@ -911,6 +912,9 @@ impl Provider for DockerEngine {
         // the engine starts a process of another user with no capabilities,
         // and capture uses the image's own nft.
         let mut host = json!({"NanoCpus": (r.size.cpus * 1e9).round() as i64, "Memory": memory, "Init": true, "CapAdd": ["NET_ADMIN"]});
+        // The agent in a container may not mount, so the space it reports for
+        // the system's own writes is mounted for it.
+        host["Tmpfs"] = json!({ReservedSpace::PATH: "size=8m,mode=0755,nosuid,nodev,noexec"});
         if info.swap_limit == Some(true) {
             host["MemorySwap"] = json!(memory);
         }
