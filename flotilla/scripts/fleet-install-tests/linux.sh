@@ -395,8 +395,8 @@ grep -Fq "generation $generation_one failed health confirmation; rolled back to 
   "$test_root/unwritable-launcher.out" || fail 'an unwritable launcher kept the automatic rollback from finishing'
 run_installer "$generation_two" >/dev/null
 assert_fearnought_launcher "$test_root/home" "$generation_two" 'an install after an unwritable launcher'
-# Keeps generation two after an update whose daemon answers with $2 of its charter, exiting $1.
-charter_attention_keeps_the_update() {
+# Keeps generation two after an update whose daemon answers with $2, exiting $1.
+attention_keeps_the_update() {
   run_installer "$generation_one" >/dev/null
   FLEET_CHECK_EXIT="$1" FLEET_CHECK_CHARTER="$2" FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=0 \
     run_installer "$generation_two" >"$test_root/charter-attention.out" 2>&1 || fail "an update was refused for: $2"
@@ -406,9 +406,11 @@ charter_attention_keeps_the_update() {
     "$test_root/charter-attention.out" || fail "an update did not report: $2"
 }
 # A charter refused before the update, and still.
-charter_attention_keeps_the_update 3 'charter refused: ManifestRoot/manifest-1: fleet.yaml: bad'
+attention_keeps_the_update 3 'charter refused: ManifestRoot/manifest-1: fleet.yaml: bad'
 # A charter whose source is unreachable during the update.
-charter_attention_keeps_the_update 0 'charter not fetched: ManifestRoot/manifest-1: charter source not fetched: no route to host'
+attention_keeps_the_update 0 'charter not fetched: ManifestRoot/manifest-1: charter source not fetched: no route to host'
+# A program its projects need is not installed.
+attention_keeps_the_update 3 'program missing: cannot run `gh`: No such file or directory (os error 2); needed by project fleet'
 
 run_installer rollback >"$test_root/rollback.out"
 assert_fearnought_launcher "$test_root/home" "$generation_one" 'a rollback'

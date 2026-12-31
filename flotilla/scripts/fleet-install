@@ -1500,12 +1500,12 @@ probe_daemon_health() {
   FLOTILLA_CONTAINED_HOST_DAEMON=1 python3 "$GENERATION_VALIDATOR" daemon-health -- "$CURRENT_LINK/bin/flotilla" "$DAEMON_SOCKET" "$1" 2>"$WORK_DIR/daemon-health.stderr" 9>&-
 }
 
-# The healthy daemon's charters that are refused or could not be fetched, which the last probe
-# named: a fault of the charter or its forge, never a reason to roll the build back.
-report_charter_attention() {
+# The healthy daemon's charters that are refused or could not be fetched, and the programs the host
+# lacks, which the last probe named: no fault of the build, so never a reason to roll it back.
+report_attention() {
   local line
   while IFS= read -r line; do
-    [[ "$line" == 'charter refused: '* || "$line" == 'charter not fetched: '* ]] || continue
+    [[ "$line" == 'charter refused: '* || "$line" == 'charter not fetched: '* || "$line" == 'program missing: '* ]] || continue
     printf 'fleet-install: ATTENTION: generation %s stays installed, but this host needs attention: %s\n' "$1" "$line"
   done <"$WORK_DIR/daemon-health.stderr"
 }
@@ -1531,7 +1531,7 @@ wait_for_daemon_generation() {
   : >"$WORK_DIR/daemon-health.stderr"
   while true; do
     if [[ "$(current_generation)" == "$generation" ]] && probe_daemon_health "$((maximum - SECONDS))"; then
-      report_charter_attention "$generation"
+      report_attention "$generation"
       return 0
     fi
     if ((SECONDS < maximum && !pending)); then

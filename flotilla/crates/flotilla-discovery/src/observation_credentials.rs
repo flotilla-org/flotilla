@@ -8,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
-use flotilla_provider_runtime::{default_channel_label, is_program_missing, CommandRunner};
+use flotilla_provider_runtime::{default_channel_label, is_program_missing, missing_program, CommandRunner};
 use flotilla_resources::{ForgeKind, ForgeSpec, RepositoryIdentity, RepositorySpec};
 use tokio::time::Instant;
 
@@ -36,6 +36,11 @@ pub trait ObservationCredentialProbe: Send + Sync {
     async fn check(&self, runner: &dyn CommandRunner, host: &str) -> HostLogin;
 }
 
+/// Why this host's `gh` cannot be run, where it is not installed.
+pub async fn missing_gh(host: &dyn CommandRunner) -> Option<String> {
+    missing_program(host, "gh").await
+}
+
 struct GhAuthProbe;
 #[async_trait]
 impl ObservationCredentialProbe for GhAuthProbe {
@@ -47,7 +52,7 @@ impl ObservationCredentialProbe for GhAuthProbe {
                 HostLogin::Unchecked
             }
             Ok(_) => HostLogin::Unavailable,
-            Err(error) if is_program_missing(&error) => HostLogin::NoGh,
+            Err(error) if is_program_missing("gh", &error) => HostLogin::NoGh,
             Err(_) => HostLogin::Unchecked,
         }
     }
@@ -282,6 +287,15 @@ impl ObservationCredentials {
         result
     }
 
+    /// Refuses, as [`Self::require`] does, a read with the host's login where the host has no `gh`
+    /// to hold one. Whether there is a login is not asked: that would ask GitHub.
+    pub async fn require_gh(host: &dyn CommandRunner, service: &str) -> Result<(), String> {
+        match missing_gh(host).await {
+            Some(_) => Self::host_login(service.trim_end_matches('/'), HostLogin::NoGh).admits(),
+            None => Ok(()),
+        }
+    }
+
     async fn check_host_login(&self, runner: &dyn CommandRunner, service: &str) -> Found {
         let host = service.strip_prefix("https://").and_then(|rest| rest.split('/').next()).unwrap_or("");
         let login = if host.is_empty() {
@@ -289,6 +303,10 @@ impl ObservationCredentials {
         } else {
             tokio::time::timeout(PROBE_TIMEOUT, self.probe.check(runner, host)).await.unwrap_or(HostLogin::Unchecked)
         };
+        Self::host_login(service, login)
+    }
+
+    fn host_login(service: &str, login: HostLogin) -> Found {
         let missing = |what: &str| {
             Found::Refused(format!(
                 "GitHub observation credential unavailable for {service}: {what}; configure or repair the controller's GitHub observation credential"
@@ -377,7 +395,7 @@ mod tests {
                 Gh::SignedOut => ended(1),
                 Gh::Stalls => std::future::pending().await,
                 Gh::CannotStart => Err("Resource temporarily unavailable (os error 11)".into()),
-                Gh::Absent => Err(std::io::Error::from_raw_os_error(2).to_string()),
+                Gh::Absent => Err(flotilla_provider_runtime::program_missing("gh")),
             }
         }
 

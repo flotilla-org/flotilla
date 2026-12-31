@@ -4786,6 +4786,48 @@ impl InProcessDaemon {
         Ok(response)
     }
 
+    /// [`Self::fleet_health_internal`], with the programs this home lacks looked for: asked by a
+    /// person or the installer, never by a view that follows the fleet.
+    async fn fleet_health_answer(&self) -> Result<FleetHealthResponse, String> {
+        let mut response = self.fleet_health_internal().await?;
+        if let Some(row) = response.hosts.iter_mut().find(|row| row.is_local) {
+            row.missing_programs = self.missing_programs().await;
+            row.degraded_conditions.extend(row.missing_programs.iter().cloned());
+        }
+        Ok(response)
+    }
+
+    /// Each program the projects held here need that is not on this host, and which need it.
+    async fn missing_programs(&self) -> Vec<String> {
+        let needed = match self.admission.needed_programs(&self.provisioning_namespace().await).await {
+            Ok(needed) => needed,
+            Err(error) => {
+                warn!(%error, "could not read which programs this home's projects need");
+                return Vec::new();
+            }
+        };
+        let host = self.discovery.runner.as_ref();
+        let git = async {
+            if needed.git.is_empty() {
+                None
+            } else {
+                flotilla_vcs::providers::detection::missing_git(host).await
+            }
+        };
+        let gh = async {
+            if needed.gh.is_empty() {
+                None
+            } else {
+                flotilla_discovery::observation_credentials::missing_gh(host).await
+            }
+        };
+        let (git, gh) = tokio::join!(git, gh);
+        let named = |error: String, projects: BTreeSet<String>| {
+            format!("{error}; needed by project {}", projects.into_iter().collect::<Vec<_>>().join(", "))
+        };
+        [(git, needed.git), (gh, needed.gh)].into_iter().filter_map(|(error, projects)| Some(named(error?, projects))).collect()
+    }
+
     /// The fleet's health as a view follows it: rows that differ only when a host does.
     pub async fn settled_fleet_hosts(&self) -> Result<Vec<FleetHostRow>, String> {
         Ok(self.fleet_health_internal().await?.hosts.into_iter().map(FleetHostRow::settled).collect())
@@ -6023,7 +6065,7 @@ impl InProcessDaemon {
             CommandAction::QueryHostProviders { target_environment_id } => {
                 answer(self.get_host_providers_internal(target_environment_id).await, |v| CommandValue::HostProviders(Box::new(v)))
             }
-            CommandAction::QueryFleetHealth {} => answer(self.fleet_health_internal().await, |v| CommandValue::FleetHealth(Box::new(v))),
+            CommandAction::QueryFleetHealth {} => answer(self.fleet_health_answer().await, |v| CommandValue::FleetHealth(Box::new(v))),
             CommandAction::QueryImageBuild { name } => {
                 answer(image_check::image_build_report(self.lifecycle_reads(), name).await, |report| {
                     CommandValue::ImageBuild(Box::new(report))

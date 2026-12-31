@@ -5,10 +5,13 @@
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
+use flotilla_daemon_testkit::{
+    daemon::{ForgeTransport, TestDaemon},
+    front_door::invoke_verb,
+};
 use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, Command, CommandAction, DaemonEvent};
+use flotilla_protocol::{commands::CommandValue, Command, CommandAction, ConvoyPreview, DaemonEvent};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
 use flotilla_resources::{Project, ProjectRepositorySpec, Repository, RepositorySpec, VesselRequirement, WorkflowTemplate};
 use tokio::{sync::watch, time::Instant};
@@ -62,6 +65,28 @@ impl CommandRunner for GitHub {
     }
 }
 
+/// The host's commands where `gh` is not installed, and Git has no login that reads `ADDED`.
+struct NoGh;
+
+#[async_trait]
+impl CommandRunner for NoGh {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        match (cmd, args) {
+            ("gh", _) => Err(flotilla_provider_runtime::program_missing("gh")),
+            ("git", ["ls-remote", "--symref", ADDED, "HEAD"]) => Err("could not read Username".into()),
+            _ => ProcessCommandRunner.run_output(cmd, args, cwd, label).await,
+        }
+    }
+
+    async fn exists(&self, cmd: &str, _args: &[&str]) -> bool {
+        cmd == "git"
+    }
+}
+
 /// No forge answers over HTTP.
 struct NoHttp;
 
@@ -90,9 +115,15 @@ fn added() -> RepositorySpec {
 
 /// Adds the repository to the fleet's project, naming no default branch.
 async fn add(fleet: &TestDaemon) {
+    add_on(fleet, None).await;
+}
+
+/// Adds the repository to the fleet's project, on `default_branch` where it names one.
+async fn add_on(fleet: &TestDaemon, default_branch: Option<&str>) {
     fleet.apply::<Repository>(&added().key().to_string(), added()).await;
     let mut project = fleet.get::<Project>("fleet").await.expect("project").spec;
-    project.repositories.push(ProjectRepositorySpec::builder().repo(added().key()).build());
+    let member = ProjectRepositorySpec::builder().repo(added().key()).maybe_default_branch(default_branch.map(str::to_owned)).build();
+    project.repositories.push(member);
     fleet.apply::<Project>("fleet", project).await;
 }
 
@@ -330,4 +361,46 @@ async fn a_file_url_project_is_ready_after_a_restart() {
     intent.project_ref = "local".into();
     let started = fleet.execute(start).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+}
+
+// Behaviour: on a home without `gh`, a start in a project on GitHub is refused naming it, whether or
+// not the default branch is known; the preview refuses for the same reason; and the fleet's health
+// names the program and the project that needs it.
+#[tokio::test(start_paused = true)]
+async fn a_home_without_gh_says_so() {
+    for default_branch in [None, Some("trunk")] {
+        let forges = ForgeTransport { http: Arc::new(NoHttp), commands: Arc::new(NoGh) };
+        let fleet = TestDaemon::builder().tender(true).forges(forges).start().await;
+        add_on(&fleet, default_branch).await;
+        lookup_failed().await;
+
+        let directory = tempfile::Builder::new().prefix("ng-").tempdir_in("/tmp").expect("socket directory");
+        let socket = directory.path().join("flotilla.sock");
+        let _serving = fleet.serve_socket(&socket);
+        let params = serde_json::json!({
+            "brief": "Look.",
+            "workflow": CrewMix::Coder.workflow_name(),
+            "placement": DUMMY_FULFILMENT_KIND,
+        });
+        let subject = format!("project:{}", catalog::FLEET_PROJECT);
+        let (status, answer) = invoke_verb(&socket, "convoy.preview", &subject, params).await;
+        assert_eq!(status, 200, "{answer}");
+        let preview: ConvoyPreview = serde_json::from_value(answer["outcomes"][0]["result"].clone()).expect("a preview");
+
+        let [start, _] = asked("without-gh");
+        let CommandValue::Error { message } = fleet.execute(start).await else { panic!("a refusal") };
+        assert!(message.contains("has no gh"), "{message}");
+        if default_branch.is_none() {
+            let says = format!("the default branch of repository {ADDED} could not be read: cannot run `gh`: ");
+            assert!(message.contains(&says), "{message}");
+        }
+        let reasons: Vec<_> = preview.refusals.iter().map(|refusal| refusal.reason.as_str()).collect();
+        assert_eq!((preview.ready, reasons), (false, vec![message.as_str()]));
+
+        let CommandValue::FleetHealth(health) = fleet.execute(CommandAction::QueryFleetHealth {}).await else { panic!("fleet health") };
+        let here = health.hosts.iter().find(|host| host.is_local).expect("this host");
+        let [missing] = here.missing_programs.as_slice() else { panic!("gh alone: {:?}", here.missing_programs) };
+        assert!(missing.contains("`gh`") && missing.ends_with(catalog::FLEET_PROJECT), "{missing}");
+        assert!(here.degraded_conditions.contains(missing), "{here:?}");
+    }
 }
