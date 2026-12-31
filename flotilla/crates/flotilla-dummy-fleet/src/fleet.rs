@@ -577,6 +577,11 @@ impl DummyVendor {
         let _ = self.holding_launches.subscribe().wait_for(|held| !held).await;
     }
 
+    /// See [`DummyEnvironmentFactory::exit_agents`].
+    pub fn exit_agents(&self, saying: Option<&str>) {
+        self.each().for_each(|vendor| vendor.exit_agents(saying));
+    }
+
     /// While set, refuse every new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.each().for_each(|vendor| vendor.refuse_provisioning(refuse));

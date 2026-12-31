@@ -23,7 +23,8 @@
 //! [`DummyEnvironmentProvider::hang_commands`],
 //! [`DummyEnvironmentProvider::silence_agent`],
 //! [`DummyEnvironmentProvider::drop_link`],
-//! [`DummyEnvironmentProvider::lose_launch_answer`] and
+//! [`DummyEnvironmentProvider::lose_launch_answer`],
+//! [`DummyEnvironmentProvider::exit_agents`] and
 //! [`DummyEnvironmentProvider::refuse_provisioning`]: the provider then reports
 //! only what the vendor did, and no stored record is touched.
 //!
@@ -134,6 +135,7 @@ const RUNNING: u8 = 0;
 const STOPPED: u8 = 1;
 const VANISHED: u8 = 2;
 const KILLED_FOR_MEMORY: u8 = 3;
+const AGENT_EXITED: u8 = 4;
 
 /// How long the daemon waits for a dummy vessel's agent to answer, as it does a real one.
 pub const AGENT_HELLO: Duration = Duration::from_secs(30);
@@ -228,6 +230,7 @@ pub struct DummyEnvironmentProvider {
     /// does the rest, as a drydockd does.
     making: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
     refusing: AtomicBool,
+    exiting: Mutex<Option<String>>,
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
     losing_answer: Arc<Mutex<Option<LaunchAnswer>>>,
     provisioned: AtomicU64,
@@ -247,6 +250,7 @@ impl DummyEnvironmentProvider {
             handles: Mutex::new(HashMap::new()),
             making: Mutex::new(HashMap::new()),
             refusing: AtomicBool::new(false),
+            exiting: Mutex::default(),
             holding_directories: Arc::default(),
             losing_answer: Arc::default(),
             provisioned: AtomicU64::new(0),
@@ -331,8 +335,8 @@ impl DummyEnvironmentProvider {
                 ..DummyAgentState::default()
             }),
             id,
-            destroyed: AtomicBool::new(false),
-            vendor: AtomicU8::new(RUNNING),
+            destroyed: Arc::default(),
+            vendor: Arc::new(AtomicU8::new(RUNNING)),
             cleanup: self.cleanup.clone(),
             journal: self.journal.clone(),
             destroyed_count: Arc::clone(&self.destroyed_counter),
@@ -572,6 +576,12 @@ impl DummyEnvironmentProvider {
         handle.agent.losing.loses(answer)
     }
 
+    /// While given, the agent of each new backing exits as it starts, its log ending with this. The
+    /// vendor keeps the backing, stopped, and says so in its answer, as a drydock does.
+    pub fn exit_agents(&self, saying: Option<&str>) {
+        *self.exiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = saying.map(str::to_owned);
+    }
+
     /// While set, the vendor refuses to realise any new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.refusing.store(refuse, Ordering::Release);
@@ -720,6 +730,10 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         if dummy_draw(self.behaviour.seed, "environment-failure", id.as_str()) < self.behaviour.failure_rate {
             return Err(format!("dummy environment {id} failed to realise (configured failure rate)").into());
         }
+        let exited = self.exiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if exited.is_some() {
+            handle.vendor.store(AGENT_EXITED, Ordering::Release);
+        }
         // One that stopped as it was set up is the vendor's all the same.
         let ended = handle.vendor.load(Ordering::Acquire);
         let mut handles = self.handles();
@@ -734,12 +748,17 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
             });
             let id = handle.id.to_string();
             match ended {
-                STOPPED => self.record(DummyVendorChange::Stopped { id }),
+                STOPPED | AGENT_EXITED => self.record(DummyVendorChange::Stopped { id }),
                 KILLED_FOR_MEMORY => self.record(DummyVendorChange::KilledForMemory { id }),
                 _ => {}
             }
             handle
         });
+        if let Some(said) = exited {
+            return Err(super::EnvironmentProvisionError::Unanswered(format!(
+                "provision: agent exited during startup; its agent.log ends:\n{said}"
+            )));
+        }
         if ended != RUNNING {
             // Its connections dropped before anything said it stopped.
             return Err(super::EnvironmentProvisionError::Unanswered("operation was canceled".into()));
@@ -763,7 +782,13 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
         let (handles, making) = (self.handles(), self.making());
         let held = handles.values().chain(making.values()).filter(|handle| handle.held());
-        Ok(held.map(|handle| Arc::clone(handle) as EnvironmentHandle).collect())
+        Ok(held
+            .map(|handle| match self.class {
+                DummyEnvironmentClass::Container => Arc::clone(handle) as EnvironmentHandle,
+                // As a drydock's inventory, which does not say what image a backing runs.
+                DummyEnvironmentClass::CloudSandbox => Arc::new(DummyEnvironment { image: ImageId::new(""), ..(**handle).clone() }),
+            })
+            .collect())
     }
 
     async fn destroy(&self, container_id: &str) -> Result<(), String> {
@@ -845,10 +870,11 @@ impl super::docker_image::HostImages {
     }
 }
 
+#[derive(Clone)]
 struct DummyEnvironment {
-    destroyed: AtomicBool,
+    destroyed: Arc<AtomicBool>,
     /// The vendor's view of the backing: running, stopped or vanished.
-    vendor: AtomicU8,
+    vendor: Arc<AtomicU8>,
     cleanup: Option<DummyEnvironmentCleanup>,
     journal: Option<DummyVendorJournal>,
     destroyed_count: Arc<AtomicU64>,
@@ -1273,7 +1299,11 @@ impl DummyEnvironment {
             return flotilla_protocol::EnvironmentRuntimeObservation {
                 memory_limit_bytes: Some(DUMMY_MEMORY_LIMIT_BYTES),
                 out_of_memory: Some(killed),
-                exit_code: killed.then_some(137),
+                exit_code: match vendor {
+                    KILLED_FOR_MEMORY => Some(137),
+                    AGENT_EXITED => Some(1),
+                    _ => None,
+                },
                 ..reported
             };
         }
@@ -1336,6 +1366,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
             match vendor {
                 VANISHED => super::ObservationState::Gone { cause: Some(super::GoneCause::EvictedByProvider) },
                 STOPPED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::PausedByProvider) },
+                AGENT_EXITED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::GuestHalted) },
                 // A drydockd's Docker engine states no cause beside the kill itself.
                 KILLED_FOR_MEMORY => {
                     let cause = self.descriptor.is_none().then_some(super::StoppedCause::GuestHalted);

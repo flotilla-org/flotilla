@@ -115,6 +115,11 @@ impl DummyEnvironmentFactory {
         self.provider.drop_link(environment, dropped)
     }
 
+    /// Act as the vendor: see [`DummyEnvironmentProvider::exit_agents`].
+    pub fn exit_agents(&self, saying: Option<&str>) {
+        self.provider.exit_agents(saying);
+    }
+
     /// Act as the vendor: see [`DummyEnvironmentProvider::refuse_provisioning`].
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.provider.refuse_provisioning(refuse);

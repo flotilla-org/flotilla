@@ -107,31 +107,51 @@ async fn an_environment_still_being_provisioned_is_not_reclaimed() {
 
 // #5956: a vessel killed for memory while it is still set up drops its connections before its
 // drydock says it stopped, and the drydock then takes it up no more. It is Lost for that reason, and
-// its convoy goes on in the next one, as after a kill once it runs.
+// its convoy goes on in the next one, as after a kill once it runs. When in the pass over running
+// environments its set-up ends does not matter: right after one, just before one, or between.
 #[tokio::test(start_paused = true)]
 async fn a_vessel_killed_for_memory_as_it_is_set_up_is_lost_and_replaced() {
-    let provisioning = format!("realise_delay_ms = {}", 60 * 1000);
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").environment(&provisioning).start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
-    let requested = |row: &Row| text(row, "state") == "Requested" && !text(row, "resource.name").starts_with("host-direct-");
-    let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
-    let name = text(&row, "resource.name").to_owned();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(daemon.vendor().kill_for_memory(&name));
+    let pass = Duration::from_secs(60);
+    for after in (0..6).map(|part| pass * part / 6) {
+        let provisioning = format!("realise_delay_ms = {}", (pass + after).as_millis());
+        let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").environment(&provisioning).start().await;
+        let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+        let requested = |row: &Row| text(row, "state") == "Requested" && !text(row, "resource.name").starts_with("host-direct-");
+        let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
+        let name = text(&row, "resource.name").to_owned();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(daemon.vendor().kill_for_memory(&name));
 
+        tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+        let read = daemon.every_convoy().await.into_iter().find(|read| read.launch.name == convoy).expect("the convoy");
+        assert_eq!(read.phase, ConvoyPhase::Active, "{after:?}: {:?}", read.message());
+        let rows = daemon.rows("environment", "").await;
+        assert!(rows.iter().any(|row| text(row, "resource.name") == name && text(row, "ending") == "Lost"), "{after:?}: {rows:?}");
+        let counts = daemon.counts();
+        assert_eq!((counts.environments_provisioned, counts.sessions_launched), (2, 1), "{after:?}: {counts:?}");
+        let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.clone() };
+        let CommandValue::ConvoyExplanation(explanation) = daemon.execute(query).await else { panic!("no explanation of {convoy}") };
+        let [loss] = explanation.vessel_losses.as_slice() else { panic!("one loss: {:?}", explanation.vessel_losses) };
+        let reason = loss.reason.as_deref().unwrap_or_default();
+        assert!(reason.contains(&name) && reason.contains("memory") && reason.contains("exit code 137"), "{after:?}: {reason}");
+        assert!(loss.relaunched_at.is_some_and(|at| at > loss.lost_at), "{after:?}: {loss:?}");
+    }
+}
+
+// #5956: a vessel whose agent exits as it starts has stopped too, but its provider said why its
+// set-up failed: its convoy fails with those words, and no other vessel is made to fail alike.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_whose_agent_does_not_start_fails_its_convoy_with_its_providers_words() {
+    let daemon = TestDaemon::builder().start().await;
+    daemon.vendor().exit_agents(Some("agent refused by test"));
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     let read = daemon.every_convoy().await.into_iter().find(|read| read.launch.name == convoy).expect("the convoy");
-    assert_eq!(read.phase, ConvoyPhase::Active, "{:?}", read.message());
-    let rows = daemon.rows("environment", "").await;
-    assert!(rows.iter().any(|row| text(row, "resource.name") == name && text(row, "ending") == "Lost"), "{rows:?}");
+    let message = read.message().unwrap_or_default();
+    assert_eq!(read.phase, ConvoyPhase::Failed, "{message}");
+    assert!(message.contains("agent exited during startup") && message.contains("agent refused by test"), "{message}");
     let counts = daemon.counts();
-    assert_eq!((counts.environments_provisioned, counts.sessions_launched), (2, 1), "{counts:?}");
-    let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.clone() };
-    let CommandValue::ConvoyExplanation(explanation) = daemon.execute(query).await else { panic!("no explanation of {convoy}") };
-    let [loss] = explanation.vessel_losses.as_slice() else { panic!("one loss: {:?}", explanation.vessel_losses) };
-    let reason = loss.reason.as_deref().unwrap_or_default();
-    assert!(reason.contains(&name) && reason.contains("memory") && reason.contains("exit code 137"), "{reason}");
-    assert!(loss.relaunched_at.is_some_and(|at| at > loss.lost_at), "{loss:?}");
+    assert_eq!((counts.environments_provisioned, counts.sessions_launched), (1, 0), "{counts:?}");
 }
 
 async fn landed(daemon: &TestDaemon, convoy: &str) {
