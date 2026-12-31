@@ -1144,7 +1144,7 @@ impl SessionRuntime {
 
     fn note_screen_activity_candidate(&mut self, changed_at: ScreenActivityTime) {
         match self.recognized_screen.output_fed(&mut *self.vt_engine) {
-            // A cursor move is recognized but is not activity: nothing was drawn.
+            // A cursor move that damaged no row is recognized, but is not activity.
             Ok(true) => self.pending_screen_activity_at = Some(changed_at),
             Ok(false) => {}
             Err(err) => eprintln!("screen activity observation error: {err}"),

@@ -430,8 +430,8 @@ impl Recognizer for Unavailable {
         Err(self.error.clone())
     }
 }
-/// The screen a recognizer reads, and when it must read it again: after output that drew
-/// cells or left the cursor elsewhere, and after a resize. Live sessions and
+/// The screen a recognizer reads, and when it must read it again: after output that
+/// damaged rows or left the cursor elsewhere, and after a resize. Live sessions and
 /// [`check_fixture`] share it, so a recording is recognized as its session was.
 #[derive(Default)]
 pub(crate) struct RecognizedScreen {
@@ -445,8 +445,8 @@ impl RecognizedScreen {
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
-    /// Call after feeding output to `vt`. Returns whether it drew cells, which a cursor
-    /// move alone does not.
+    /// Call after feeding output to `vt`. Returns whether it damaged rows, which a
+    /// cursor move within a row does not.
     pub(crate) fn output_fed(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<bool, String> {
         let Some(change) = vt.screen_change()? else {
             return Ok(false);
@@ -894,8 +894,10 @@ mod tests {
             ("\x1b[?25l\x1b[H\x1b[1;9H\x1b[?25h", false, false),
             ("\x1b[?25l", false, true),
             // A hidden cursor is nowhere.
-            ("\x1b[3;3H", false, false),
+            ("\x1b[3G", false, false),
             ("\x1b[?25h", false, true),
+            // The engine damages the rows a cursor leaves and enters.
+            ("\x1b[2;1H", true, true),
             ("x", true, true),
         ] {
             let before = screen.generation();

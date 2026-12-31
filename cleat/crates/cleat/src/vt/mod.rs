@@ -127,7 +127,7 @@ pub struct MouseModifiers {
 /// What output did to the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScreenChange {
-    /// Cells were drawn. A cursor move alone draws none.
+    /// Rows were damaged. A cursor move within a row damages none.
     pub damaged: bool,
     /// The cursor now, whether or not it moved.
     pub cursor: CursorState,
