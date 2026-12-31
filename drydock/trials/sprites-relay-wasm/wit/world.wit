@@ -1,0 +1,26 @@
+package drydock:relay-trial;
+
+/// The host's WebSocket: dialled by the host, whole messages across.
+interface websocket {
+    variant message {
+        binary(list<u8>),
+        text(string),
+        /// The far end's close, or ours.
+        close,
+        /// Incoming only: the connection broke, and why. Never a silent end.
+        failed(string),
+    }
+    record refusal { status: u16, body: string }
+    variant dial-error { refused(refusal), io(string) }
+    open: async func(url: string, headers: list<tuple<string, string>>, outgoing: stream<message>)
+        -> result<stream<message>, dial-error>;
+}
+
+world provider {
+    import websocket;
+    /// `op` names the call, for `cancel`.
+    export relay: async func(op: u64, url: string, credential: string, input: stream<u8>) -> result<stream<u8>, string>;
+    export cancel: async func(op: u64);
+    /// Relays whose tasks still run.
+    export running: async func() -> u32;
+}

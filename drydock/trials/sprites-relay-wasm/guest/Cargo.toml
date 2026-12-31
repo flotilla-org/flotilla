@@ -1,0 +1,12 @@
+[package]
+name = "guest"
+version = "0.0.0"
+edition = "2024"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+relay = {path = "../relay"}
+async-trait = "0.1"
+futures = "0.3"
+tokio = {version = "1", features = ["io-util"]}
+wit-bindgen = {version = "0.64.1", features = ["async-spawn"]}

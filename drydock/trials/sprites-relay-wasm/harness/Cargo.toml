@@ -1,0 +1,16 @@
+[package]
+name = "harness"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+relay = {path = "../relay"}
+async-trait = "0.1"
+bytes = "1"
+futures = "0.3"
+tokio = {version = "1", features = ["full"]}
+tokio-tungstenite = "0"
+drydock-transport = {path = "../../../crates/drydock-transport", features = ["websocket"]}
+wasmtime = {version = "=52.0.1", features = ["component-model-async"]}
+wasmtime-wasi = {version = "=52.0.1", features = ["p3"]}
+socket2 = "0.6"
+libc = "0.2"

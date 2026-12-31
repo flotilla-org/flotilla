@@ -1,0 +1,5 @@
+[workspace]
+resolver = "3"
+members = ["relay", "guest", "harness"]
+[profile.release]
+debug = 1
