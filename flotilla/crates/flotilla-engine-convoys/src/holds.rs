@@ -9,7 +9,7 @@
 //! | an open change request it promised | its own pr promise, Submitted until the merge keeps it or the close returns it to Pending | none: the convoy's own record |
 //! | a live Checkout it holds | its holder, `convoy:<name>` | Checkout `by_holder` |
 //! | a live Vessel of its work | its convoy and work | Vessel `by_launch` |
-//! | a live Environment held for one of those vessels | its holder, `vessel:<name>` | Environment `by_holder` |
+//! | a live Environment held for one of those vessels, at the vessel's home | its holder, `vessel:<name>` | Environment `by_holder` |
 //! | an AccessDelivery to its crew, where a vessel of its work runs | its access, a crew member's role address | AccessDelivery `by_access` |
 //! | an open AccountBinding of its crew | its requester, a seat's role address | AccountBinding `by_requester` |
 //! | the news of its end, not yet sent to the session flotilla did not start that started it (#5459) | the message in that session's inbox | Message `by_inbox` |
@@ -132,7 +132,8 @@ pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord
         }
         for environment in read.walk(EnvironmentRequest::by_holder(&Holder::vessel(vessel.name())))? {
             let environment = environment?;
-            if environment.get(EnvironmentRequest::STATE)?.live() {
+            // A holder names no home: another home's vessel may have the same name.
+            if environment.home() == vessel.home() && environment.get(EnvironmentRequest::STATE)?.live() {
                 holds.insert(format!("environment:{}", environment.name()));
             }
         }
