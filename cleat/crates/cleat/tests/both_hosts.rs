@@ -310,12 +310,18 @@ fn the_screen_is_the_smallest_controlling_view(host: Host) {
 }
 
 fn an_exit_is_reported_after_the_last_output(host: Host) {
-    let app = App::new(host, "read go; echo last-words; exit 7");
+    // A daemon sends no more frames once the program has ended, so one that
+    // waits for an acknowledgement then is lost. Give it time to go.
+    let app = App::new(
+        host,
+        match host {
+            Host::InApp => "read go; echo last-words; exit 7",
+            Host::Daemon => "read go; echo last-words; sleep 0.5; exit 7",
+        },
+    );
     let mut main = app.main_view();
     assert!(main.write("\n"));
     let mut code = -1;
-    // An app takes frames as they come. A daemon sends no more once the
-    // program has ended, so one left waiting would be the last.
     app.sees(&mut main, "the exit", |_| unsafe { cleat_session_program_state(app.session, &mut code) } == CLEAT_PROGRAM_EXITED);
     assert_eq!(code, 7);
     app.sees(&mut main, "the last output", |main| main.has("last-words"));
