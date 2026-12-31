@@ -1174,10 +1174,6 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
             .await
             .map_err(agent_failure)
             .map_err(|e| error(e.code, format!("write the proxy credential: {}", e.reason)))?;
-        if authorization != &guest.authorization {
-            // One written before there was reserved space.
-            remove_if_there(client, &guest.authorization).await.map_err(agent_failure)?;
-        }
     }
     let part = drydock_agent::EgressConfiguration {
         egress: Some(drydock_agent::Egress { upstream: EGRESS_ID.into(), authorization: Some(authorization.clone()) }),
@@ -1188,7 +1184,15 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
         // vessel restarted while drydock (and the credential) was away.
         None => error(e.code, format!("{}; put egress again to give the vessel its credential", e.reason)),
         Some(_) => e,
-    })
+    })?;
+    // One written before there was reserved space, which nothing reads now.
+    if secret.is_some()
+        && authorization != &guest.authorization
+        && let Err(error) = remove_if_there(client, &guest.authorization).await
+    {
+        tracing::warn!(%error, "an earlier copy of the proxy credential stays on the vessel's disk");
+    }
+    Ok(())
 }
 
 /// Turn capture off and remove the credential file.

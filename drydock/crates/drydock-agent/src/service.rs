@@ -71,7 +71,8 @@ impl Services {
     /// be written goes, for it is of an earlier service.
     fn write_record(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         if let Some(reserved) = &self.reserved {
-            crate::socket::private_directory(reserved)?;
+            // Without it, the copy there is one that can't be written.
+            let _ = crate::socket::private_directory(reserved);
         }
         let (mut written, mut failure) = (false, None);
         for path in self.records(name) {
