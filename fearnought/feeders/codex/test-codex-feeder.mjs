@@ -258,6 +258,19 @@ test('a failed turn ends in an error in Codex\'s words, and its name for it', as
   }
 });
 
+test('a usage limit says when the windows it used up have all reset', async () => {
+  const fail = async (id) => {
+    app.notify('turn/started', { threadId: MAIN, turn: { id, items: [], status: 'inProgress' } });
+    app.notify('turn/completed', { threadId: MAIN, turn: { id, items: [], status: 'failed', error: { message: id, codexErrorInfo: 'usageLimitExceeded' } } });
+    return until(() => feeder.thread(MAIN).find((e) => e.type === 'RunError' && e.message === id), 'the error');
+  };
+  const window = (usedPercent, resetsAt) => ({ usedPercent, windowDurationMins: 300, resetsAt });
+  app.notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: window(100, 1800000100), secondary: window(40, 1800009000) } });
+  assert.equal((await fail('t-limit-one')).resetsAt, 1800000100000);
+  app.notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', secondary: window(100, 1800009000) } });
+  assert.equal((await fail('t-limit-both')).resetsAt, 1800009000000);
+});
+
 test('the root search goes to fuzzyFileSearch', async () => {
   const found = await feeder.ask({ control: 'search', threadId: MAIN, query: 'lib', limit: 50 });
   assert.deepEqual(found.result, [{ path: 'src/lib.rs', kind: 'file' }, { path: 'src', kind: 'dir' }]);

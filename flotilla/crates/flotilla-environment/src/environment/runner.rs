@@ -24,16 +24,8 @@ use flotilla_provider_runtime::FLOTILLA_HELPER_SCRIPT;
 /// user's home, this location is known before container creation, so writable
 /// material mounts and post-create runner writes can share one path contract.
 pub const CONTAINED_WRITABLE_CONFIG_BASE: &str = "/tmp/flotilla-config";
-pub const CONTAINED_CODEX_HOME: &str = "/tmp/flotilla-codex";
-/// Credential delivery and capture share this filename contract.
-pub const CONTAINED_CODEX_AUTH_FILE: &str = "auth.json";
 
-/// Authentication files linked from delivered material into writable harness homes.
-/// This list also drives crew links and archive exclusions.
-pub const HARNESS_AUTH_FILES: &[&str] = &[CONTAINED_CODEX_AUTH_FILE, ".credentials.json"];
-
-/// Shared delivery layout: opaque credential kinds stay in private directories;
-/// harness scratch lives separately and can be recovered without those directories.
+/// Shared delivery layout: opaque credential kinds stay in private directories.
 pub struct CredentialDeliveryPaths {
     pub base: PathBuf,
     pub git_config: PathBuf,
@@ -45,9 +37,6 @@ impl CredentialDeliveryPaths {
     }
     pub fn credential_dir(&self, name: &str) -> PathBuf {
         self.base.join("credentials").join(Self::component(name))
-    }
-    pub fn harness_home(&self, name: &str, harness: &str) -> PathBuf {
-        self.base.join("agent-homes").join(Self::component(name)).join(harness)
     }
     fn component(name: &str) -> String {
         name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect()
@@ -327,7 +316,6 @@ mod tests {
 
     use super::DockerEnvironmentRunner;
     #[cfg(unix)]
-    use super::CONTAINED_CODEX_HOME;
     use flotilla_provider_runtime::command_timeout_message;
     use flotilla_provider_runtime::ChannelLabel;
     use flotilla_provider_runtime::CommandOutput;
@@ -551,31 +539,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Docker and the busybox:latest image"]
     async fn persistent_delivery_paths_work_in_a_real_non_root_container() {
-        use std::os::unix::fs::PermissionsExt;
-
         let container = DockerContainer(format!("flotilla-non-root-delivery-{}", Uuid::new_v4()));
-        let codex_home = tempfile::tempdir().expect("Codex home mount source");
-        std::fs::set_permissions(codex_home.path(), std::fs::Permissions::from_mode(0o777))
-            .expect("make Codex mount writable to test user");
-        let codex_mount = format!("{}:{CONTAINED_CODEX_HOME}:rw", codex_home.path().display());
         ProcessCommandRunner
             .run(
                 "docker",
-                &[
-                    "run",
-                    "-d",
-                    "--name",
-                    &container.0,
-                    "--user",
-                    "65534:65534",
-                    "-e",
-                    "HOME=/tmp",
-                    "-v",
-                    &codex_mount,
-                    "busybox:latest",
-                    "sleep",
-                    "infinity",
-                ],
+                &["run", "-d", "--name", &container.0, "--user", "65534:65534", "-e", "HOME=/tmp", "busybox:latest", "sleep", "infinity"],
                 Path::new("/"),
                 &ChannelLabel::Default,
             )
@@ -612,15 +580,6 @@ mod tests {
             .expect("resolve exported delivery paths");
 
         assert_eq!(observed, format!("{}\n{}", git_config.display(), agent_environment.display()));
-        runner
-            .run(
-                "sh",
-                &["-c", "test -w \"$1\"", "flotilla-verify-codex-home", CONTAINED_CODEX_HOME],
-                Path::new("/"),
-                &ChannelLabel::Default,
-            )
-            .await
-            .expect("Codex home mount is writable as non-root user");
         assert!(!git_config.starts_with("/run/flotilla"));
         assert!(!agent_environment.starts_with("/run/flotilla"));
     }

@@ -318,19 +318,18 @@ async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
         .expect("a pinned convoy is admitted");
     assert_eq!(placement.selected.expect("pinned placement").metadata.name, "host-direct-ssh-host");
 
+    // A harness delivered to no host must be installed on it.
+    let mut unpinned_harness = flotilla_resources::single_agent_workflow_spec();
+    let flotilla_resources::CrewSource::Agent { selector, .. } = &mut unpinned_harness.vessels[0].crew[0].source else {
+        panic!("an agent")
+    };
+    selector.adapter = Some("installed-only".into());
     let refused = daemon
         .admission
-        .resolve_capability_placement(
-            "flotilla",
-            "project",
-            &[],
-            &flotilla_resources::single_agent_workflow_spec(),
-            &BTreeSet::new(),
-            &pinned,
-        )
+        .resolve_capability_placement("flotilla", "project", &[], &unpinned_harness, &BTreeSet::new(), &pinned)
         .await
         .expect_err("pinning does not let an SSH host run an agent it lacks");
-    assert!(refused.contains("agent adapter `codex`"), "{refused}");
+    assert!(refused.contains("agent adapter `installed-only`"), "{refused}");
 }
 
 // Health uses the event-maintained Aggregator projection, never Convoy bodies.

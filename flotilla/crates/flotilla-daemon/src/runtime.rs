@@ -9,6 +9,7 @@ mod branch_discovery;
 mod capability_images;
 mod checkouts;
 mod cleat_publications;
+mod codex_logins;
 mod conversations;
 mod convoy_controller;
 mod credential_delivery;
@@ -58,9 +59,10 @@ use local_host::{LocalHost, LocalHostFollower};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 pub(crate) use terminal::{DELIVERY_CONFIRMATION_POLL, DELIVERY_CONFIRMATION_STABLE_FOR};
 
+use flotilla_agent::account_access::{CLAUDE_SUBSCRIPTION, CODEX_LOGIN};
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, CodexCentralRefresher, CredentialStore};
+use flotilla_credentials::{AgentMaterialRegistry, CredentialStore, HarnessHome};
 use flotilla_crew::convoy::ConvoyReconciler;
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning, VesselPlanningReads};
 use flotilla_discovery::registry::ProviderRegistry;
@@ -179,10 +181,6 @@ impl Default for RuntimeOptions {
             archive_store: None,
             push_http: None,
             replication_metrics: Arc::default(),
-            // Codex only proactively refreshes within 5 minutes of expiry; a
-            // central login's access token lives far longer than that, so a
-            // conservative fixed cadence comfortably inside that window
-            // (rather than tracking each token's own `exp`) is sufficient.
         }
     }
 }
@@ -369,11 +367,15 @@ impl DaemonRuntime {
             warn!(%error, "failed to clean up stale GitHub App token staging files");
         }
         let declarations = daemon.discovery_runtime().account_declarations();
-        let claude = declarations
-            .iter()
-            .filter(|(_, access)| access.0 == flotilla_agent::account_access::CLAUDE_SUBSCRIPTION)
-            .map(|(harness, _)| harness);
-        let agent_material = Arc::new(AgentMaterialRegistry::new(Arc::clone(&daemon.discovery_runtime().env)).with_claude_homes(claude));
+        let mut agent_material = AgentMaterialRegistry::new(Arc::clone(&daemon.discovery_runtime().env));
+        for (harness, access) in declarations.iter() {
+            agent_material = match &*access.0 {
+                CLAUDE_SUBSCRIPTION => agent_material.with_home(harness, HarnessHome::CLAUDE),
+                CODEX_LOGIN => agent_material.with_home(harness, HarnessHome::CODEX),
+                _ => agent_material,
+            };
+        }
+        let agent_material = Arc::new(agent_material);
         let health = DaemonHealthIdentity {
             // Each daemon start is a new generation.
             generation: Some(uuid::Uuid::new_v4().to_string()),
@@ -831,12 +833,6 @@ impl StartupRestoration {
             let metrics = state.controller_metrics.for_kind("CredentialDelivery");
             controller_tasks.push(AbortOnDropHandle::new(tokio::spawn(attributed(Arc::clone(&metrics.reads), delivery.run(metrics)))));
         }
-        // The central Codex login's sole writer; each rotation wakes credential delivery.
-        let env = Arc::clone(&state.daemon.discovery_runtime().env);
-        let events = Arc::clone(&state.credential_events);
-        controller_tasks.push(AbortOnDropHandle::new(tokio::spawn(
-            CodexCentralRefresher::new(codex_central_auth_path(&*env), &*env).run(move || events.codex_rotated()),
-        )));
         controller_tasks.push(AbortOnDropHandle::new(spawn_environment_orphan_sweep_task(Arc::clone(state))));
         controller_tasks.push(AbortOnDropHandle::new(remotes::spawn_remote_probe_task(Arc::clone(state), remotes::REMOTE_PROBE_INTERVAL)));
         if let Some(runtime) = &options.tender_runtime {
@@ -1083,6 +1079,12 @@ fn spawn_controller_loops(
             runtime_health.clone(),
             move |namespace| account_access::run_provision_controller(Arc::clone(&state), namespace),
         )
+    });
+    controllers.push({
+        let state = Arc::clone(&state);
+        spawn_named_controller("CodexLogins", namespace_string.clone(), supervision.clone(), runtime_health.clone(), move |_| {
+            codex_logins::run(Arc::clone(&state))
+        })
     });
     // #3964: each access's delivery status, removed with its place or convoy.
     controllers.extend(spawn_access_delivery_controller(&state));

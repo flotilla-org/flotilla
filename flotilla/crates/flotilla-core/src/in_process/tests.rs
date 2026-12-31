@@ -1,7 +1,7 @@
 //! Composition-root scenarios, grouped by the transaction or projection they exercise.
 //! Shared test support keeps cross-area credential staging and forge observations reusable.
 
-mod support;
+pub(super) mod support;
 pub(super) use support::{admit, complete_work, convoy_engine, discover_checkout, test_engine, TestEngine};
 mod admission;
 mod branch_discovery;

@@ -566,7 +566,7 @@ impl FearnoughtServers {
                     access: access.as_ref(),
                     carries_harness: self.carries_harness(record, vessel_access.as_deref()),
                 };
-                deliver_access(&self.state, &launch, Arc::clone(agent), &env).await?
+                deliver_access(&self.state, &launch, Arc::clone(agent)).await?
             }
         };
         env.retain(|(key, _)| !delivered.environment.iter().any(|(name, _)| name == key));

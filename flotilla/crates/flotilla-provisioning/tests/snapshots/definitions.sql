@@ -235,6 +235,25 @@ CREATE TABLE "credential_spec" (
       AND "consumer_allow_http" IS NULL
       AND "consumer_virtual_hosted_style" IS NULL
       END),
+  CHECK (CASE WHEN "consumer" = 'xo'
+      THEN "consumer_account_email" IS NOT NULL
+      AND "consumer_actor_login" IS NULL
+      AND "consumer_installation_id" IS NULL
+      AND "consumer_installation_repository" IS NULL
+      AND "consumer_permissions" IS NULL
+      AND "consumer_forge_ref" IS NULL
+      AND "consumer_username" IS NULL
+      AND "consumer_host" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
+      AND "consumer_registry" IS NULL
+      AND "consumer_endpoint" IS NULL
+      AND "consumer_bucket" IS NULL
+      AND "consumer_region" IS NULL
+      AND "consumer_public_base_url" IS NULL
+      AND "consumer_allow_http" IS NULL
+      AND "consumer_virtual_hosted_style" IS NULL
+      END),
   CHECK (CASE WHEN "consumer" = 'dr'
       THEN "consumer_username" IS NOT NULL
       AND "consumer_registry" IS NOT NULL
@@ -331,6 +350,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cp', 'consumer', 'gh', 'Gh'),
   ('cp', 'consumer', 'gt', 'GitHttpToken'),
   ('cp', 'consumer', 'rb', 'ReviewBundleStore'),
+  ('cp', 'consumer', 'xo', 'CodexOauth'),
   ('cp', 'source', 'en', 'Env'),
   ('cp', 'source', 'fi', 'File'),
   ('cp', 'source', 'fw', 'FlotillaWork'),

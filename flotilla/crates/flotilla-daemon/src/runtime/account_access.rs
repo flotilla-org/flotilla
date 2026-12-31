@@ -19,7 +19,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -121,6 +121,12 @@ impl BoundAccount {
         self.provisioner.material_file()
     }
 
+    /// Where the harness reads its material inside its durable `home`, and the material in `dir` a
+    /// link there leads to, for one that reads it nowhere else.
+    pub(super) fn home_link(&self, home: &Path, dir: &Path) -> Option<(PathBuf, PathBuf)> {
+        self.provisioner.home_link().map(|link| (home.join(link), dir.join(self.provisioner.material_file())))
+    }
+
     /// The session variables that point the harness at its durable `home` and at the material
     /// in the material directory `dir`.
     pub(super) fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)> {
@@ -203,7 +209,7 @@ async fn placed_material<'a>(
         };
     };
     let name = format!("{}-{credential}", family.home_name());
-    let credential = CapturedCredential { name: &name, shared: true, headers: family.injected(), material: material.trim() };
+    let credential = CapturedCredential { name: &name, shared: true, headers: family.injected()?, material: material.trim() };
     purser.put(place, credential).await?;
     Ok(PLACEHOLDER)
 }
@@ -735,6 +741,26 @@ enum Due {
     Binding(String),
 }
 
+/// The credentials whose material this host changed, for the provision controller to push to the
+/// crews bound to them.
+#[derive(Default)]
+pub(super) struct RotatedCredentials {
+    names: std::sync::Mutex<BTreeSet<String>>,
+    wake: tokio::sync::Notify,
+}
+
+impl RotatedCredentials {
+    pub(super) fn record(&self, names: impl IntoIterator<Item = String>) {
+        self.names.lock().expect("rotated credentials lock poisoned").extend(names);
+        self.wake.notify_one();
+    }
+
+    async fn next(&self) -> BTreeSet<String> {
+        self.wake.notified().await;
+        std::mem::take(&mut *self.names.lock().expect("rotated credentials lock poisoned"))
+    }
+}
+
 impl Due {
     async fn reconcile(&self, state: &Arc<ControllerRuntimeState>, namespace: &str) -> Result<StillLaunching, String> {
         match self {
@@ -745,10 +771,10 @@ impl Due {
 }
 
 /// The provision controller: reconciles every provision at this place at start, each one again
-/// when it or its binding changes, a changed binding that has none here, and a failed one again
-/// with backoff, up to [`RETRY_LIMIT`] tries; a change starts its count again. One that waits on a
-/// session still launching is reconciled when that session changes. A failure to read the changes
-/// ends the run, for the supervisor to restart it.
+/// when it or its binding changes or the material of its credential does, a changed binding that
+/// has none here, and a failed one again with backoff, up to [`RETRY_LIMIT`] tries; a change
+/// starts its count again. One that waits on a session still launching is reconciled when that
+/// session changes. A failure to read the changes ends the run, for the supervisor to restart it.
 pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>, namespace: String) -> Result<(), ResourceError> {
     let accounts = state.daemon.account_records();
     let mut changes = accounts.changes(&namespace).await.map_err(ResourceError::other)?;
@@ -824,6 +850,12 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
                 let changed = changed.as_deref().map(launched);
                 due.extend(waiting.iter().filter(|(_, on)| changed.is_none_or(|name| on.contains(name))).map(|(due, _)| due.clone()));
             }
+            rotated = state.rotated_credentials.next() => {
+                for name in credential_due(&*accounts, &namespace, &rotated).await.map_err(ResourceError::other)? {
+                    failures.remove(&name);
+                    due.insert(name);
+                }
+            }
             () = async { match wake { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {}
         }
     }
@@ -836,6 +868,18 @@ async fn binding_due(accounts: &dyn AccountRecords, namespace: &str, name: Strin
         true => vec![Due::Binding(name)],
         false => provisions.into_iter().map(|provision| Due::Provision(provision.name)).collect(),
     })
+}
+
+/// The provisions here of the bindings that use one of `credentials`.
+async fn credential_due(accounts: &dyn AccountRecords, namespace: &str, credentials: &BTreeSet<String>) -> Result<Vec<Due>, String> {
+    let mut due = Vec::new();
+    for provision in accounts.local_provisions(namespace).await? {
+        let binding = accounts.binding(namespace, &provision.spec.binding.name).await?;
+        if binding.is_some_and(|binding| credentials.contains(&*binding.spec.credential.0)) {
+            due.push(Due::Provision(provision.name));
+        }
+    }
+    Ok(due)
 }
 
 /// Look at what a change of binding `name` reaches, as the provision controller would.
