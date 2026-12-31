@@ -144,6 +144,8 @@ struct UIShell_StoreEntry
   U64 version;
   U64 specs;
   U64 generation;
+  // Whether that document was a Workspace Layout's.
+  B32 laid_out;
   // That document's slot keys: the tabs this device has seen. A tab the
   // stored document has and this one lacks was closed here only if it is
   // among them; otherwise it arrived since and this device never showed it.
@@ -1614,6 +1616,8 @@ uishell_store_follow_docks(Arena *arena, UIShell_SidebarState *state, CFG_Node *
   return count;
 }
 
+internal UIShell_StoreEntry *uishell_store_entry(UIShell_SidebarState *state, UIShell_WorkspaceId id);
+
 internal B32
 uishell_store_follow(UIShell_SidebarState *state, CFG_Node *owner, UIShell_WorkspaceId id, U64 *generation_out)
 {
@@ -1624,6 +1628,7 @@ uishell_store_follow(UIShell_SidebarState *state, CFG_Node *owner, UIShell_Works
   WheelhouseWorkspaceArrangement *stored = slots ? UIShell_StoreCall(state, wheelhouse_arrangement_get(state->core, workspace, 0)) : 0;
   B32 built = stored != 0;
   if(built && generation_out) { *generation_out = stored->generation; }
+  if(built) { uishell_store_entry(state, id)->laid_out = stored->has_layout; }
   CFG_Node *device = cfg_node_child_from_string(owner, str8_lit("arrangement_presentation"));
   if(built && stored->doc.panel_count == 0 && device == &cfg_nil_node) { built = 0; }
   if(built)
@@ -3332,6 +3337,28 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
   B32 changed = !keyed || entry->version != uishell_store_version(owner) || entry->specs != uishell_store_specs(&doc);
   // An empty workspace never committed has nothing to keep.
   if(changed && !marked && doc.panel_count == 0) { changed = 0; uishell_store_saw(state, entry, owner, &doc); }
+  // A layout's arrangement nobody has rearranged since it was followed: the
+  // core's is followed first when its template has moved it, so a change to a
+  // View (a new link, say) isn't committed with the document it was made in.
+  // The first sync looks too: the core may have moved it since the window
+  // loaded. A workspace with no layout then keeps the arrangement it has.
+  if(entry->laid_out && marked && keyed && entry->version == uishell_store_version(owner) && (revision_moved || !state->store_synced))
+  {
+    WheelhouseWorkspaceArrangement *moved = UIShell_StoreCall(state, wheelhouse_arrangement_get(state->core, workspace, 0));
+    B32 follows = moved && moved->has_layout && moved->generation != entry->generation;
+    wheelhouse_arrangement_free(moved);
+    if(follows && uishell_store_follow(state, owner, id, &entry->generation))
+    {
+      if(!changed) { uishell_store_saw_live(state, entry, owner); }
+      else
+      {
+        entry->version = uishell_store_version(owner);
+        uishell_store_sync_owner(state, owner, 0);
+      }
+      scratch_end(scratch);
+      return;
+    }
+  }
   if(!changed && !revision_moved) { scratch_end(scratch); return; }
   // A fresh workspace, one whose document the core may have moved, and new
   // Views' keys read what the core has first; a changed workspace is
@@ -3460,15 +3487,14 @@ uishell_workspace_store_sync(UIShell_SidebarState *state, CFG_Node *window, B32 
   char *error = 0;
   U64 revision = UIShell_StoreCall(state, wheelhouse_workspace_content_revision(state->core, &error));
   wheelhouse_string_free(error);
-  // The first sync counts as moved: the core may have since the window loaded.
-  B32 revision_moved = !state->store_synced || revision != state->store_content_revision;
+  B32 revision_moved = state->store_synced && revision != state->store_content_revision;
   // What overlays read moved: a workspace the core didn't know has
   // registered (a subject's, once it opened), which then commits, or a
   // subject's label a workspace is named by. Facts no overlay reads, which a
   // connector posts all day, don't move it (#475). An arrangement set, or a
   // View's config edited, can be a change to commit.
   U64 overlay = UIShell_StoreCall(state, wheelhouse_workspace_overlay_revision(state->core, 0));
-  if(cfg_change_gen() == state->store_cfg_gen && overlay == state->store_overlay_revision &&
+  if(state->store_synced && cfg_change_gen() == state->store_cfg_gen && overlay == state->store_overlay_revision &&
      !revision_moved && rd_state->arrangement_version == state->store_arrangement_version)
   {
     scratch_end(scratch);
