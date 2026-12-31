@@ -24,9 +24,9 @@ use std::{
     time::Duration,
 };
 
-use flotilla_agent::account_access::{AccountProvisioner, AccountProvisioners, EnvironmentKind};
+use flotilla_agent::account_access::{AccountProvisioner, AccountProvisioners};
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_credentials::capture::{CapturedCredential, CapturedEgress, HeaderForm, InjectedHeader, PLACEHOLDER};
+use flotilla_credentials::capture::{CapturedCredential, CapturedEgress, PLACEHOLDER};
 use flotilla_protocol::LifecycleReading;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
@@ -60,25 +60,12 @@ pub(super) struct AccountLaunch<'a> {
     pub ssh_host: bool,
 }
 
-/// The environment kind a launch's place is.
-async fn place_environment_kind(state: &ControllerRuntimeState, launch: &AccountLaunch<'_>) -> Result<EnvironmentKind, String> {
-    if launch.ssh_host {
-        return Ok(EnvironmentKind::SshHost);
-    }
-    if launch.env_ref == state.host_direct_environment_name {
-        return Ok(EnvironmentKind::HostDirect);
-    }
-    let environment = state.environment(launch.env_ref).await?.map(|environment| environment.spec);
-    EnvironmentKind::of_environment(environment.as_ref()).map_err(|reason| format!("environment `{}`: {reason}", launch.env_ref))
-}
-
-/// A requester's open binding, resolved for delivery at one place: its plan there and the
-/// material it delivers. Refuses a requester with no open binding, or a place with no plan, with
-/// the reason; nothing falls through to an ambient login (#3907 contract 8).
+/// A requester's open binding, resolved for delivery at one place: its plan and the material it
+/// delivers. Refuses a requester with no open binding with the reason; nothing falls through to an
+/// ambient login (#3907 contract 8).
 pub(super) struct BoundAccount {
     binding: BindingRecord,
     provisioner: Arc<dyn AccountProvisioner>,
-    kind: EnvironmentKind,
     plan: ProvisionPlan,
     epoch: String,
     material: String,
@@ -100,15 +87,10 @@ impl BoundAccount {
             .for_access(access)
             .cloned()
             .ok_or_else(|| format!("no registered implementation supplies `{access}`"))?;
-        let kind = place_environment_kind(state, launch).await?;
-        // A replaced vessel on a kind with no plan refuses the requester there; the binding never
-        // switches account to fit (#3882).
-        let plan = provisioner
-            .plan(kind)
-            .map_err(|reason| format!("account binding `{}` cannot be provisioned at `{}`: {reason}", binding.name, launch.env_ref))?;
+        let plan = provisioner.plan();
         let store = state.credential_store.as_ref().ok_or("host-local credential store unavailable for account delivery")?;
         let (declaration, material) = store.account_material(&binding.spec.credential.0).await?;
-        Ok(Self { binding, provisioner, kind, plan, epoch: declaration.authorization_epoch.to_string(), material })
+        Ok(Self { binding, provisioner, plan, epoch: declaration.authorization_epoch.to_string(), material })
     }
 
     /// Content identity of what a delivery writes: the authorization epoch and material
@@ -170,7 +152,6 @@ impl BoundAccount {
         let mut provision = AccountProvisionSpec {
             binding: Ref::new(name.clone(), self.binding.home.clone()),
             place: launch.env_ref.to_string(),
-            environment_kind: self.kind.as_str().to_string(),
             plan: self.plan.clone(),
             home: dir.to_string(),
             delivered: None,
@@ -179,7 +160,7 @@ impl BoundAccount {
         // record the provision controller would withdraw. A relaunch keeps its existing record,
         // and with it the previous delivery, until this one succeeds.
         accounts.record_provision(launch.namespace, &record, launch.convoy, &provision, false).await?;
-        let material = placed_material(state, launch.env_ref, &self.binding.spec.credential.0, &self.material).await?;
+        let material = placed_material(state, launch.env_ref, &*self.provisioner, &self.binding.spec.credential.0, &self.material).await?;
         self.provisioner.deliver(dir, material, runner).await?;
         provision.delivered = Some(Delivered {
             epoch: self.epoch.as_str().into(),
@@ -204,7 +185,13 @@ fn delivered_at(state: &ControllerRuntimeState, binding: &AccountBindingSpec) ->
 /// while purser holds the material, bound to the vessel's client, and writes it on its requests.
 /// A place whose Environment runs captured and is not captured yet, as after a restart before its
 /// re-adoption, is refused: its copy waits for the capture rather than taking the material.
-async fn placed_material<'a>(state: &ControllerRuntimeState, place: &str, credential: &str, material: &'a str) -> Result<&'a str, String> {
+async fn placed_material<'a>(
+    state: &ControllerRuntimeState,
+    place: &str,
+    family: &dyn AccountProvisioner,
+    credential: &str,
+    material: &'a str,
+) -> Result<&'a str, String> {
     let Some(purser) = state.purser.as_ref().filter(|purser| purser.captured(place)) else {
         let captured = state
             .environment(place)
@@ -215,9 +202,8 @@ async fn placed_material<'a>(state: &ControllerRuntimeState, place: &str, creden
             false => Ok(material),
         };
     };
-    let name = format!("claude-{credential}");
-    let headers = vec![InjectedHeader { destination: "api.anthropic.com:443".into(), name: "authorization", form: HeaderForm::Bearer }];
-    let credential = CapturedCredential { name: &name, shared: true, headers, material: material.trim() };
+    let name = format!("{}-{credential}", family.home_name());
+    let credential = CapturedCredential { name: &name, shared: true, headers: family.injected(), material: material.trim() };
     purser.put(place, credential).await?;
     Ok(PLACEHOLDER)
 }
@@ -228,6 +214,7 @@ async fn placed_material<'a>(state: &ControllerRuntimeState, place: &str, creden
 pub(super) async fn recapture_accounts(state: &ControllerRuntimeState, place: &str) -> Result<(), String> {
     let Some(store) = state.credential_store.as_ref() else { return Ok(()) };
     let accounts = state.daemon.account_records();
+    let provisioners = AccountProvisioners::seeded();
     for provision in accounts.local_provisions(&state.namespace).await? {
         if provision.spec.place != place || provision.spec.delivered.is_none() {
             continue;
@@ -239,7 +226,11 @@ pub(super) async fn recapture_accounts(state: &ControllerRuntimeState, place: &s
             continue;
         }
         let (_, material) = store.account_material(&binding.spec.credential.0).await?;
-        placed_material(state, place, &binding.spec.credential.0, &material).await?;
+        let implementation = &provision.spec.plan.implementation;
+        let family = provisioners
+            .for_implementation(implementation)
+            .ok_or_else(|| format!("no registered implementation `{implementation}` to put its account back"))?;
+        placed_material(state, place, &**family, &binding.spec.credential.0, &material).await?;
     }
     Ok(())
 }
@@ -493,7 +484,7 @@ async fn push_generation(
     let access = AccessName(implementation.access().to_string().into());
     let sessions = requester_sessions(state, binding, &access, Some(&spec.place))?;
     let runner = place_runner(state, &sessions, &spec.place).await?;
-    let placed = placed_material(state, &spec.place, &binding.spec.credential.0, &material).await?;
+    let placed = placed_material(state, &spec.place, &**implementation, &binding.spec.credential.0, &material).await?;
     implementation.deliver(&spec.home, placed, &*runner).await?;
     let mut updated = spec.clone();
     updated.delivered = Some(Delivered { epoch: epoch.into(), generation: generation.into(), at: delivered_at(state, &binding.spec) });
