@@ -10,6 +10,7 @@ axum = {workspace = true, features = ["http1", "json", "query", "tokio"]}
 clap = {workspace = true, features = ["derive"]}
 conversation-events.workspace = true
 fearnought-client.workspace = true
+fearnought-tui.workspace = true
 futures-util.workspace = true
 futures-util.default-features = true
 reqwest = {workspace = true}
@@ -27,6 +28,10 @@ uuid = {workspace = true, features = ["v4"]}
 libc.workspace = true
 
 [dev-dependencies]
+crossterm = {workspace = true}
+ratatui = {workspace = true}
+rigging-alloc = {workspace = true}
 tempfile = {workspace = true}
 tokio = {workspace = true, features = ["test-util"]}
 hegeltest = {workspace = true}
+unicode-width = {workspace = true}
