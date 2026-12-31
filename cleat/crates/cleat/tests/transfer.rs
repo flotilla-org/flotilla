@@ -493,6 +493,39 @@ fn assert_exit(exit: &cleat::asciicast::Event, code: i32) {
     }
 }
 
+/// The state of a discarded recording, and its offsets, move with the session.
+#[test]
+fn a_discarded_recording_moves_and_resumes_on_the_new_host() {
+    use cleat_protocol::protocol::RecordingState;
+
+    let root = Root::new();
+    root.launch_shell("moving");
+    root.ok(&["send", "moving", "echo before-$((40+2))"]);
+    wait_for_output(&root.cast("default", "moving"), "before-42");
+    let old = root.ok(&["mark", "moving", "old"]).trim().to_string();
+    root.ok(&["recording", "discard", "moving"]);
+    let discarded = root.inspect(&["inspect", "moving"]).recording;
+    assert_eq!(discarded.state(), RecordingState::Discarded);
+
+    root.transfer("moving", "other", &[], &[]).unwrap();
+    assert_eq!(root.inspect(&["inspect", "moving"]).recording, discarded);
+    root.ok(&["recording", "resume", "moving"]);
+    let new = root.ok(&["mark", "moving", "new"]).trim().to_string();
+    root.ok(&["send", "moving", "echo after-$((50+5))"]);
+    wait_for_output(&root.cast("other", "moving"), "after-55");
+
+    // And one that has started again.
+    root.transfer("moving", "third", &[], &[]).unwrap();
+    let status = root.inspect(&["inspect", "moving"]).recording;
+    assert_eq!((status.state(), status.starts_at), (RecordingState::Active, discarded.starts_at));
+    assert!(root.err_with(&["transcript", "moving", "--since", &old], &[]).contains("discarded"));
+    for since in [["--since", new.as_str()], ["--since-marker", "new"]] {
+        let text = root.ok(&["transcript", "moving", since[0], since[1]]);
+        assert!(text.contains("after-55") && !text.contains("before-42"), "{text}");
+    }
+    root.ok(&["kill", "moving"]);
+}
+
 #[test]
 fn child_exit_after_the_move_records_its_status() {
     let root = Root::new();

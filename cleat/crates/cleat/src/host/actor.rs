@@ -535,8 +535,8 @@ pub(crate) enum SessionCommand {
     FlushRecording {
         reply: mpsc::Sender<Result<(), String>>,
     },
-    RecordingActive {
-        reply: mpsc::Sender<Result<bool, String>>,
+    Recording {
+        reply: mpsc::Sender<Result<cleat_protocol::protocol::RecordingInspect, String>>,
     },
     RecordAttach {
         reply: mpsc::Sender<Result<(), String>>,
@@ -556,7 +556,12 @@ pub(crate) enum SessionCommand {
     },
     SetRecording {
         enable: bool,
+        only_if_off: bool,
         reply: mpsc::Sender<Result<(), String>>,
+    },
+    DiscardRecording {
+        restart: bool,
+        reply: mpsc::Sender<Result<Option<u64>, String>>,
     },
     Mark {
         name: Option<String>,
@@ -1202,8 +1207,8 @@ impl SessionActor {
         self.request_result(|reply| SessionCommand::FlushRecording { reply })
     }
 
-    pub(crate) fn recording_active(&self) -> Result<bool, String> {
-        self.request_result(|reply| SessionCommand::RecordingActive { reply })
+    pub(crate) fn recording(&self) -> Result<cleat_protocol::protocol::RecordingInspect, String> {
+        self.request_result(|reply| SessionCommand::Recording { reply })
     }
 
     pub(crate) fn record_attach(&self) -> Result<(), String> {
@@ -1222,8 +1227,12 @@ impl SessionActor {
         self.request_result(|reply| SessionCommand::PasteWithMark { text, marker_name, reply })
     }
 
-    pub(crate) fn set_recording(&self, enable: bool) -> Result<(), String> {
-        self.request_result(|reply| SessionCommand::SetRecording { enable, reply })
+    pub(crate) fn set_recording(&self, enable: bool, only_if_off: bool) -> Result<(), String> {
+        self.request_result(|reply| SessionCommand::SetRecording { enable, only_if_off, reply })
+    }
+
+    pub(crate) fn discard_recording(&self, restart: bool) -> Result<Option<u64>, String> {
+        self.request_result(|reply| SessionCommand::DiscardRecording { restart, reply })
     }
 
     pub(crate) fn mark(&self, name: Option<String>) -> Result<u64, String> {
@@ -1906,8 +1915,8 @@ fn session_actor_handle_command(
             runtime.flush_recording();
             let _ = reply.send(Ok(()));
         }
-        SessionCommand::RecordingActive { reply } => {
-            let _ = reply.send(Ok(runtime.recording_active()));
+        SessionCommand::Recording { reply } => {
+            let _ = reply.send(Ok(runtime.recording()));
         }
         SessionCommand::RecordAttach { reply } => {
             runtime.record_attach();
@@ -1933,8 +1942,11 @@ fn session_actor_handle_command(
             };
             let _ = reply.send(result);
         }
-        SessionCommand::SetRecording { enable, reply } => {
-            let _ = reply.send(runtime.set_recording(enable));
+        SessionCommand::SetRecording { enable, only_if_off, reply } => {
+            let _ = reply.send(runtime.set_recording(enable, only_if_off));
+        }
+        SessionCommand::DiscardRecording { restart, reply } => {
+            let _ = reply.send(runtime.discard_recording(restart));
         }
         SessionCommand::Mark { name, reply } => {
             let _ = reply.send(runtime.mark(name));
