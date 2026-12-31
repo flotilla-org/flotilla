@@ -1,6 +1,7 @@
 pub mod cleat;
 pub mod drafts;
 pub mod environment;
+pub mod feed;
 pub mod generation;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -51,7 +52,6 @@ pub struct TerminalSession {
     pub session_name: String,
     pub status: TerminalStatus,
     pub working_directory: Option<ExecutionEnvironmentPath>,
-    pub screen_activity: Option<ScreenActivity>,
     /// Whether the pool keeps drafts of this session to be typed back ([`TerminalPool::restore_drafts`]).
     #[builder(default)]
     pub draft_set_aside: bool,
@@ -99,12 +99,6 @@ impl SessionListing {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScreenActivity {
-    Active,
-    Stable,
-}
-
 /// The atomic submission result. Refusals prove no input was written; only
 /// a known-unsent refusal may be rechecked without restarting the child activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,8 +142,14 @@ pub trait TerminalPool: Send + Sync {
         Ok(SessionListing { sessions: self.list_sessions().await?, ended: BTreeMap::new(), unlisted })
     }
 
+    /// What the pool sees of its sessions, told as it changes, through the local socket `find` finds
+    /// its daemon at; none for a pool that cannot tell.
+    async fn follow(&self, _find: feed::FindSocket) -> Option<feed::SessionFeed> {
+        None
+    }
+
     /// Install the harness recognizer on an existing crew session.
-    async fn ensure_recognizer(&self, _session: &str, _harness: &str) -> Result<(), String> {
+    async fn set_recognizer(&self, _session: &str, _harness: &str) -> Result<(), String> {
         Ok(())
     }
 

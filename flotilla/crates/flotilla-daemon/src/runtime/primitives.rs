@@ -2204,7 +2204,7 @@ impl MessageDelivery {
             Ok::<_, String>(match &holder.launch {
                 HeldLaunch::Terminal { launch, .. } => {
                     let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
-                    Channel::Keystroke { pool: runtime.pool_for_launch(launch).await?, adapter: runtime.adapter_for_launch(launch).await? }
+                    Channel::Keystroke { pool: runtime.pool_for_launch(launch).await? }
                 }
                 HeldLaunch::Feeder(launch) => super::fearnought::channel(&self.state, launch).await.unwrap_or_else(Channel::Refused),
             })
@@ -2443,10 +2443,10 @@ impl MessageDelivery {
                     return Ok(TerminalDeliveryOutcome::Deferred("teardown stopped the turn before it was typed; no input sent".into()));
                 }
                 match channel {
-                    Channel::Keystroke { pool, adapter } => {
+                    Channel::Keystroke { pool } => {
                         let typed =
                             Typed { text: &typed, messages: &typed_members, prompt: typing.as_deref(), hold_over, hooked, all_wait };
-                        type_turn(&*pool, &drafts, adapter.as_deref(), &session, typed, submitted_at).await
+                        type_turn(&*pool, &drafts, runs.terminal_feeds.of(&session), &session, typed, submitted_at).await
                     }
                     // The server answers once the feeder took the run: it is confirmed then.
                     Channel::Fearnought { socket, thread, mode } => {
@@ -2535,7 +2535,6 @@ const OLDER_SERVER: &str = "its Fearnought server is an older one, which cannot 
 pub(super) enum Channel {
     Keystroke {
         pool: Arc<dyn flotilla_terminal::TerminalPool>,
-        adapter: Option<Arc<dyn flotilla_agent::adapter::AgentAdapter>>,
     },
     Fearnought {
         socket: std::path::PathBuf,
@@ -2726,7 +2725,7 @@ pub(super) async fn typed_together(
 pub(super) async fn type_turn(
     pool: &dyn flotilla_terminal::TerminalPool,
     drafts: &flotilla_terminal::drafts::ComposerDrafts,
-    adapter: Option<&dyn flotilla_agent::adapter::AgentAdapter>,
+    feed: Option<flotilla_terminal::feed::SessionFeed>,
     session: &str,
     turn: Typed<'_>,
     now: chrono::DateTime<Utc>,
@@ -2741,7 +2740,7 @@ pub(super) async fn type_turn(
     for _ in 0..RETYPE_LIMIT {
         let outcome = match alone {
             true => submit(pool, drafts, session, text, &key).await?,
-            false => submit_and_confirm(pool, drafts, adapter, session, text, &key).await?,
+            false => submit_and_confirm(pool, drafts, feed.clone(), session, text, &key).await?,
         };
         let TerminalDeliveryOutcome::AlreadyTyped { at_unix_ms } = outcome else { return Ok(outcome) };
         let first_accepted = i64::try_from(at_unix_ms).ok().and_then(chrono::DateTime::<Utc>::from_timestamp_millis);

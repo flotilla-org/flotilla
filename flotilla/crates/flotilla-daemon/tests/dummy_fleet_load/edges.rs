@@ -10,7 +10,7 @@
 //! | `session_logs` | the shipper and its S3 client, the host's file follower, the connector's log reader, the conversations route and a client watching every crew | the crews' writing, and flotilla.work's relay |
 //! | `github` | the change-request and issue providers, their client, observers and issue list, and the `gh` processes they start | what `gh` prints: `flotilla-fake-forge`'s, in GitHub's shapes and sizes. The dummy VCS clones the repository |
 //! | `vessels` | the client of each vessel's agent, its health check, configuration, and the forward each crew reaches the daemon by; with `session_logs` its file reads too | the containers. drydock's own agent serves each, in the other process |
-//! | `terminals` | the Cleat pool and the terminal check, with Codex's screen reading | cleat's answers, from the dummy sessions, on this process's memory as its output would be |
+//! | `terminals` | the Cleat pool, and following each vessel's Cleat daemon | cleat's answers and what its daemons tell, from the dummy sessions, on this process's memory as they would be |
 //!
 //! With `github`, [`script`] can stand in for what goes on there, and [`relay`] for how flotillad hears
 //! of it; [`relay_costs`](crate::relay_costs) compares runs that do.
@@ -83,8 +83,6 @@ struct Did {
     watched_bytes: Arc<AtomicU64>,
     /// How many times `cleat` was run.
     cleat_runs: Arc<AtomicU64>,
-    /// How many screens it captured.
-    screens: Arc<AtomicU64>,
 }
 
 /// One home's edges.
@@ -193,7 +191,6 @@ impl Installed {
         }
         if self.edges.terminals {
             did.insert("cleat runs".into(), self.did.cleat_runs.load(Ordering::Relaxed));
-            did.insert("screens captured".into(), self.did.screens.load(Ordering::Relaxed));
         }
         did
     }

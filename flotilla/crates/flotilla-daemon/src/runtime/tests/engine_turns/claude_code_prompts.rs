@@ -74,11 +74,11 @@ impl Playback {
         .find(|recording| recording["scenarios"].get(scenario).is_some())
         .expect("a recorded scenario");
         // The screen looks busy throughout, which is evidence of nothing.
-        Self::of_recording(&fixture, scenario, version, ScreenActivity::Active).await
+        Self::of_recording(&fixture, scenario, version, AgentSight::Working).await
     }
 
     /// Plays `scenario` of recording `fixture`, over a screen that looks `screen` throughout.
-    pub(super) async fn of_recording(fixture: &Value, scenario: &str, version: Option<&str>, screen: ScreenActivity) -> Self {
+    pub(super) async fn of_recording(fixture: &Value, scenario: &str, version: Option<&str>, screen: AgentSight) -> Self {
         let harness = fixture["harness"].as_str().expect("a harness").to_owned();
         let events: VecDeque<Event> = fixture["scenarios"][scenario]
             .as_array()
@@ -100,10 +100,11 @@ impl Playback {
             .collect();
         let thread = events.iter().find_map(|event| event.hook.as_ref()?["session_id"].as_str()).expect("a session").to_owned();
         let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
-        let session = |name: &str| {
-            ProviderTerminalSession::builder().session_name(name.into()).status(TerminalStatus::Running).screen_activity(screen).build()
-        };
+        let session = |name: &str| ProviderTerminalSession::builder().session_name(name.into()).status(TerminalStatus::Running).build();
         pool.inner.add_sessions(vec![session("agent"), session("next-agent")]).await;
+        for name in ["agent", "next-agent"] {
+            pool.inner.shown.show(name, SessionSight::of(screen));
+        }
         let home = TempDir::new().expect("a harness home");
         let agent = flotilla_resources::terminal_records::AgentLaunch {
             home: Some(home.path().to_string_lossy().into_owned()),
@@ -111,6 +112,7 @@ impl Playback {
             ..agent_launch(&harness)
         };
         let crew = engine_crew_running(&agent, pool.clone()).await;
+        crew.shown.show("agent", SessionSight::of(screen));
         let delivery = tokio::spawn(crew.delivery().run(Arc::default()));
         let shift = crew.now() - events[0].at;
         let hooks = flotilla_agent::shared_in_memory_agent_state_store();
@@ -340,7 +342,13 @@ impl Playback {
             cap: None,
             units: Default::default(),
         });
-        let launch = away.engine.engine.terminals.request(&crew_request(vessel.clone(), "away-environment", "claude-code", "away-agent"));
+        let launch = away.engine.engine.terminals.request(&crew_request(
+            vessel.clone(),
+            "away-environment",
+            "/workspace",
+            "claude-code",
+            "away-agent",
+        ));
         let reads = away.engine.lifecycle();
         let seat = flotilla_engine_messages::session_request(reads.vessels().expect("vessels"), Some(&vessel), "coder");
         let now = Timestamp::from_datetime(&self.crew.now());

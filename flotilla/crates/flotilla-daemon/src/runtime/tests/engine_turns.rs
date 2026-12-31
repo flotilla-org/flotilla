@@ -12,10 +12,12 @@ use flotilla_resources::{MessagePhase, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::machines::agent_session::Activity;
 use flotilla_store::load_metrics::ControllerLoadMetrics;
+use flotilla_terminal::feed::{AgentSight, HostedSessions, SessionSight, SightObstruction};
 
 use super::{account_binding::end_convoy, *};
 mod claude_code_prompts;
 mod codex_prompts;
+mod terminal_following;
 
 use crate::runtime::primitives::MessageDelivery;
 use crate::testkits::engine::{admit_convoy, engine};
@@ -35,6 +37,8 @@ struct EngineCrew {
     config: Arc<ConfigStore>,
     registry: Arc<ProviderRegistry>,
     profile: LocalProvisioningProfile,
+    /// What its sessions show the daemon, and a restarted one.
+    shown: HostedSessions,
 }
 
 async fn engine_crew(adapter: &str, pool: Arc<dyn TerminalPool>) -> EngineCrew {
@@ -63,13 +67,16 @@ async fn engine_crew_running(agent: &flotilla_resources::terminal_records::Agent
         ProviderDescriptor::named(ProviderCategory::TerminalPool, "turn-probe"),
         pool,
     );
-    let profile = build_local_profile(&daemon, &registry).await.expect("profile");
+    let mut profile = build_local_profile(&daemon, &registry).await.expect("profile");
+    // What its crews leave, they leave in the test's own directory.
+    profile.repo_default_dir = temp.path().display().to_string();
     ensure_host_direct_environment_exists(engine_environments(&daemon).reads.clone(), &profile).await.expect("environment");
     let (convoy, launch) = launch_crew(&daemon, &profile, agent, "turns", "agent").await;
     designate_fleet(&daemon).await;
     let primitives = daemon.message_primitives();
-    let state = runtime_state(&daemon, &config, &registry, &profile);
-    EngineCrew { _temp: temp, daemon, state, primitives, launch, convoy, config, registry, profile }
+    let (state, shown) = (runtime_state(&daemon, &config, &registry, &profile), HostedSessions::default());
+    state.terminal_feeds.follow("agent", shown.follow());
+    EngineCrew { _temp: temp, daemon, state, primitives, launch, convoy, config, registry, profile, shown }
 }
 
 /// Admits convoy `name` with a single `coder` crew and runs `agent` as pool
@@ -117,13 +124,14 @@ fn request_crew_session_in(
 ) -> String {
     // The crew's vessel holds its session, which runs its agent under pool session `session`.
     let vessel = engine(daemon).vessels.request(convoy, "work", &profile.host_id);
-    engine(daemon).terminals.request(&crew_request(vessel, environment, adapter, session))
+    engine(daemon).terminals.request(&crew_request(vessel, environment, &profile.repo_default_dir, adapter, session))
 }
 
-/// The request for `vessel`'s coder under `adapter`, as pool session `session` in `environment`.
+/// The request for `vessel`'s coder under `adapter`, as pool session `session` in `cwd` of `environment`.
 fn crew_request(
     vessel: String,
     environment: &str,
+    cwd: &str,
     adapter: &str,
     session: &str,
 ) -> flotilla_resources::terminal_records::TerminalLaunchRequest {
@@ -133,7 +141,7 @@ fn crew_request(
         vessel: Some(vessel),
         role: "coder".into(),
         pool: "turn-probe".into(),
-        cwd: "/workspace".into(),
+        cwd: cwd.into(),
         env: Default::default(),
         source: flotilla_resources::terminal_records::TerminalLaunchSource::Agent {
             capability: "code".into(),
@@ -190,9 +198,14 @@ fn runtime_state(
 impl EngineCrew {
     /// Delivery as a daemon started over the same store has it: its runtime state, with no turn
     /// in flight or held, is new, and the pool remembers the turns it accepted.
-    fn restarted_delivery(&self) -> MessageDelivery {
+    fn restarted_state(&self) -> Arc<ControllerRuntimeState> {
         let state = runtime_state(&self.daemon, &self.config, &self.registry, &self.profile);
-        MessageDelivery::new(state, Arc::clone(&self.primitives), NAMESPACE.into(), RuntimeHealth::default())
+        state.terminal_feeds.follow("agent", self.shown.follow());
+        state
+    }
+
+    fn restarted_delivery(&self) -> MessageDelivery {
+        MessageDelivery::new(self.restarted_state(), Arc::clone(&self.primitives), NAMESPACE.into(), RuntimeHealth::default())
     }
 
     fn delivery(&self) -> MessageDelivery {
@@ -275,9 +288,8 @@ impl EngineCrew {
 
 /// A PTY that accepts the text but loses its reply: each turn is typed without confirmation.
 fn lossy_pool() -> Arc<DeliveryProbePool> {
-    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
+    let mut probe = DeliveryProbePool::new();
     probe.submission_error = true;
-    probe.screens = vec!["› Ask Codex to do anything".into()];
     Arc::new(probe)
 }
 
@@ -803,9 +815,7 @@ async fn a_turn_behind_one_longer_than_its_hold_is_typed_once_and_confirmed_by_i
 // of the next one typed: its prompt confirms it alone.
 #[tokio::test(start_paused = true)]
 async fn a_turn_typed_after_one_held_unconfirmed_is_not_confirmed_by_that_ones_prompt() {
-    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
-    probe.screens = vec!["› Ask Codex to do anything".into()];
-    let pool = Arc::new(probe);
+    let pool = Arc::new(DeliveryProbePool::new());
     let crew = engine_crew("codex", pool.clone()).await;
     let store = flotilla_agent::shared_in_memory_agent_state_store();
     codex_hook(&crew.daemon, &store, "user-prompt-submit").await;
@@ -1052,27 +1062,26 @@ async fn send_hook_from(
 async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_is_idle() {
     const DRAFT: &str = "--half a thought\nwith 'quotes' and \\";
     for (attached, abandoned) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
-        probe.working_after_delivery = true;
+        let probe = DeliveryProbePool::new();
         probe.recent_controller_input.store(true, Ordering::SeqCst);
         probe.controller_attached.store(attached, Ordering::SeqCst);
         if abandoned {
             *probe.draft.lock().expect("composer") = Some(DRAFT.into());
         }
-        probe.screens = vec!["› Ask Codex to do anything".into()];
         let probe = Arc::new(probe);
         let runner = Arc::new(ControllerCleatRunner::new(probe.clone()));
         let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner, "cleat", &EnvironmentBag::new()));
         let crew = engine_crew("codex", cleat).await;
-        // The TerminalSession reconciler's observation attaches the crew's recognizer.
+        // Whoever follows the session gives it its harness's recognizer.
         let runtime = TerminalControllerRuntime { state: Arc::clone(&crew.state) };
-        refresh_message_test_attention(&runtime, "agent").await;
+        look_after(&runtime, "agent", SessionSight::of(AgentSight::Idle), true).await;
         let mut delivery = crew.delivery();
         crew.send("queued-turn", "system:turn-rules", MessageRelation::System, "recover this turn").await;
         passes(&mut delivery, 4).await;
         assert!(probe.inputs.lock().expect("typed inputs").is_empty(), "a refusal writes no input");
         assert!(probe.submission_attempts.load(Ordering::SeqCst) > 0, "cleat was asked");
         assert!(!crew.delivered("queued-turn").await);
+        crew.shown.show("agent", SessionSight::of(AgentSight::Working));
         probe.recent_controller_input.store(false, Ordering::SeqCst);
         probe.controller_attached.store(false, Ordering::SeqCst);
         for _ in 0..40 {
@@ -1097,16 +1106,14 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
 #[tokio::test(start_paused = true)]
 async fn a_draft_cleared_for_a_turn_is_typed_back_by_the_daemon_that_starts_again() {
     const DRAFT: &str = "half a thought";
-    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
-    probe.working_after_delivery = true;
+    let probe = DeliveryProbePool::new();
     *probe.draft.lock().expect("composer") = Some(DRAFT.into());
-    probe.screens = vec!["› Ask Codex to do anything".into()];
     let probe = Arc::new(probe);
     let runner = Arc::new(ControllerCleatRunner::new(probe.clone()));
     let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner.clone(), "cleat", &EnvironmentBag::new()));
     let crew = engine_crew("codex", cleat).await;
     let runtime = TerminalControllerRuntime { state: Arc::clone(&crew.state) };
-    refresh_message_test_attention(&runtime, "agent").await;
+    look_after(&runtime, "agent", SessionSight::of(AgentSight::Idle), true).await;
     runner.stopped_before_submission.store(true, Ordering::SeqCst);
     let mut delivery = crew.delivery();
     crew.send("queued-turn", "system:turn-rules", MessageRelation::System, "recover this turn").await;
@@ -1115,19 +1122,21 @@ async fn a_draft_cleared_for_a_turn_is_typed_back_by_the_daemon_that_starts_agai
     assert_eq!(probe.draft.lock().expect("composer").as_deref(), None, "the draft is cleared for it");
     drop(delivery);
 
-    let state = runtime_state(&crew.daemon, &crew.config, &crew.registry, &crew.profile);
+    let state = crew.restarted_state();
     let restarted = TerminalControllerRuntime { state: Arc::clone(&state) };
     runner.stopped_before_submission.store(false, Ordering::SeqCst);
     *probe.draft.lock().expect("composer") = Some("something else".into());
-    refresh_message_test_attention(&restarted, "agent").await;
+    let typing = Some(SightObstruction::Draft("something else".into()));
+    look_after(&restarted, "agent", SessionSight { obstruction: typing, ..SessionSight::of(AgentSight::Unknown) }, true).await;
     assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some("something else"), "what the person types is left alone");
     *probe.draft.lock().expect("composer") = None;
     for _ in 0..2 {
-        refresh_message_test_attention(&restarted, "agent").await;
+        look_after(&restarted, "agent", SessionSight::of(AgentSight::Idle), false).await;
         assert_eq!(probe.draft.lock().expect("composer").as_deref(), Some(DRAFT), "the draft is typed back once");
     }
     assert!(probe.inputs.lock().expect("typed inputs").is_empty(), "and not submitted");
 
+    crew.shown.show("agent", SessionSight::of(AgentSight::Working));
     let mut delivery = MessageDelivery::new(state, Arc::clone(&crew.primitives), NAMESPACE.into(), RuntimeHealth::default());
     for _ in 0..40 {
         passes(&mut delivery, 1).await;
@@ -1145,15 +1154,13 @@ async fn a_draft_cleared_for_a_turn_is_typed_back_by_the_daemon_that_starts_agai
 #[tokio::test(start_paused = true)]
 async fn a_draft_an_older_cleat_cannot_keep_is_typed_back_from_memory() {
     const DRAFT: &str = "half a thought";
-    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
-    probe.working_after_delivery = true;
+    let probe = DeliveryProbePool::new();
     *probe.draft.lock().expect("composer") = Some(DRAFT.into());
-    probe.screens = vec!["› Ask Codex to do anything".into()];
     let probe = Arc::new(probe);
     let runner = Arc::new(ControllerCleatRunner { set_aside: None, ..ControllerCleatRunner::new(probe.clone()) });
     let cleat = Arc::new(flotilla_terminal::cleat::CleatTerminalPool::new(runner, "cleat", &EnvironmentBag::new()));
     let crew = engine_crew("codex", cleat).await;
-    refresh_message_test_attention(&TerminalControllerRuntime { state: Arc::clone(&crew.state) }, "agent").await;
+    look_after(&TerminalControllerRuntime { state: Arc::clone(&crew.state) }, "agent", SessionSight::of(AgentSight::Unknown), true).await;
     let mut delivery = crew.delivery();
     crew.send("queued-turn", "system:turn-rules", MessageRelation::System, "recover this turn").await;
     passes(&mut delivery, 20).await;
@@ -1321,12 +1328,9 @@ async fn a_turn_typed_before_a_restart_is_confirmed_by_its_own_prompt_alone() {
         let case = format!("{activity:?} by {hook:?}, down for {down:?}");
         let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
         pool.inner
-            .add_sessions(vec![ProviderTerminalSession::builder()
-                .session_name("agent".into())
-                .status(TerminalStatus::Running)
-                .screen_activity(ScreenActivity::Stable)
-                .build()])
+            .add_sessions(vec![ProviderTerminalSession::builder().session_name("agent".into()).status(TerminalStatus::Running).build()])
             .await;
+        pool.inner.shown.show("agent", SessionSight::of(AgentSight::Idle));
         let crew = engine_crew("codex", pool.clone()).await;
         finish_brief(&crew.daemon, &crew.launch).await;
         let mut delivery = crew.delivery();
@@ -1366,11 +1370,10 @@ async fn a_turn_typed_before_a_restart_is_confirmed_by_its_own_prompt_alone() {
 // delivery ends, rather than leaving the turn to a restarted daemon's hold.
 #[tokio::test(start_paused = true)]
 async fn a_graceful_stop_records_the_receipt_of_a_turn_in_flight() {
-    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
-    probe.working_after_delivery = true;
-    let pool = Arc::new(probe);
-    // Codex's Working line is what the probe shows once the turn is typed.
+    let pool = Arc::new(DeliveryProbePool::new());
     let crew = engine_crew("codex", pool.clone()).await;
+    // Its agent works once the turn is typed, which confirms it a second later.
+    crew.shown.show("agent", SessionSight::of(AgentSight::Working));
     crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
     let task = tokio::spawn(crew.delivery().run(Arc::new(ControllerLoadMetrics::default())));
     crew.send("stop-turn", "system:turn-rules", MessageRelation::System, "wake").await;

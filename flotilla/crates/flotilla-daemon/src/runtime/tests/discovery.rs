@@ -322,7 +322,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     let session_id = launched.session_id;
     assert_eq!(vessel_pool.0.ensured.lock().await.len(), 1);
     assert!(pool.ensured.lock().await.is_empty(), "host pool must not launch tool crews");
-    assert_eq!(terminal.session_liveness(&session_id, &session, &Default::default()).await.unwrap(), TerminalLiveness::Running);
+    assert_eq!(terminal.session_liveness(&session_id, &session).await.unwrap(), TerminalLiveness::Running);
     let paths = super::ssh_host_vessels::VesselPaths::new(
         &state.ssh_host.get(environment_id.as_str()).expect("SSH host").env_bag,
         &super::ssh_host_vessels::VesselKey::new(&environment_id, "ssh-crew-work"),
@@ -332,7 +332,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     terminal.kill_session(&session_id, &session).await.expect("kill in vessel");
     assert_eq!(vessel_pool.0.killed.lock().await.as_slice(), std::slice::from_ref(&session_id));
     assert!(pool.killed.lock().await.is_empty(), "host pool must not kill tool crews");
-    assert_eq!(terminal.session_liveness(&session_id, &session, &Default::default()).await.unwrap(), TerminalLiveness::Stopped);
+    assert_eq!(terminal.session_liveness(&session_id, &session).await.unwrap(), TerminalLiveness::Stopped);
     environments.cleanup(environment_id.as_str()).await.expect("host-direct Environment is released on the SSH host");
 }
 
