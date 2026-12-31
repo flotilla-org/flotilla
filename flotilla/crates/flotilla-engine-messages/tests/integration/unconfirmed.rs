@@ -164,7 +164,7 @@ impl Notice {
 }
 
 /// More than the waits for the store of a close of three messages.
-const STOPS: usize = 14;
+const STOPS: usize = 20;
 
 struct Typed {
     record: String,

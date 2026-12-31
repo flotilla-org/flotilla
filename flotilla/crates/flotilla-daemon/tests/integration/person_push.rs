@@ -153,7 +153,7 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     assert_eq!(question.sender, "fleet:lab/role:stall-judge", "{question:?}");
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
     assert_eq!(push["topic"], "robert-attention");
-    assert_eq!(push["title"], name.as_str(), "titled with the conversation's name: {push}");
+    assert_eq!(push["title"], "to-the-person", "titled with what the convoy was started as: {push}");
     assert_eq!(push["click"], format!("https://flotilla.work/lab/{}", address(&question)), "{push}");
     let first_line = question.body.lines().next().expect("a body");
     assert!(push["message"].as_str().is_some_and(|message| message.starts_with(first_line)), "the first lines: {push} of {question:?}");
@@ -245,7 +245,7 @@ async fn the_answer_page_shows_the_conversations_last_turns() {
     assert!(shown.contains(said), "{shown}");
 }
 
-// Behaviour (#4959, #4961): a push is titled with its conversation's title: the convoy's name until
+// Behaviour (#4959, #4961): a push is titled with its conversation's title: what the convoy was started as until
 // it has one, then its title.
 #[tokio::test(start_paused = true)]
 async fn a_push_is_titled_with_its_conversations_title() {
@@ -259,7 +259,7 @@ async fn a_push_is_titled_with_its_conversations_title() {
     let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "titled").await;
     let question = waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
-    assert_eq!(push["title"], name.as_str(), "an untitled convoy's push is titled with its name: {push}");
+    assert_eq!(push["title"], "titled", "an untitled convoy's push is titled with what it was started as: {push}");
 
     let renamed = fleet.execute(CommandAction::ConvoyRename { namespace: None, name: name.clone(), title: "Land the parser".into() }).await;
     assert!(!matches!(renamed, CommandValue::Error { .. }), "{renamed:?}");
