@@ -338,6 +338,15 @@ fn a_server_lost_and_back_goes_on_to_older_turns() {
     lost_and_back(true);
 }
 
+/// `viewer` once it shows what the server now says, not what it kept: that
+/// another client has started a turn.
+fn read_anew(served: &Served, viewer: &mut Viewer) -> String {
+    let mut other = Viewer::open(served, 60, 20);
+    other.shows("idle");
+    other.sends("hang");
+    viewer.shows("working")
+}
+
 fn lost_and_back(at_start: bool) {
     // Its feeder is slower than the server, which refuses the thread until then.
     let mut served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 1000")], &["--page", "3000"]);
@@ -362,8 +371,7 @@ fn lost_and_back(at_start: bool) {
     }
     served.restart();
     viewer.shows("can't read it");
-    let after = viewer.shows("idle");
-    assert_eq!(body(&after), body(&before));
+    assert_eq!(body(&read_anew(&served, &mut viewer)), body(&before));
     viewer.key(KeyCode::BackTab);
     let deadline = Instant::now() + WITHIN;
     while !viewer.draw().contains("question 1 ") {
@@ -392,7 +400,7 @@ fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
     served.restart();
     // Refused until its feeder is up, so it is read anew, not resumed.
     viewer.shows("can't read it");
-    assert_eq!(body(&viewer.shows("idle")), body(&before));
+    assert_eq!(body(&read_anew(&served, &mut viewer)), body(&before));
 }
 
 #[test]
