@@ -290,9 +290,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for AllocationLayer {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
         let Some(span) = context.span(id) else { return };
         let operation = operation(attributes);
-        // A span directly in one of its own operation is part of that run.
-        let within = span.parent().and_then(|parent| parent.extensions().get::<Arc<SpanCost>>().map(|cost| cost.operation));
-        if !within.is_some_and(|within| std::ptr::eq(within, operation)) {
+        // A span begun in one of its own operation is part of that run.
+        let again = |entered: &RefCell<Entered>| entered.borrow().spans.iter().any(|at| std::ptr::eq(at.cost.operation, operation));
+        if !ENTERED.try_with(again).unwrap_or(false) {
             operation.runs.fetch_add(1, Ordering::Relaxed);
         }
         span.extensions_mut().insert(Arc::new(SpanCost {
@@ -377,7 +377,7 @@ impl From<Counts> for Allocated {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationCost {
     pub operation: String,
-    /// Spans started, less those directly in a span of the same operation.
+    /// Spans started, less those begun in a span of the same operation.
     pub runs: u64,
     #[serde(flatten)]
     pub allocated: Allocated,

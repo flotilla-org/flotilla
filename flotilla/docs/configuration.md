@@ -1634,6 +1634,8 @@ flotilla allocations --json       # every operation, with the bytes it freed as 
 
 An operation is a span's name, with its `task` or `kind` where it has one (`periodic image
 inventory`), or the named scope whose engine reads are counted together (`replication follower`).
+A command counts under its kind, never its arguments, on the host asked and on the one that runs it:
+`flotilla logs` is `command query_daemon_logs`. What it reads on another thread counts for it too.
 Each row counts what the operation allocated itself, less the operations inside it, so the rows
 add up to the last one, the whole process. Two rows belong to no operation:
 

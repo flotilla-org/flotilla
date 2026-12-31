@@ -636,6 +636,13 @@ mod tests {
         let carried = within(&carrier, || carry(|| read("Vessel", ReadShape::WholeKind)));
         std::thread::spawn(carried).join().expect("carried work");
         assert_eq!(carrier.snapshot()["Vessel"].whole_kind, 1);
+
+        // A carried task is the same, and one carried from no scope leaves its work to name itself.
+        let task = within(&carrier, || carry_task(async { read("Vessel", ReadShape::WholeKind) }));
+        std::thread::spawn(move || assert!(poll_once(std::pin::pin!(task)).is_ready())).join().expect("carried task");
+        assert_eq!(carrier.snapshot()["Vessel"].whole_kind, 2);
+        let mut unnamed = carry_task(async { inherit_or("a fallback", async { current_name() }).await });
+        assert_eq!(poll_once(Pin::new(&mut unnamed)), Poll::Ready(Arc::from("a fallback")));
     }
 
     /// A future pending at its first poll and ready at its second.
