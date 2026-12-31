@@ -8,10 +8,14 @@ use crate::{
     screen_activity::ScreenActivity,
 };
 
-/// Version 17 adds opt-in session observations; 16 adds opt-in views (several views on one attachment); 15 adds recognizer roles; 14 adds opt-in
+/// Version 16 adds opt-in views (several views on one attachment); 15 adds recognizer roles; 14 adds opt-in
 /// program-status activity events; 13 adds virtual-declaration render envelopes. Protocol 12 remains supported with
 /// byte-for-byte unchanged legacy render layouts.
-pub const PROTOCOL_VERSION: u16 = 17;
+///
+/// Session observations have no version of their own: a daemon that has them answers who asks with
+/// them, and one that does not with activity events. A client may refuse any other version than the
+/// one it was built with, as Katzensteg does.
+pub const PROTOCOL_VERSION: u16 = 16;
 /// The first protocol that carries views. A connection that did not opt in, or
 /// a daemon below it, keeps one implicit view per channel.
 pub const VIEWS_PROTOCOL_VERSION: u16 = 16;
@@ -80,7 +84,7 @@ pub struct PacketSubscribeRequest {
     /// Opt in to several views per attachment (protocol 16).
     #[serde(default)]
     pub views: bool,
-    /// Opt in to [`ObservationEvent`]s (protocol 17). A daemon that has them sends no
+    /// Opt in to [`ObservationEvent`]s. A daemon that has them sends no
     /// [`ActivityEvent`]s for its own sessions then, so a client may ask for those too,
     /// for an older daemon and for sessions that an older process still holds.
     #[serde(default)]
@@ -757,7 +761,7 @@ mod tests {
 
     #[test]
     fn clipboard_effects_require_protocol_version_twelve() {
-        assert_eq!(PROTOCOL_VERSION, 17);
+        assert_eq!(PROTOCOL_VERSION, 16);
         assert!(ControlHello::current().accepts(12));
         assert!(!ControlHello::current().accepts(11));
     }

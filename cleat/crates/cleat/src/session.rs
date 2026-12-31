@@ -4382,12 +4382,7 @@ fn handle_http_request(
             client.activity_output_leases = activity_output_leases;
             client.enqueue_control(
                 MSG_CONTROL_HELLO,
-                &hello_for_subscription(
-                    client.virtual_placements,
-                    client.program_status,
-                    client.recognizer_roles,
-                    client.views || client.observations,
-                ),
+                &hello_for_subscription(client.virtual_placements, client.program_status, client.recognizer_roles, client.views),
             )?;
             client.enqueue_control(MSG_CONTROL_DIRECTORY_SNAPSHOT, &directory)?;
             if let Some(activity) = activity {
@@ -5207,12 +5202,12 @@ fn advertised_hello() -> ControlHello {
     ControlHello::current()
 }
 
-fn hello_for_subscription(virtual_placements: bool, program_status: bool, recognizer_roles: bool, newer: bool) -> ControlHello {
+fn hello_for_subscription(virtual_placements: bool, program_status: bool, recognizer_roles: bool, views: bool) -> ControlHello {
     let hello = advertised_hello();
-    if newer {
+    if views {
         return hello;
     }
-    // Clients that did not opt in to views or observations keep the hello they saw before.
+    // Clients that did not opt in to views keep the hello they saw before.
     if recognizer_roles && hello == ControlHello::current() {
         return ControlHello { version: 15, min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION };
     }
