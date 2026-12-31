@@ -33,7 +33,7 @@ pub fn adopted_checkout(convoy: &ConvoyRead) -> Option<crate::CheckoutSpec> {
     convoy.launch.admission.as_ref()?.adopted_checkout.clone().map(crate::CheckoutSpec::Observed)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::HasShape)]
 pub struct VesselPlacementPin {
     pub kind_ref: String,
     pub decision: PlacementDecision,
@@ -768,7 +768,7 @@ pub struct BoundChangeRequest {
     pub title: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::HasShape)]
 pub struct ConvoyRepositorySpec {
     pub url: String,
     pub repo_ref: RepositoryKey,
@@ -1000,18 +1000,23 @@ pub struct TargetMismatch {
     pub observed_target_ref: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, flotilla_schema::HasShape)]
 pub struct WorkflowSnapshot {
     // Decode snapshots stored before #2719; remove default after one fleet roll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(undescribed)]
     pub cascade: Option<Box<crate::ResolvedCascade>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(undescribed)]
     pub exit: Option<ExitDeclaration>,
     #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
+    #[shape(undescribed)]
     pub turn_delivery: indexmap::IndexMap<String, TurnDeliveryRule>,
     #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
+    #[shape(undescribed)]
     pub stall_nudges: indexmap::IndexMap<String, crate::StallNudgePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(undescribed)]
     pub supervision: Option<Vec<crate::SupervisionTarget>>,
     pub vessels: Vec<VesselRequirement>,
 }

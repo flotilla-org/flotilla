@@ -12,11 +12,14 @@ use flotilla_address::{Address, Reference, Revision};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::{Body, Cell, Cells, Entries, Field, Fields, Items, Meaning, Missing, Omit, Refused, Shape, Shaped, View};
+use super::{Body, Cell, Cells, Entries, Field, Fields, HasShape, Items, Meaning, Missing, Omit, Refused, Shape, Shaped, View};
 
 macro_rules! integers {
-    ($signed:literal: $($ty:ident as $wide:ident $view:ident),*) => {$(impl Shaped for $ty {
+    ($signed:literal: $($ty:ident as $wide:ident $view:ident),*) => {$(impl HasShape for $ty {
         const SHAPE: &'static Shape = &Shape { name: stringify!($ty), body: Body::Int { signed: $signed, bits: $ty::BITS as u8 }, meaning: Meaning::Plain };
+}
+
+impl Shaped for $ty {
         fn view(&self) -> View<'_> {
             View::$view(*self as $wide)
         }
@@ -33,8 +36,11 @@ macro_rules! integers {
 integers!(false: u8 as u64 Uint, u16 as u64 Uint, u32 as u64 Uint, u64 as u64 Uint, usize as u64 Uint);
 integers!(true: i8 as i64 Int, i16 as i64 Int, i32 as i64 Int, i64 as i64 Int);
 
-impl Shaped for bool {
+impl HasShape for bool {
     const SHAPE: &'static Shape = &Shape { name: "a boolean", body: Body::Bool, meaning: Meaning::Plain };
+}
+
+impl Shaped for bool {
     fn view(&self) -> View<'_> {
         View::Bool(*self)
     }
@@ -46,8 +52,11 @@ impl Shaped for bool {
     }
 }
 
-impl Shaped for f64 {
+impl HasShape for f64 {
     const SHAPE: &'static Shape = &Shape { name: "f64", body: Body::Float, meaning: Meaning::Plain };
+}
+
+impl Shaped for f64 {
     fn view(&self) -> View<'_> {
         View::Float(*self)
     }
@@ -61,8 +70,11 @@ impl Shaped for f64 {
     }
 }
 
-impl Shaped for String {
+impl HasShape for String {
     const SHAPE: &'static Shape = &Shape { name: "a string", body: Body::Text, meaning: Meaning::Plain };
+}
+
+impl Shaped for String {
     fn view(&self) -> View<'_> {
         View::Text(Cow::Borrowed(self))
     }
@@ -75,9 +87,12 @@ impl Shaped for String {
 #[macro_export]
 macro_rules! shaped_as_text {
     ($ty:ty, $meaning:expr, $view:expr, $build:expr) => {
-        impl $crate::shape::Shaped for $ty {
+        impl $crate::shape::HasShape for $ty {
             const SHAPE: &'static $crate::shape::Shape =
                 &$crate::shape::Shape { name: stringify!($ty), body: $crate::shape::Body::Text, meaning: $meaning };
+        }
+
+        impl $crate::shape::Shaped for $ty {
             fn view(&self) -> $crate::shape::View<'_> {
                 fn text<'a>(value: &'a $ty, view: impl FnOnce(&'a $ty) -> ::std::borrow::Cow<'a, str>) -> $crate::shape::View<'a> {
                     $crate::shape::View::Text(view(value))
@@ -107,12 +122,15 @@ impl Fields for Reference {
 }
 
 // Written by hand: `flotilla-address` depends on no crate of ours, so it cannot derive this.
-impl Shaped for Reference {
+impl HasShape for Reference {
     const SHAPE: &'static Shape = &Shape {
         name: "Reference",
         body: Body::Record(&[required("address", Address::SHAPE), required("revision", Revision::SHAPE)]),
         meaning: Meaning::Plain,
     };
+}
+
+impl Shaped for Reference {
     fn view(&self) -> View<'_> {
         View::Record(self)
     }
@@ -126,8 +144,11 @@ const fn required(name: &'static str, shape: &'static Shape) -> Field {
     Field { name, shape, missing: Missing::Refused, omit: Omit::Never, flatten: false, meaning: None }
 }
 
-impl Shaped for PathBuf {
+impl HasShape for PathBuf {
     const SHAPE: &'static Shape = &Shape { name: "path string", body: Body::Text, meaning: Meaning::Plain };
+}
+
+impl Shaped for PathBuf {
     fn view(&self) -> View<'_> {
         self.to_str().map_or(View::Refused("path contains invalid UTF-8 characters"), |path| View::Text(Cow::Borrowed(path)))
     }
@@ -136,8 +157,11 @@ impl Shaped for PathBuf {
     }
 }
 
-impl Shaped for DateTime<Utc> {
+impl HasShape for DateTime<Utc> {
     const SHAPE: &'static Shape = &Shape { name: "a time", body: Body::Time, meaning: Meaning::Plain };
+}
+
+impl Shaped for DateTime<Utc> {
     fn view(&self) -> View<'_> {
         View::Time(self)
     }
@@ -146,8 +170,11 @@ impl Shaped for DateTime<Utc> {
     }
 }
 
-impl Shaped for Uuid {
+impl HasShape for Uuid {
     const SHAPE: &'static Shape = &Shape { name: "UUID", body: Body::Uuid, meaning: Meaning::Plain };
+}
+
+impl Shaped for Uuid {
     fn view(&self) -> View<'_> {
         View::Uuid(self)
     }
@@ -161,8 +188,11 @@ impl Shaped for Uuid {
     }
 }
 
-impl Shaped for Value {
+impl HasShape for Value {
     const SHAPE: &'static Shape = &Shape { name: "any valid JSON value", body: Body::Json, meaning: Meaning::Plain };
+}
+
+impl Shaped for Value {
     fn view(&self) -> View<'_> {
         View::Json(self)
     }
@@ -184,8 +214,11 @@ impl Entries for Map<String, Value> {
     }
 }
 
-impl Shaped for Map<String, Value> {
+impl HasShape for Map<String, Value> {
     const SHAPE: &'static Shape = &Shape { name: "a map", body: Body::Map(String::SHAPE, Value::SHAPE), meaning: Meaning::Plain };
+}
+
+impl Shaped for Map<String, Value> {
     fn view(&self) -> View<'_> {
         View::Map(self)
     }
@@ -194,8 +227,11 @@ impl Shaped for Map<String, Value> {
     }
 }
 
-impl<T: Shaped> Shaped for Box<T> {
+impl<T: HasShape> HasShape for Box<T> {
     const SHAPE: &'static Shape = T::SHAPE;
+}
+
+impl<T: Shaped> Shaped for Box<T> {
     fn view(&self) -> View<'_> {
         T::view(self)
     }
@@ -204,8 +240,11 @@ impl<T: Shaped> Shaped for Box<T> {
     }
 }
 
-impl<T: Shaped> Shaped for Option<T> {
+impl<T: HasShape> HasShape for Option<T> {
     const SHAPE: &'static Shape = &Shape { name: "an option", body: Body::Optional(T::SHAPE), meaning: T::SHAPE.meaning };
+}
+
+impl<T: Shaped> Shaped for Option<T> {
     fn view(&self) -> View<'_> {
         self.as_ref().map_or(View::Null, T::view)
     }
@@ -228,8 +267,11 @@ macro_rules! lists {
             }
         }
 
-        impl<T: Shaped $(+ $bound)?> Shaped for $list<T> {
+        impl<T: HasShape $(+ $bound)?> HasShape for $list<T> {
             const SHAPE: &'static Shape = &Shape { name: "a sequence", body: Body::$body(T::SHAPE), meaning: T::SHAPE.meaning };
+        }
+
+        impl<T: Shaped $(+ $bound)?> Shaped for $list<T> {
             fn view(&self) -> View<'_> {
                 View::List(self)
             }
@@ -251,8 +293,11 @@ impl<A: Shaped, B: Shaped> Items for (A, B) {
     }
 }
 
-impl<A: Shaped, B: Shaped> Shaped for (A, B) {
+impl<A: HasShape, B: HasShape> HasShape for (A, B) {
     const SHAPE: &'static Shape = &Shape { name: "a tuple of size 2", body: Body::Tuple(&[A::SHAPE, B::SHAPE]), meaning: Meaning::Plain };
+}
+
+impl<A: Shaped, B: Shaped> Shaped for (A, B) {
     fn view(&self) -> View<'_> {
         View::List(self)
     }
@@ -273,11 +318,14 @@ macro_rules! maps {
             }
         }
 
-        impl<K: Shaped $(+ $bound)*, V: Shaped> Shaped for $map<K, V> {
+        impl<K: HasShape $(+ $bound)*, V: HasShape> HasShape for $map<K, V> {
             const SHAPE: &'static Shape = {
                 assert!(K::SHAPE.body.is_name(), "a map is keyed by what every format writes as text");
                 &Shape { name: "a map", body: Body::Map(K::SHAPE, V::SHAPE), meaning: K::SHAPE.meaning }
             };
+        }
+
+        impl<K: Shaped $(+ $bound)*, V: Shaped> Shaped for $map<K, V> {
             fn view(&self) -> View<'_> {
                 View::Map(self)
             }

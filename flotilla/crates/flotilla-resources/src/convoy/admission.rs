@@ -19,7 +19,7 @@ use super::{
 use crate::{convoy_records::WorkPlacement, ObservedCheckoutSpec, RepositoryKey, StandingAdmission};
 
 /// What admission froze about one convoy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::HasShape)]
 pub struct AdmissionDocument {
     /// The workflow as admitted: crew, vessels, turn-delivery and supervision rules.
     pub workflow_snapshot: WorkflowSnapshot,
@@ -37,16 +37,19 @@ pub struct AdmissionDocument {
     pub standing: Option<StandingAdmission>,
     /// How the convoy's name was chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(undescribed)]
     pub naming: Option<ConvoyNaming>,
     /// The person who asked for a launch an earlier build admitted. Shim
     /// `admission-dispatching-principal`: read and never written, as a record says who made it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(undescribed)]
     pub dispatching_principal_ref: Option<EarlierDispatcher>,
     /// The repository continued at admission; the others start fresh branches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<RepositoryKey>,
     /// The inputs the workflow was interpolated with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[shape(undescribed)]
     pub inputs: BTreeMap<String, InputValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<ConvoyRepositorySpec>,
@@ -56,6 +59,7 @@ pub struct AdmissionDocument {
     pub adopted_checkout_refs: BTreeMap<RepositoryKey, String>,
     /// The declared subjects, carried issues and a bound change request among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[shape(undescribed)]
     pub subjects: Vec<DeclaredSubject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
@@ -73,6 +77,7 @@ pub struct AdmissionDocument {
     pub brief_artifacts: bool,
     /// The checkout it adopts, as admission found it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(undescribed)]
     pub adopted_checkout: Option<ObservedCheckoutSpec>,
     /// The provenance admission recorded with it, as annotations.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

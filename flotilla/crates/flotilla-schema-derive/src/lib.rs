@@ -71,6 +71,13 @@ pub fn derive_shaped(input: TokenStream) -> TokenStream {
     shaped::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
+/// A record's table alone, some of whose fields may be `#[shape(undescribed)]`.
+#[proc_macro_derive(HasShape, attributes(shape, serde))]
+pub fn derive_has_shape(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as DeriveInput);
+    shaped::expand_table(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
 #[cfg(test)]
 mod tests {
     use quote::quote;

@@ -21,27 +21,42 @@ mod build;
 mod cell;
 mod document;
 mod leaf;
+mod paths;
 mod read;
 mod write;
 
 pub use build::{Cells, Refused};
 pub use cell::{Cell, Entries, Fields, Items, View};
 pub use document::Document;
+pub use paths::{Found, Paths};
 pub use read::{read, read_cell, read_field};
 pub use write::{write, Written};
 
-/// A type that has a [`Shape`].
+/// A type that has a [`Shape`]: all that reading some of its fields asks for.
+///
+/// `#[derive(HasShape)]` writes the table alone, and there a field may be `#[shape(undescribed)]`:
+/// a type with one can have some of its fields read, but not be built or written from its table.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no shape",
+    note = "derive Shaped or HasShape, or mark a field of this type #[shape(undescribed)] under HasShape"
+)]
+pub trait HasShape {
+    const SHAPE: &'static Shape;
+}
+
+/// The shape of a field whose type is not described yet.
+pub const UNDESCRIBED: &Shape = &Shape { name: "a value not described yet", body: Body::Any, meaning: Meaning::Plain };
+
+/// A type that is built and written from its [`Shape`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not built from its shape",
     note = "derive Shaped, or implement it by hand for a type written as text"
 )]
-pub trait Shaped: Sized {
-    const SHAPE: &'static Shape;
-
+pub trait Shaped: HasShape + Sized {
     /// This value as its shape lays it out, borrowed.
     fn view(&self) -> View<'_>;
 
-    /// The value a cell holds; the cell was read against [`Shaped::SHAPE`].
+    /// The value a cell holds; the cell was read against [`HasShape::SHAPE`].
     fn build(cell: Cell<'_>) -> Result<Self, Refused>;
 }
 

@@ -19,7 +19,7 @@ mod recorded;
 use std::collections::BTreeSet;
 
 use flotilla_protocol::{Command, CommandValue, StepStatus};
-use flotilla_schema::shape::{Body, Choice, Field, Payload, Shape, Shaped, Tagging};
+use flotilla_schema::shape::{Body, Choice, Field, HasShape, Payload, Shape, Tagging};
 use recorded::{record, Recorded};
 use serde_json::{json, Map, Value};
 

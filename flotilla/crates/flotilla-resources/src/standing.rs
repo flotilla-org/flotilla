@@ -59,12 +59,13 @@ impl StandingConfiguration {
 
 /// The role and configuration a standing convoy's crew was started with, as its admission froze
 /// them: the first, or a roll's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::HasShape)]
 pub struct StandingAdmission {
     pub project_ref: String,
     pub role: String,
     #[builder(default)]
     #[serde(flatten)]
+    #[shape(undescribed)]
     pub configuration: StandingConfiguration,
 }
 

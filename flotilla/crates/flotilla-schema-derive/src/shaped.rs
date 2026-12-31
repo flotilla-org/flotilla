@@ -38,6 +38,8 @@ struct Attrs {
     meaning: Option<TokenStream>,
     /// `#[shape(serde)]`: serde's traits are answered from the description.
     serde: bool,
+    /// `#[shape(undescribed)]`: the field's type has no shape yet.
+    undescribed: bool,
 }
 
 const ENUM_ALONE: &str = "`rename_all`, `tag` and `content` are read on an enum alone";
@@ -84,11 +86,12 @@ impl Attrs {
                     (false, "held", Meta::List(held)) => {
                         let Held { ty, format } = held.parse_args()?;
                         parsed.meaning = Some(quote!(Held {
-                            shape: <#ty as ::flotilla_schema::shape::Shaped>::SHAPE,
+                            shape: <#ty as ::flotilla_schema::shape::HasShape>::SHAPE,
                             format: ::flotilla_schema::shape::Format::#format,
                         }));
                     }
                     (false, "serde", Meta::Path(_)) => parsed.serde = true,
+                    (false, "undescribed", Meta::Path(_)) => parsed.undescribed = true,
                     // The table description's own words, which `Describe` reads beside this derive.
                     (false, "child" | "flatten" | "key" | "code", _) => {}
                     _ => return Err(refuse(&meta, format!("unsupported attribute `{name}`"))),
@@ -136,6 +139,8 @@ struct Record {
     table: TokenStream,
     idents: Vec<syn::Ident>,
     takes: Vec<TokenStream>,
+    /// The first field with no shape yet, which only a table alone may have.
+    undescribed: Option<syn::Ident>,
 }
 
 /// `container` is the expression a field that was not written is taken from under `#[serde(default)]` on the type.
@@ -144,6 +149,7 @@ fn record<'a>(fields: impl Iterator<Item = &'a Field>, container: bool) -> syn::
     let mut idents = Vec::new();
     let mut takes = Vec::new();
     let mut flattened = false;
+    let mut undescribed = None;
     for field in fields {
         let attrs = Attrs::parse(&field.attrs)?;
         let ident = field.ident.clone().ok_or_else(|| refuse(field, "expected a named field"))?;
@@ -168,12 +174,18 @@ fn record<'a>(fields: impl Iterator<Item = &'a Field>, container: bool) -> syn::
         let omit = attrs.omit.clone().unwrap_or(quote!(Never));
         let flatten = attrs.flatten;
         let meaning = attrs.meaning.as_ref().map_or(quote!(::core::option::Option::None), |meaning| {
-            let meaning = meaning_on(meaning, &quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.body));
+            let meaning = meaning_on(meaning, &quote!(<#ty as ::flotilla_schema::shape::HasShape>::SHAPE.body));
             quote!(::core::option::Option::Some(#meaning))
         });
+        let shape = if attrs.undescribed {
+            undescribed.get_or_insert_with(|| ident.clone());
+            quote!(::flotilla_schema::shape::UNDESCRIBED)
+        } else {
+            quote!(<#ty as ::flotilla_schema::shape::HasShape>::SHAPE)
+        };
         table.push(quote!(::flotilla_schema::shape::Field {
             name: #name,
-            shape: <#ty as ::flotilla_schema::shape::Shaped>::SHAPE,
+            shape: #shape,
             missing: ::flotilla_schema::shape::Missing::#missing,
             omit: ::flotilla_schema::shape::Omit::#omit,
             flatten: #flatten,
@@ -182,7 +194,34 @@ fn record<'a>(fields: impl Iterator<Item = &'a Field>, container: bool) -> syn::
         takes.push(quote!(#ident: #take));
         idents.push(ident);
     }
-    Ok(Record { table: quote!(&[#(#table),*]), idents, takes })
+    Ok(Record { table: quote!(&[#(#table),*]), idents, takes, undescribed })
+}
+
+/// The table alone, of a record some of whose fields may not be described yet.
+pub(crate) fn expand_table(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let attrs = Attrs::parse(&input.attrs)?;
+    let (Data::Struct(data), true, false) = (&input.data, input.generics.params.is_empty(), attrs.transparent || attrs.serde) else {
+        return Err(refuse(&input.ident, "a table alone is derived for a record with named fields"));
+    };
+    let Fields::Named(fields) = &data.fields else { return Err(refuse(&data.fields, "use named fields")) };
+    let Record { table, .. } = record(fields.named.iter(), attrs.default.is_some())?;
+    let ident = &input.ident;
+    let name = ident.unraw().to_string();
+    Ok(quote! {
+        #[automatically_derived]
+        impl ::flotilla_schema::shape::HasShape for #ident {
+            const SHAPE: &'static ::flotilla_schema::shape::Shape = &::flotilla_schema::shape::Shape {
+                name: #name,
+                body: ::flotilla_schema::shape::Body::Record(#table),
+                meaning: ::flotilla_schema::shape::Meaning::Plain,
+            };
+        }
+    })
+}
+
+/// Refuses a field with no shape in a type that is to be built from its table.
+fn whole(undescribed: Option<syn::Ident>) -> syn::Result<()> {
+    undescribed.map_or(Ok(()), |field| Err(refuse(field, "only `HasShape` takes an undescribed field")))
 }
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -205,16 +244,15 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     if let (Data::Struct(_), Some(value)) = (&input.data, attrs.of_an_enum()) {
         return Err(refuse(value, ENUM_ALONE));
     }
-    let (shaped, field) = match &input.data {
+    let (shape, shaped, field) = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
                 let ty = &fields.unnamed[0].ty;
                 let shape = shape(
-                    quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.body),
-                    quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.meaning),
+                    quote!(<#ty as ::flotilla_schema::shape::HasShape>::SHAPE.body),
+                    quote!(<#ty as ::flotilla_schema::shape::HasShape>::SHAPE.meaning),
                 );
                 let shaped = quote! {
-                    #shape
                     fn view(&self) -> ::flotilla_schema::shape::View<'_> {
                         ::flotilla_schema::shape::Shaped::view(&self.0)
                     }
@@ -222,16 +260,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         ::flotilla_schema::shape::Shaped::build(cell).map(Self)
                     }
                 };
-                (shaped, None)
+                (shape, shaped, None)
             }
             Fields::Named(fields) if !attrs.transparent => {
                 let container = attrs.default.is_some();
-                let Record { table, idents, takes } = record(fields.named.iter(), container)?;
+                let Record { table, idents, takes, undescribed } = record(fields.named.iter(), container)?;
+                whole(undescribed)?;
                 let shape = shape(quote!(::flotilla_schema::shape::Body::Record(#table)), plain);
                 let default = container.then(|| quote!(let default = <Self as ::core::default::Default>::default();));
                 let index = 0..idents.len();
                 let shaped = quote! {
-                    #shape
                     fn view(&self) -> ::flotilla_schema::shape::View<'_> {
                         ::flotilla_schema::shape::View::Record(self)
                     }
@@ -246,7 +284,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     #(#index => ::flotilla_schema::shape::Shaped::view(&self.#idents),)*
                     _ => ::flotilla_schema::shape::View::Missing,
                 });
-                (shaped, Some(field))
+                (shape, shaped, Some(field))
             }
             other => return Err(refuse(other, "use named fields or a single-field newtype")),
         },
@@ -271,10 +309,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         fields.push(quote!(Self::#label(value) if index == 0 => ::flotilla_schema::shape::Shaped::view(value)));
                         let at = snake_case(&label.unraw().to_string());
                         builds.push(quote!(#position => Self::#label(cells.take(#at)?)));
-                        quote!(One(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE))
+                        quote!(One(<#ty as ::flotilla_schema::shape::HasShape>::SHAPE))
                     }
                     Fields::Named(named) => {
-                        let Record { table, idents, takes } = record(named.named.iter(), false)?;
+                        let Record { table, idents, takes, undescribed } = record(named.named.iter(), false)?;
+                        whole(undescribed)?;
                         let binding: Vec<_> = (0..idents.len()).map(|at| format_ident!("field{at}")).collect();
                         let index = 0..idents.len();
                         if !idents.is_empty() {
@@ -307,7 +346,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 plain,
             );
             let shaped = quote! {
-                #shape
                 fn view(&self) -> ::flotilla_schema::shape::View<'_> {
                     let variant = match self { #(#views),* };
                     ::flotilla_schema::shape::View::Choice(variant, self)
@@ -326,7 +364,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #[allow(unreachable_patterns)]
                 match self { #(#fields,)* _ => ::flotilla_schema::shape::View::Missing }
             };
-            (shaped, Some(field))
+            (shape, shaped, Some(field))
         }
         Data::Union(data) => return Err(refuse(data.union_token, "a union has no description")),
     };
@@ -357,6 +395,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
     Ok(quote! {
+        #[automatically_derived]
+        impl ::flotilla_schema::shape::HasShape for #ident {
+            #shape
+        }
         #[automatically_derived]
         impl ::flotilla_schema::shape::Shaped for #ident {
             #shaped
