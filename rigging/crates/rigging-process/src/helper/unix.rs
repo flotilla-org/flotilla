@@ -2,33 +2,44 @@
 //!
 //! Its guardian, a `/bin/sh` outside that group, holds the read end of a lifeline: a pipe whose
 //! write end only the owner has. When the lifeline closes, the guardian ends the group: SIGTERM,
-//! then SIGKILL after [`GRACE`]. The owner closes it to stop the helper, and the system closes it
+//! then SIGKILL to what is left after [`GRACE`]. The owner closes it to stop the helper, and the system closes it
 //! when the owner is gone, so a stop, a drop and an owner killed outright are one path.
 //!
 //! The guardian is started first, and the helper itself tells it the group, before it becomes the
-//! program: an owner killed at any point between leaves nothing.
+//! program: an owner killed at any point between leaves nothing. Only a guardian killed before its
+//! owner leaves the group; [`end_left`] ends that.
 
 use std::{
     io::{Error, PipeWriter, Result, pipe},
     os::fd::{AsRawFd, RawFd},
     process::{ExitStatus, Stdio},
+    time::Duration,
 };
 
 use tokio::{
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     select,
+    time::{Instant, sleep},
 };
 
 use super::{GRACE, Spec, output::Reading};
 
-/// Reads the group from the lifeline, then waits there for its end. `$1` is the grace in seconds.
+/// Reads the group from the lifeline, then waits there for its end. `$1` is the grace in tenths of a
+/// second, the longest it stays once the group has ended.
 const GUARDIAN: &str = r#"trap '' HUP INT QUIT TERM
 read -r group || exit 0
 read -r _
 kill -s TERM -- "-$group" 2>/dev/null || exit 0
-sleep "$1"
+while [ "$1" -gt 0 ]; do
+    sleep 0.1
+    kill -s 0 -- "-$group" 2>/dev/null || exit 0
+    set -- "$(($1 - 1))"
+done
 kill -s KILL -- "-$group" 2>/dev/null
 "#;
+
+/// How often [`end_left`] looks whether the group has ended.
+const LOOK: Duration = Duration::from_millis(20);
 
 pub(super) struct Pipes {
     pub stdin: Option<ChildStdin>,
@@ -51,7 +62,7 @@ impl Process {
         // Both ends close on exec: only this process holds the write end.
         let (held, lifeline) = pipe()?;
         let guardian = Command::new("/bin/sh")
-            .args(["-c", GUARDIAN, "helper-guardian", &GRACE.as_secs().to_string()])
+            .args(["-c", GUARDIAN, "helper-guardian", &(GRACE.as_millis() / 100).to_string()])
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .current_dir("/")
@@ -89,7 +100,7 @@ impl Process {
             select! {
                 _ = self.child.wait(), if !self.exited => self.exited = true,
                 () = reading.finish(), if unread => {}
-                // It has killed the group, or was itself killed.
+                // The group is empty or it has killed it, or it was itself killed.
                 _ = self.guardian.wait() => {
                     // SAFETY: killpg takes only integers.
                     unsafe { libc::killpg(self.group, libc::SIGKILL) };
@@ -106,6 +117,41 @@ impl Process {
         // SAFETY: killpg takes only integers; signal 0 only asks.
         self.exited && unsafe { libc::killpg(self.group, 0) } != 0
     }
+}
+
+/// See [`super::end_left`].
+pub(super) async fn end_left(pid: libc::pid_t) -> Result<()> {
+    // SAFETY: these take only integers.
+    let (group, own) = unsafe { (libc::getpgid(pid), libc::getpgrp()) };
+    if group < 0 {
+        return ended(Error::last_os_error());
+    }
+    if group <= 1 || group == own {
+        return Err(Error::other(format!("process {pid} is in process group {group}, which is no helper's")));
+    }
+    for signal in [libc::SIGTERM, libc::SIGKILL] {
+        // SAFETY: killpg takes only integers.
+        if unsafe { libc::killpg(group, signal) } != 0 {
+            return ended(Error::last_os_error());
+        }
+        // They are no children of this process, so no event says that they have ended. A connection
+        // to one is no such event: a server closes it when asked to stop, and ends later.
+        let asked = Instant::now();
+        while asked.elapsed() < GRACE {
+            // SAFETY: as above; signal 0 only asks.
+            if unsafe { libc::killpg(group, 0) } != 0 {
+                return Ok(());
+            }
+            sleep(LOOK).await;
+        }
+    }
+    // Killed: what the group still has is dead, and waits for its parent to read its exit.
+    Ok(())
+}
+
+/// A process that is not there has ended.
+fn ended(error: Error) -> Result<()> {
+    if error.raw_os_error() == Some(libc::ESRCH) { Ok(()) } else { Err(error) }
 }
 
 /// Writes this process's ID, which is its group's, to the guardian. It runs between fork and
