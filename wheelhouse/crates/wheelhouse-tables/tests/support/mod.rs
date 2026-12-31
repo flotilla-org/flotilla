@@ -2,11 +2,11 @@
 //! core running the daily driver's template that their patches feed.
 #![allow(dead_code)]
 
-use binnacle_described::{Listing, Message};
+use binnacle_described::{decode_json_line, Event, HostRequest, Listing, Message, VerbRequest};
 use serde_json::{json, Value as Json};
 use wheelhouse_core::presentation::PlacementNode;
 use wheelhouse_core::{EntityRef, MetadataPatch, Sidebar};
-use wheelhouse_tables::{Subjects, TableId, SOURCE};
+use wheelhouse_tables::{Ask, Came, Reads, Slot, Subjects, TableId, SOURCE};
 
 pub const TEMPLATE: &str = include_str!("../../../../data/sidebar/daily-driver.kdl");
 pub const PROVIDER: &str = "fleet";
@@ -288,4 +288,83 @@ pub fn crewed() -> Fleet {
     fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active")]);
     fleet.rows("agent_session", vec![session("s1", "c1", "coder", "Live")]);
     fleet
+}
+
+pub fn random() -> [u8; 16] {
+    [7; 16]
+}
+
+pub fn message(json: Json) -> Came {
+    Came::Event(Event::Message(decode_json_line(json.to_string().as_bytes()).expect("a message")))
+}
+
+/// A whole table, as a watch opens it.
+pub fn opened(schema: Json, rows: Vec<Json>) -> Vec<Came> {
+    let mut all = vec![message(json!({"type": "table", "schema": schema})), message(json!({"type": "rows", "rows": rows}))];
+    all.push(Came::Event(Event::Message(Message::Synced { sequence: Some(1) })));
+    all
+}
+
+pub fn asks(reads: &mut impl Reads) -> Vec<(Slot, Ask)> {
+    std::iter::from_fn(|| reads.poll_ask()).collect()
+}
+
+/// The slot each table is watched in.
+pub fn watch_of(asks: &[(Slot, Ask)], table: &str) -> Slot {
+    let found = asks.iter().rev().find(|(_, ask)| matches!(ask, Ask::Watch(HostRequest::OpenWatch(watch)) if watch.table == table));
+    found.unwrap_or_else(|| panic!("no watch of {table} in {asks:?}")).0
+}
+
+pub fn give(reads: &mut impl Reads, slot: Slot, all: Vec<Came>) {
+    all.into_iter().for_each(|came| reads.receive(slot, came));
+}
+
+pub fn verb_run(asks: Vec<(Slot, Ask)>) -> (Slot, VerbRequest) {
+    let runs = asks.into_iter().filter_map(|(slot, ask)| match ask {
+        Ask::Invoke(HostRequest::InvokeVerb(run)) => Some((slot, run)),
+        _ => None,
+    });
+    let [run] = <[_; 1]>::try_from(runs.collect::<Vec<_>>()).expect("one run");
+    run
+}
+
+/// A row of the server's `verbs`, on the subject kind its name starts with,
+/// with what `more` says.
+pub fn verb(name: &str, label: &str, effect: &str, more: Json) -> Json {
+    let kind = name.split('.').next();
+    let mut row = json!({"name": name, "subject": kind, "label": label, "default": false, "effect": effect, "idempotent": true,
+        "picks": "one", "when": [], "reads": [], "source": "builtin"});
+    row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    row
+}
+
+/// Something `verb` asks for.
+pub fn param(verb: &str, name: &str, label: &str, ty: &str) -> Json {
+    json!({"verb": verb, "name": name, "label": label, "type": ty, "required": true})
+}
+
+/// Answers the watches of the server's verbs.
+pub fn give_verbs(reads: &mut impl Reads, asks: &[(Slot, Ask)], verbs: Vec<Json>, params: Vec<Json>) {
+    let text = |name: &str| json!({"name": name, "type": "string"});
+    let texts = |name: &str| json!({"name": name, "type": "array", "items": {"type": "string"}});
+    let flag = |name: &str| json!({"name": name, "type": "boolean"});
+    let fields = json!([
+        text("name"),
+        text("subject"),
+        text("label"),
+        text("help"),
+        flag("default"),
+        text("effect"),
+        flag("idempotent"),
+        text("picks"),
+        texts("when"),
+        texts("person_when"),
+        text("confirm"),
+        flag("crew_only"),
+        texts("reads"),
+        text("source")
+    ]);
+    give(reads, watch_of(asks, "verbs"), opened(json!({"fields": fields, "primaryKey": ["name"]}), verbs));
+    let fields = json!([text("verb"), text("name"), text("label"), text("type"), flag("required")]);
+    give(reads, watch_of(asks, "verbs_params"), opened(json!({"fields": fields, "primaryKey": ["verb", "name"]}), params));
 }

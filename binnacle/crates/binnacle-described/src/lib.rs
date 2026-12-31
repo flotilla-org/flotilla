@@ -44,10 +44,12 @@ pub use message::{
 };
 pub use pace::{Backoff, Follow, VERB_RETRIES, jitter};
 pub use percent::{decoded, encoded};
+pub use question::question;
 pub use scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 pub use source::{
     Column, DescribedSource, Opening, PresentationRoutes, Received, ReceivedAll, Reference,
-    Related, RowFacet, Status, Unhandled, Values, VerbTarget, group_by_presentation, typed,
+    Related, RowFacet, Status, Unhandled, Values, VerbTarget, group_by_presentation, param_json,
+    typed,
 };
 pub use verbs::Verbs;
 pub use wire::{Wire, deterministic_cbor};

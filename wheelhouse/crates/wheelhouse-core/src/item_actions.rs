@@ -1,21 +1,9 @@
-//! Item Actions with their roles, and where opening an item goes: its best
-//! workspace. See CONTEXT.md, "Item Action", and wheelhouse#974 (decided on
+//! A row's menu, and where opening an item goes: its best workspace. See CONTEXT.md, "Item Action", and wheelhouse#974 (decided on
 //! #957, #966 and #967).
 
 use std::borrow::Cow;
 
 use crate::{EntityRef, WorkspaceId};
-
-/// Where an Item View shows an action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Role {
-    /// Click or Enter.
-    Primary,
-    /// `⋯` or right-click.
-    Secondary,
-    /// Pills and buttons.
-    Inline,
-}
 
 /// How an item opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,98 +26,82 @@ impl Opening {
     }
 }
 
-/// An action on an item: one of its kind's, or a verb of its Item Source,
-/// whose verb type is `V`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ItemAction<V> {
-    Open(Opening),
-    Verb(V),
+/// The primary action of an item of `kind`, which a click or Enter does: for
+/// a host that draws many items and builds the rest when one is asked. Open,
+/// for every kind: no kind overrides it yet (#966).
+pub fn primary_action(_kind: &str) -> Opening {
+    Opening::Best
 }
 
-/// An action, its role and what it says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoledAction<V> {
-    pub action: ItemAction<V>,
-    pub role: Role,
-    pub label: Cow<'static, str>,
-}
-
-/// A verb of an item's Item Source, as its Item Actions take it: a source's
-/// verb that opens the item is its kind's Open, so it is not given here.
+/// A verb its Item Source offers on an item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceVerb<V> {
     pub verb: V,
     pub label: Cow<'static, str>,
-    /// Secondary or inline: Open is every item's one primary action.
-    pub role: Role,
+    pub destructive: bool,
 }
 
-/// An item's Item Actions: its primary action first, then the others in the
-/// order their Item Views show them.
+/// The groups of a row's menu, in the order they show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MenuGroup {
+    Openings,
+    /// What its owner says can be done to it.
+    Verbs,
+    Link,
+    /// The owner's verbs that destroy something.
+    Destructive,
+    /// What only this Wheelhouse forgets.
+    Here,
+}
+
+/// What choosing one of a row menu's items does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ItemActions<V> {
-    actions: Vec<RoledAction<V>>,
+pub enum MenuAction<V> {
+    Open(Opening),
+    Verb(V),
+    OpenLink,
+    CopyLink,
+    Remove,
 }
 
-impl<V> ItemActions<V> {
-    pub fn primary(&self) -> &RoledAction<V> {
-        &self.actions[0]
-    }
-
-    pub fn secondary(&self) -> impl Iterator<Item = &RoledAction<V>> {
-        self.with(Role::Secondary)
-    }
-
-    pub fn inline(&self) -> impl Iterator<Item = &RoledAction<V>> {
-        self.with(Role::Inline)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &RoledAction<V>> {
-        self.actions.iter()
-    }
-
-    /// The action `action` stands for here, if the item has it.
-    pub fn find(&self, action: &ItemAction<V>) -> Option<&RoledAction<V>>
-    where
-        V: PartialEq,
-    {
-        self.actions.iter().find(|a| &a.action == action)
-    }
-
-    fn with(&self, role: Role) -> impl Iterator<Item = &RoledAction<V>> {
-        self.actions.iter().filter(move |a| a.role == role)
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem<V> {
+    pub action: MenuAction<V>,
+    pub label: Cow<'static, str>,
+    pub group: MenuGroup,
 }
 
-/// The opening actions of items of `kind`, with their roles. Every kind
-/// has the same today; a kind for which opening proves wrong gets its own,
-/// designed then (#966).
-fn kind_openings(_kind: &str) -> &'static [(Opening, Role)] {
-    &[(Opening::Best, Role::Primary), (Opening::OwnWorkspace, Role::Secondary), (Opening::InSplit, Role::Secondary)]
+/// What the Core can do with an item, beside its source's verbs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offers {
+    pub opens: bool,
+    pub splits: bool,
+    pub has_link: bool,
+    pub removable: bool,
 }
 
-/// The primary action of an item of `kind`, without building the others:
-/// for a host that draws many items and builds the rest when one is asked.
-/// Open, for every kind: no kind's openings override it yet (#966).
-pub fn primary_action<V>(_kind: &str) -> ItemAction<V> {
-    ItemAction::Open(Opening::Best)
-}
-
-/// The Item Actions of an item of `kind` whose Item Source offers `verbs`:
-/// Open, the kind's other openings, then the verbs, in the order given.
-pub fn item_actions<V>(kind: &str, verbs: impl IntoIterator<Item = SourceVerb<V>>) -> ItemActions<V> {
-    let openings = kind_openings(kind).iter().map(|&(opening, role)| RoledAction {
-        action: ItemAction::Open(opening),
-        role,
-        label: Cow::Borrowed(opening.label()),
-    });
-    let verbs = verbs.into_iter().map(|verb| RoledAction {
-        action: ItemAction::Verb(verb.verb),
-        // A verb never takes Open's place.
-        role: if verb.role == Role::Primary { Role::Secondary } else { verb.role },
+/// The menu of a row standing for an item whose source offers `verbs`, group
+/// by group, each in the order given.
+pub fn row_menu<V>(offers: Offers, verbs: impl IntoIterator<Item = SourceVerb<V>>) -> Vec<MenuItem<V>> {
+    let own = |action, label, group| MenuItem { action, label: Cow::Borrowed(label), group };
+    let open = |opening: Opening| own(MenuAction::Open(opening), opening.label(), MenuGroup::Openings);
+    let mut items = Vec::new();
+    items.extend(offers.opens.then(|| open(Opening::Best)));
+    items.extend(offers.splits.then(|| open(Opening::InSplit)));
+    items.extend(verbs.into_iter().map(|verb| MenuItem {
+        action: MenuAction::Verb(verb.verb),
         label: verb.label,
-    });
-    ItemActions { actions: openings.chain(verbs).collect() }
+        group: if verb.destructive { MenuGroup::Destructive } else { MenuGroup::Verbs },
+    }));
+    if offers.has_link {
+        items.push(own(MenuAction::OpenLink, "Open in browser", MenuGroup::Link));
+        items.push(own(MenuAction::CopyLink, "Copy link", MenuGroup::Link));
+    }
+    if offers.removable {
+        items.push(own(MenuAction::Remove, "Remove from sidebar", MenuGroup::Here));
+    }
+    items.sort_by_key(|item| item.group);
+    items
 }
 
 /// Address kinds that only aggregate: a workspace of one holds the items

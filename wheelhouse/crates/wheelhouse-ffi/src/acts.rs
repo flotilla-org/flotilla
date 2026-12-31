@@ -3,7 +3,7 @@
 //! verbs as buttons and forms.
 use super::*;
 use crate::tables::{nonnull, table_and_grid, WheelhouseTable};
-use wheelhouse_tables::{inbox, Acting, Acts, FieldKind, KEY_INBOX};
+use wheelhouse_tables::{inbox, Act, Acting, Acts, Button, FieldKind, KEY_INBOX};
 
 /// Text of several lines.
 pub const WHEELHOUSE_FIELD_TEXT: u32 = 0;
@@ -32,7 +32,7 @@ pub struct WheelhouseActField {
     pub options_len: usize,
 }
 
-/// A verb of the selected row, or of what it is about.
+/// A verb of a row, or of what it is about.
 #[repr(C)]
 pub struct WheelhouseAct {
     pub verb: Text,
@@ -89,12 +89,12 @@ pub(crate) struct ActViews {
 }
 
 impl ActViews {
-    fn fill(&mut self, from: &Acts) {
+    pub(crate) fn fill(&mut self, acts: &[Act], buttons: &[Button]) {
         self.options.clear();
         self.fields.clear();
         self.acts.clear();
         self.buttons.clear();
-        let fields = || from.acts.iter().flat_map(|act| &act.fields);
+        let fields = || acts.iter().flat_map(|act| &act.fields);
         self.options.extend(fields().flat_map(|field| &field.options).map(|option| Text::borrowed(option)));
         // The vectors are whole before anything points into them.
         let mut at = 0;
@@ -117,7 +117,7 @@ impl ActViews {
             });
         }
         let mut at = 0;
-        for act in &from.acts {
+        for act in acts {
             let fields = &self.fields[at..at + act.fields.len()];
             at += fields.len();
             self.acts.push(WheelhouseAct {
@@ -130,7 +130,7 @@ impl ActViews {
                 fields_len: fields.len(),
             });
         }
-        let buttons = from.buttons.iter();
+        let buttons = buttons.iter();
         self.buttons.extend(buttons.map(|button| WheelhouseActButton {
             label: Text::borrowed(&button.label),
             takes_text: button.text.is_some() as u32,
@@ -138,6 +138,10 @@ impl ActViews {
             asks: button.asks as u32,
             act: button.act,
         }));
+    }
+
+    pub(crate) fn acts(&self) -> &[WheelhouseAct] {
+        &self.acts
     }
 
     /// What was filled from `from`, the last one run standing as `acting` (stands).
@@ -216,7 +220,7 @@ pub unsafe extern "C" fn wheelhouse_table_acts(table: *mut WheelhouseTable, out:
     }
     let stands = stands(t.table.acting(grid));
     let acts = t.table.acts();
-    t.acts.fill(acts);
+    t.acts.fill(&acts.acts, &acts.buttons);
     let acts = t.acts.view(acts, stands);
     // SAFETY: the caller's contract.
     unsafe { out.write(acts) };
@@ -301,7 +305,7 @@ pub unsafe extern "C" fn wheelhouse_table_message(
     let Some((address, acts)) = t.table.message() else {
         return 0;
     };
-    t.message.fill(acts);
+    t.message.fill(&acts.acts, &acts.buttons);
     let view = t.message.view(acts, stands);
     let address = Text::borrowed(address);
     // SAFETY: the caller's contract.

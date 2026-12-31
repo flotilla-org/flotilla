@@ -303,9 +303,9 @@ pub struct PlacementNode {
     /// or issue's, from its forge).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_url: bool,
-    /// The subject it presents is a failed convoy that Dismiss can abandon.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub dismissible: bool,
+    /// How the last verb run on the subject it presents stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verb_run: Option<VerbRun>,
     /// How the crew it presents ended, once it has, or that it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
@@ -385,7 +385,7 @@ fn summary_node(
         collapsed: false,
         stale: false,
         has_url: false,
-        dismissible: false,
+        verb_run: None,
         outcome: None,
         why: None,
         close: None,
@@ -642,7 +642,7 @@ impl SurfaceSnapshot {
                 collapsed: false,
                 // A workspace has no forge URL.
                 has_url: false,
-                dismissible: false,
+                verb_run: None,
                 outcome: None,
                 why: None,
                 stale: is_stale,
@@ -763,6 +763,14 @@ fn holds_sections<'a>(mut placed: impl Iterator<Item = &'a Rc<EvaluatedPlacement
     placed.any(|entity| entity.annotation.layout.as_deref() == Some("section"))
 }
 
+/// How a verb run on a subject stands, until its owner has done it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "run", rename_all = "kebab-case")]
+pub enum VerbRun {
+    Pending,
+    Refused { why: String },
+}
+
 /// What resolving nodes reads besides their placements.
 pub(crate) struct SurfaceContext<'a> {
     pub(crate) generation: u64,
@@ -773,8 +781,8 @@ pub(crate) struct SurfaceContext<'a> {
     pub(crate) stale: &'a dyn Fn(&EntityRef) -> bool,
     /// Whether the subject a node presents has a URL.
     pub(crate) has_url: &'a dyn Fn(&EntityRef) -> bool,
-    /// Whether the subject a node presents is a failed convoy Dismiss can abandon.
-    pub(crate) dismissible: &'a dyn Fn(&EntityRef) -> bool,
+    /// How the last verb run on the subject a node presents stands.
+    pub(crate) verb_run: &'a dyn Fn(&EntityRef) -> Option<VerbRun>,
     /// What a node presenting an entity in this state offers to close.
     pub(crate) close: &'a dyn Fn(&EntityRef, &PresentationState) -> Option<CloseKind>,
     /// The entities open in the active workspaces: their lines show through
@@ -792,7 +800,7 @@ pub(crate) struct SurfaceMemo {
     collapsed: bool,
     stale: bool,
     has_url: bool,
-    dismissible: bool,
+    verb_run: Option<VerbRun>,
     close: Option<CloseKind>,
     subject_label: Option<String>,
     open_line: bool,
@@ -838,7 +846,7 @@ impl Resolver<'_> {
         let state = (self.cx.state)(&entity.entity, &entity.metadata);
         let stale = (self.cx.stale)(&entity.entity);
         let has_url = (self.cx.has_url)(&entity.entity);
-        let dismissible = (self.cx.dismissible)(&entity.entity);
+        let verb_run = (self.cx.verb_run)(&entity.entity);
         let close = (self.cx.close)(&entity.entity, &state);
         let subject_label = match crew_presented(entity).filter(|crew| self.shared.contains(*crew)) {
             Some(crew) => Some(numbered_label(&entity.label, crew)),
@@ -859,7 +867,7 @@ impl Resolver<'_> {
                 && memo.collapsed == collapsed
                 && memo.stale == stale
                 && memo.has_url == has_url
-                && memo.dismissible == dismissible
+                && memo.verb_run == verb_run
                 && memo.close == close
                 && memo.subject_label == subject_label
                 && memo.open_line == open_line
@@ -880,7 +888,7 @@ impl Resolver<'_> {
             collapsed,
             stale,
             has_url,
-            dismissible,
+            verb_run.clone(),
             close,
             subject_label.as_deref(),
             open_line,
@@ -899,7 +907,7 @@ impl Resolver<'_> {
                 collapsed,
                 stale,
                 has_url,
-                dismissible,
+                verb_run,
                 close,
                 subject_label,
                 open_line,
@@ -1141,7 +1149,7 @@ fn resolve_node(
     collapsed: bool,
     stale: bool,
     has_url: bool,
-    dismissible: bool,
+    verb_run: Option<VerbRun>,
     close: Option<CloseKind>,
     subject_label: Option<&str>,
     open_line: bool,
@@ -1188,7 +1196,7 @@ fn resolve_node(
         collapsed,
         stale,
         has_url,
-        dismissible,
+        verb_run,
         outcome: crew_outcome(&entity.metadata),
         why: failure(&entity.metadata),
         close,

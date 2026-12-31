@@ -1,10 +1,12 @@
-//! What can be done with the selected row, for a page to offer
+//! What can be done with a row, for a page or a menu to offer
 //! (docs/core/sidebar-design/inbox.md): its server's verbs with the fields
-//! each asks for, and the few that fit under one text box as buttons.
+//! each asks for, and for a table's selected row the few that fit under one
+//! text box as buttons.
 //! Nothing here knows a verb: all of it comes from the catalogue.
 use binnacle_core::{ActionMark, Availability, Grid, Key, ParamValue};
+use binnacle_described::question;
 use binnacle_memory::PumpSource;
-use rigging_verbs::{Catalogue, Effect, Param, Picks, Verb};
+use rigging_verbs::{applies, for_person, Applicability, Catalogue, Effect, Fields, Param, Picks, Verb};
 
 use crate::described::Described;
 use crate::{Kind, Table};
@@ -40,6 +42,7 @@ pub struct Act {
     pub confirm: String,
     /// Why it can't run on this row; empty when it can.
     pub unavailable: String,
+    pub destructive: bool,
     pub fields: Vec<Field>,
     /// It runs on what the row is about, not on the row's own subject.
     pub about: bool,
@@ -92,7 +95,7 @@ impl Table {
     /// catalogue changed.
     pub fn acts(&mut self) -> &Acts {
         let of = self.selected_row().map(|row| {
-            let catalogue = if let Kind::Described(d) = &self.kind { d.feed.served.catalogue } else { 0 };
+            let catalogue = if let Kind::Described(d) = &self.kind { d.feed.served.server.catalogue } else { 0 };
             (row, self.revision, catalogue)
         });
         if self.acts.of != of {
@@ -153,9 +156,14 @@ impl Acts {
 }
 
 impl Act {
+    /// It has a form to fill in, or a question to answer, before it runs.
+    pub fn asks(&self) -> bool {
+        !self.fields.is_empty() || !self.confirm.is_empty()
+    }
+
     /// Its parameters, from a text for each of its fields: an error says which
     /// one can't be sent as it is.
-    pub(crate) fn values(&self, given: &[impl AsRef<str>]) -> Result<Vec<(String, ParamValue)>, String> {
+    pub fn values(&self, given: &[impl AsRef<str>]) -> Result<Vec<(String, ParamValue)>, String> {
         if !self.unavailable.is_empty() {
             return Err(self.unavailable.clone());
         }
@@ -201,21 +209,21 @@ pub(crate) fn idle(acting: Acting) -> Result<(), String> {
 const BOOLEAN: [&str; 2] = ["true", "false"];
 
 impl Described {
-    /// Row `row`'s acts. One that only reads is left out: a page has
-    /// nowhere to show its answer.
+    /// Row `row`'s acts.
     fn acts(&mut self, row: Key) -> Acts {
         let offered = PumpSource::row_actions(&mut self.source, row);
         let source = &self.source;
         let fields = source.row_fields(row).unwrap_or_default();
         self.feed
             .served
+            .server
             .verbs
             .catalogue(|catalogue| {
                 let mut acts = Acts::default();
                 // The row's own verbs, then those of what it is about.
                 let mut ranked: Vec<(u8, Button)> = Vec::new();
                 for (name, availability) in &offered {
-                    let Some(verb) = catalogue.verb(name).filter(|verb| verb.effect != Effect::Read && verb.picks != Picks::Set) else {
+                    let Some(verb) = catalogue.verb(name).filter(|verb| offered_on_one(verb)) else {
                         continue;
                     };
                     let Some(target) = source.verb_target(row, name) else { continue };
@@ -249,12 +257,29 @@ impl Described {
     }
 }
 
+/// Whether `verb` is one to offer on a single row. One that only reads isn't:
+/// there is nowhere to show its answer.
+fn offered_on_one(verb: &Verb) -> bool {
+    verb.effect != Effect::Read && verb.picks != Picks::Set
+}
+
+/// What a person can do now with a subject of `kind` whose row says `fields`,
+/// for a menu: a verb that doesn't apply to it is left out.
+pub(crate) fn applicable(catalogue: &Catalogue, kind: &str, fields: &Fields) -> Vec<Act> {
+    (catalogue.verbs_for(kind))
+        .filter(|verb| offered_on_one(verb) && verb.broken.is_none())
+        .filter(|verb| for_person(verb, fields) && applies(verb, fields) == Applicability::Applies)
+        .map(|verb| act(catalogue, verb, &Availability::Available, question(verb, fields).unwrap_or_default(), |_| false))
+        .collect()
+}
+
 pub(crate) fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availability, confirm: String, given: impl Fn(&Param) -> bool) -> Act {
     Act {
         verb: verb.name.clone(),
         label: verb.label.clone(),
         help: verb.help.clone().unwrap_or_default(),
         confirm,
+        destructive: verb.effect == Effect::Destructive,
         unavailable: match (&verb.broken, availability) {
             (Some(reason), _) | (None, Availability::Inapplicable { condition: reason } | Availability::Broken { reason }) => {
                 reason.clone()

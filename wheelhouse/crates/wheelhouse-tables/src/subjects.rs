@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use binnacle_core::Key;
 use binnacle_described::{address_kind, decoded, deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
+use rigging_verbs::Fields;
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::presentation::{
     KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER,
@@ -138,6 +139,8 @@ pub struct Subjects {
     changed: BTreeSet<RowId>,
     touched: BTreeSet<Subject>,
     published: BTreeMap<Subject, Facts>,
+    /// Counts the rounds of changes to the rows.
+    revision: u64,
     /// The daemon they are read from, as `flotilla`'s arguments; empty when
     /// not known.
     daemon: Vec<String>,
@@ -157,6 +160,7 @@ impl Subjects {
             changed: BTreeSet::new(),
             touched: BTreeSet::new(),
             published: BTreeMap::new(),
+            revision: 0,
             daemon: Vec::new(),
         };
         subjects.relist(listing);
@@ -253,6 +257,28 @@ impl Subjects {
         }
     }
 
+    /// What the rows of `subject` say, by column, together: where two tables
+    /// have a column of one name, the first listed that has a value there.
+    pub(crate) fn fields(&self, subject: &Subject) -> Option<Fields> {
+        let rows = self.rows_of.get(subject)?;
+        let mut all = Fields::new();
+        for table in &self.tables {
+            for (_, key) in rows.iter().filter(|(id, _)| *id == table.id) {
+                for (name, value) in table.source.row_fields(*key).unwrap_or_default() {
+                    if all.get(&name).is_none_or(serde_json::Value::is_null) {
+                        all.insert(name, value);
+                    }
+                }
+            }
+        }
+        Some(all)
+    }
+
+    /// Moves whenever a row does.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The watches the sources ask for.
     pub fn requests(&mut self) -> Vec<(TableId, HostRequest)> {
         let mut requests = Vec::new();
@@ -310,6 +336,7 @@ impl Subjects {
     /// which removes it.
     pub fn changes(&mut self) -> Vec<MetadataPatch> {
         let mut rows: Vec<RowId> = std::mem::take(&mut self.changed).into_iter().collect();
+        self.revision += !rows.is_empty() as u64;
         while let Some(row) = rows.pop() {
             if let Some(referring) = self.read_again(row) {
                 rows.extend(referring);

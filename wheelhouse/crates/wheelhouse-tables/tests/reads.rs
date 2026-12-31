@@ -11,48 +11,12 @@ use binnacle_format::Timestamp;
 use serde_json::{json, Value as Json};
 use support::*;
 use wheelhouse_core::Sidebar;
-use wheelhouse_tables::{Acting, Ask, Came, Convoy, Link, Metrics, Provider, Reads, Refused, Slot, StateRead, Subject, Table, Ticket};
+use wheelhouse_tables::{
+    Acting, Ask, Asked, Came, Convoy, Link, Metrics, Provider, Reads, Refused, Slot, StateRead, Subject, Table, Ticket,
+};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
 const HOUR: i64 = 3600;
-
-fn random() -> [u8; 16] {
-    [7; 16]
-}
-
-fn message(json: Json) -> Came {
-    Came::Event(Event::Message(decode_json_line(json.to_string().as_bytes()).expect("a message")))
-}
-
-/// A whole table, as a watch opens it.
-fn opened(schema: Json, rows: Vec<Json>) -> Vec<Came> {
-    let mut all = vec![message(json!({"type": "table", "schema": schema})), message(json!({"type": "rows", "rows": rows}))];
-    all.push(Came::Event(Event::Message(Message::Synced { sequence: Some(1) })));
-    all
-}
-
-fn asks(reads: &mut impl Reads) -> Vec<(Slot, Ask)> {
-    std::iter::from_fn(|| reads.poll_ask()).collect()
-}
-
-/// The slot each table is watched in.
-fn watch_of(asks: &[(Slot, Ask)], table: &str) -> Slot {
-    let found = asks.iter().rev().find(|(_, ask)| matches!(ask, Ask::Watch(HostRequest::OpenWatch(watch)) if watch.table == table));
-    found.unwrap_or_else(|| panic!("no watch of {table} in {asks:?}")).0
-}
-
-fn give(reads: &mut impl Reads, slot: Slot, all: Vec<Came>) {
-    all.into_iter().for_each(|came| reads.receive(slot, came));
-}
-
-fn verb_run(asks: Vec<(Slot, Ask)>) -> (Slot, VerbRequest) {
-    let runs = asks.into_iter().filter_map(|(slot, ask)| match ask {
-        Ask::Invoke(HostRequest::InvokeVerb(run)) => Some((slot, run)),
-        _ => None,
-    });
-    let [run] = <[_; 1]>::try_from(runs.collect::<Vec<_>>()).expect("one run");
-    run
-}
 
 fn frame(table: &mut Table, grid: &mut Grid, at: i64) -> Option<Duration> {
     table.pump(grid, |_| {});
@@ -84,20 +48,7 @@ fn a_table_draws_its_dates_at_the_time_it_is_given_and_runs_its_rows_verbs() {
         {"name": "since", "type": "datetime", "title": "Since", "roles": ["time"]},
     ], "primaryKey": ["name"], "subject": {"kind": "boat", "field": "address"}});
     give(&mut table, rows, opened(schema, vec![json!({"name": "a", "address": "boat:a", "since": "1970-01-01T00:00:00Z"})]));
-    let verbs = json!({"fields": [
-        {"name": "name", "type": "string"}, {"name": "subject", "type": "string"}, {"name": "label", "type": "string"},
-        {"name": "default", "type": "boolean"}, {"name": "effect", "type": "string"}, {"name": "idempotent", "type": "boolean"},
-        {"name": "picks", "type": "string"}, {"name": "when", "type": "array", "items": {"type": "string"}},
-        {"name": "reads", "type": "array", "items": {"type": "string"}}, {"name": "source", "type": "string"},
-    ], "primaryKey": ["name"]});
-    let launch = json!({"name": "boat.launch", "subject": "boat", "label": "Launch", "default": true, "effect": "write",
-        "idempotent": true, "picks": "one", "when": [], "reads": [], "source": "builtin"});
-    give(&mut table, watch_of(&first, "verbs"), opened(verbs, vec![launch]));
-    let params = json!({"fields": [
-        {"name": "verb", "type": "string"}, {"name": "name", "type": "string"}, {"name": "label", "type": "string"},
-        {"name": "type", "type": "string"}, {"name": "required", "type": "boolean"},
-    ], "primaryKey": ["verb", "name"]});
-    give(&mut table, watch_of(&first, "verbs_params"), opened(params, vec![]));
+    give_verbs(&mut table, &first, vec![verb("boat.launch", "Launch", "write", json!({"default": true}))], vec![]);
 
     let wake = frame(&mut table, &mut grid, HOUR).expect("its dates change by themselves");
     frame(&mut table, &mut grid, HOUR);
@@ -170,7 +121,7 @@ fn a_provider_watches_what_is_listed_and_says_what_came_of_a_run() {
 
     let ticket = Ticket { window: 1, request: 2 };
     let subject = Subject { kind: "convoy".into(), address: "project:wheelhouse/convoy:c1".into() };
-    provider.run(ticket, "convoy.dismiss", subject, "done with");
+    provider.run(1, Asked { request: 2, verb: "convoy.wave".into(), subject, params: vec![] });
     let (slot, run) = verb_run(asks(&mut provider));
     provider.receive(slot, Came::Event(Event::Lost { invocation: run.invocation, why: "it closed".into() }));
     provider.poll();

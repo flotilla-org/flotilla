@@ -18,9 +18,8 @@ use hegel::generators as gs;
 use hegel::TestCase;
 use wheelhouse_core::sidebar::{Intent, IntentReceipt};
 use wheelhouse_core::subject_source::{
-    subject_id, Narrowed, Polled, SubjectVerb, FIELD_ADDRESS, FIELD_BADGES, FIELD_KIND, FIELD_LABEL, FIELD_NUMBER, FIELD_PARENT,
-    FIELD_PROVIDER, FIELD_STATE, KEY_BADGES, KEY_DISPLAY_LABEL as KEY_LABEL, KEY_SUBJECT_PARENT as KEY_PARENT,
-    KEY_SUBJECT_STATE as KEY_STATE,
+    subject_id, Narrowed, Polled, FIELD_ADDRESS, FIELD_BADGES, FIELD_KIND, FIELD_LABEL, FIELD_NUMBER, FIELD_PARENT, FIELD_PROVIDER,
+    FIELD_STATE, KEY_BADGES, KEY_DISPLAY_LABEL as KEY_LABEL, KEY_SUBJECT_PARENT as KEY_PARENT, KEY_SUBJECT_STATE as KEY_STATE,
 };
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, Sidebar};
 
@@ -364,28 +363,6 @@ fn a_snapshot_plus_the_deltas_since_is_a_fresh_snapshot(tc: TestCase) {
     let source = sidebar.subjects();
     assert_eq!(source.deltas(since, &mut deltas), Some(since));
     assert!(deltas.is_empty());
-}
-
-#[test]
-fn verbs_are_the_workspace_actions_on_a_subject() {
-    let mut sidebar = Sidebar::new(CONFIG).unwrap();
-    let agent = subject(5);
-    sidebar.feed(0, [patch(5, Some(&Facts { label: Some(0), state: None, badges: vec![], number: None, parent: None }))]);
-    let id = subject_id(&agent);
-    let verbs = sidebar.subject_verbs(id);
-    assert!(verbs.contains(&SubjectVerb::Activate));
-    // A live subject has not ended: removing it as ended would be refused.
-    assert!(!verbs.contains(&SubjectVerb::RemoveEnded));
-    assert_eq!(SubjectVerb::Activate.intent(agent.clone()), Intent::Activate { entity: agent.clone() });
-    assert_eq!(SubjectVerb::RemoveEnded.name(), "remove-ended");
-    // The verb is the intent: the same receipt as sending it.
-    let mut direct = Sidebar::new(CONFIG).unwrap();
-    direct.feed(0, [patch(5, Some(&Facts { label: Some(0), state: None, badges: vec![], number: None, parent: None }))]);
-    let by_verb = sidebar.invoke_subject_verb(id, SubjectVerb::RemoveEnded);
-    let by_intent = direct.apply_intent(Intent::RemoveEnded { entity: agent });
-    assert_eq!(by_verb, by_intent);
-    assert!(matches!(sidebar.invoke_subject_verb(Key(1), SubjectVerb::Activate), IntentReceipt::Refused { .. }));
-    assert!(sidebar.subject_verbs(Key(1)).is_empty());
 }
 
 #[test]

@@ -104,7 +104,7 @@ typedef struct BinnacleGrid BinnacleGrid;"""
 
 [export]
 # Only its slot numbers cross the ABI.
-exclude = ["Family", "Dir", "HostKind", "ItemView", "Rule", "SubjectVerb"]
+exclude = ["Family", "Dir", "HostKind", "ItemView", "Rule"]
 
 [parse]
 # The text arrays and spatial pose are shared with Rust consumers.
