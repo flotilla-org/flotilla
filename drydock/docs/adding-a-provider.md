@@ -372,6 +372,9 @@ semantics = { settle = true, idempotent = true }
 drydock --config drydock.toml conformance --provider docker --options docker-probe.json --live
 ```
 
+- For a module that also runs from a file, run it once for each form, changing
+  only the instance's `run`, and hold a relay for some hours with
+  [`scripts/live-relay.py`](../scripts/live-relay.py).
 - `settle` must be on for an upload-bootstrap provider whose provision
   answers before the sandbox runs. Otherwise drydockd uploads no agent, and
   the reach check is reported not applicable.
