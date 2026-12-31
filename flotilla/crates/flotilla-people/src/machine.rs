@@ -17,7 +17,7 @@ use flotilla_muster::{
         begin_fleet, begin_person, Author, ChangeId, Choices, Device, DeviceAction, Fingerprint, FleetId, Have, Key, Membership, Offer,
         OfferedThing, PersonId, RecoveryCode, RosterAction, SecretKey, ShortName, Signature, Signed, Unsettled, Unsigned,
     },
-    Asker, Caller, Charter, Exchange, Exchanged, FleetPerson, FleetSays, NotKept, People,
+    roster_label, Asker, Caller, Charter, Exchange, Exchanged, FleetPerson, FleetSays, NotKept, People,
 };
 use flotilla_protocol::{result_set::FLEET_HEADER, versions::Interface, versions::HEADER};
 use rigging_process::EnvVars;
@@ -156,6 +156,9 @@ impl Machine {
 
     /// Keeps `changes` here for good.
     pub async fn keep(&self, changes: Vec<Signed>) -> Result<(), String> {
+        if self.daemon.is_none() && local::connect(&self.places.daemon_socket).await.is_ok() {
+            return Err("this machine's flotillad has started meanwhile and keeps the records now: run that again".into());
+        }
         kept(self.people.take(Asker::Account, changes.clone())?, "this machine")?;
         if let Some(daemon) = &self.daemon {
             let have = self.people.have()?;
@@ -198,12 +201,10 @@ impl Machine {
     /// Meets the fleet called `name` at `home`: takes what it holds, and says what it lacks.
     pub async fn meet(&self, label: &str, name: &str, home: Arc<dyn Open>) -> Result<FleetLink, String> {
         let answer = asked(&*home, Some(name), &Exchange::default()).await?;
-        // One that has lost its roster can't say who this is, and says nothing.
-        let says = FleetSays { name: Some(answer.fleet.name.unwrap_or_else(|| name.to_owned())), ..answer.fleet };
         if !answer.changes.is_empty() {
             self.keep(answer.changes).await?;
         }
-        Ok(FleetLink { label: label.to_owned(), name: name.to_owned(), says, have: answer.have, home })
+        Ok(FleetLink { label: label.to_owned(), name: name.to_owned(), says: answer.fleet, have: answer.have, home })
     }
 
     /// Gives the fleet what it lacks of its own people. Returns how many changes that was.
@@ -217,25 +218,10 @@ impl Machine {
         Ok(count)
     }
 
-    /// The roster of the fleet `link`: the one its charter names, or before the move the only one
-    /// that calls itself by the fleet's name.
+    /// The roster of the fleet `link`: the one its charter names, or before the move the one
+    /// started at one of its homes.
     pub fn roster(&self, link: &FleetLink) -> Result<Option<FleetId>, String> {
-        if let Some(roster) = &link.says.roster {
-            return Ok(Some(roster.clone()));
-        }
-        let labelled = |records: &flotilla_muster::Records| {
-            let named = records.fleets().filter(|(_, label)| link.says.name.as_deref() == Some(*label));
-            named.map(|(fleet, _)| fleet.clone()).collect::<Vec<_>>()
-        };
-        let mut found = self.people.read(labelled)?;
-        match found.len() {
-            0 | 1 => Ok(found.pop()),
-            _ => Err(format!(
-                "the fleet {} has several rosters under its name, so none is taken for it: {}",
-                link.label,
-                found.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
-            )),
-        }
+        self.people.roster_of(&link.says)
     }
 
     /// Goes by `link`'s roster in what [`People`] answers next.
@@ -245,6 +231,7 @@ impl Machine {
         })?;
         self.people.chartered(Charter {
             fleet: link.says.name.clone(),
+            homes: link.says.home_instances.clone(),
             roster: Some(roster.clone()),
             names_before: link.says.names_before.clone(),
             listed: link.says.listed.clone(),
@@ -325,12 +312,15 @@ impl Machine {
         let path = self.key_file();
         fs::create_dir_all(&self.places.state_dir).map_err(|error| format!("{}: {error}", self.places.state_dir.display()))?;
         let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
+        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let written = options.open(&path).and_then(|mut file| {
+        // Written beside it and then named, so no run finds half a key.
+        let unnamed = path.with_extension("new");
+        let written = options.open(&unnamed).and_then(|mut file| {
             file.write_all(hex(&seed).as_bytes())?;
-            file.sync_all()
+            file.sync_all()?;
+            fs::rename(&unnamed, &path)
         });
         written.map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(SecretKey::from_seed(seed))
@@ -356,19 +346,37 @@ impl Machine {
 
     // Being a person.
 
-    /// Makes a new person, whose first device is this machine.
-    pub async fn begin(&self, label: &str) -> Result<Begun, String> {
+    /// Makes a new person, whose first device is this machine. Where this account's Tender is already
+    /// known as somebody's, that is refused unless it is `anew`.
+    pub async fn begin(&self, label: &str, anew: bool) -> Result<Begun, String> {
         if let Some((person, _)) = self.me()? {
             return Err(format!("this machine is already a device of the person {person}"));
         }
         let tender = self.tender_key().await?;
+        let whose = self.people.read(|records| {
+            let theirs = |person: &&PersonId| {
+                records.devices(person).is_some_and(|devices| devices.values().any(|device| device.seen_as.contains(&tender)))
+            };
+            records.known().find(theirs).cloned()
+        })?;
+        if let Some(person) = whose.filter(|_| !anew) {
+            return Err(format!(
+                "this machine connects as a device of the person {person}, whose device key is not here. If that is you and you have \
+                 another device, remove this one there and offer it again with `flotilla people device offer {person}`. If you have none, \
+                 `flotilla people begin --anew` makes you a new person, whom someone in each fleet adds after removing the old one"
+            ));
+        }
         let key = self.new_key()?;
         let code = RecoveryCode::from_entropy(random()?);
         let device = Device { label: label.to_owned(), key: key.key(), seen_as: vec![tender] };
         let begin = self.sign(begin_person(device, &code.secret().key(), &now()).map_err(said)?, &key).await?;
         let person = PersonId(begin.id());
-        self.keep(vec![begin]).await?;
-        Ok(Begun { person, words: code.words().to_string() })
+        let words = code.words().to_string();
+        // It may have been kept all the same, and the words are nowhere else.
+        let unsure =
+            |error| format!("{error}\nIf `flotilla people me` says you are the person {person} after all, your twelve words are: {words}");
+        self.keep(vec![begin]).await.map_err(unsure)?;
+        Ok(Begun { person, words })
     }
 
     /// The person's devices, as this machine has them.
@@ -428,19 +436,31 @@ impl Machine {
 
     // A fleet's people.
 
-    /// Starts the fleet's roster, with this person called `name` in it.
+    /// Starts the fleet's roster at the home met, with this person called `name` in it. It is kept
+    /// here only once that home has it, so one that was never told of leaves nothing behind.
     pub async fn start(&self, link: &FleetLink, name: &str) -> Result<FleetId, String> {
         if let Some(roster) = self.roster(link)? {
             return Err(format!("the fleet {} has a roster already, {roster}: offer to join it with `flotilla people offer`", link.label));
         }
         let (author, key) = self.signer()?;
+        let home = link.says.home_instances.first().ok_or_else(|| format!("the fleet {}'s charter lists no home", link.label))?;
+        let label = roster_label(link.says.name.as_deref().unwrap_or(&link.name), home);
+        let mut changes = self.device_list(&author.person)?;
         let first = Membership { person: author.person, name: short(name)? };
-        let label = link.says.name.as_deref().unwrap_or(&link.name);
-        let begin = begin_fleet(label, &nonce()?, first, &author.device, &now()).map_err(said)?;
+        let begin = begin_fleet(&label, &nonce()?, first, &author.device, &now()).map_err(said)?;
         let begin = self.sign(begin, &key).await?;
         let fleet = FleetId(begin.id());
+        changes.push(begin.clone());
+        let exchange = Exchange { have: link.have.clone(), changes, everything: false };
+        kept(asked(&*link.home, Some(&link.name), &exchange).await?.not_kept, &format!("the fleet {}", link.label))?;
         self.keep(vec![begin]).await?;
         Ok(fleet)
+    }
+
+    /// Every change to `person`'s own list.
+    fn device_list(&self, person: &PersonId) -> Result<Vec<Signed>, String> {
+        let none = Have { device_lists: [(person.clone(), BTreeSet::new())].into(), ..Have::default() };
+        self.people.read(|records| records.lacking(&none))
     }
 
     /// Offers this person to the roster `fleet` as `name`.
@@ -450,8 +470,7 @@ impl Machine {
         let (author, key) = self.signer()?;
         let membership = Membership { person: author.person.clone(), name: short(name)? };
         let draft = Offer { to, nonce: nonce()?, offer: membership }.draft(&author.device).map_err(said)?;
-        let none = Have { device_lists: [(author.person, BTreeSet::new())].into(), ..Have::default() };
-        let with = self.people.read(|records| records.lacking(&none))?;
+        let with = self.device_list(&author.person)?;
         offered(Packet { offer: self.sign(draft, &key).await?, with })
     }
 
@@ -525,8 +544,9 @@ impl Machine {
     // Moving a fleet.
 
     /// What replaces `people` in the fleet's charter. It is refused while anyone the charter lets in
-    /// would be left out, unless `leave_out` names them or their instance.
-    pub fn charter(&self, link: &FleetLink, leave_out: &[String]) -> Result<Move, String> {
+    /// would be left out, unless `leave_out` names them or their instance. `called` says what the
+    /// roster calls someone whose name in the charter it can't have, such as one with a capital.
+    pub fn charter(&self, link: &FleetLink, leave_out: &[String], called: &BTreeMap<String, String>) -> Result<Move, String> {
         if link.says.roster.is_some() {
             return Err(format!("the fleet {}'s charter names its roster already", link.label));
         }
@@ -536,11 +556,12 @@ impl Machine {
         let mut missing = Vec::new();
         for (name, instances) in &link.says.listed {
             let left_out = |what: &str| leave_out.iter().any(|out| out == what);
-            let mut called = people.iter().filter(|person| person.name.as_str() == name);
-            let person = match (called.next(), called.next()) {
+            let name_now = called.get(name).unwrap_or(name);
+            let mut have_it = people.iter().filter(|person| person.name.as_str() == name_now);
+            let person = match (have_it.next(), have_it.next()) {
                 (Some(person), None) => Some(person),
                 (Some(_), Some(_)) => {
-                    missing.push(format!("two people in the roster are called `{name}`: `flotilla people rename` one"));
+                    missing.push(format!("two people in the roster are called `{name_now}`: `flotilla people rename` one"));
                     continue;
                 }
                 _ => None,
@@ -552,7 +573,12 @@ impl Machine {
                 continue;
             }
             let Some(person) = person else {
-                missing.push(format!("nobody in the roster is called `{name}`"));
+                let other = if short(name_now).is_err() {
+                    format!(", which is no name a roster can give: say what it calls them with `--called {name}=<name>`")
+                } else {
+                    String::new()
+                };
+                missing.push(format!("nobody in the roster is called `{name_now}`{other}"));
                 continue;
             };
             for instance in instances.iter().filter(|instance| !left_out(instance)) {
@@ -568,6 +594,9 @@ impl Machine {
                     Caller::Contested => missing.push(format!("instance {instance} is listed by two people")),
                 }
             }
+        }
+        for name in called.keys().filter(|name| !link.says.listed.contains_key(*name)) {
+            missing.push(format!("--called {name}: the charter lists no such person"));
         }
         for name in leave_out {
             let known = link.says.listed.iter().any(|(listed, instances)| listed == name || instances.contains(name));

@@ -76,7 +76,7 @@ async fn a_fleet_moves_with_the_commands_alone() {
     let (kiwi, plum) = (Machine::start(dir.path(), "kiwi", &home).await, Machine::start(dir.path(), "plum", &home).await);
     let mut designation = home.get::<FleetDesignation>(FLEET_DESIGNATION_NAME).await.expect("the designation").spec;
     designation.homes = vec![home.account_tender().identity().await.fingerprint.0];
-    for (name, machine) in [("ada", &kiwi), ("sam", &plum)] {
+    for (name, machine) in [("Ada", &kiwi), ("sam", &plum)] {
         let instance = machine.tender.identity().await;
         home.account_tender().trust_key(&instance, name).await;
         designation.people.push(FleetPerson { name: name.into(), instances: vec![instance.fingerprint.0] });
@@ -95,7 +95,7 @@ async fn a_fleet_moves_with_the_commands_alone() {
     let listed = kiwi.json(&["list"]).await;
     let roster = text(&listed, "roster");
     let missing = kiwi.refused(&["move"]).await;
-    assert!(missing.contains("sam"), "{missing}");
+    assert!(missing.contains("sam") && missing.contains("--called Ada="), "{missing}");
 
     let offer = plum.json(&["offer", roster, "--name", "sam"]).await;
     let (packet, check) = (text(&offer, "offer"), text(&offer, "check"));
@@ -105,8 +105,9 @@ async fn a_fleet_moves_with_the_commands_alone() {
     assert!(kiwi.refused(&["add", packet, "--check", &wrong]).await.contains("nothing was added"));
     kiwi.json(&["add", packet, "--check", check]).await;
 
-    let moved = kiwi.json(&["move"]).await;
-    assert_eq!((text(&moved, "roster"), &moved["names_before"]["sam"]), (roster, &sam["person"]));
+    let moved = kiwi.json(&["move", "--called", "Ada=ada"]).await;
+    let names = &moved["names_before"];
+    assert_eq!((text(&moved, "roster"), &names["Ada"], &names["sam"]), (roster, &ada["person"], &sam["person"]));
     let mut designation = home.get::<FleetDesignation>(FLEET_DESIGNATION_NAME).await.expect("the designation").spec;
     designation.people = Vec::new();
     designation.roster = Some(roster.to_owned());
@@ -120,4 +121,14 @@ async fn a_fleet_moves_with_the_commands_alone() {
     kiwi.json(&["remove", "sam"]).await;
     let listed = kiwi.json(&["list"]).await;
     assert_eq!(listed["people"].as_array().map(Vec::len), Some(1), "{listed}");
+
+    // A machine whose records are gone has them back from the fleet, and does not become somebody new.
+    // Without its key too, it says whose it was.
+    std::fs::remove_file(kiwi.root.join("flotilla/muster.sqlite")).expect("the records are lost");
+    assert!(kiwi.refused(&["begin"]).await.contains("already a device"));
+    std::fs::remove_file(kiwi.root.join("flotilla/device.key")).expect("the key is lost");
+    let refused = kiwi.refused(&["begin"]).await;
+    assert!(refused.contains("--anew") && refused.contains(text(&ada, "person")), "{refused}");
+    let anew = kiwi.json(&["begin", "--anew"]).await;
+    assert_ne!(anew["person"], ada["person"]);
 }

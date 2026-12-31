@@ -205,6 +205,10 @@ script, `--check <number>` says it.
   on as it comes; nothing polls.
 - A home that has lost the file refuses every person until it has it back. Another home gives it back as
   they connect, and so does `flotilla people sync` from the machine of anyone the home's Tender trusts.
+  Where there is no other home, use the machine that heard the latest: an old copy brings back who was in
+  the fleet then, until someone in it syncs a newer one.
+- Someone with no device left starts again with `flotilla people begin --anew`. Someone else in the fleet
+  removes who they were, and adds them.
 - The people and their devices are the tables `fleet_people` and `fleet_devices`.
 
 Records then say a person by id, `person:<id>`, in `made_by`; `made_by_name` beside it, prompts and
@@ -219,7 +223,7 @@ host (`FleetPeople`), saying where it is written.
    others `offer` themselves and are added. The names are the charter's.
 3. `flotilla people move` prints the new lines. It prints them only when every instance the charter
    lists is in the roster under the same name, and otherwise names those that are not. `--leave-out`
-   leaves one out.
+   leaves one out. A name the roster can't have, such as one with a capital, is matched with `--called Ada=ada`.
 4. One commit replaces `people` in the `FleetDesignation` with those lines:
 
 ```yaml

@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError, RwLock},
+    time::{Duration, Instant},
 };
 
 use muster::{ChangeId, Device, Fingerprint, FleetId, Have, Keeper, Key, Outcome, PersonId, Record, ShortName, Signed, Who};
@@ -21,6 +22,8 @@ pub type Records = Keeper<SqliteStore>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Charter {
     pub fleet: Option<String>,
+    /// The fleet's homes, by their instances' fingerprints: which fleet of its name it is.
+    pub homes: BTreeSet<String>,
     pub roster: Option<FleetId>,
     /// Whom the names in records from before the move meant.
     pub names_before: BTreeMap<String, PersonId>,
@@ -61,8 +64,7 @@ pub struct TrustedKeys {
 #[derive(Debug)]
 pub struct People {
     path: Option<PathBuf>,
-    /// The records, or why there are none: a file that is damaged or another build's.
-    records: Mutex<Result<Records, String>>,
+    records: Mutex<Result<Records, Unopened>>,
     charter: RwLock<Charter>,
     /// The roster of a charter not yet taken, as this machine doesn't hold it: asked for too.
     awaited: RwLock<Option<FleetId>>,
@@ -71,11 +73,27 @@ pub struct People {
     changed: watch::Sender<u64>,
 }
 
+/// Why there are no records, a file that is damaged, busy or another build's, and when that was found.
+#[derive(Debug)]
+struct Unopened {
+    reason: String,
+    at: Instant,
+}
+
+/// How long a file that did not open is left before a read tries it again.
+const REOPEN_AFTER: Duration = Duration::from_secs(5);
+
 fn opened(path: Option<&Path>) -> Result<Records, String> {
     let store = path.map_or_else(SqliteStore::in_memory, SqliteStore::open);
     let named = || path.map_or_else(|| "the fleet's people".to_owned(), |path| path.display().to_string());
     let store = store.map_err(|error| format!("{}: {error}", named()))?;
     Keeper::open(store).map_err(|error| format!("{}: {error}", named()))
+}
+
+impl Unopened {
+    fn now(reason: String) -> Self {
+        Self { reason, at: Instant::now() }
+    }
 }
 
 impl People {
@@ -98,7 +116,7 @@ impl People {
     fn of(path: Option<PathBuf>, records: Result<Records, String>) -> Self {
         Self {
             path,
-            records: Mutex::new(records),
+            records: Mutex::new(records.map_err(Unopened::now)),
             charter: RwLock::default(),
             awaited: RwLock::default(),
             homes: RwLock::default(),
@@ -106,13 +124,23 @@ impl People {
         }
     }
 
-    fn records(&self) -> MutexGuard<'_, Result<Records, String>> {
-        self.records.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The records. Those that could not be read are tried again here once in a while, as what was
+    /// in the way may have gone.
+    fn records(&self) -> MutexGuard<'_, Result<Records, Unopened>> {
+        let mut held = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(&*held, Err(unopened) if unopened.at.elapsed() >= REOPEN_AFTER) {
+            *held = opened(self.path.as_deref()).map_err(Unopened::now);
+            if held.is_ok() {
+                info!("the fleet's people can be read again");
+                self.changed.send_modify(|count| *count += 1);
+            }
+        }
+        held
     }
 
     /// Reads the records with `read`, or says why there are none.
     pub fn read<T>(&self, read: impl FnOnce(&Records) -> T) -> Result<T, String> {
-        self.records().as_ref().map(read).map_err(Clone::clone)
+        self.records().as_ref().map(read).map_err(|unopened| unopened.reason.clone())
     }
 
     /// Counts up at each change to the records or to what the charter says of them.
@@ -163,6 +191,7 @@ impl People {
     fn says(&self, charter: &Charter) -> FleetSays {
         FleetSays {
             name: charter.fleet.clone(),
+            home_instances: charter.homes.clone(),
             roster: charter.roster.clone(),
             names_before: charter.names_before.clone(),
             listed: charter.listed.clone(),
@@ -312,7 +341,9 @@ impl People {
         let Exchange { mut have, changes, everything } = asked;
         let not_kept = self.take(from, changes)?;
         if from == Asker::GivingBack {
-            return Ok(Exchanged { not_kept, ..Exchanged::default() });
+            // Which roster it has lost, and nothing of who is in it.
+            let lost = FleetSays { name: fleet.name, roster: fleet.roster, ..FleetSays::default() };
+            return Ok(Exchanged { not_kept, fleet: lost, ..Exchanged::default() });
         }
         self.read(|records| {
             let all = from == Asker::Account && everything;
@@ -349,10 +380,17 @@ impl People {
         self.read(|records| ours.lacked_by(records, have))
     }
 
+    /// The roster of the fleet that says `says` of itself: the one its charter names, or before the
+    /// move the one started at one of its homes. Of several, started apart, everyone takes the same.
+    pub fn roster_of(&self, says: &FleetSays) -> Result<Option<FleetId>, String> {
+        let charter = Charter { homes: says.home_instances.clone(), roster: says.roster.clone(), ..Charter::default() };
+        self.read(|records| Ours { charter, awaited: None }.of(records).0.into_iter().next())
+    }
+
     /// The changes the fleet that says `says` of itself lacks of its own, when it has `have`: what a
     /// person's machine gives it. Nothing of the other fleets that machine knows is in them.
     pub fn owed_to(&self, says: &FleetSays, have: &Have) -> Result<Vec<Signed>, String> {
-        let charter = Charter { fleet: says.name.clone(), roster: says.roster.clone(), ..Charter::default() };
+        let charter = Charter { homes: says.home_instances.clone(), roster: says.roster.clone(), ..Charter::default() };
         let fleet = Ours { charter, awaited: None };
         self.read(|records| fleet.lacked_by(records, have))
     }
@@ -365,19 +403,24 @@ impl People {
         }
         let ours = self.ours();
         let mut held = self.records();
-        let records = held.as_mut().map_err(|reason| reason.clone())?;
+        let records = held.as_mut().map_err(|unopened| unopened.reason.clone())?;
         let (admitted, mut not_kept) = match from {
             Asker::Account => (changes, Vec::new()),
             Asker::Member | Asker::GivingBack => admit(records, &ours, changes),
         };
+        let before = everything_held(records);
         let receipts = match records.receive(admitted) {
             Ok(receipts) => receipts,
             Err(error) => {
                 // Whether the change was kept is not known: what the file holds says.
                 let reason = error.to_string();
-                *held = opened(self.path.as_deref());
+                *held = opened(self.path.as_deref()).map_err(Unopened::now);
+                // Nothing is told while nothing was kept: whoever heard would only ask again at once.
+                let changed = held.as_ref().map_or(true, |records| everything_held(records) != before);
                 drop(held);
-                self.changed.send_modify(|count| *count += 1);
+                if changed {
+                    self.changed.send_modify(|count| *count += 1);
+                }
                 return Err(format!("the changes to the fleet's people were not all kept: {reason}"));
             }
         };
@@ -402,15 +445,43 @@ impl People {
 fn caller(records: &Records, roster: &FleetId, fingerprint: &Fingerprint) -> Caller {
     match records.who(roster, fingerprint) {
         Who::Person { person, name: Some(_), .. } => Caller::Person(person),
-        Who::Contested => Caller::Contested,
+        // Someone no longer in the fleet, such as who they were before they started again, claims
+        // nothing in it: Muster counts every list it holds.
+        Who::Contested => {
+            let has = |device: &Device| device.keys().any(|key| key.fingerprint() == *fingerprint);
+            let people = records.people(roster).into_iter().flatten();
+            let mut claims = people.filter(|(_, member)| member.devices.values().any(has)).map(|(person, _)| person);
+            let worker = records.workers(roster).any(|entry| entry.worker.keys.iter().any(|key| key.fingerprint() == *fingerprint));
+            match (claims.next(), claims.next(), worker) {
+                (Some(person), None, false) => Caller::Person(person.clone()),
+                (None, _, _) => Caller::NotKnown,
+                _ => Caller::Contested,
+            }
+        }
         // An agent or a service does not get in through the front door.
         Who::Person { name: None, .. } | Who::Worker { .. } | Who::NotKnown => Caller::NotKnown,
     }
 }
 
+/// What the roster started for the fleet `name` at the home `instance` is called. Two fleets may
+/// share a name and a person, and no two share a home, so it says which home too.
+pub fn roster_label(name: &str, instance: &str) -> String {
+    let name: String = name.chars().take(40).collect();
+    format!("{name}@{}", instance.get(..HOME_DIGITS).unwrap_or(instance))
+}
+
+/// How much of a home's fingerprint a roster's label has, of the 64 characters a label may have.
+const HOME_DIGITS: usize = 16;
+
+/// Whether a roster called `label` was started for the fleet whose homes are `homes`.
+fn started_at(label: &str, homes: &BTreeSet<String>) -> bool {
+    let at = label.rsplit_once('@').map(|(_, at)| at).filter(|at| at.len() == HOME_DIGITS);
+    at.is_some_and(|at| homes.iter().any(|home| home.starts_with(at)))
+}
+
 /// The rosters that are the fleet's, and everyone they ever named. The charter says which roster it
-/// is. Before the move none does, so it is any that calls itself by the fleet's name: nobody gets in
-/// by one until the charter names it.
+/// is. Before the move none does, so it is any started at one of the fleet's homes: nobody gets in by
+/// one until the charter names it.
 struct Ours {
     charter: Charter,
     awaited: Option<FleetId>,
@@ -418,11 +489,9 @@ struct Ours {
 
 impl Ours {
     fn of(&self, records: &Records) -> (BTreeSet<FleetId>, BTreeSet<PersonId>) {
-        let mut rosters: BTreeSet<FleetId> = match (&self.charter.roster, &self.charter.fleet) {
-            (Some(roster), _) => [roster.clone()].into(),
-            (None, Some(name)) => records.fleets().filter(|(_, label)| label == name).map(|(fleet, _)| fleet.clone()).collect(),
-            (None, None) => BTreeSet::new(),
-        };
+        let started = |homes| records.fleets().filter(|(_, label)| started_at(label, homes)).map(|(fleet, _)| fleet.clone()).collect();
+        let mut rosters: BTreeSet<FleetId> =
+            self.charter.roster.clone().map_or_else(|| started(&self.charter.homes), |roster| [roster].into());
         rosters.extend(self.awaited.clone());
         let people = rosters.iter().flat_map(|roster| records.ever_named(roster)).collect();
         (rosters, people)
@@ -438,6 +507,11 @@ impl Ours {
             device_lists: people.into_iter().map(|person| (person.clone(), newest(have.device_lists.get(&person)))).collect(),
         })
     }
+}
+
+fn everything_held(records: &Records) -> Have {
+    let (rosters, people) = everything_of(records);
+    have_of(records, &rosters, &people)
 }
 
 fn everything_of(records: &Records) -> (BTreeSet<FleetId>, BTreeSet<PersonId>) {
@@ -469,7 +543,9 @@ fn admit(records: &Records, ours: &Ours, changes: Vec<Signed>) -> (Vec<Signed>, 
     }
     if ours.charter.roster.is_none() {
         let begun = read.iter().filter_map(|(_, about)| match &about.record {
-            Record::Roster(fleet) if about.label.is_some() && about.label == ours.charter.fleet => Some(fleet.clone()),
+            Record::Roster(fleet) if about.label.as_deref().is_some_and(|label| started_at(label, &ours.charter.homes)) => {
+                Some(fleet.clone())
+            }
             _ => None,
         });
         rosters.extend(begun);

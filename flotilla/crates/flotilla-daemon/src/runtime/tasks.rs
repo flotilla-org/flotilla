@@ -1655,6 +1655,7 @@ pub(super) fn spawn_aggregator_task(
                             let people = Arc::clone(daemon.fleet_people());
                             Arc::new(move |address| people.shown_address(address))
                         },
+                        names: daemon.fleet_people().changes(),
                         clock: daemon.clock_for_scenarios(),
                     },
                     &namespace,

@@ -60,7 +60,7 @@ pub fn run(
             .with_issue_polling_health(issue_polling)
             .with_engine_namespace(namespace)
             .with_attentions(context.attentions, namespace)
-            .with_shown(context.shown)
+            .with_shown(context.shown, context.names)
             .with_clock(context.clock);
         aggregator
             .run(
@@ -98,6 +98,8 @@ pub struct AggregatorContext {
     pub agent_sessions: Arc<dyn ports::AgentSessions>,
     /// How to say an address to a person: one of a person by the name they go by (#5370).
     pub shown: Shown,
+    /// Counts up as `shown` may say otherwise.
+    pub names: tokio::sync::watch::Receiver<u64>,
     /// The daemon's injected wall clock, which the projection judges times against.
     pub clock: Arc<dyn flotilla_resources::Clock>,
 }

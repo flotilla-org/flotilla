@@ -53,6 +53,9 @@ enum Command {
         /// What to call this machine [default: its host name]
         #[arg(long)]
         label: Option<String>,
+        /// Start again as somebody new on a machine that was already a person's, when no device is left
+        #[arg(long)]
+        anew: bool,
     },
     /// Your own devices: list them, offer this machine as one, add or remove one
     Device {
@@ -92,6 +95,9 @@ enum Command {
         /// A person or an instance the charter lets in, and the roster is not to
         #[arg(long)]
         leave_out: Vec<String>,
+        /// What the roster calls someone whose name in the charter it can't have, such as Ada=ada
+        #[arg(long, value_name = "NAME=ROSTER NAME", value_parser = renamed)]
+        called: Vec<(String, String)>,
     },
     /// Compare this machine's records with every fleet it can reach, and give each what it lacks
     Sync,
@@ -160,8 +166,12 @@ pub async fn run(args: Args) -> Result<(), String> {
             print(value, lines);
             return Ok(());
         }
-        Command::Begin { label } => {
-            let begun = machine.begin(&labelled(label.clone())?).await?;
+        Command::Begin { label, anew } => {
+            // A fleet that answers may know this machine already. One that doesn't is no reason to wait.
+            if let Ok(known) = Fleets::ask(&config_dir, &ProcessEnvVars).await {
+                machine.meet_all(&known, &config_dir, &ProcessEnvVars).await;
+            }
+            let begun = machine.begin(&labelled(label.clone())?, *anew).await?;
             let lines = format!(
                 "You are the person {}, and this machine is your first device.\n\nKeep these words somewhere other than your devices. They are \
                  shown this once, and say you are you when every device is lost:\n\n  {}\n\nNext: start a fleet's roster with `flotilla people \
@@ -213,14 +223,18 @@ impl Here {
             }
             Command::Device { command: DeviceCommand::Remove { device } } => {
                 machine.remove_device(&device).await?;
+                let mut done = format!("the device `{device}` is no longer yours");
                 for link in &self.links {
-                    // What it did before it went goes on counting, as every home then agrees.
-                    let roster = machine.roster(link)?;
+                    // What it did before it went goes on counting, as every home then agrees. The
+                    // homes are told that it is gone whatever comes of that.
+                    let roster = machine.roster(link).ok().flatten();
                     if roster.is_some_and(|roster| machine.is_in(&roster).unwrap_or(false)) {
-                        machine.settle(link, None, None).await?;
+                        if let Err(error) = machine.settle(link, None, None).await {
+                            done.push_str(&format!("\nin the fleet {}, `flotilla people settle` is still to do: {error}", link.label));
+                        }
                     }
                 }
-                self.spread(&format!("the device `{device}` is no longer yours")).await
+                self.spread(&done).await
             }
             Command::Start { name } => {
                 let link = self.fleet()?;
@@ -252,9 +266,9 @@ impl Here {
                     _ => self.spread(&format!("settled in the fleet {}", link.label)).await,
                 }
             }
-            Command::Move { leave_out } => {
+            Command::Move { leave_out, called } => {
                 let link = self.fleet()?;
-                let moved = machine.charter(link, &leave_out)?;
+                let moved = machine.charter(link, &leave_out, &called.into_iter().collect())?;
                 // Every home has to hold the roster before its charter names it.
                 machine.give(link).await?;
                 let lines = format!(
@@ -365,9 +379,13 @@ impl Here {
     }
 }
 
+fn renamed(said: &str) -> Result<(String, String), String> {
+    said.split_once('=').map(|(name, now)| (name.to_owned(), now.to_owned())).ok_or_else(|| "expected NAME=ROSTER NAME".to_owned())
+}
+
 fn me(machine: &Machine) -> Result<(Value, String), String> {
     let Some((person, device)) = machine.me()? else {
-        let lines = "this machine is not one of your devices. `flotilla people begin` makes you a person with this machine as your first \
+        let lines = "this machine is not one of your devices. If it was, `flotilla people sync` takes its records back from a fleet; `flotilla people begin` makes you a person with this machine as your first \
                      device; if you are one already, `flotilla people device offer <your id>` offers this machine to yourself";
         return Ok((json!({ "person": null }), lines.to_owned()));
     };
