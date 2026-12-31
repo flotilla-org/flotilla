@@ -38,7 +38,7 @@ A lit border marks selection. An orange border marks a connected source.
 The title lists the current outputs. Relay's running lights follow the
 arcs through the handles. Try punching holes through the running lights.
 For a custom panel press **0**, paint a broad stroke away from the centre,
-press **P**, select a part and connect it. This is a silent visual instrument.
+press **P**, select a part and connect it. The instrument is silent by default.
 
 ## Reproduce
 
@@ -63,8 +63,11 @@ moth="$CARGO_TARGET_DIR/release/moth"
 The default pose uses yaw 0.12, elevation 1.06 and distance 18.
 The macro uses −0.51, 0.63 and 9. Stills are 1440 × 900.
 The 1280 × 800 film travels around the same 180 ticks as **R** with a
-separate camera curve in main.rs. Smoke presents the replay one tick per
-redraw, then closes. See [handoff](HANDOFF.md) for results and limits.
+separate camera curve in src/lib.rs. Smoke presents the replay one tick per
+redraw, then closes. Replay retraces the two edits under changing brush
+pressure. Returning controls wait for enough supporting material and
+keep their existing bindings. Interrupting a stroke leaves a single
+undoable edit. Manual undo still restores immediately. See [handoff](HANDOFF.md) for results and limits.
 
 Inspired by the drawing tools in Piers Cowburn’s [Gadget space](https://typo.toys/gadget/)
 and [Typo Toys](https://typo.toys/) and his description of spatially
@@ -206,3 +209,19 @@ PRISM_RAIL_TRACE="$out/rails.csv" cargo run --release --locked --no-default-feat
 awk -F, '$1=="warm"{w++} $1=="cold"{c++} $1=="adopt"{a[$2]++}
   END{exit !(c==4 && w==1 && a[0]==2 && a[1]==2)}' "$out/rails.csv"
 ```
+
+
+## Optional mechanical sound
+
+Run these from prism/tools/moth. Offline export requires ffmpeg. The
+native sound feature additionally needs SDL2 on the linker path.
+
+```sh
+cargo run --release --locked --no-default-features --bin moth -- film /tmp/moth.mp4 foley
+MOTH_FOLEY=1 cargo run --release --locked --features foley --bin moth -- smoke
+MOTH_FOLEY=1 cargo run --release --locked --features foley --bin moth
+```
+
+Edit the outline, slide a control or press R. Brush contact, travel and hub
+rotation excite the stereo mechanism. Pulse, flight and Orbit observation
+stay silent. Omit the final foley argument to export the original silent film.
