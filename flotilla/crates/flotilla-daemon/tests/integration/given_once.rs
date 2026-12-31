@@ -19,6 +19,7 @@ use tokio::{
 use crate::{
     fearnought::{ask, steer, stop_feeder, Aboard, Fed},
     host_direct_kind,
+    message_delivery::say,
     moved_crews::tell,
     text,
 };
@@ -238,6 +239,29 @@ async fn a_turn_not_answered_for_is_given_once() {
         }
         given_once(&fed.socket, &fed.thread, &["The first message.", "The second message."], &case).await;
     }
+}
+
+// Behaviour (#5921): so is each message of a turn of two, though one was replaced before a daemon started
+// since looks for the turn.
+#[tokio::test(start_paused = true)]
+async fn a_turn_not_answered_for_is_given_once_though_one_of_its_messages_was_replaced() {
+    let (daemon, fed) = fed("replaced").await;
+    let proxy = Proxy::new(&fed.socket, Fate::Refused, false);
+    say(&daemon, &fed.convoy, "kept", None).await;
+    say(&daemon, &fed.convoy, "old", None).await;
+    proxy.posted_with("<old>").await;
+    proxy.set(Fate::AnswerLost);
+    let refused = proxy.posted().len();
+    proxy.posted_times(refused + 1).await;
+    let given = proxy.posted().pop().expect("a run").1;
+    assert!(given.contains("<kept>") && given.contains("<old>"), "one turn has both: {given}");
+    say(&daemon, &fed.convoy, "new", Some("old")).await;
+    let stopped = daemon.stop().await;
+    proxy.set(Fate::Answered);
+    let daemon = stopped.start().await;
+    received(&daemon, "kept").await;
+    received(&daemon, "new").await;
+    given_once(&fed.socket, &fed.thread, &["<kept>", "<old>", "<new>"], "replaced").await;
 }
 
 // Behaviour (#5561): so is one queued behind the turn its agent is in, which the thread does not show

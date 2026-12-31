@@ -646,6 +646,32 @@ async fn a_message_taken_back_from_the_queue_is_typed_again_once_its_hold_runs_o
     }
 }
 
+// Behaviour (#5921): two typed as one turn, and one withdrawn before the next daemon finds the turn. It
+// holds the turn as it was typed; taken back from the queue, the turn is lost, and the other is typed alone.
+#[tokio::test(start_paused = true)]
+async fn a_turn_typed_before_a_restart_and_then_lost_is_typed_without_the_message_that_ended() {
+    let mut crew = Playback::of("taken_back_before_its_hooks").await;
+    crew.brief().await;
+    crew.stop_daemon().await;
+    crew.send_unseen(&["kept", "ended"]).await;
+    crew.start_daemon().await;
+    assert_eq!(crew.typed().await.len(), 1, "typed as one turn");
+    crew.play_through("enqueue").await;
+    crew.kill_daemon().await;
+    let coder = &crew.crew;
+    coder.primitives.withdraw(NAMESPACE, &coder.receiver(), "ended", &coder.convoy).await.expect("withdrawn");
+    crew.start_daemon().await;
+    tokio::time::sleep(HOLD / 2).await;
+    assert_eq!(crew.typed().await.len(), 1, "it is known, and held");
+    crew.play_through("popAll").await;
+    crew.play_through("Stop").await;
+    tokio::time::sleep(HOLD).await;
+    let typed = crew.typed().await;
+    assert_eq!(typed.len(), 2, "{typed:?}");
+    assert!(typed[0].contains("kept") && typed[0].contains("ended"), "{typed:?}");
+    assert!(typed[1].contains("kept") && !typed[1].contains("ended"), "{typed:?}");
+}
+
 // Behaviour (#5561): a person told that a message was not seen taken up is told no more once it is,
 // though the daemon learns that only as it stops: the next daemon holds no turn to withdraw it by.
 #[tokio::test(start_paused = true)]

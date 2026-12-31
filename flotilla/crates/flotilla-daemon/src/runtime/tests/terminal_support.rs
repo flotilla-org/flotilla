@@ -175,8 +175,8 @@ impl TerminalPool for KeyedPool {
         Ok(flotilla_terminal::TerminalSubmission::Submitted { keyed: true })
     }
 
-    async fn accepted(&self, _: &str, key: &str) -> Result<bool, String> {
-        Ok(self.accepted.lock().expect("keys").contains_key(key))
+    async fn accepted(&self, _: &str, key: &str) -> Result<Option<u64>, String> {
+        Ok(self.accepted.lock().expect("keys").get(key).copied())
     }
 
     async fn ensure_session(
