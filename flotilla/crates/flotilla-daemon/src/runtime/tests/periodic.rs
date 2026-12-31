@@ -6,7 +6,7 @@ use flotilla_tracing::SdkTracerProvider;
 use flotilla_tracing::TracerProvider as _;
 use tracing_subscriber::layer::SubscriberExt;
 
-use crate::runtime::tasks::{spawn_periodic_task, PeriodicTaskStart};
+use crate::runtime::tasks::{pass_on_followed, spawn_periodic_task, PeriodicTaskStart};
 
 // Behaviour: a WARN a periodic pass emits is written to the JSON log with the trace and span ids
 // of the pass's own span, named after its task.
@@ -61,7 +61,7 @@ async fn a_followed_source_is_read_at_its_changes_and_afresh_when_followed_anew(
             Ok(Box::pin(futures::stream::unfold(source, |mut source| async move { source.recv().await.map(|()| ((), source)) })))
         };
         let pass = || async { passed.send(begun.elapsed()).map_err(|error| error.to_string()) };
-        crate::runtime::tasks::pass_on_followed("test", follow, pass).await;
+        pass_on_followed("test", follow, pass).await;
     });
     let hour = Duration::from_secs(3600);
     let (change, first) = tokio::sync::mpsc::unbounded_channel();

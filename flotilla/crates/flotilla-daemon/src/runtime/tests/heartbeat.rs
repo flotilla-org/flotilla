@@ -951,10 +951,6 @@ impl HostReads {
     fn once(&self) -> bool {
         self.0.values().all(|reads| *reads <= 1)
     }
-
-    fn total(&self) -> u64 {
-        self.0.values().sum()
-    }
 }
 
 // Behaviour: a heartbeat tick that finds nothing changed since the tick before reads the Hosts

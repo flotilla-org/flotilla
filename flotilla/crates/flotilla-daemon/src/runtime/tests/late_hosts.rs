@@ -228,7 +228,7 @@ async fn an_ssh_host_down_at_the_start_is_used_once_it_is_back() {
     running.runtime.shutdown().await;
 }
 
-// Behaviour (#3792): the agents of an SSH host's vessels removed while this daemon, or the host, was
+// Behaviour: the agents of an SSH host's vessels removed while this daemon, or the host, was
 // down are retired once the host is taken up, and one removed later as its last session goes. A
 // vessel a session still names keeps its agent.
 #[tokio::test(start_paused = true)]

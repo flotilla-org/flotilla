@@ -504,7 +504,7 @@ async fn retiring_a_vessel_mid_preparation_closes_what_the_preparation_leaves() 
     assert!(!retire.is_finished(), "the retire waits for the preparation");
 
     gate.open();
-    tokio::time::timeout(Duration::from_secs(10), retire).await.expect("the retire finishes").expect("retire");
+    tokio::time::timeout(Duration::from_secs(10), retire).await.expect("the retire finishes").expect("retire").expect("cleaned up");
     assert_eq!(agents.upgrades.load(Ordering::SeqCst), 1, "the preparation finished before the retire");
     let handles = agents.handles.lock().unwrap().clone();
     assert_eq!(handles.len(), 1);

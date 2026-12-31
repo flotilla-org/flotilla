@@ -24,6 +24,8 @@ impl Watch {
             inotify::add_watch(&told, above, names)?;
             names = WatchFlags::MOVE_SELF;
         }
+        // As in process.rs: the AsyncFd owns the descriptor.
+        #[allow(deprecated)]
         Ok(Self(tokio::io::unix::AsyncFd::with_interest(told, tokio::io::Interest::READABLE)?))
     }
 
