@@ -1029,7 +1029,7 @@ pub struct ConvoyStartIntent {
 }
 
 /// One standing role as a project's git declares it (#5633).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub struct StandingRoleDeclaration {
     pub role: String,
     /// What its convoy is called when it opens.
