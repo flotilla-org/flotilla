@@ -396,10 +396,10 @@ fn skill_supply(dir: &HostDir) -> std::path::PathBuf {
     let skill = skills.join("flotilla").join(path);
     std::fs::create_dir_all(&skill).expect("skill supply directory");
     std::fs::write(skill.join("SKILL.md"), "---\nname: flotilla-commands\n---\n").expect("a skill");
-    let entry =
-        serde_json::json!({ "source": "flotilla", "repository": repository, "revision": revision, "name": "flotilla-commands", "path": path });
+    let entry = serde_json::json!({ "source": "flotilla", "repository": repository, "revision": revision, "name": "flotilla-commands", "path": path });
     std::fs::write(skills.join(".flotilla-skill-catalog.json"), serde_json::json!([entry]).to_string()).expect("skill catalogue");
-    let source = serde_json::json!({ "name": "flotilla", "repository": format!("https://github.com/{repository}.git"), "revision": revision });
+    let source =
+        serde_json::json!({ "name": "flotilla", "repository": format!("https://github.com/{repository}.git"), "revision": revision });
     let manifest = serde_json::json!({ "schema_version": 5, "sources": [source] });
     std::fs::write(skills.join(".flotilla-sources.json"), manifest.to_string()).expect("skill supply manifest");
     skills

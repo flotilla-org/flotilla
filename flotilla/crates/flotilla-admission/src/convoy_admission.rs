@@ -2102,7 +2102,8 @@ impl AdmissionRuntime<'_> {
         };
         let mut crews = workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew));
         let required = crews.any(|crew| explained(crew).is_some())
-            || cascade.skill_layers.iter().any(|(_, refs)| !refs.is_empty()) || !intent.skills.is_empty();
+            || cascade.skill_layers.iter().any(|(_, refs)| !refs.is_empty())
+            || !intent.skills.is_empty();
         let catalog: Vec<SkillCatalogEntry> = if required {
             let bundle =
                 self.discovery.env.get("FLOTILLA_SKILLS_DIR").ok_or_else(|| "skill admission requires FLOTILLA_SKILLS_DIR".to_string())?;

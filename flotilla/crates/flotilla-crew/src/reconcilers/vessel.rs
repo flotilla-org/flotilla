@@ -14,9 +14,9 @@ use std::{
     sync::Arc,
 };
 
+use crate::seat_place::PlaceReads;
 use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_agent::adapter::{adapter_enabling_env, required_agent_adapters, CrewBriefTemplateResolver};
-use crate::seat_place::PlaceReads;
 use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
 use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision};
 use flotilla_resources::{

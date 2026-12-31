@@ -10,7 +10,9 @@ use flotilla_resources::{
 };
 use serde::Serialize;
 
-use super::{crew_brief_path, multi_repository_checkouts, render_crew_brief_template, CrewBriefRenderOptions, CrewBriefTemplateContext, SeatBrief};
+use super::{
+    crew_brief_path, multi_repository_checkouts, render_crew_brief_template, CrewBriefRenderOptions, CrewBriefTemplateContext, SeatBrief,
+};
 
 /// Whether a brief's template is all its crew is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,4 +188,35 @@ fn owed<'a>(convoy: &'a ConvoyRecord, vessel: &str, role: &str) -> Vec<Owed<'a>>
             selector: if alone(promise.kind) { String::new() } else { format!(" --promise {}", promise.id) },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
+    use flotilla_replay_testkit::testing::MockRunner;
+    use flotilla_resources::TerminalBrief;
+
+    use super::BriefShape;
+    use crate::adapter::{is_delivered_brief, AgentAdapterRegistry};
+
+    // A harness is given a whole prompt as it is, and its transcript is still told apart by it: it
+    // names no file. One too long for an argument is read from its file.
+    #[test]
+    fn a_whole_prompt_is_delivered_with_nothing_added() {
+        let installed = ["claude", "codex"].map(|name| EnvironmentAssertion::binary(name, format!("/tools/{name}")));
+        let env = installed.into_iter().fold(EnvironmentBag::new(), EnvironmentBag::with);
+        let registry = AgentAdapterRegistry::discover(&env, Arc::new(MockRunner::new(Vec::new())));
+        let brief = |content: String| TerminalBrief { path: "brief.md".into(), content, artifact_digest: None, copies: Vec::new() };
+        for adapter in ["codex", "claude-code"].map(|id| registry.get(id).expect("an installed harness")) {
+            let short = brief("You're an agent run by flotilla.\n".into());
+            let given = adapter.deliver_brief(&short, BriefShape::Whole);
+            assert_eq!(given, short.content);
+            assert!(is_delivered_brief(&given, &short) && is_delivered_brief(given.trim(), &short));
+            assert!(!is_delivered_brief("You're an agent.", &short));
+            let long = brief("x".repeat(64 * 1024));
+            assert!(adapter.deliver_brief(&long, BriefShape::Whole).starts_with("Read your crew brief at"));
+        }
+    }
 }

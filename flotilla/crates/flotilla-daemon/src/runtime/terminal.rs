@@ -541,7 +541,10 @@ impl TerminalControllerRuntime {
                 bound_material.extend(accessed.iter().cloned());
                 credential_env.extend(accessed);
                 let holder = self.holder(launch)?;
-                let shape = BriefShape::of_seat(&vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &holder.name)?, &launch.role);
+                let shape = BriefShape::of_seat(
+                    &vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &holder.name)?,
+                    &launch.role,
+                );
                 let briefed = BriefedCrew {
                     session: name,
                     vessel: &holder,

@@ -19,8 +19,8 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, ProcessCommandRunner};
 use flotilla_resources::{
-    CredentialGrant, CredentialSpec, Forge, ForgeKind, ForgeSpec, FulfilmentGrant, FulfilmentKind, Host, IssueSourceBindingSpec, Project, ProjectRepositorySpec,
-    ProjectSpec, Repository, RepositoryRelation, RepositorySpec, ResourceObject, CONVERSATION_WORKFLOW,
+    CredentialGrant, CredentialSpec, Forge, ForgeKind, ForgeSpec, FulfilmentGrant, FulfilmentKind, Host, IssueSourceBindingSpec, Project,
+    ProjectRepositorySpec, ProjectSpec, Repository, RepositoryRelation, RepositorySpec, ResourceObject, CONVERSATION_WORKFLOW,
 };
 use serde_json::json;
 
@@ -28,8 +28,7 @@ use crate::{
     dummy_fleet_writes::{ForgeCommands, ForgeHttp, Outbound, LAB_TOKEN},
     fearnought::servers_until,
     given_once::prompts,
-    host_direct_kind,
-    text,
+    host_direct_kind, text,
 };
 
 const APP: &str = "https://github.com/acme/app";
@@ -50,7 +49,8 @@ impl HostCommands {
             let served = Self::served(&upstream, url);
             init_git_repo_with_remote(&served, url);
             // The branch of the pull request the stand-ins answer with.
-            let branched = std::process::Command::new("git").arg("-C").arg(&served).args(["branch", "feature"]).status().expect("git branch");
+            let branched =
+                std::process::Command::new("git").arg("-C").arg(&served).args(["branch", "feature"]).status().expect("git branch");
             assert!(branched.success(), "git branch: {branched}");
         }
         Self { forges, upstream }
@@ -320,7 +320,10 @@ async fn a_fleets_and_a_projects_overrides_apply() {
     let fleet = Fleet::start().await;
     let config = fleet.daemon.config_dir();
     write(config.join("brief-templates"), "{% block operating_instructions %}{{ super() }}\n- Answer in French.{% endblock %}");
-    write(config.join("projects/app/brief-templates"), "{% block delivery %}{{ super() }}\n\nAsk before you end it, {{ role }}.{% endblock %}");
+    write(
+        config.join("projects/app/brief-templates"),
+        "{% block delivery %}{{ super() }}\n\nAsk before you end it, {{ role }}.{% endblock %}",
+    );
     assert_shown!("overridden", fleet.prompt(talk("app")).await);
 }
 

@@ -2760,7 +2760,11 @@ mod tests {
             assert!(prompt.contains(&brief.path));
             assert!(prompt.contains("context compaction"));
             assert!(is_delivered_brief(&prompt, &brief) && is_delivered_brief(prompt.trim(), &brief));
-            let another = flotilla_resources::TerminalBrief { path: ".flotilla/briefs/reviewer.md".into(), content: "Review.".into(), ..brief.clone() };
+            let another = flotilla_resources::TerminalBrief {
+                path: ".flotilla/briefs/reviewer.md".into(),
+                content: "Review.".into(),
+                ..brief.clone()
+            };
             assert!(!is_delivered_brief(&prompt, &another));
             let inline = format!("{}\n\nThis is also at `{}`; re-read that file after a context compaction.", brief.content, brief.path);
             if flotilla_protocol::arg::shell_quote(&inline).len() <= 64 * 1024 {

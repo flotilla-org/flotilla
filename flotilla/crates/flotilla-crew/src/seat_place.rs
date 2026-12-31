@@ -5,9 +5,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_agent::adapter::{ForgejoAccess, PushAccess, RepositoryStanding, SeatPlace, VesselNature};
 use flotilla_resources::{
-    environment_records::EnvironmentRecord, forge_records::ForgeRecords, remote_host, CredentialConsumer,
-    CredentialSpec, ForgeKind, ForgeSpec, Repository, RepositoryKey, RepositorySpec, ResourceError, VesselRequirement,
-    ISSUE_TRACKER_CREDENTIAL_SUFFIX,
+    environment_records::EnvironmentRecord, forge_records::ForgeRecords, remote_host, CredentialConsumer, CredentialSpec, ForgeKind,
+    ForgeSpec, Repository, RepositoryKey, RepositorySpec, ResourceError, VesselRequirement, ISSUE_TRACKER_CREDENTIAL_SUFFIX,
 };
 use flotilla_store::kind_ports::KindKeyed;
 
