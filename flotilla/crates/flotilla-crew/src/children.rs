@@ -153,7 +153,8 @@ impl ChildState {
         let address = flotilla_address::Address::project(&convoy.launch.project)
             .and_then(|project| project.child(flotilla_address::Kind::Convoy, convoy.role()))
             .map_err(|error| format!("convoy `{}`: {error}", convoy.name()))?;
-        let called = convoy.launch.called();
+        let title = convoy.launch.title.clone().filter(|title| !title.trim().is_empty());
+        let called = title.unwrap_or_else(|| convoy.role().to_owned());
         let (phase, finished_at) = (convoy.phase, convoy.finished_at());
         let asked = |waits: fn(&StalledCondition) -> bool| {
             let mut asked: Vec<_> = convoy

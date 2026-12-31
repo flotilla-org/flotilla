@@ -13,7 +13,7 @@ use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
     convoy::engine::{convoy_records, convoy_reference_address},
-    outside_session, Project, ResourceObject,
+    outside_session, stall_evidence, Project, ResourceObject,
 };
 use flotilla_schema::{
     read::{EngineRead, RefIn},
@@ -26,7 +26,7 @@ use flotilla_state_machines::{
 
 use super::{
     attention::{convoy_of, Attention, Cause, Read},
-    keyed_reads::{party_called, HeldConvoy},
+    keyed_reads::HeldConvoy,
     moot,
     roles::FleetRoles,
     sweep::already_ended,
@@ -206,7 +206,7 @@ impl MessagePrimitives {
             .into_iter()
             .filter_map(|(home, sender, subject_address, reason, message)| {
                 Some(Held {
-                    reason: attentions::reason_of(&reason).to_owned(),
+                    reason,
                     home,
                     sender,
                     sender_address: message.spec().sender.clone(),
@@ -274,9 +274,8 @@ impl MessagePrimitives {
         roles.person_role(person, project, held)
     }
 
-    /// The engine's attention for a fact, as a person reads it, and their inbox, read from the
-    /// records it names.
-    async fn told(&self, namespace: &str, roles: &FleetRoles, attention: &attentions::Attention) -> Result<(Attention, Address), String> {
+    /// The engine's cause and person inbox for a fact, read from the records it names.
+    async fn cause(&self, namespace: &str, roles: &FleetRoles, attention: &attentions::Attention) -> Result<(Cause, Address), String> {
         let fact = &attention.fact;
         let Some(name) = fact.convoy() else {
             // The fact is of many convoys: the operator hears it.
@@ -286,8 +285,7 @@ impl MessagePrimitives {
                 Fact::ConversationsUnsaved { host } => {
                     let address = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
                     let host = Read { address, revision: attention.began_at.timestamp_micros().to_string() };
-                    let told = Attention { cause: Cause::ConversationsUnsaved { host }, reason: attention.told(None) };
-                    Ok((told, self.person_inbox(namespace, roles, None, None).await?))
+                    Ok((Cause::ConversationsUnsaved { host }, self.person_inbox(namespace, roles, None, None).await?))
                 }
                 _ => unreachable!("every other fact names its convoy"),
             };
@@ -347,13 +345,7 @@ impl MessagePrimitives {
                 Cause::ConversationEndLost { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
         };
-        Ok((Attention { cause, reason: attention.told(Some(&convoy.convoy.launch)) }, inbox))
-    }
-
-    /// [`party_called`], read off the async workers.
-    pub(crate) async fn party_called(&self, address: &Address) -> Result<String, String> {
-        let address = address.clone();
-        self.keyed_reads().blocking(move |reads| party_called(reads, &address)).await
+        Ok((cause, inbox))
     }
 
     /// Convoy `name` as this home reads it, and its address at that revision.
@@ -428,16 +420,21 @@ impl Attentions for MessagePrimitives {
     async fn raise(&self, namespace: &str, attention: &attentions::Attention) -> Result<(), String> {
         let (sender, subject) = (attention.fact.sender(), attention.fact.subject());
         let about = self.about(namespace, sender, &subject, Some(attention.began_at)).await?;
-        if about.iter().any(|held| held.answers(attention.began_at)) {
-            return Ok(());
+        // A reply goes to the crew and answers no prompt its agent waits at, whether or not what that
+        // asks is known (#6051).
+        let prompt = stall_evidence::asked(&attention.reason).is_some();
+        for held in about.iter().filter(|held| held.answers(attention.began_at)) {
+            if !prompt || !self.answered(held.message.name(), held.home.clone())? {
+                return Ok(());
+            }
         }
         let open: Vec<Held> = about.into_iter().filter(Held::pending).collect();
         if open.iter().any(|held| held.reason() == attention.reason) {
             return Ok(());
         }
         let roles = self.roles(namespace).await?;
-        let (told, inbox) = self.told(namespace, &roles, attention).await?;
-        let spec = told.spec(&roles, inbox)?;
+        let (cause, inbox) = self.cause(namespace, &roles, attention).await?;
+        let spec = Attention { cause, reason: attention.reason.clone() }.spec(&roles, inbox)?;
         let replaced: Vec<_> = open.into_iter().filter(|held| held.home == self.home).map(|held| held.message).collect();
         let while_open = match &attention.fact {
             Fact::Stalled { convoy, .. } => Some(convoy.as_str()),

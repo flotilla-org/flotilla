@@ -9,11 +9,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use flotilla_address::{Address, Kind};
 use flotilla_engine_store::stream::Service;
 use flotilla_resources::{
     artifact_records::ArtifactRecords,
-    convoy::engine::convoy_records,
     convoy_reads::{self, ConvoyRead},
     crew_sessions::{self, CrewLaunch},
     forge_records::ForgeRecords,
@@ -27,30 +25,12 @@ use flotilla_resources::{
 use flotilla_schema::reads::carry;
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 
-use crate::attention::convoy_of;
-
 /// A convoy as this home holds it: its own launch, else the first another home's replica holds.
 #[derive(Debug, Clone)]
 pub struct HeldConvoy {
     pub convoy: ConvoyRead,
     /// Whether any home's launch of the name is not over.
     pub live: bool,
-}
-
-/// What a sentence to a person calls the party at `address`: a convoy's crew as its launch's record
-/// says, a standing role with its project, any other by its role.
-pub(crate) fn party_called(reads: &dyn LifecycleReads, address: &Address) -> Result<String, String> {
-    let name = address.name();
-    let Some(at) = convoy_of(address) else {
-        return Ok(address.get(Kind::Project).map_or_else(|| name.to_owned(), |project| format!("the {project} {name}")));
-    };
-    for record in convoy_records(&at) {
-        if let Some(convoy) = convoy_reads::one_of_each(convoy_reads::named(reads, &record, None)?.convoys).pop() {
-            let launch = &convoy.launch;
-            return Ok(if address.kind() == Kind::Convoy { launch.called() } else { launch.crew_called(name) });
-        }
-    }
-    Ok(format!("{name} in a convoy that can't be read here"))
 }
 
 /// Keyed reads of the records messages name, at one home.

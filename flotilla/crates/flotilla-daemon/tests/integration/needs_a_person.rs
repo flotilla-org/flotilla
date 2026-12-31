@@ -11,12 +11,12 @@ use flotilla_protocol::{
     table::Row,
     AgentHookTerminalRef, CommandAction, CommandValue, CrewAttention, CrewCommandContext,
 };
-use flotilla_resources::StallRung;
+use flotilla_resources::{StallRung, WorkflowTemplate};
 
 use crate::{
     message_delivery::operator_message,
     person_push::person_inbox,
-    stalls_to_people::{fleet, start},
+    stalls_to_people::{fleet, start, LADDERED},
     text,
 };
 
@@ -193,6 +193,196 @@ async fn a_restart_keeps_what_an_open_permission_prompt_asks() {
     );
     crew.fire(&fleet, lines[answered + 1..].iter().copied()).await;
     nobody_is_needed(&fleet, "answered after the restart").await;
+}
+
+/// A way a message reaches a crew.
+#[derive(Debug, Clone, Copy)]
+enum Messaged {
+    /// `flotilla convoy resume`.
+    Resumed,
+    /// Its supervisor's resume of a stalled crew.
+    Supervised,
+    /// An answer to the entry in the inbox.
+    Answered,
+}
+
+impl Crew {
+    async fn messaged(&self, fleet: &TestDaemon, how: Messaged) {
+        let namespace = Some(NAMESPACE.to_owned());
+        let role = "worker".to_owned();
+        let action = match how {
+            Messaged::Resumed => CommandAction::ConvoyResume {
+                namespace,
+                name: self.convoy.clone(),
+                prompt: "Carry on.".into(),
+                vessel: None,
+                role: Some(role),
+                reopen: false,
+                invocation: None,
+            },
+            Messaged::Supervised => return crate::stalls_to_people::resume(fleet, &self.convoy).await,
+            Messaged::Answered => {
+                let message = person_inbox(fleet).await.first().expect("the entry").message.clone();
+                CommandAction::PersonAnswer { namespace, message, body: "Carry on.".into() }
+            }
+        };
+        let sent = fleet.execute(action).await;
+        assert!(!matches!(sent, CommandValue::Error { .. }), "{how:?}: {sent:?}");
+    }
+}
+
+/// Watches the inbox for five minutes: it holds one entry throughout, which says what the prompt asks.
+/// The entry's message.
+async fn stays_told(fleet: &TestDaemon, what: &str) -> String {
+    let mut entry = String::new();
+    for second in 0..5 * 60 {
+        let inbox = person_inbox(fleet).await;
+        let [one] = inbox.as_slice() else { panic!("{what}: one entry after {second}s: {inbox:#?}") };
+        assert!(one.body.contains("asks permission for Bash: touch asked.txt"), "{what}: after {second}s: {one:#?}");
+        entry.clone_from(&one.message);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    entry
+}
+
+/// Sends a crew at an open permission prompt a message as `how` says, before and after a restart: the
+/// inbox goes on saying what the prompt asks, nothing is typed at it, and its answer ends the entry and
+/// has the message delivered.
+async fn a_message_answers_no_prompt(how: Messaged, restarts_first: bool) {
+    a_message_answers_no_prompt_in(fleet().await, how, restarts_first).await;
+}
+
+async fn a_message_answers_no_prompt_in(mut fleet: TestDaemon, how: Messaged, restarts_first: bool) {
+    let what = format!("{how:?}, restarted first: {restarts_first}");
+    let lines: Vec<&str> = recorded::HELPER_APPROVED.lines().collect();
+    let answered = lines.iter().position(|line| line.starts_with("{\"person\"")).expect("the person's answer");
+    let crew = Crew::start(&fleet, "messaged").await;
+    crew.fire(&fleet, lines[..answered].iter().copied()).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    if restarts_first {
+        fleet = fleet.restart().await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    let turns = fleet.counts().turns_received;
+    let before = stays_told(&fleet, &what).await;
+    crew.messaged(&fleet, how).await;
+    let by_answer = matches!(how, Messaged::Answered);
+    if by_answer {
+        // The answer took the entry; the prompt it did not answer is told again.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    let after = stays_told(&fleet, &what).await;
+    assert_eq!(before == after, !by_answer, "{what}: {before} {after}");
+    fleet = fleet.restart().await;
+    assert_eq!(stays_told(&fleet, &what).await, after, "{what}: the same entry after a restart");
+    assert_eq!(fleet.counts().turns_received, turns, "{what}: nothing is typed at the prompt");
+
+    crew.fire(&fleet, lines[answered + 1..].iter().copied()).await;
+    nobody_is_needed(&fleet, &what).await;
+    let delivered = |row: &Row| {
+        row.get("body").is_some_and(|body| body["tx"] == "Carry on.") && text(row, "receiver_id") == text(&crew.session, "resource.name")
+    };
+    fleet.wait_row("the message delivered", "message", "", delivered).await;
+}
+
+// Behaviour (#6051): `convoy resume` to a crew at a permission prompt leaves its entry in the inbox, with
+// what is asked, over a restart too, until the prompt is answered.
+#[tokio::test(start_paused = true)]
+async fn a_resume_leaves_the_entry_of_an_open_permission_prompt() {
+    a_message_answers_no_prompt(Messaged::Resumed, false).await;
+}
+
+// Behaviour (#6051): so does one sent after a daemon restarted while the prompt was open.
+#[tokio::test(start_paused = true)]
+async fn a_resume_after_a_restart_leaves_the_entry_of_an_open_permission_prompt() {
+    a_message_answers_no_prompt(Messaged::Resumed, true).await;
+}
+
+// Behaviour (#6051): so does its supervisor's resume.
+#[tokio::test(start_paused = true)]
+async fn a_supervisors_resume_leaves_the_entry_of_an_open_permission_prompt() {
+    a_message_answers_no_prompt(Messaged::Supervised, false).await;
+}
+
+// Behaviour (#6051): an answer in the inbox reaches the crew only once the prompt is answered: until
+// then the prompt is told again.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_the_entry_of_an_open_permission_prompt_brings_it_back() {
+    a_message_answers_no_prompt(Messaged::Answered, false).await;
+}
+
+// Behaviour (#6051): so it is where the ladder names no person, and its supervisor is not there.
+#[tokio::test(start_paused = true)]
+async fn an_answer_brings_the_entry_back_where_the_ladder_names_no_person() {
+    let fleet = fleet().await;
+    let mut workflow = fleet.get::<WorkflowTemplate>(LADDERED).await.expect("the laddered workflow").spec;
+    workflow.supervision.as_mut().expect("a ladder").truncate(1);
+    fleet.apply::<WorkflowTemplate>(LADDERED, workflow).await;
+    a_message_answers_no_prompt_in(fleet, Messaged::Answered, false).await;
+}
+
+// Behaviour (#6051): so it is for a prompt that only a notification tells of, which names no call, as
+// for a sandboxed network request.
+#[tokio::test(start_paused = true)]
+async fn an_answer_brings_back_the_entry_of_a_prompt_that_names_no_call() {
+    // The terminal takes no turn, as one showing a prompt.
+    let fleet = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
+    crate::stalls_to_people::ladder(&fleet).await;
+    let crew = Crew::start(&fleet, "unnamed").await;
+    crew.fire(&fleet, recorded::MAIN_REFUSED.lines().filter(|line| line.contains("\"permission_prompt\""))).await;
+    let entry = || async {
+        let inbox = person_inbox(&fleet).await;
+        inbox.iter().find(|item| item.body.starts_with("NeedsInput")).map(|item| item.message.clone())
+    };
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let told = entry().await.expect("the prompt is told");
+    crew.messaged(&fleet, Messaged::Answered).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let again = entry().await.expect("the prompt is told again");
+    assert_ne!(told, again);
+    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+    assert_eq!(entry().await, Some(again), "and stays told");
+}
+
+// Behaviour (#6051): a prompt opened just after a resume is told at once, not once the grace a resumed
+// turn has is over.
+#[tokio::test(start_paused = true)]
+async fn a_permission_prompt_opened_after_a_resume_is_told_at_once() {
+    let fleet = fleet().await;
+    let crew = Crew::start(&fleet, "resumed").await;
+    crew.messaged(&fleet, Messaged::Resumed).await;
+    let lines: Vec<&str> = recorded::HELPER_APPROVED.lines().collect();
+    let answered = lines.iter().position(|line| line.starts_with("{\"person\"")).expect("the person's answer");
+    crew.fire(&fleet, lines[..answered].iter().copied()).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    stays_told(&fleet, "opened after a resume").await;
+}
+
+// Behaviour (#6051): a person who acknowledges the entry has set the prompt aside: it is not told
+// again, though the crew is still listed as stalled. Another prompt is.
+#[tokio::test(start_paused = true)]
+async fn an_acknowledged_permission_prompt_stays_set_aside() {
+    let fleet = fleet().await;
+    let crew = Crew::start(&fleet, "acknowledged").await;
+    let lines = recorded::HELPER_APPROVED.lines().take_while(|line| !line.starts_with("{\"person\""));
+    crew.fire(&fleet, lines).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let message = person_inbox(&fleet).await.first().expect("the entry").message.clone();
+    let acknowledged = fleet.execute(CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message }).await;
+    assert_eq!(acknowledged, CommandValue::Ok);
+    for _ in 0..5 * 60 {
+        assert_eq!(person_inbox(&fleet).await.len(), 0, "set aside");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(stalled(&fleet).await.len(), 1);
+
+    // The helper's prompt is answered as the main agent opens its own: that one is new to the person.
+    let of_main = recorded::MAIN_REFUSED.lines().filter(|line| line.contains("\"PermissionRequest\""));
+    crew.fire(&fleet, of_main).await;
+    crew.fire(&fleet, recorded::HELPER_APPROVED.lines().skip_while(|line| !line.starts_with("{\"person\"")).skip(1).take(1)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let inbox = person_inbox(&fleet).await;
+    assert!(matches!(inbox.as_slice(), [one] if one.body.contains("its agent asks permission for Bash")), "{inbox:#?}");
 }
 
 // Behaviour (#6005): a crew whose terminal refuses every message, for a reason nothing recognises, needs

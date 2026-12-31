@@ -29,7 +29,6 @@ use flotilla_engine_messages::{
 };
 use flotilla_engine_store::store::StoreError;
 use flotilla_provider_runtime::{ChannelLabel, HttpClient};
-use flotilla_resources::convoy_records::called;
 use flotilla_schema::{read::EngineRead, ReadError};
 use flotilla_state_machines::machines::convoy::ConvoySpec;
 use flotilla_store::keyed_table::{KeyedChange, KeyedTable};
@@ -215,8 +214,8 @@ impl Topic {
     }
 }
 
-/// What a push of a message spoken for `sender` is titled: what people call its convoy
-/// ([`called`]), else, for one in no convoy, its address.
+/// What a push of a message spoken for `sender` is titled: its convoy's title, else the convoy's
+/// name, else, for one in no convoy, its address.
 fn conversation_title(daemon: &InProcessDaemon, sender: &Address) -> String {
     let Some(convoy) = sender.get(Kind::Convoy) else { return sender.to_string() };
     let title = match daemon.views().read() {
@@ -230,20 +229,17 @@ fn conversation_title(daemon: &InProcessDaemon, sender: &Address) -> String {
             None
         }
     };
-    title.unwrap_or_else(|| convoy.to_owned())
+    title.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| convoy.to_owned())
 }
 
-/// What people call the convoy `name`: the title the first home whose copy reads and has one gives
-/// it, else the role it was started as.
+/// The title of the convoy `name`, as the first home whose copy reads and has one titles it.
 fn convoy_title(read: &impl EngineRead, name: &str) -> Result<Option<String>, ReadError> {
-    let (mut title, mut role) = (None, None);
     for convoy in read.named::<ConvoySpec>(name)? {
-        let convoy = convoy?;
-        let text = |read: Result<Option<&str>, ReadError>| read.ok().flatten().map(str::to_owned);
-        title = title.or_else(|| text(convoy.get(ConvoySpec::TITLE)));
-        role = role.or_else(|| text(convoy.get(ConvoySpec::ROLE)));
+        if let Some(title) = convoy?.get(ConvoySpec::TITLE).ok().flatten() {
+            return Ok(Some(title.to_owned()));
+        }
     }
-    Ok(called(title.as_deref(), role.as_deref()).map(str::to_owned))
+    Ok(None)
 }
 
 /// The Messages of `inbox` waiting on the person, the oldest first, with their inboxes' holders, each

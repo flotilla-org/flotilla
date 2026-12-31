@@ -1,5 +1,3 @@
-Automatic messages to {{ crew }} are held
+Automatic turn delivery is held for {{ convoy }}/{{ vessel }}/{{ role }} ({{ source }})
 
 {{ reason }}
-
-Held: `{{ source }}` turns of {{ role }}@{{ vessel }} in convoy {{ convoy }}.

@@ -394,6 +394,7 @@ impl ConvoyReconciler {
         });
         let Some(vessel) = failed else { return };
         let fact = Fact::VesselFailed { convoy: convoy.name().to_owned(), vessel: vessel.work().to_owned() };
+        let reason = format!("{} failed: {reason}", convoy.name());
         if let Err(error) = attentions.raise(&self.namespace, &Attention::new(fact, reason, vessel.since)).await {
             tracing::warn!(convoy = %convoy.name(), %error, "a failed convoy could not be told to a person");
         }
@@ -514,8 +515,7 @@ fn has_vessel(launches: &[VesselRecord]) -> bool {
 }
 
 /// Why a convoy that reads Failed failed: the first failed work's reason, as its vessel
-/// or failed seat says it, after the work's name in a convoy of several. The convoy's end keeps it
-/// after the vessel that said it is gone.
+/// or failed seat says it. The convoy's end keeps it after the vessel that said it is gone.
 pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
     let failed = convoy.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed);
     for (name, work) in failed {
@@ -524,7 +524,7 @@ pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
             .and_then(|(role, crew)| crew.message.as_deref().map(|message| format!("crew {role} failed: {message}")))
             .or_else(|| work.message.clone());
         if let Some(reason) = reason {
-            return if convoy.work.len() > 1 { format!("work {name} failed: {reason}") } else { reason };
+            return format!("work {name} failed: {reason}");
         }
     }
     format!("the convoy's work {:?}", convoy.phase)

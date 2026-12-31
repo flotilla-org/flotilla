@@ -11,8 +11,6 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 
-use crate::{convoy_records::ConvoyRecord, stall_evidence};
-
 /// How long a standing convoy's hold stays open before it counts as escalated.
 pub const HOLD_ESCALATES_AFTER: Duration = Duration::minutes(15);
 
@@ -214,70 +212,6 @@ impl Attention {
     }
 }
 
-/// What happened, as the first line of a message to a person says it after whom it happened to.
-/// [`reason_of`] knows the line by these.
-const HELD: &str = "couldn't be started again";
-const REFUSED: &str = "couldn't start";
-const NOT_RECLAIMED: &str = "ended, but not all it used could be removed";
-const CREDENTIALS_FAILING: &str = "has credentials that can't be refreshed";
-const NOT_DELIVERED: &str = "isn't taking its messages";
-const AT_PROMPT: &str = "needs your input";
-const STOPPED: &str = "stopped and needs you";
-const ACCOUNT_LIMIT: &str = "stopped at its account's usage limit";
-const FAILED: &str = "failed";
-const UNREACHABLE: &str = "can't be reached in its vessel";
-const END_LOST: &str = "lost the end of its conversation";
-const HAPPENED: [&str; 11] =
-    [HELD, REFUSED, NOT_RECLAIMED, CREDENTIALS_FAILING, NOT_DELIVERED, AT_PROMPT, STOPPED, ACCOUNT_LIMIT, FAILED, UNREACHABLE, END_LOST];
-
-impl Attention {
-    /// What a person reads: a line saying what happened and to which crew of `convoy`, by the name
-    /// people know it by, then the reason. A drift's reason and a host's say that themselves.
-    pub fn told(&self, convoy: Option<&ConvoyRecord>) -> String {
-        let of_crew = |role: &str| convoy.map(|convoy| convoy.crew_called(role));
-        let (who, happened) = match &self.fact {
-            Fact::Drift { .. } | Fact::ConversationsUnsaved { .. } => (None, ""),
-            Fact::Hold { .. } => (convoy.map(ConvoyRecord::called), HELD),
-            Fact::Refused { .. } => (convoy.map(ConvoyRecord::called), REFUSED),
-            Fact::ReclaimRefused { .. } => (convoy.map(ConvoyRecord::called), NOT_RECLAIMED),
-            Fact::CredentialRefresh { .. } => (convoy.map(ConvoyRecord::called), CREDENTIALS_FAILING),
-            Fact::VesselFailed { .. } => (convoy.map(ConvoyRecord::called), FAILED),
-            Fact::AgentUnreachable { .. } => (convoy.map(ConvoyRecord::called), UNREACHABLE),
-            Fact::DeliveryHeld { role, .. } => (of_crew(role), NOT_DELIVERED),
-            Fact::AccountLimit { role, .. } => (of_crew(role), ACCOUNT_LIMIT),
-            Fact::ConversationEndLost { role, .. } => (of_crew(role), END_LOST),
-            Fact::Stalled { role, .. } => (
-                role.as_deref().map_or_else(|| convoy.map(ConvoyRecord::called), of_crew),
-                if stall_evidence::asked(&self.reason).is_some() { AT_PROMPT } else { STOPPED },
-            ),
-        };
-        match who {
-            Some(who) => format!("{}\n\n{}", sentence(&format!("{who} {happened}")), self.reason),
-            None => self.reason.clone(),
-        }
-    }
-}
-
-/// The reason of the attention a person reads as `told`: what follows its first line, where
-/// [`Attention::told`] wrote that line.
-pub fn reason_of(told: &str) -> &str {
-    match told.split_once("\n\n") {
-        Some((line, reason)) if !line.contains('\n') && HAPPENED.iter().any(|happened| line.ends_with(&format!(" {happened}"))) => reason,
-        _ => told,
-    }
-}
-
-/// `line` on one line, its article capitalised where it opens with one; a name stays as it is written.
-pub fn sentence(line: &str) -> String {
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    for (article, capital) in [("the ", "The "), ("a ", "A ")] {
-        if let Some(rest) = line.strip_prefix(article) {
-            return format!("{capital}{rest}");
-        }
-    }
-    line
-}
-
 /// An open attention, as a reader sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenAttention {
@@ -308,8 +242,8 @@ impl OpenAttention {
 #[async_trait]
 pub trait Attentions: Send + Sync {
     /// Tells a person, unless the same attention is open or a person acknowledged one from the
-    /// same sender about the same subject at or after `began_at`: that answered this episode. One
-    /// open for another reason is replaced.
+    /// same sender about the same subject at or after `began_at`: that answered this episode. A
+    /// reply to one about a crew that waits at a prompt does not. One open for another reason is replaced.
     async fn raise(&self, namespace: &str, attention: &Attention) -> Result<(), String>;
 
     /// Withdraws the open attention from `sender` about `subject`: its fact ended. An acknowledged

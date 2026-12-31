@@ -36,33 +36,6 @@ use flotilla_address::{Address, Kind};
 use flotilla_protocol::{CanonicalHostId, PlacementDecision};
 use flotilla_schema::By;
 
-/// What people call a convoy: its title, else the role it was started as. A message to a person names
-/// it so, and not by its record's name, which says nothing to them.
-pub fn called<'a>(title: Option<&'a str>, role: Option<&'a str>) -> Option<&'a str> {
-    title.into_iter().chain(role).map(str::trim).find(|name| !name.is_empty())
-}
-
-/// How much of a convoy's name a sentence gives: a title may be the first words of its brief, and what
-/// happened, which follows it, is to be read where only the start of a line is shown.
-const NAME_CHARS: usize = 60;
-
-/// What a sentence calls crew member `role` of the convoy it calls `convoy`, which has `seats`.
-pub fn crew_called(convoy: &str, role: &str, seats: usize) -> String {
-    let convoy = in_sentence(convoy);
-    if seats > 1 {
-        format!("{role} in {convoy}")
-    } else {
-        convoy
-    }
-}
-
-fn in_sentence(name: &str) -> String {
-    match name.char_indices().nth(NAME_CHARS) {
-        Some((end, _)) => format!("{}…", name[..end].trim_end()),
-        None => name.to_owned(),
-    }
-}
-
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConvoyEnd {
@@ -493,20 +466,9 @@ impl ConvoyRecord {
         self.admission.as_mut().map(Arc::make_mut)
     }
 
-    /// What a sentence to a person calls it ([`called`]), a standing role's convoy with its project,
-    /// as each project may have that role. Never its record's name.
-    pub fn called(&self) -> String {
-        match (called(self.title.as_deref(), None), called(None, Some(self.role()))) {
-            (Some(title), _) => in_sentence(title),
-            (None, Some(role)) if self.standing() => format!("the {} {role}", self.project),
-            (None, Some(role)) => role.to_owned(),
-            (None, None) => format!("a convoy of {}", self.project),
-        }
-    }
-
-    /// What a sentence to a person calls its crew member `role`: the convoy, where that is its only one.
-    pub fn crew_called(&self, role: &str) -> String {
-        crew_called(&self.called(), role, self.seats.values().map(BTreeMap::len).sum())
+    /// What people call it: its title, else its name.
+    pub fn called(&self) -> &str {
+        self.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&self.name)
     }
 
     /// The configuration its crew was started with: a standing convoy's, where its admission recorded it.
