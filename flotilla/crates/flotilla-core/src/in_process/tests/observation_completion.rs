@@ -11,8 +11,8 @@ use flotilla_discovery_api::EnvironmentAssertion;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_protocol::{CrewCommandContext, HostName};
 use flotilla_resources::{
-    BoundChangeRequest, ConvoyRepositorySpec, ConvoySpec, CrewSource, CrewSpec, CrewWorkPhase, Repository, RepositorySpec,
-    TerminalAttention, TerminalAttentionSource, TerminalAttentionState, VesselRequirement,
+    ConvoySpec, CrewSource, CrewSpec, CrewWorkPhase, Repository, RepositorySpec, TerminalAttention, TerminalAttentionSource,
+    TerminalAttentionState, VesselRequirement,
 };
 
 use super::observation_support::{rest_admission_fixture, RestAdmissionLookup, RestAdmissionReply, RestAdmissionSelection};
@@ -189,27 +189,12 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
     for (scope, ids) in [("team/one", vec![1, 2, 3]), ("team/two", vec![4, 5])] {
         let scheme = if scope == "team/one" { "http" } else { "https" };
         let repository = RepositorySpec::remote(format!("{scheme}://github.com/{scope}")).expect("repository");
-        let repository_key = repository.key();
-        resources.keyed::<Repository>().create("flotilla", &test_meta(&repository_key.to_string()), repository).await.expect("repository");
+        resources
+            .keyed::<Repository>()
+            .create("flotilla", &test_meta(&repository.key().to_string()), repository)
+            .await
+            .expect("repository");
         for id in ids {
-            let mut spec = ConvoySpec::builder()
-                .project_ref("flotilla".into())
-                .workflow_ref("test".to_string())
-                .repositories(vec![ConvoyRepositorySpec {
-                    url: format!("{scheme}://github.com/{scope}"),
-                    repo_ref: repository_key.clone(),
-                    source_ref: "main".into(),
-                    target_ref: "main".into(),
-                    workspace_slug: scope.replace('/', "-"),
-                    subpaths: Vec::new(),
-                }])
-                .build();
-            spec.declare_subjects(
-                Vec::new(),
-                Some(BoundChangeRequest { id: id.to_string(), repository_ref: repository_key.clone(), title: format!("PR {id}") }),
-            )
-            .expect("subjects");
-            super::support::admit(&daemon, &format!("convoy-{id}"), spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
             subjects.push(
                 ChangeRequestKey::new(
                     "flotilla",
@@ -219,39 +204,26 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
             );
         }
     }
-    for subject in &subjects {
-        daemon.change_request_observation_source.observe(subject).await.expect("live observation");
+    let source = &daemon.change_request_observation_source;
+    let calls = || runner.calls.lock().expect("calls").len();
+    for (group, subject) in [(&subjects[..3], 0), (&subjects[..3], 1), (&subjects[..3], 2), (&subjects[3..], 3), (&subjects[3..], 4)] {
+        source.observe_group(group, &subjects[subject], None).await.expect("live observation");
     }
-    assert_eq!(runner.calls.lock().expect("calls").len(), 2, "one GitHub request per repository for five bound CRs");
+    assert_eq!(calls(), 2, "one GitHub request per repository for five followed CRs");
 
     let first = &subjects[0];
-    let repository_key = resources
-        .listed::<Repository>()
-        .local("flotilla")
-        .await
-        .expect("repositories")
-        .into_iter()
-        .find(|repository| repository.spec.forge().is_some_and(|forge| forge.repository == "team/one"))
-        .expect("first repository")
-        .spec
-        .key();
-    let mut spec = ConvoySpec::builder()
-        .project_ref("flotilla".into())
-        .workflow_ref("test".to_string())
-        .repositories(vec![ConvoyRepositorySpec {
-            url: "http://github.com/team/one".into(),
-            repo_ref: repository_key.clone(),
-            source_ref: "main".into(),
-            target_ref: "main".into(),
-            workspace_slug: "team-one".into(),
-            subpaths: Vec::new(),
-        }])
-        .build();
-    spec.declare_subjects(Vec::new(), Some(BoundChangeRequest { id: "6".into(), repository_ref: repository_key, title: "PR 6".into() }))
-        .expect("subjects");
-    super::support::admit(&daemon, "convoy-6", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
-    daemon.change_request_observation_source.observe(first).await.expect("expanded batch");
-    assert_eq!(runner.calls.lock().expect("calls").len(), 3, "a new bound CR invalidates its repository batch");
+    let sixth = ChangeRequestKey::new(
+        "flotilla",
+        flotilla_resources::address::stored_change_request_address("github.com", "team/one", 6, &[]).expect("address"),
+    )
+    .expect("key");
+    let four = subjects[..3].iter().chain([&sixth]).cloned().collect::<Vec<_>>();
+    source.observe_group(&four, &sixth, None).await.expect("expanded batch");
+    assert_eq!(calls(), 3, "a CR the repository's batch does not hold is read");
+    for subject in &four {
+        source.observe(subject).await.expect("held observation");
+    }
+    assert_eq!(calls(), 3, "with the others followed");
 
     runner.rate_limit_two.store(true, std::sync::atomic::Ordering::SeqCst);
     let limited = &subjects[3];

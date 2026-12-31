@@ -529,6 +529,7 @@ mod tests {
                     change_requests: resources.listed(),
                     convoys: Arc::clone(home.convoys.reads()),
                     ownership: ownership.clone(),
+                    crews: Arc::default(),
                 },
                 node_id.to_string(),
                 Arc::new(GhChangeRequestObservationSource::new(Arc::clone(&runner))),

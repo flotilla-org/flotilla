@@ -380,6 +380,7 @@ impl ReadProjections<'_> {
                 host_ref: row.host_ref,
                 free_vessel_slots: row.free_vessel_slots,
                 max_vessels: row.max_vessels,
+                crew_pool_missing: row.crew_pool_missing,
             })
             .collect())
     }
@@ -705,10 +706,7 @@ impl ReadProjections<'_> {
             let host_ref = host_of(&kind.spec);
             let facts = facts_by_host.get(host_ref.as_str()).and_then(|status| status.fulfilment_facts.get(&kind.metadata.name));
             let max_vessels = host_specs.get(host_ref.as_str()).and_then(|host| host.vessel_cap(&kind.spec.realisation));
-            let free_vessel_slots = match max_vessels {
-                Some(cap) => Some(occupancies.get(&host_ref).map_or(cap, |occupancy| occupancy.free_slots(cap))),
-                None => facts.and_then(|facts| facts.free_vessel_slots),
-            };
+            let free_vessel_slots = max_vessels.map(|cap| occupancies.get(&host_ref).map_or(cap, |occupancy| occupancy.free_slots(cap)));
             let grants = kind.spec.grants.iter().map(|grant| grant.0.clone()).collect();
             let harnesses = facts
                 .map(|facts| {
@@ -757,6 +755,7 @@ impl ReadProjections<'_> {
                 toolchains: facts.map(|facts| facts.toolchains.clone()).unwrap_or_default(),
                 gui_session_logged_in: facts.map(|facts| facts.gui_session_logged_in),
                 free_vessel_slots,
+                crew_pool_missing: facts.and_then(|facts| facts.crew_pool_missing),
                 max_vessels,
                 image: facts.and_then(|facts| facts.image.as_ref().map(|image| image.image_ref.clone())),
             };
