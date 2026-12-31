@@ -374,6 +374,18 @@ def native_checks(build):
         )
         _run(name + "-rigging", ["$(location :%s-harness)" % name], MACOS, env = {"WHEELHOUSE_WINDOW_MANAGER": "rigging"})
 
+    # The same made-up input through both, event by event.
+    _harness(
+        build,
+        name = "mac-event-trace",
+        srcs = ["native/src/mac/window_manager/tests/event_trace.c"],
+        compiler_flags = build.c_flags + ["-O0"],
+        oses = MACOS,
+        deps = [":rust-c", ":system-libs"],
+        cmd = ["{python}", "tools/compare-mac-window-managers.py", "events", "$(location :mac-event-trace-harness)"],
+        test_srcs = ["tools/compare-mac-window-managers.py"],
+    )
+
     # Wheelhouse.app packaged with Tender.app and signed ad hoc, then opened
     # as a Mac without a checkout opens it.
     _run(

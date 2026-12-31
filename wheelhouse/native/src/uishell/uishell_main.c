@@ -123,6 +123,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_jackstay_diagnostics.c"
 #include "uishell/uishell_presentation_diagnostics.c"
 #include "uishell/uishell_popup_diagnostics.c"
+#include "uishell/uishell_window_manager_diagnostics.c"
 #include "uishell/uishell_glass_diagnostics.c"
 #include "uishell/uishell_dashboard.c"
 #include "uishell/uishell_you.c"
@@ -632,6 +633,8 @@ entry_point(CmdLine *cmd_line)
         quit = update();
         if(cmd_line_has_flag(cmd_line, str8_lit("live_resize_diagnostics")))
         { abort_self(uishell_live_resize_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("window_manager_diagnostics")))
+        { abort_self(uishell_window_manager_diagnostics() ? 0 : 1); }
         if(cmd_line_has_flag(cmd_line, str8_lit("presentation_diagnostics")))
         { abort_self(uishell_presentation_diagnostics() ? 0 : 1); }
         if(cmd_line_has_flag(cmd_line, str8_lit("skipped_frame_diagnostics")))
@@ -775,6 +778,7 @@ entry_point(CmdLine *cmd_line)
                                     "--panel_diagnostics [--panel_flush]\nRun panel drop and layout checks, in a theme with flush panels or else the user's, and exit.\n\n"
                                     "--jackstay_geometry_diagnostics\nCheck logical viewport and backing-pixel sizes and exit.\n\n"
                                     "--live_resize_diagnostics\nCheck Metal presentation during the native resize tracking loop and exit.\n\n"
+                                    "--window_manager_diagnostics\nCount frames and wake-ups, idle and under made-up input, and exit (macOS).\n\n"
                                     "--skipped_frame_diagnostics\nCheck that every built frame is presented, or leaves no surface marked drawn, and exit (macOS).\n\n"
                                     "--unseen_frame_diagnostics\nCheck that frames no window can present build paced, not back to back, and exit.\n\n"
                                     "--idle_frame_diagnostics\nCheck that an idle window builds no frames until something changes, and exit.\n\n"
