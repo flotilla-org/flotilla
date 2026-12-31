@@ -285,7 +285,7 @@ class Context {
   /** Draws as many as the shared canvas has room for, and copies each to its own. */
   private drawFrom(laid: Laid[], from: number): number {
     const { gl } = this;
-    const { canvas } = gl;
+    const canvas = gl.canvas as OffscreenCanvas;
     const sizes = laid.map(({ surface }) => surface.ctx.canvas);
     const width = Math.min(this.mostSide, Math.max(LEAST_WIDTH, ...sizes.map((size) => size.width)));
     const places: { x: number; y: number }[] = [];
@@ -308,12 +308,15 @@ class Context {
       gl.scissor(x, bottom, size.width, size.height);
       this.drawOne(laid[from + i]!);
     });
+    // Once for all: drawing from the canvas itself would copy the whole of it for each.
+    const drawn = canvas.transferToImageBitmap();
     places.forEach(({ x, y }, i) => {
       const { ctx } = laid[from + i]!.surface;
       const { width, height } = ctx.canvas;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(canvas, x, y, width, height, 0, 0, width, height);
+      ctx.drawImage(drawn, x, y, width, height, 0, 0, width, height);
     });
+    drawn.close();
     return from + places.length;
   }
 
@@ -396,8 +399,10 @@ export class Gpu {
 
   /** `changed` is called when the context is lost or comes back: everything is to be drawn again. */
   constructor(glyphs: Glyphs, changed: () => void) {
-    const canvas = document.createElement("canvas");
-    const gl = canvas.getContext("webgl2", { antialias: false, depth: false });
+    if (!("OffscreenCanvas" in window)) return;
+    const canvas = new OffscreenCanvas(1, 1);
+    // Without a GPU the other painter is many times faster.
+    const gl = canvas.getContext("webgl2", { antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
     if (!gl) return;
     this.context = new Context(gl, glyphs);
     canvas.addEventListener("webglcontextlost", (event) => {

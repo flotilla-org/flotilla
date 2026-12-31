@@ -46,7 +46,9 @@ Give the element a size.
 | `zoom`, `fit()` | 1 is the font's own size; the whole of a large grid, until `zoom` is set |
 | `setFont(font)`, `focus()`, `selectedText`, `destroy()` | |
 
-A grid larger than the element is panned with the wheel or a finger, and zoomed with Ctrl and the wheel or two fingers. Past the grid's edge the wheel goes to the program or its history. Shift selects where a program has taken the mouse, and Shift with Alt selects a rectangle.
+Terminals are drawn with one WebGL2 context for the page, or with canvas 2D where there is no GPU.
+
+A grid larger than the element is panned with the wheel or a finger, and zoomed with Ctrl and the wheel or two fingers. Past the grid's edge the wheel goes to the program or its history. Shift and a drag selects where a program has taken the mouse, and Shift with Alt selects a rectangle.
 
 ## One wasm module for a page
 
@@ -64,7 +66,7 @@ await init();
 const terminal = new TerminalWidget(element, host, options);
 ```
 
-If its Rust has a `cleat-client`, it can show that client's frames without going through bytes: `Terminal::view()` gives the `View`, whose `show` takes them. Call it within `update`. `consumer/host.html` uses the module `crates/cleat-view-wasm-host` builds.
+`consumer/host.html` uses the module `crates/cleat-view-wasm-host` builds.
 
 ## Work on it
 

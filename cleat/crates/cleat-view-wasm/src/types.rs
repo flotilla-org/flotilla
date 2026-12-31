@@ -16,8 +16,8 @@ pub enum Effect {
     Scroll { command: String },
     /// The grid it has room for has changed.
     Resize { size: Size },
-    /// Text for the clipboard.
-    Copy { text: String },
+    /// Put the selected text on the clipboard.
+    Copy,
     /// A web page to open. Its address has been checked.
     Open { url: String },
 }

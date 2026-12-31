@@ -1,7 +1,6 @@
 //! A terminal for a page to draw (`web/` is the component over it). A host
 //! that builds its own wasm module links this crate and exports [`Terminal`]
-//! and [`Glyphs`] from there, so a page loads the shared code once. It can
-//! give a [`Terminal`]'s [`View`] the frames its own `cleat-client` takes.
+//! and [`Glyphs`] from there, so a page loads the shared code once.
 use cleat_protocol::provider::{TerminalModifiers, TerminalMouseButton};
 use cleat_view::{FontMetrics, Glyph, KeyPress, Pointer, PointerKind, View, Zoom};
 use js_sys::Uint32Array;
@@ -63,13 +62,6 @@ pub struct Terminal {
     images: Vec<(u32, u64)>,
 }
 
-impl Terminal {
-    /// For a host that has frames rather than bytes.
-    pub fn view(&mut self) -> &mut View {
-        &mut self.view
-    }
-}
-
 /// Distances are in device pixels, and points from the view's top left.
 /// `modifiers` are the bits of `cleat-protocol`'s `TerminalModifiers`.
 #[wasm_bindgen]
@@ -97,7 +89,7 @@ impl Terminal {
                     cleat_view::Effect::Resize(size) => Effect::Resize {
                         size: Size { cols: size.cols, rows: size.rows, cell_width: size.cell_width_px, cell_height: size.cell_height_px },
                     },
-                    cleat_view::Effect::Copy(text) => Effect::Copy { text },
+                    cleat_view::Effect::Copy => Effect::Copy,
                     cleat_view::Effect::Open(url) => Effect::Open { url },
                 };
                 effect.into_ts().map_err(error)
@@ -202,11 +194,6 @@ impl Terminal {
     /// over a large grid first, then through the program or its history.
     pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, modifiers: u16) {
         self.view.wheel((x, y), (dx, dy), TerminalModifiers::from_bits_truncate(modifiers));
-    }
-
-    #[wasm_bindgen(js_name = selectAll)]
-    pub fn select_all(&mut self) {
-        self.view.select_all();
     }
 
     #[wasm_bindgen(getter, js_name = selectedText)]

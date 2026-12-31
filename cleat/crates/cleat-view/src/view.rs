@@ -35,8 +35,8 @@ pub enum Effect {
     Scroll(ViewportCommand),
     /// The grid it has room for has changed.
     Resize(TerminalResizeEvent),
-    /// Put on the clipboard.
-    Copy(String),
+    /// Put [`View::selected_text`] on the clipboard.
+    Copy,
     /// Open a web page. Its address has been checked.
     Open(String),
 }
@@ -180,9 +180,8 @@ impl View {
             Meaning::Host => return false,
             Meaning::Scroll(screens) => self.scroll(screens * self.screen.rows().len() as i64),
             Meaning::Copy => {
-                let text = self.selected_text();
-                if !text.is_empty() {
-                    self.effects.push_back(Effect::Copy(text));
+                if self.selected().is_some() {
+                    self.effects.push_back(Effect::Copy);
                 }
             }
             Meaning::SelectAll => self.select(Selection::all(&self.screen)),
@@ -348,10 +347,6 @@ impl View {
     /// A press alone selects nothing yet.
     fn selected(&self) -> Option<Selection> {
         self.selection.map(|(selection, _)| selection).filter(|selection| !self.gestures.selecting() || selection.mark != selection.cursor)
-    }
-
-    pub fn select_all(&mut self) {
-        self.select(Selection::all(&self.screen));
     }
 
     pub fn selected_text(&self) -> String {

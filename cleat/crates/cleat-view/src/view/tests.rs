@@ -193,7 +193,8 @@ fn selecting_copies_lines_as_they_were_written() {
     assert_eq!(view.selected_text(), "xt \n漢 ");
     drag(&mut view, at(0, 0), at(0, 0), NONE);
     assert_eq!((view.selected_text(), view.overlay()), (String::new(), vec![]));
-    view.select_all();
+    view.mac = true;
+    assert!(view.key_down(key("a", Modifiers::SUPER)));
     assert_eq!(view.selected_text(), "wrapped text\n漢字 end");
     assert_eq!(effects(&mut view), []);
 }
@@ -215,7 +216,7 @@ fn a_selection_lasts_until_its_text_changes_or_someone_types() {
     assert_eq!(view.selected_text(), "");
     select(&mut view);
     assert!(view.key_down(key("C", Modifiers::CTRL | Modifiers::SHIFT)));
-    assert_eq!(effects(&mut view).last(), Some(&Effect::Copy("twx".into())));
+    assert_eq!(effects(&mut view).last(), Some(&Effect::Copy));
 }
 
 #[test]

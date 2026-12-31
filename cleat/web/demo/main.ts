@@ -4,10 +4,12 @@
 //   &count=16        how many, for "many"
 //   &of=busy         which, for "many"
 //   &at=end          the last frame at once
+//   &bench           the milliseconds of a frame in which all of "many" change
 //   &fit             the whole of a large grid
 //   &size=15         the font's size
 
 import { loadCleatTerminal, TerminalWidget, type TerminalOptions } from "../src/index";
+import { bench } from "./bench";
 import { load, names, type Chunk } from "./recordings";
 
 const query = new URLSearchParams(location.search);
@@ -37,21 +39,13 @@ function terminal(label: string, more: TerminalOptions = {}): TerminalWidget {
   return widget;
 }
 
-/** Plays a recording over and over, as it was recorded. */
+/** Plays a recording once, as it was recorded. */
 function play(widget: TerminalWidget, chunks: Chunk[]) {
+  const started = performance.now();
   let next = 0;
-  let started = performance.now();
   const step = () => {
     while (next < chunks.length && chunks[next]!.at <= performance.now() - started) widget.receive(chunks[next++]!.bytes);
-    if (next < chunks.length) {
-      setTimeout(step, chunks[next]!.at - (performance.now() - started));
-    } else if (chunks.length > 1) {
-      setTimeout(() => {
-        next = 0;
-        started = performance.now();
-        step();
-      }, 1500);
-    }
+    if (next < chunks.length) setTimeout(step, chunks[next]!.at - (performance.now() - started));
   };
   step();
 }
@@ -67,6 +61,7 @@ const widgets = await Promise.all(
   shown.map(async (name) => {
     const widget = terminal(name);
     const chunks = await load(name);
+    if (query.has("bench")) return widget;
     if (query.get("at") === "end") for (const { bytes } of chunks) widget.receive(bytes);
     else play(widget, chunks);
     return widget;
@@ -74,3 +69,7 @@ const widgets = await Promise.all(
 );
 
 window.demo = { load, terminal, widgets };
+if (query.has("bench")) {
+  main.style.setProperty("--height", `${Math.floor(main.clientHeight / Math.ceil(widgets.length / Math.ceil(Math.sqrt(widgets.length)))) - 8}px`);
+  said.textContent = JSON.stringify(await bench(widgets, await load(of)));
+}

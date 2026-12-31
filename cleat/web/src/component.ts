@@ -34,7 +34,7 @@ const FONT: Font = {
   lineHeight: 1.2,
 };
 
-/** How long the text for a screen reader may lag, so that a busy program costs little. */
+/** How long the text for a screen reader may lag: a busy program would change the page's elements in every frame. */
 const READ_MS = 200;
 
 const MAC = /^(Mac|iP)/.test(navigator.platform);
@@ -124,7 +124,7 @@ export class TerminalWidget {
 
   /**
    * Has `act` do something to the wasm side's terminal, then draws it and
-   * calls the host as needed. A host with its own module gives it frames so.
+   * calls the host as needed.
    */
   update(act: (terminal: Terminal) => void) {
     act(this.terminal);
