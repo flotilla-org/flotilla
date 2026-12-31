@@ -16,6 +16,8 @@ use chrono::Utc;
 use flotilla_admission::reconcilers::standing::StandingSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
 use flotilla_provisioning::engine::controller::Runner;
+use flotilla_provisioning::environment_orphans::EnvironmentOrphanSweep;
+use flotilla_resources::environment_records::EnvironmentRecords;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::lifecycle_reads::RecordChange;
 
@@ -34,7 +36,7 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     attentions::Attentions,
     crew_changes::{self, CrewChange},
-    Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project,
+    relaunches, Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project,
     ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::load_metrics::{attributed, caller, inherit};
@@ -1057,6 +1059,23 @@ where
     }
 }
 
+/// The environments `messages` name, and none for each gap in them.
+pub(super) fn environments_told(
+    messages: impl IntoIterator<Item = broadcast::Receiver<flotilla_protocol::EnvironmentId>>,
+) -> BoxStream<'static, Option<String>> {
+    let named = messages.into_iter().map(|messages| {
+        futures::stream::unfold(messages, |mut messages| async move {
+            match messages.recv().await {
+                Ok(environment) => Some((Some(environment.to_string()), messages)),
+                Err(broadcast::error::RecvError::Lagged(_)) => Some((None, messages)),
+                Err(broadcast::error::RecvError::Closed) => None,
+            }
+        })
+        .boxed()
+    });
+    futures::stream::select_all(named).boxed()
+}
+
 /// Projects the host descriptions on each change of a Host record, or of the environments this host
 /// describes itself with, as [`pass_on_changes`] does. The watch ends only with its store; one it
 /// cannot make stops it, with the reason.
@@ -1361,59 +1380,111 @@ pub(super) fn spawn_provisioned_environment_reconciliation_task(
     }))
 }
 
+/// Reclaims what this host's providers run for no live environment: looked for at the start and as a
+/// provider is found, as an environment ends and once more a grace later, for what was made late,
+/// and as a found one's grace ends. A failed look is tried again on [`LOCAL_RETRY_BACKOFF`].
 pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
-    use flotilla_provisioning::environment_orphans::{EnvironmentOrphanSweep, ORPHAN_SWEEP_INTERVAL};
+    use flotilla_provisioning::environment_orphans::ORPHAN_GRACE;
 
     // Called only after StartupRestoration has completed. A retry of restoration
     // creates new sweeps, so neither startup nor daemon restarts inherit grace.
-    // Each provider has its own, over its own inventory: one that cannot answer
-    // stops no other's. Host adoption makes nothing to leave behind.
-    let sweeps = Arc::new(Mutex::new(Vec::<(SweptProvider, Mutex<EnvironmentOrphanSweep>)>::new()));
-    spawn_periodic_task("environment orphan sweep", ORPHAN_SWEEP_INTERVAL, PeriodicTaskStart::AfterInterval, move || {
-        let state = Arc::clone(&state);
-        let sweeps = Arc::clone(&sweeps);
-        async move {
-            let mut sweeps = sweeps.lock().await;
-            // A provider found since the last sweep has its own from now.
-            for (_, provider) in state.current_local_registry().environment_providers.iter() {
-                let swept = sweeps.iter().any(|(swept, _)| Arc::ptr_eq(&swept.provider, provider));
-                if swept || provider.legacy_input() == Some(EnvironmentInput::HostDirect) {
-                    continue;
-                }
-                let mut sweep = EnvironmentOrphanSweep::default();
-                sweep.mark_ready();
-                let runtime = DockerControllerRuntime { state: Arc::clone(&state) };
-                sweeps.push((SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep)));
+    tokio::spawn(attributed(caller("environment orphan sweep"), async move {
+        let reads = state.daemon.lifecycle_reads();
+        let environments = match reads.environments() {
+            Ok(environments) => environments,
+            Err(error) => {
+                error!(%error, "this host's environments cannot be read; what they leave behind is not reclaimed");
+                return;
             }
-            let reads = state.daemon.lifecycle_reads();
-            let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments, RecordSet::Vessels, RecordSet::Checkouts]);
-            kinds.push(EnvironmentLaunchFacts::CODE);
-            futures::future::join_all(sweeps.iter().map(|(swept, sweep)| async {
-                let result = match reads.environments() {
-                    Ok(environments) => {
-                        let ships_logs = state.session_log_stores.get().is_some_and(|stores| !stores.is_empty());
-                        // A log this host ships no copy of goes with its vessel, as at any teardown.
-                        let logs_saved =
-                            |environment: &str| !ships_logs || state.session_logs.get().is_some_and(|logs| logs.saved(environment));
-                        let replaced = |environment: &str| {
-                            Ok(logs_saved(environment) && flotilla_resources::relaunches::replaced(reads.as_ref(), environment)?)
+        };
+        let here = state.daemon.decided_store().home().to_owned();
+        let mut providers = state.host_changes();
+        let mut changes = environments.changes();
+        let mut sweeps = OrphanSweeps::default();
+        let (mut failures, mut late) = (0, None);
+        loop {
+            sweeps.hear(&state);
+            let swept = sweeps.pass(&state, environments).instrument(tracing::info_span!("periodic", task = "environment orphan sweep"));
+            failures = if swept.await { 0 } else { failures + 1 };
+            let retry = (failures > 0).then(|| tokio::time::Instant::now() + LOCAL_RETRY_BACKOFF.delay(failures));
+            loop {
+                let due = retry.or_else(|| sweeps.due()).into_iter().chain(late).min();
+                tokio::select! {
+                    Some(()) = providers.next() => break,
+                    change = changes.recv() => {
+                        let ended = match change {
+                            Ok(RecordChange::Changed { name, home }) => home == here && match environments.standing(&name) {
+                                Ok(held) => held.is_none_or(|(reading, _)| reading.ended()) || sweeps.waits_on(&name),
+                                Err(_) => true,
+                            },
+                            Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+                            Err(broadcast::error::RecvError::Closed) => return,
                         };
-                        sweep.lock().await.sweep(environments, &*swept.provider, swept, &replaced, tokio::time::Instant::now()).await
+                        if ended {
+                            late = Some(tokio::time::Instant::now() + ORPHAN_GRACE);
+                            break;
+                        }
                     }
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = result {
-                    let provider = swept.provider.kind().implementation;
-                    if refused_by(reads.as_ref(), &kinds, &error).is_some() {
-                        debug!(%error, %provider, "orphan environments are not swept while one's records do not read");
-                        return;
+                    () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                        late = late.filter(|late| *late > tokio::time::Instant::now());
+                        break;
                     }
-                    warn!(%error, %provider, host = %state.local_host_ref, "orphan environment sweep failed; will retry");
                 }
-            }))
-            .await;
+            }
         }
-    })
+    }))
+}
+
+/// The orphan sweep of each provider here, over its own inventory: one that cannot answer stops no
+/// other's. Host adoption makes nothing to leave behind.
+#[derive(Default)]
+struct OrphanSweeps(Vec<(SweptProvider, Mutex<EnvironmentOrphanSweep>)>);
+
+impl OrphanSweeps {
+    /// Gives each provider found since the last pass a sweep.
+    fn hear(&mut self, state: &Arc<ControllerRuntimeState>) {
+        for (_, provider) in state.current_local_registry().environment_providers.iter() {
+            let swept = self.0.iter().any(|(swept, _)| Arc::ptr_eq(&swept.provider, provider));
+            if swept || provider.legacy_input() == Some(EnvironmentInput::HostDirect) {
+                continue;
+            }
+            let mut sweep = EnvironmentOrphanSweep::default();
+            sweep.mark_ready();
+            let runtime = DockerControllerRuntime { state: Arc::clone(state) };
+            self.0.push((SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep)));
+        }
+    }
+
+    fn due(&mut self) -> Option<tokio::time::Instant> {
+        self.0.iter_mut().filter_map(|(_, sweep)| sweep.get_mut().due()).min()
+    }
+
+    fn waits_on(&mut self, environment: &str) -> bool {
+        self.0.iter_mut().any(|(_, sweep)| sweep.get_mut().waits_on(environment))
+    }
+
+    /// Sweeps each provider once; false where one is to be tried again.
+    async fn pass(&self, state: &ControllerRuntimeState, environments: &dyn EnvironmentRecords) -> bool {
+        let reads = state.daemon.lifecycle_reads();
+        let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments, RecordSet::Vessels, RecordSet::Checkouts]);
+        kinds.push(EnvironmentLaunchFacts::CODE);
+        let ships_logs = state.session_log_stores.get().is_some_and(|stores| !stores.is_empty());
+        // A log this host ships no copy of goes with its vessel, as at any teardown.
+        let logs_saved = |environment: &str| !ships_logs || state.session_logs.get().is_some_and(|logs| logs.saved(environment));
+        let replaced = |environment: &str| Ok(logs_saved(environment) && relaunches::replaced(reads.as_ref(), environment)?);
+        let swept = futures::future::join_all(self.0.iter().map(|(swept, sweep)| async {
+            let Err(error) = sweep.lock().await.sweep(environments, &*swept.provider, swept, &replaced, tokio::time::Instant::now()).await else {
+                return true;
+            };
+            let provider = swept.provider.kind().implementation;
+            match refused_by(reads.as_ref(), &kinds, &error) {
+                Some(_) => debug!(%error, %provider, "orphan environments are not swept while one's records do not read"),
+                None => warn!(%error, %provider, host = %state.local_host_ref, "orphan environment sweep failed; will retry"),
+            }
+            false
+        }));
+        swept.await.into_iter().all(|swept| swept)
+    }
 }
 
 /// `R`'s changes as wakes each carrying `value`.

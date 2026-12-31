@@ -105,9 +105,9 @@ use self::tasks::{
     run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
     spawn_environment_orphan_sweep_task, spawn_fleet_hosts_task, spawn_heartbeat_task_with_credentials,
     spawn_host_description_projection_task, spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller,
-    spawn_periodic_task, spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
+    spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
     spawn_standing_convoys_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep,
-    PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
+    MANIFEST_RECONCILE_INTERVAL,
 };
 use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
@@ -1112,19 +1112,19 @@ fn spawn_controller_loops(
     // #3964: each access's delivery status, removed with its place or convoy.
     controllers.extend(spawn_access_delivery_controller(&state));
     let sweeping = Arc::clone(&state);
-    controllers.push(spawn_periodic_task(
-        "requester orphan sweep",
-        access_layer::status::REQUESTER_ORPHAN_SWEEP_INTERVAL,
-        PeriodicTaskStart::AfterInterval,
-        move || {
+    // An access's release removes its requester state, and is tried until it does, but only on an
+    // SSH host that is taken up: what a host held then is looked for as it is taken up, and at the
+    // start.
+    controllers.push(tokio::spawn(attributed(caller("requester orphan sweep"), async move {
+        tasks::pass_on_changes("requester orphan sweep", sweeping.ssh_host.changes(), || {
             let state = Arc::clone(&sweeping);
             async move {
-                for error in access_layer::status::sweep_requester_orphans(&state).await {
-                    warn!(%error, "requester orphan sweep failed; will retry");
-                }
+                let errors = access_layer::status::sweep_requester_orphans(&state).await;
+                errors.is_empty().then_some(()).ok_or_else(|| errors.join("; "))
             }
-        },
-    ));
+        })
+        .await;
+    })));
     controllers
 }
 
@@ -1432,7 +1432,7 @@ fn spawn_terminal_controller(
         reads::StoreReads,
         terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalFollower},
     };
-    use flotilla_provisioning::terminal_orphans::{sweep_terminal_orphans, TERMINAL_ORPHAN_SWEEP_INTERVAL};
+    use flotilla_provisioning::terminal_orphans::reclaim_terminal_orphans;
     use flotilla_resources::unreadable::refused_by;
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
@@ -1472,25 +1472,17 @@ fn spawn_terminal_controller(
                 caller("terminal adoption waits"),
                 retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, arrivals, rechecks),
             )));
-            let (orphans, orphan_records) = (Arc::clone(&provider), Arc::clone(&records));
             let reads = state.daemon.lifecycle_reads();
-            tasks.push(spawn_periodic_task(
-                "terminal orphan sweep",
-                TERMINAL_ORPHAN_SWEEP_INTERVAL,
-                PeriodicTaskStart::AfterInterval,
-                move || {
-                    let (provider, records, reads) = (Arc::clone(&orphans), Arc::clone(&orphan_records), Arc::clone(&reads));
-                    async move {
-                        for error in sweep_terminal_orphans(&*records, &provider).await {
-                            if refused_by(reads.as_ref(), &records.codes(), &error).is_some() {
-                                debug!(%error, "terminal orphans are not swept while a launch does not read");
-                                continue;
-                            }
-                            warn!(%error, "terminal orphan sweep failed; will retry");
-                        }
-                    }
-                },
-            ));
+            let codes = records.codes();
+            let failed = move |error: &str| match refused_by(reads.as_ref(), &codes, error) {
+                Some(_) => debug!(%error, "terminal orphans are not swept while a launch does not read"),
+                None => warn!(%error, "terminal orphan sweep failed; will retry"),
+            };
+            let taken_up = tasks::environments_told([state.environments_taken_up.subscribe(), state.agents_returned.subscribe()]);
+            tasks.push(tokio::spawn(attributed(
+                caller("terminal orphan sweep"),
+                reclaim_terminal_orphans(Arc::clone(&records), Arc::clone(&provider), taken_up, failed),
+            )));
             let follower = TerminalFollower::new(Arc::clone(&provider), records, backings).with_progress(state.daemon.crew_progress());
             let following = terminal_following::follow_terminals(provider, Arc::new(follower));
             tasks.push(tokio::spawn(attributed(caller("terminal following"), following)));
