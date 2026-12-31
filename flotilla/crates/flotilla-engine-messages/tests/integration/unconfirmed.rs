@@ -22,7 +22,7 @@ use flotilla_resources::{
 use flotilla_schema::{Ref, Timestamp};
 use flotilla_state_machines::{
     machines::{
-        agent_session::AgentSessionRequest,
+        agent_session::{AgentSessionRequest, EndReason},
         message::{DropReason, Message, MessageBody, MessageState},
     },
     Resource,
@@ -383,6 +383,9 @@ async fn an_ended_convoys_message_is_withdrawn_whatever_its_crew_is_called() {
         let mut crew = Crew::of("operator").await;
         let record = crew.send(OWNER).await;
         crew.home.convoys.path().abandon(&crew.home.convoy(&crew.convoy).launch, "abandoned").await.expect("abandon");
+        for session in SESSIONS {
+            crew.primitives.sessions().end(session, EndReason::Lost, Timestamp(2)).expect("ended");
+        }
         crew.open();
         let mut messages = Default::default();
         let swept = stopping(sweep(&crew.primitives, NAMESPACE, &mut messages), Some(stops)).await;
