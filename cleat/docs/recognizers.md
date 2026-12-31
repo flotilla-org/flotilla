@@ -166,7 +166,7 @@ through `ActivityEvent::RolesChanged` and `ProgramStatusChanged`, including role
 removal as an empty list. HTTP `/connect` clients opt in with
 `{"recognizer_roles":true}` (protocol 15). Existing status-only subscribers
 retain protocol 14 and the unchanged status payload. `{"observations":true}`
-(protocol 17) asks for one `ObservationEvent::Observed` per session instead, sent
+(which has no protocol number of its own) asks for one `ObservationEvent::Observed` per session instead, sent
 whole on every change: activity, program status, the recognizer's id, revision,
 error and roles, and when the screen last changed other than in rows marked as
 animation, the composer or the status. `ObservationEvent::Exited` carries the exit
