@@ -552,11 +552,12 @@ uishell_joining_stop(void)
 internal void
 uishell_joining_poll(void)
 {
-  if(!uishell_joining.handle || !wheelhouse_joining_poll(uishell_joining.handle)) { return; }
+  if(!uishell_joining.handle) { return; }
+  B32 came = wheelhouse_joining_poll(uishell_joining.handle);
   WheelhouseText door = {0};
   while(wheelhouse_joining_take_door(uishell_joining.handle, &door))
   { uishell_subscription_ensure(str8_lit("flotilla"), uishell_sidebar_string(door)); }
-  rd_request_frame();
+  if(came) { rd_request_frame(); }
 }
 
 internal void

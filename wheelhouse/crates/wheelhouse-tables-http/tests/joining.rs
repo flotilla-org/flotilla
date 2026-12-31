@@ -188,7 +188,7 @@ impl Person {
 fn open(runtime: &Path, file: &Path) -> (Joining, Receiver<()>) {
     let (wake, woken) = channel();
     let wake = std::sync::Mutex::new(wake);
-    let wake = Box::new(move || drop(wake.lock().unwrap().send(())));
+    let wake = Box::new(move || wake.lock().unwrap().send(()).unwrap_or_default());
     (Joining::new(runtime.to_owned(), file.to_owned(), wake), woken)
 }
 
@@ -247,7 +247,7 @@ fn a_fleet_is_joined_once_both_people_say_the_numbers_match() {
     grace.restart();
     assert!(grace.joining.joins().is_empty());
 
-    let idle = allocations(|| (0..1000).for_each(|_| drop(ada.joining.poll())));
+    let idle = allocations(|| assert!((0..1000).all(|_| !ada.joining.poll())));
     println!("1000 idle frames: {idle} allocations");
     assert_eq!(idle, 0);
 }
