@@ -686,7 +686,7 @@ impl ConvoyReconciler {
             // Noted before the messages are read, so one written after the read wakes the convoy.
             let on_messages = |lands| engine.memory().update(convoy.name(), |notes| notes.lands_on_messages = lands);
             on_messages(true);
-            self.read_uncovered(&engine, convoy, &mut evidence).await?;
+            self.read_uncovered(engine, convoy, &mut evidence).await?;
             evidence.checkouts = checkouts.values().map(|checkout| checkout.name.clone()).collect();
             evidence.change_requests = change_request_names;
             match engine.deliver(&convoy.launch, disposition, &evidence).await {
