@@ -363,6 +363,9 @@ struct Ends {
     running: BTreeSet<String>,
     /// The launches that stopped with lines the stores may not hold.
     unclosed: BTreeSet<String>,
+    /// Each environment a crew's log ended in, and whether a store holds every line seen of each
+    /// log that did. Kept until its backing is destroyed.
+    saved: BTreeMap<String, bool>,
 }
 
 /// What the stores hold of a stopped launch's log.
@@ -445,6 +448,27 @@ impl Shipments {
         self.ends().unclosed.remove(launch);
     }
 
+    /// Whether every line seen of the crews' logs in `environment` is known to be in a store. False
+    /// while one is still shipped or being closed, and where none is known of.
+    pub(super) fn saved(&self, environment: &str) -> bool {
+        let Ok(streams) = self.streams.try_lock() else { return false };
+        if streams.shipped.values().any(|shipped| shipped.environment == environment) {
+            return false;
+        }
+        drop(streams);
+        let closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
+        if closing.iter().any(|(closing, close)| closing.environment == environment && close.has_changed().is_ok()) {
+            return false;
+        }
+        drop(closing);
+        self.ends().saved.get(environment).copied().unwrap_or(false)
+    }
+
+    /// `environment`'s backing is destroyed: whether its logs were saved is not asked again.
+    pub(super) fn destroyed(&self, environment: &str) {
+        self.ends().saved.remove(environment);
+    }
+
     #[cfg(test)]
     pub(super) fn never_closes(&self, launch: &str) {
         self.ends().unclosed.insert(launch.to_owned());
@@ -508,12 +532,17 @@ impl Shipments {
                 close_each(&name, left).await;
                 let ends = !last.is_empty();
                 let standing: Vec<_> = last.iter().map(Shipping::progress).collect();
-                if close_each(&name, last).await > 0 || !ends {
+                let closed = close_each(&name, last).await > 0;
+                let standing: Vec<Progress> = standing.iter().map(|progress| progress.borrow().clone()).collect();
+                let behind = standing.iter().all(|progress| progress.unshipped > 0);
+                if ends {
+                    *shipments.ends().saved.entry(environment.clone()).or_insert(true) &= closed || !behind;
+                }
+                if closed || !ends {
                     return;
                 }
                 shipments.ends().unclosed.insert(name.clone());
                 // No store closed it: cut short where none could read the transcript.
-                let standing: Vec<Progress> = standing.iter().map(|progress| progress.borrow().clone()).collect();
                 let unread = |progress: &Progress| progress.failure.as_ref().is_some_and(|failure| failure.at == FailedAt::Transcript);
                 if let Some(ending) = ending_of.filter(|_| standing.iter().all(unread)) {
                     let cut = ending.cut.clone();
@@ -521,7 +550,7 @@ impl Shipments {
                     let _ = cut.send(Cut {
                         ending,
                         environment,
-                        behind: standing.iter().all(|progress| progress.unshipped > 0),
+                        behind,
                         saved: match standing.iter().any(|progress| progress.bytes > 0) {
                             true => Saved::Start(standing.iter().filter_map(|progress| progress.flushed_at).max().map(Into::into)),
                             false => Saved::Nothing,
@@ -836,9 +865,11 @@ impl Shippers {
             // Closed by its vessel's teardown, or still open in no store.
             let unopened = self.unopened.keys().filter(|name| !streams.closed.contains(*name) && !streams.shipped.contains_key(*name));
             let unopened: Vec<String> = unopened.filter(|name| !running.iter().any(|launch| &launch.name == *name)).cloned().collect();
+            let unsaved: Vec<_> = unopened.iter().map(|name| (self.unopened[name].1.environment.clone(), false)).collect();
             streams.closed.retain(|name| running.iter().any(|launch| &launch.name == name));
             let mut ends = self.shipments.ends();
             ends.unclosed.extend(unopened);
+            ends.saved.extend(unsaved);
             ends.running = running.iter().map(|launch| launch.name.clone()).collect();
         }
         self.shipments.ended.send_replace(());

@@ -288,10 +288,11 @@ ID. Failed inventory or store reads reset the grace period. Existing records,
 including quarantined records, prevent reclamation.
 
 A vessel its provider stopped is replaced, and its container is reclaimed at the
-next pass once the replacement runs, if its crew worked in its host's checkouts.
-One that held a checkout of its own is left for the 10 minutes, since its work
-cannot be saved while it is stopped: start the container by hand in that time to
-recover unpushed work. When a vessel's provider says it has stopped or gone, the
+next pass once the replacement runs, if its crew worked in its host's checkouts
+and any session-log store the host ships to has their conversation. One that held
+a checkout of its own, or conversation lines no store is known to have, is left
+for the 10 minutes, since neither can be saved while it is stopped: start the
+container by hand in that time to recover them. When a vessel's provider says it has stopped or gone, the
 checkouts made in it end with it; a vessel that only does not answer keeps its
 checkouts, and its convoy's teardown waits for it.
 

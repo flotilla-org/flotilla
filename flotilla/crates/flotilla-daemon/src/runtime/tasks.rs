@@ -1363,7 +1363,13 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
             futures::future::join_all(sweeps.iter().map(|(swept, sweep)| async {
                 let result = match reads.environments() {
                     Ok(environments) => {
-                        let replaced = |environment: &str| flotilla_resources::relaunches::replaced(reads.as_ref(), environment);
+                        let ships_logs = state.session_log_stores.get().is_some_and(|stores| !stores.is_empty());
+                        // A log this host ships no copy of goes with its vessel, as at any teardown.
+                        let logs_saved =
+                            |environment: &str| !ships_logs || state.session_logs.get().is_some_and(|logs| logs.saved(environment));
+                        let replaced = |environment: &str| {
+                            Ok(logs_saved(environment) && flotilla_resources::relaunches::replaced(reads.as_ref(), environment)?)
+                        };
                         sweep.lock().await.sweep(environments, &*swept.provider, swept, &replaced, tokio::time::Instant::now()).await
                     }
                     Err(error) => Err(error),

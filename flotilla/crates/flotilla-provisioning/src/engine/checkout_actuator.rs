@@ -861,7 +861,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         }
         let gone = self.reads.read(|read| gone_with_environment(read, request));
         if gone.map_err(|error| transient_cause(format!("read environment {environment}: {error}")))? {
-            tracing::info!(target: "flotilla::checkout", event = "CheckoutGone", home = %self.home, %environment, path = %request.path, "checkout released with its environment, which is gone");
+            tracing::warn!(target: "flotilla::checkout", event = "CheckoutGone", home = %self.home, %environment, path = %request.path, "checkout released with its environment, which has ended; work in it that was not pushed is not saved");
             return Ok(());
         }
         // Asked even when its path is gone: a removal that failed partway leaves its tree set

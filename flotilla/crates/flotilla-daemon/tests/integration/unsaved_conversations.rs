@@ -264,6 +264,34 @@ async fn a_link_that_drops_leaves_what_is_told_of_a_store_as_it_is() {
     assert_eq!(told(&daemon).await, once, "it is still told");
 }
 
+// Behaviour: a stopped vessel whose replacement runs is removed at once where a store has its crew's
+// conversation, and is left for its grace where none took it, which is then in that vessel alone.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_vessel_that_alone_holds_its_crews_conversation_is_left_for_its_grace() {
+    for refusing in [false, true] {
+        let store = Arc::new(Store { held: InMemory::new(), refusing: AtomicBool::new(refusing) });
+        let logs = Arc::clone(&store) as Arc<dyn ObjectStore>;
+        let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_logs_in(logs).start().await;
+        let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        let rests = |row: &Row| text(row, "convoy") == convoy && text(row, "activity") == "Idle" && !text(row, "thread_id").is_empty();
+        daemon.wait_row("the crew at rest", "agent_session", "", rests).await;
+        if !refusing {
+            shipped(&daemon, &convoy).await;
+        }
+        let left = environment_of(&daemon, &convoy).await;
+        assert!(daemon.vendor().stop(&left));
+        let next = |row: &Row| {
+            let name = text(row, "resource.name");
+            text(row, "state") == "Realised" && name != left && !name.starts_with("host-direct-")
+        };
+        daemon.wait_row("its replacement", "environment", "", next).await;
+        tokio::time::sleep(3 * MINUTE).await;
+        assert_eq!(daemon.counts().environments_destroyed, u64::from(!refusing), "refusing {refusing}");
+        tokio::time::sleep(12 * MINUTE).await;
+        assert_eq!(daemon.counts().environments_destroyed, 1, "refusing {refusing}");
+    }
+}
+
 // Behaviour (#5668): a vessel lost while its crew rests, its conversation saved to the end, lost
 // nothing of it: no one is told anything of conversations.
 #[tokio::test(start_paused = true)]

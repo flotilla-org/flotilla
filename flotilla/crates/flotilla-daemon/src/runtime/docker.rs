@@ -74,6 +74,9 @@ impl DockerControllerRuntime {
                 None => self.provider_for_environment(environment_ref).await?.destroy(container_id).await?,
             },
         }
+        if let Some(logs) = self.state.session_logs.get() {
+            logs.destroyed(environment_ref);
+        }
         // Recovery addresses Docker by full immutable ID, while adopted handles
         // may still be indexed by container name. Retire all cached handles for
         // the Environment after destruction succeeds. Capture is best effort: a

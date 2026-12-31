@@ -190,8 +190,7 @@ fn requested(launch: &VesselRecord) -> (DateTime<Utc>, u64, String) {
 }
 
 /// Whether this home's environment `environment` ended, a later launch of its work runs in its place,
-/// and no checkout was ever made in it: nothing in it is still its crew's. One that held a checkout
-/// may hold work no one else does.
+/// and no checkout was ever made in it. One that held a checkout may hold work no one else does.
 pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, String> {
     let Some(ended) = reads.environments()?.get(environment, None)?.filter(|environment| environment.reading.ended()) else {
         return Ok(false);
