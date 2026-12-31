@@ -273,7 +273,7 @@ uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   // forced on, it became the window's default navigation root, built as it
   // is before the workspace's panels, and ate every View's arrow keys.
   UI_Focus(UI_FocusKind_Null) UI_Rect(row)
-  { root = ui_build_box_from_string(UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav|(rd_panels_on_ground() || arranging ? 0 : UI_BoxFlag_DrawSideTop), str8_lit("###sidebar_footer")); }
+  { root = ui_build_box_from_string(UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav, str8_lit("###sidebar_footer")); }
   UI_Parent(root)
   {
     F32 pad = l->space_xs, y0 = arranging ? dim.y - l->control_h - l->space_xs : floor_f32((dim.y - l->control_h)/2);

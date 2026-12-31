@@ -16,6 +16,13 @@ public float4 linear_from_srgb(float4 v)
   return float4(linear_from_srgb(v.x), linear_from_srgb(v.y), linear_from_srgb(v.z), v.w);
 }
 
+public float3 srgb_from_linear(float3 v)
+{
+  return float3(v.x < 0.0031308 ? v.x*12.92 : 1.055*pow(v.x, 1.0/2.4) - 0.055,
+                v.y < 0.0031308 ? v.y*12.92 : 1.055*pow(v.y, 1.0/2.4) - 0.055,
+                v.z < 0.0031308 ? v.z*12.92 : 1.055*pow(v.z, 1.0/2.4) - 0.055);
+}
+
 // Clip space from a position in the pass's points, y down.
 public float4 ndc_from_points(float2 p, float2 viewport_size)
 {

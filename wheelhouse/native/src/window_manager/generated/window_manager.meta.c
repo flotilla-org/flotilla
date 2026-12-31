@@ -32,7 +32,7 @@ internal B32 wm_window_frame_pending(WM_Window window) { return wm_backend->wind
 internal WM_Window wm_window_popup_open(WM_Window owner, U32 layer) { return wm_backend->window_popup_open(owner, layer); }
 internal B32 wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust) { return wm_backend->window_popup_place(popup, shown, rect, anchor, adjust); }
 internal Rng2F32 wm_window_popup_rect(WM_Window popup) { return wm_backend->window_popup_rect(popup); }
-internal B32 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity) { return wm_backend->window_popup_blur(popup, rect, radius, opacity); }
+internal B32 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity, B32 dark) { return wm_backend->window_popup_blur(popup, rect, radius, opacity, dark); }
 internal B32 wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count) { return wm_backend->window_popup_input(popup, rects, count); }
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner) { return wm_backend->window_popup_bounds(owner); }
 internal void wm_window_open_text_menu(WM_Window window, WM_Menu *menu, Vec2F32 pos) { return wm_backend->window_open_text_menu(window, menu, pos); }

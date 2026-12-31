@@ -189,7 +189,7 @@ WM_HookTable:
   {window_popup_open                            `WM_Window` `WM_Window owner, U32 layer` `owner, layer`}
   {window_popup_place                           `B32` `WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust` `popup, shown, rect, anchor, adjust`}
   {window_popup_rect                            `Rng2F32` `WM_Window popup` `popup`}
-  {window_popup_blur                            `B32` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
+  {window_popup_blur                            `B32` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity, B32 dark` `popup, rect, radius, opacity, dark`}
   {window_popup_input                           `B32` `WM_Window popup, Rng2F32 *rects, U64 count` `popup, rects, count`}
   {window_popup_bounds                          `Rng2F32` `WM_Window owner` `owner`}
   {window_open_text_menu                        `void` `WM_Window window, WM_Menu *menu, Vec2F32 pos` `window, menu, pos`}

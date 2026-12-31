@@ -1515,7 +1515,7 @@ wm_window_popup_rect(WM_Window popup_handle)
 }
 
 internal B32
-wm_window_popup_blur(WM_Window popup_handle, Rng2F32 rect, F32 radius, F32 opacity)
+wm_window_popup_blur(WM_Window popup_handle, Rng2F32 rect, F32 radius, F32 opacity, B32 dark)
 {
   MAC_WM_Window *popup = mac_wm_window_from_handle(popup_handle);
   if(popup == 0 || popup->owner == 0) { return 0; }
@@ -1527,6 +1527,10 @@ wm_window_popup_blur(WM_Window popup_handle, Rng2F32 rect, F32 radius, F32 opaci
     popup->popup_blur_radius = radius;
     mac_wm_popup_apply_blur(popup);
   }
+  // The system's blur is tinted for its own dark or light mode, which the
+  // theme needn't share.
+  NSAppearanceName mode = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+  if(![[[popup->popup_blur appearance] name] isEqualToString:mode]) { [popup->popup_blur setAppearance:[NSAppearance appearanceNamed:mode]]; }
   if([popup->popup_blur alphaValue] != opacity) { [popup->popup_blur setAlphaValue:opacity]; }
   return 1;
 }
