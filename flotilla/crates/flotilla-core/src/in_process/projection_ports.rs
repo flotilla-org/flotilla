@@ -42,14 +42,14 @@ pub(super) struct ProjectionEnvironmentSummaries<'a> {
 
 impl ProjectionEnvironmentSummaries<'_> {
     fn recorded_status(&self, environment: &EnvironmentId) -> EnvironmentStatus {
-        let record = self.lifecycles.environments().and_then(|environments| environments.get(environment.as_str(), None));
-        let record = match record {
-            Ok(Some(record)) => record,
+        let standing = self.lifecycles.environments().and_then(|environments| environments.standing(environment.as_str()));
+        let (reading, power) = match standing {
+            Ok(Some(standing)) => standing,
             Ok(None) => return EnvironmentStatus::Unknown("this host holds no record of it".into()),
             Err(error) => return EnvironmentStatus::Unknown(error),
         };
-        match record.reading {
-            LifecycleReading::Ready { .. } if record.power.is_some_and(|power| power.state == VesselPowerState::Suspended) => {
+        match reading {
+            LifecycleReading::Ready { .. } if power.is_some_and(|power| power.state == VesselPowerState::Suspended) => {
                 EnvironmentStatus::Stopped
             }
             LifecycleReading::Ready { .. } => EnvironmentStatus::Running,

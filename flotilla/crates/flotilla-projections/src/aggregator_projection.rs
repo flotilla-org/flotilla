@@ -17,7 +17,7 @@ use flotilla_protocol::{
     },
     HostName, IssueRef, QueryCursor, RepositoryKey, ResourceRef,
 };
-use tokio::sync::{broadcast, watch, RwLock, RwLockWriteGuard};
+use tokio::sync::{broadcast, watch, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use uuid::Uuid;
 
 use crate::{
@@ -59,9 +59,14 @@ impl<R> Default for QueryProjection<R> {
 }
 
 impl<R: QueryRow> QueryProjection<R> {
+    /// Every row held, in no order: local rows, then every replica's.
+    pub fn rows(&self) -> impl Iterator<Item = &R> {
+        self.local_rows.values().chain(self.replica_rows.values().flat_map(|rows| rows.values()))
+    }
+
     /// Full fleet-merged result set: local rows ∪ every replica's rows.
     pub fn result_set(&self) -> ResultSet {
-        let rows = self.local_rows.values().chain(self.replica_rows.values().flat_map(|rows| rows.values())).cloned().collect();
+        let rows = self.rows().cloned().collect();
         self.to_result_set(rows)
     }
 
@@ -157,6 +162,11 @@ impl AggregatorProjectionState {
 
     pub async fn write(&self) -> RwLockWriteGuard<'_, QueryProjection<ConvoyRow>> {
         self.convoys.write().await
+    }
+
+    /// The convoy rows as they are now, to read in place.
+    pub async fn convoys(&self) -> RwLockReadGuard<'_, QueryProjection<ConvoyRow>> {
+        self.convoys.read().await
     }
 
     pub async fn result_set(&self) -> ResultSet {

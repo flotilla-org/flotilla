@@ -5,10 +5,9 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_config::ConfigStore;
-use flotilla_protocol::{
+use flotilla_protocol::{FleetHealthResponse, HostListResponse, 
     commands::ExplainedSubjectObservation, EnvironmentId, FleetHostStaleness, FleetListRow, FleetStaleness, HostName, NodeId, Subject,
     SubjectKind,
 };
@@ -586,6 +585,17 @@ mod tests {
             self.home.admit(name, spec, workflow).await
         }
 
+        /// Fleet health over every Host held, as the daemon asks it.
+        async fn fleet_health(
+            &self,
+            host_list: HostListResponse,
+            local: Option<String>,
+            now: DateTime<Utc>,
+        ) -> Result<FleetHealthResponse, String> {
+            let hosts = self.projections().hosts("flotilla").await?;
+            self.projections().fleet_health("flotilla", &hosts, host_list, local, now).await
+        }
+
         fn projections(&self) -> ReadProjections<'_> {
             static UNDECLARED: std::sync::LazyLock<flotilla_resources::capabilities::CapabilityDeclarations> =
                 std::sync::LazyLock::new(Default::default);
@@ -703,8 +713,7 @@ mod tests {
         std::fs::write(fixture.temp.path().join("daemon.toml"), "credentials = \"not a table\"\n").expect("daemon config");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
         let error = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), None, flotilla_resources::clock::now())
+            .fleet_health(host_list, None, flotilla_resources::clock::now())
             .await
             .expect_err("the configuration does not read");
         assert!(error.contains("read daemon config"), "{error}");
@@ -755,8 +764,7 @@ mod tests {
             .expect("host status");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
         let response = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), Some(host_id), flotilla_resources::clock::now())
+            .fleet_health(host_list, Some(host_id), flotilla_resources::clock::now())
             .await
             .expect("fleet health");
         let local = response.hosts.iter().find(|host| host.host == HostName::new("local")).expect("local host");
@@ -950,8 +958,7 @@ mod tests {
 
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
         let health = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), Some("local-id".to_string()), now)
+            .fleet_health(host_list, Some("local-id".to_string()), now)
             .await
             .expect("fleet health");
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote health");
@@ -984,8 +991,7 @@ mod tests {
         assert!(remote.reachable);
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
         let health = fixture
-            .projections()
-            .fleet_health("flotilla", host_list, Vec::new(), Some("local-id".to_string()), now)
+            .fleet_health(host_list, Some("local-id".to_string()), now)
             .await
             .expect("fleet health with mirror");
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote mirror health");

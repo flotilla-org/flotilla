@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{
-    result_set::{ConvoyRow, ResultSet, Rows},
+    result_set::{ConvoyRow, ResultSet, Rows, SurfaceState},
     CanonicalHostId, ChangeStreamStatus, CredentialAttention, CredentialAttentionSeverity, FleetListRow, FleetObservationAgreement,
     FleetStaleness, HostName, NodeId,
 };
@@ -45,20 +45,20 @@ pub async fn is_host_self_report(source: &ReadResourceObject<ResourceHost>, host
         .is_some_and(|host_id| host_id == source.object.metadata.name)
 }
 
-pub struct ReplicatedHostReport {
-    pub host_id: String,
+pub struct ReplicatedHostReport<'a> {
+    pub host_id: &'a str,
     /// When this host's home last completed a change-stream round here; `None` until it has.
     pub followed_at: Option<DateTime<Utc>>,
-    pub status: Option<ResourceHostStatus>,
+    pub status: Option<&'a ResourceHostStatus>,
 }
 
 /// Each peer host's self-report, from the home most recently followed when several name it.
-pub async fn replicated_host_reports(
-    sources: &[ReadResourceObject<ResourceHost>],
+pub async fn replicated_host_reports<'a>(
+    sources: &'a [ReadResourceObject<ResourceHost>],
     host_registry: &HostRegistry,
     streams: &HashMap<NodeId, ChangeStreamStatus>,
-) -> HashMap<HostName, ReplicatedHostReport> {
-    let mut reports = HashMap::<HostName, ReplicatedHostReport>::new();
+) -> HashMap<HostName, ReplicatedHostReport<'a>> {
+    let mut reports = HashMap::<HostName, ReplicatedHostReport<'a>>::new();
     for source in sources {
         let ResourceProvenance::Replica { origin_root, .. } = &source.provenance else { continue };
         if !is_host_self_report(source, host_registry).await {
@@ -67,13 +67,13 @@ pub async fn replicated_host_reports(
         let Some(host) = host_registry.host_name_for_node(origin_root).await else { continue };
         let followed_at = streams.get(origin_root).and_then(|stream| stream.followed_at);
         if reports.get(&host).is_some_and(|existing| {
-            existing.followed_at > followed_at || (existing.followed_at == followed_at && existing.host_id <= source.object.metadata.name)
+            existing.followed_at > followed_at || (existing.followed_at == followed_at && existing.host_id <= source.object.metadata.name.as_str())
         }) {
             continue;
         }
         reports.insert(
             host,
-            ReplicatedHostReport { host_id: source.object.metadata.name.clone(), followed_at, status: source.object.status.clone() },
+            ReplicatedHostReport { host_id: &source.object.metadata.name, followed_at, status: source.object.status.as_ref() },
         );
     }
     reports
@@ -237,6 +237,69 @@ impl FleetService {
         }
     }
 
+    /// The host `session` runs on, `environments` naming each environment's; none while its origin is
+    /// not mapped to one.
+    async fn session_host(
+        &self,
+        session: &CrewSession,
+        environments: &HashMap<String, String>,
+        hosts: &[ReadResourceObject<ResourceHost>],
+        host_registry: &HostRegistry,
+    ) -> Option<HostName> {
+        if let Some(origin) = session.origin().map(NodeId::new) {
+            // The origin may arrive before its host summary. Wait for the mapping instead of exposing a phantom host.
+            let host = host_registry.host_name_for_node(&origin).await;
+            if host.is_none() {
+                debug!(origin = %origin, session = %session.name(), "omitting fleet row until host origin is mapped");
+            }
+            return host;
+        }
+        let Some(host_ref) = environments.get(session.environment()).map(String::as_str) else { return Some(self.host_name.clone()) };
+        let named = canonical_placement_host_ref_from_sources(hosts, host_ref).ok().flatten();
+        Some(match named {
+            Some(target) => self.host_name_for_canonical_ref(&target.reference),
+            None if self.canonical_local_host_id.as_ref().is_some_and(|local| local.as_str() == host_ref) => self.host_name.clone(),
+            None => HostName::new(host_ref),
+        })
+    }
+
+    /// What each host's row of the fleet's health counts of its crews and convoys, read from the
+    /// crew sessions and, in place, the convoys this home's projection holds.
+    pub async fn work_by_host(
+        &self,
+        hosts: &[ReadResourceObject<ResourceHost>],
+        namespace: &str,
+        host_registry: &HostRegistry,
+        lifecycles: &dyn crate::ports::LifecycleReads,
+    ) -> Result<HashMap<HostName, HostWork>, String> {
+        let sessions = crew_sessions::listed(lifecycles)?;
+        let environments = environment_hosts(lifecycles, self.canonical_local_host_id.as_ref(), sessions.iter().map(|session| session.environment()))?;
+        let mut crewed = Vec::with_capacity(sessions.len());
+        for session in &sessions {
+            if let Some(host) = self.session_host(session, &environments, hosts, host_registry).await {
+                crewed.push((host, session.convoy()));
+            }
+        }
+        let convoys = self.aggregator_projection_state.convoys().await;
+        let convoys = || convoys.rows().filter(|row| row.resource.namespace == namespace);
+        let by_name = convoys().map(|row| (row.resource.name.as_str(), row)).collect::<HashMap<_, _>>();
+        let mut work = HashMap::<HostName, HostWork>::new();
+        for (host, convoy) in &crewed {
+            let work = work.entry(host.clone()).or_default();
+            work.crews += 1;
+            let Some(convoy) = convoy else { continue };
+            let row = by_name.get(convoy);
+            let label = row.map(|row| convoy_label(row.address_role.as_deref().unwrap_or(&row.name), row));
+            work.count(convoy, label.unwrap_or_else(|| (*convoy).to_owned()), row.map(|row| row.surface_state).unwrap_or_default());
+        }
+        let crewed = crewed.iter().filter_map(|(_, convoy)| *convoy).collect::<HashSet<_>>();
+        for row in convoys().filter(|row| !crewed.contains(row.resource.name.as_str())) {
+            let host = row.resource.host.as_ref().unwrap_or(&self.host_name);
+            work.entry(host.clone()).or_default().count(&row.resource.name, convoy_label(&row.name, row), row.surface_state);
+        }
+        Ok(work)
+    }
+
     /// Project an explicit request inventory. Selection and storage reads belong
     /// to the caller, `sessions` among them; the same row/provenance logic serves scoped and full views.
     pub async fn rows(
@@ -270,7 +333,7 @@ impl FleetService {
             .map(|convoy| ((convoy.resource.namespace.clone(), convoy.resource.name.clone()), convoy.surface_state))
             .collect::<HashMap<_, _>>();
         // The hosts the sessions' environments run on, from the engine's records.
-        let environment_map = environment_hosts(lifecycles, sessions.iter().map(|session| session.environment()))?;
+        let environment_map = environment_hosts(lifecycles, self.canonical_local_host_id.as_ref(), sessions.iter().map(|session| session.environment()))?;
         // The Aggregator maintains this catalog from watch events. Health polls
         // consume projected rows, never stored Convoy bodies or frozen workflows.
         let convoy_addresses = result_sets
@@ -278,9 +341,7 @@ impl FleetService {
             .filter_map(|set| set.rows.as_convoys())
             .flatten()
             .map(|convoy| {
-                let role = convoy.address_role.as_deref().unwrap_or(&convoy.name);
-                let address = format!("{role} @ {}", convoy.project_ref);
-                (convoy.resource.name.clone(), address)
+                (convoy.resource.name.clone(), convoy_label(convoy.address_role.as_deref().unwrap_or(&convoy.name), convoy))
             })
             .collect::<HashMap<_, _>>();
         // A crewed convoy's checkout authority, from the checkouts the engine holds for it: adopted
@@ -317,27 +378,7 @@ impl FleetService {
             let read = convoy_reads::get(lifecycles, &convoy).ok().flatten();
             let waiting_for = session.work().and_then(|work| read?.notes.waiting_for(work, session.role()));
             let convoy_key = (namespace.to_owned(), convoy.clone());
-            let host = if let Some(origin_root) = &remote_origin {
-                // The origin may arrive before its host summary. Wait for the mapping instead of exposing a phantom host.
-                let Some(host) = host_registry.host_name_for_node(origin_root).await else {
-                    debug!(origin = %origin_root, session = %session.name(), "omitting fleet row until host origin is mapped");
-                    continue;
-                };
-                host
-            } else if let Some(host_ref) = environment_map.get(session.environment()).map(String::as_str) {
-                canonical_placement_host_ref_from_sources(&host_sources, host_ref).ok().flatten().map_or_else(
-                    || {
-                        if self.canonical_local_host_id.clone().is_some_and(|local| local.as_str() == host_ref) {
-                            self.host_name.clone()
-                        } else {
-                            HostName::new(host_ref)
-                        }
-                    },
-                    |target| self.host_name_for_canonical_ref(&target.reference),
-                )
-            } else {
-                self.host_name.clone()
-            };
+            let Some(host) = self.session_host(session, &environment_map, &host_sources, host_registry).await else { continue };
             rows.push(
                 FleetListRow::builder()
                     .convoy(convoy_addresses.get(&convoy).cloned().unwrap_or_else(|| convoy.clone()))
@@ -411,16 +452,31 @@ pub fn session_status_label(state: CrewState) -> String {
     .to_string()
 }
 
-pub fn accumulate_fleet_health_counts(counts: &mut HashMap<HostName, (usize, HashSet<String>)>, rows: &[FleetListRow]) {
-    for row in rows {
-        let (crew_count, convoys) = counts.entry(row.host.clone()).or_default();
-        if row.crew != "-" {
-            *crew_count += 1;
-        }
-        if row.convoy != "-" {
-            convoys.insert(row.convoy.clone());
-        }
+/// The crews and convoys at work on one host.
+#[derive(Debug, Default)]
+pub struct HostWork {
+    pub crews: usize,
+    /// The convoys, by the label a listing shows: the launches of one role count once.
+    pub convoys: HashSet<String>,
+    /// How each convoy launch stands, by its record's name.
+    pub surfaces: HashMap<String, SurfaceState>,
+}
+
+impl HostWork {
+    fn count(&mut self, launch: &str, label: String, surface: SurfaceState) {
+        self.convoys.insert(label);
+        self.surfaces.entry(launch.to_owned()).or_insert(surface);
     }
+
+    /// How many of the convoys stand as `is` says.
+    pub fn standing(&self, is: impl Fn(&SurfaceState) -> bool) -> usize {
+        self.surfaces.values().filter(|surface| is(surface)).count()
+    }
+}
+
+/// What a listing calls the convoy of `row`, in its project, as `role`.
+fn convoy_label(role: &str, row: &ConvoyRow) -> String {
+    format!("{role} @ {}", row.project_ref)
 }
 
 /// One attention entry per expired or near-expiry credential scope on a host,
@@ -529,7 +585,7 @@ fn append_crewless_convoy_rows(
             if !convoys_with_crew.insert(row.resource.name.clone()) {
                 continue;
             }
-            let display = format!("{} @ {}", row.name, row.project_ref);
+            let display = convoy_label(&row.name, row);
             rows.push(
                 FleetListRow::builder()
                     .convoy(display)
@@ -553,9 +609,11 @@ pub(crate) fn environment_host_ref(spec: &flotilla_resources::EnvironmentSpec) -
     spec.host_direct.as_ref().map(|spec| spec.host_ref.as_str()).or_else(|| spec.docker.as_ref().map(|spec| spec.host_ref.as_str()))
 }
 
-/// The host each of `names` runs on, for those the engine holds and that run on a host.
+/// The host each of `names` runs on, for those the engine holds and that run on a host. One whose
+/// provider is `here`'s runs there, whatever the rest of it says, so only the others are read whole.
 pub(crate) fn environment_hosts<'a>(
     lifecycles: &dyn crate::ports::LifecycleReads,
+    here: Option<&CanonicalHostId>,
     names: impl IntoIterator<Item = &'a str>,
 ) -> Result<HashMap<String, String>, String> {
     let names = names.into_iter().collect::<std::collections::BTreeSet<_>>();
@@ -565,6 +623,11 @@ pub(crate) fn environment_hosts<'a>(
     let environments = lifecycles.environments()?;
     let mut hosts = HashMap::new();
     for name in names {
+        let provider = environments.provider_host(name)?;
+        if let Some(here) = here.filter(|here| provider.as_deref() == Some(here.as_str())) {
+            hosts.insert(name.to_owned(), here.to_string());
+            continue;
+        }
         if let Some(host) = environments.find(name)?.as_ref().and_then(|environment| environment_host_ref(&environment.spec)) {
             hosts.insert(name.to_owned(), host.to_owned());
         }

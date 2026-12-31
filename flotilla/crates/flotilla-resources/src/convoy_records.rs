@@ -32,7 +32,7 @@ use crate::convoy::{
     WorkflowSnapshot,
 };
 use crate::standing::{configuration_changes, standing_branch, StandingConfiguration};
-use flotilla_protocol::{PlacementDecision, PrincipalRef};
+use flotilla_protocol::{CanonicalHostId, PlacementDecision, PrincipalRef};
 
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +169,48 @@ pub struct UnreadableLaunch {
     /// Whether it retired, where that reads: no listing holds one that did.
     pub retired: bool,
     pub reason: String,
+}
+
+/// A work of a launch and the canonical host admission placed it on; none where it placed it on none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkPlacement {
+    pub name: String,
+    pub host: Option<CanonicalHostId>,
+}
+
+/// Where admission placed a launch's works, and whether it is over (`O`): what a host's occupancy
+/// counts of it, and no more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvoyPlacement<O = bool> {
+    pub name: String,
+    pub home: String,
+    pub over: O,
+    pub works: Vec<WorkPlacement>,
+}
+
+impl<O> ConvoyPlacement<O> {
+    /// The canonical host `work` was placed on.
+    pub fn host_of(&self, work: &str) -> Option<&CanonicalHostId> {
+        self.works.iter().find(|placed| placed.name == work)?.host.as_ref()
+    }
+}
+
+/// The placement launch `record` was admitted with, `over` as given.
+pub fn placement_of<O>(record: &ConvoyRecord, over: O) -> ConvoyPlacement<O> {
+    let pins = record.admission.as_deref().map(|admission| &admission.vessel_placements);
+    let host = |work: &str| {
+        let pinned = pins.and_then(|pins| pins.get(work)).map(|pin| &pin.decision);
+        pinned.or(record.placement()).map(|decision| decision.target_host.reference.clone())
+    };
+    let works = record.workflow().vessels.iter().map(|work| WorkPlacement { name: work.name.clone(), host: host(&work.name) });
+    ConvoyPlacement { name: record.name.clone(), home: record.home.clone(), over, works: works.collect() }
+}
+
+/// Placements, beside the launches that cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementListing<O = bool> {
+    pub placements: Vec<ConvoyPlacement<O>>,
+    pub unreadable: Vec<UnreadableLaunch>,
 }
 
 /// What holds a launch from retiring (#3108 retirement): each dependent as `kind:name`.
@@ -826,6 +868,14 @@ pub trait ConvoyRecords: Send + Sync {
             .records
             .retain(|record| record.subjects.iter().any(|linked| linked.subject == subject) || record.unlinked.contains(&subject));
         Ok(listing)
+    }
+    /// Where the works are placed of every home's launches that have not ended, or of launch `name`
+    /// at every home holding it, ended or not. The default tells [`ConvoyRecords::open`]'s and
+    /// [`ConvoyRecords::named`]'s, whether one that has not ended is over left to its works.
+    fn placements(&self, name: Option<&str>) -> Result<PlacementListing<Over>, String> {
+        let ConvoyListing { records, unreadable } = name.map_or_else(|| self.open(), |name| self.named(name, None))?;
+        let over = |record: &ConvoyRecord| if record.ended.is_some() { Over::Ended } else { Over::AsItsWorksRead };
+        Ok(PlacementListing { placements: records.iter().map(|record| placement_of(record, over(record))).collect(), unreadable })
     }
     /// Every home's launches that have not ended; one that cannot be read is listed as unreadable.
     /// The default filters [`ConvoyRecords::every`].

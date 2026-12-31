@@ -32,7 +32,7 @@ use flotilla_resources::{
         engine::{seat_address, split_launch, CrewRelaunch, RelaunchCause as OldCause},
     },
     convoy_records::{
-        several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, ListedConvoy, Over,
+        placement_of, several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, ListedConvoy, Over, PlacementListing,
         SeatRecord, UnreadableLaunch,
     },
     lifecycle_reads::RecordChange,
@@ -241,6 +241,24 @@ impl ConvoyRecords for EngineConvoyRecords {
         let newest = self.read()?.select_at(&query, home).and_then(newest_launch);
         let newest = newest.map_err(|error| format!("engine convoys newest launch of {of} at {home}: {error}"))?;
         newest.map_or(Ok(None), |launch| self.record(launch))
+    }
+
+    fn placements(&self, name: Option<&str>) -> Result<PlacementListing<Over>, String> {
+        let placed = in_place(&self.service, |read| reads::placements(read, name))?;
+        let mut listing = PlacementListing { placements: Vec::new(), unreadable: Vec::new() };
+        for placed in placed.map_err(|error| format!("engine convoys' placements: {error}"))? {
+            match placed {
+                Ok(placement) => listing.placements.push(placement),
+                // Read whole, for why it does not read.
+                Err((home, name)) => {
+                    let ConvoyListing { records, unreadable } = self.named(&name, Some(&home))?;
+                    let over = |record: &ConvoyRecord| if record.ended.is_some() { Over::Ended } else { Over::AsItsWorksRead };
+                    listing.placements.extend(records.iter().map(|record| placement_of(record, over(record))));
+                    listing.unreadable.extend(unreadable);
+                }
+            }
+        }
+        Ok(listing)
     }
 
     fn open(&self) -> Result<ConvoyListing, String> {

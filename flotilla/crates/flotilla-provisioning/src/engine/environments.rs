@@ -5,17 +5,18 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::store::StoreHandle;
-use flotilla_protocol::ConfiguredResourceLimits;
+use flotilla_protocol::{ConfiguredResourceLimits, LifecycleReading};
 use flotilla_resources::{
     environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts},
     lifecycle_reads::RecordChange,
-    CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
+    CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselPower,
 };
-use flotilla_schema::{read::EngineRead, Frozen, Identity, Kind, Ref, Text, Timestamp};
+use flotilla_schema::{read::EngineRead, Address, AddressKind, Frozen, Identity, Kind, Ref, Text, Timestamp};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    controller::Backing,
+    reads::{backing_of, indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, EACH_CREW},
     Lifecycles, LiveKind,
 };
@@ -366,6 +367,37 @@ impl EnvironmentRecords for EngineEnvironments {
                 Ok(found.flatten())
             })
             .map_err(|error| format!("engine Environment/{name}: {error}"))
+    }
+
+    fn provider_host(&self, name: &str) -> Result<Option<String>, String> {
+        let here = self.home();
+        self.reads
+            .read(|read| {
+                let mut found = None;
+                for held in read.in_place().named::<EnvironmentRequest>(name)? {
+                    let held = held?;
+                    if found.is_none() || held.home() == here {
+                        let provider: Option<Address> = held.get(EnvironmentRequest::PROVIDER)?.as_str().parse().ok();
+                        found = Some(provider.and_then(|provider| provider.get(AddressKind::Host).map(str::to_owned)));
+                    }
+                }
+                Ok(found.flatten())
+            })
+            .map_err(|error| format!("engine Environment/{name}: {error}"))
+    }
+
+    fn standing(&self, name: &str) -> Result<Option<(LifecycleReading, Option<VesselPower>)>, String> {
+        let home = self.home();
+        let realised = self.reads.read(|read| {
+            // Realised says it all: any other state is judged from the whole record.
+            let Backing::Present { identity } = backing_of::<EnvironmentKind>(&read.in_place(), name, home)? else { return Ok(None) };
+            let power = read.get::<EnvironmentPower>(name, home)?.and_then(|found| power_of(&found.value));
+            Ok(Some((LifecycleReading::Ready { identity }, power)))
+        });
+        match realised.map_err(|error| format!("engine Environment/{name}: {error}"))? {
+            Some(realised) => Ok(Some(realised)),
+            None => Ok(self.get(name, None)?.map(|environment| (environment.reading, environment.power))),
+        }
     }
 
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String> {

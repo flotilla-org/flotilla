@@ -14,7 +14,10 @@ use flotilla_protocol::{Relationship, Subject};
 use crate::{
     convoy::view::ConvoyReading,
     convoy_compose::joined,
-    convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, Over, UnreadableLaunch, WorkFacts},
+    convoy_records::{
+        ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyPlacement, ConvoyRecord, Ending, Over, PlacementListing, UnreadableLaunch,
+        WorkFacts,
+    },
     lifecycle_reads::LifecycleReads,
     promises::Promise,
     unreadable::{crew_codes, no_launch, refused_by},
@@ -265,6 +268,24 @@ pub fn is_over(reads: &dyn LifecycleReads, name: &str) -> Result<Option<bool>, S
 /// Whether the works of launch `name` of `home` make it over. One not read here is not known to be.
 fn works_over(reads: &dyn LifecycleReads, name: &str, home: &str) -> Result<bool, String> {
     Ok(named(reads, name, Some(home))?.convoys.pop().is_some_and(|convoy| convoy.is_over()))
+}
+
+/// Where the works are placed of every convoy that is not over, at every home, or of each held under
+/// `name`, over or not. A convoy is read whole only where its works decide whether it is over.
+pub fn placements(reads: &dyn LifecycleReads, name: Option<&str>) -> Result<PlacementListing, String> {
+    let PlacementListing { placements, unreadable } = reads.convoys()?.placements(name)?;
+    let mut read = PlacementListing { placements: Vec::with_capacity(placements.len()), unreadable };
+    for ConvoyPlacement { name: convoy, home, over, works } in placements {
+        let over = match over {
+            Over::Ended => true,
+            Over::Open => false,
+            Over::AsItsWorksRead => works_over(reads, &convoy, &home)?,
+        };
+        if name.is_some() || !over {
+            read.placements.push(ConvoyPlacement { name: convoy, home, over, works });
+        }
+    }
+    Ok(read)
 }
 
 /// Whether this home holds a vessel, as [`ConvoyRecords::holds_vessel`] says: only its own hold its

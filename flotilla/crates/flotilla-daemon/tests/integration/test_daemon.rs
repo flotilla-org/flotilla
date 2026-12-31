@@ -813,7 +813,8 @@ async fn fleet_check_and_host_list_ask_no_provider_about_the_running_vessels() {
     assert!(matches!(&health, CommandValue::FleetHealth(health) if health.hosts.iter().any(|row| row.crew_count == 3)), "{health:?}");
     let hosts = daemon.execute(CommandAction::QueryHostList {}).await;
     let CommandValue::HostList(hosts) = hosts else { panic!("the hosts: {hosts:?}") };
-    let target_environment_id = hosts.hosts.iter().find(|host| host.is_local).and_then(|host| host.environment_id.clone()).expect("this host");
+    let target_environment_id =
+        hosts.hosts.iter().find(|host| host.is_local).and_then(|host| host.environment_id.clone()).expect("this host");
     let status = daemon.execute(CommandAction::QueryHostStatus { target_environment_id }).await;
     let CommandValue::HostStatus(status) = status else { panic!("this host's status: {status:?}") };
     assert_eq!(daemon.counts().environments_observed, before, "no vendor was asked about a vessel");

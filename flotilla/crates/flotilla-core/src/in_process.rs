@@ -96,6 +96,7 @@ use flotilla_protocol::{
     TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
+    ReadResourceObject,
     convoy::engine::standing_name,
     convoy_notes::NotePatch,
     convoy_reads::{self, ConvoyRead},
@@ -3180,12 +3181,26 @@ impl InProcessDaemon {
     /// HostRegistry holds a presentation cache only: descriptions originate in
     /// the resource store, and links in replication.
     pub async fn refresh_resource_host_summaries(&self) -> Result<(), String> {
+        self.presented_hosts().await.map(drop)
+    }
+
+    /// Every Host record, the registry presenting each as it is described there.
+    async fn presented_hosts(&self) -> Result<Vec<ReadResourceObject<flotilla_resources::Host>>, String> {
         // Serialize list-and-project passes so a slower old read cannot replace a
         // newer description published by the watch or a concurrent query.
         let _projection = self.host_registry.description_projection.lock().await;
         let namespace = self.provisioning_namespace().await;
-        let statuses = self.read_projections().host_statuses(&namespace).await?;
-        let mut summaries: HashMap<EnvironmentId, HostSummary> = statuses
+        let hosts = self.read_projections().hosts(&namespace).await?;
+        // Of the homes naming one host, the one heard from last describes it.
+        let mut described = BTreeMap::<&str, &flotilla_resources::HostStatus>::new();
+        for ReadResourceObject { object: host, .. } in &hosts {
+            let Some(status) = host.status.as_ref().filter(|_| host.metadata.deletion_timestamp.is_none()) else { continue };
+            let current = described.entry(&host.metadata.name).or_insert(status);
+            if current.heartbeat_at < status.heartbeat_at {
+                *current = status;
+            }
+        }
+        let mut summaries: HashMap<EnvironmentId, HostSummary> = described
             .into_values()
             .filter_map(|status| status.host_summary())
             .map(|summary| (summary.environment_id.clone(), summary))
@@ -3198,7 +3213,7 @@ impl InProcessDaemon {
                 self.event_sink.emit(event);
             })
             .await;
-        Ok(())
+        Ok(hosts)
     }
 
     pub fn report_change_stream(&self, home: &NodeId, update: flotilla_projections::fleet::ChangeStreamUpdate) {
@@ -4827,10 +4842,10 @@ impl InProcessDaemon {
     pub async fn fleet_health_internal(&self) -> Result<FleetHealthResponse, String> {
         let now = flotilla_resources::clock::now();
         let namespace = self.provisioning_namespace().await;
-        self.refresh_resource_host_summaries().await?;
+        let hosts = self.presented_hosts().await?;
         let host_list = self.host_registry.list_hosts(&self.local_host_counts().await).await;
         let mut response =
-            self.read_projections().fleet_health_request(&namespace, host_list, self.local_host_id().map(|id| id.to_string()), now).await?;
+            self.read_projections().fleet_health(&namespace, &hosts, host_list, self.local_host_id().map(|id| id.to_string()), now).await?;
         response.forge_budgets.retain(|row| row.host != self.host_name().as_str());
         response.forge_budgets.extend(self.forge_budget_rows());
         // The answering host's live figures, read in memory; other hosts' are in their metrics.

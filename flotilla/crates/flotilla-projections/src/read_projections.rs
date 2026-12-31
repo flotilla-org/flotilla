@@ -3,7 +3,7 @@
 use crate::aggregator::convoy_phase;
 use crate::ports::EnvironmentSummaries;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::Duration,
 };
@@ -59,12 +59,13 @@ use tracing::warn;
 use crate::resource_explain::{checkout_provenance, explain_judgement, explained_provenance, observed_freshness};
 use crate::{
     fleet::{
-        accumulate_fleet_health_counts, fleet_observation_agreement, format_resource_replication_failures, host_credential_attention,
+        fleet_observation_agreement, format_resource_replication_failures, host_credential_attention,
         join_replica_errors, message_controller_failure, replica_sync_is_fresh, replicated_host_reports, FleetService,
         ResourceReplicationFailure,
     },
     host_registry::HostCounts,
 };
+use flotilla_protocol::result_set::SurfaceState;
 use flotilla_resources::checkout_records::latest_launches;
 use flotilla_resources::LANDING_EVIDENCE_TTL;
 use flotilla_resources::{explain_unmet_expectation, LeafFiringRecord, LeafSubscriptionRow, LeafWatcher};
@@ -635,27 +636,27 @@ impl ReadProjections<'_> {
     }
 
     pub async fn fulfilment_list(&self, namespace: &str) -> Result<FulfilmentListResponse, String> {
-        // Every host is read: a kind joins its host by name below, and the decided store's Host
-        // records answer no query relating them to another kind.
-        let hosts = self
-            .reads
-            .hosts
-            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut facts_by_host = BTreeMap::<String, ResourceHostStatus>::new();
-        let mut host_specs = BTreeMap::<String, flotilla_resources::HostSpec>::new();
-        for host in hosts {
-            host_specs.insert(host.object.metadata.name.clone(), host.object.spec.clone());
-            if let Some(status) = host.object.status {
-                facts_by_host
-                    .entry(host.object.metadata.name)
-                    .and_modify(|current| {
-                        if current.heartbeat_at < status.heartbeat_at {
-                            *current = status.clone();
-                        }
-                    })
-                    .or_insert(status);
+        self.fulfilments_on(&self.hosts(namespace).await?, namespace).await
+    }
+
+    /// Every Host record of every home, this home's own first.
+    pub async fn hosts(&self, namespace: &str) -> Result<Vec<ReadResourceObject<ResourceHost>>, String> {
+        let every = StoreQuery { include_replicas: true, ..Default::default() };
+        self.reads.hosts.query(namespace, &every).await.map_err(|error| error.to_string())
+    }
+
+    /// Every fulfilment kind, joined with the facts of its host among `hosts`: every one is given,
+    /// since the decided store's Host records answer no query relating them to another kind.
+    async fn fulfilments_on(&self, hosts: &[ReadResourceObject<ResourceHost>], namespace: &str) -> Result<FulfilmentListResponse, String> {
+        let mut facts_by_host = BTreeMap::<&str, &ResourceHostStatus>::new();
+        let mut host_specs = BTreeMap::<&str, &flotilla_resources::HostSpec>::new();
+        for ReadResourceObject { object: host, .. } in hosts {
+            host_specs.insert(&host.metadata.name, &host.spec);
+            if let Some(status) = &host.status {
+                let current = facts_by_host.entry(&host.metadata.name).or_insert(status);
+                if current.heartbeat_at < status.heartbeat_at {
+                    *current = status;
+                }
             }
         }
         // The fulfilment listing displays every kind, with joined host facts.
@@ -670,7 +671,7 @@ impl ReadProjections<'_> {
         let host_of = |spec: &FulfilmentKindSpec| match &spec.realisation {
             // A drydock kind names no host: it places on the one driving its drydockd, if one does.
             FulfilmentRealisation::Drydock { drydock, .. } => {
-                let statuses = facts_by_host.iter().map(|(name, status)| (name.as_str(), status));
+                let statuses = facts_by_host.iter().map(|(name, status)| (*name, *status));
                 flotilla_resources::drydock_driver(statuses, drydock).unwrap_or_else(|_| spec.host_ref.clone())
             }
             _ => spec.host_ref.clone(),
@@ -678,7 +679,7 @@ impl ReadProjections<'_> {
         let capped = kinds
             .iter()
             .map(|kind| (host_of(&kind.object.spec), &kind.object.spec.realisation))
-            .filter(|(host, realisation)| host_specs.get(host).is_some_and(|host| host.vessel_cap(realisation).is_some()))
+            .filter(|(host, realisation)| host_specs.get(host.as_str()).is_some_and(|host| host.vessel_cap(realisation).is_some()))
             .map(|(host, _)| host)
             .collect::<std::collections::BTreeSet<_>>();
         let occupancies = flotilla_store::occupancy::host_occupancies(self.lifecycles, &capped)?;
@@ -689,8 +690,8 @@ impl ReadProjections<'_> {
                 continue;
             }
             let host_ref = host_of(&kind.spec);
-            let facts = facts_by_host.get(&host_ref).and_then(|status| status.fulfilment_facts.get(&kind.metadata.name));
-            let max_vessels = host_specs.get(&host_ref).and_then(|host| host.vessel_cap(&kind.spec.realisation));
+            let facts = facts_by_host.get(host_ref.as_str()).and_then(|status| status.fulfilment_facts.get(&kind.metadata.name));
+            let max_vessels = host_specs.get(host_ref.as_str()).and_then(|host| host.vessel_cap(&kind.spec.realisation));
             let free_vessel_slots = match max_vessels {
                 Some(cap) => Some(occupancies.get(&host_ref).map_or(cap, |occupancy| occupancy.free_slots(cap))),
                 None => facts.and_then(|facts| facts.free_vessel_slots),
@@ -751,29 +752,17 @@ impl ReadProjections<'_> {
         Ok(FulfilmentListResponse { kinds: rows.into_values().collect() })
     }
 
+    /// The fleet's health over `hosts`, every Host record, each host of `host_list` a row.
     pub async fn fleet_health(
         &self,
         namespace: &str,
+        hosts: &[ReadResourceObject<ResourceHost>],
         host_list: HostListResponse,
-        fleet_rows: Vec<FleetListRow>,
         local_host_id: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<FleetHealthResponse, String> {
-        let fulfilments = self.fulfilment_list(namespace).await?;
-        self.fleet_health_with(namespace, host_list, fleet_rows, fulfilments, local_host_id, now).await
-    }
-
-    /// Fleet health over `fulfilments`, listed by the caller from records that serve every
-    /// kind their free slots are counted from.
-    async fn fleet_health_with(
-        &self,
-        namespace: &str,
-        host_list: HostListResponse,
-        fleet_rows: Vec<FleetListRow>,
-        fulfilments: FulfilmentListResponse,
-        local_host_id: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<FleetHealthResponse, String> {
+        let fulfilments = self.fulfilments_on(hosts, namespace).await?;
+        let mut work = self.fleet.work_by_host(hosts, namespace, self.host_registry, self.lifecycles).await?;
         let mut host_rows = BTreeMap::<HostName, (bool, bool)>::new();
         for entry in host_list.hosts {
             let row = host_rows.entry(entry.host_name).or_default();
@@ -782,31 +771,25 @@ impl ReadProjections<'_> {
         }
         host_rows.entry(self.host_name.clone()).or_insert((true, true));
 
-        let mut statuses = HashMap::<HostName, ResourceHostStatus>::new();
+        let mut statuses = HashMap::<HostName, &ResourceHostStatus>::new();
         let mut host_syncs = HashMap::<HostName, DateTime<Utc>>::new();
-        let mut host_refs = HashMap::<String, HostName>::new();
+        let mut host_refs = HashMap::<&str, HostName>::new();
         if let Some(host_id) = &local_host_id {
-            host_refs.insert(host_id.clone(), self.host_name.clone());
+            host_refs.insert(host_id, self.host_name.clone());
         }
-        let resource_hosts = self
-            .reads
-            .hosts
-            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
-            .await
-            .map_err(|error| error.to_string())?;
-        for source in &resource_hosts {
+        for source in hosts {
             if matches!(source.provenance, ResourceProvenance::Local)
                 && local_host_id.as_deref() == Some(source.object.metadata.name.as_str())
             {
-                host_refs.insert(source.object.metadata.name.clone(), self.host_name.clone());
+                host_refs.insert(&source.object.metadata.name, self.host_name.clone());
                 if let Some(status) = &source.object.status {
-                    statuses.insert(self.host_name.clone(), status.clone());
+                    statuses.insert(self.host_name.clone(), status);
                 }
             }
         }
         // All fleet views select the most recently followed self-report when multiple origins name one host.
         let streams = self.fleet.change_streams(now);
-        for (host, report) in replicated_host_reports(&resource_hosts, self.host_registry, &streams).await {
+        for (host, report) in replicated_host_reports(hosts, self.host_registry, &streams).await {
             host_refs.insert(report.host_id, host.clone());
             if let Some(followed_at) = report.followed_at {
                 host_syncs.insert(host.clone(), followed_at);
@@ -821,7 +804,7 @@ impl ReadProjections<'_> {
         let mut charter_refusals_by_host = HashMap::<HostName, Vec<String>>::new();
         let mut charters_not_fetched_by_host = HashMap::<HostName, Vec<String>>::new();
         for root in self.manifest_roots.roots(namespace).await? {
-            let Some(host) = host_refs.get(&root.spec.host) else { continue };
+            let Some(host) = host_refs.get(root.spec.host.as_str()) else { continue };
             if let Some(error) = root.charter_not_fetched() {
                 charters_not_fetched_by_host.entry(host.clone()).or_default().push(format!("ManifestRoot/{}: {error}", root.name));
             }
@@ -843,7 +826,7 @@ impl ReadProjections<'_> {
 
         let mut fulfilments_by_host = HashMap::<HostName, Vec<FulfilmentRow>>::new();
         for kind in fulfilments.kinds {
-            if let Some(host_name) = host_refs.get(&kind.host_ref) {
+            if let Some(host_name) = host_refs.get(kind.host_ref.as_str()) {
                 fulfilments_by_host.entry(host_name.clone()).or_default().push(kind);
             }
         }
@@ -851,26 +834,9 @@ impl ReadProjections<'_> {
             self.config.load_daemon_config().map_err(|error| format!("read daemon config: {error}"))?.credentials.warning_window_days;
         let credential_warning_window = chrono::Duration::days(i64::from(warning_window_days));
         let mut rows = {
-            let mut counts = HashMap::<HostName, (usize, HashSet<String>)>::new();
-            accumulate_fleet_health_counts(&mut counts, &fleet_rows);
-            let mut surface_by_convoy = HashMap::new();
-            for row in &fleet_rows {
-                let Some(convoy) = &row.convoy_ref else { continue };
-                surface_by_convoy
-                    .entry((row.host.clone(), convoy.clone()))
-                    .and_modify(|state: &mut flotilla_protocol::result_set::SurfaceState| {
-                        if row.surface_state.needs_attention()
-                            || (matches!(row.surface_state, flotilla_protocol::result_set::SurfaceState::StalledHandled { .. })
-                                && !state.needs_attention())
-                        {
-                            *state = row.surface_state;
-                        }
-                    })
-                    .or_insert(row.surface_state);
-            }
             let mut rows = Vec::with_capacity(host_rows.len());
             for (host, (is_local, linked)) in host_rows {
-                let status = statuses.get(&host);
+                let status = statuses.get(&host).copied();
                 let last_sync = host_syncs.get(&host).copied();
                 let heartbeat_at = status.and_then(|status| status.heartbeat_at);
                 let heartbeat_fresh =
@@ -887,24 +853,11 @@ impl ReadProjections<'_> {
                 };
                 let observation_agreement =
                     fleet_observation_agreement(linked, heartbeat_at, heartbeat_fresh, daemon_generation.as_deref(), is_local);
-                let (crew_count, convoys) = counts.remove(&host).unwrap_or_default();
+                let work = work.remove(&host).unwrap_or_default();
                 let surface_states = flotilla_protocol::FleetSurfaceCounts {
-                    available: surface_by_convoy
-                        .iter()
-                        .filter(|((row_host, _), state)| {
-                            row_host == &host && **state == flotilla_protocol::result_set::SurfaceState::Available
-                        })
-                        .count(),
-                    stalled_handled: surface_by_convoy
-                        .iter()
-                        .filter(|((row_host, _), state)| {
-                            row_host == &host && matches!(state, flotilla_protocol::result_set::SurfaceState::StalledHandled { .. })
-                        })
-                        .count(),
-                    needs_you: surface_by_convoy
-                        .iter()
-                        .filter(|((row_host, _), state)| row_host == &host && state.needs_attention())
-                        .count()
+                    available: work.standing(|surface| *surface == SurfaceState::Available),
+                    stalled_handled: work.standing(|surface| matches!(surface, SurfaceState::StalledHandled { .. })),
+                    needs_you: work.standing(|surface| surface.needs_attention())
                         + manifest_needs_by_host.get(&host).copied().unwrap_or_default()
                         + usize::from(status.and_then(message_controller_failure).is_some()),
                 };
@@ -931,8 +884,8 @@ impl ReadProjections<'_> {
                         .maybe_heartbeat_at(heartbeat_at)
                         .maybe_replica_last_sync(if is_local { Some(now) } else { last_sync })
                         .maybe_replica_generation(replica_generation)
-                        .crew_count(crew_count)
-                        .convoy_count(convoys.len())
+                        .crew_count(work.crews)
+                        .convoy_count(work.convoys.len())
                         .surface_states(surface_states)
                         .sleep_inhibition(status.map(|status| status.sleep_inhibition.clone()).unwrap_or_default())
                         .staleness(staleness)
@@ -1038,35 +991,6 @@ impl ReadProjections<'_> {
         Ok(ProjectListResponse { projects: entries })
     }
 
-    pub async fn host_statuses(&self, namespace: &str) -> Result<BTreeMap<String, ResourceHostStatus>, String> {
-        // Refresh projects every visible host status, including cached self-origin
-        // authors, so this genuinely requires the complete host catalog once.
-        let hosts = self
-            .reads
-            .hosts
-            .query(namespace, &StoreQuery { include_replicas: true, suppress_self_origin: false, ..Default::default() })
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut statuses = BTreeMap::<String, ResourceHostStatus>::new();
-        for source in hosts {
-            let host = source.object;
-            if host.metadata.deletion_timestamp.is_some() {
-                continue;
-            }
-            if let Some(status) = host.status {
-                statuses
-                    .entry(host.metadata.name)
-                    .and_modify(|current| {
-                        if current.heartbeat_at < status.heartbeat_at {
-                            *current = status.clone();
-                        }
-                    })
-                    .or_insert(status);
-            }
-        }
-        Ok(statuses)
-    }
-
     pub async fn get_host_status(
         &self,
         environment_id: &EnvironmentId,
@@ -1110,17 +1034,12 @@ impl ReadProjections<'_> {
 
     pub async fn fleet_list(&self, namespace: &str, mut rows: Vec<FleetListRow>, now: DateTime<Utc>) -> Result<FleetListResponse, String> {
         let mut replicas = Vec::new();
-        let host_sources = self
-            .reads
-            .hosts
-            .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
-            .await
-            .map_err(|error| error.to_string())?;
+        let host_sources = self.hosts(namespace).await?;
         let streams = self.fleet.change_streams(now);
         let replicated_hosts = replicated_host_reports(&host_sources, self.host_registry, &streams)
             .await
             .into_iter()
-            .map(|(host, report)| (host, (report.followed_at, report.status.and_then(|status| status.daemon_generation))))
+            .map(|(host, report)| (host, (report.followed_at, report.status.and_then(|status| status.daemon_generation.clone()))))
             .collect::<HashMap<_, _>>();
         let failures = self.fleet.replication_failures(now);
         let mut replication_failures_by_host = HashMap::<HostName, Vec<ResourceReplicationFailure>>::new();
@@ -1338,28 +1257,6 @@ impl ReadProjections<'_> {
         }
     }
 
-    pub async fn fleet_health_request(
-        &self,
-        namespace: &str,
-        host_list: HostListResponse,
-        local_host_id: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<FleetHealthResponse, String> {
-        // Free vessel slots count the convoys and vessels a capped host holds. The engine serves
-        // those, so they are read from the live records, never the snapshot below, which holds
-        // only what the rows are drawn from.
-        let fulfilments = self.fulfilment_list(namespace).await?;
-        let mut snapshot = project_ops::RequestSnapshot::new(self.node_id.clone(), namespace);
-        let sessions = crew_sessions::listed(self.lifecycles)?;
-        snapshot.copy(&*self.reads.hosts).await?;
-        snapshot.copy(&*self.reads.projects).await?;
-        snapshot.copy(&*self.reads.fleet_designations).await?;
-        let snapshot = snapshot.finish();
-        let reads = ProjectionReads::snapshot(&snapshot);
-        let rows = self.fleet.rows(&reads, &sessions, namespace, self.host_registry, self.lifecycles).await?;
-        self.with_reads(reads).fleet_health_with(namespace, host_list, rows, fulfilments, local_host_id, now).await
-    }
-
     pub async fn fleet_inventory(
         &self,
         namespace: &str,
@@ -1405,7 +1302,7 @@ impl ReadProjections<'_> {
         } else {
             crew_sessions::listed(self.lifecycles)?
         };
-        let mut host_names = crate::fleet::environment_hosts(self.lifecycles, sessions.iter().map(|session| session.environment()))?
+        let mut host_names = crate::fleet::environment_hosts(self.lifecycles, None, sessions.iter().map(|session| session.environment()))?
             .into_values()
             .collect::<BTreeSet<_>>();
         let summary = self.host_registry.local_host_summary().await;
@@ -1887,7 +1784,7 @@ impl ReadProjections<'_> {
         // Sessions can predate placement evidence. Include their realized
         // environment hosts, without attributing an unrelated host's failure.
         host_names.extend(
-            crate::fleet::environment_hosts(self.lifecycles, selected_sessions.values().map(|session| session.environment()))?
+            crate::fleet::environment_hosts(self.lifecycles, None, selected_sessions.values().map(|session| session.environment()))?
                 .into_values(),
         );
         warnings.extend(message_controller_warnings(&*self.reads.hosts, namespace, host_names).await?);
