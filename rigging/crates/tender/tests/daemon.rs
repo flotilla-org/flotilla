@@ -9,10 +9,12 @@ use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use control::{Control, Format};
+use flotilla_cbor::Bytes;
 use http::StatusCode;
 #[cfg(unix)]
 use libc::{SIGTERM, kill};
 use local::{echo, endpoint};
+use muster::{Device, Key, Refusal, SecretKey, Signature, Unsigned, begin_person};
 use reqwest::Method;
 use rigging_process::EnvVars;
 use rigging_stream::local::LocalListener;
@@ -21,7 +23,9 @@ use rigging_stream::local::connect;
 use tempfile::TempDir;
 use tender::{
     Availability, Error, Fingerprint, Label, PublicKey, Publication, PublicationId, PublishRequest, Scope, Session, Tender,
-    api::{self, Instance, PublicationList, PublishEndpoint, SetAudience, TrustedInstance, TrustedMember, Untrust},
+    api::{
+        self, DeviceSignature, Instance, PublicationList, PublishEndpoint, SetAudience, SignDevice, TrustedInstance, TrustedMember, Untrust,
+    },
     daemon::{Daemon, Paths},
     paths::binding_path,
     ssh::{Identity, SshTender},
@@ -112,6 +116,45 @@ async fn identity_persists_and_control_speaks_json_and_cbor() {
     assert_eq!(restarted.instance().fingerprint, json.fingerprint);
     let members: Vec<TrustedMember> = control.get(api::TRUSTED).await.expect("trusted group");
     assert_eq!(members, vec![added], "the Trusted Group persists in configuration");
+}
+
+// Tender signs a Muster device's first change only for a device that lists this
+// instance's key, and nothing a device's own key could sign alone.
+#[tokio::test]
+async fn it_signs_for_the_muster_device_that_lists_it() {
+    let root = root();
+    let daemon = Daemon::start(paths(root.path())).await.expect("daemon");
+    let control = Control::new(&paths(root.path()).control_socket());
+    let instance: Instance = control.get(api::IDENTITY).await.expect("identity");
+    let secret = SecretKey::from_seed([1; 32]);
+    let begin = |seen_as: Vec<Key>| {
+        let device = Device { label: "kiwi".into(), key: secret.key(), seen_as };
+        begin_person(device, &SecretKey::from_seed([2; 32]).key(), "2027-01-04T10:01:00Z").expect("a first change")
+    };
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let ask = |draft: &Unsigned| SignDevice { payload_type: draft.payload_type().into(), payload: hex(draft.payload()) };
+    let own: Key = format!("ed25519:{}", instance.key.0).parse().expect("Tender's key");
+
+    let draft = begin(vec![own.clone()]);
+    let signed: DeviceSignature = control.post(api::SIGN_DEVICE, &ask(&draft)).await.expect("signed");
+    assert_eq!(signed.key, instance.key);
+    let bytes = (0..64).map(|at| u8::from_str_radix(&signed.signature[at * 2..at * 2 + 2], 16).expect("hex")).collect();
+    let theirs = Signature { key: own, sig: Bytes(bytes) };
+    let mine = draft.clone().sign(&[&secret]).expect_err("the device alone is not enough");
+    assert!(matches!(mine, Refusal::NotSignedBy(_)), "{mine:?}");
+    assert_eq!(draft.signers().len(), 2);
+    assert!(matches!(draft.with(vec![theirs]), Err(Refusal::NotSignedBy(key)) if key == secret.key()), "Tender's signature is good");
+
+    let refused =
+        |request: SignDevice| async { control.post::<_, DeviceSignature>(api::SIGN_DEVICE, &request).await.expect_err("refused") };
+    let (status, body) = refused(ask(&begin(vec![]))).await;
+    assert_eq!((status, body.code.as_str()), (StatusCode::FORBIDDEN, "not_listed"));
+    for payload in ["00", "zz", "0"] {
+        let request = SignDevice { payload: payload.into(), ..ask(&begin(vec![])) };
+        let (status, body) = refused(request).await;
+        assert_eq!((status, body.code.as_str()), (StatusCode::BAD_REQUEST, "not_a_device"));
+    }
+    daemon.shutdown().await;
 }
 
 // Once a daemon has stopped, another starts on its paths at once, whatever was

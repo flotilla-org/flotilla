@@ -19,6 +19,7 @@ use std::{
 
 #[cfg(unix)]
 use libc::geteuid;
+use muster::Unsigned;
 use rand_core::{OsRng, RngCore};
 #[cfg(windows)]
 use rigging_http_serve::PipeServer;
@@ -55,8 +56,8 @@ use crate::{
     Availability, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId, PublishRequest, Scope,
     Session, Tender, Unnamed,
     api::{
-        BindingEntry, Caller, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus, SetAudience,
-        TrustedInstance, TrustedMember,
+        BindingEntry, Caller, DeviceSignature, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus,
+        SetAudience, SignDevice, TrustedInstance, TrustedMember,
     },
     memory::MemoryTender,
     paths,
@@ -410,6 +411,22 @@ impl Inner {
         Instance { key: self.identity.public_key(), fingerprint: self.fingerprint().clone(), peer_socket: self.paths.peer_socket() }
     }
 
+    /// Signs a Muster device's first change, or its offer of itself, with this instance's key. What
+    /// it signs is worked out again from what was read, never taken as it came, so nothing but
+    /// those two can be signed, and only for a device that says this key is its own.
+    pub(crate) fn sign_device(&self, request: &SignDevice) -> Result<DeviceSignature, NotSigned> {
+        let payload = unhex(&request.payload).ok_or_else(|| NotSigned::Refused("the payload is not lowercase hex".into()))?;
+        let (draft, device) =
+            Unsigned::of_device(&request.payload_type, &payload).map_err(|refusal| NotSigned::Refused(refusal.to_string()))?;
+        let key = self.identity.public_key();
+        let own = format!("ed25519:{}", key.0);
+        if !device.seen_as.iter().any(|seen| seen.as_str() == own) {
+            return Err(NotSigned::NotListed);
+        }
+        let signature = self.identity.sign_device(&draft).iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(DeviceSignature { key, signature })
+    }
+
     fn configured(&self, configured: ConfiguredPublication) -> PublishEndpoint {
         PublishEndpoint {
             id: PublicationId { scope: configured.scope.map_or_else(|| Scope::instance(self.fingerprint()), Scope), name: configured.name },
@@ -660,6 +677,24 @@ impl Inner {
         }
         waiting
     }
+}
+
+/// Why this instance did not sign for a Muster device.
+#[derive(Debug)]
+pub(crate) enum NotSigned {
+    /// It is neither a device's first change nor a device's offer, or it breaks Muster's rules.
+    Refused(String),
+    NotListed,
+}
+
+/// The bytes of lowercase hex.
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f').then(|| char::from(byte).to_digit(16)).flatten();
+    let pairs = text.as_bytes().chunks(2).map(|pair| match pair {
+        [high, low] => u8::try_from(digit(*high)? << 4 | digit(*low)?).ok(),
+        _ => None,
+    });
+    pairs.collect()
 }
 
 #[derive(Debug)]

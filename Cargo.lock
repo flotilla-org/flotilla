@@ -7376,6 +7376,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "muster-sqlite"
+version = "0.1.0"
+dependencies = [
+ "flotilla-cbor",
+ "muster",
+ "rigging-sqlite",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "naga"
 version = "31.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10741,6 +10752,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "muster",
  "rand_core 0.6.4",
  "reqwest 0.13.5",
  "rigging-http-client",

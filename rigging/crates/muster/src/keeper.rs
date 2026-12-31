@@ -381,6 +381,27 @@ impl<S: Store> Keeper<S> {
         self.devices.get(person)
     }
 
+    /// Every device that person's list ever had, and may have no longer, by key.
+    pub fn ever_listed(&self, person: &PersonId) -> BTreeMap<Key, Device> {
+        let nodes = self.lists.get(person).into_iter().flat_map(|list| &list.graph.nodes);
+        nodes.flat_map(|node| node.what.devices()).map(|device| (device.key.clone(), device.clone())).collect()
+    }
+
+    /// Everyone a fleet's roster ever brought in or settled on.
+    pub fn ever_named(&self, fleet: &FleetId) -> BTreeSet<PersonId> {
+        self.rosters.get(fleet).map(|roster| roster.everyone().into_iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// What a person was last called in a fleet, whether or not they are still in it: for showing
+    /// what they did before they left.
+    pub fn last_name(&self, fleet: &FleetId, person: &PersonId) -> Option<ShortName> {
+        if let Some(member) = self.member(fleet, person) {
+            return Some(member.name.clone());
+        }
+        let nodes = &self.rosters.get(fleet)?.graph.nodes;
+        nodes.iter().rev().find_map(|node| node.what.names(person)).cloned()
+    }
+
     /// The people in a fleet. None if this keeper holds no such roster.
     pub fn people(&self, fleet: &FleetId) -> Option<&BTreeMap<PersonId, Member>> {
         self.rosters.get(fleet).map(|roster| &roster.view.people)
