@@ -84,8 +84,15 @@ impl Table {
         // They can all come between two calls.
         let left = self.selecting.row.filter(|&row| !self.shows(row));
         let loaded = synced && (self.selecting.narrowing == Narrowing::Loading || left.is_some());
-        if let Some(row) = self.selecting.wanted.as_deref().and_then(|address| self.row_of(address)) {
+        // The item's row is back, and focus is where it fell, or falling: only
+        // the user moves on from the item.
+        let fell = self.selecting.fell_to.filter(|&at| self.selecting.focused == Some(at) || !self.shows(at));
+        let back = self.selecting.row.filter(|_| left.is_none() && fell.is_some());
+        let wanted = self.selecting.wanted.as_deref().and_then(|address| self.row_of(address));
+        if wanted.is_some() {
             self.selecting.wanted = None;
+        }
+        if let Some(row) = wanted.or(back) {
             if let Some(&col) = self.window(Axis::Cols, 0..1).0.first() {
                 grid.set_focus(row, col);
                 self.selecting.focused = Some(row);
@@ -104,7 +111,7 @@ impl Table {
             if focused.is_none() && !(acted && self.is_empty()) {
                 return false;
             }
-            if !acted && self.selecting.fell_to.is_none_or(|at| Some(at) == focused) {
+            if !acted && (self.selecting.fell_to.is_none() || fell.is_some()) {
                 self.selecting.fell_to = focused;
                 return false;
             }

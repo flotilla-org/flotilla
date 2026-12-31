@@ -392,6 +392,23 @@ pub unsafe extern "C" fn wheelhouse_table_frame(table: *mut WheelhouseTable, wid
     wake.map_or(WHEELHOUSE_TABLE_NEVER, |d| d.as_micros().min(u64::MAX as u128 - 1) as u64)
 }
 
+/// Narrows the table by the variables of the workspace it is in that its link
+/// names: before each wheelhouse_table_frame. With none changed it compares
+/// and allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_bind(table: *mut WheelhouseTable, core: *mut WheelhouseCore, workspace: WorkspaceIdView) {
+    // SAFETY: the caller's contract.
+    let Some(t) = (unsafe { table.as_mut() }) else { return };
+    // SAFETY: the caller's contract.
+    unsafe {
+        run(core, ptr::null_mut(), |core| {
+            let workspace = workspace.into();
+            t.table.bind(|name| core.sidebar.variable(workspace, name).map(|held| held.item.as_str()));
+            Ok(())
+        })
+    };
+}
+
 /// Selects the row whose subject has address item, now or when it comes: a
 /// View restores what it had selected with this.
 #[no_mangle]

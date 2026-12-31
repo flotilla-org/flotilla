@@ -91,7 +91,7 @@ uishell_section_table_total(String8 link)
 
 // Choosing a table section's heading, or its row at `address`.
 internal void
-uishell_section_table_open(CFG_Node *window, U32 opens, String8 address)
+uishell_section_table_open(CFG_Node *window, String8 opens, String8 address)
 {
-  if(opens == WHEELHOUSE_OPENS_INBOX) { uishell_inbox_open(window, str8_zero(), str8_zero(), address); }
+  if(opens.size) { uishell_template_open(window, opens, str8_zero(), str8_zero(), address); }
 }

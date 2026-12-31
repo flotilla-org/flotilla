@@ -41,7 +41,9 @@ use crate::{
     },
     target_resolution::{PortableResolution, SavedResolution},
     template_config::{parse_template_config_kdl, TemplateConfigCatalog},
+    variables::{set_from, unused_name, Variable},
     versioned::{commit_over_stale, Clock, CommitError, Versioned},
+    view_kinds::view_kind,
     workspace::{Subject, WorkspaceRecord},
     workspace_layout::{LayoutPlan, Planner},
     DisplayVariableValue, EntityRef, MaterializeLatentRequest, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, NodeKey,
@@ -108,6 +110,18 @@ pub enum Intent {
         name: Option<String>,
         #[serde(default)]
         home: Home,
+    },
+    /// Open the workspace template `template`, with what it is opened on as
+    /// `id` if it is on something: the one workspace of it, open or kept,
+    /// else a new one with the Workspace ID the host made. `name` is a new
+    /// one's, over the template's.
+    OpenTemplate {
+        workspace: WorkspaceId,
+        template: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Close an open workspace: keep it when `keep`, it has a subject and the
     /// subject hasn't ended (lifecycle::close_outcome), else destroy it.
@@ -235,6 +249,7 @@ impl Intent {
             Self::SetVariable { .. } => "set-variable",
             Self::ToggleDisplayVariable { .. } => "toggle-display-variable",
             Self::NewWorkspace { .. } => "new-workspace",
+            Self::OpenTemplate { .. } => "open-template",
             Self::CloseWorkspace { .. } => "close-workspace",
             Self::SetWorkspaceHome { .. } => "set-workspace-home",
             Self::RenameWorkspace { .. } => "rename-workspace",
@@ -368,11 +383,17 @@ pub enum HostEffect {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept: Option<WorkspaceId>,
     },
-    /// Make a workspace with this ID and name, with default panels, and show
-    /// it.
+    /// Make a workspace with this ID and name, and show it: with default
+    /// panels, or, when `arranged`, those the core has for it.
     OpenWorkspace {
         workspace: WorkspaceId,
         name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        arranged: bool,
+    },
+    /// Open a Kept Workspace again, as it was, and show it.
+    ReopenWorkspace {
+        workspace: WorkspaceId,
     },
     /// Close a workspace: keep its layout when `kept` (the host's
     /// `detached_workspace`), else discard it.
@@ -528,6 +549,22 @@ struct WorkspaceEntry {
     observed: BTreeSet<EntityRef>,
     /// Its subject's label at the last refresh that saw the subject change.
     subject_name: Option<String>,
+    /// The variables its template's slots set, read from the template while
+    /// it is open and never saved.
+    template_variables: BTreeMap<String, Variable>,
+}
+
+impl WorkspaceEntry {
+    /// The Slots that set variable `name`, each with the output it sets it
+    /// from.
+    fn setters<'a>(&'a self, name: &str) -> impl Iterator<Item = (&'a str, &'a str)> + Clone {
+        let variables = [self.template_variables.get(name), self.record.slots.get().variables.get(name)];
+        variables.into_iter().flatten().flat_map(|variable| &variable.set_by).map(|(slot, from)| (slot.as_str(), from.as_str()))
+    }
+
+    fn has_variable(&self, name: &str) -> bool {
+        self.template_variables.contains_key(name) || self.record.slots.get().variables.contains_key(name)
+    }
 }
 
 /// The kinds of local entities: sections, groups and refs people make, which
@@ -611,7 +648,9 @@ impl Sidebar {
     /// Validate the template catalog before replacing the active configuration.
     pub fn configure(&mut self, config_kdl: &str) -> Result<(), String> {
         let templates = parse_template_config_kdl(config_kdl).map_err(|e| e.to_string())?;
-        self.state.set_template_catalog(Some(TemplateConfigCatalog::with_bundled_defaults(templates)));
+        let catalog = TemplateConfigCatalog::with_bundled_defaults(templates);
+        catalog.check_opens().map_err(|e| e.to_string())?;
+        self.state.set_template_catalog(Some(catalog));
         self.placement_keys = self.state.placement_fact_keys();
         // How a finished crew ended, and why one failed, which its row says
         // after a restart.
@@ -620,7 +659,7 @@ impl Sidebar {
         self.follow_sidebar_declarations();
         // Workspace templates may have changed every workspace's slots and
         // layout.
-        self.refresh_all_content(true);
+        self.refresh_all_content(true, None);
         Ok(())
     }
 
@@ -630,7 +669,7 @@ impl Sidebar {
     /// in, as when an endpoint comes or goes.
     pub fn set_direct_attach(&mut self, enabled: bool) {
         if self.state.set_direct_attach(enabled) {
-            self.refresh_all_content(true);
+            self.refresh_all_content(true, None);
         }
     }
 
@@ -639,7 +678,7 @@ impl Sidebar {
     /// Open primaries rebind to the Facet it picks now.
     pub fn set_agent_opens_as(&mut self, opens_as: AgentOpensAs) {
         if self.state.set_agent_opens_as(opens_as) {
-            self.refresh_all_content(true);
+            self.refresh_all_content(true, None);
         }
     }
 
@@ -975,7 +1014,43 @@ impl Sidebar {
         let entry = self.workspaces.get_mut(&id).expect("just registered");
         entry.record.life.follow(&mut self.clock, |life| *life = Life { kept: Some(false), home });
         entry.record.set_name(&mut self.clock, Some(name.clone()));
-        Ok(vec![HostEffect::OpenWorkspace { workspace: id, name }])
+        Ok(vec![HostEffect::OpenWorkspace { workspace: id, name, arranged: false }])
+    }
+
+    fn open_template(
+        &mut self,
+        id: WorkspaceId,
+        template: &str,
+        on: Option<String>,
+        name: Option<String>,
+    ) -> Result<Vec<HostEffect>, String> {
+        // A template on nothing in particular is on itself: an entity has an ID.
+        let subject = EntityRef::local(template, on.as_deref().filter(|on| !on.is_empty()).unwrap_or(template));
+        if self.state.workspace_template(template, &self.state.entity_facts(&subject)).is_none() {
+            return Err(format!("no workspace template is for {template:?}"));
+        }
+        let (open, _) = self.observed_order();
+        if let Some((&workspace, entry)) = self.workspaces.iter_mut().find(|(_, entry)| entry.record.subject() == Some(&subject)) {
+            if open.contains(&workspace) {
+                return Ok(vec![HostEffect::ShowWorkspace { workspace }]);
+            }
+            entry.record.life.follow(&mut self.clock, |life| life.kept = Some(false));
+            self.refresh_all_content(false, Some(workspace));
+            return Ok(vec![HostEffect::ReopenWorkspace { workspace }]);
+        }
+        if self.workspaces.contains_key(&id) {
+            return Err(format!("workspace {id} is already registered"));
+        }
+        let name = name.filter(|name| !name.is_empty());
+        self.ensure_workspace(id);
+        let entry = self.workspaces.get_mut(&id).expect("just registered");
+        entry.record.life.follow(&mut self.clock, |life| life.kept = Some(false));
+        entry.record.follow_subject(&mut self.clock, Subject { entity: Some(subject.clone()), retained: BTreeMap::new() });
+        entry.record.set_name(&mut self.clock, name.clone());
+        self.state.bind_workspace_subject(id, Some(&subject));
+        self.refresh_all_content(false, Some(id));
+        let name = name.or_else(|| self.state.subject_label(&subject)).unwrap_or_else(|| template.to_owned());
+        Ok(vec![HostEffect::OpenWorkspace { workspace: id, name, arranged: true }])
     }
 
     /// What a new workspace is called when nothing names it.
@@ -1052,7 +1127,7 @@ impl Sidebar {
 
     fn set_workspace_home(&mut self, id: WorkspaceId, edit: HomeEdit) -> Result<Vec<HostEffect>, String> {
         let record = self.workspace(id)?;
-        if record.subject().is_some() {
+        if !record.is_local() {
             return Err(format!("workspace {id} has a subject, so no home"));
         }
         let edit = match edit {
@@ -1584,7 +1659,8 @@ impl Sidebar {
                 }
                 retained.insert(entity, record);
             }
-            let subject = Subject { entity: subjects.get(&id).cloned(), retained };
+            let opened_on = entry.record.subject().filter(|_| entry.record.is_local());
+            let subject = Subject { entity: subjects.get(&id).or(opened_on).cloned(), retained };
             entry.record.follow_subject(&mut self.clock, subject);
             entry.observed = observed;
         }
@@ -1684,7 +1760,7 @@ impl Sidebar {
                 self.state.bind_workspace_subject(id, record.subject());
                 // A path from this session is no longer the recorded one.
                 self.retained_paths.remove(&id);
-                self.workspaces.insert(id, WorkspaceEntry { record, observed: BTreeSet::new(), subject_name: None });
+                self.workspaces.insert(id, WorkspaceEntry { record, ..Default::default() });
                 self.records_changed = self.clock.tick();
                 self.maintain(true);
             }
@@ -1698,15 +1774,17 @@ impl Sidebar {
     /// the cached baseline: expiry is silence, not removal. This never
     /// invalidates the sidebar's snapshot; it moves the content revision.
     fn refresh_content(&mut self) {
-        self.refresh_all_content(false);
+        self.refresh_all_content(false, None);
     }
 
     /// [`refresh_content`](Self::refresh_content), for every entity when
-    /// `all`, as after a configuration change.
-    fn refresh_all_content(&mut self, all: bool) {
+    /// `all`, as after a configuration change, and with `opening` open, which
+    /// the host is yet to be told of.
+    fn refresh_all_content(&mut self, all: bool, opening: Option<WorkspaceId>) {
         // Only the entities whose facts changed resolve differently.
         let changed = self.state.take_metadata_changes();
-        let entities: BTreeSet<EntityRef> = if changed.all || all {
+        let open: BTreeSet<WorkspaceId> = self.state.workspaces().iter().map(|tab| tab.tab_id).chain(opening).collect();
+        let mut entities: BTreeSet<EntityRef> = if changed.all || all {
             self.state.metadata_entities().into_iter().chain(self.managed.published().cloned()).collect()
         } else {
             changed
@@ -1718,6 +1796,12 @@ impl Sidebar {
                 })
                 .collect()
         };
+        // No provider publishes what a template workspace was opened on. A
+        // host restarting builds its Views before it says which are open.
+        for entry in self.workspaces.values().filter(|entry| entry.record.life.get().kept != Some(true)) {
+            let unpublished = |subject: &&EntityRef| subject.provider == LOCAL_PROVIDER && !self.managed.has_published(subject);
+            entities.extend(entry.record.subject().filter(unpublished).cloned());
+        }
         let mut published = false;
         for entity in &entities {
             published |= self.managed.publish(entity, self.state.entity_slot_resolutions(entity));
@@ -1741,10 +1825,10 @@ impl Sidebar {
         if renamed {
             self.names_changed = self.clock.tick();
         }
-        let open: BTreeSet<WorkspaceId> = self.state.workspaces().iter().map(|tab| tab.tab_id).collect();
         for (id, entry) in self.workspaces.iter_mut() {
             let record = &mut entry.record;
             if open.contains(id) {
+                entry.template_variables = record.subject().map_or_else(BTreeMap::new, |subject| self.state.template_variables(subject));
                 // A workspace subject's primary slot is its provider's, unless
                 // the workspace keeps a primary of its own: one opened before
                 // its kind was a subject, whose terminal is the user's slot.
@@ -1907,6 +1991,11 @@ impl Sidebar {
             Some(slot) => keeping_argv(spec, &slot.spec),
             None => spec,
         };
+        if let Content::Variable { name, .. } = &spec.content {
+            if self.workspaces.get(&workspace).is_some_and(|entry| entry.setters(name).any(|(slot, _)| slot == key)) {
+                return Err(format!("slot {key:?} can't show the variable {name:?}, which it sets"));
+            }
+        }
         self.with_workspace(workspace, |record, clock, _, planner| record.set_slot(clock, key, spec, rebind, planner))
     }
 
@@ -1922,12 +2011,27 @@ impl Sidebar {
         Ok(slot)
     }
 
-    /// Add the user's own slot showing what slot `of` has selected
+    /// Add the user's own slot showing what the View in slot `of`, a View of
+    /// kind `view`, sets first of what it can
     /// ([`following`](crate::following)), keyed as
     /// [`add_host_document_slot`](Self::add_host_document_slot)'s is.
-    pub fn add_selection_slot(&mut self, workspace: WorkspaceId, of: &str, at_least: u64) -> Result<String, String> {
+    pub fn add_following_slot(&mut self, workspace: WorkspaceId, of: &str, view: &str, at_least: u64) -> Result<String, String> {
         let slot = self.next_user_slot(workspace, of, at_least)?;
-        let content = Content::Selection { of: of.to_owned() };
+        let output = view_kind(view).and_then(|kind| kind.sets.first()).ok_or_else(|| format!("a {view} sets nothing to follow"))?;
+        let entry = self.workspaces.get_mut(&workspace).expect("it has a slot");
+        let set = [&entry.template_variables, &entry.record.slots.get().variables]
+            .into_iter()
+            .find_map(|variables| set_from(variables, of, &output.name));
+        let name = match set {
+            Some(name) => name.to_owned(),
+            None => {
+                let name = unused_name(|name| entry.has_variable(name));
+                let variable = Variable { holds: output.holds, set_by: BTreeMap::from([(of.to_owned(), output.name.clone())]) };
+                entry.record.add_variable(&mut self.clock, &name, variable);
+                name
+            }
+        };
+        let content = Content::Variable { name, prefer: None };
         self.set_slot(workspace, &slot, ViewSpec { content, presentation: None, role: None }, RebindPolicy::Replace)?;
         Ok(slot)
     }
@@ -1940,40 +2044,79 @@ impl Sidebar {
         Ok(format!("{USER_PREFIX}{}", taken.map_or(0, |n| n.saturating_add(1)).max(at_least)))
     }
 
-    /// A View reports what it has selected, once each time that changes. A
-    /// View that closes reports nothing, so its follower keeps the item it
-    /// showed. Returns whether it changed.
-    pub fn select(&mut self, workspace: WorkspaceId, slot: &str, selection: Option<&Selection<'_>>) -> bool {
-        let changed = self.following.select(workspace, slot, selection);
+    /// The View in `slot` sets the variables that take its `output`, once each
+    /// time what that is changes. A View that closes reports nothing, so its
+    /// follower keeps the item it showed. Returns whether it changed.
+    pub fn select(&mut self, workspace: WorkspaceId, slot: &str, output: &str, selection: Option<&Selection<'_>>) -> bool {
+        let changed = self.following.select(workspace, slot, output, selection);
         if changed {
             self.content_changed = self.clock.tick();
         }
         changed
     }
 
-    /// Whether `slot`'s View has reported a selection: one that outlived the
-    /// core it told tells the next.
-    pub fn has_selection(&self, workspace: WorkspaceId, slot: &str) -> bool {
-        self.following.selected(workspace, slot).is_some()
+    /// Whether `slot`'s View has reported something for `output`: one that
+    /// outlived the core it told tells the next.
+    pub fn has_selection(&self, workspace: WorkspaceId, slot: &str, output: &str) -> bool {
+        self.following.selected(workspace, slot, output).is_some()
     }
 
-    /// The item a following slot shows, and how it stands; None for a slot
-    /// that follows no selection. Allocates nothing.
+    /// The slot that last set variable `name`, or the first that could, and
+    /// what the variable holds. Allocates nothing.
+    fn variable_set<'a>(
+        &'a self,
+        workspace: WorkspaceId,
+        entry: &'a WorkspaceEntry,
+        name: &str,
+    ) -> Option<(&'a str, Option<&'a Selected>)> {
+        let mut last: Option<(u64, &str, &str)> = None;
+        for (slot, output) in entry.setters(name) {
+            let at = self.following.set_at(workspace, slot, output).unwrap_or(0);
+            if last.is_none_or(|(latest, ..)| at > latest) {
+                last = Some((at, slot, output));
+            }
+        }
+        let (_, slot, output) = last?;
+        Some((slot, self.following.selected(workspace, slot, output).map(|(_, selected)| selected)))
+    }
+
+    /// What variable `name` of a workspace holds, if anything. Allocates
+    /// nothing.
+    pub fn variable(&self, workspace: WorkspaceId, name: &str) -> Option<&Selected> {
+        self.variable_set(workspace, self.workspaces.get(&workspace)?, name)?.1
+    }
+
+    /// The first slot of a workspace that sets a variable: where what it
+    /// shows is chosen.
+    pub fn choosing_slot(&self, workspace: WorkspaceId) -> Option<String> {
+        let entry = self.workspaces.get(&workspace)?;
+        let slots = entry.record.slots.get();
+        let sets = |key: &str| {
+            [&entry.template_variables, &slots.variables].into_iter().any(|set| set.values().any(|v| v.set_by.contains_key(key)))
+        };
+        slots.slots().into_iter().map(|slot| slot.key).find(|key| sets(key))
+    }
+
+    /// The item a following slot shows, how it stands, and which slot set
+    /// it; None for a slot that shows no variable. Allocates nothing.
     pub fn followed(&self, workspace: WorkspaceId, key: &str) -> Option<(FollowState, &str, Option<&Selected>)> {
-        let slots = self.workspaces.get(&workspace)?.record.slots.get();
-        let of = slots.followed(key)?;
-        let selected = self.following.selected(workspace, of);
+        let entry = self.workspaces.get(&workspace)?;
+        let slots = entry.record.slots.get();
+        let (name, _) = slots.shown_variable(key)?;
+        let (of, selected) = self.variable_set(workspace, entry, name)?;
         let state = match selected {
-            _ if !slots.has(of) => FollowState::Closed,
+            _ if !entry.setters(name).any(|(slot, _)| slots.has(slot)) => FollowState::Closed,
             Some(_) => FollowState::Showing,
             None => FollowState::Nothing,
         };
         Some((state, of, selected))
     }
 
-    /// The first thing an item selected in slot `of` is about that opens.
-    pub fn selection_opens(&self, workspace: WorkspaceId, of: &str) -> Option<&EntityRef> {
-        self.following.selected(workspace, of)?.opens(&self.managed).map(|(entity, _)| entity)
+    /// What following slot `key` shows of what its item is about.
+    pub fn followed_opens(&self, workspace: WorkspaceId, key: &str) -> Option<&EntityRef> {
+        let entry = self.workspaces.get(&workspace)?;
+        let (name, prefer) = entry.record.slots.get().shown_variable(key)?;
+        self.variable_set(workspace, entry, name)?.1?.opens(&self.managed, prefer).map(|(entity, _)| entity)
     }
 
     /// Say whether the follower of slot `of` has something of its own to show
@@ -2003,12 +2146,12 @@ impl Sidebar {
         self.following.set_draft(item, text);
     }
 
-    /// Where a slot's content comes from. A selection's follower reads what
-    /// the other slot has selected; one that follows a follower is held.
+    /// Where a slot's content comes from: what its variable holds, for one
+    /// that shows a variable.
     fn slot_source(&self, workspace: WorkspaceId, record: &WorkspaceRecord, slot: &SlotInfo) -> SlotSource {
         match &slot.spec.content {
-            Content::Selection { of } if record.slots.get().followed(of).is_none() => {
-                self.following.selected(workspace, of).map_or(SlotSource::Held, |selected| selected.source(&self.managed))
+            Content::Variable { name, prefer } => {
+                self.variable(workspace, name).map_or(SlotSource::Held, |selected| selected.source(&self.managed, prefer.as_deref()))
             }
             _ => record.slot_source(slot, &self.managed),
         }
@@ -2087,7 +2230,7 @@ impl Sidebar {
     pub fn slot_label(&self, workspace: WorkspaceId, key: &str) -> Result<Option<String>, String> {
         Ok(match self.workspace(workspace)?.slot(key)?.spec.content {
             Content::ProviderFacet { entity, .. } => self.state.subject_label(&entity),
-            Content::Local(_) | Content::HostDocument { .. } | Content::Selection { .. } => None,
+            Content::Local(_) | Content::HostDocument { .. } | Content::Variable { .. } => None,
         })
     }
 
@@ -2754,6 +2897,7 @@ impl Sidebar {
                 Ok(vec![])
             }
             Intent::NewWorkspace { workspace, name, home } => self.new_workspace(workspace, name, home),
+            Intent::OpenTemplate { workspace, template, id, name } => self.open_template(workspace, &template, id, name),
             Intent::CloseWorkspace { workspace, keep } => {
                 let effects = self.close_workspace(workspace, keep)?;
                 Ok(self.keep_one_open(effects))

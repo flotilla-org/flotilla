@@ -64,7 +64,7 @@ pub fn parse_template_config_kdl(input: &str) -> Result<ExternalTemplateConfig, 
         .map(|node| {
             let kind = kdl_required_prop_string(node, "kind")?;
             let (slots, layouts, strip) = crate::workspace_layout::parse_kdl_workspace(node, &kind)?;
-            Ok(WorkspaceDefinition { kind, slots, layouts, strip })
+            Ok(WorkspaceDefinition { kind, name: kdl_prop_string(node, "name"), slots, layouts, strip })
         })
         .collect::<Result<Vec<_>, TemplateConfigError>>()?;
     let config = ExternalTemplateConfig {
@@ -120,6 +120,10 @@ pub struct ExternalTemplateConfig {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct WorkspaceDefinition {
     pub kind: String,
+    /// What a workspace opened from this template by its name is called,
+    /// unless it is opened with a name of its own.
+    #[serde(default)]
+    pub name: Option<String>,
     /// The kind's template slots and layouts
     /// (docs/core/sidebar-design/workspace-layouts.md).
     #[serde(default)]
@@ -656,6 +660,19 @@ impl TemplateConfigCatalog {
             .find(|workspace| workspace.kind == kind && workspace.has_template())
     }
 
+    /// That each section opens a workspace some layer has a template of.
+    pub fn check_opens(&self) -> Result<(), TemplateConfigError> {
+        for region in &self.regions {
+            let Some(table) = &region.table else { continue };
+            let mut templates = self.layers.iter().flat_map(|layer| &layer.config.workspaces).filter(|workspace| workspace.has_template());
+            if !templates.any(|workspace| workspace.kind == table.opens) {
+                let message = format!("region {} opens {}, which no workspace template is for", region.name, table.opens);
+                return Err(TemplateConfigError::Validation(message));
+            }
+        }
+        Ok(())
+    }
+
     pub fn resolve(&self, context: TemplateConfigMatchContext<'_>) -> Result<Option<TemplateConfigResolved>, TemplateConfigResolveError> {
         let Some((requested_name, declared)) = template_name_for(context) else {
             return Ok(None);
@@ -1023,15 +1040,9 @@ pub struct SurfaceRegionDefinition {
 pub struct SectionTable {
     /// The table and which of its rows, as a table View's link says them.
     pub link: String,
-    pub opens: SectionOpens,
-}
-
-/// What choosing a table section's heading or one of its rows opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SectionOpens {
-    /// The inbox of whoever is here, at the row chosen.
-    Inbox,
+    /// The kind of the workspace template its heading opens, as do its rows,
+    /// each at itself.
+    pub opens: String,
 }
 
 /// Host-side default ordering: omitted hints use declaration index; ties retain
@@ -2926,11 +2937,7 @@ fn parse_kdl_section_table(region: &KdlNode) -> Result<Option<SectionTable>, Tem
     if region.get("table").is_none() && region.get("opens").is_none() {
         return Ok(None);
     }
-    let opens = match kdl_required_prop_string(region, "opens")?.as_str() {
-        "inbox" => SectionOpens::Inbox,
-        other => return Err(TemplateConfigError::Validation(format!("unsupported region opens: {other}"))),
-    };
-    Ok(Some(SectionTable { link: kdl_required_prop_string(region, "table")?, opens }))
+    Ok(Some(SectionTable { link: kdl_required_prop_string(region, "table")?, opens: kdl_required_prop_string(region, "opens")? }))
 }
 
 fn parse_kdl_fragment(node: &KdlNode) -> Result<TemplateConfigFragmentDefinition, TemplateConfigError> {

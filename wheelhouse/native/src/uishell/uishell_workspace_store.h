@@ -40,9 +40,9 @@ struct UIShell_ViewSpec
   // A state document (#700): by key of the thread host Slot `relative_to`
   // shows (WHEELHOUSE_SLOT_HOST_DOCUMENT), or of the agent thread above
   // (WHEELHOUSE_SLOT_AGENT_DOCUMENT).
-  // Another Slot's selection (WHEELHOUSE_SLOT_SELECTION) names that Slot by
-  // `relative_to` too.
-  String8 relative_to, document_key;
+  // A workspace variable (WHEELHOUSE_SLOT_SELECTION) is named by
+  // `relative_to` too, with the Facet it is shown as before others.
+  String8 relative_to, document_key, prefer;
   // Markdown by value (WHEELHOUSE_SLOT_TEXT).
   String8 text;
 };

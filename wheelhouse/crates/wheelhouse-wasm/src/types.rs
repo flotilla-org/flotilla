@@ -699,6 +699,11 @@ pub enum Effect {
         workspace_id: String,
         name: String,
     },
+    /// Open the Kept Workspace again, and show it.
+    ReopenWorkspace {
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+    },
     /// Close the workspace, keeping its layout when `kept`.
     CloseWorkspace {
         #[serde(rename = "workspaceId")]
@@ -752,7 +757,8 @@ impl From<&HostEffect> for Effect {
                 cwd: cwd.clone(),
                 kept_workspace_id: kept.map(|id| id.to_string()),
             },
-            HostEffect::OpenWorkspace { workspace, name } => {
+            HostEffect::ReopenWorkspace { workspace } => Self::ReopenWorkspace { workspace_id: workspace.to_string() },
+            HostEffect::OpenWorkspace { workspace, name, .. } => {
                 Self::OpenWorkspace { workspace_id: workspace.to_string(), name: name.clone() }
             }
             HostEffect::CloseWorkspace { workspace, kept } => Self::CloseWorkspace { workspace_id: workspace.to_string(), kept: *kept },

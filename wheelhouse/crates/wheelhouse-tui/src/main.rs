@@ -75,6 +75,7 @@ mod native {
                 HostEffect::Inspect { .. } => Err(io::Error::other("inspect is not implemented")),
                 // Only lifecycle intents return these, and this host sends none.
                 HostEffect::OpenWorkspace { .. }
+                | HostEffect::ReopenWorkspace { .. }
                 | HostEffect::CloseWorkspace { .. }
                 | HostEffect::ShowWorkspace { .. }
                 | HostEffect::OpenInSplit { .. }
@@ -119,6 +120,7 @@ mod native {
             | HostEffect::Say { .. }
             | HostEffect::RunCommand { .. }
             | HostEffect::OpenWorkspace { .. }
+            | HostEffect::ReopenWorkspace { .. }
             | HostEffect::CloseWorkspace { .. }
             | HostEffect::ShowWorkspace { .. }
             | HostEffect::OpenInSplit { .. } => None,

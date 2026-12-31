@@ -128,6 +128,11 @@ FLOTILLAD_TABLES = {
                             titles={'name': 'Name', 'notes': 'Notes'}),
                  [{'name': 'Leith', 'notes': 'Deep water', 'address': 'harbour:leith'},
                   {'name': 'Troon', 'notes': 'Tidal', 'address': 'harbour:troon'}]),
+    'berths': ({'fields': [{'name': 'number', 'type': 'string', 'roles': ['caption']}, {'name': 'notes', 'type': 'string'},
+                           {'name': 'harbour', 'type': 'string', 'whereOperators': ['==']}, {'name': 'address', 'type': 'string'}],
+                'primaryKey': ['number'], 'subject': {'kind': 'berth', 'field': 'address'}},
+               [{'number': number, 'notes': notes, 'harbour': f'harbour:{harbour}', 'address': f'berth:{number}'}
+                for number, notes, harbour in (('1', 'By the lock', 'leith'), ('2', 'The long one', 'leith'), ('3', 'Dries out', 'troon'))]),
     # Read by what lists what waits, for whom.
     'inbox': (inbox_schema(), [inbox_row('ropes', 'person:me', 'waiting', 'Which rope?', '2020-01-03T00:00:00Z'),
                                inbox_row('crew', 'person:me', 'waiting', 'A tide table?', '2020-01-02T00:00:00Z'),

@@ -44,6 +44,10 @@ struct UIShell_FollowFrame
   B32 empty;
 };
 
+// A table's part (uishell_table_variables.c): before and after each of its
+// frames.
+internal void uishell_table_prepare(RD_ViewAddress view, WheelhouseTable *table);
+internal void uishell_table_report(RD_ViewAddress view, WheelhouseTable *table);
 // `view`'s table, 0 where it shows none: told what came where the View wasn't
 // drawn, as behind the one that follows it (uishell_table.c).
 internal WheelhouseTable *uishell_table_from_view(RD_ViewAddress view);
@@ -55,8 +59,9 @@ internal void uishell_follow_beside(RD_ViewAddress view);
 // Whether `view` shows what `followed` has selected: what one reads while the
 // keys stay in the list, so it isn't dimmed as another inactive panel is.
 internal B32 uishell_follow_shows(RD_ViewAddress view, RD_ViewAddress followed);
-// Tells the core what `view`'s table has selected, when that changed.
-internal void uishell_follow_report(RD_ViewAddress view, WheelhouseTable *table);
+// Tells the core that a person chose `item`, which says `text`, as `view`'s
+// `output` (data/views.kdl): what follows it shows that.
+internal void uishell_follow_choose(RD_ViewAddress view, String8 output, String8 item, String8 text);
 // Puts the keys in the View that follows `view`, and it in front where only
 // one fits; 0 when none follows it.
 internal B32 uishell_follow_enter(RD_ViewAddress view);

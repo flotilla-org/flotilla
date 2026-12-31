@@ -159,7 +159,7 @@ impl World {
     fn carry_out(&mut self, effects: &[HostEffect]) {
         for effect in effects {
             match effect {
-                HostEffect::OpenWorkspace { workspace, name } => {
+                HostEffect::OpenWorkspace { workspace, name, .. } => {
                     self.nodes.push(HostNode { id: *workspace, kept: false, label: name.clone(), subject: None });
                     self.shown = Some(*workspace);
                 }

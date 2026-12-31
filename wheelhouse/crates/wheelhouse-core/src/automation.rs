@@ -353,7 +353,7 @@ pub fn content_kind(spec: &ViewSpec) -> String {
         Content::Local(LocalRecipe::Jackstay { .. }) => "jackstay".into(),
         Content::Local(LocalRecipe::File { .. } | LocalRecipe::Text { .. }) => "text".into(),
         Content::Local(LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. }) => "conversation".into(),
-        Content::Selection { .. } => "selection".into(),
+        Content::Variable { .. } => "selection".into(),
         Content::HostDocument { .. } | Content::Local(LocalRecipe::AgentDocument { .. } | LocalRecipe::AgentBindingDocument { .. }) => {
             "document".into()
         }
