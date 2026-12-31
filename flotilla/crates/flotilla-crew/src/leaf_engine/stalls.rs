@@ -2885,7 +2885,7 @@ impl super::LeafSubscriptionTable {
             let (evidence, source) = match stall_evidence::asked(&attention.reason) {
                 // Whole, as the request gives it: judged again, it is told in the same message.
                 Some(asked) => {
-                    let evidence = stall_evidence::requested(&attention.reason).filter(|said| stall_evidence::asked(said).is_some());
+                    let evidence = stall_evidence::requested(&attention.reason);
                     (evidence.map_or_else(|| stall_evidence::needs_input(asked), str::to_owned), StallEvidenceSource::Hook)
                 }
                 None => (attention.reason, StallEvidenceSource::Crew),
