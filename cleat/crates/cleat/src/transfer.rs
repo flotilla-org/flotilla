@@ -27,7 +27,7 @@ use std::{
         unix::{fs::FileTypeExt, net::UnixStream},
     },
     path::PathBuf,
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    sync::mpsc::{Receiver, Sender},
     time::{Duration, Instant},
 };
 
@@ -42,15 +42,9 @@ use crate::{
 /// Default bound on everything before READY: target probe, descriptor
 /// transport, and the target's adoption.
 pub(crate) const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long an adopter holds a READY session for the source's commit. The
-/// source moves the session directory before committing; a copy across
-/// runtime roots scales with the recording.
-pub(crate) const COMMIT_WAIT: Duration = Duration::from_secs(60);
 /// How long a committed source waits for COMMITTED, after its directory move,
 /// before reporting anyway.
 pub(crate) const COMMITTED_WAIT: Duration = Duration::from_secs(5);
-/// How long a worker waits for its servicing loop's next decision.
-const DECISION_WAIT: Duration = Duration::from_secs(30);
 
 const ADOPTION_READY: u8 = 1;
 const ADOPTION_REFUSED: u8 = 2;
@@ -194,7 +188,9 @@ fn run_source_exchange(
     if events.send(SourceEvent::Probed(probed)).is_err() || failed {
         return;
     }
-    let (manifest, fds) = match decisions.recv_timeout(remaining(deadline)) {
+    // The servicing loop owns the deadline. It always decides, or hangs up: a
+    // limit here could run out just as it commits.
+    let (manifest, fds) = match decisions.recv() {
         Ok(SourceDecision::Proceed { manifest, fds }) => (manifest, fds),
         _ => return,
     };
@@ -216,7 +212,7 @@ fn run_source_exchange(
             return;
         }
     };
-    match decisions.recv_timeout(DECISION_WAIT) {
+    match decisions.recv() {
         Ok(SourceDecision::Commit { tail, relocation }) => {
             // Off the servicing loop: a copy across roots scales with the
             // recording. Committed either way; a failure is reported.
@@ -229,12 +225,12 @@ fn run_source_exchange(
             })();
             let _ = events.send(SourceEvent::Committed { moved, confirmed });
         }
-        Ok(SourceDecision::Abort) | Ok(SourceDecision::Proceed { .. }) | Err(RecvTimeoutError::Timeout) => {
+        Ok(SourceDecision::Abort) | Ok(SourceDecision::Proceed { .. }) => {
             let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
             let _ = write_frame(&mut stream, ABORT, &[]);
         }
         // The servicing loop gave up (deadline); closing tells the target.
-        Err(RecvTimeoutError::Disconnected) => {}
+        Err(_) => {}
     }
 }
 
@@ -254,10 +250,30 @@ fn connect(socket: &PathBuf, deadline: Instant) -> Result<UnixStream, String> {
     Ok(stream)
 }
 
+/// Ask the target something that changes nothing there. A target that was held
+/// up may have closed the connection as silent, and is asked again.
+fn ask_target(
+    socket: &PathBuf,
+    deadline: Instant,
+    ask: impl Fn(&mut UnixStream) -> std::io::Result<http_uds::HttpResponse>,
+) -> Result<(UnixStream, http_uds::HttpResponse), String> {
+    let mut tries = 1;
+    loop {
+        let mut stream = connect(socket, deadline)?;
+        match ask(&mut stream) {
+            Ok(response) => return Ok((stream, response)),
+            Err(err) if http_uds::was_cut(&err) && tries < http_uds::TRIES && Instant::now() < deadline => tries += 1,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+}
+
 pub(crate) fn probe_target(socket: &PathBuf, deadline: Instant) -> Result<(), String> {
-    let mut stream = connect(socket, deadline)?;
-    http_uds::write_request(&mut stream, Method::GET, "/", &[]).map_err(|err| format!("probe target daemon: {err}"))?;
-    let response = http_uds::read_response(&mut stream).map_err(|err| format!("probe target daemon: {err}"))?;
+    let (_, response) = ask_target(socket, deadline, |stream| {
+        http_uds::write_request(stream, Method::GET, "/", &[])?;
+        http_uds::read_response(stream)
+    })
+    .map_err(|err| format!("probe target daemon: {err}"))?;
     if response.status != StatusCode::OK {
         return Err(format!("probe target daemon: HTTP {}", response.status));
     }
@@ -265,10 +281,11 @@ pub(crate) fn probe_target(socket: &PathBuf, deadline: Instant) -> Result<(), St
 }
 
 fn handshake(socket: &PathBuf, deadline: Instant, manifest: &FdTransferManifest, fds: &[OwnedFd]) -> Result<UnixStream, HandshakeFailure> {
-    let mut stream = connect(socket, deadline).map_err(HandshakeFailure::Failed)?;
-    http_uds::write_transfer_upgrade_request(&mut stream).map_err(|err| HandshakeFailure::Failed(format!("request transfer: {err}")))?;
-    let response = http_uds::read_transfer_response_head(&mut stream)
-        .map_err(|err| HandshakeFailure::Failed(format!("read transfer upgrade: {err}")))?;
+    let (stream, response) = ask_target(socket, deadline, |stream| {
+        http_uds::write_transfer_upgrade_request(stream)?;
+        http_uds::read_transfer_response_head(stream)
+    })
+    .map_err(|err| HandshakeFailure::Failed(format!("request transfer: {err}")))?;
     if response.status != StatusCode::SWITCHING_PROTOCOLS {
         return Err(HandshakeFailure::Failed(format!("target daemon refused the transfer upgrade: HTTP {}", response.status)));
     }
@@ -378,9 +395,12 @@ pub(crate) fn run_adoption_receiver_from(mut stream: UnixStream, offers: Sender<
 /// or why neither arrived.
 pub(crate) type CommitOutcome = (String, Result<Option<Vec<u8>>, String>);
 
-/// Waits for the source's COMMIT or ABORT after READY, on a worker.
+/// Waits for the source's COMMIT or ABORT after READY, on a worker. There is no
+/// limit: only the source knows whether it has committed, and one that is
+/// stopped may do so when it continues. If this end had given up by then, nobody
+/// would hold the terminal. A source that dies closes the connection.
 pub(crate) fn run_commit_receiver(mut stream: UnixStream, session_id: String, outcomes: Sender<CommitOutcome>) {
-    let _ = stream.set_read_timeout(Some(COMMIT_WAIT));
+    let _ = stream.set_read_timeout(None);
     let outcome = read_commit(&mut stream);
     let _ = outcomes.send((session_id, outcome));
 }
@@ -453,6 +473,30 @@ mod tests {
 
         assert_eq!(std::fs::read(destination.join("nested").join("file")).unwrap(), b"data");
         assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 1, "no staging directory is left behind");
+    }
+
+    // As the previous release does to one that it did not hear from in time.
+    #[test]
+    fn a_target_that_cuts_connections_is_asked_again_and_not_for_ever() {
+        let temp = tempfile::tempdir().unwrap();
+        for (cuts, answers) in [(http_uds::TRIES - 1, true), (u32::MAX, false)] {
+            let socket = temp.path().join(cuts.to_string());
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = asked.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= cuts {
+                        let mut stream = stream.unwrap();
+                        http_uds::read_http_request_for_test(&mut stream);
+                        let _ = http_uds::write_json(&mut stream, StatusCode::OK, &serde_json::json!({}));
+                    }
+                }
+            });
+            let result = probe_target(&socket, Instant::now() + Duration::from_secs(600));
+            assert_eq!(result.is_ok(), answers, "{result:?}");
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), http_uds::TRIES);
+        }
     }
 
     #[test]

@@ -25,18 +25,31 @@ pub fn daemon_pid_path(root: &Path, daemon_name: &str) -> PathBuf {
 }
 
 /// Start a daemon process. With `replace`, it takes over from one that serves.
-pub fn spawn_daemon_process(root: &Path, daemon_name: &str, replace: bool) -> Result<(), String> {
+/// A daemon process as its launcher sees it.
+pub struct Spawned(#[cfg(not(windows))] std::process::Child);
+
+impl Spawned {
+    /// Whether it is known to have ended. On Windows it never is.
+    pub fn has_ended(&mut self) -> bool {
+        #[cfg(not(windows))]
+        return matches!(self.0.try_wait(), Ok(Some(_)));
+        #[cfg(windows)]
+        false
+    }
+}
+
+pub fn spawn_daemon_process(root: &Path, daemon_name: &str, replace: bool) -> Result<Spawned, String> {
     let exe = resolve_cleat_executable()?;
     spawn_daemon(&exe, root, daemon_name, replace).map_err(|err| format!("spawn daemon {daemon_name}: {err}"))
 }
 
 #[cfg(windows)]
-fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> std::io::Result<()> {
-    windows::spawn(exe, root, daemon_name, replace)
+fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> std::io::Result<Spawned> {
+    windows::spawn(exe, root, daemon_name, replace).map(|()| Spawned())
 }
 
 #[cfg(not(windows))]
-fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> std::io::Result<()> {
+fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> std::io::Result<Spawned> {
     let mut command = Command::new(exe);
     command.arg("--runtime-root").arg(root).arg("--server").arg(daemon_name).arg("serve").args(replace.then_some("--replace"));
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -48,8 +61,7 @@ fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> st
     unsafe {
         command.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(std::io::Error::from));
     }
-    command.spawn()?;
-    Ok(())
+    command.spawn().map(Spawned)
 }
 
 /// Whether the process that last wrote the daemon's PID file is alive.
