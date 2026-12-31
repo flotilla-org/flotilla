@@ -11,6 +11,8 @@
 //! person's own sandboxes) proves no more by a label, nor by its caller, which every process of the
 //! account shares. There only a backing whose environment this home recorded, ended or since
 //! archived, is reclaimed: the record is written before the backing is made.
+//! An ended environment's backing that was replaced, and holds nothing more its crew needs, is
+//! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,6 +27,9 @@ use crate::reconcilers::EnvironmentRuntime;
 
 pub const ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const ORPHAN_GRACE: Duration = Duration::from_secs(600);
+
+/// Whether an environment, by name, was replaced and holds nothing its crew still needs.
+pub type Replaced<'a> = &'a (dyn Fn(&str) -> Result<bool, String> + Send + Sync);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum StoreReadiness {
@@ -86,13 +91,14 @@ impl EnvironmentOrphanSweep {
         environments: &dyn EnvironmentRecords,
         provider: &dyn EnvironmentProvider,
         runtime: &dyn EnvironmentRuntime,
+        replaced: Replaced<'_>,
         now: Instant,
     ) -> Result<(), String> {
         if self.readiness == StoreReadiness::Restoring {
             self.absent_since.clear();
             return Ok(());
         }
-        self.sweep_ready(environments, provider, runtime, now).await
+        self.sweep_ready(environments, provider, runtime, replaced, now).await
     }
 
     async fn sweep_ready(
@@ -100,6 +106,7 @@ impl EnvironmentOrphanSweep {
         environments: &dyn EnvironmentRecords,
         provider: &dyn EnvironmentProvider,
         runtime: &dyn EnvironmentRuntime,
+        replaced: Replaced<'_>,
         now: Instant,
     ) -> Result<(), String> {
         let observations = async {
@@ -160,9 +167,16 @@ impl EnvironmentOrphanSweep {
             if protected.contains(environment) || retried.contains(&backing) {
                 continue;
             }
-            let since = self.absent_since.entry(backing.clone()).or_insert(now);
-            if now.duration_since(*since) < ORPHAN_GRACE {
-                continue;
+            let since = *self.absent_since.entry(backing.clone()).or_insert(now);
+            if now.duration_since(since) < ORPHAN_GRACE {
+                match replaced(environment) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        errors.push(format!("whether orphan {environment} was replaced: {error}"));
+                        continue;
+                    }
+                }
             }
             // Re-read authority immediately before destruction: an Environment
             // may have appeared while Docker listing or previous cleanup awaited.
@@ -177,7 +191,7 @@ impl EnvironmentOrphanSweep {
                 self.absent_since.remove(&backing);
                 continue;
             }
-            tracing::warn!(%environment, container = %backing.backing_id, grace_seconds = ORPHAN_GRACE.as_secs(),
+            tracing::warn!(%environment, container = %backing.backing_id, waited_seconds = now.duration_since(since).as_secs(),
                 "reclaiming orphan environment backing");
             self.pending_cleanup.insert(backing.clone());
             if let Err(error) = runtime.destroy(environment, &backing.backing_id).await {
@@ -208,6 +222,10 @@ mod tests {
     use hegel::generators as gs;
 
     use super::*;
+
+    fn never_replaced(_: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Held {
@@ -382,9 +400,25 @@ mod tests {
         sweep.mark_ready();
         let now = Instant::now();
         for seconds in [0, 599, 600, 601] {
-            sweep.sweep(&backend, &docker, &docker, now + Duration::from_secs(seconds)).await.expect("sweep");
+            sweep.sweep(&backend, &docker, &docker, &never_replaced, now + Duration::from_secs(seconds)).await.expect("sweep");
             assert_eq!(*docker.destroyed.lock().expect("destroyed"), if seconds < 600 { vec![] } else { vec!["id"] });
         }
+    }
+
+    // A replaced backing waits for no grace; one that cannot be told replaced waits it out.
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_backing_is_reclaimed_without_its_grace() {
+        let backend = Authority::default();
+        let docker = DockerBoundary::default();
+        docker.backings.lock().expect("backings").push(backing("id"));
+        let mut sweep = EnvironmentOrphanSweep::default();
+        sweep.mark_ready();
+        let now = Instant::now();
+        let unread = |_: &str| Err("a record does not read".to_owned());
+        assert!(sweep.sweep(&backend, &docker, &docker, &unread, now).await.is_err());
+        assert!(docker.destroyed.lock().expect("destroyed").is_empty());
+        sweep.sweep(&backend, &docker, &docker, &|_| Ok(true), now + Duration::from_secs(1)).await.expect("sweep");
+        assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["id"]);
     }
 
     // #2840: startup does nothing, and a live record at this home protects
@@ -397,13 +431,13 @@ mod tests {
         let mut sweep = EnvironmentOrphanSweep::default();
         let now = Instant::now();
         for seconds in [0, 600, 1200] {
-            sweep.sweep(&home, &docker, &docker, now + Duration::from_secs(seconds)).await.expect("startup");
+            sweep.sweep(&home, &docker, &docker, &never_replaced, now + Duration::from_secs(seconds)).await.expect("startup");
             assert!(docker.destroyed.lock().expect("destroyed").is_empty());
         }
         sweep.mark_ready();
         home.create("env");
         for seconds in [1201, 1801] {
-            sweep.sweep(&home, &docker, &docker, now + Duration::from_secs(seconds)).await.expect("authority");
+            sweep.sweep(&home, &docker, &docker, &never_replaced, now + Duration::from_secs(seconds)).await.expect("authority");
             assert!(docker.destroyed.lock().expect("destroyed").is_empty());
         }
     }
@@ -418,9 +452,9 @@ mod tests {
         let mut sweep = EnvironmentOrphanSweep::default();
         sweep.mark_ready();
         let now = Instant::now();
-        sweep.sweep(backend.as_ref(), &docker, &docker, now).await.expect("first observation");
+        sweep.sweep(backend.as_ref(), &docker, &docker, &never_replaced, now).await.expect("first observation");
         *docker.create_on_list.lock().expect("create on list") = Some(Arc::clone(&backend));
-        sweep.sweep(backend.as_ref(), &docker, &docker, now + ORPHAN_GRACE).await.expect("racing observation");
+        sweep.sweep(backend.as_ref(), &docker, &docker, &never_replaced, now + ORPHAN_GRACE).await.expect("racing observation");
         assert!(docker.destroyed.lock().expect("destroyed").is_empty());
     }
 
@@ -436,19 +470,22 @@ mod tests {
             let mut sweep = EnvironmentOrphanSweep::default();
             sweep.mark_ready();
             let now = Instant::now();
-            sweep.sweep(&backend, &docker, &docker, now).await.expect("first observation");
+            sweep.sweep(&backend, &docker, &docker, &never_replaced, now).await.expect("first observation");
             *docker.fail_cleanup.lock().expect("cleanup") = true;
-            assert!(sweep.sweep(&backend, &docker, &docker, now + ORPHAN_GRACE).await.is_err());
+            assert!(sweep.sweep(&backend, &docker, &docker, &never_replaced, now + ORPHAN_GRACE).await.is_err());
             assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["old"]);
             *docker.fail_cleanup.lock().expect("cleanup") = false;
             if replace {
                 docker.backings.lock().expect("backings").push(backing("new"));
             }
-            sweep.sweep(&backend, &docker, &docker, now + ORPHAN_GRACE + Duration::from_secs(1)).await.expect("retry");
+            sweep.sweep(&backend, &docker, &docker, &never_replaced, now + ORPHAN_GRACE + Duration::from_secs(1)).await.expect("retry");
             assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["old"], "retry must not reap replacement");
             assert_eq!(docker.cleaned.lock().expect("cleaned").len(), usize::from(!replace));
             if replace {
-                sweep.sweep(&backend, &docker, &docker, now + ORPHAN_GRACE * 2 + Duration::from_secs(1)).await.expect("new grace");
+                sweep
+                    .sweep(&backend, &docker, &docker, &never_replaced, now + ORPHAN_GRACE * 2 + Duration::from_secs(1))
+                    .await
+                    .expect("new grace");
                 assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["old", "new"]);
             }
         }
@@ -468,7 +505,7 @@ mod tests {
         let mut sweep = EnvironmentOrphanSweep::default();
         sweep.mark_ready();
         for passes in 0..4 {
-            sweep.sweep(&authority, &boundary, &boundary, Instant::now() + ORPHAN_GRACE * passes).await.expect("sweep");
+            sweep.sweep(&authority, &boundary, &boundary, &never_replaced, Instant::now() + ORPHAN_GRACE * passes).await.expect("sweep");
         }
         assert_eq!(*boundary.destroyed.lock().expect("destroyed"), ["ours"]);
     }
@@ -533,7 +570,7 @@ mod tests {
                     now.duration_since(since) >= ORPHAN_GRACE
                 };
                 sweep.readiness = readiness;
-                let result = sweep.sweep(&backend, &docker, &docker, now).await;
+                let result = sweep.sweep(&backend, &docker, &docker, &never_replaced, now).await;
                 assert_eq!(result.is_err(), failed && readiness == StoreReadiness::Ready);
                 assert_eq!(docker.destroyed.lock().expect("destroyed").len() - before, usize::from(expected));
                 if expected {
