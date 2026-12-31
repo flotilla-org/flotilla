@@ -581,9 +581,11 @@ state_flotillad_stop(pid_t pid)
   waitpid(pid, 0, 0);
 }
 
+// Tables whose server went away are asked for again after waits that double
+// from a second, so the last of several can be over ten seconds coming back.
 #define StateWaitFor(ws, cond) do \
 { \
-  U64 deadline_ = wheelhouse_ingress_now_ms() + 10000; \
+  U64 deadline_ = wheelhouse_ingress_now_ms() + 30000; \
   for(;;) \
   { \
     uishell_sidebar_poll_live(); \
