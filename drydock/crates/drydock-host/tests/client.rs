@@ -122,6 +122,33 @@ async fn missing_runtime_is_not_ready() {
     }
 }
 
+// A host that fails says why, with its settings and credentials masked, and is started again until it
+// answers. The host is a script until it is fixed, then the real one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_host_says_why_and_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("token");
+    std::fs::write(&token, "swordfish-credential\n").unwrap();
+    let mut spec = spec();
+    spec.configuration = serde_json::from_value(
+        serde_json::json!({"providers":{"a":{"module":"reference","settings":{"mode": "resumable", "region": "secret-region"}}}}),
+    )
+    .unwrap();
+    spec.credentials = BTreeMap::from([("a".into(), CredentialReference::File { path: token.clone(), json_field: None })]);
+    if let HostConnection::Managed { command, .. } = &mut spec.connection {
+        let script = r#"[ -e "$1/fixed" ] && shift && exec "$@"
+            echo "no such region secret-region for $(cat "$1/token")" >&2; exit 3"#;
+        *command = ["sh", "-c", script, "host", dir.path().to_str().unwrap(), env!("CARGO_BIN_EXE_drydock-host")].map(Into::into).into();
+    }
+    let mut host = supervisor(dir.path()).start(spec).await.unwrap();
+    let failed =
+        Readiness::Unknown { reason: "host exited with exit status: 3; restarting: no such region <REDACTED> for <REDACTED>".into() };
+    tokio::time::timeout(Duration::from_secs(5), host.status.wait_for(|status| status.readiness == failed)).await.unwrap().unwrap();
+    std::fs::write(dir.path().join("fixed"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), host.status.wait_for(|status| status.generation == 1)).await.unwrap().unwrap();
+}
+
 // Killing the real Rust host forces the supervisor to restart it. Observation
 // retains its old cursor and receives the marked gap snapshot after restart.
 // The harness is Unix's: a `sh` wrapper records the PID, and SIGKILL kills it.

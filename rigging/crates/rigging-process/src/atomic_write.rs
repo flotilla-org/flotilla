@@ -1,6 +1,8 @@
 //! Replacing a file whole: a reader sees the old contents or the new, never part of either.
 
-use std::{fs, io, io::Write, path::Path};
+#[cfg(unix)]
+use std::fs;
+use std::{io, io::Write, path::Path};
 
 /// Starts the name of every temporary file [`write_atomic`] makes, for whoever clears a directory
 /// of what a killed process left there. The name ends in `.tmp`.

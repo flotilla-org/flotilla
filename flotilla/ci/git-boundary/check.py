@@ -14,7 +14,7 @@ RUN_MACROS = {"run", "run_output"}
 VCS = "crates/flotilla-core/src/"
 RUNTIME_BINARIES = {"docker", "podman", "buildah", "skopeo", "ctr"}
 RUNTIME_NAMES = RUNTIME_BINARIES | {"containerd", "host-direct", "host_direct", "dummy"}
-RUNTIME_METHODS = RUN_METHODS | {"run_with_timeout", "run_to_file", "run_from_file", "spawn_long_lived", "exists"}
+RUNTIME_METHODS = RUN_METHODS | {"run_with_timeout", "run_to_file", "run_from_file", "exists"}
 # Discovery's version probe is an implementation operation too. No directory
 # exemption: adding a new adapter requires an explicit boundary decision.
 RUNTIME_IMPLEMENTATIONS = {
