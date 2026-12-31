@@ -283,7 +283,7 @@ where
             }
             // The provider may still be making it. Asked again under the same name, on the kind's
             // backoff and within its failure limit, it answers with the one it made.
-            Err(EnvironmentProvisionError::Unanswered(message)) => {
+            Err(EnvironmentProvisionError::Unanswered(message) | EnvironmentProvisionError::NotUp(message)) => {
                 return Err(tried_again(message));
             }
             Err(error) if spec.docker.is_some() && error.to_string().starts_with("waiting on build:") => {

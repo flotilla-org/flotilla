@@ -17,10 +17,10 @@ use std::{
 
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
-    EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts,
-    VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
+    EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate,
+    ObservationState, PrepareOpts, StoppedCause, VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
 };
-use flotilla_protocol::EnvironmentId;
+use flotilla_protocol::{EnvironmentExitCause, EnvironmentId};
 use flotilla_provider_runtime::execution_context::{AccountVariables, BaseLayer, ObservationContext, LOCALE_VARIABLES};
 use flotilla_provisioning::reconcilers::{CloudProvisioning, EnvironmentProvisioning, LocalProvisioning};
 use flotilla_resources::{environment_records::EnvironmentRecord, EnvironmentSpec};
@@ -30,6 +30,7 @@ use tracing::warn;
 use super::docker::{discard_failed_environment, drydock_image_pull_auth, lacking, probe_provisioned_environment};
 use super::environments::register_running_environment;
 use super::state::ControllerRuntimeState;
+use super::suspension::{is_suspended, recorded_power};
 use crate::environment_tools::{EnvironmentToolContext, EnvironmentToolProviderKind, DOCKER_PROVIDER_KIND, SSH_HOST_PROVIDER_KIND};
 
 /// The crew socket's file name in the vessel.
@@ -45,8 +46,77 @@ const SHARED_TOOL_LAYOUT: EnvironmentToolProviderKind = SSH_HOST_PROVIDER_KIND;
 /// The `PATH` a vessel's tools prepend to when the vessel has none of its own.
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// Provision `name` through its own provider, then deliver its vessel layer.
+/// Provision `name` through its own provider, then deliver its vessel layer. A cloud vessel that
+/// stopped meanwhile would only be refused, asked for again (#5956). One its provider says was
+/// stopped from outside, killed for memory say, was made all the same: it is provisioned, and the
+/// next provisioned-environments pass ends it Lost for that reason, so it is replaced as one that
+/// ends later is. One that stopped of itself fails with what its provider said of its set-up, where
+/// it said anything: the next would stop alike.
 pub(super) async fn provision(
+    state: &Arc<ControllerRuntimeState>,
+    name: &str,
+    spec: &EnvironmentSpec,
+) -> Result<EnvironmentProvisioning, EnvironmentProvisionError> {
+    let error = match set_up(state, name, spec).await {
+        Ok(provisioned) => return Ok(provisioned),
+        Err(error) => error,
+    };
+    let Some(cloud) = &spec.cloud_sandbox else { return Err(error) };
+    // One that failed for good has no backing left to ask of.
+    if matches!(error, EnvironmentProvisionError::Failed(_)) {
+        return Err(error);
+    }
+    let provider = state.provider_for_environment(name).await?;
+    let Ok(Some(handle)) = provider.inspect(&EnvironmentId::new(name)).await else { return Err(error) };
+    let Some(provider_descriptor) = handle.provider_descriptor() else { return Err(error) };
+    match stop(state, name, &handle).await {
+        Some(Stop::FromOutside) => {}
+        Some(Stop::OfItself) => {
+            return Err(match error {
+                EnvironmentProvisionError::NotUp(why) => EnvironmentProvisionError::Failed(why),
+                error => error,
+            })
+        }
+        None => return Err(error),
+    }
+    warn!(environment = %name, %error, "the environment ended as it was set up");
+    Ok(EnvironmentProvisioning::Cloud(CloudProvisioning {
+        backing_id: handle.backing_id().to_string(),
+        // The provider's inventory does not say what image a backing runs.
+        image_ref: cloud.image.clone(),
+        provider_descriptor: Box::new(provider_descriptor),
+    }))
+}
+
+/// How a backing being set up stopped, as its provider tells it.
+enum Stop {
+    /// Its memory ran out, or its provider paused it: nothing its set-up did.
+    FromOutside,
+    /// Nothing says it was stopped, so what it runs ended.
+    OfItself,
+}
+
+/// How `name`'s backing `handle` stopped; none while it runs, or is to be resumed.
+async fn stop(state: &Arc<ControllerRuntimeState>, name: &str, handle: &EnvironmentHandle) -> Option<Stop> {
+    let before = recorded_power(state, name).await.ok()?;
+    let observed = handle.observe().await;
+    let ObservationState::Stopped { cause } = &observed.state else { return None };
+    if is_suspended(state, handle.as_ref(), before.as_ref(), &observed.state).await.unwrap_or(true) {
+        return None;
+    }
+    let for_memory = observed.runtime.is_some_and(|runtime| {
+        use EnvironmentExitCause::{CgroupOom, HostOomd, KernelOom};
+        runtime.out_of_memory == Some(true)
+            || runtime.termination.is_some_and(|ended| ended.oom_killed || matches!(ended.cause, CgroupOom | HostOomd | KernelOom))
+    });
+    match for_memory || *cause == Some(StoppedCause::PausedByProvider) {
+        true => Some(Stop::FromOutside),
+        false => Some(Stop::OfItself),
+    }
+}
+
+/// Makes `name` and sets it up: see [`provision`].
+async fn set_up(
     state: &Arc<ControllerRuntimeState>,
     name: &str,
     spec: &EnvironmentSpec,
@@ -177,9 +247,10 @@ async fn connect(
 }
 
 /// Discards a new vessel that failed set-up, with its purser client when its backing goes. One that
-/// a step got no answer for is kept as it is: asked again, `name` finds it and is set up in it.
+/// a step got no answer for is kept as it is: asked again, `name` finds it and is set up in it. So is
+/// a cloud one that was stopped from outside under the step, which is then no failure of the step's.
 async fn discard(
-    state: &ControllerRuntimeState,
+    state: &Arc<ControllerRuntimeState>,
     handle: &EnvironmentHandle,
     name: &str,
     error: impl Into<VesselError>,
@@ -188,6 +259,9 @@ async fn discard(
         VesselError::Refused(error) => error,
         unanswered @ VesselError::Unanswered(_) => return unanswered.into(),
     };
+    if handle.provider_descriptor().is_some() && matches!(stop(state, name, handle).await, Some(Stop::FromOutside)) {
+        return EnvironmentProvisionError::RetryAdoption(error);
+    }
     let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
     if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
         if let Err(released) = purser.release(name).await {

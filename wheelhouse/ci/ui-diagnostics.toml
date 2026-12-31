@@ -153,8 +153,8 @@ os = ["linux", "macos", "windows"]
 
 [[diagnostic]]
 flag = "panel"
-prefix = "panel-classic"
-args = ["--panel_look:classic"]
+prefix = "panel-flush"
+args = ["--panel_flush"]
 os = ["linux", "macos"]
 
 # A panel's tab edge and side strip width survive a relaunch (#858): the

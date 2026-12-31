@@ -357,7 +357,8 @@ pub struct ProvisionSpec {
     /// Where the agent loop runs: the Environment resource the harness launches in.
     #[store(intern = "pc")]
     pub place: Text,
-    /// The environment kind the plan was resolved for, as named by the environment provider.
+    /// Shim `provision-environment-kind`: the kind of environment an earlier build made its plan for.
+    /// Written empty, for a build that requires it; nothing reads it.
     #[store(intern = "ek")]
     pub environment_kind: Text,
     #[store(flatten)]

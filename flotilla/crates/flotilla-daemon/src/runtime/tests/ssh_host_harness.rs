@@ -1215,7 +1215,7 @@ async fn a_refreshed_token_is_pushed_into_the_bound_home_without_moving_the_bind
     let (runtime, host, _runtime_dir) = bound_ssh_host_crew(&token).await;
     let bound = binding(&runtime.daemon, &runtime.convoy).await.spec;
     let delivered = provision(&runtime.daemon).await.expect("provision recorded at launch");
-    assert_eq!((delivered.place.as_str(), delivered.environment_kind.as_str()), (ENVIRONMENT, "ssh-host"));
+    assert_eq!(delivered.place, ENVIRONMENT);
     assert_eq!(delivered.home, bound_material(&runtime.convoy), "the provision records where the copy lies");
     assert_eq!(
         host.entry(format!("{}/.flotilla-oauth-token", bound_material(&runtime.convoy))),

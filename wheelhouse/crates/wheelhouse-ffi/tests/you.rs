@@ -28,7 +28,6 @@ unsafe fn read(h: *mut WheelhouseSettings, name: &str, want: u32) -> String {
     let query = WheelhouseSettingQuery {
         name: text(name),
         kind: text(""),
-        look: text(""),
         saved: [text(""); WHEELHOUSE_SETTING_LEVELS],
         levels: 1 << WHEELHOUSE_SETTING_DEVICE | 1 << WHEELHOUSE_SETTING_YOU,
         own: 1,
@@ -98,7 +97,7 @@ fn an_old_file_is_read_in_once_and_what_changes_is_saved() {
         let h = wheelhouse_settings_new();
         let old =
             [("panel_gap", "0.25"), ("animations", "1")].map(|(name, value)| WheelhouseOldSetting { name: text(name), value: text(value) });
-        let color = WheelhouseOldColor { tags: text("text"), value: 0xe5e5e5ff };
+        let color = WheelhouseThemeColor { tags: text("text"), value: 0xe5e5e5ff };
         let shortcut = |command, key, modifiers| WheelhouseShortcut { command: text(command), key: text(key), modifiers };
         let main = if cfg!(target_os = "macos") { WHEELHOUSE_MODIFIER_SUPER } else { WHEELHOUSE_MODIFIER_CTRL };
         let shortcuts = [shortcut("open", "o", main), shortcut("goto_line", "l", main)];
