@@ -16,6 +16,9 @@
 //!   it once its work is judged. Then it removes it: plainly when its work is clean and every commit it holds is on a
 //!   remote, and archived first otherwise. It never refuses. An adopted checkout is never removed
 //!   from disk.
+//! - **Its vessel's end** ends it: once the environment it was made in is recorded as ended, which
+//!   its home records only of a backing its provider said had stopped or gone, it is released with
+//!   nothing to remove. An environment that merely does not answer has not ended, and is waited for.
 //!
 //! [`Controller`]: super::controller::Controller
 
@@ -28,7 +31,7 @@ use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
     clone_records::gave_up,
-    CheckoutSpec, CloneCredentials,
+    CheckoutSpec, CloneCredentials, HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::CodeEnum;
 use flotilla_schema::{read::EngineRead, reads::carry, Identity, Kind, KindCode, ReadError as Unread, Text};
@@ -47,7 +50,7 @@ use super::{
     checkouts::spec_of,
     clone_actuator::{classify, environment_host_name, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::{environment_realised, live},
+    environment_actuator::{environment_realised, has_ended, live},
     launch_log::StagedFacts,
     reads::{failures_of, keyed, newest_found, ReadError, Reading, StoreReads, View},
 };
@@ -474,6 +477,17 @@ fn created_at(read: &Reading, name: &str, home: &str) -> Result<u64, ReadError> 
     read.history(&checkout, |log| Ok(log.entries(0, 1)?.first().map_or(u64::MAX, |entry| entry.home_seq)))
 }
 
+/// Whether the vessel's environment `request`'s checkout was made in has ended, and the checkout with
+/// it. A host's own environment holds its checkouts on the host's disk, which outlives its record.
+fn gone_with_environment(read: &Reading, request: &CheckoutRequest) -> Result<bool, ReadError> {
+    let environment = &request.environment;
+    Ok(!environment.name.starts_with(HOST_DIRECT_NAME_PREFIX) && has_ended::<EnvironmentKind>(read, &environment.name, &environment.home)?)
+}
+
+fn environment_of(request: &CheckoutRequest) -> Identity {
+    Identity { kind: ENVIRONMENT, name: request.environment.name.to_string(), home: request.environment.home.to_string() }
+}
+
 fn transient_cause(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
@@ -845,6 +859,11 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             // Adopted where it was found: releasing it leaves it on disk.
             return Ok(());
         }
+        let gone = self.reads.read(|read| gone_with_environment(read, request));
+        if gone.map_err(|error| transient_cause(format!("read environment {environment}: {error}")))? {
+            tracing::warn!(target: "flotilla::checkout", event = "CheckoutGone", home = %self.home, %environment, path = %request.path, "checkout released with its environment, which has ended; work in it that was not pushed is not saved");
+            return Ok(());
+        }
         // Asked even when its path is gone: a removal that failed partway leaves its tree set
         // aside elsewhere, and only the provider knows what is left.
         let clone_path = match &request.source {
@@ -964,10 +983,7 @@ where
 
     async fn realise(&self, name: &str, request: &CheckoutRequest) -> Result<String, ProviderFailure> {
         let environment = &request.environment.name;
-        let awaiting = |missing: String| {
-            let record = Identity { kind: ENVIRONMENT, name: environment.to_string(), home: request.environment.home.to_string() };
-            ProviderFailure::awaiting(transient_cause(missing), record)
-        };
+        let awaiting = |missing: String| ProviderFailure::awaiting(transient_cause(missing), environment_of(request));
         if let Some(missing) = self.provider.waits_for(environment) {
             return Err(awaiting(missing));
         }
@@ -987,21 +1003,22 @@ where
     }
 
     fn dependencies(&self, request: &CheckoutRequest) -> Vec<Identity> {
-        let environment =
-            Identity { kind: ENVIRONMENT, name: request.environment.name.to_string(), home: request.environment.home.to_string() };
         let clone =
             request.clone.as_ref().map(|clone| Identity { kind: CLONE, name: clone.name.to_string(), home: clone.home.to_string() });
-        std::iter::once(environment).chain(clone).collect()
+        std::iter::once(environment_of(request)).chain(clone).collect()
     }
 
     /// Its convoy, ended or not; a checkout a newer one of its convoy supersedes is no longer held
-    /// by it, and is released for that one.
+    /// by it, and is released for that one, and one whose vessel's environment has ended goes with it.
     fn holder(&self, read: &Reading, name: &str, request: &CheckoutRequest) -> Result<Holding, ReadError> {
         let mut holding = convoy_holding(read, name, &self.home)?;
         if !holding.ended {
             if let Some(newer) = superseded_by(read, name, &self.home, request)? {
                 holding.ended = true;
                 holding.records.push(newer);
+            } else if gone_with_environment(read, request)? {
+                holding.ended = true;
+                holding.records.push(environment_of(request));
             }
         }
         Ok(holding)
@@ -1023,8 +1040,12 @@ where
         Ok(superseded)
     }
 
-    /// The live terminal sessions of its convoy's crew.
-    fn release_blockers(&self, read: &Reading, name: &str, _: &CheckoutRequest) -> Result<Vec<Identity>, ReadError> {
+    /// The live terminal sessions of its convoy's crew; none for one gone with its environment, which
+    /// the crew, at work in its next vessel, writes to no more.
+    fn release_blockers(&self, read: &Reading, name: &str, request: &CheckoutRequest) -> Result<Vec<Identity>, ReadError> {
+        if gone_with_environment(read, request)? {
+            return Ok(Vec::new());
+        }
         match convoy_holding(read, name, &self.home)?.records.first() {
             Some(convoy) => crew_sessions(read, convoy),
             None => Ok(Vec::new()),
@@ -1042,10 +1063,7 @@ where
     fn usability(&self, read: &Reading, request: &CheckoutRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised = environment_realised(read, environment)?;
-        let mut facts = vec![Usability {
-            fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
-            usable: realised,
-        }];
+        let mut facts = vec![Usability { fact: environment_of(request), usable: realised }];
         if let Some(clone) = &request.clone {
             let found = clone_launch(read, &clone.name, &clone.home)?;
             let launch = found.as_ref().map_or_else(|| clone.name.to_string(), |(launch, ..)| launch.clone());

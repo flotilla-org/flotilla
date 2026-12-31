@@ -47,7 +47,7 @@ uishell_remote_diag_frame_has(UIShell_TerminalCellCache *cache, String8 needle)
   U8 *text = push_array(scratch.arena, U8, cache->cell_count);
   for(U64 i = 0; i < cache->cell_count; i++)
   {
-    cleat_cell *cell = &cache->cells[i];
+    UIShell_TerminalCell *cell = &cache->cells[i];
     text[i] = cell->grapheme_count != 0 && cell->graphemes[0] < 128 ? (U8)cell->graphemes[0] : ' ';
   }
   B32 found = str8_find_needle(str8(text, cache->cell_count), 0, needle, 0) < cache->cell_count;
@@ -304,7 +304,7 @@ uishell_remote_terminal_diagnostics(RD_WindowState *ws)
     UIShell_TerminalViewState *tv = rd_view_state(UIShell_TerminalViewState);
     String8 pill = str8_zero();
     for(U64 i = 0; i < 25; i++) { pill = uishell_remote_diag_build(scratch.arena, ws, typo, v2f32(640, 480)); sleep_ms(20); }
-    RemoteCheck(tv->provider == 0 && tv->session == 0 && tv->shared == 0 && str8_find_needle(pill, 0, str8_lit("click to reconnect"), 0) < pill.size,
+    RemoteCheck(tv->shared == 0 && str8_find_needle(pill, 0, str8_lit("click to reconnect"), 0) < pill.size,
                 "an unknown transport attaches nothing and offers reconnect");
     uishell_terminal_runtime_release(tv);
   }

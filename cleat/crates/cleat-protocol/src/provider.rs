@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::vt::{self, ScreenGrid};
@@ -80,11 +82,63 @@ pub struct TerminalRenderUpdateOp {
     pub dst_row: u16,
 }
 
+/// A row's cells. Copies share them, so a frame can be kept and passed on
+/// without copying the text of every cell; changing a copy makes it separate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowCells(Arc<Vec<TerminalRenderCell>>);
+
+impl std::ops::Deref for RowCells {
+    type Target = Vec<TerminalRenderCell>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for RowCells {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<TerminalRenderCell>> for RowCells {
+    fn from(cells: Vec<TerminalRenderCell>) -> Self {
+        Self(Arc::new(cells))
+    }
+}
+
+impl FromIterator<TerminalRenderCell> for RowCells {
+    fn from_iter<I: IntoIterator<Item = TerminalRenderCell>>(cells: I) -> Self {
+        Vec::from_iter(cells).into()
+    }
+}
+
+impl<'a> IntoIterator for &'a RowCells {
+    type Item = &'a TerminalRenderCell;
+    type IntoIter = std::slice::Iter<'a, TerminalRenderCell>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Serialize for RowCells {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RowCells {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::deserialize(deserializer).map(Self::from)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TerminalRenderRow {
     pub row: u16,
     pub col_count: u16,
-    pub cells: Vec<TerminalRenderCell>,
+    pub cells: RowCells,
     pub wrap: bool,
     pub wrap_continuation: bool,
     pub has_graphemes: bool,
@@ -326,7 +380,7 @@ fn rows_from_snapshot_cells(cols: u16, rows: u16, cells: &[TerminalCell], dirty:
 
 impl TerminalRenderRow {
     pub fn from_cells(row: u16, col_count: u16, cells: impl IntoIterator<Item = TerminalCell>, dirty: bool) -> Self {
-        let cells: Vec<TerminalRenderCell> = cells.into_iter().map(TerminalRenderCell::from_terminal_cell).collect();
+        let cells = cells.into_iter().map(TerminalRenderCell::from_terminal_cell).collect();
         Self {
             row,
             col_count,
@@ -1007,7 +1061,8 @@ mod tests {
                             has_styling: true,
                             style_id: 6,
                         },
-                    }],
+                    }]
+                    .into(),
                     wrap: true,
                     wrap_continuation: true,
                     has_graphemes: true,

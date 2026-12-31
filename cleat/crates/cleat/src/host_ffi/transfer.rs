@@ -1,27 +1,23 @@
-//! Stable C handles retain their identity while their backend changes.
+//! A session moves between this process and a daemon: its handle, its
+//! attachment and every view of it go on with the new host.
 use std::path::PathBuf;
 #[cfg(unix)]
-use std::{io::Write, os::unix::net::UnixStream};
+use std::{io::Write, os::unix::net::UnixStream, sync::Arc};
 
+#[cfg(unix)]
+use cleat_client::connection::Connection;
 use cleat_client::ffi::{read_optional_utf8, str_to_ffi, CleatSession, CleatStr};
-#[cfg(unix)]
-use cleat_client::{
-    connection::Connection,
-    ffi::{geometry_cell_size_to_backend, AttachedSession, Wake},
-};
-use cleat_protocol::protocol::AttachmentIdentity;
-#[cfg(unix)]
-use cleat_protocol::{
-    packet::ChannelRole,
-    provider::{TerminalGeometry, TerminalResizeEvent},
-};
 
-use super::{managed_layout, Hosting, InProcessSession};
+use super::{managed_layout, Hosting};
+#[cfg(unix)]
+use super::{InAppProgram, FIRST_FRAME};
 #[cfg(unix)]
 use crate::{
     daemon_connection::{connect_packet_stream, RuntimeDaemon},
     deadline,
+    host::actor::SessionActor,
     runtime::RuntimeLayout,
+    session::in_app::InAppHost,
 };
 
 #[derive(Default)]
@@ -29,8 +25,6 @@ pub(super) struct Transfer {
     #[cfg_attr(not(unix), allow(dead_code))]
     root: PathBuf,
     hosting: String,
-    #[cfg_attr(not(unix), allow(dead_code))]
-    identity: AttachmentIdentity,
     error: String,
     #[cfg(unix)]
     holder: Option<Holder>,
@@ -42,13 +36,14 @@ pub(super) struct Transfer {
 type Holder = (UnixStream, std::fs::File, PathBuf);
 
 impl Transfer {
-    pub(super) fn new(root: PathBuf, identity: AttachmentIdentity) -> Self {
-        Self { root, identity, ..Self::default() }
+    pub(super) fn new(root: PathBuf) -> Self {
+        Self { root, ..Self::default() }
     }
 }
 
 /// Move an in-process session to an existing named daemon. Calls are serialized
-/// with all other session operations; false preserves the previous backend.
+/// with all other session operations; false leaves the session
+/// where it was.
 /// # Safety
 /// `session` must be live and the name must address `daemon_name_len` bytes.
 #[no_mangle]
@@ -99,13 +94,11 @@ pub unsafe extern "C" fn cleat_session_hosting(session: *mut CleatSession, out: 
     let (Some(session), Some(out)) = (unsafe { session.as_mut() }, unsafe { out.as_mut() }) else {
         return false;
     };
-    let hosting = match session.attached() {
-        Some(attached) => match managed_layout(attached.connection()) {
-            Some(layout) => format!("daemon:{}", layout.daemon_name()),
-            None => format!("remote:{}", attached.connection().opener().kind()),
-        },
-        None if session.hosted_as::<InProcessSession>().is_some() => "in_process".into(),
-        None => return false,
+    let connection = session.attached().connection();
+    let hosting = match (managed_layout(&connection), connection.kind()) {
+        (Some(layout), _) => format!("daemon:{}", layout.daemon_name()),
+        (None, kind @ "in_process") => kind.into(),
+        (None, kind) => format!("remote:{kind}"),
     };
     let kept = &mut session.host::<Hosting>().transfer.hosting;
     *kept = hosting;
@@ -147,49 +140,48 @@ fn stream(layout: &RuntimeLayout) -> Result<UnixStream, String> {
 #[cfg(unix)]
 fn transfer_session(session: &mut CleatSession, name: String) -> Result<(), String> {
     check_borrows(session)?;
-    let (geometry, wake) = (session.geometry(), session.wake().clone());
-    let Transfer { root, identity, holder, .. } = &mut session.host::<Hosting>().transfer;
-    let (layout, identity) = (RuntimeLayout::new(root.clone()).with_daemon(name)?, identity.clone());
+    let wake = session.wake().clone();
+    let (id, channel) = (session.attached().id().to_owned(), session.attached().channel());
+    let hosting = session.host::<Hosting>();
+    let layout = RuntimeLayout::new(hosting.transfer.root.clone()).with_daemon(name)?;
+    let host = hosting.program.as_ref().ok_or("session is not in-process")?.host()?;
     // Put back if the session stays.
-    let held = holder.take();
-    let result = match session.hosted_as::<InProcessSession>() {
-        Some(embedded) => move_to_daemon(embedded, held.as_ref(), layout, identity, geometry, &wake),
-        None => Err("session is not in-process".into()),
-    };
-    match result {
-        Ok(attached) => {
-            session.move_to_daemon(attached);
-            Ok(())
+    let held = hosting.transfer.holder.take();
+    let (held, moved) = host.run(move |sessions| {
+        let moved = sessions.actor(&id).and_then(|actor| move_to_daemon(actor, held.as_ref(), &layout));
+        if moved.is_ok() {
+            sessions.remove(&id, &format!("session {id} moved to daemon {}", layout.daemon_name()), Some(channel));
         }
+        (held, moved.map(|()| layout))
+    })?;
+    let layout = match moved {
+        Ok(layout) => layout,
         Err(err) => {
-            session.host::<Hosting>().transfer.holder = held;
-            Err(err)
+            hosting.transfer.holder = held;
+            return Err(err);
         }
-    }
+    };
+    hosting.program = None;
+    let connection = Connection::open(Box::new(RuntimeDaemon(layout)), Vec::new(), wake.callback());
+    session.attached_mut().carry_to(connection);
+    Ok(())
 }
 
-/// Hand `embedded` to a daemon and attach to it there. `held` is what an
+/// Hand the session of `embedded` to a daemon. `held` is what an
 /// earlier adoption still holds.
 #[cfg(unix)]
-fn move_to_daemon(
-    embedded: &InProcessSession,
-    held: Option<&Holder>,
-    layout: RuntimeLayout,
-    identity: AttachmentIdentity,
-    geometry: TerminalGeometry,
-    wake: &Wake,
-) -> Result<AttachedSession, String> {
+fn move_to_daemon(embedded: &SessionActor, held: Option<&Holder>, layout: &RuntimeLayout) -> Result<(), String> {
     let _limit = deadline::begin(format!("moving a session to daemon {}", layout.daemon_name()), deadline::limit());
-    let mut stream = stream(&layout)?;
+    let mut stream = stream(layout)?;
     stream.write_all(b"POST /transfer/embedded HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: cleat-transfer/1\r\nContent-Length: 0\r\n\r\n").map_err(|err| err.to_string())?;
     let response = crate::http_uds::read_transfer_response_head(&mut stream).map_err(|err| err.to_string())?;
     if response.status != http::StatusCode::SWITCHING_PROTOCOLS {
         return Err(format!("daemon refused embedded transfer: {}", response.status));
     }
     // Admission failures must be discovered before releasing the source.
-    let _ = connect_packet_stream(&layout, &[]).map_err(|err| err.to_string())?;
+    let _ = connect_packet_stream(layout, &[]).map_err(|err| err.to_string())?;
     let result = (|| {
-        let mut source = embedded.actor.prepare_transfer()?;
+        let mut source = embedded.prepare_transfer()?;
         // An initial embedded source starts a new recording at the snapshot.
         // An adopted source continues the daemon-owned recording descriptor.
         if held.is_none() {
@@ -201,7 +193,7 @@ fn move_to_daemon(
         let id = offer.manifest.session.id.clone();
         let epoch = offer.manifest.hosting_epoch;
         let mut stream = crate::transfer::handshake_stream(stream, &offer.manifest, &offer.fds).map_err(|err| err.message().to_string())?;
-        let tail = embedded.actor.release_transfer()?;
+        let tail = embedded.release_transfer()?;
         let destination = layout.session_dir(&id);
         let address = format!("daemon:{}", layout.daemon_name());
         let relocation = match held {
@@ -236,25 +228,17 @@ fn move_to_daemon(
         }
         // The durable epoch is the commit point. The target can recover a
         // lost COMMIT frame from it; the old actor must never be resumed.
-        if let Err(err) = embedded.actor.commit_transfer(epoch, address) {
+        if let Err(err) = embedded.commit_transfer(epoch, address) {
             eprintln!("embedded transfer committed; actor release failed: {err}");
         }
         // COMMIT is irreversible. A lost confirmation must not resurrect the old
         // actor: the same handle reconnects to the authoritative daemon.
         let _ = crate::transfer::write_commit(&mut stream, &tail);
         let _ = crate::transfer::read_committed(&mut stream);
-        let connection = Connection::open(Box::new(RuntimeDaemon(layout)), Vec::new(), wake.callback());
-        let (width, height) = geometry_cell_size_to_backend(geometry);
-        let size = TerminalResizeEvent {
-            cols: offer.manifest.size.cols,
-            rows: offer.manifest.size.rows,
-            cell_width_px: width as f32,
-            cell_height_px: height as f32,
-        };
-        AttachedSession::open(connection, id, identity, Some((size, ChannelRole::Controller))).map(AttachedSession::owning_connection)
+        Ok(())
     })();
     if result.is_err() {
-        let _ = embedded.actor.abort_transfer();
+        let _ = embedded.abort_transfer();
     }
     result
 }
@@ -262,9 +246,12 @@ fn move_to_daemon(
 #[cfg(unix)]
 fn adopt_session(session: &mut CleatSession) -> Result<(), String> {
     check_borrows(session)?;
-    let attached = session.attached().ok_or("session is not daemon-backed")?;
-    let layout = managed_layout(attached.connection()).ok_or("sessions cannot be adopted over a remote transport")?.clone();
-    let (id, identity) = (attached.id().to_owned(), attached.identity());
+    let connection = session.attached().connection();
+    if connection.joined::<InAppHost>().is_some() {
+        return Err("session is not daemon-backed".into());
+    }
+    let layout = managed_layout(&connection).ok_or("sessions cannot be adopted over a remote transport")?.clone();
+    let id = session.attached().id().to_owned();
     let _limit = deadline::begin(format!("adopting session {id}"), deadline::limit());
     let mut inspect_stream = stream(&layout)?;
     crate::http_uds::write_request(
@@ -297,29 +284,51 @@ fn adopt_session(session: &mut CleatSession) -> Result<(), String> {
         return Err("stale holder: unexpected adoption identity or epoch".into());
     }
     let (manifest, fds) = received.commit();
-    let actor = crate::embedded_transfer::actor(manifest, fds, dir.clone(), session.wake().callback())?;
-    actor.set_query_passthrough(false)?;
+    let (metadata, epoch, cell_size) = (manifest.session.clone(), manifest.hosting_epoch, manifest.cell_pixel_size);
+    // The host is the session's own: where it came from has a layout, and a
+    // directory of sessions, that the app's other sessions do not.
+    let adopted = Adopted(InAppHost::open(layout.clone(), Vec::new(), session.wake()));
+    let host = adopted.0.joined::<InAppHost>().expect("just joined");
+    let actor = crate::embedded_transfer::actor(manifest, fds, dir.clone(), host.wake())?;
     crate::transfer::write_ready(&mut stream).map_err(|err| err.to_string())?;
     let tail = crate::transfer::read_commit(&mut stream)?.ok_or("daemon aborted adoption")?;
     actor.resume_adopted(tail)?;
-    actor.set_clipboard_target(Some(0))?;
     let _ = crate::transfer::write_committed(&mut stream);
-    session.move_here(Box::new(InProcessSession { actor }));
-    let transfer = &mut session.host::<Hosting>().transfer;
-    transfer.root = layout.root().to_path_buf();
-    transfer.identity = identity;
-    transfer.holder = Some((stream, holder, dir));
+    host.run(move |sessions| sessions.insert(metadata, actor, epoch, (cell_size.0.into(), cell_size.1.into())))??;
+    let connection = adopted.keep();
+    session.attached_mut().carry_to(Arc::clone(&connection));
+    let hosting = session.host::<Hosting>();
+    hosting.program = Some(InAppProgram { connection, id });
+    hosting.transfer.root = layout.root().to_path_buf();
+    hosting.transfer.holder = Some((stream, holder, dir));
+    session.attached().wait_until_open(FIRST_FRAME);
     Ok(())
 }
 
+/// A host for a session on its way here, stopped if the session does not come.
 #[cfg(unix)]
-fn check_borrows(session: &mut CleatSession) -> Result<(), String> {
-    if session.has_lent_update() || session.host::<Hosting>().last_snapshot.is_some() {
-        return Err("release the current render update or snapshot before changing hosting".into());
+struct Adopted(Arc<Connection>);
+
+#[cfg(unix)]
+impl Adopted {
+    fn keep(self) -> Arc<Connection> {
+        let connection = Arc::clone(&self.0);
+        std::mem::forget(self);
+        connection
     }
-    // In-process hosting has no attachment to carry other views.
-    if session.attached().is_some_and(AttachedSession::has_other_views) {
-        return Err("destroy the session's other views before changing hosting".into());
+}
+
+#[cfg(unix)]
+impl Drop for Adopted {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+#[cfg(unix)]
+fn check_borrows(session: &CleatSession) -> Result<(), String> {
+    if session.has_lent_update() {
+        return Err("release the current render update before changing hosting".into());
     }
     Ok(())
 }

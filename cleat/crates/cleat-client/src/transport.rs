@@ -9,6 +9,8 @@ use std::{
     path::PathBuf,
 };
 
+use cleat_protocol::message::ClientMessage;
+
 use crate::{client::Retry, handshake::REMOTE_OUTPUT_CONTEXT};
 
 /// How a [`crate::connection::Connection`] reaches its daemon.
@@ -32,6 +34,20 @@ pub trait Open: Any + Send + Sync {
     /// Hear of the daemon's warning as a connection opens. The host can also
     /// read it from the connection's status.
     fn warned(&self, _warning: &str) {}
+}
+
+/// A host in this process, which takes the client's messages as they are and
+/// answers with [`crate::connection::Connection::deliver`].
+pub trait Host: Any + Send + Sync {
+    /// As [`Open::kind`].
+    fn kind(&self) -> &'static str;
+
+    /// Take the next message. The connection is locked, so this must not wait
+    /// for anything that uses it.
+    fn send(&self, message: ClientMessage);
+
+    /// Stop. Nothing is delivered once this returns.
+    fn close(&self);
 }
 
 /// An open stream. Its halves are used from different threads.

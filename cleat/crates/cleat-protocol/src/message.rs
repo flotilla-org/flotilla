@@ -1,13 +1,19 @@
-//! What a client and a daemon say to each other over one connection, as
-//! values. Nothing in a message depends on how it travels: it holds what it
-//! says, never a pointer or a handle, so the two sides need not share a
-//! process. [`crate::codec`] turns messages into packet frames and back.
+//! What a client and its host say to each other, as values. The host is a
+//! daemon at the other end of a connection, or one in the client's own
+//! process, which takes and gives the messages as they are.
+//! [`crate::codec`] turns messages into packet frames and back.
+//!
+//! Nothing in a message depends on how it travels, with one exception: an
+//! image is large, so a host in the same process shares the one it has
+//! ([`DaemonMessage::SharedImage`]), and a connection carries it as a file
+//! offer or in chunks.
 //!
 //! `channel` names one attachment of a client to a session, and `view` one of
 //! the places that attachment is shown.
 
 use crate::{
     clipboard::ClipboardEvent,
+    image_delivery,
     packet::{
         ActivityEvent, ActivitySnapshot, ChannelExit, ClipboardLoss, CloseChannel, ControlError, DirectoryDelta, DirectorySnapshot,
         ImageChunk, ImageFile, ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel, OpenView, RenderPacket, Resize, RoleRequest,
@@ -37,6 +43,11 @@ pub enum DaemonMessage {
     Image {
         channel: u32,
         chunk: ImageChunk,
+    },
+    /// A whole image, from a host in this process.
+    SharedImage {
+        channel: u32,
+        image: image_delivery::Image,
     },
     /// The attachment's one live frame, which its live views share.
     Render {
@@ -132,4 +143,24 @@ pub enum ClientMessage {
         channel: u32,
         result: ImageFileResult,
     },
+}
+
+impl ClientMessage {
+    pub fn channel(&self) -> u32 {
+        match self {
+            Self::OpenChannel(open) => open.channel,
+            Self::OpenAttachment(open) => open.channel,
+            Self::CloseChannel(close) => close.channel,
+            Self::OpenView { channel, .. }
+            | Self::CloseView { channel, .. }
+            | Self::Role { channel, .. }
+            | Self::Input { channel, .. }
+            | Self::Resize { channel, .. }
+            | Self::Viewport { channel, .. }
+            | Self::SizePolicy { channel, .. }
+            | Self::Ack { channel, .. }
+            | Self::ViewAck { channel, .. }
+            | Self::ImageFile { channel, .. } => *channel,
+        }
+    }
 }

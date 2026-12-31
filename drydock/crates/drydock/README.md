@@ -25,7 +25,10 @@ with the same words. What a host writes goes to this process's log (`tracing`, a
 with are masked.
 
 The runtime directory must be private and owned by the current user. A per-name
-OS lock prevents two supervisors from taking the same socket.
+OS lock prevents two supervisors from taking the same socket. The lock goes with
+its supervisor, so a host that still answers there once it is taken was left by one
+that was killed, with the guardian that ends the host in its place: on Linux and
+macOS the new supervisor ends that host, and what it started, before its own starts.
 
 ## Credentials
 

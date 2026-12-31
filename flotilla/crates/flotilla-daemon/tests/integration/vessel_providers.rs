@@ -31,7 +31,7 @@ macro_rules! over_both_providers {
 }
 
 over_both_providers!(
-    a_leftover_environment_is_reclaimed_after_its_grace,
+    a_crew_whose_vessel_was_replaced_leaves_none_when_it_ends,
     a_restarted_daemon_adopts_its_running_vessels,
     a_restarted_daemon_leaves_the_checkouts_in_its_vessels_to_them,
     a_command_that_fails_once_as_the_daemon_restarts_costs_a_crew_nothing,
@@ -51,11 +51,110 @@ async fn realised(daemon: &TestDaemon) -> String {
     text(&row.await, "resource.name").to_owned()
 }
 
-// Its record ended Lost, yet the vendor still holds the backing: no controller tears it down, so the
-// host's sweep does, ten minutes later, and leaves the vessel's next environment running.
-async fn a_leftover_environment_is_reclaimed_after_its_grace(kind: &str) {
+/// Abandons `convoy`, and waits until its teardown is done.
+async fn abandoned(daemon: &TestDaemon, convoy: &str) {
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.to_owned(), reason: "the work is not needed".into() };
+    assert_eq!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { name: convoy.to_owned() });
+    daemon.wait_logged("convoy", convoy, "Retired").await;
+}
+
+/// The vessel that replaces `left`, once it is set up.
+async fn replaced(daemon: &TestDaemon, left: &str) -> String {
+    let next = daemon.wait_row("its replacement", "environment", "", |row| {
+        let name = text(row, "resource.name");
+        text(row, "state") == "Realised" && name != left && !name.starts_with("host-direct-")
+    });
+    text(&next.await, "resource.name").to_owned()
+}
+
+// A crew whose vessel its vendor removed or stopped goes on in a new one. However that crew
+// then ends, across a daemon restart too, nothing of either vessel is left.
+async fn a_crew_whose_vessel_was_replaced_leaves_none_when_it_ends(kind: &str) {
+    for (stopped, lands) in [(false, false), (true, false), (false, true), (true, true)] {
+        let turn = if lands { "turn_delay_ms = 180000" } else { "turn_delay_ms = 86400000" };
+        let daemon = TestDaemon::builder().agent(turn).start().await;
+        let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
+        let left = realised(&daemon).await;
+        daemon.wait_convoy("its crew at work", |_| daemon.counts().sessions_launched == 1).await;
+        assert!(if stopped { daemon.vendor().stop(&left) } else { daemon.vendor().vanish(&left) });
+        replaced(&daemon, &left).await;
+        let daemon = daemon.restart().await;
+        if lands {
+            landed(&daemon, &convoy).await;
+            daemon.wait_logged("convoy", &convoy, "Retired").await;
+        } else {
+            abandoned(&daemon, &convoy).await;
+        }
+        // Past the grace a stopped vessel with a checkout of its own is left for.
+        tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        let counts = daemon.counts();
+        assert_eq!(counts.live_environments, 0, "stopped {stopped}, lands {lands}: {counts:?}");
+        let checkouts = daemon.rows("checkout", "").await;
+        assert!(checkouts.iter().all(|row| text(row, "state") == "Gone"), "stopped {stopped}, lands {lands}: {checkouts:?}");
+    }
+}
+
+// A stopped vessel whose crew works in its host's checkouts holds nothing more of the crew's:
+// it is removed once its replacement runs.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_vessel_is_removed_once_its_replacement_runs() {
     let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
-    daemon.dispatch(CrewMix::Coder, kind).await;
+    daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let left = realised(&daemon).await;
+    assert!(daemon.vendor().stop(&left));
+    let next = replaced(&daemon, &left).await;
+    tokio::time::sleep(Duration::from_secs(2 * 60)).await;
+    let counts = daemon.counts();
+    assert_eq!((counts.environments_destroyed, counts.live_environments), (1, 1), "{counts:?}");
+    assert_eq!(realised(&daemon).await, next, "the replacement runs on");
+}
+
+// A stopped vessel no replacement runs for is not taken for replaced: it is left for its grace.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_vessel_waits_for_its_replacement_to_run() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
+    daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let left = realised(&daemon).await;
+    daemon.vendor().refuse_provisioning(true);
+    assert!(daemon.vendor().stop(&left));
+    tokio::time::sleep(Duration::from_secs(9 * 60)).await;
+    let counts = daemon.counts();
+    assert_eq!((counts.environments_destroyed, counts.live_environments), (0, 1), "{counts:?}");
+}
+
+// A vessel that only does not answer is not gone. Its ended crew's checkout waits for it, and
+// is released, its unpushed work saved, once it answers.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_in_a_vessel_that_does_not_answer_is_waited_for() {
+    let daemon = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 86400000").start().await;
+    // The host holds the repository's clone, where the work is saved, from an earlier vessel's worktree.
+    let earlier = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    daemon.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
+    abandoned(&daemon, &earlier).await;
+
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let environment = realised(&daemon).await;
+    daemon.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
+    assert!(daemon.vendor().drop_link(&environment, true));
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "the work is not needed".into() };
+    assert_eq!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { name: convoy.clone() });
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    let counts = daemon.counts();
+    assert_eq!((counts.checkouts_saved, counts.live_environments), (1, 1), "it is waited for: {counts:?}");
+
+    assert!(daemon.vendor().drop_link(&environment, false));
+    daemon.wait_logged("convoy", &convoy, "Retired").await;
+    let counts = daemon.counts();
+    assert_eq!((counts.checkouts_saved, counts.live_environments), (2, 0), "{counts:?}");
+}
+
+// Its record ended Lost, yet the vendor still holds the backing, and in it the crew's own clone, whose
+// work nothing can save while it is stopped: the host's sweep removes it only ten minutes later, and
+// leaves the vessel's next environment running.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_vessel_that_holds_its_crews_clone_is_reclaimed_after_a_grace() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
+    daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
     let left = realised(&daemon).await;
     assert!(daemon.vendor().stop(&left));
     daemon.wait_row("Lost", "environment", "", |row| text(row, "resource.name") == left && text(row, "ending") == "Lost").await;
@@ -447,9 +546,7 @@ async fn a_crews_unpushed_work_is_kept_when_its_vessel_goes(kind: &str) {
     for (kind, saved) in [(DUMMY_FULFILMENT_KIND, 1), (kind, 2)] {
         let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
         daemon.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
-        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "the work is not needed".into() };
-        assert_eq!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { name: convoy.clone() });
-        daemon.wait_logged("convoy", &convoy, "Retired").await;
+        abandoned(&daemon, &convoy).await;
         let counts = daemon.counts();
         assert_eq!((counts.checkouts_saved, counts.live_environments), (saved, 0), "{counts:?}");
     }
