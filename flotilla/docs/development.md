@@ -287,6 +287,14 @@ for 10 minutes of successful observations is reclaimed by immutable container
 ID. Failed inventory or store reads reset the grace period. Existing records,
 including quarantined records, prevent reclamation.
 
+A vessel its provider stopped is replaced, and its container is reclaimed at the
+next pass once the replacement runs, if its crew worked in its host's checkouts.
+One that held a checkout of its own is left for the 10 minutes, since its work
+cannot be saved while it is stopped: start the container by hand in that time to
+recover unpushed work. When a vessel's provider says it has stopped or gone, the
+checkouts made in it end with it; a vessel that only does not answer keeps its
+checkouts, and its convoy's teardown waits for it.
+
 The short-lived containers the daemon starts to ask an image for its tools'
 versions (`flotilla-observation-<uuid>`) are labelled with the host's ID
 (`flotilla.observation.owner`) and the daemon's run (`flotilla.observation.run`).

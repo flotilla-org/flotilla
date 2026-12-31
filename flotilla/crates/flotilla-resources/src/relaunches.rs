@@ -165,14 +165,8 @@ pub struct VesselLoss {
 /// The losses that led to `launch`: its work's launches just before it, back to the last that ended
 /// otherwise, oldest first.
 pub fn losses_before(reads: &dyn LifecycleReads, launch: &VesselRecord) -> Result<Vec<VesselLoss>, String> {
-    let requested = |launch: &VesselRecord| (launch.requested_at, launch.launch_number(), launch.home.clone());
-    let mut earlier: Vec<VesselRecord> = reads
-        .vessels()?
-        .of_convoy(&launch.convoy)?
-        .into_iter()
-        .filter(|other| (&other.convoy_home, &other.launch_of) == (&launch.convoy_home, &launch.launch_of))
-        .filter(|other| requested(other) < requested(launch))
-        .collect();
+    let mut earlier = work_launches(reads, launch)?;
+    earlier.retain(|other| requested(other) < requested(launch));
     earlier.sort_by_key(|other| std::cmp::Reverse(requested(other)));
     let mut losses = Vec::new();
     for other in &earlier {
@@ -181,6 +175,34 @@ pub fn losses_before(reads: &dyn LifecycleReads, launch: &VesselRecord) -> Resul
     }
     losses.reverse();
     Ok(losses)
+}
+
+/// Every launch, at any home, of the work `launch` is of.
+fn work_launches(reads: &dyn LifecycleReads, launch: &VesselRecord) -> Result<Vec<VesselRecord>, String> {
+    let mut launches = reads.vessels()?.of_convoy(&launch.convoy)?;
+    launches.retain(|other| (&other.convoy_home, &other.launch_of) == (&launch.convoy_home, &launch.launch_of));
+    Ok(launches)
+}
+
+/// What a work's launches are ordered by.
+fn requested(launch: &VesselRecord) -> (DateTime<Utc>, u64, String) {
+    (launch.requested_at, launch.launch_number(), launch.home.clone())
+}
+
+/// Whether this home's environment `environment` ended, a later launch of its work runs in its place,
+/// and no checkout was ever made in it: nothing in it is still its crew's. One that held a checkout
+/// may hold work no one else does.
+pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, String> {
+    let Some(ended) = reads.environments()?.get(environment, None)?.filter(|environment| environment.reading.ended()) else {
+        return Ok(false);
+    };
+    let Some(vessel) = ended.vessel else { return Ok(false) };
+    let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(false) };
+    if !work_launches(reads, &launch)?.iter().any(|other| requested(other) > requested(&launch) && other.reading.is_ready()) {
+        return Ok(false);
+    }
+    let made = reads.checkouts()?.in_environment(environment, None)?;
+    Ok(made.found.is_empty() && made.unreadable.is_empty())
 }
 
 /// Whether a vessel launch that ended closed its crew launch: any end but Lost.
