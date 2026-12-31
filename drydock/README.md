@@ -405,6 +405,47 @@ choice the instance does not allow is refused, so an instance that sets nothing 
 only `count` without overcommit. The offer states the choices in force, set or default,
 as `device_choices`.
 
+### Disk space
+
+A vessel's agent reads how full its filesystems are, and drydockd passes it on
+for each vessel it holds a connection to, which is one with an
+[exposure](#exposures) or captured egress. `disk` on the environment, wherever
+one is read, listed or in a snapshot, is the agent's last report ([its
+fields](crates/drydock-agent/README.md#disk-space)): size, used and free bytes
+for the root, the workspace and the agent's own state, whether each is low, and
+the path of the space reserved for the system's own writes, or why there is
+none. It is absent for a vessel without such a connection, and a size nobody
+could read is absent, never zero.
+
+A filesystem that becomes low on space, or is no longer low, is a live-only event
+on `/v1/events`, so nothing has to poll:
+
+```json
+{"kind": "disk_space", "filesystem": {"path": "/", "holds": ["root", "workspace", "agent_state"],
+ "size_bytes": 10737418240, "used_bytes": 9878424780, "free_bytes": 858993460,
+ "low": true, "low_below_bytes": 1073741824}}
+```
+
+`disk_low`, beside an instance's `module`, says when: less free than `percent` of
+the filesystem or than `free`, whichever is more. Either may be left out for its
+default, shown here; both zero turn the warning off.
+
+```toml
+[providers.daytona]
+module = "daytona"
+disk_low = { percent = 10, free = "512MiB" }
+```
+
+None of this is stored. After a restart drydockd learns it from the vessels
+again, and tells again of each filesystem that is low.
+
+A client that writes into a vessel for the system's own working, a credential
+file say, should write below `disk.reserved.path` when that is stated: a build
+that fills the workspace does not fill it. `docker_engine` mounts a tmpfs for it;
+elsewhere the agent mounts one if it may, or says why not.
+
+`scripts/live-disk-space.py` fills a real vessel and checks all of this.
+
 ### Destination checks
 
 The vessel agent can try a list of destinations from inside the vessel
@@ -497,8 +538,9 @@ loopback resolver is still captured), and splices each of the agent's upstream c
 vessel's public roots, not put in their place, since a proxy that tunnels a
 destination passes on its real certificate: the agent's own fetches trust
 both, and `/opt/drydock/ca.pem` in the vessel holds `ca_pem` followed by the
-public roots. The credential is written to `/run/drydock/proxy-authorization`, in the
-agent's private directory, and the agent sends it as Basic
+public roots. The credential is written to the vessel's [reserved
+space](#disk-space), or to `/run/drydock/proxy-authorization` where there is none,
+in a directory only the agent's user can enter, and the agent sends it as Basic
 `Proxy-Authorization` on every upstream CONNECT: captured connections, the
 explicit proxy at `http://127.0.0.1:15002` (whose clients' own credential it
 replaces, and which then carries only CONNECT) and the agent's own fetches.

@@ -2,9 +2,11 @@
 //! Provider IDs are opaque; labels identify a client's environment for idempotent creation.
 mod device;
 mod diagnostic;
+mod disk;
 mod exposure;
 pub use device::*;
 pub use diagnostic::DiagnosticMasker;
+pub use disk::*;
 pub use exposure::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1320,6 +1322,11 @@ pub struct Environment {
     /// The devices it was given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<GivenDevice>,
+    /// The room on its filesystems, as its agent last said. Server only, and
+    /// absent while the server holds no connection to that agent: it holds one
+    /// to a vessel with a standing exposure or captured egress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<DiskReport>,
 }
 /// What an engine reports of one environment's resources. Each is absent when
 /// the engine does not state it.
@@ -1378,7 +1385,7 @@ pub struct VendorState {
 impl Environment {
     /// The observation without its evidence fields, for comparing states.
     pub fn without_evidence(&self) -> Self {
-        Self { egress_measured: false, egress_policy: None, timestamp: None, resources: None, ..self.clone() }
+        Self { egress_measured: false, egress_policy: None, timestamp: None, resources: None, disk: None, ..self.clone() }
     }
     /// Neither gone nor being destroyed. A vendor may keep listing an
     /// environment in either state for a while.
@@ -1679,6 +1686,14 @@ pub enum EventKind {
         error: Option<ExposureError>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         removed: bool,
+    },
+    /// Server only: one of the vessel's filesystems became low on space, or
+    /// stopped being so; its `low` says which. Sent for the vessels whose
+    /// [`Environment::disk`] is stated. Live only, as an exposure's is: read
+    /// that for the current state.
+    DiskSpace {
+        #[serde(default)]
+        filesystem: Filesystem,
     },
 }
 /// Hosts unable to replay emit a snapshot marking the gap. Inventory is complete

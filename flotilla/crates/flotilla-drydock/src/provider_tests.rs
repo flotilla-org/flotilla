@@ -819,6 +819,7 @@ fn made(state: wire::Observation) -> wire::Environment {
         mounts: None,
         resources: None,
         image_user: None,
+        disk: None,
     }
 }
 

@@ -95,12 +95,16 @@ where
 
 /// The supervised socket, which comes last: every process of a vessel's
 /// agent ends its argv with `--socket PATH`, so a host can find them all by
-/// it. Options before it (`--store DIR`, `--tcp ADDR:PORT`,
-/// `--tcp-token-file PATH`) are the agent's, passed on to every agent the
+/// it. Options before it (`--store DIR`, `--reserved DIR`,
+/// `--tcp ADDR:PORT`, `--tcp-token-file PATH`) are the agent's, passed on to every agent the
 /// supervisor starts.
 pub fn supervised(args: &[OsString]) -> io::Result<PathBuf> {
-    const OPTIONS: &[&str] = &["--store", "--tcp", "--tcp-token-file"];
-    let usage = || io::Error::other("usage: drydock-agent --supervise [--store DIR] [--tcp ADDR:PORT --tcp-token-file PATH] --socket PATH");
+    const OPTIONS: &[&str] = &["--store", "--reserved", "--tcp", "--tcp-token-file"];
+    let usage = || {
+        io::Error::other(
+            "usage: drydock-agent --supervise [--store DIR] [--reserved DIR] [--tcp ADDR:PORT --tcp-token-file PATH] --socket PATH",
+        )
+    };
     let [options @ .., flag, path] = args else { return Err(usage()) };
     let names: Vec<_> = options.chunks(2).map(|pair| &pair[0]).collect();
     if flag != "--socket"
