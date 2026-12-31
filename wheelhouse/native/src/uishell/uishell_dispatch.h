@@ -664,8 +664,6 @@ global String8 uishell_launch_user_path;
   } \
 } while(0)
 
-#define UISHELL_APP_OPEN_USER_COMMAND_NAME() str8_lit("open_user")
-#define UISHELL_APP_OPEN_PROJECT_COMMAND_NAME() str8_lit("open_project")
 #define UISHELL_APP_REGISTER_CMD_PACKS() uishell_register_app_cmd_packs()
 
 // Invocations over the Automation Endpoint (uishell_automation.c).

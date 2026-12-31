@@ -38,23 +38,25 @@ fn settings_allocates_only_when_what_it_shows_changes() {
         let mut first = None;
         let opening = allocations(|| first = Some(show(page, settings, 1)));
         let first = first.unwrap();
-        let idle = allocations(|| (0..1000).for_each(|_| assert_eq!(show(page, settings, 1).generation, first.generation)));
+        let idle = allocations(|| (0..1000).for_each(|_| assert_eq!(show(page, settings, 1).rows, first.rows)));
         eprintln!("{name}: {opening} allocations to open, {idle} over 1000 idle frames");
         assert_eq!(idle, 0);
         assert!(first.row_count > 0 && first.tab_count == 9);
     }
     unsafe {
         wheelhouse_settings_page_open(page, text("sidebar"));
-        let before = show(page, settings, 1).generation;
+        show(page, settings, 1);
         let mut keep = text("");
         wheelhouse_setting_change(settings, text("tab_gap"), WHEELHOUSE_CHANGE_TO, text("0.1"), text(""), &mut keep);
         let view = show(page, settings, 1);
-        assert!(view.generation > before);
         let rows = std::slice::from_raw_parts(view.rows, view.row_count);
         let gap = rows.iter().find(|row| read(&row.key) == "tab_gap").unwrap();
-        assert_eq!((read(&gap.shown), read(&gap.source), gap.undoes, read(&gap.back_to)), ("0.1", "You", 1, "0.4"));
+        assert_eq!((read(&gap.shown), read(&gap.source), gap.undoes), ("0.1", "You", 1));
         // What the host holds moved.
-        assert!(show(page, settings, 2).generation > view.generation);
+        let moved = allocations(|| {
+            show(page, settings, 2);
+        });
+        assert!(moved > 0);
         assert_eq!(wheelhouse_settings_page_open(page, text("elsewhere")), 0);
         wheelhouse_settings_page_free(page);
         wheelhouse_settings_free(settings);

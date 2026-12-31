@@ -1342,6 +1342,7 @@ rd_cell(RD_CellParams *params, String8 string)
 {
   ProfBeginFunction();
   Temp scratch = scratch_begin(0, 0);
+  
   //////////////////////////////
   //- rjf: make key
   //

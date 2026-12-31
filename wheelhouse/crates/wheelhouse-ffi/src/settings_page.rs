@@ -61,9 +61,8 @@ pub struct WheelhouseSettingsRow {
     pub shown: Text,
     pub source: Text,
     pub own: u32,
-    /// There is a change to undo, which goes back to `back_to`.
+    /// There is a change to undo.
     pub undoes: u32,
-    pub back_to: Text,
     pub along: f32,
     /// A color's value, as 0xrrggbbaa.
     pub color: u32,
@@ -103,8 +102,6 @@ pub struct WheelhouseSettingsView {
     /// By the choices of the row `theme`.
     pub pictures: *const WheelhouseThemePicture,
     pub picture_count: usize,
-    /// Moves whenever what is here did.
-    pub generation: u64,
 }
 
 /// What the host holds for the setting `key`: this device's own value, or the
@@ -118,7 +115,6 @@ pub struct WheelhouseSettingsPage {
     /// What `shown` was made of; None once the page itself changed.
     of: Option<(u64, u64)>,
     project: String,
-    generation: u64,
     text: String,
     file: String,
 }
@@ -129,7 +125,6 @@ struct Shown {
     view: View,
     tabs: Vec<WheelhouseSettingsTab>,
     rows: Vec<WheelhouseSettingsRow>,
-    _shown: Vec<String>,
     _groups: Vec<Text>,
     _choices: Vec<Vec<WheelhouseSettingsChoice>>,
     _more: Vec<Vec<WheelhouseSettingsMore>>,
@@ -140,7 +135,7 @@ fn kind(kind: Kind) -> u32 {
     match kind {
         Kind::Switch => WHEELHOUSE_ASK_SWITCH,
         Kind::Amount { .. } => WHEELHOUSE_ASK_AMOUNT,
-        Kind::One | Kind::Many => WHEELHOUSE_ASK_ONE,
+        Kind::One => WHEELHOUSE_ASK_ONE,
         Kind::Text => WHEELHOUSE_ASK_TEXT,
         Kind::Color => WHEELHOUSE_ASK_COLOR,
         Kind::Shown => WHEELHOUSE_ASK_SHOWN,
@@ -171,7 +166,6 @@ impl Shown {
             }
         }
         let questions = || view.groups.iter().flat_map(|group| &group.questions);
-        let shown: Vec<String> = questions().map(Question::shown).collect();
         let groups: Vec<Text> = view.groups.iter().map(|group| Text::borrowed(&group.title)).collect();
         let choices = |question: &Question| {
             let choice = |choice| WheelhouseSettingsChoice {
@@ -184,7 +178,7 @@ impl Shown {
         let choices: Vec<_> = questions().map(choices).collect();
         let offered = |more: &More| WheelhouseSettingsMore { act: act(*more), label: Text::borrowed(more.label()) };
         let more: Vec<Vec<_>> = view.more.iter().map(|more| more.iter().map(offered).collect()).collect();
-        let mut starts = vec![ptr::null(); shown.len()];
+        let mut starts = vec![ptr::null(); choices.len()];
         let mut at = 0;
         for (group, title) in view.groups.iter().zip(&groups) {
             starts[at] = ptr::from_ref(title);
@@ -196,11 +190,10 @@ impl Shown {
             help: Text::borrowed(&question.help),
             kind: kind(question.kind),
             value: Text::borrowed(&question.value),
-            shown: Text::borrowed(&shown[n]),
+            shown: Text::borrowed(question.shown()),
             source: Text::borrowed(&question.source),
             own: question.own as u32,
             undoes: question.undo.is_some() as u32,
-            back_to: Text::borrowed(question.undo.as_deref().unwrap_or("")),
             along: question.along().unwrap_or_default(),
             color: question.value.strip_prefix('#').and_then(|digits| u32::from_str_radix(digits, 16).ok()).unwrap_or_default(),
             command: Text::borrowed(command_of(&question.name)),
@@ -223,7 +216,6 @@ impl Shown {
             rows: questions().enumerate().map(row).collect(),
             pictures: view.pictures.iter().map(picture).collect(),
             tabs,
-            _shown: shown,
             _groups: groups,
             _choices: choices,
             _more: more,
@@ -242,7 +234,6 @@ pub extern "C" fn wheelhouse_settings_page_new() -> *mut WheelhouseSettingsPage 
         shown: Shown::default(),
         of: None,
         project: String::new(),
-        generation: 0,
         text: String::new(),
         file: String::new(),
     }))
@@ -298,7 +289,6 @@ pub unsafe extern "C" fn wheelhouse_settings_page_show(
     if h.of != of || h.project != project {
         project.clone_into(&mut h.project);
         h.of = of;
-        h.generation += 1;
         h.shown = Shown::of(h.screen.view(settings, project, |key| unsafe { held(host, Text::borrowed(key)).borrow().unwrap_or("") }));
     }
     let shown = &h.shown;
@@ -311,7 +301,6 @@ pub unsafe extern "C" fn wheelhouse_settings_page_show(
         row_count: shown.rows.len(),
         pictures: shown.pictures.as_ptr(),
         picture_count: shown.pictures.len(),
-        generation: h.generation,
     };
 }
 

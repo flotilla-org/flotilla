@@ -297,8 +297,8 @@ fn question(settings: &Settings, setting: &Setting, key: &str, held: &str) -> Qu
     }
     let (kind, value) = match setting.kind {
         Kind::Switch { .. } => (Ask::Switch, (value == "1").to_string()),
-        Kind::Count { min, max, .. } => (Ask::Amount { range: Some((min as f32, max as f32)), whole: true }, value),
-        Kind::Amount { min, max, .. } => (Ask::Amount { range: Some((min, max)), whole: false }, value),
+        Kind::Count { min, max, .. } => (Ask::Amount { range: (min as f32, max as f32), whole: true }, value),
+        Kind::Amount { min, max, .. } => (Ask::Amount { range: (min, max), whole: false }, value),
         Kind::Commands { .. } => {
             let label = |name: &str| choices.iter().find(|choice| choice.value == name).map(|choice| choice.label.clone());
             (Ask::Shown, footer::shown(&value).filter_map(label).collect::<Vec<_>>().join(", "))
@@ -326,7 +326,7 @@ fn question(settings: &Settings, setting: &Setting, key: &str, held: &str) -> Qu
 }
 
 fn choice(value: &str, label: &str) -> Choice {
-    Choice { value: value.to_owned(), label: label.to_owned(), note: String::new() }
+    Choice { value: value.to_owned(), label: label.to_owned() }
 }
 
 fn more(settings: &Settings, setting: &Setting, users: bool, held: &str) -> Vec<More> {

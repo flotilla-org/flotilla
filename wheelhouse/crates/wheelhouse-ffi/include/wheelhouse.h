@@ -3592,9 +3592,8 @@ typedef struct {
   WheelhouseText shown;
   WheelhouseText source;
   uint32_t own;
-  // There is a change to undo, which goes back to `back_to`.
+  // There is a change to undo.
   uint32_t undoes;
-  WheelhouseText back_to;
   float along;
   // A color's value, as 0xrrggbbaa.
   uint32_t color;
@@ -3631,8 +3630,6 @@ typedef struct {
   // By the choices of the row `theme`.
   const WheelhouseThemePicture *pictures;
   size_t picture_count;
-  // Moves whenever what is here did.
-  uint64_t generation;
 } WheelhouseSettingsView;
 
 // One named field of a portable Target Resolution.

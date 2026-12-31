@@ -28,7 +28,7 @@ uishell_settings_project(void)
   CFG_Node *project = cfg_node_child_from_string(cfg_node_root(), str8_lit("project"));
   if(project == &cfg_nil_node) { return str8_zero(); }
   String8 name = cfg_node_child_from_string(project, str8_lit("name"))->first->string;
-  if(name.size == 0) { name = str8_skip_last_slash(str8_chop_last_dot(rd_state->project_path)); }
+  if(name.size == 0) { name = str8_chop_last_dot(str8_skip_last_slash(rd_state->project_path)); }
   return name.size ? name : str8_lit("This project");
 }
 

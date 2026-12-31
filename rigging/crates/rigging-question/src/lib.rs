@@ -8,13 +8,11 @@ pub enum Kind {
     /// A number, with the least and the most it is offered as. A value may
     /// still be outside them.
     Amount {
-        range: Option<(f32, f32)>,
+        range: (f32, f32),
         whole: bool,
     },
     /// The value of one of the choices.
     One,
-    /// The values of any of the choices, with a space between them.
-    Many,
     Text,
     /// `#rrggbbaa`.
     Color,
@@ -28,8 +26,6 @@ pub enum Kind {
 pub struct Choice {
     pub value: String,
     pub label: String,
-    /// What to know before choosing it.
-    pub note: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,22 +68,18 @@ impl Question {
     }
 
     pub fn is_chosen(&self, choice: &Choice) -> bool {
-        match self.kind {
-            Kind::Many => self.value.split_whitespace().any(|value| value == choice.value),
-            _ => self.value == choice.value,
-        }
+        self.value == choice.value
     }
 
-    /// The value as a person reads it: the labels of what is chosen, or the
+    /// The value as a person reads it: the label of what is chosen, or the
     /// value itself where no choice has it.
-    pub fn shown(&self) -> String {
-        let chosen: Vec<_> = self.choices.iter().filter(|choice| self.is_chosen(choice)).map(|choice| choice.label.as_str()).collect();
-        if chosen.is_empty() { self.value.clone() } else { chosen.join(", ") }
+    pub fn shown(&self) -> &str {
+        self.choices.iter().find(|choice| self.is_chosen(choice)).map_or(&self.value, |choice| &choice.label)
     }
 
     /// How far the value is along its range, from 0 to 1; None without one.
     pub fn along(&self) -> Option<f32> {
-        let Kind::Amount { range: Some((least, most)), .. } = self.kind else { return None };
+        let Kind::Amount { range: (least, most), .. } = self.kind else { return None };
         let value: f32 = self.value.parse().ok()?;
         Some(((value - least) / (most - least)).clamp(0.0, 1.0))
     }
@@ -95,7 +87,7 @@ impl Question {
     /// The value `along` its range, from 0 to 1: a whole number, or one to a
     /// thousandth of the range.
     pub fn at(&self, along: f32) -> Option<String> {
-        let Kind::Amount { range: Some((least, most)), whole } = self.kind else { return None };
+        let Kind::Amount { range: (least, most), whole } = self.kind else { return None };
         let value = least + (most - least) * along.clamp(0.0, 1.0);
         if whole {
             return Some(value.round().to_string());

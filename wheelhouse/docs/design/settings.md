@@ -43,9 +43,13 @@ An empty value is no value.
 
 Settings is a tab, opened from the sidebar's foot, the menu and Cmd+Alt+S
 (Ctrl+Alt+S elsewhere). Its pages are arranged by whose they are: You, then the
-project. A fleet has nothing to set yet, so none is there. Under You are Theme, Text,
-Window and panels, Sidebar and tabs, Terminal, Keys, Overview, and Privacy and
-access. A search looks on every page.
+project. A fleet has nothing to set yet, so none is there. Under You are Theme,
+Text, Window and panels, Sidebar and tabs, Terminal, Keys, Overview, and Privacy
+and access. A search looks on every page.
+
+![The Theme page in the dark theme, at a wide pane](settings/theme-dark-wide.png)
+
+![Sidebar and tabs in the light theme, at a narrow pane, with a row's menu](settings/menu-light-narrow.png)
 
 What is on a page is the core's (`settings/screen.rs`): groups of questions, a
 type of `rigging-question` that any screen that asks things can use. A question

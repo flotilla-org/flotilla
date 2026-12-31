@@ -9402,7 +9402,6 @@ rd_window_frame(void)
       {
         F32 font_size = ui_top_font_size();
         FNT_Tag ui_font  = rd_font_from_slot(RD_FontSlot_Main);
-        FNT_Tag icon_font = rd_font_from_slot(RD_FontSlot_Icons);
         F32 bar_h = dim_2f32(top_bar_rect).y;
         F32 icon_button_w = font_size*2.25f; // flat icon buttons (new-workspace, overview)
         // Place the breadcrumb's right edge at the sidebar divider, after the
@@ -9498,8 +9497,7 @@ rd_window_frame(void)
 
         // pixel extent actually occupied at each end of the title bar, for the
         // tabs-in-title-bar inset (below): leading = decorations/icon + leading
-        // buttons; trailing = trailing buttons + window
-        // controls. a small gap keeps tabs off the buttons.
+        // buttons; trailing = trailing buttons + window controls. a small gap keeps tabs off the buttons.
         F32 gap = font_size*0.5f;
         ws->chrome_leading_px = leading +
           (ws->chrome_niche[RD_ChromeElementKind_SidebarCollapse] == RD_ChromeNiche_TitleBarLeading ? icon_button_w : 0) +
@@ -13441,7 +13439,7 @@ rd_frame_build(RD_Turn *turn)
   //- rjf: compute animation rates, given config
   //
   {
-    F32 animations_f    = (F32)!!rd_setting_b32_from_name(str8_lit("animations"));
+    F32 animations_f = (F32)!!rd_setting_b32_from_name(str8_lit("animations"));
     rd_state->catchall_animation_rate     = 1 - animations_f*pow_f32(2, (-60.f * rd_state->frame_dt));
     rd_state->menu_animation_rate         = 1 - animations_f*pow_f32(2, (-70.f * rd_state->frame_dt));
     rd_state->menu_animation_rate__slow   = 1 - animations_f*pow_f32(2, (-50.f * rd_state->frame_dt));

@@ -10,9 +10,8 @@ where the value comes from, and what undoing it returns to.
 | Kind | Its value |
 |---|---|
 | `Switch` | `true` or `false` |
-| `Amount` | a number, between a least and a most where it has them |
+| `Amount` | a number, offered between a least and a most |
 | `One` | the value of one of the choices |
-| `Many` | the values of any of the choices, with a space between them |
 | `Text` | text |
 | `Color` | `#rrggbbaa` |
 | `Shown` | text to read, answered elsewhere |
