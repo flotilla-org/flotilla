@@ -21,11 +21,12 @@ fn shell(label: &str, presentation: &str, said: &str) -> Json {
 }
 
 /// The tables as flotillad describes them, each opening a shell in place
-/// of `flotilla attach`.
+/// of `flotilla attach` or `flotilla view`.
 fn fixture_description(table: &str) -> Json {
     let mut described = description(table);
     let facet = match table {
         "agent_session" => shell("Attach", "terminal", "Session fixture"),
+        "projects" => shell("Open", "tui", "Project fixture"),
         _ => return described,
     };
     described["facets"] = json!([facet]);

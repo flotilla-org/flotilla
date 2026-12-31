@@ -41,6 +41,7 @@ pub fn description(table: &str) -> Json {
             "fields": [field("metadata.name", &[]), field("spec.display_name", &["caption"]), field("status.phase", &["state"]), field("address", &[])],
             "primaryKey": ["metadata.name"],
             "subject": {"kind": "project", "field": "address"},
+            "facets": [{"recipe": "command", "label": "Open", "argv": ["flotilla", "view", "{address}"], "presentation": "tui"}],
         }),
         "convoys" => json!({
             "fields": [field("resource.home", &[]), field("metadata.name", &[]), field("spec.project_ref", &[]), field("spec.title", &["caption"]), field("spec.role", &["caption"]),

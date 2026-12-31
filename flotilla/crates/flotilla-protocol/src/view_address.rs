@@ -17,6 +17,9 @@ use crate::{QueryScope, RepoIdentity, RepositoryKey};
 /// Optional URI scheme prefix, accepted and stripped on parse.
 pub const SCHEME_PREFIX: &str = "flotilla://";
 
+/// The namespace a `project:<name>` address leaves out.
+const PROJECT_NAMESPACE: &str = "flotilla";
+
 /// Characters percent-encoded inside a single address segment: the segment
 /// separator, reserved address syntax, and characters a shell or renderer
 /// would misread.
@@ -171,6 +174,15 @@ impl FromStr for ViewAddress {
         let s = s.strip_prefix(SCHEME_PREFIX).unwrap_or(s);
         if s.is_empty() {
             return Err("empty view address".to_string());
+        }
+        // A subject's own address, as the tables serve it, names its view.
+        if let Ok(subject) = s.parse::<flotilla_address::Address>() {
+            return match subject.kind() {
+                flotilla_address::Kind::Project if subject.parent().is_none() => {
+                    Ok(Self::Project { namespace: PROJECT_NAMESPACE.to_string(), name: subject.name().to_string() })
+                }
+                kind => Err(format!("no view shows a {}: {s}", kind.as_str())),
+            };
         }
         if s.contains('#') {
             return Err(format!("view addresses do not support fragments: {s}"));
@@ -438,6 +450,17 @@ mod tests {
     fn scheme_prefix_is_accepted() {
         assert_eq!("flotilla://overview".parse::<ViewAddress>().expect("parse"), ViewAddress::Overview);
         assert_eq!("flotilla://repo/github.com/o/r".parse::<ViewAddress>().expect("parse"), repo("github.com", "o/r"));
+    }
+
+    // Behaviour (wheelhouse#1007): the address a project's row serves opens the same view as its
+    // view address; a subject no view shows is refused by name.
+    #[test]
+    fn a_project_s_own_address_names_its_view() {
+        let project = "project:ghostty".parse::<ViewAddress>().expect("parse");
+        assert_eq!(project, "project/flotilla/ghostty".parse().expect("parse"));
+        assert_eq!(project.to_string(), "project/flotilla/ghostty");
+        let refused = "project:ghostty/convoy:fix".parse::<ViewAddress>().expect_err("no view");
+        assert!(refused.contains("no view shows a convoy"), "{refused}");
     }
 
     #[test]
