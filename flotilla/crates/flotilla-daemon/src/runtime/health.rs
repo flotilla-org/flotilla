@@ -3,12 +3,15 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{Arc, Mutex as StdMutex, Weak},
     time::Duration,
 };
 
 use chrono::Utc;
-use flotilla_core::in_process::InProcessDaemon;
+use flotilla_core::in_process::{
+    local_host::{AcceptedAdapters, AdapterAcceptance},
+    InProcessDaemon,
+};
 use flotilla_projections::IssuePollingHealth;
 
 use flotilla_credentials::CredentialStore;
@@ -17,13 +20,15 @@ use flotilla_resources::clone_records;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
-    AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, HELD_CREDENTIALS_CAPABILITY,
+    AGENT_ADAPTERS_CAPABILITY, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE,
+    HELD_CREDENTIALS_CAPABILITY,
 };
 use flotilla_store::{kind_ports::KindKeyed, Listed};
 use serde_json::json;
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::discovery::LocalProvisioningProfile;
+use super::local_host::LocalHostReads;
 use super::seed::{ensure_host_exists, ensure_host_matches};
 use super::tasks::{AGGREGATOR_CONTROLLER, CONVOY_ENSURE_CONDITION_TYPE, RETENTION_CONDITION_TYPE};
 use crate::{
@@ -33,7 +38,6 @@ use crate::{
 
 /// The condition type of a forge credential that could not be read or minted, before its service.
 const OBSERVATION_CREDENTIAL_CONDITION: &str = "ForgeObservationCredential/";
-const CAPABILITY_REGRESSION_CONDITION: &str = "CapabilityRegression";
 const FLEET_DESIGNATION_CONDITION_TYPE: &str = "Message/FleetDesignation";
 
 #[derive(Debug, Clone)]
@@ -126,8 +130,8 @@ impl RuntimeHealth {
         self.failures.lock().expect("runtime health lock poisoned").insert(condition.condition_type.clone(), condition);
     }
 
-    pub(super) fn clear_capability_regression(&self) {
-        self.failures.lock().expect("runtime health lock poisoned").remove(CAPABILITY_REGRESSION_CONDITION);
+    fn clear_capability_regression(&self) {
+        self.failures.lock().expect("runtime health lock poisoned").remove(CAPABILITY_REGRESSION_CONDITION_TYPE);
     }
 
     pub(super) fn with_restart_history_dir(mut self, path: PathBuf) -> Self {
@@ -308,23 +312,28 @@ pub(super) struct AgentAdapterCapabilityAssessment {
     pub(super) regression: Option<HostCondition>,
 }
 
+/// The adapters the host `status` describes is expected to have; none where it does not say.
+fn expected_adapters(status: &HostStatus) -> Option<BTreeSet<String>> {
+    match &status.agent_adapter_baseline {
+        Some(baseline) => Some(baseline.clone()),
+        None => status
+            .agent_adapters()
+            .inspect_err(|error| warn!(%error, "cannot compare agent adapter capabilities with previous daemon generation"))
+            .ok(),
+    }
+}
+
 pub(super) fn assess_agent_adapter_capabilities(
     previous: Option<&HostStatus>,
     current: &BTreeSet<String>,
     health: &DaemonHealthIdentity,
+    host: &str,
 ) -> AgentAdapterCapabilityAssessment {
     let Some(previous) = previous else {
         return AgentAdapterCapabilityAssessment { baseline: current.clone(), regression: None };
     };
-    let baseline = match &previous.agent_adapter_baseline {
-        Some(baseline) => baseline.clone(),
-        None => match previous.agent_adapters() {
-            Ok(adapters) => adapters,
-            Err(error) => {
-                warn!(%error, "cannot compare agent adapter capabilities with previous daemon generation");
-                return AgentAdapterCapabilityAssessment { baseline: current.clone(), regression: None };
-            }
-        },
+    let Some(baseline) = expected_adapters(previous) else {
+        return AgentAdapterCapabilityAssessment { baseline: current.clone(), regression: None };
     };
     // The observed store's generation is minted per daemon process, so it alone tells a restart
     // from this daemon's own earlier heartbeat; the decided store keeps no start time.
@@ -350,11 +359,17 @@ pub(super) fn assess_agent_adapter_capabilities(
     );
     let regression = Some(
         HostCondition::builder()
-            .condition_type(CAPABILITY_REGRESSION_CONDITION)
+            .condition_type(CAPABILITY_REGRESSION_CONDITION_TYPE)
             .value(ConditionValue::False)
             .reason("AgentAdaptersMissing")
-            .message(format!("agent adapters from the last non-regressed daemon generation are missing: {}", missing.join(", ")))
+            .message(format!(
+                "agent adapters this host had are missing: {}. Install them again and run `flotilla host {host} refresh`, or, if they \
+                 were removed on purpose, `flotilla host {host} accept-adapters`",
+                missing.join(", ")
+            ))
             .observed_at(flotilla_resources::clock::now())
+            // Placement judges the condition itself: a crew in an image brings its own agent.
+            .blocks_readiness(false)
             // Missing agent adapters affect crew placement, not forge reads.
             .blocks_forge_observation(false)
             .build(),
@@ -379,6 +394,28 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     health: &DaemonHealthIdentity,
     runtime_health: &RuntimeHealth,
 ) -> Result<(), String> {
+    beat(daemon, namespace, profile, credential_store, health, runtime_health, Expectation::Kept).await.map(drop)
+}
+
+/// The agent adapters a heartbeat holds the host to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expectation {
+    /// Those it was held to before.
+    Kept,
+    /// Those it has now: an operator accepted them.
+    Present,
+}
+
+/// Publishes one heartbeat, and answers the adapters an acceptance dropped.
+async fn beat(
+    daemon: &Arc<InProcessDaemon>,
+    namespace: &str,
+    profile: &LocalProvisioningProfile,
+    credential_store: Option<&CredentialStore>,
+    health: &DaemonHealthIdentity,
+    runtime_health: &RuntimeHealth,
+    expectation: Expectation,
+) -> Result<BTreeSet<String>, String> {
     daemon.set_admission_free_space_path(PathBuf::from(&profile.repo_default_dir));
     let hosts = daemon.resource_reads().listed::<Host>();
     let mut memory = runtime_health.heartbeat.lock().await;
@@ -404,10 +441,20 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     if host.status.is_none() {
         memory.published = None;
     }
-    let adapter_assessment = assess_agent_adapter_capabilities(host.status.as_ref(), &profile.available_agent_adapters, health);
+    let current = &profile.available_agent_adapters;
+    let adapter_assessment = match expectation {
+        Expectation::Kept => assess_agent_adapter_capabilities(host.status.as_ref(), current, health, &profile.display_name),
+        Expectation::Present => AgentAdapterCapabilityAssessment { baseline: current.clone(), regression: None },
+    };
+    let before = host.status.as_ref().filter(|_| expectation == Expectation::Present);
+    let mut dropped = before.and_then(expected_adapters).unwrap_or_default();
+    dropped.retain(|adapter| !adapter_assessment.baseline.contains(adapter));
     if let Some(condition) = adapter_assessment.regression {
         runtime_health.report_capability_regression(condition);
-    } else if !adapter_assessment.baseline.is_empty() && adapter_assessment.baseline.is_subset(&profile.available_agent_adapters) {
+    } else if expectation == Expectation::Kept
+        && !adapter_assessment.baseline.is_empty()
+        && adapter_assessment.baseline.is_subset(&profile.available_agent_adapters)
+    {
         // Every adapter expected here is back: a probe answered late, or the tool was installed.
         runtime_health.clear_capability_regression();
     }
@@ -422,6 +469,8 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     };
     let free_space = FreeSpace { free_bytes: disk_free_bytes, floor_bytes: Some(daemon.admission().admission_free_space_floor_bytes()?) };
     let mut conditions = runtime_health.conditions().await;
+    // Held in `runtime_health` until the acceptance is published, so one that fails changes nothing.
+    conditions.retain(|condition| expectation == Expectation::Kept || condition.condition_type != CAPABILITY_REGRESSION_CONDITION_TYPE);
     conditions.extend(daemon.project_image_layer_conditions().await);
     conditions.extend(daemon.observation_credential_conditions().await);
     if let Some(error) = disk_probe_error {
@@ -460,7 +509,7 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     };
     // Unchanged since the last publish: no patch is made, and nothing is read or written.
     if memory.published.as_ref().is_some_and(|published| published.same_as(&report)) {
-        return Ok(());
+        return Ok(dropped);
     }
     runtime_health
         .heartbeat_publish
@@ -468,8 +517,37 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         .publish(&*hosts, namespace, &profile.host_id, &report.patch(profile, daemon.clock().now()))
         .await
         .map_err(|err| err.to_string())?;
+    if expectation == Expectation::Present {
+        runtime_health.clear_capability_regression();
+    }
     memory.published = Some(report);
-    Ok(())
+    Ok(dropped)
+}
+
+/// This daemon's own host, whose expected agent adapters an operator can set to those it has.
+#[derive(bon::Builder)]
+pub(super) struct OwnAdapters {
+    /// Weak: the daemon holds this.
+    daemon: Weak<InProcessDaemon>,
+    namespace: String,
+    host: LocalHostReads,
+    credential_store: Arc<CredentialStore>,
+    health: DaemonHealthIdentity,
+    runtime_health: RuntimeHealth,
+}
+
+#[async_trait::async_trait]
+impl AdapterAcceptance for OwnAdapters {
+    async fn accept_present(&self) -> Result<AcceptedAdapters, String> {
+        let daemon = self.daemon.upgrade().ok_or("the daemon has stopped")?;
+        let host = Arc::clone(&self.host.borrow());
+        let (health, runtime_health) = (&self.health, &self.runtime_health);
+        let store = Some(&*self.credential_store);
+        let dropped = beat(&daemon, &self.namespace, &host.profile, store, health, runtime_health, Expectation::Present).await?;
+        let expected = host.profile.available_agent_adapters.clone();
+        info!(host = %host.profile.display_name, ?dropped, ?expected, "an operator accepted the host's present agent adapters");
+        Ok(AcceptedAdapters { dropped, expected })
+    }
 }
 
 /// Every home's admission reads this to say why the host's own kinds are not there.
