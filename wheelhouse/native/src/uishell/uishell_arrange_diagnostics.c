@@ -366,11 +366,18 @@ uishell_arrange_diagnostics(void)
     CFG_Node *followed = rd_cfg_from_view(rd_arrangement_panel_from_id(rd_arrangement_live(list.owner), list.id)->first_tab->view);
     CFG_Node *follows = rd_fixture_view(follower, str8_lit("text"), str8_zero(), 1);
     rd_fixture_view(beside, str8_lit("text"), str8_zero(), 1);
-    // Enough panels that the pair has no room for both in any window.
-    for(U32 i = 0; i < 2; i += 1) { rd_fixture_view(rd_fixture_split(beside, Dir2_Right), str8_lit("text"), str8_zero(), 1); }
     rd_panel_focus_mark(list);
     uishell_arrange_diag_frames(d, 4);
     uishell_store_set_setting(follows, str8_lit("follows"), push_str8_copy(scratch.arena, uishell_store_setting(followed, str8_lit("slot"))));
+    // Panels beside the pair until it has no room for both, however wide the
+    // window is.
+    uishell_arrange_diag_frames(d, 4);
+    for(U32 i = 0; i < 16 && !ui_box_is_nil(uishell_arrange_diag_panel(d, follower)); i += 1)
+    {
+      rd_fixture_view(rd_fixture_split(beside, Dir2_Right), str8_lit("text"), str8_zero(), 1);
+      rd_panel_focus_mark(list);
+      uishell_arrange_diag_frames(d, 4);
+    }
     uishell_arrange_diag_command(d, "toggle_arrange", list, rd_view_address_from_cfg(followed));
     B32 one = ui_box_is_nil(uishell_arrange_diag_panel(d, follower)) && ui_box_is_nil(uishell_arrange_diag_bar(d, follower, "arrange_bar"));
     F32 laid_out = dim_2f32(uishell_arrange_diag_panel(d, list)->rect).x;

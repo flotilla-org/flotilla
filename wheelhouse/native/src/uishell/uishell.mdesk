@@ -105,7 +105,6 @@ UIShell_DevToggleTable:
   {coverflow_overview}
   {sidebar_footer_rows}
   {cmd_context_tooltips}
-  {updating_indicator}
 }
 
 @gen @c_file

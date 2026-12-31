@@ -509,7 +509,7 @@ uishell_sidebar_card_header(UIShell_SidebarState *state, UIShell_HoverCard *card
     { if(interactive) { uishell_sidebar_card_title_handle(card, identity); } else { ui_label(identity); } }
     if(badge.size)
     {
-      UI_PrefWidth(ui_px(badge_width, 1)) UI_CornerRadius(ui_top_font_size()*0.3f)
+      UI_PrefWidth(ui_px(badge_width, 1)) UI_CornerRadius(uishell_corner_small())
       {
         UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder, "%S###state_badge", badge);
         ui_box_equip_display_string(box, badge);
@@ -1191,7 +1191,7 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
     if(reveal > 0 && reveal < 1) { rd_request_frame(); }
     B32 cap = reveal > 0;
     B32 cap_below = cap && uishell_sidebar_card_cap_below(card->rect, window);
-    F32 radius = em*0.25f, top = cap && !cap_below ? 0 : radius, bottom = cap_below ? 0 : radius;
+    F32 radius = uishell_corner_group(), top = cap && !cap_below ? 0 : radius, bottom = cap_below ? 0 : radius;
     UI_Parent(ui_state->root) UI_TagF("floating")
     UI_CornerRadius(radius)
     {

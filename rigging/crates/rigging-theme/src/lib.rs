@@ -72,6 +72,9 @@ pub struct Shape {
     pub rounding: f32,
     pub row_padding: f32,
     pub section_padding: f32,
+    /// How strongly a small control beside something is drawn while the
+    /// pointer is elsewhere, from 0, not at all, to 1.
+    pub controls: f32,
     pub tabs: Tabs,
 }
 
