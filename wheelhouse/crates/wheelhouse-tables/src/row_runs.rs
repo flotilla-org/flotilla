@@ -103,7 +103,7 @@ impl Table {
     }
 
     /// How the last run on `line`'s row stands.
-    pub fn line_acting<'a>(&self, grid: &'a mut Grid, line: &Line) -> Acting<'a> {
+    pub fn line_acting<'a>(&self, grid: &'a Grid, line: &Line) -> Acting<'a> {
         match line.row {
             Some(row) if !self.row_runs.runs.is_empty() => acting(grid, row),
             _ => Acting::Idle,
@@ -112,7 +112,7 @@ impl Table {
 
     /// Reads the refusals the rows have to say, in the rows' order, and how
     /// many there are.
-    pub fn read_refusals(&mut self, grid: &mut Grid) -> usize {
+    pub fn read_refusals(&mut self, grid: &Grid) -> usize {
         let RowRuns { runs, placed } = &mut self.row_runs;
         placed.clear();
         let Kind::Described(d) = &mut self.kind else { return 0 };
@@ -128,7 +128,7 @@ impl Table {
     }
 
     /// The refusal at `index` of those last read.
-    pub fn refusal<'a>(&'a self, grid: &'a mut Grid, index: usize) -> Option<Refusal<'a>> {
+    pub fn refusal<'a>(&'a self, grid: &'a Grid, index: usize) -> Option<Refusal<'a>> {
         let &(position, at) = self.row_runs.placed.get(index)?;
         let run = self.row_runs.runs.get(at)?;
         let Acting::Failed(why) = acting(grid, run.row) else { return None };

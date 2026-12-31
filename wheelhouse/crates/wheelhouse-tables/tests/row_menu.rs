@@ -337,8 +337,8 @@ impl Listed {
     }
 
     fn refusals(&mut self) -> Vec<(u64, String)> {
-        let count = self.table.read_refusals(&mut self.grid);
-        let read = |at| self.table.refusal(&mut self.grid, at).map(|r| (r.position, r.why.to_owned()));
+        let count = self.table.read_refusals(&self.grid);
+        let read = |at| self.table.refusal(&self.grid, at).map(|r| (r.position, r.why.to_owned()));
         (0..count).map_while(read).collect()
     }
 
