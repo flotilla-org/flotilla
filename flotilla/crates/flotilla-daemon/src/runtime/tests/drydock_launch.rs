@@ -983,6 +983,8 @@ async fn an_answer_lost_in_the_egress_capture_keeps_the_vessel_for_the_next_try(
 #[tokio::test(start_paused = true)]
 async fn a_purser_answer_lost_in_the_capture_keeps_the_vessel_for_the_next_try() {
     let (mut stand_in, wire) = stand_in_over(vec![("egress", Fate::Slow(Duration::from_secs(1)))]).await;
+    let capture = InstanceCapture { purser: "fleet".into(), private: vec!["cache.lab:9092".into()] };
+    stand_in.restart_with(stand_in_provider(wire.api(), stand_in.root()).with_capture(Some(capture)));
     let (purser, fixed) = Purser::fixed("controller");
     let (lost, endpoints) = held(start_purser(stand_in.root(), "lost")).await;
     held(lost.stop()).await.expect("the first purser stops");
@@ -1908,8 +1910,13 @@ impl StandIn {
 
     /// [`Self::restart`], reaching drydock through `api`.
     fn restart_over(&mut self, api: Arc<dyn ProviderApi>) {
+        self.restart_with(stand_in_provider(api, self.temp.path()));
+    }
+
+    /// [`Self::restart`], its instance served by `provider`.
+    fn restart_with(&mut self, provider: DrydockEnvironmentProvider) {
         self.state.daemon.remove_provisioned_environment(&self.env_id);
-        self.provider = stand_in_provider(api, self.temp.path());
+        self.provider = Arc::new(provider);
         let (sockets, crew_connections) = crew_sockets(self.temp.path());
         let last = &self.state;
         let mut state = ControllerRuntimeState::new(
@@ -1960,6 +1967,10 @@ impl Wire {
         let (serving, stopping) = tokio::sync::watch::channel(false);
         let routes = ::drydock::api::server_router(drydock, stopping);
         Arc::new(Self { routes, fates: StdMutex::new(fates), asked: StdMutex::default(), slow: Default::default(), _serving: serving })
+    }
+    fn api(self: &Arc<Self>) -> Arc<dyn ProviderApi> {
+        let client = ::drydock::client::Client::local("/unused").expect("client").with_http(self.clone());
+        flotilla_drydock::api::provider_api(Arc::new(client))
     }
     fn asked(&self, step: &str) -> usize {
         self.asked.lock().expect("asked").iter().filter(|asked| **asked == step).count()
@@ -2014,8 +2025,7 @@ impl flotilla_provider_runtime::HttpClient for Wire {
 async fn stand_in_over(fates: Vec<(&'static str, Fate)>) -> (StandIn, Arc<Wire>) {
     let mut stand_in = stand_in_declaring(Some(&this_user())).await;
     let wire = Wire::new(stand_in.drydock.clone(), fates);
-    let client = ::drydock::client::Client::local("/unused").expect("client").with_http(wire.clone());
-    stand_in.restart_over(flotilla_drydock::api::provider_api(Arc::new(client)));
+    stand_in.restart_over(wire.api());
     (stand_in, wire)
 }
 
@@ -2098,15 +2108,11 @@ impl ::drydock::launch::ImageResolver for Digests {
 }
 
 /// The provider flotillad composes for the stand-in's instance, over `api`.
-fn stand_in_provider(api: Arc<dyn ProviderApi>, root: &Path) -> Arc<DrydockEnvironmentProvider> {
-    Arc::new(
-        DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
-            .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
-            .with_guest_agent_socket(root.join("vessel/agent.sock"))
-            .with_guest_homes(root.join("homes"))
-            // Used only for a vessel whose spec is captured.
-            .with_capture(Some(InstanceCapture { purser: "fleet".into(), private: vec!["cache.lab:9092".into()] })),
-    )
+fn stand_in_provider(api: Arc<dyn ProviderApi>, root: &Path) -> DrydockEnvironmentProvider {
+    DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
+        .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
+        .with_guest_agent_socket(root.join("vessel/agent.sock"))
+        .with_guest_homes(root.join("homes"))
 }
 
 /// A connection to an environment's crew socket: whose, how it came and the controller's end.
@@ -2253,7 +2259,7 @@ async fn stand_in_built(
     if refusing_handles {
         api = Arc::new(NoPlatform(api));
     }
-    let provider = stand_in_provider(api, root);
+    let provider = Arc::new(stand_in_provider(api, root));
 
     // The daemon: interior discovery finds the harness and the terminal pool.
     let config_base = root.join("config");
