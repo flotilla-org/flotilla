@@ -748,7 +748,7 @@ impl Platform for Mac {
     }
 
     fn turned(&self, _: Option<Instant>, hold: bool) {
-        self.held.set(hold);
+        self.held.set(hold && self.held.get());
         self.menu_told.set(false);
     }
 
