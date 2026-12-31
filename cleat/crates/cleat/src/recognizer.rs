@@ -431,13 +431,12 @@ impl Recognizer for Unavailable {
     }
 }
 /// The screen a recognizer reads, and when it must read it again: after output that
-/// damaged rows or left the cursor elsewhere, and after a resize. Live sessions and
+/// damaged rows or shows the cursor elsewhere, and whenever it changed otherwise. Live sessions and
 /// [`check_fixture`] share it, so a recording is recognized as its session was.
 #[derive(Default)]
 pub(crate) struct RecognizedScreen {
     generation: u64,
-    /// The cursor `tree` shows. `None` before the first output and after a resize, which
-    /// can move it unseen.
+    /// The cursor of this generation; `None` where it was not seen.
     cursor: Option<cleat_protocol::vt::CursorState>,
     tree: Option<ScreenTree>,
 }
@@ -451,16 +450,19 @@ impl RecognizedScreen {
         let Some(change) = vt.screen_change()? else {
             return Ok(false);
         };
-        let cursor = Some(change.cursor);
-        if change.damaged || self.cursor != cursor {
-            self.advance();
+        // Programs hide the cursor in a write of its own before they draw. That alone moves
+        // nothing, and to read it would take the composer away until the next write.
+        if change.damaged || (change.cursor.visible && self.cursor != Some(change.cursor)) {
+            self.changed();
+            self.cursor = Some(change.cursor);
         }
-        self.cursor = cursor;
         Ok(change.damaged)
     }
-    pub(crate) fn resized(&mut self) {
+    /// The screen changed other than by output given to [`Self::output_fed`].
+    pub(crate) fn changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.cursor = None;
-        self.advance();
+        self.tree = None;
     }
     /// The current screen, read from `vt` once per generation.
     pub(crate) fn tree(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<&ScreenTree, String> {
@@ -468,10 +470,6 @@ impl RecognizedScreen {
             self.tree = Some(vt.recognition_tree(self.generation)?);
         }
         Ok(self.tree.as_ref().expect("read above"))
-    }
-    fn advance(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.tree = None;
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -592,7 +590,7 @@ impl Engine {
         // A failed evaluation has marked nothing, so it says nothing about output.
         if evaluated && self.inspect.error.is_none() {
             let output = output_digest(tree, &self.candidate);
-            // A cursor that comes or goes brings the composer with it: the same text, counted
+            // A cursor that is shown again brings the composer back: the same text, counted
             // differently, is not output.
             self.output_changed |=
                 self.output.replace(output).is_some_and(|before| before.text != output.text && before.output != output.output);
@@ -802,7 +800,7 @@ pub fn check_fixture(
             EventCode::Resize => {
                 let (cols, rows) = event.data.split_once('x').ok_or("invalid cast resize")?;
                 engine.resize(cols.parse().map_err(|_| "invalid cast columns")?, rows.parse().map_err(|_| "invalid cast rows")?)?;
-                screen.resized();
+                screen.changed();
             }
             _ => {}
         }
@@ -892,9 +890,9 @@ mod tests {
             ("\x1b[6n", false, false),
             // It goes elsewhere and comes back within one read.
             ("\x1b[?25l\x1b[H\x1b[1;9H\x1b[?25h", false, false),
-            ("\x1b[?25l", false, true),
-            // A hidden cursor is nowhere.
-            ("\x1b[3G", false, false),
+            ("\x1b[?25l", false, false),
+            ("\x1b[?25h", false, false),
+            ("\x1b[?25l\x1b[3G", false, false),
             ("\x1b[?25h", false, true),
             // The engine damages the rows a cursor leaves and enters.
             ("\x1b[2;1H", true, true),
@@ -904,13 +902,15 @@ mod tests {
             vt.feed(output.as_bytes()).unwrap();
             assert_eq!(screen.output_fed(&mut vt).unwrap(), damaged, "{output:?}");
             assert_eq!(screen.generation() != before, read_again, "{output:?}");
-            let cursor = screen.tree(&mut vt).unwrap().select("cursor").unwrap().first().map(|node| (node.bounds.col, node.bounds.row));
-            let expected = vt.screen_grid().unwrap().cursor;
-            assert_eq!(cursor, expected.visible.then_some((expected.col, expected.row)), "{output:?}");
+            let shown = vt.screen_grid().unwrap().cursor;
+            if shown.visible {
+                let cursor = screen.tree(&mut vt).unwrap().select("cursor").unwrap()[0].bounds;
+                assert_eq!((cursor.col, cursor.row), (shown.col, shown.row), "{output:?}");
+            }
         }
     }
-    // The composer's rows are not output while the cursor is in them. Hiding the cursor takes
-    // the role away, and that alone must not turn its draft into output.
+    // The composer's rows are not output while the cursor is in them. A frame may arrive in
+    // two reads, the cursor hidden in the first and shown in the second.
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn a_cursor_that_comes_or_goes_is_not_output() {
@@ -920,10 +920,10 @@ mod tests {
         let mut engine = Engine::new(Box::new(rules("[[rule]]\nselect='row:has(cursor)'\nrole='composer'")));
         for (output, composers, changed) in [
             ("answer\r\ndraft", 1, false),
-            ("\x1b[?25l", 0, false),
+            ("\x1b[?25l", 1, false),
+            ("s\x1b[?25h", 1, false),
+            ("\x1b[?25l\x1b[Hanother\x1b[2;7H", 0, true),
             ("\x1b[?25h", 1, false),
-            ("s", 1, false),
-            ("\x1b[Hanother\x1b[2;7H", 1, true),
         ] {
             vt.feed(output.as_bytes()).unwrap();
             screen.output_fed(&mut vt).unwrap();
