@@ -2733,6 +2733,7 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
   for(UI_Box *box = root; !ui_box_is_nil(box);)
   {
     UI_BoxRec rec = ui_box_rec_df_post(box, &ui_nil_box);
+    if(box->transparency != 0) { dr_push_transparency(box->transparency); }
     if(box->flags & UI_BoxFlag_DrawBackground)
     {
       R_Rect2DInst *inst = dr_rect(box->rect, box->background_color, 0, 0, 1.f);
@@ -2765,6 +2766,7 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
       popped += 1;
       if(b == box && rec.push_count != 0) { continue; }
       if(b->flags & UI_BoxFlag_Clip) { dr_pop_clip(); }
+      if(b->transparency != 0) { dr_pop_transparency(); }
     }
     box = rec.next;
   }

@@ -779,10 +779,12 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
       ui_end_build();
       UI_Box *close = ui_box_from_key(ui_key_from_string(header_key, str8_lit("###section_close")));
       DockFailure(ui_box_is_nil(close));
-      if(frame == 1) { DockFailure(ui_box_display_string(close).size != 0); }
-      if(frame == 2) { DockFailure(ui_box_display_string(close).size == 0); }
-      // Header chrome (#210): toggles show on hover or while any is on, the
-      // grip only on hover, the collapse indicator after the title, and a
+      // At rest a control is as faint as the theme says, or not there at all.
+      F32 rest = uishell_control_transparency(0);
+      if(frame == 1) { DockFailure((ui_box_display_string(close).size != 0) != (rest < 1.f) || (rest < 1.f && close->transparency != rest)); }
+      if(frame == 2) { DockFailure(ui_box_display_string(close).size == 0 || close->transparency != 0); }
+      // Header chrome (#210): toggles are plain under the pointer or while
+      // any is on, the grip under the pointer, the collapse indicator after the title, and a
       // toggle's tooltip keeps the shell tooltip look instead of the
       // button's fill.
       B32 any_on = 0;
@@ -798,8 +800,8 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
       UI_Box *disclosure = ui_box_from_key(ui_key_from_stringf(header_key, "###section_toggle_%S", key));
       if(frame == 1)
       {
-        DockFailure((ui_box_display_string(first_toggle).size != 0) != !!any_on);
-        DockFailure(!ui_box_is_nil(grip) && ui_box_display_string(grip).size != 0);
+        DockFailure((ui_box_display_string(first_toggle).size != 0) != (any_on || rest < 1.f));
+        DockFailure((!ui_box_is_nil(grip) && ui_box_display_string(grip).size != 0) != (rest < 1.f));
       }
       if(frame == 2)
       {

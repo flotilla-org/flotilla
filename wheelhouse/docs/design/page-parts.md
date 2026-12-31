@@ -34,6 +34,9 @@ the parts grow with the font.
 | `radius_small` | A row or a quiet button |
 | `radius_card` | Cards, tiles, menus and a prompt's bubble |
 | `radius_panel` | A panel's corners |
+| `uishell_corner_group` | A box around rows, such as a project's in the sidebar. Every corner here follows the theme's panel corner: square panels have square rows, cards and tabs |
+| `uishell_control_transparency` | How far a small control steps back until its row or header is pointed at |
+| `uishell_meaning_color`, `uishell_quiet_color` | Text that says good, bad or neutral; text of what is over |
 | `radius_pill` | Buttons and chips: past half a box's height it draws a pill |
 | `control_h`, `row_h` | A button or chip; a menu row, with what the shape adds to a row |
 | `on_ground`, `ground` | Whether panels sit on a ground, and its colour: the theme's `ground background`, or one made from its `background` |

@@ -107,8 +107,8 @@ in the `themes` folder of Wheelhouse's app data, read again when one is
 saved; a mistake in one is a notice that names its line.
 
 The shape is what Panel Ground, Panel Corner Radius, Panel Gap, Panel Border,
-Rounded Corner Amount, Tab Style, Row Padding and Section Padding are when they
-aren't set. It is the window's theme's; a workspace with a theme of its own
+Rounded Corner Amount, Tab Style, Row Padding, Section Padding and Small Controls
+are when they aren't set. It is the window's theme's; a workspace with a theme of its own
 takes only its colors. Your own settings, and your own theme colors, win over
 any theme.
 
