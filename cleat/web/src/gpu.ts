@@ -376,10 +376,14 @@ class Context {
       if (image.belowText !== belowText) return;
       let known = held.images.get(image.key);
       if (!known) {
-        using pixels = surface.terminal.image(index);
+        const pixels = surface.terminal.image(index);
         if (!pixels) return;
-        const { width, height } = pixels;
-        known = { texture: this.texture(width, height, pixels.rgba), width, height };
+        try {
+          const { width, height } = pixels;
+          known = { texture: this.texture(width, height, pixels.rgba), width, height };
+        } finally {
+          pixels.free();
+        }
         held.images.set(image.key, known);
       }
       const { width, height } = known;

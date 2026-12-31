@@ -73,13 +73,17 @@ export class Canvas {
       if (image.belowText !== belowText) return;
       let source = known.get(image.key);
       if (!source) {
-        using pixels = surface.terminal.image(index);
+        const pixels = surface.terminal.image(index);
         if (!pixels) return;
         source = document.createElement("canvas");
-        source.width = pixels.width;
-        source.height = pixels.height;
-        const rgba = new ImageData(new Uint8ClampedArray(pixels.rgba), pixels.width, pixels.height);
-        source.getContext("2d")!.putImageData(rgba, 0, 0);
+        try {
+          source.width = pixels.width;
+          source.height = pixels.height;
+          const rgba = new ImageData(new Uint8ClampedArray(pixels.rgba), pixels.width, pixels.height);
+          source.getContext("2d")!.putImageData(rgba, 0, 0);
+        } finally {
+          pixels.free();
+        }
         known.set(image.key, source);
       }
       surface.ctx.drawImage(source, ...image.from, ...image.to);

@@ -4,7 +4,8 @@
                                wasm-bindgen as `pnpm wasm` writes web/wasm
     //cleat:web-wasm-host      the consumer fixture's own module, which links
                                the same crate
-    //cleat:web-dist           `pnpm build`'s rolldown and declarations
+    //cleat:web-dist           `pnpm build`'s rolldown and declarations; fails if what it ships
+                               is not ES2022, as Safari needs
     //cleat:web-typecheck      tsc --noEmit
     //cleat:web-e2e-chromium   e2e/ in Playwright's Chromium
 """
@@ -43,7 +44,7 @@ def web():
         srcs = srcs,
         overlays = wasm,
         cwd = "web",
-        cmd = ["sh", "-c", "rolldown -c && tsc -p tsconfig.build.json"],
+        cmd = ["sh", "-c", "rolldown -c && tsc -p tsconfig.build.json && acorn --ecma2022 --module --silent dist/*.js wasm/cleat_view_wasm.js"],
         outs = {"web/dist/": "dist"},
         visibility = ["PUBLIC"],
     )
