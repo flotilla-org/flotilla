@@ -42,6 +42,8 @@ fn crash_entries() -> Vec<Entry> {
 #[test]
 fn crash_child() {
     let Some(dir) = std::env::var_os(DIR) else { return };
+    // Ends the line libtest began with this test's name, so that each line below stands alone.
+    println!();
     let path = std::path::Path::new(&dir).join("engine.sqlite");
     let entries = crash_entries();
     let log = Arc::new(SqliteLog::open(&path, SharedOptions::default()).expect("open"));
