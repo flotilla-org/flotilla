@@ -121,7 +121,7 @@ impl Drop for ChildLines {
 }
 
 /// A line's text without its `\n` or `\r\n` ending.
-fn line_text(mut bytes: Vec<u8>) -> String {
+pub(crate) fn line_text(mut bytes: Vec<u8>) -> String {
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
         if bytes.last() == Some(&b'\r') {

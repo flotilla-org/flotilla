@@ -13,18 +13,19 @@ path = "src/lib.rs"
 [target.'cfg(any(unix, windows))'.dependencies]
 axum = {workspace = true, features = ["http1", "tokio", "query"]}
 flotilla-cbor.workspace = true
+rigging-process.workspace = true
 futures-util = {workspace = true}
 serde.workspace = true
 serde.features = ["derive"]
 wheelhouse-core.workspace = true
-tokio = {workspace = true, features = ["rt", "net", "sync", "time", "macros"]}
+tokio = {workspace = true, features = ["io-util", "rt", "net", "sync", "time", "macros"]}
 serde_json.workspace = true
 uuid = {workspace = true, features = ["v4"]}
 png = {workspace = true}
 image-webp = {workspace = true}
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"]}
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Threading"]}
 
 [target.'cfg(unix)'.dependencies]
 libc = {workspace = true}

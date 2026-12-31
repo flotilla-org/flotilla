@@ -29,7 +29,8 @@ The server starts only the feeders it is given, with `--feeder` or
 `POST /feeders` (`{"argv": [...]}` or `{"command": "<line>"}`, and an optional
 `cwd`, and an optional `env`). `GET /feeders` lists them and their state. A
 feeder inherits the server's environment, with `env`, a map of variables,
-added for that feeder only; it is killed when the server goes.
+added for that feeder only. It ends, with whatever it started, when the server
+does, even one killed outright.
 
 Each entry of `GET /feeders` (and the reply to `POST`) lists `threads`: the
 threads the feeder has declared with a `Hello`, each `{"threadId", "parent"}`
@@ -142,7 +143,9 @@ were given under, before it declares the thread.
 
 ## stderr
 
-Diagnostics only. The server passes it through to its own.
+Diagnostics only. The server passes it through to its own. The entry of a feeder
+that failed gives the last of it as `output`, beside `why`; its conversations'
+readers aren't told it.
 
 Feeders are trusted: the server bounds neither a line's length nor how
 much a feeder writes. Both its endpoints are owner-only: a Unix socket at mode
@@ -151,18 +154,20 @@ DACL lets only its creator, SYSTEM and Administrators write.
 
 ## Stopping a feeder
 
-`DELETE /feeders/{id}` closes the feeder's stdin, sends it TERM (Windows has
-none), and kills it if it hasn't exited after a second. The reply, the
+`DELETE /feeders/{id}` closes the feeder's stdin, sends it and what it started
+TERM (Windows has none), and kills whatever of them is left after two seconds.
+On Windows what it started is killed as the feeder exits. The reply, the
 feeder's entry, comes once it has exited and its threads are settled as
 below; stopping one that has exited again answers the same. So a feeder that
 reads stdin to its end should exit when it ends.
 
 ## When a feeder exits
 
-So does one that closes its stdout: it is given a second to exit, and is
-then killed. Its threads stay served, read-only. A run it left open, or a run waiting on
-an interrupt, ends with a `RunError` (`"code": "feeder_exited"`), and a
-`status` other than `idle` becomes `idle`, so no thread stops silently.
+What it started ends with it, and it is not started again. A feeder that closes
+its stdout is given a second to exit, and is then ended. Its threads stay
+served, read-only. A run it left open, or a run waiting on an interrupt, ends
+with a `RunError` (`"code": "feeder_exited"`), and a `status` other than `idle`
+becomes `idle`, so no thread stops silently.
 
 ## History
 
@@ -192,8 +197,8 @@ reaches an app-server started elsewhere. With `--spawn` it starts
 `codex app-server` itself (`--codex PATH` names the program, `codex` by
 default), listening on a loopback port it picks, and ends it when it exits,
 whether its stdin closed, it was sent TERM or the app-server went first; one
-feeder is then one process tree, unless the feeder is killed outright (as
-after a stop that outlasts its grace), which leaves the app-server running.
+feeder is then one process tree, which the server ends whole. Run by hand and
+killed outright, it leaves the app-server running.
 Run by hand, it exits as soon as its stdin ends. Codex says nothing when it is ready, so the
 feeder tries the port until it accepts. It trusts the
 app-server it is pointed at, so `--url` should stay on loopback, and it stops
