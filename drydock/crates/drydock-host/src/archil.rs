@@ -690,6 +690,7 @@ impl GuestFiles for Archil {
 /// line for line). One process per connection, on channel 1.
 mod wire {
     use super::{ARCHIL, ByteStream, EXPLANATION_CHARS, GuestOutput, ProtocolError, Result, cut};
+    use crate::kit::relay::until_dropped;
     use bytes::Bytes;
     use drydock_transport::websocket::{WebSocket, tungstenite::Message};
     use futures::{SinkExt, StreamExt};
@@ -992,14 +993,15 @@ mod wire {
             }
         }
         /// The process's stdin and stdout as a byte stream, until it exits,
-        /// Archil ends the connection, or either side fails. Stderr is
-        /// dropped. Stdin closes at the stream's end.
+        /// Archil ends the connection, either side fails, or the stream is
+        /// dropped. Stderr is left out. Stdin closes when the stream's
+        /// writing is shut down.
         pub fn bridge(self) -> ByteStream {
             let (near, far) = tokio::io::duplex(1 << 16);
             let Self { socket, mut credit, mut unreturned } = self;
             let (mut frames_out, mut frames_in) = socket.split();
             let (mut reader, mut writer) = tokio::io::split(far);
-            tokio::spawn(async move {
+            until_dropped(near, async move {
                 let mut buffer = vec![0; MAX_DATA];
                 let mut stdin_open = true;
                 loop {
@@ -1046,8 +1048,7 @@ mod wire {
                 }
                 let _ = writer.shutdown().await;
                 let _ = frames_out.close().await;
-            });
-            Box::new(near)
+            })
         }
     }
 

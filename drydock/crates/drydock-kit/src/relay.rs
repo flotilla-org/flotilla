@@ -5,9 +5,17 @@
 //! unframed and output in multiplexed frames ([`multiplexed`]).
 use super::Vendor;
 use drydock_provider::{ByteStream, Message, WebSocket, spawn};
-use futures::{SinkExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
+    sync::oneshot,
+};
 
 /// The most stdin bytes one frame carries.
 const STDIN_FRAME: usize = 32 << 10;
@@ -36,9 +44,49 @@ pub struct BinaryFraming {
     pub output: fn(&[u8]) -> Option<Frame>,
 }
 
+/// `near`, with `relay` carrying its other half until that ends or `near` is dropped. Only this
+/// tells the two ends of a caller's writing apart, which `relay` reads alike: one that shuts its
+/// writing down still gets output, and one that is gone leaves nothing running.
+///
+/// What was written before the drop is still sent, as far as the vendor takes it without a wait.
+pub fn until_dropped(near: DuplexStream, relay: impl Future<Output = ()> + Send + 'static) -> ByteStream {
+    let (held, dropped) = oneshot::channel();
+    spawn(async move {
+        let mut relay = Box::pin(relay);
+        tokio::select! {
+            () = &mut relay => {}
+            _ = dropped => {
+                let _ = relay.now_or_never();
+            }
+        }
+    });
+    Box::new(Near { stream: near, _held: held })
+}
+struct Near {
+    stream: DuplexStream,
+    /// Dropped with the stream, which its receiver sees.
+    _held: oneshot::Sender<()>,
+}
+impl AsyncRead for Near {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+impl AsyncWrite for Near {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 /// The process's stdin and stdout as a byte stream, until the process exits,
-/// the vendor ends the stream, or either side fails. Stdin closes at the
-/// stream's end.
+/// the vendor ends the stream, either side fails, or the stream is dropped.
+/// Stdin closes when the stream's writing is shut down.
 pub fn relay<T: DeserializeOwned + Send + 'static>(socket: WebSocket, framing: Framing<T>) -> ByteStream {
     let vendor = framing.vendor;
     let stdin = move |bytes: &[u8]| Message::Text((framing.stdin)(bytes).to_string());
@@ -103,13 +151,12 @@ fn carry(
         }
         let _ = writer.shutdown().await;
     };
-    spawn(async move {
+    until_dropped(near, async move {
         tokio::select! {
             () = input => {}
             () = output => {}
         }
-    });
-    Box::new(near)
+    })
 }
 
 /// One stream of a multiplexed process stream, as a frame header names it.
@@ -209,18 +256,19 @@ pub fn multiplexed(vendor: Vendor, connection: ByteStream) -> ByteStream {
         }
         let _ = writer.shutdown().await;
     };
-    spawn(async move {
+    until_dropped(near, async move {
         tokio::select! {
             () = input => {}
             () = output => {}
         }
-    });
-    Box::new(near)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::channel::mpsc;
+    use std::time::Duration;
 
     #[test]
     fn frame_headers() {
@@ -255,5 +303,108 @@ mod tests {
         for mut cut in [&[1, 0, 0][..], &[1, 0, 0, 0, 0, 0, 0, 2, b'h'], &[1, 0, 0, 0, 2, 0, 0, 0]] {
             assert!(read_frame(&mut cut).await.is_err(), "{cut:?}");
         }
+    }
+    /// The vendor's end of a WebSocket in memory, whose messages wait for it to read them.
+    struct FarEnd {
+        sent: mpsc::Receiver<Message>,
+        sends: mpsc::Sender<std::io::Result<Message>>,
+    }
+    struct Socket(mpsc::Sender<Message>, mpsc::Receiver<std::io::Result<Message>>);
+    impl futures::Stream for Socket {
+        type Item = std::io::Result<Message>;
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.1.poll_next_unpin(cx)
+        }
+    }
+    impl futures::Sink<Message> for Socket {
+        type Error = std::io::Error;
+        fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            self.0.poll_ready(cx).map_err(std::io::Error::other)
+        }
+        fn start_send(mut self: Pin<&mut Self>, message: Message) -> std::io::Result<()> {
+            self.0.start_send(message).map_err(std::io::Error::other)
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    /// A relay whose frames are the process's bytes as they are.
+    fn over_a_websocket() -> (ByteStream, FarEnd) {
+        let ((to, sent), (sends, from)) = (mpsc::channel(0), mpsc::channel(0));
+        let framing =
+            BinaryFraming { vendor: Vendor("Test"), stdin: |bytes| bytes.to_vec(), output: |bytes| Some(Frame::Stdout(bytes.to_vec())) };
+        (binary(Box::pin(Socket(to, from)), framing), FarEnd { sent, sends })
+    }
+    /// Longer than any wait: the paused clock gets there once nothing else can happen.
+    async fn soon<T>(what: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(3600), what).await.expect("nothing more happens")
+    }
+    /// Returns once sending the relay something it skips fails. Tries on the paused clock.
+    async fn closed(mut fails: impl AsyncFnMut() -> bool) {
+        soon(async {
+            while !fails().await {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        })
+        .await;
+    }
+
+    // The far end never ends output here, as a process that ignores its stdin's end does not.
+    #[tokio::test(start_paused = true)]
+    async fn closing_our_direction_leaves_output_running_and_a_drop_ends_the_relay() {
+        let (mut relay, mut vendor) = over_a_websocket();
+        relay.write_all(b"last").await.unwrap();
+        relay.shutdown().await.unwrap();
+        assert_eq!(soon(vendor.sent.next()).await, Some(Message::Binary(b"last".as_slice().into())));
+        assert_eq!(soon(vendor.sent.next()).await, Some(Message::Binary(Default::default())), "stdin's end");
+        let mut output = [0; 4];
+        vendor.sends.send(Ok(Message::Binary(b"more".as_slice().into()))).await.unwrap();
+        soon(relay.read_exact(&mut output)).await.unwrap();
+        assert_eq!(&output, b"more");
+        drop(relay);
+        assert_eq!(soon(vendor.sent.next()).await, None);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn and_so_over_a_connection_the_server_took_over() {
+        let (near, server) = tokio::io::duplex(64);
+        let (mut relay, (mut from, mut to)) = (multiplexed(Vendor("Test"), Box::new(near)), tokio::io::split(server));
+        relay.write_all(b"last").await.unwrap();
+        relay.shutdown().await.unwrap();
+        let mut input = Vec::new();
+        soon(from.read_to_end(&mut input)).await.unwrap();
+        assert_eq!(input, b"last");
+        to.write_all(&[1, 0, 0, 0, 0, 0, 0, 4]).await.unwrap();
+        to.write_all(b"more").await.unwrap();
+        let mut output = [0; 4];
+        soon(relay.read_exact(&mut output)).await.unwrap();
+        assert_eq!(&output, b"more");
+        drop(relay);
+        closed(async || to.write_all(&[2, 0, 0, 0, 0, 0, 0, 0]).await.is_err()).await;
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_drop_sends_what_was_written_and_ends_a_relay_whose_far_end_reads_nothing() {
+        let (mut relay, mut vendor) = over_a_websocket();
+        relay.write_all(b"last").await.unwrap();
+        drop(relay);
+        assert_eq!(soon(vendor.sent.next()).await, Some(Message::Binary(b"last".as_slice().into())));
+        soon(async { while vendor.sent.next().await.is_some() {} }).await;
+
+        let (mut relay, mut vendor) = over_a_websocket();
+        // More than the socket and the relay hold together.
+        assert!(tokio::time::timeout(Duration::from_secs(1), relay.write_all(&[7; 1 << 20])).await.is_err());
+        drop(relay);
+        // Closed, though the vendor has read nothing.
+        closed(async || vendor.sends.send(Ok(Message::Text(String::new()))).await.is_err()).await;
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_drop_ends_a_connection_whose_server_reads_nothing() {
+        let (near, mut server) = tokio::io::duplex(64);
+        let mut relay = multiplexed(Vendor("Test"), Box::new(near));
+        assert!(tokio::time::timeout(Duration::from_secs(1), relay.write_all(&[7; 1 << 20])).await.is_err());
+        drop(relay);
+        closed(async || server.write_all(&[2, 0, 0, 0, 0, 0, 0, 0]).await.is_err()).await;
     }
 }
