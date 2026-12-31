@@ -149,8 +149,8 @@ async fn a_cards_memory_is_found_and_then_never_lent_twice() {
     home.trust(&away).await;
     away.trust(&home).await;
     let vessel = Vessel::start();
-    let config = format!("[publication]\naudience=['{}']\n", away.fingerprint())
-        + &lending("a", &vessel.socket(), "devices={hold='limit', overcommit=false}");
+    let config =
+        format!("[publication]\naudience=['{}']\n", away.fingerprint()) + &lending("a", &vessel.socket(), "devices={hold='limit'}");
     let drydock = Drydock::start(&config, Some(&home)).await;
     let (client, other) = (drydock.local(), away.client(&home).await);
 
@@ -159,6 +159,8 @@ async fn a_cards_memory_is_found_and_then_never_lent_twice() {
     let whole = provision(&client, "a", "whole", json!({})).await.unwrap();
     assert_eq!(whole.devices, [GivenDevice { name: CARD.into(), memory_bytes: None, limited: false }]);
     let offer = client.provider("a").await.unwrap();
+    // The one it does not set is the default.
+    assert_eq!(offer.device_choices.unwrap().overcommit, Some(OvercommitChoice::default()));
     assert_eq!((offer.devices[0].memory_bytes, offer.devices[0].limits), (Some(23 * GIB), Some(true)));
     assert_eq!(row(&client, "a").await, (gib(23), gib(23)));
     for ask in [json!({}), json!({"memory_bytes": GIB})] {

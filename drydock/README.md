@@ -400,10 +400,10 @@ hold = "limit"
 `hold` is one of these for every request, or a table with the `default` and what a
 request may ask for instead, such as `{ default = "limit", allow = ["count"] }`.
 `overcommit`, beside it, is as for the [machine's memory](#machine-memory): absent, as
-here, the asks never add up past the total. A request that asks for a choice the
-instance does not allow is refused, so an instance that sets nothing allows only
-`count` without overcommit. The offer states the choices in force, set or default, as
-`device_choices`.
+here, asks that are counted never add up past the total. A request that asks for a
+choice the instance does not allow is refused, so an instance that sets nothing allows
+only `count` without overcommit. The offer states the choices in force, set or default,
+as `device_choices`.
 
 ### Destination checks
 
