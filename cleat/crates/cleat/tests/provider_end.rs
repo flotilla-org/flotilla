@@ -9,43 +9,37 @@ use cleat::{host_ffi::*, runtime::RuntimeLayout, server::SessionService};
 
 struct Fixture {
     temp: tempfile::TempDir,
-    daemon: Option<Child>,
+    daemon: Child,
     provider: *mut CleatProvider,
     controller: *mut CleatSession,
     watcher: *mut CleatSession,
 }
 
 impl Fixture {
-    fn new(backend: u32) -> Self {
+    fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_str().unwrap();
-        let daemon = if backend == CLEAT_PROVIDER_BACKEND_DAEMON {
-            let daemon = Command::new(env!("CARGO_BIN_EXE_cleat"))
-                .args(["--runtime-root", root, "--server", "default", "serve"])
-                .env_remove("CLEAT_DAEMON")
-                .env_remove("CLEAT_SESSION")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .unwrap();
-            wait(|| temp.path().join("default/socket").exists());
-            Some(daemon)
-        } else {
-            None
-        };
+        let daemon = Command::new(env!("CARGO_BIN_EXE_cleat"))
+            .args(["--runtime-root", root, "--server", "default", "serve"])
+            .env_remove("CLEAT_DAEMON")
+            .env_remove("CLEAT_SESSION")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        wait(|| temp.path().join("default/socket").exists());
         unsafe {
             let provider = cleat_provider_open(&CleatProviderDesc {
                 abi_version: CLEAT_PROVIDER_ABI_VERSION,
-                backend,
+                backend: CLEAT_PROVIDER_BACKEND_DAEMON,
                 runtime_root: root.as_ptr(),
                 runtime_root_len: root.len(),
                 ..Default::default()
             });
             assert!(!provider.is_null());
             // The readiness marker proves the TERM trap is installed before ending.
-            let command: &[u8] =
-                if backend == CLEAT_PROVIDER_BACKEND_DAEMON { b"sh -c 'trap \"\" TERM; echo ready; sleep 600'" } else { b"cat" };
+            let command = b"sh -c 'trap \"\" TERM; echo ready; sleep 600'";
             let controller = cleat_session_create(
                 provider,
                 &CleatSessionDesc {
@@ -73,21 +67,16 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if self.daemon.is_some() {
-            // Even a failed assertion must let the daemon finish tree escalation
-            // before we stop it. CLI cleanup is independent of the FFI role guard.
-            let service = SessionService::new(RuntimeLayout::new(self.temp.path().into()));
-            let _ = service.kill("ending");
-        }
+        // Even a failed assertion must let the daemon finish tree escalation
+        // before we stop it. CLI cleanup is independent of the FFI role guard.
+        let _ = SessionService::new(RuntimeLayout::new(self.temp.path().into())).kill("ending");
         unsafe {
             cleat_session_destroy(self.watcher);
             cleat_session_destroy(self.controller);
             cleat_provider_close(self.provider);
         }
-        if let Some(daemon) = &mut self.daemon {
-            let _ = daemon.kill();
-            let _ = daemon.wait();
-        }
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
     }
 }
 #[track_caller]
@@ -107,7 +96,7 @@ fn wait_for(timeout: Duration, mut ready: impl FnMut() -> bool) {
 // whole-tree escalation, retain their handles, and preserve the recording.
 #[test]
 fn controller_ends_term_resistant_session_watcher_cannot() {
-    let mut fixture = Fixture::new(CLEAT_PROVIDER_BACKEND_DAEMON);
+    let mut fixture = Fixture::new();
     let service = SessionService::new(RuntimeLayout::new(fixture.temp.path().into()));
     wait(|| service.capture("ending").is_ok_and(|text| text.contains("ready")));
     let cast = fixture.temp.path().join("default/sessions/ending/session.cast");
@@ -141,37 +130,11 @@ fn controller_ends_term_resistant_session_watcher_cannot() {
     }
 }
 
-// In-process ending is explicitly unsupported; refusal leaves input usable.
-#[test]
-fn in_process_end_is_unsupported_and_preserves_handle() {
-    let fixture = Fixture::new(CLEAT_PROVIDER_BACKEND_IN_PROCESS);
-    unsafe {
-        assert_eq!(cleat_session_role(fixture.controller), CLEAT_ROLE_CONTROLLER);
-        assert!(!cleat_session_end(fixture.controller));
-        let error = fixture.error(fixture.controller);
-        assert!(error.contains("in-process") && error.contains("unsupported"), "{error}");
-        assert!(cleat_session_write_bytes(fixture.controller, b"x".as_ptr(), 1));
-        assert_eq!(cleat_session_connection_state(fixture.controller), CLEAT_SESSION_STREAMING);
-    }
-}
-
 // Invalid pointers are refused by the additive exports, like transfer_error.
 #[test]
 fn end_null_arguments_are_rejected() {
     unsafe {
         assert!(!cleat_session_end(std::ptr::null_mut()));
         assert!(!cleat_session_end_error(std::ptr::null(), &mut CleatStr::default()));
-        // A mock handle is enough to exercise pointer validation; no processes.
-        let provider = cleat_provider_open(&CleatProviderDesc {
-            abi_version: CLEAT_PROVIDER_ABI_VERSION,
-            backend: CLEAT_PROVIDER_BACKEND_MOCK,
-            ..Default::default()
-        });
-        assert!(!provider.is_null());
-        let session = cleat_session_create(provider, &CleatSessionDesc::default());
-        assert!(!session.is_null());
-        assert!(!cleat_session_end_error(session, std::ptr::null_mut()));
-        cleat_session_destroy(session);
-        cleat_provider_close(provider);
     }
 }

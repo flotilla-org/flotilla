@@ -69,13 +69,6 @@ impl ClipboardRouter {
         event.sequence = self.sequence;
         self.queue.push(event)
     }
-    pub(crate) fn pop_for(&mut self, target: u128) -> Option<ClipboardEvent> {
-        if self.target == Some(target) {
-            self.queue.pop()
-        } else {
-            None
-        }
-    }
     pub(crate) fn drain(&mut self, target: u128) -> Vec<ClipboardEvent> {
         if self.target != Some(target) {
             return Vec::new();
@@ -124,13 +117,13 @@ mod tests {
         }
         assert!(!router.accept(event(Some(String::new()))), "empty text is invalid");
         assert_eq!(router.queue.dropped, 1);
-        assert!(router.pop_for(8).is_none(), "a non-target receives nothing");
-        let first = router.pop_for(7).unwrap();
-        let second = router.pop_for(7).unwrap();
+        assert!(router.drain(8).is_empty(), "a non-target receives nothing");
+        let events = router.drain(7);
+        let [first, second] = &events[..] else { panic!("two events, not {}", events.len()) };
         assert_eq!((first.text.as_deref(), first.sequence), (Some("a"), 1));
         assert_eq!((second.text.as_deref(), second.sequence), (Some("b"), 2));
         assert_eq!(first.session_epoch, second.session_epoch);
-        assert!(router.pop_for(7).is_none());
+        assert!(router.drain(7).is_empty());
     }
     #[test]
     fn exhausted_connection_epoch_rotates_identity_and_discards_pending() {

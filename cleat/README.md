@@ -127,7 +127,8 @@ terminal engine, and for iOS and the browser.
 - `wire::Wire` turns one connection's bytes into messages and back, for a
   transport that hands over what arrives, such as a WebSocket.
 - `connection::Connection` runs a client over any blocking byte stream
-  (`transport::Open`), with a thread that reads.
+  (`transport::Open`), with a thread that reads, or joined to a host in the same
+  process (`transport::Host`), which takes and gives the messages as they are.
 
 Its C interface is `crates/cleat-client/include/cleat_client.h`, which a program
 can link alone. `crates/cleat/include/cleat_host.h` includes it and adds, to the
