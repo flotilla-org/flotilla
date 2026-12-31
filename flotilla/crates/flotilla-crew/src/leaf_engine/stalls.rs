@@ -1129,12 +1129,23 @@ impl ReconcilerWake {
             };
             let same = |held: &StalledCondition| cause.as_ref().is_none_or(|cause| needs(&cause.evidence) == needs(&held.evidence));
             let spent = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(convoy.phase));
-            if let Some(held) = spent.filter(|held| same(held)) {
+            let spent = spent.filter(|held| same(held));
+            // An answer in the inbox takes the entry there and leaves the prompt open (#6051).
+            let taken = match spent.filter(|held| at_operator(held) && held.at_prompt()) {
+                Some(held) => self.subscriptions.entry_taken(tick.namespace, convoy, held).await?,
+                None => false,
+            };
+            if let Some(held) = spent.filter(|_| !taken) {
                 next.set(held.clone());
                 continue;
             }
             let routes = tick.inputs.routes(tick.namespace).await?;
             let policy = super::supervision::supervision_policy(routes, convoy, &projects.items, held.and_then(|held| held.seat()))?;
+            if let Some(held) = spent {
+                self.tell_operator(tick, convoy, held, policy.iter().rev().find_map(named_person)).await;
+                next.set(held.clone());
+                continue;
+            }
             let condition = self.next_stall_condition(tick, convoy, &selected_sessions, &mut obligations, cause, held, &policy).await?;
             next.set(condition);
         }
@@ -1975,10 +1986,11 @@ impl ReconcilerWake {
             // A crew that declared a stall has answered its resumed turn, which its declaration
             // says. The seat's phase cannot: the stall the judge notes of an idle seat while the
             // grace holds reads the seat Stalled too, and the grace held only on the pass that
-            // noted it (GitHub run GH3-1).
+            // noted it (GitHub run GH3-1). Nor can one at a prompt take the resumed turn (#6051).
+            let answers = declared.is_none() && !condition.at_prompt();
             let resume_grace = convoy
                 .seat(vessel, role)
-                .filter(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Stalled) && declared.is_none())
+                .filter(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Stalled) && answers)
                 .and_then(|work| work.resumed_at.zip(work.resume_brief_id.as_deref()))
                 .is_some_and(|(resumed_at, brief_id)| {
                     // A missing or recreated session must not suppress
@@ -2985,6 +2997,14 @@ impl super::LeafSubscriptionTable {
         }
         let fact = Fact::Stalled { convoy: convoy.name().to_owned(), role: told_role(condition), person: person.map(str::to_owned) };
         self.inner.reads.attentions.raise(namespace, &Attention::new(fact, reason, condition.began_at)).await
+    }
+
+    /// Whether a person took what they were told of the stall `condition` of `convoy`, by
+    /// acknowledging or answering it.
+    async fn entry_taken(&self, namespace: &str, convoy: &ConvoyRead, condition: &StalledCondition) -> Result<bool, String> {
+        let subject = told_subject(convoy.name(), told_role(condition));
+        let taken = self.inner.reads.attentions.acknowledged(namespace, Sender::StallJudge, &subject, condition.began_at).await?;
+        Ok(taken.is_some())
     }
 
     /// Whether convoy `name` is over, read now.

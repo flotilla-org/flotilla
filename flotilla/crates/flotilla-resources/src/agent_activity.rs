@@ -14,6 +14,10 @@ use flotilla_protocol::{agent_choice::kept, AgentActivity, AgentSessionReading, 
 /// name instead.
 pub const SCREEN_CAUSE: &str = "screen";
 
+/// The cause of the input an agent needs while a permission prompt is open at its terminal: the
+/// hook that opened it, whichever hooks follow (#6005).
+pub const PERMISSION_REQUEST: &str = "PermissionRequest";
+
 /// How long a screen read of an idle agent stands before it counts as quiet: a redraw can show
 /// idle for a moment mid-turn.
 pub const SCREEN_DEBOUNCE: chrono::Duration = chrono::Duration::seconds(5);
@@ -417,6 +421,12 @@ impl AgentActivityView {
     /// quiet.
     pub fn live_activity(&self) -> Option<AgentActivity> {
         (self.current && self.reading.ended.is_none()).then_some(self.reading.activity).flatten()
+    }
+
+    /// Whether it waits at a permission prompt, as its session records it: a daemon that restarted
+    /// since holds none of the hooks that told of the prompt (#6051).
+    pub fn at_permission_prompt(&self) -> bool {
+        self.live_activity() == Some(AgentActivity::NeedsInput) && self.reading.activity_cause.as_deref() == Some(PERMISSION_REQUEST)
     }
 
     /// Whether a turn is under way, as its home last said: it is working or asks for input, or a
