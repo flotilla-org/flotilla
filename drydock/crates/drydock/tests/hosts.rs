@@ -134,3 +134,27 @@ async fn a_stopped_drydockd_leaves_no_host() {
     ended("the host ends", host).await;
     ended("the host's child ends", child).await;
 }
+
+// With the guardian killed too, nothing is left to end the host: the next drydockd does, and has
+// one of its own.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_host_left_by_two_kills_ends_with_the_next_drydockd() {
+    let dir = scratch();
+    let (mut drydockd, host, child) = started(dir.path()).await;
+    let processes = Command::new("ps").args(["-A", "-o", "pid=,ppid=,args="]).output().await.unwrap();
+    let mine = drydockd.id().unwrap().to_string();
+    let guardians: Vec<i32> = String::from_utf8_lossy(&processes.stdout)
+        .lines()
+        .filter(|line| line.contains("helper-guardian") && line.split_whitespace().nth(1) == Some(&mine))
+        .map(|line| line.split_whitespace().next().unwrap().parse().unwrap())
+        .collect();
+    let [guardian] = guardians[..] else { panic!("guardians of {mine}: {guardians:?}") };
+    // SAFETY: the pid is that of a child its live parent has not waited for.
+    assert_eq!(unsafe { libc::kill(guardian, libc::SIGKILL) }, 0);
+    drydockd.kill().await.unwrap();
+
+    let _next = started(dir.path()).await;
+    ended("the host left ends", host).await;
+    ended("its child ends", child).await;
+}

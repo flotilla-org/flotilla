@@ -126,6 +126,7 @@ impl DiagnosticMasker {
             ProtocolError::NotFound { reason, .. }
             | ProtocolError::MethodNotAllowed { reason }
             | ProtocolError::Conflict { reason }
+            | ProtocolError::StorageFull { reason }
             | ProtocolError::Refused { reason }
             | ProtocolError::ImageRefused { reason, .. }
             | ProtocolError::Unavailable { reason, .. }
