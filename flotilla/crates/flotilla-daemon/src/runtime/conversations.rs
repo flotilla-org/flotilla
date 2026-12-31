@@ -27,7 +27,7 @@ use flotilla_core::{
     in_process::InProcessDaemon,
 };
 use flotilla_engine_store::{follow::Followed as Change, watch::EngineWatch};
-use flotilla_resources::{crew_sessions, feeder_records::FeederRecord, outside_session};
+use flotilla_resources::{crew_sessions, feeder_records::FeederRecord, lifecycle_reads::TerminalsOnly, outside_session, TerminalBrief};
 use flotilla_schema::{reads::carry, Kind};
 use flotilla_session_log_shipper::{ByteSource, Followed, Shipped, SourceFile, VesselFiles, VesselTranscript};
 use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
@@ -78,12 +78,13 @@ struct Seat {
     thread: ThreadId,
     ended: bool,
     launch: Option<crew_sessions::CrewLaunch>,
+    brief: Option<TerminalBrief>,
     conversation: &'static dyn Conversation,
 }
 
 /// A session as it is read: from its transcript, or while it runs in Fearnought, from there.
 enum Told {
-    Transcript(Seat),
+    Transcript(Box<Seat>),
     Fearnought(Box<Fed>),
 }
 
@@ -173,7 +174,7 @@ impl Reader {
     /// The session at `address`, read from its transcript.
     async fn seat(&self, address: &Address) -> Result<Seat, Unserved> {
         match self.told(address).await? {
-            Told::Transcript(seat) => Ok(seat),
+            Told::Transcript(seat) => Ok(*seat),
             Told::Fearnought(fed) => Err(unread(format!("{} runs in Fearnought now", fed.name))),
         }
     }
@@ -272,7 +273,7 @@ impl Reader {
 
     async fn passed_on(&self, address: &Address, fed: Fed, watch: EngineWatch, after: Option<u64>) -> Result<Watched, Unserved> {
         let socket = self.server(&fed).await?;
-        let (hello, read, events) = passed_on::watch(&socket, &fed.thread, &fed.feeder.brief.path, after).await.map_err(unread)?;
+        let (hello, read, events) = passed_on::watch(&socket, &fed.thread, &fed.feeder.brief, after).await.map_err(unread)?;
         let feed = Feed {
             reader: self.clone(),
             address: address.clone(),
@@ -390,7 +391,21 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
             false => format!("{crew} has not started its conversation yet."),
         }));
     };
-    Ok(Told::Transcript(Seat {
+    let brief = match launch.as_ref().map(|launch| (launch.feeder(), launch.terminal())) {
+        Some((Some(feeder), _)) => Some(feeder.brief.clone()),
+        Some((None, Some(terminal))) => {
+            let reads = daemon.lifecycle_reads();
+            let terminals = reads.terminals(TerminalsOnly::LAUNCH).map_err(unread)?;
+            terminals.start(&terminal.name, Some(&terminal.home)).map_err(unread)?.and_then(|start| start.brief)
+        }
+        _ => None,
+    };
+    // A crew whose launch no longer holds its brief is told by where the brief was kept.
+    let brief = brief.or_else(|| {
+        let path = crew_brief_path(launch.as_ref()?.role());
+        Some(TerminalBrief { path, content: String::new(), artifact_digest: None, copies: Vec::new() })
+    });
+    Ok(Told::Transcript(Box::new(Seat {
         name: name.to_owned(),
         crew,
         home: session.home.to_string(),
@@ -398,8 +413,9 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
         thread: ThreadId::new(thread).map_err(unread)?,
         ended,
         launch,
+        brief,
         conversation,
-    }))
+    })))
 }
 
 #[async_trait]
@@ -433,7 +449,7 @@ impl Conversations for Reader {
         let following = Following {
             reader: self.clone(),
             address: address.clone(),
-            seat,
+            seat: *seat,
             file,
             watch,
             follow: Some(follow),
@@ -447,7 +463,7 @@ impl Conversations for Reader {
             Told::Transcript(seat) => seat,
             Told::Fearnought(fed) => {
                 let socket = self.server(&fed).await?;
-                let page = passed_on::page(&socket, &fed.thread, &fed.feeder.brief.path, before, limit).await.map_err(unread)?;
+                let page = passed_on::page(&socket, &fed.thread, &fed.feeder.brief, before, limit).await.map_err(unread)?;
                 return Ok(Page { events: self.named(page.events).await, ..page });
             }
         };
@@ -793,8 +809,7 @@ fn hello(seat: &Seat, snapshot: Option<Snapshot>) -> Hello {
 
 fn translate(seat: &Seat) -> Box<dyn Translate> {
     let byte = seat.conversation.seq_at(1) - seat.conversation.seq_at(0);
-    let brief = seat.launch.as_ref().map(|launch| crew_brief_path(launch.role()));
-    Box::new(Delivered { reading: seat.conversation.translate(&seat.thread), byte, brief })
+    Box::new(Delivered { reading: seat.conversation.translate(&seat.thread), byte, brief: seat.brief.clone() })
 }
 
 /// Where the line holding byte `at` of `file` ends; `at` itself where a line starts there.

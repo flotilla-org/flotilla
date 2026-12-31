@@ -40,6 +40,7 @@ async fn main() {
     adapter.prepare_with_environment(&ExecutionEnvironmentPath::new(&workspace), &brief, &environment).await.unwrap();
     let plan = adapter
         .launch(&AgentLaunchRequest {
+            shape: flotilla_agent::adapter::BriefShape::Sectioned,
             role: "coder".into(),
             model: None,
             brief,

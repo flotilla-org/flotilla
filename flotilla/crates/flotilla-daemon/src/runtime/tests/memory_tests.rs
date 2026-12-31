@@ -156,6 +156,7 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
         kinds: surface.keyed(),
         artifacts: surface.keyed(),
         cascade: crate::kind_reads::cascade_catalog(&surface),
+        place: flotilla_crew::seat_place::PlaceReads { credentials: surface.keyed(), forges: daemon.forge_records() },
     };
     let _running = flotilla_orchestration_testkit::run_vessels(
         daemon.account_records(),
