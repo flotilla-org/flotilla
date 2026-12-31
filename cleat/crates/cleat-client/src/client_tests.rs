@@ -1,6 +1,8 @@
 use cleat_protocol::{
-    packet::{ChannelExit, ClipboardLoss, ControlError, ImageChunk},
+    packet::{ActivitySession, ActivitySnapshot, ChannelExit, ClipboardLoss, ControlError, ImageChunk, ProgramStatusSession},
+    program_status::{ProgramState, ProgramStatusRecord},
     provider::{TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdateOp, TerminalRenderUpdateOpKind},
+    recognizer::Role,
 };
 
 use super::*;
@@ -623,4 +625,114 @@ fn clipboard_writes_reach_an_attachment_that_drives() {
     client.received(DaemonMessage::ClipboardLoss { channel, loss: ClipboardLoss { dropped: 5 } });
     assert!(client.take_clipboard(channel).is_none());
     assert_eq!(client.clipboard_dropped(channel), 6);
+}
+
+fn observation(session_id: &str) -> SessionObservation {
+    SessionObservation {
+        session_id: session_id.into(),
+        tags: vec!["recognizer:codex".into()],
+        activity: ScreenActivity::Active,
+        stable_since_unix_ms: 5,
+        output_changed_at_unix_ms: Some(4),
+        program_status: Vec::new(),
+        program_reported: false,
+        recognizer: Some(RecognizerObservation { id: "codex".into(), revision: 2, error: None, roles: Vec::new() }),
+    }
+}
+
+// What was seen before the connection went down is not what is, and an exit is told once.
+#[test]
+fn observations_last_as_long_as_the_connection() {
+    let mut client = connected(true);
+    let seen = |client: &Client| client.observations().sessions.keys().cloned().collect::<Vec<_>>();
+    client.received(DaemonMessage::Observation(ObservationEvent::Observed(observation("alpha"))));
+    assert!(client.take_changed());
+    assert_eq!(client.observations().sessions["alpha"], Observation { session: observation("alpha"), whole: true });
+
+    client.disconnected(NOW);
+    assert_eq!(seen(&client), Vec::<String>::new());
+    client.connected(NOW, opened(&["alpha"], true));
+    assert_eq!(seen(&client), Vec::<String>::new(), "until the daemon says it again");
+
+    client.received(DaemonMessage::Observation(ObservationEvent::Observed(observation("alpha"))));
+    client.received(DaemonMessage::Observation(ObservationEvent::Exited { session_id: "alpha".into(), exit_code: Some(3) }));
+    assert_eq!(seen(&client), Vec::<String>::new());
+    assert_eq!(client.take_exits(), [("alpha".to_string(), ChildExit::Code(3))]);
+    assert_eq!(client.take_exits(), []);
+
+    client.received(DaemonMessage::Observation(ObservationEvent::Observed(observation("alpha"))));
+    let refused = ControlError { channel: CHANNEL_CONTROL, message: "output cycle".into() };
+    client.received(DaemonMessage::ChannelError(refused));
+    assert_eq!(seen(&client), Vec::<String>::new());
+    assert_eq!(client.observations().refused.as_deref(), Some("output cycle"));
+}
+
+// A daemon from before observations says some of it, and is not read as saying the rest.
+#[test]
+fn an_older_daemons_activity_events_make_partial_observations() {
+    let mut client = connected(true);
+    let tags = vec!["recognizer:codex".to_string()];
+    let activity = |activity| ActivitySession {
+        session_id: "alpha".into(),
+        tags: tags.clone(),
+        activity,
+        stable_since_unix_ms: 7,
+        last_output_at_unix_ms: Some(7),
+    };
+    let sessions = vec![activity(ScreenActivity::Active)];
+    client.received(DaemonMessage::ActivitySnapshot(ActivitySnapshot { stable_threshold_ms: 1000, sessions }));
+    let record = ProgramStatusRecord {
+        id: String::new(),
+        source: ProgramStatusSource::Osc7501,
+        state: ProgramState::Working,
+        kind: None,
+        progress: None,
+        app: "codex".into(),
+        msg: String::new(),
+        title: String::new(),
+        since: 1,
+    };
+    let session = ProgramStatusSession { session_id: "alpha".into(), tags: tags.clone(), available: true, records: vec![record.clone()] };
+    client.received(DaemonMessage::Activity(ActivityEvent::ProgramStatusChanged { session, changed_at_unix_ms: 8 }));
+    let role = Role {
+        role: "composer".into(),
+        value: "draft".into(),
+        col: 0,
+        row: 3,
+        width: 80,
+        height: 1,
+        provenance: "graph".into(),
+        state: None,
+        kind: None,
+    };
+    let roles = vec![role.clone()];
+    client.received(DaemonMessage::Activity(ActivityEvent::RolesChanged {
+        session_id: "alpha".into(),
+        tags: tags.clone(),
+        roles,
+        changed_at_unix_ms: 9,
+    }));
+    let session = activity(ScreenActivity::Stable);
+    client.received(DaemonMessage::Activity(ActivityEvent::ActivityChanged { session, changed_at_unix_ms: 10 }));
+
+    let expected = SessionObservation {
+        activity: ScreenActivity::Stable,
+        stable_since_unix_ms: 7,
+        output_changed_at_unix_ms: None,
+        program_status: vec![record],
+        program_reported: true,
+        recognizer: Some(RecognizerObservation { id: "codex".into(), revision: 0, error: None, roles: vec![role.into()] }),
+        ..observation("alpha")
+    };
+    assert_eq!(client.observations().sessions["alpha"], Observation { session: expected, whole: false });
+
+    // The session moved to a newer process: the older one's farewell is not its end.
+    client.received(DaemonMessage::Observation(ObservationEvent::Observed(observation("alpha"))));
+    let gone = ActivityEvent::MembershipRemoved { session_id: "alpha".into(), tags, changed_at_unix_ms: 11 };
+    client.received(DaemonMessage::Activity(gone));
+    assert!(client.observations().sessions["alpha"].whole);
+
+    let delta = DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec!["alpha".into()] };
+    client.received(DaemonMessage::DirectoryChanged(delta));
+    assert!(client.observations().sessions.is_empty());
 }
