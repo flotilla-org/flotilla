@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
 use std::{env, fs, io, thread};
 
 use binnacle_described_http::Options;
@@ -30,7 +29,6 @@ const PERSON: &str = "person";
 const INVITED: &str = "invited";
 
 const FEED: Slot = 0;
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How far this machine is in joining one fleet.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,10 +476,7 @@ impl Calls {
         thread::Builder::new().name("wheelhouse-joining".into()).spawn(move || {
             tokio.block_on(async move {
                 while let Some(call) = asked.recv().await {
-                    let answered = match tokio::time::timeout(CALL_TIMEOUT, carry_out(&runtime, call)).await {
-                        Ok(answered) => answered,
-                        Err(_) => Err("Tender on this computer didn't answer in time. Try again.".into()),
-                    };
+                    let answered = carry_out(&runtime, call).await;
                     if answer.send(answered).is_err() {
                         return;
                     }
@@ -528,19 +523,12 @@ fn for_wheelhouse(invite: &Invite, command: &str) -> Result<(), String> {
 /// it has to be too short of digits to pass for one. Tender sees to the
 /// machine's name, and that all of it prints.
 fn readable(message: &impl Said) -> Result<(), String> {
-    let name = |text: &str| text.chars().count() <= 64 && text.chars().filter(|c| c.is_numeric()).count() <= 12;
-    if [FLEET, INVITER, PERSON].iter().all(|part| name(message.part(part))) && is_day(message.invited_on()) {
+    let name = |text: &str| text.chars().filter(|c| c.is_numeric()).count() <= 12;
+    if [FLEET, INVITER, PERSON, INVITED].iter().all(|part| name(message.part(part))) {
         Ok(())
     } else {
-        Err("A name in this message is too long or has too many digits to be one. Ask for a new one.".into())
+        Err("A name in this message has too many digits to be one. Ask for a new one.".into())
     }
-}
-
-fn is_day(text: &str) -> bool {
-    let shape = |text: &str| {
-        text.len() == 10 && text.bytes().enumerate().all(|(at, c)| if at == 4 || at == 7 { c == b'-' } else { c.is_ascii_digit() })
-    };
-    text.is_empty() || shape(text)
 }
 
 /// A person's name as Muster takes one (rigging/crates/muster, `ShortName`).
@@ -560,7 +548,7 @@ fn why(error: ControlError) -> String {
              its way: send a new one."
                 .into()
         }
-        ControlError::Refused { status, code, .. } if status.as_u16() == 404 && code != "not_member" => {
+        ControlError::Refused { status, .. } if status.as_u16() == 404 => {
             "Tender on this computer is too old to join by an invite: update it.".into()
         }
         ControlError::Refused { message, .. } => format!("Tender refused: {message}"),

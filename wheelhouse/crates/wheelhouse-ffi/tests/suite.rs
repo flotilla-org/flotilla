@@ -131,7 +131,7 @@ fn inside() {
         // Approved: launchd starts Tender.
         serve_tender(&tender_types::paths::control_socket(&tender_types::paths::runtime_dir_from_env().unwrap()));
         until(&mut view, |view| view.tender == WHEELHOUSE_TENDER_READY && view.fingerprint.len != 0);
-        assert_eq!((read(view.key), read(view.fingerprint), view.answering), (KEY.into(), FINGERPRINT.into(), 1));
+        assert_eq!((read(view.fingerprint), view.answering), (FINGERPRINT.into(), 1));
         let idle = allocations(|| (0..1000).for_each(|_| wheelhouse_suite_show(suite, &mut view)));
         println!("the busy frames until it is ready: {busy} allocations; 1000 idle frames: {idle}");
         assert_eq!(idle, 0);

@@ -34,7 +34,6 @@ global char *uishell_connect_shot_names[] = {"preparing", "approval", "failed", 
   "not-a-message", "invite", "send-reply", "waiting", "reached", "in", "not-joined", "approve", "approved", "turned-away"};
 StaticAssert(ArrayCount(uishell_connect_shot_names) == UIShell_ConnectShot_COUNT, uishell_connect_shot_names_check);
 
-#define ConnectDiagKey "5f0c2ab1d9e84776a3b0c1f2e3d4a5b6978897a6b5c4d3e2f10a1b2c3d4e5f60"
 #define ConnectDiagPrint "3103dcb4a6bff3c801478b32bb3133e3ab74bec63facb0e8ccf65ceaa10fca17"
 #define ConnectDiagFleet "tender/9d1e77aa40c25be8130fd6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281:flotilla/http/lab/deef2f57d95974e019692ce4a2ebc857"
 
@@ -98,7 +97,6 @@ uishell_connect_diag_state(UIShell_ConnectDiag *d, UIShell_ConnectShot shot)
   d->shown = (UIShell_ConnectShown){.suite = 1, .tender = {.tender = WHEELHOUSE_TENDER_READY, .answering = 1}};
   if(shot >= UIShell_ConnectShot_Ready)
   {
-    d->shown.tender.key = uishell_sidebar_text(str8_lit(ConnectDiagKey));
     d->shown.tender.fingerprint = uishell_sidebar_text(str8_lit(ConnectDiagPrint));
   }
   else

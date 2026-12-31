@@ -26,10 +26,8 @@ pub struct WheelhouseSuiteView {
     pub answering: u32,
     /// Why Tender isn't ready.
     pub trouble: Text,
-    /// This machine's Tender identity: its public key, which a fleet's Tender
-    /// trusts, and its fingerprint, which the fleet lists its people by.
+    /// This machine's Tender fingerprint, which a fleet lists its people by.
     /// Empty until Tender first answers.
-    pub key: Text,
     pub fingerprint: Text,
 }
 
@@ -112,7 +110,6 @@ pub unsafe extern "C" fn wheelhouse_suite_show(suite: *mut WheelhouseSuite, out:
         tender,
         answering: answering as u32,
         trouble: Text::borrowed(trouble),
-        key: Text::borrowed(identity.map_or("", |instance| &instance.key.0)),
         fingerprint: Text::borrowed(identity.map_or("", |instance| &instance.fingerprint.0)),
     };
     // SAFETY: the caller's contract.

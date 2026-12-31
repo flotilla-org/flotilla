@@ -4232,10 +4232,8 @@ typedef struct {
   uint32_t answering;
   // Why Tender isn't ready.
   WheelhouseText trouble;
-  // This machine's Tender identity: its public key, which a fleet's Tender
-  // trusts, and its fingerprint, which the fleet lists its people by.
+  // This machine's Tender fingerprint, which a fleet lists its people by.
   // Empty until Tender first answers.
-  WheelhouseText key;
   WheelhouseText fingerprint;
 } WheelhouseSuiteView;
 
