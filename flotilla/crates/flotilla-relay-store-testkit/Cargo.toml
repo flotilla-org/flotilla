@@ -19,8 +19,8 @@ url = {workspace = true}
 uuid = {workspace = true, features = ["v4"]}
 
 [dev-dependencies]
-# No test uses it: flotilla-config brings tokio in, and the build graph wants its test
-# features selected the same in every dev build.
+# flotilla-config brings tokio in, and the build graph wants its test features selected the
+# same in every dev build.
 tokio = {workspace = true, features = ["full", "test-util"]}
 
 [lints.rust.unexpected_cfgs]
