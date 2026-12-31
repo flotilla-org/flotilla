@@ -13,7 +13,7 @@ use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
     convoy::engine::{convoy_records, convoy_reference_address},
-    outside_session, Project, ResourceObject,
+    outside_session, stall_evidence, Project, ResourceObject,
 };
 use flotilla_schema::{
     read::{EngineRead, RefIn},
@@ -420,8 +420,13 @@ impl Attentions for MessagePrimitives {
     async fn raise(&self, namespace: &str, attention: &attentions::Attention) -> Result<(), String> {
         let (sender, subject) = (attention.fact.sender(), attention.fact.subject());
         let about = self.about(namespace, sender, &subject, Some(attention.began_at)).await?;
-        if about.iter().any(|held| held.answers(attention.began_at)) {
-            return Ok(());
+        // A reply goes to the crew and answers no prompt its agent waits at, whether or not what that
+        // asks is known (#6051).
+        let prompt = stall_evidence::asked(&attention.reason).is_some();
+        for held in about.iter().filter(|held| held.answers(attention.began_at)) {
+            if !prompt || !self.answered(held.message.name(), held.home.clone())? {
+                return Ok(());
+            }
         }
         let open: Vec<Held> = about.into_iter().filter(Held::pending).collect();
         if open.iter().any(|held| held.reason() == attention.reason) {
