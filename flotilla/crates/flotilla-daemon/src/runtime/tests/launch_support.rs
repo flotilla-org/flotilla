@@ -16,29 +16,16 @@ pub(super) fn pending_binding(
     account: &str,
     opened_at: flotilla_schema::Timestamp,
 ) -> flotilla_resources::account_access::PendingBinding {
-    let access = ("claude-code", flotilla_agent::account_access::CLAUDE_SUBSCRIPTION);
-    pending_binding_of(access, convoy, role, credential, account, opened_at)
-}
-
-/// As [`pending_binding`], of the access `item` declares.
-pub(super) fn pending_binding_of(
-    (item, access): (&str, &str),
-    convoy: &str,
-    role: &str,
-    credential: &str,
-    account: &str,
-    opened_at: flotilla_schema::Timestamp,
-) -> flotilla_resources::account_access::PendingBinding {
     use flotilla_resources::account_access::{
         binding_name, requester_address, AccessName, AccountBindingSpec, BindingState, CredentialName, EpochEntry, GrantName, GrantScope,
         Selection,
     };
-    let access = AccessName(access.into());
+    let access = AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.into());
     let mut epochs = flotilla_schema::Records::new();
     epochs.append(1, EpochEntry { epoch: "1".into(), observed_at: opened_at }).expect("epoch");
     let spec = AccountBindingSpec {
         requester: requester_address(Some("flotilla"), convoy, role).expect("requester"),
-        item: item.into(),
+        item: "claude-code".into(),
         requirement: access.clone(),
         credential: CredentialName(credential.into()),
         account: Some(account.into()),

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 jar=${APALACHE_JAR:-$HOME/.quint/apalache-dist-0.62.1/apalache/lib/apalache.jar}
 mkdir -p build
 run=$(mktemp -d "$PWD/build/mutants.XXXXXX")
-for mutant in activity_unchanged expiry_without_watermark duplicate_turn bind_without_drain hand_over_before_end end_before_receipt promise_resettled host_overbooked queue_bypassed lease_retained undeliverable_with_receipt give_up_ignores_cause give_up_counts_past_success deliver_while_submitted deliver_while_duty_holds owner_retracts_submitted answer_any_message expire_over_reply reassign_to_unknown_seat seat_under_unknown_parent declare_unknown_owner admit_unknown_owner seat_name_reused retire_seat_holding_work add_seat_past_cap declare_to_retired_seat promise_id_reused replacement_past_limit retired_retires_again yes_outlives_push older_try_answered sent_back_stays_submitted kept_promise_dropped close_while_owed abandon_leaves_submitted ask_after_close kept_on_one_condition decision_unmarked dropped_promise_decided; do
+for mutant in activity_unchanged expiry_without_watermark duplicate_turn bind_without_drain hand_over_before_end end_before_receipt promise_resettled host_overbooked queue_bypassed lease_retained undeliverable_with_receipt give_up_ignores_cause give_up_counts_past_success deliver_while_submitted deliver_while_duty_holds owner_retracts_submitted answer_any_message expire_over_reply reassign_to_unknown_seat seat_under_unknown_parent declare_unknown_owner admit_unknown_owner seat_name_reused retire_seat_holding_work add_seat_past_cap declare_to_retired_seat promise_id_reused replacement_past_limit retired_retires_again; do
   case "$mutant" in
     activity_unchanged) scenario=agent_activity ;;
     expiry_without_watermark) scenario=message_race ;;
@@ -19,8 +19,6 @@ for mutant in activity_unchanged expiry_without_watermark duplicate_turn bind_wi
     hand_over_before_end|end_before_receipt) scenario=crew_handover ;;
     promise_resettled|deliver_while_submitted|deliver_while_duty_holds|owner_retracts_submitted|reassign_to_unknown_seat|seat_under_unknown_parent|declare_unknown_owner|admit_unknown_owner|seat_name_reused|retire_seat_holding_work|add_seat_past_cap|declare_to_retired_seat|promise_id_reused|replacement_past_limit|retired_retires_again) scenario=convoy_deliver ;;
     answer_any_message|expire_over_reply) scenario=reply_exchange ;;
-    older_try_answered) scenario=promise_tries ;;
-    yes_outlives_push|sent_back_stays_submitted|kept_promise_dropped|close_while_owed|abandon_leaves_submitted|ask_after_close|kept_on_one_condition|decision_unmarked|dropped_promise_decided) scenario=promise_closing ;;
     give_up_ignores_cause|give_up_counts_past_success) scenario=machine_edges ;;
     *) scenario=admission_placement ;;
   esac

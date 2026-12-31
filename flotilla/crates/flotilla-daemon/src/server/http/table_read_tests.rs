@@ -19,7 +19,7 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_schema::{Described, Edge, Filterable, Kind, KindRegistry, NewChange, Table, Timestamp};
 use flotilla_schema_sqlite_testkit::{
     self as fixtures, convoy, later_build::spelled, message, origin, AgentSession, AwaitingReply, Convoy, Dossier, Fixture,
-    Message as MessageKind, Person, Pick, Promise, Referral, Resource, Service as ServiceKind, TerminalSession, Ticket, Vessel, LOCAL,
+    Message as MessageKind, Person, Pick, Referral, Resource, Service as ServiceKind, TerminalSession, Ticket, Vessel, LOCAL,
 };
 use flotilla_state_machines::machines::{
     convoy::{SeatName, Submission},
@@ -277,11 +277,6 @@ fn agent_session_person_and_service_tables_read_enum_names() {
 #[test]
 fn awaiting_reply_tables_read_enum_names() {
     enums_read_as_names::<Resource<AwaitingReply>>();
-}
-
-#[test]
-fn promise_tables_read_enum_names() {
-    enums_read_as_names::<Resource<Promise>>();
 }
 
 #[test]

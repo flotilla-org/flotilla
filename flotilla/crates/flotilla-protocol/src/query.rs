@@ -733,8 +733,8 @@ pub struct CrewStallRow {
     pub project_display_name: Option<String>,
     pub convoy: String,
     pub convoy_display_name: String,
-    /// Absent for a stall about no seat, and where [`Self::not_known_here`] says its home did not
-    /// give it.
+    /// Absent where the stall's record names no vessel: an operator-rung attention read from
+    /// another host names only the convoy and role.
     pub vessel: Option<String>,
     pub role: String,
     pub rung: Option<StallRung>,
@@ -745,18 +745,12 @@ pub struct CrewStallRow {
     /// When the stall judge's operator-rung attention was admitted; not when the stall began.
     pub raised_at: Option<DateTime<Utc>>,
     pub proposed_disposition: Option<crate::StallProposedDisposition>,
-    /// Where its home did not answer, what replicated of it: the crew's report, else what the
-    /// person was told.
+    /// Absent where no record read here states it: a stall's evidence is its home's note.
     pub evidence: Option<String>,
     /// Equal keys flag possible shared causes, without guessing from keywords.
     pub cause_group: String,
     pub shared_cause_count: usize,
     pub artifacts: Vec<String>,
-    /// Why the rest of the row is not known here: its convoy is homed at another host, which this
-    /// names, that did not answer. The row then holds what replicated. Absent where the
-    /// convoy's own home gave the row, whose absent fields are then so of the stall.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_known_here: Option<String>,
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 use serde_json::json;
 use support::*;
 use wheelhouse_core::{MetadataPatch, MetadataTarget, Sidebar};
-use wheelhouse_tables::conversation_of;
 
 const CR: &str = "forge:github/repo:org%2Frepo/cr:5";
 const ISSUE: &str = "forge:github/repo:org%2Frepo/issue:7";
@@ -300,16 +299,4 @@ fn a_sessions_log_does_not_list_it_in_a_crew() {
 
     fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "coder%231"]}));
     assert_eq!(fleet.subjects.crew(&address), None);
-}
-
-#[test]
-fn an_inbox_leads_to_its_convoys_conversation_or_its_sessions() {
-    let convoy = "project:p/convoy:c".to_owned();
-    assert_eq!(conversation_of("project:p/convoy:c/role:coder"), Some((convoy.clone(), Some("role:coder".to_owned()))));
-    assert_eq!(conversation_of("project:p/convoy:c"), Some((convoy.clone(), None)));
-    assert_eq!(conversation_of("project:p/convoy:c/vessel:hull"), Some((convoy, None)));
-    let session = "host:h/session:s";
-    assert_eq!(conversation_of(session), Some((session.to_owned(), None)));
-    assert_eq!(conversation_of("fleet:lab/role:stall-judge"), None);
-    assert_eq!(conversation_of("project:p/role:owner"), None);
 }

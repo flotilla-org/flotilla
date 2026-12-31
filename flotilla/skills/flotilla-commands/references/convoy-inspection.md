@@ -27,9 +27,5 @@ same ones the `convoys` table lists to the `table_read` tool.
 
 Convoy explanation reports why the convoy holds, while crew stalls lists the
 individual obligations across namespaces. The stall listing is fleet-wide and
-accepts no crew selectors. Both are answered by the convoy's home: the listing asks
-each other home that has a stall known here for its own. A home that does not answer
-leaves what replicated here, and the row names the host and says the rest is not known
-here. A stall told to nobody yet (a crew still being nudged, or waiting for capacity),
-or whose message a person has acknowledged, does not replicate: when a home has only
-such stalls, only that home lists them.
+accepts no crew selectors. These views reflect replicated state available to the
+connected daemon; a disconnected host's newest evidence appears after replication.

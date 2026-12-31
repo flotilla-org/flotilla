@@ -15,7 +15,6 @@ use wheelhouse_tables::Subject;
 use wheelhouse_wasm::conversation::{ConversationView, Follow, Follows, Sent};
 use wheelhouse_wasm::fleet::{Fleet, Reading, Standing, NAMESPACE};
 use wheelhouse_wasm::inbox::InboxView;
-use wheelhouse_wasm::message::Stands;
 use wheelhouse_wasm::types::{State, View};
 
 const CONFIG: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
@@ -59,7 +58,6 @@ struct Page {
 
 const CONVOY: &str = "project:p/convoy:c";
 const CODER: &str = "project:p/convoy:c/role:coder";
-const MESSAGE: &str = "project:p/role:owner/message:m1";
 const SESSION: &str = "host:h/convoy:c/role:coder/session:c%231";
 
 fn session(state: &str) -> Json {
@@ -76,11 +74,8 @@ fn described(table: &str) -> (Json, Vec<Json>) {
         ),
         "inbox" => (
             json!({"fields": [field("id", &[]), field("subject", &["caption"]), field("state", &["state"]), field("to", &[]),
-                field("sender", &[]), field("address", &[]),
-                {"name": "at", "type": "datetime", "roles": ["time"]}], "primaryKey": ["id"],
-                "subject": {"kind": "message", "field": "address"}}),
-            vec![json!({"id": "m1", "subject": "Which berth?", "state": "waiting", "to": "person:me",
-                "sender": CODER, "address": MESSAGE, "at": "1970-01-01T00:00:00Z"})],
+                {"name": "at", "type": "datetime", "roles": ["time"]}], "primaryKey": ["id"]}),
+            vec![json!({"id": "m1", "subject": "Which berth?", "state": "waiting", "to": "person:me", "at": "1970-01-01T00:00:00Z"})],
         ),
         "convoys" => (
             json!({"fields": [field("name", &["caption"]), field("project", &[]), field("state", &["state"]), field("address", &[])], "primaryKey": ["name"],
@@ -109,17 +104,13 @@ fn described(table: &str) -> (Json, Vec<Json>) {
                 vec![
                     json!({"name": "message.send", "subject": "role", "label": "Send", "default": true, "effect": "write", "idempotent": true,
                     "picks": "one", "when": [], "reads": [], "source": "builtin"}),
-                    json!({"name": "message.answer", "subject": "message", "label": "Answer", "default": true, "effect": "write",
-                    "idempotent": true, "picks": "one", "when": [], "reads": [], "source": "builtin"}),
                 ],
             )
         }
         "verbs_params" => (
             json!({"fields": [field("verb", &[]), field("name", &[]), field("label", &[]), field("type", &[]),
                 {"name": "required", "type": "boolean"}], "primaryKey": ["verb", "name"]}),
-            ["message.send", "message.answer"]
-                .map(|verb| json!({"verb": verb, "name": "text", "label": "Text", "type": "text", "required": true}))
-                .to_vec(),
+            vec![json!({"verb": "message.send", "name": "text", "label": "Text", "type": "text", "required": true})],
         ),
         _ => (json!({"fields": [field("name", &[])], "primaryKey": ["name"]}), vec![]),
     }
@@ -134,7 +125,7 @@ impl Page {
     fn conversing() -> Page {
         let mut page = Page::served(Server { admits: true, crewed: true, ..Server::default() });
         page.fleet.show(Some(CONVOY));
-        page.fleet.converse(Some(CONVOY), page.now);
+        page.fleet.converse(Some(CONVOY));
         page.settle();
         page
     }
@@ -520,7 +511,7 @@ fn a_finished_crews_link_opens_its_conversation() {
         page.message("agent_session", json!({"type": "delete", "sequence": 2, "key": ["c#1"]}));
         page.message("convoys", json!({"type": "delete", "sequence": 2, "key": ["Berths"]}));
         page.settle();
-        page.fleet.converse(Some(CONVOY), page.now);
+        page.fleet.converse(Some(CONVOY));
         page.settle();
         let view = page.conversation.clone().unwrap();
         assert!(view.reply.is_none());
@@ -537,46 +528,9 @@ fn a_finished_crews_link_opens_its_conversation() {
         assert_eq!((view.follows, view.says.as_str()), (Follows::Finished, "This session has finished. The crew's work landed."));
 
         // One of its sessions keeps what was read of the crew.
-        page.fleet.converse(Some(SESSION), page.now);
+        page.fleet.converse(Some(SESSION));
         page.settle();
         let view = page.conversation.unwrap();
         assert_eq!((view.title.as_str(), view.session.as_deref(), view.crew.len()), ("Berths", Some(SESSION), 1));
     }
-}
-
-// A message the page leaves while its act is on its way is kept until the page
-// has said how that went, and then let go.
-#[test]
-fn a_message_left_with_an_act_on_its_way_is_kept() {
-    let mut page = Page::served(Server { admits: true, crewed: true, ..Server::default() });
-    let frame = |page: &mut Page| {
-        page.settle();
-        page.fleet.message(page.now, Timestamp::from_unix_nanos(page.now.as_nanos() as i128))
-    };
-    page.fleet.read(MESSAGE, page.now);
-    frame(&mut page);
-    let view = (0..4).find_map(|_| frame(&mut page).filter(|view| view.stands == Stands::Waiting)).expect("the message");
-    assert_eq!((view.title.as_str(), view.conversation.as_deref()), ("Which berth?", Some(CONVOY)));
-    assert_eq!(view.acts.iter().map(|act| act.verb.as_str()).collect::<Vec<_>>(), ["message.answer"]);
-    page.settle();
-    assert!(page.conversation.as_ref().is_some_and(|shown| shown.reply.is_none()), "only the message's own box is shown");
-
-    page.fleet.act(view.acts[0].index, &["The north one.".to_owned()]).expect("it is sent");
-    frame(&mut page);
-    page.fleet.converse(None, page.now);
-    frame(&mut page);
-    let call = page.server.called.pop().expect("the answer was posted");
-    let body: Json = serde_json::from_slice(call.body.as_ref().unwrap()).unwrap();
-    let outcome =
-        json!({"invocation": body["invocation"], "outcomes": [{"subject": MESSAGE, "status": "refused", "reason": "already answered"}]});
-    page.fleet.hub.calls.answered(call.number, 200, outcome.to_string().into_bytes(), page.now);
-    frame(&mut page);
-    page.fleet.read(MESSAGE, page.now);
-    let view = frame(&mut page).expect("the page shows it afresh");
-    assert_eq!((view.failed.as_str(), view.pending), ("already answered", false), "refused while the page was elsewhere");
-
-    page.fleet.converse(None, page.now);
-    page.fleet.read(MESSAGE, page.now);
-    let view = (0..4).find_map(|_| frame(&mut page).filter(|view| view.stands == Stands::Waiting)).expect("the message");
-    assert_eq!(view.failed, "", "told once, it was let go and is read anew");
 }

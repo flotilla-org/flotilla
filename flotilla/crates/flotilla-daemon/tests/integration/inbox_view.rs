@@ -163,7 +163,7 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
     assert_ne!(address, text(&first, "address"));
     done(&fleet, "message.acknowledge", &address, json!({})).await;
     let aside = fleet.rows("inbox", &format!("address == {}", json!(address))).await;
-    assert_eq!((text(&aside[0], "state"), text(&aside[0], "ended")), ("set aside", "acknowledged"), "{aside:?}");
+    assert_eq!(text(&aside[0], "state"), "set aside", "{aside:?}");
     tokio::time::sleep(Duration::from_secs(60 * 60)).await;
     reaches(address.clone(), "set aside").await;
     assert!(fleet.rows("inbox", WAITING).await.is_empty(), "set aside, it is not told again while the crew stays stopped");
@@ -247,13 +247,11 @@ async fn a_question_waits_until_it_is_answered() {
     let shown = ["kind", "title", "from", "to", "state"].map(|field| text(&asked, field).to_owned());
     assert_eq!(shown, ["question", "Which file?", seat.as_str(), "operator", "waiting"]);
     done(&fleet, "message.acknowledge", &question, json!({})).await;
-    let received = row(&question).await;
-    assert_eq!((text(&received, "state"), &received["ended"]), ("waiting", &Value::Null), "received, it is still unanswered");
+    assert_eq!(text(&row(&question).await, "state"), "waiting", "received, it is still unanswered");
 
     let reply =
         done(&fleet, "message.answer", &question, json!({ "text": "main.rs" })).await["reply"].as_str().expect("the reply").to_owned();
-    let over = row(&question).await;
-    assert_eq!((text(&over, "state"), text(&over, "ended")), ("over", "answered"));
+    assert_eq!(text(&row(&question).await, "state"), "over");
     let answer = row(&reply).await;
     assert_eq!((text(&answer, "in_reply_to"), text(&answer, "to")), (question.as_str(), seat.as_str()), "{answer:?}");
     let exchange = format!("from == {0} && to == \"operator\" || from == \"operator\" && to == {0}", json!(seat));
@@ -300,7 +298,6 @@ async fn an_answer_is_offered_only_where_someone_reads_it() {
     resume(&fleet, &convoy).await;
     let its = format!("address == {}", stopped["address"]);
     let over = fleet.wait_row("the stop over", "inbox", &its, |row| text(row, "state") == "over").await;
-    assert_eq!(text(&over, "ended"), "withdrawn");
     assert_eq!(offered(&fleet, &over).await, ["message.acknowledge"], "withdrawn, it is no question any more: {over:?}");
 }
 

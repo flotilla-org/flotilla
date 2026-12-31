@@ -18,7 +18,6 @@ pub mod conversation;
 pub mod fleet;
 pub mod hub;
 pub mod inbox;
-pub mod message;
 mod page;
 mod settings;
 pub mod types;

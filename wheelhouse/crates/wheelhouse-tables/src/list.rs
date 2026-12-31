@@ -72,14 +72,6 @@ impl Table {
         }
     }
 
-    /// Leaves the badge `field` out of each row's first line, for a host that
-    /// says it itself.
-    pub fn omit_badge(&mut self, field: &str) {
-        if let Kind::Described(d) = &mut self.kind {
-            d.narrowed = Some(field.to_owned());
-        }
-    }
-
     /// What to say in place of rows when there are none.
     pub fn empty_message(&mut self, grid: &Grid) -> &str {
         if !self.is_empty() {

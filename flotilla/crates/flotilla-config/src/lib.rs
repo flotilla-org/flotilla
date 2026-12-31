@@ -470,7 +470,7 @@ pub struct HttpListenerConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebConfig {
-    /// Where a browser request for `GET /` is sent, and what a push's link is under. Absent means
+    /// Where a browser request for `GET /` is sent. Absent means
     /// `https://flotilla.work/<fleet>` once the fleet is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_prefix: Option<String>,

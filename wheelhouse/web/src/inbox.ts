@@ -1,5 +1,6 @@
-// The reader's inbox: its tabs and its rows, each of which opens its message.
-import type { InboxRow, InboxView, Page } from "./core/wheelhouse_wasm";
+// The reader's inbox: its tabs, its rows, and the one chosen with what can be
+// done with it.
+import type { ActField, InboxAct, InboxItem, InboxRow, InboxView, Page } from "./core/wheelhouse_wasm";
 import { button, element, place, say } from "./dom";
 
 export function createInbox(root: HTMLElement, page: Page, openSubject: (address: string) => void, acted: () => void) {
@@ -7,42 +8,123 @@ export function createInbox(root: HTMLElement, page: Page, openSubject: (address
   const status = element("p", "says");
   const list = element("ul", "messages");
   const more = element("p", "says");
-  root.replaceChildren(element("h2", "", "Inbox"), tabs, status, list, more);
+  const chosen = element("article");
+  root.replaceChildren(element("h2", "", "Inbox"), tabs, status, list, more, chosen);
 
-  const rows = new Map<string, { li: HTMLLIElement; address: string; draw(row: InboxRow): void }>();
-  let open: string | undefined;
-  const mark = (at: { li: HTMLLIElement; address: string }) => {
-    const press = at.li.firstElementChild!;
-    if (at.address === open) press.setAttribute("aria-current", "true");
-    else press.removeAttribute("aria-current");
-  };
-  function rowOf() {
+  const rows = new Map<string, { li: HTMLLIElement; draw(row: InboxRow, chosen: boolean): void }>();
+  function rowOf(key: string) {
     const li = element("li");
-    const press = button("message", "", () => openSubject(made.address));
+    const press = button("message", "", () => {
+      page.inboxChoose(key);
+      acted();
+    });
     const [title, line, time] = [element("span", "title"), element("span", "line"), element("span", "time")];
     press.append(title, line, time);
     li.append(press);
-    const made = {
+    return {
       li,
-      address: "",
-      draw(row: InboxRow) {
-        made.address = row.address;
+      draw(row: InboxRow, chosen: boolean) {
         say(title, row.title);
         say(line, row.line);
         say(time, row.time);
-        mark(made);
+        press.setAttribute("aria-pressed", String(chosen));
       },
     };
-    return made;
+  }
+
+  type Input = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+  function inputFor(field: ActField): Input {
+    if (field.kind === "text") return element("textarea");
+    if (field.kind === "choice") return element("select");
+    const input = element("input");
+    if (field.kind === "number") input.inputMode = "decimal";
+    return input;
+  }
+
+  // An act's form. What is typed in it stays, however the item changes, until
+  // the act has run.
+  function form() {
+    const at = element("form", "act");
+    const run = element("button");
+    const wrong = element("p", "error");
+    let act: InboxAct;
+    let index = 0;
+    let ran = false;
+    let inputs: { field: ActField; label: HTMLElement; input: Input }[] = [];
+    const clear = () => inputs.forEach(({ field, input }) => (input.value = field.default));
+    at.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (act.confirm && !window.confirm(act.confirm)) return;
+      const refused = page.inboxRun(index, inputs.map(({ input }) => input.value));
+      say(wrong, refused ?? "");
+      ran ||= refused === undefined;
+      acted();
+    });
+    return {
+      at,
+      written: () => ran || inputs.some(({ field, input }) => input.value !== field.default),
+      draw(now: InboxAct, at_: number, { pending, failed }: InboxItem) {
+        [act, index] = [now, at_];
+        inputs = act.fields.map((field) => {
+          const before = inputs.find((made) => made.field.name === field.name);
+          if (before && JSON.stringify(before.field) === JSON.stringify(field)) return before;
+          const [label, text, input] = [element("label"), element("span", "", field.label), inputFor(field)];
+          if (input instanceof HTMLSelectElement) {
+            const options = field.required ? field.options : ["", ...field.options];
+            input.append(...options.map((option) => new Option(option, option)));
+          }
+          input.value = before && before.input.value !== before.field.default ? before.input.value : field.default;
+          input.required = field.required;
+          label.append(text, input);
+          return { field, label, input };
+        });
+        if (ran && !pending) {
+          if (!failed) clear();
+          ran = false;
+        }
+        say(run, act.label);
+        run.disabled = pending || act.unavailable !== "";
+        run.title = act.unavailable || act.help;
+        place(at, [...inputs.map(({ label }) => label), run, wrong]);
+      },
+    };
+  }
+
+  const [title, text] = [element("h3"), element("p", "text")];
+  const outcome = element("p", "says");
+  const links = new Map<string, HTMLElement>();
+  /// Each item's forms, by verb.
+  const forms = new Map<string, Map<string, ReturnType<typeof form>>>();
+  let last: string | undefined;
+  function drawItem(item: InboxItem | undefined) {
+    if (last !== undefined && last !== item?.key) {
+      const left = [...(forms.get(last)?.values() ?? [])];
+      if (!left.some((form) => form.written())) forms.delete(last);
+      links.clear();
+    }
+    last = item?.key;
+    if (!item) return place(chosen, []);
+    const its = forms.get(item.key) ?? new Map<string, ReturnType<typeof form>>();
+    forms.set(item.key, its);
+    say(title, item.title);
+    say(text, item.text);
+    say(outcome, item.pending ? "Running…" : item.failed ? `Failed: ${item.failed}` : "");
+    const about = [...new Set(item.about)].map((address) => {
+      const link = links.get(address) ?? button("link", address, () => openSubject(address));
+      links.set(address, link);
+      return link;
+    });
+    const acts = item.acts.map((act, index) => {
+      const at = its.get(act.verb) ?? form();
+      its.set(act.verb, at);
+      at.draw(act, index, item);
+      return at.at;
+    });
+    place(chosen, [title, text, ...about, ...acts, outcome]);
   }
 
   const tabbed: HTMLElement[] = [];
-  /// Marks the message the page shows.
-  const opened = (address: string | undefined) => {
-    open = address;
-    rows.forEach(mark);
-  };
-  const draw = (view: InboxView) => {
+  return (view: InboxView) => {
     view.tabs.forEach((label, index) => {
       const tab = (tabbed[index] ??= button("", "", () => {
         page.inboxTab(index);
@@ -59,12 +141,12 @@ export function createInbox(root: HTMLElement, page: Page, openSubject: (address
     place(
       list,
       view.rows.map((row) => {
-        const at = rows.get(row.key) ?? rowOf();
+        const at = rows.get(row.key) ?? rowOf(row.key);
         rows.set(row.key, at);
-        at.draw(row);
+        at.draw(row, view.item?.key === row.key);
         return at.li;
       }),
     );
+    drawItem(view.item);
   };
-  return { draw, opened };
 }

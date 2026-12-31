@@ -8,8 +8,8 @@ use hegel::TestCase;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, ErrorCode};
 
 use crate::fixtures::{
-    convoy, kind_tables, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Promise,
-    Referral, Resource, Service, TerminalSession, Ticket, Vessel,
+    convoy, kind_tables, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral,
+    Resource, Service, TerminalSession, Ticket, Vessel,
 };
 
 /// A stored value of the column's type that satisfies its own column constraint and foreign key,
@@ -83,7 +83,6 @@ fn insert_all(write: &mut Write<'_>, tc: &TestCase) {
     insert_covering::<Resource<AgentSession>>(write, tc);
     insert_covering::<Resource<Person>>(write, tc);
     insert_covering::<Resource<Service>>(write, tc);
-    insert_covering::<Resource<Promise>>(write, tc);
     insert_covering::<Resource<AwaitingReply>>(write, tc);
     insert_covering::<Resource<Convoy>>(write, tc);
     insert_covering::<TerminalSession>(write, tc);
@@ -135,11 +134,6 @@ fn raw_writes_breaking_a_variant_rule_are_refused_service(tc: TestCase) {
 }
 
 #[hegel::test]
-fn raw_writes_breaking_a_variant_rule_are_refused_promise(tc: TestCase) {
-    raw_writes_are_refused::<Resource<Promise>>(&tc);
-}
-
-#[hegel::test]
 fn raw_writes_breaking_a_variant_rule_are_refused_awaiting_reply(tc: TestCase) {
     raw_writes_are_refused::<Resource<AwaitingReply>>(&tc);
 }
@@ -183,8 +177,8 @@ fn convoy_with(edit: impl FnOnce(&mut ConvoySpec)) -> Resource<Convoy> {
 }
 
 // Behaviour (#5633): a rule over several of a convoy's columns is kept by the engine, which refuses
-// the record, and by its table's CHECK, which refuses the raw write: its workflow and
-// admission come together, it was admitted or wants something, and counted failures say when the last was.
+// the record, and by its table's CHECK, which refuses the raw write: its workflow, admission and
+// kinds come together, it was admitted or wants something, and counted failures say when the last was.
 #[test]
 fn a_rule_over_several_columns_is_kept() {
     let mut engine = Store::in_memory("here", registry()).expect("store");
@@ -204,7 +198,7 @@ fn a_rule_over_several_columns_is_kept() {
     write.insert("c", &convoy::sample(), &origin()).expect("insert");
     write.commit().expect("commit");
     let conn = kind_tables(&tables);
-    for set in ["workflow_ref = NULL", "workflow_ref = NULL, admission = NULL", "failures = 1"] {
+    for set in ["workflow_ref = NULL", "workflow_ref = NULL, admission = NULL, kinds = NULL", "failures = 1"] {
         let refused = conn.execute(&format!("UPDATE convoy SET {set}"), []).expect_err(set).to_string();
         assert!(refused.starts_with("CHECK constraint failed"), "{set}: {refused}");
     }
@@ -219,7 +213,6 @@ fn every_registered_kind_is_checked() {
         Resource::<AgentSession>::CODE,
         Resource::<Person>::CODE,
         Resource::<Service>::CODE,
-        Resource::<Promise>::CODE,
         Resource::<AwaitingReply>::CODE,
         Resource::<Convoy>::CODE,
         TerminalSession::CODE,
@@ -301,7 +294,6 @@ fn record_stamps_are_never_null(tc: TestCase) {
         }
     }
     // Every engine kind's history is its log entries; the records are the dossier's deliverables
-    // and evidence, the convoy's subject links, branches, seats, promises and submissions, and a
-    // promise's tries and answers.
-    assert_eq!(checked, 9);
+    // and evidence, and the convoy's subject links, branches, seats, promises and submissions.
+    assert_eq!(checked, 7);
 }

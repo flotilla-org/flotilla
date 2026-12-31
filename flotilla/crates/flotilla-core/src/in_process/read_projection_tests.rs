@@ -166,8 +166,7 @@ mod tests {
                     now,
                 )
                 .await
-                .expect("stalls")
-                .response();
+                .expect("stalls");
                 let obligations_per_convoy = if unrecognized { 1 } else { roles };
                 assert_eq!(response.rows.len(), count * obligations_per_convoy);
                 assert_eq!(response.full, full);
@@ -268,8 +267,7 @@ mod tests {
             flotilla_resources::clock::now(),
         )
         .await
-        .expect("stalls")
-        .response();
+        .expect("stalls");
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         let row = response.rows.iter().find(|row| row.role == "coder").expect("the coder stays listed");
         assert_eq!(row.rung, None);
@@ -318,8 +316,7 @@ mod tests {
             flotilla_resources::clock::now(),
         )
         .await
-        .expect("stalls")
-        .response();
+        .expect("stalls");
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         for (role, report) in [("coder", "rate limit"), ("reviewer", "needs a review")] {
             let row = response.rows.iter().find(|row| row.role == role).expect("the seat is listed");
@@ -391,8 +388,7 @@ mod tests {
                 flotilla_resources::clock::now(),
             )
             .await
-            .expect("stalls at home-a")
-            .response(),
+            .expect("stalls at home-a"),
         );
         let there = row_at(
             ReadProjections::crew_stalls(
@@ -404,8 +400,7 @@ mod tests {
                 flotilla_resources::clock::now(),
             )
             .await
-            .expect("stalls at home-b")
-            .response(),
+            .expect("stalls at home-b"),
         );
         assert_eq!((there.convoy.as_str(), there.vessel.as_deref(), there.role.as_str()), (launch.as_str(), Some("work"), "coder"));
         assert_eq!(there.evidence.as_deref(), Some("needs scope"));
@@ -413,8 +408,7 @@ mod tests {
         assert_eq!(there.cause_group, here.cause_group, "the same stall groups alike at either home");
         // What the judge holds of its ladder stays at the launch's home.
         assert_eq!((there.rung, there.age_seconds), (None, None));
-        assert_eq!(there.supervisor_absence_reason, None, "whether it has a supervisor is its home's to say");
-        assert_eq!((here.not_known_here, there.not_known_here.as_deref()), (None, Some("its home was not asked")));
+        assert_eq!(there.supervisor_absence_reason.as_deref(), Some("no current stall condition recorded for this obligation"));
     }
 
     // Behaviour (#3587 ruling 6353447431): until the operator has an inbox at a home (#3457), a stall
@@ -460,8 +454,7 @@ mod tests {
             flotilla_resources::clock::now(),
         )
         .await
-        .expect("stalls")
-        .response();
+        .expect("stalls");
         assert_eq!(response.rows.len(), 1, "{:?}", response.rows);
         assert_eq!((response.rows[0].vessel.as_deref(), response.rows[0].role.as_str()), (Some("work"), "coder"));
         assert_eq!(response.rows[0].rung, Some(flotilla_resources::StallRung::Operator));

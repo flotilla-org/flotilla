@@ -18,10 +18,6 @@ Kind tables only; the shared tables are in `message.sql`.
 | `convoy_retired_duties` | state data | 2 | – | – | – |
 | `message` | root | 25 | 6: `expectation` 2, `reason` 4 | `message_references` (child) | `by_inbox` (inbox, state, admitted_seq), `delivered_by_inbox` (inbox, delivered_at), `settled_by_inbox` (inbox, state_since), `deadline` (deadline), `by_reply` (in_reply_to), `by_supersedes` (supersedes) |
 | `message_references` | child | 5 | – | – | – |
-| `promise` | root | 8 | – | `promise_conditions` (child), `promise_tries` (records) | `by_label` (convoy, label), `by_owner` (owner) |
-| `promise_conditions` | child | 7 | – | – | – |
-| `promise_tries` | records | 6 | – | `promise_tries_answers` (records) | `by_address` (address) |
-| `promise_tries_answers` | records | 7 | 2: `answer` 2 | – | – |
 | `person` | root | 4 | – | – | – |
 | `service` | root | 4 | – | – | – |
 
@@ -79,12 +75,3 @@ Interned column domains:
 | `message` | `reason_by` | `ad` |
 | `message` | `reason_authority` | `ad` |
 | `message_references` | `address` | `ad` |
-| `promise` | `label` | `pl` |
-| `promise` | `owner` | `ad` |
-| `promise` | `asked_by` | `ad` |
-| `promise_conditions` | `name` | `cn` |
-| `promise_conditions` | `waits_on` | `ad` |
-| `promise_conditions` | `table` | `tb` |
-| `promise_tries` | `address` | `ad` |
-| `promise_tries` | `by` | `ad` |
-| `promise_tries_answers` | `by` | `ad` |

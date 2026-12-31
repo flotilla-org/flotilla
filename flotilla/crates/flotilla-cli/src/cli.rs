@@ -930,8 +930,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         for provision in &binding.provisions {
             let _ = writeln!(
                 output,
-                "  Provisioned at {}: {} {} into {}, update {}{}",
+                "  Provisioned at {} ({}): {} {} into {}, update {}{}",
                 provision.place,
+                provision.environment_kind,
                 provision.implementation,
                 provision.mechanism,
                 provision.home,
@@ -1519,34 +1520,28 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
                 .collect();
             for row in &stalls.rows {
                 let evidence = row.evidence.as_deref().map(|evidence| format_stall_evidence(evidence, stalls.full));
-                // What an absent field says: that the stall has none, unless its home did not answer.
-                let absent = |of_the_stall: &str| if row.not_known_here.is_some() { "not known here" } else { of_the_stall }.to_owned();
                 let supervisor = row
                     .supervisor
                     .clone()
-                    .or_else(|| row.supervisor_absence_reason.as_ref().map(|reason| format!("none: {reason}")))
-                    .unwrap_or_else(|| absent("none: no supervisor recorded"));
+                    .unwrap_or_else(|| format!("none: {}", row.supervisor_absence_reason.as_deref().unwrap_or("no supervisor recorded")));
                 let supervisor = format_stall_evidence(&supervisor, stalls.full);
-                let proposed = row.proposed_disposition.map(|value| value.to_string()).unwrap_or_else(|| absent("-"));
+                let proposed = row.proposed_disposition.map(|value| value.to_string()).unwrap_or_else(|| "-".to_string());
                 let _ = writeln!(
                     output,
                     "{} / {} | {} / {} | {} | {} | {} | {} | group {} ({}) | {}",
                     row.project_display_name.as_deref().or(row.project.as_deref()).unwrap_or("-"),
                     row.convoy_display_name,
-                    row.vessel.clone().unwrap_or_else(|| absent("-")),
+                    row.vessel.as_deref().unwrap_or("-"),
                     if row.role.is_empty() { "-" } else { &row.role },
-                    row.rung.map(|rung| rung.to_string()).unwrap_or_else(|| absent("unknown")),
+                    row.rung.map(|rung| rung.to_string()).unwrap_or_else(|| "unknown".into()),
                     supervisor,
-                    row.age_seconds.map(|age| format!("{age}s")).unwrap_or_else(|| absent("unknown")),
+                    row.age_seconds.map(|age| format!("{age}s")).unwrap_or_else(|| "unknown".into()),
                     proposed,
                     groups[row.cause_group.as_str()],
                     row.shared_cause_count,
                     evidence.as_deref().unwrap_or("-")
                 );
-                if let Some(why) = &row.not_known_here {
-                    let _ = writeln!(output, "  the rest of this row is not known here: {why}");
-                }
-                if let (true, Some(raised_at)) = (stalls.full || row.not_known_here.is_some(), row.raised_at) {
+                if let (true, Some(raised_at)) = (stalls.full, row.raised_at) {
                     let _ = writeln!(output, "  operator attention raised: {}", raised_at.to_rfc3339());
                 }
                 if stalls.full && !row.artifacts.is_empty() {

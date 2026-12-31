@@ -17,8 +17,8 @@ use crate::fixtures::{
     engine::{step, NAME},
     kind_tables, message, origin, store,
     synthetic::{workflow, Deliverable, DeliverableState, Evidence, InputValue, PromiseKind, PromiseSource},
-    AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Promise, Referral, Resource, Service, TerminalSession,
-    Vessel, LOCAL,
+    AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service, TerminalSession, Vessel,
+    LOCAL,
 };
 
 fn evidence(reference: &str) -> Evidence {
@@ -303,11 +303,6 @@ fn deleting_a_resource_empties_every_table_person(tc: TestCase) {
 #[hegel::test]
 fn deleting_a_resource_empties_every_table_service(tc: TestCase) {
     delete_cascades::<Resource<Service>>(&tc);
-}
-
-#[hegel::test]
-fn deleting_a_resource_empties_every_table_promise(tc: TestCase) {
-    delete_cascades::<Resource<Promise>>(&tc);
 }
 
 #[hegel::test]

@@ -178,7 +178,7 @@ CREATE TABLE "convoy" (
       THEN "disposition" IS NULL
       AND "reason" IS NULL
       END),
-  CHECK (("admission" IS NULL) = ("workflow_ref" IS NULL)),
+  CHECK (("admission" IS NULL) = ("workflow_ref" IS NULL) AND ("admission" IS NULL) = ("kinds" IS NULL)),
   CHECK ("admission" IS NOT NULL OR "wanted" IS NOT NULL),
   CHECK ("failures" = 0 OR "last_failure_at" IS NOT NULL)
 ) STRICT;

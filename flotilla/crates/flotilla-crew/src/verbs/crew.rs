@@ -560,11 +560,11 @@ struct Stalls {
 
 #[async_trait]
 impl SubjectVerb for Stalls {
-    /// The project's stalls: a shared cause counts only the project's
+    /// The fleet's stalls, narrowed to the project's: a shared cause counts only the project's
     /// stalls, so the listing reveals nothing of another project.
     async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         let project = project(call)?;
-        let mut stalls = host.stalls(project, self.full.unwrap_or(false)).await.map_err(Failure::Refused)?;
+        let mut stalls = host.stalls(self.full.unwrap_or(false)).await.map_err(Failure::Refused)?;
         let namespace = call.caller.crew.as_ref().map(|crew| crew.namespace.as_str());
         stalls.rows.retain(|row| row.project.as_deref() == Some(project) && namespace.is_none_or(|namespace| row.namespace == namespace));
         let mut counts = BTreeMap::new();

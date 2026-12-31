@@ -3,8 +3,7 @@
 //! `daemon.toml` whose person holds that inbox. The notification's title is the conversation's:
 //! the title of the sender's convoy, else that convoy's name (#4959), else the sender's address
 //! for a sender in no convoy. Its body the Message's first lines, and its click link the
-//! Message's address under the fleet's link prefix (`web_links`). While the fleet is unnamed and
-//! no prefix is configured there is nowhere to link to, and the push goes without one.
+//! Message's address under `https://flotilla.work`, which the answer page serves.
 //!
 //! One push per Message: the addresses already pushed to a topic are kept in a state file while
 //! they wait, as the `inbox` table says, so a restart pushes nothing again. A Message that waits
@@ -38,11 +37,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
 
-use crate::{
-    token_file::TokenFile,
-    web_links::{fleet, link, link_prefix},
-};
+use crate::token_file::TokenFile;
 
+/// Where the click link points: the fleet's link handler, which routes a Message's address to the
+/// client that opens it, or to the answer page.
+pub(crate) const LINK_HOST: &str = "https://flotilla.work";
 /// How much of the Message's body the notification carries.
 const BODY_LINES: usize = 4;
 const BODY_CHARS: usize = 400;
@@ -53,9 +52,7 @@ pub(crate) struct Notification {
     pub topic: String,
     pub title: String,
     pub message: String,
-    /// None while the fleet has no link prefix.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub click: Option<String>,
+    pub click: String,
 }
 
 /// A Message waiting in a person's inbox, as a push names it.
@@ -66,6 +63,13 @@ struct Waiting {
     holder: Option<String>,
     title: String,
     body: String,
+}
+
+/// `https://flotilla.work/<address>`, each of the address's segments escaped as a path segment.
+pub(crate) fn message_link(address: &str) -> String {
+    let mut link = url::Url::parse(LINK_HOST).expect("the link host is a URL");
+    link.path_segments_mut().expect("the link host has a path").extend(address.split('/'));
+    link.into()
 }
 
 /// The first lines of a Message's body, at most [`BODY_LINES`] lines and [`BODY_CHARS`]
@@ -165,10 +169,13 @@ impl Topic {
         Ok(Self { config, person, token_file, sent_file, sent })
     }
 
-    fn notification(&self, waiting: &Waiting, prefix: Option<&str>) -> Notification {
-        let click =
-            prefix.and_then(|prefix| link(prefix, &waiting.address).inspect_err(|error| warn!(%error, "the push has no link")).ok());
-        Notification { topic: self.config.topic.clone(), title: waiting.title.clone(), message: waiting.body.clone(), click }
+    fn notification(&self, waiting: &Waiting) -> Notification {
+        Notification {
+            topic: self.config.topic.clone(),
+            title: waiting.title.clone(),
+            message: waiting.body.clone(),
+            click: message_link(&waiting.address),
+        }
     }
 
     async fn publish(&self, http: &dyn HttpClient, notification: &Notification) -> Result<(), String> {
@@ -189,7 +196,7 @@ impl Topic {
 
     /// Pushes each of this person's waiting Messages not pushed before, and forgets those that
     /// wait no more. A push that fails is left unrecorded, so the next change pushes it.
-    async fn push(&mut self, http: &dyn HttpClient, waiting: &[Waiting], prefix: Option<&str>) {
+    async fn push(&mut self, http: &dyn HttpClient, waiting: &[Waiting]) {
         let mine: Vec<&Waiting> = waiting.iter().filter(|waiting| holds(&self.person, waiting.holder.as_deref())).collect();
         let still: BTreeSet<&str> = mine.iter().map(|waiting| waiting.address.as_str()).collect();
         let before = self.sent.len();
@@ -197,7 +204,7 @@ impl Topic {
         let mut changed = self.sent.len() != before;
         let unsent: Vec<&Waiting> = mine.into_iter().filter(|waiting| !self.sent.contains(&waiting.address)).collect();
         for waiting in unsent {
-            match self.publish(http, &self.notification(waiting, prefix)).await {
+            match self.publish(http, &self.notification(waiting)).await {
                 Ok(()) => {
                     self.sent.insert(waiting.address.clone());
                     changed = true;
@@ -288,8 +295,6 @@ struct Notifier {
     primitives: Arc<MessagePrimitives>,
     namespace: String,
     http: Arc<dyn HttpClient>,
-    /// `[web] link_prefix`.
-    link_prefix: Option<String>,
     topics: Vec<Topic>,
 }
 
@@ -321,10 +326,8 @@ impl Notifier {
                 return;
             }
         };
-        let fleet = fleet(&self.daemon.resource_reads()).await;
-        let prefix = link_prefix(self.link_prefix.as_deref(), fleet.as_deref());
         for topic in &mut self.topics {
-            topic.push(&*self.http, &waiting, prefix.as_deref()).await;
+            topic.push(&*self.http, &waiting).await;
         }
     }
 }
@@ -335,7 +338,6 @@ pub(crate) fn spawn(
     namespace: String,
     configs: Vec<NtfyConfig>,
     http: Option<Arc<dyn HttpClient>>,
-    link_prefix: Option<String>,
     config_dir: &Path,
     state_dir: &Path,
 ) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
@@ -350,7 +352,6 @@ pub(crate) fn spawn(
         namespace,
         // Its own client, not discovery's: a dummy fleet makes discovery's read-only.
         http: http.unwrap_or_else(|| Arc::new(flotilla_provider_runtime::LazyHttpClient::default())),
-        link_prefix,
         topics,
     };
     Ok(Some(tokio::spawn(notifier.run())))
@@ -362,7 +363,15 @@ mod tests {
 
     use super::*;
 
-    const PREFIX: Option<&str> = Some("https://flotilla.work/lab");
+    #[test]
+    fn the_link_names_the_message_address_under_the_link_host() {
+        assert_eq!(
+            message_link("fleet:lab/role:operator/message:message-ab12"),
+            "https://flotilla.work/fleet:lab/role:operator/message:message-ab12"
+        );
+        // A segment's own reserved characters are escaped, so the address reads back whole.
+        assert_eq!(message_link("project:a b/role:x?y#z"), "https://flotilla.work/project:a%20b/role:x%3Fy%23z");
+    }
 
     #[test]
     fn the_body_is_the_first_lines() {
@@ -431,9 +440,9 @@ mod tests {
         let ntfy = Ntfy::default();
         let first = waiting("fleet:lab/role:operator/message:a", "operator");
         let others = waiting("project:p/role:owner/message:b", "alice");
-        topic(dir.path()).push(&ntfy, &[first.clone(), others.clone()], PREFIX).await;
+        topic(dir.path()).push(&ntfy, &[first.clone(), others.clone()]).await;
         let mut restarted = topic(dir.path());
-        restarted.push(&ntfy, &[first.clone(), others.clone()], PREFIX).await;
+        restarted.push(&ntfy, &[first.clone(), others.clone()]).await;
         let published = ntfy.published.lock().expect("published").clone();
         assert_eq!(
             published,
@@ -443,13 +452,13 @@ mod tests {
                     topic: "robert-attention".into(),
                     title: "project:p/convoy:c/role:coder".into(),
                     message: "Which way?".into(),
-                    click: Some("https://flotilla.work/lab/fleet:lab/role:operator/message:a".into()),
+                    click: "https://flotilla.work/fleet:lab/role:operator/message:a".into(),
                 }
             )]
         );
         // Answered, it waits no more; a replacing Message pushes once more.
         let replacing = waiting("fleet:lab/role:operator/message:c", "operator");
-        restarted.push(&ntfy, std::slice::from_ref(&replacing), PREFIX).await;
+        restarted.push(&ntfy, std::slice::from_ref(&replacing)).await;
         assert_eq!(restarted.sent, BTreeSet::from([replacing.address.clone()]));
         assert_eq!(ntfy.published.lock().expect("published").len(), 2);
     }
@@ -462,21 +471,10 @@ mod tests {
         let mut topic = topic(dir.path());
         let first = waiting("fleet:lab/role:operator/message:a", "robert");
         ntfy.down.store(true, std::sync::atomic::Ordering::SeqCst);
-        topic.push(&ntfy, std::slice::from_ref(&first), PREFIX).await;
+        topic.push(&ntfy, std::slice::from_ref(&first)).await;
         assert!(topic.sent.is_empty(), "a refused push is not recorded");
         ntfy.down.store(false, std::sync::atomic::Ordering::SeqCst);
-        topic.push(&ntfy, std::slice::from_ref(&first), PREFIX).await;
+        topic.push(&ntfy, std::slice::from_ref(&first)).await;
         assert_eq!(ntfy.published.lock().expect("published").len(), 1);
-    }
-
-    // With no prefix to link under, the person still hears of the Message.
-    #[tokio::test]
-    async fn an_unnamed_fleets_push_has_no_link() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let ntfy = Ntfy::default();
-        topic(dir.path()).push(&ntfy, &[waiting("message:a", "robert")], None).await;
-        let published = ntfy.published.lock().expect("published");
-        assert_eq!((published.len(), &published[0].1.click), (1, &None));
-        assert!(serde_json::to_value(&published[0].1).expect("JSON").get("click").is_none());
     }
 }

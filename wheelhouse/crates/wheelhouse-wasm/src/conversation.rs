@@ -142,9 +142,6 @@ struct Left {
 pub struct Conversation {
     /// The convoy or session the user opened.
     address: String,
-    /// The one in the convoy it is to be, as `role:<name>`; whoever is newest
-    /// without.
-    role: Option<String>,
     /// The seat shown of a convoy: a relaunch in it takes over.
     seat: Option<String>,
     crew: Option<Crew>,
@@ -168,7 +165,6 @@ impl Conversation {
     pub fn open(address: &str, streams: u64, seed: u64) -> Conversation {
         Conversation {
             address: address.to_owned(),
-            role: None,
             seat: None,
             crew: None,
             title: String::new(),
@@ -181,18 +177,6 @@ impl Conversation {
             backoff: Backoff::default(),
             random: seed,
         }
-    }
-
-    /// This one, with `role` of its crew and no other.
-    pub fn of(mut self, role: Option<String>) -> Conversation {
-        self.role = role;
-        self
-    }
-
-    /// The one of `crew` to show first.
-    fn first(&self, crew: &Crew) -> Option<Member> {
-        let Some(role) = &self.role else { return crew.newest.clone() };
-        crew.sessions.iter().find(|member| member.seat().rsplit('/').next() == Some(role)).cloned()
     }
 
     /// This one, opened from `last`: what that had read of the same crew
@@ -257,10 +241,10 @@ impl Conversation {
         self.unlisted = known && crew.is_none();
         // Until every table has come the newest may be yet to.
         let shown = match &crew {
-            Some(Crew { session: Some(session), .. }) => Some(session.clone()),
+            Some(Crew { session: Some(session), .. }) => Some(session),
             Some(crew) if self.known || self.seat.is_some() => {
                 let kept = crew.sessions.iter().find(|member| Some(member.seat()) == self.seat.as_deref());
-                kept.cloned().or_else(|| self.first(crew))
+                kept.or(crew.newest.as_ref())
             }
             _ => None,
         };
@@ -268,10 +252,10 @@ impl Conversation {
         // saved of them is still served.
         let unlisted = self.unlisted.then(|| match &self.stream {
             Some(stream) => Some(Member { running: false, ..stream.session.clone() }),
-            None => Member::unlisted(&self.address).or_else(|| self.first(self.left.crew.as_ref()?)),
+            None => Member::unlisted(&self.address).or_else(|| self.left.crew.as_ref()?.newest.clone()),
         });
         let unlisted = unlisted.flatten();
-        if let Some(shown) = shown.or(unlisted) {
+        if let Some(shown) = shown.or(unlisted.as_ref()) {
             if self.seat.as_deref() != Some(shown.seat()) {
                 self.seat = Some(shown.seat().to_owned());
             }
@@ -280,9 +264,9 @@ impl Conversation {
                     if shown.running && !stream.session.running && matches!(stream.phase, Phase::Refused | Phase::Done | Phase::CutShort) {
                         stream.phase = Phase::Waiting(now);
                     }
-                    stream.session = shown;
+                    stream.session = shown.clone();
                 }
-                _ => self.stream = Some(Stream { session: shown, phase: Phase::Waiting(now), failures: 0, lost: None }),
+                _ => self.stream = Some(Stream { session: shown.clone(), phase: Phase::Waiting(now), failures: 0, lost: None }),
             }
         }
         if let Some(crew) = &crew {
@@ -435,7 +419,6 @@ impl Conversation {
             let says = |follows, says: &str| (follows, says.to_owned());
             return match (&self.crew, &self.reading) {
                 _ if !self.known => says(Follows::Connecting, "Connecting…"),
-                (Some(_), _) if self.role.is_some() => says(Follows::Nobody, "Who sent this has no conversation here."),
                 (Some(_), _) => says(Follows::Nobody, "Nobody has worked on this yet."),
                 (None, Reading::Next(_) | Reading::Asked(_)) => says(Follows::Connecting, "Looking for this crew…"),
                 (None, Reading::Read) if self.came_to().is_some() => {

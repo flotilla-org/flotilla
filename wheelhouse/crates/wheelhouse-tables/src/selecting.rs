@@ -6,7 +6,6 @@ use std::fmt::Write;
 use binnacle_core::{Axis, Grid, Key, Located, ParamValue};
 use binnacle_memory::PumpSource;
 
-use crate::subjects::compared;
 use crate::{Kind, Table};
 
 /// A row as an item of a selection.
@@ -135,21 +134,6 @@ impl Table {
     /// The selected item's row.
     pub fn selected_row(&self) -> Option<Key> {
         self.selecting.row
-    }
-
-    /// The selected row's value in `field`; none where it is empty, or no such
-    /// field is served.
-    pub fn selected_field(&self, field: &str) -> Option<String> {
-        let (Some(row), Kind::Described(d)) = (self.selecting.row, &self.kind) else { return None };
-        compared(d.source.cell(row, d.source.column_key(field)?)?)
-    }
-
-    /// The address of row `row`'s subject, if it has one.
-    pub fn address(&self, row: Key) -> Option<&str> {
-        match &self.kind {
-            Kind::Described(d) => d.source.row_subject(row),
-            _ => None,
-        }
     }
 
     /// Runs `verb` on the selected item with `values`: whether its server

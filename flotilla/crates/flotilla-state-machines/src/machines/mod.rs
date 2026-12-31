@@ -8,6 +8,5 @@ pub mod convoy;
 pub mod lifecycle;
 pub mod message;
 pub mod person;
-pub mod promise;
 pub mod service;
 pub mod vessel;

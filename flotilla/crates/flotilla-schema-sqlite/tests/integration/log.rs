@@ -9,8 +9,8 @@ use flotilla_state_machines::machines::message::MessageSpec;
 use crate::fixtures::{
     addr, agent_session, carry, carry_changes, message as messages, origin, registry, restarted, store,
     synthetic::{workflow, InputValue},
-    AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Promise, Referral, Resource, Service, TerminalSession,
-    Ticket, Vessel, LOCAL,
+    AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service, TerminalSession, Ticket,
+    Vessel, LOCAL,
 };
 
 const REPLICA: &str = "replica";
@@ -99,7 +99,6 @@ fn slots() -> Vec<(KindCode, String)> {
         Resource::<AgentSession>::CODE,
         Resource::<Person>::CODE,
         Resource::<Service>::CODE,
-        Resource::<Promise>::CODE,
         Resource::<AwaitingReply>::CODE,
         Resource::<Convoy>::CODE,
         TerminalSession::CODE,
@@ -161,7 +160,6 @@ fn written(tc: &TestCase) -> (Store, u64) {
             Resource::<AgentSession>::CODE => step::<Resource<AgentSession>>(tc, &mut write, live, name, last),
             Resource::<Person>::CODE => step::<Resource<Person>>(tc, &mut write, live, name, last),
             Resource::<Service>::CODE => step::<Resource<Service>>(tc, &mut write, live, name, last),
-            Resource::<Promise>::CODE => step::<Resource<Promise>>(tc, &mut write, live, name, last),
             Resource::<AwaitingReply>::CODE => step::<Resource<AwaitingReply>>(tc, &mut write, live, name, last),
             Resource::<Convoy>::CODE => step::<Resource<Convoy>>(tc, &mut write, live, name, last),
             Ticket::CODE => step::<Ticket>(tc, &mut write, live, name, last),
@@ -433,11 +431,6 @@ fn a_snapshot_plus_its_tail_is_the_newest_snapshot_person(tc: TestCase) {
 #[hegel::test]
 fn a_snapshot_plus_its_tail_is_the_newest_snapshot_service(tc: TestCase) {
     snapshot_plus_tail::<Resource<Service>>(&tc);
-}
-
-#[hegel::test]
-fn a_snapshot_plus_its_tail_is_the_newest_snapshot_promise(tc: TestCase) {
-    snapshot_plus_tail::<Resource<Promise>>(&tc);
 }
 
 #[hegel::test]

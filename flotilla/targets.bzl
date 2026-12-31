@@ -20,7 +20,7 @@ _QUINT_TOOLS = {
 _QUINT_STORED = ["large_copy"]
 _QUINT_PLATFORM = ["prelude//os:linux", "prelude//cpu:x86_64"]
 
-# check.sh lists eleven scenarios: two or three to a shard.
+# check.sh lists eight scenarios: two to a shard.
 _QUINT_SCENARIO_SHARDS = 4
 
 def _quint_targets():

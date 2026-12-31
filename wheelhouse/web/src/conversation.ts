@@ -4,7 +4,7 @@
 import { ConversationWidget } from "@flotilla-org/fearnought/component";
 import * as core from "./core/wheelhouse_wasm";
 import type { ConversationView, CrewMember, Follow, Page, ReplyBox } from "./core/wheelhouse_wasm";
-import { button, element, place, say, sendsOnEnter } from "./dom";
+import { button, element, place, say } from "./dom";
 import { Refused, type Streams } from "./streams";
 
 const UNLOADED = "Earlier messages couldn't be loaded";
@@ -131,7 +131,11 @@ export function createConversation(root: HTMLElement, page: Page, streams: Strea
     if (inbox !== undefined) drafts.set(inbox, { text: words.value, sent: false });
     say(note, "");
   });
-  sendsOnEnter(words, send);
+  words.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    form.requestSubmit();
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const draft = drafts.get(inbox ?? "");

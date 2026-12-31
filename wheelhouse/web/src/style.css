@@ -185,10 +185,9 @@ body {
   border-radius: 6px;
 }
 .table {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   min-width: 0;
-  min-height: 0;
   border-inline: 1px solid var(--line);
 }
 .live [hidden] {
@@ -209,7 +208,7 @@ body {
   display: none;
 }
 .table > :is(.grid, .conversation) {
-  flex: 1 1 0;
+  grid-row: 2;
 }
 .grid {
   position: relative;
@@ -225,7 +224,7 @@ body {
 }
 /* What is shown is as it was when the connection was lost. */
 .live[data-reading="behind"] .grid,
-.live:is([data-reading="old"], [data-reading="signed-out"]) :is(.grid, .messages, .letter) {
+.live:is([data-reading="old"], [data-reading="signed-out"]) :is(.grid, .messages) {
   opacity: 0.6;
 }
 .inbox {
@@ -249,191 +248,37 @@ body {
   display: flex;
   gap: 12px;
 }
-[aria-pressed="true"],
-.message[aria-current] {
+[aria-pressed="true"] {
   font-weight: 600;
 }
 .link {
   display: block;
   text-decoration: underline;
 }
-
-/* One message: what it says, over the conversation it belongs to, over what can
-   be done with it. The first and the last scroll before the conversation goes. */
-.table > :is(.letter, .answer) {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 50rem;
-  margin: 0 auto;
-  padding: 10px 24px 14px;
-  overflow: auto;
-  overflow-wrap: anywhere;
-}
-.letter {
-  flex: none;
-  max-height: 40%;
-}
-.answer {
-  flex: none;
-  max-height: 60%;
-}
-.letter > p {
-  margin: 4px 0;
-}
-/* Drawn as a conversation draws what is said in it. */
-.letter .text {
-  margin: 6px 0;
-  font-size: 14px;
-  line-height: 1.55;
-}
-.text :is(p, ul, ol, pre, blockquote, table) {
-  margin: 0 0 0.8em;
-}
-.text > :last-child {
-  margin-bottom: 0;
-}
-.text :is(h1, h2, h3, h4, h5, h6) {
-  margin: 0.6em 0 0.4em;
-  font-size: 1em;
-  font-weight: 650;
-  text-transform: none;
-  letter-spacing: 0;
-  color: inherit;
-}
-.text ul {
-  padding-left: 1.6em;
-  list-style: disc;
-}
-.text ol {
-  padding-left: 1.6em;
-}
-.text :is(code, pre) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: light-dark(#f1efea, #262422);
-  border-radius: 4px;
-}
-.text code {
-  padding: 0.1em 0.3em;
-  font-size: 0.88em;
-}
-.text pre {
-  padding: 0.7em 0.9em;
-  font-size: 0.84em;
-  overflow-x: auto;
-}
-.text pre code {
-  padding: 0;
-  font-size: inherit;
-}
-.text blockquote {
-  padding-left: 1em;
-  border-left: 3px solid var(--line);
-}
-.text table {
-  display: block;
-  overflow-x: auto;
-  border-collapse: collapse;
-}
-.text :is(th, td) {
-  padding: 0.4em 0.8em;
-  text-align: start;
-  border-bottom: 1px solid var(--line);
-}
-.stands {
-  font-weight: 600;
-}
-.letter:is([data-stands="waiting"], [data-stands="unknown"]) .stands {
-  color: var(--attention);
-}
-.links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-}
-.table > .letter:not([hidden]) ~ .conversation {
-  border-block: 1px solid var(--line);
-}
-.acts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  gap: 8px;
+.text {
+  white-space: pre-wrap;
 }
 .act {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px 8px;
-  flex: 1 1 100%;
-  min-width: 0;
-}
-.act.bare {
-  flex: none;
-  grid-template-columns: auto;
-}
-.act.bare button {
-  grid-column: 1;
+  gap: 4px;
+  margin-top: 8px;
 }
 .act label {
-  grid-column: 1;
   display: grid;
-  gap: 2px;
 }
-.act label > span {
-  color: var(--muted);
-}
-.act :is(input, textarea, select) {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
+.act input,
+.act textarea,
+.act select {
   font: inherit;
-  font-size: 14px;
-  color: inherit;
-  background: light-dark(#f1efea, #262422);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-.act textarea {
-  field-sizing: content;
-  max-height: 30vh;
-  resize: none;
 }
 .act button {
-  grid-column: 2;
-  align-self: end;
-  min-height: 36px;
-  padding: 0 14px;
+  justify-self: start;
+  padding: 2px 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
 }
 .act button:disabled {
   color: var(--muted);
   cursor: default;
-}
-.act .error {
-  grid-column: 1 / -1;
-  margin: 0;
-}
-.act .error:empty {
-  display: none;
-}
-.answer details {
-  margin-top: 8px;
-}
-.answer summary {
-  color: var(--muted);
-  cursor: pointer;
-}
-.outcome {
-  display: block;
-  margin-top: 6px;
-  color: var(--muted);
-}
-.outcome:empty {
-  display: none;
-}
-.outcome.error {
-  color: var(--attention);
 }
 
 /* A crew's conversation, its reply box as wide as the text above it. */
@@ -566,112 +411,4 @@ body {
 }
 .note:empty {
   display: none;
-}
-
-/* A phone shows one thing at a time, with the ways back above it. `phone.ts`
-   says the same width. */
-.ways {
-  display: none;
-}
-@media (max-width: 700px) {
-  .live #root {
-    position: fixed;
-    top: var(--seen-top, 0);
-    left: 0;
-    width: 100%;
-    height: var(--seen, 100dvh);
-    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
-  }
-  .live {
-    font-size: 15px;
-  }
-  .live :is(.side, .table, .inbox) {
-    grid-row: 2;
-  }
-  .ways {
-    display: flex;
-    border-bottom: 1px solid var(--line);
-  }
-  .ways button {
-    flex: 1;
-    min-height: 44px;
-    text-align: center;
-    color: var(--muted);
-  }
-  .ways [aria-current] {
-    color: inherit;
-    font-weight: 600;
-  }
-  .live:not([data-shows="fleet"]) .side,
-  .live:not([data-shows="inbox"]) .inbox,
-  .live:not([data-shows="open"]) .table {
-    display: none;
-  }
-  .table {
-    border-inline: 0;
-    container-type: size;
-  }
-  .live .sidebar {
-    max-width: none;
-  }
-  .live .row {
-    min-height: 44px;
-  }
-  .live .row > :is(.label, .caret),
-  .level-menu .more,
-  .level-menu menu button,
-  .tabs button,
-  .links button,
-  .message,
-  .answer summary,
-  .crew button,
-  .again,
-  .send,
-  .act button,
-  .side select {
-    min-height: 44px;
-  }
-  .live .row > .caret,
-  .level-menu .more,
-  .tabs button,
-  .crew button {
-    min-width: 44px;
-  }
-  .answer summary {
-    align-content: center;
-  }
-  /* Under 16px, iOS zooms into a box that is written in. */
-  .live :is(input, textarea, select) {
-    min-height: 44px;
-    font-size: 16px;
-  }
-  .table > :is(.letter, .answer),
-  .conversation > :is(header, .unloaded, .follows, .reply) {
-    padding-inline: 16px;
-  }
-  .conversation {
-    --fearnought-inset: 16px;
-  }
-  /* While the answer is written, only the question, its box and what sends it. */
-  .live:has(.answer > .acts > .act :is(input, textarea, select):focus) {
-    :is(.ways, .links, .answer details, .act.bare) {
-      display: none;
-    }
-    .letter {
-      flex: 1 1 0;
-      max-height: none;
-    }
-    .conversation {
-      flex: 0 0 0;
-      overflow: hidden;
-      border: 0;
-    }
-  }
-  @container (max-height: 380px) {
-    .letter:not([hidden]) ~ .conversation {
-      flex: 0 0 0;
-      overflow: hidden;
-      border: 0;
-    }
-  }
 }

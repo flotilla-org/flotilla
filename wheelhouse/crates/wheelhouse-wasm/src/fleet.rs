@@ -19,7 +19,6 @@ use wheelhouse_tables::{inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, R
 use crate::conversation::{Conversation, ConversationView, Follow, Unread};
 use crate::hub::{Hub, Reader};
 use crate::inbox::{Inbox, InboxView};
-use crate::message::{self, MessageView};
 
 /// The Content Provider the sidebar's facts come from.
 pub const PROVIDER: &str = "flotilla";
@@ -34,8 +33,6 @@ const ROWS: Reader = 2;
 /// What asks why the surface won't open, in slot 0.
 const WHY: Reader = 3;
 const REPLIES: Reader = 4;
-/// The first of the messages opened, each of which reads for itself.
-const MESSAGES: Reader = 5;
 /// The statuses by which flotillad says it doesn't know who asks.
 const UNKNOWN: [u16; 2] = [401, 403];
 
@@ -92,11 +89,6 @@ pub struct Fleet {
     /// The subject the page shows, and the one the sidebar has as open.
     shown: Option<EntityRef>,
     marked: Option<EntityRef>,
-    /// The message the page shows, last, and those it left with an act on its
-    /// way.
-    messages: Vec<message::Message>,
-    /// The page shows the last of them.
-    reading: bool,
     conversation: Option<Conversation>,
     /// The view of it last given.
     conversed: Option<ConversationView>,
@@ -135,8 +127,6 @@ impl Fleet {
             rows: None,
             shown: None,
             marked: None,
-            messages: Vec::new(),
-            reading: false,
             conversation: None,
             conversed: None,
             stale: false,
@@ -255,92 +245,14 @@ impl Fleet {
         view
     }
 
-    /// The inbox, for the user to act on.
+    /// The inbox, for the user to act on; each act goes with the next frame.
     pub fn inbox_mut(&mut self) -> Option<&mut Inbox> {
         self.inbox.as_mut()
     }
 
-    /// The page shows the message at `address`, and with it the conversation it
-    /// belongs to once its row says whose that is.
-    pub fn read(&mut self, address: &str, now: Duration) {
-        self.converse(None, now);
-        let message = match self.messages.iter().position(|message| message.address == address) {
-            Some(at) => {
-                let mut message = self.messages.remove(at);
-                message.forget();
-                message
-            }
-            None => {
-                let free = (MESSAGES..Reader::MAX).find(|reader| self.messages.iter().all(|message| message.reader != *reader));
-                message::Message::new(address, free.unwrap_or(Reader::MAX))
-            }
-        };
-        self.messages.push(message);
-        self.reading = true;
-    }
-
-    /// The message shown at `now`, at `date`, where it reads otherwise than it
-    /// did.
-    pub fn message(&mut self, now: Duration, date: Timestamp) -> Option<MessageView> {
-        let last = self.messages.len().wrapping_sub(1);
-        let mut shown = None;
-        for (at, message) in self.messages.iter_mut().enumerate() {
-            if message.table().is_none() {
-                if let Some(link) = self.provider.link(&inbox::message_link(&message.address)) {
-                    message.open(&link, self.utc_offset, self.random);
-                }
-            }
-            let reader = message.reader;
-            if message.table().is_some_and(|table| self.hub.give(reader, table, now)) {
-                message.touch();
-            }
-            let open = self.reading && at == last;
-            let view = message.frame(now, date, open);
-            if let Some(table) = message.table() {
-                self.hub.send(reader, table, now);
-            }
-            if open {
-                shown = view;
-            }
-        }
-        self.drop_messages(now);
-        if self.reading && self.conversation.is_none() {
-            if let Some((address, role)) = self.messages.last().and_then(message::Message::asker) {
-                self.show(Some(&address));
-                self.conversation = Some(Conversation::open(&address, self.streams, self.seed).of(role));
-                (self.conversed, self.stale) = (None, true);
-            }
-        }
-        shown
-    }
-
-    /// Lets go of the messages the page has left, but for those with an act on
-    /// its way, or that failed unseen.
-    fn drop_messages(&mut self, now: Duration) {
-        let kept = usize::from(self.reading);
-        let mut at = 0;
-        while at + kept < self.messages.len() {
-            if self.messages[at].busy() {
-                at += 1;
-                continue;
-            }
-            let mut message = self.messages.remove(at);
-            for slot in message.table().map(|table| table.slots()).unwrap_or_default() {
-                self.hub.ask(message.reader, slot, Ask::Close, now);
-            }
-        }
-    }
-
-    /// Runs act `act` of the message shown, with a text for each of its fields.
-    pub fn act(&mut self, act: usize, given: &[String]) -> Result<(), String> {
-        self.messages.last_mut().filter(|_| self.reading).ok_or("no message is open")?.run(act, given)
-    }
-
     /// The page shows the conversation of the convoy or session at `address`,
-    /// or none, and no message.
-    pub fn converse(&mut self, address: Option<&str>, now: Duration) {
-        self.reading = false;
-        self.drop_messages(now);
+    /// or none.
+    pub fn converse(&mut self, address: Option<&str>) {
         self.conversed = None;
         self.stale = true;
         let last = self.conversation.take();
@@ -359,8 +271,7 @@ impl Fleet {
         self.look_up(now);
         if let Some(conversation) = &mut self.conversation {
             if std::mem::take(&mut self.stale) {
-                // A message's own box is the only one beside it.
-                let inbox = conversation.inbox().filter(|_| !self.reading);
+                let inbox = conversation.inbox();
                 inbox.into_iter().for_each(|inbox| self.replies.open(inbox));
                 let reply = inbox.and_then(|inbox| self.replies.reply(inbox));
                 view = Some(conversation.view(reply)).filter(|view| self.conversed.as_ref() != Some(view));

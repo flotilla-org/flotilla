@@ -7,5 +7,4 @@ mod kinds;
 mod lifecycle;
 mod message;
 mod placement;
-mod promise;
 mod stored;

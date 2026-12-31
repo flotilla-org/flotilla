@@ -88,8 +88,8 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         terminal_session::TerminalSession,
     };
     use flotilla_state_machines::machines::{
-        agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person, promise::Promise,
-        service::Service, vessel::Vessel,
+        agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person, service::Service,
+        vessel::Vessel,
     };
     ArchiveKinds::new()
         .with::<Message>()
@@ -120,8 +120,6 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         .with::<Person>()
         // A service's record ends when the service retires.
         .with::<Service>()
-        // A promise ends when it is kept or dropped. Only its home archives it, and this build homes none.
-        .with::<Promise>()
 }
 
 /// What one pass did.

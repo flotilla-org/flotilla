@@ -17,8 +17,8 @@ use rusqlite::Connection;
 
 pub(crate) use crate::fixtures::states::{apply_all, changes_of, entries_of, Documents};
 use crate::fixtures::{
-    addr, message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Promise,
-    Referral, Resource, Service, TerminalSession, Ticket, Vessel, LOCAL,
+    addr, message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral,
+    Resource, Service, TerminalSession, Ticket, Vessel, LOCAL,
 };
 
 /// The backends, each empty, for `kinds`.
@@ -71,7 +71,6 @@ pub(crate) fn codes() -> Vec<KindCode> {
         Resource::<AgentSession>::CODE,
         Resource::<Person>::CODE,
         Resource::<Service>::CODE,
-        Resource::<Promise>::CODE,
         Resource::<AwaitingReply>::CODE,
         Resource::<Convoy>::CODE,
         TerminalSession::CODE,
@@ -116,7 +115,6 @@ fn write_run(tc: &TestCase, most: usize, mut committed: Option<&mut dyn FnMut(&m
             Resource::<AgentSession>::CODE => step::<Resource<AgentSession>>(tc, &mut write, live, gone, name),
             Resource::<Person>::CODE => step::<Resource<Person>>(tc, &mut write, live, gone, name),
             Resource::<Service>::CODE => step::<Resource<Service>>(tc, &mut write, live, gone, name),
-            Resource::<Promise>::CODE => step::<Resource<Promise>>(tc, &mut write, live, gone, name),
             Resource::<AwaitingReply>::CODE => step::<Resource<AwaitingReply>>(tc, &mut write, live, gone, name),
             Resource::<Convoy>::CODE => step::<Resource<Convoy>>(tc, &mut write, live, gone, name),
             Ticket::CODE => step::<Ticket>(tc, &mut write, live, gone, name),

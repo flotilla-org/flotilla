@@ -122,8 +122,8 @@ impl ConvoyCommands for RoutedCommands {
         without_logins(&projections.read.every_convoy(&projections.namespace).await?)
     }
 
-    async fn stalls(&self, project: &str, full: bool) -> Result<CrewStallsResponse, String> {
-        self.router.crew_stalls(Some(project), full).await
+    async fn stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
+        self.daemon.projections_actions().await.crew_stalls(full).await
     }
 
     async fn session_logs(&self, convoy: &str) -> Result<(Vec<SessionLogListing>, Vec<SessionLogUnsaved>), String> {

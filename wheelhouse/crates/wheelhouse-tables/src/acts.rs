@@ -42,8 +42,6 @@ pub struct Act {
     /// Why it can't run on this row; empty when it can.
     pub unavailable: String,
     pub fields: Vec<Field>,
-    /// It runs on what the row is about, not on the row's own subject.
-    pub about: bool,
 }
 
 /// An act run with the text box's text, and one of its options.
@@ -222,7 +220,6 @@ impl Described {
                     let Some(target) = source.verb_target(row, name) else { continue };
                     let given = |param: &Param| target.fills.iter().any(|(name, _)| *name == param.name);
                     let act = act(catalogue, verb, availability, confirm(verb, &target, &fields), given);
-                    let act = Act { about: target.about, ..act };
                     // What a row names for a verb to need is what it is most
                     // about: a crew of its convoy, not the convoy.
                     let needed = catalogue.params(name).any(|param| param.required && given(param));
@@ -282,7 +279,6 @@ pub(crate) fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availabilit
             (None, Availability::Available) => String::new(),
         },
         fields: catalogue.params(&verb.name).filter(|param| !given(param)).map(field).collect(),
-        about: false,
     }
 }
 

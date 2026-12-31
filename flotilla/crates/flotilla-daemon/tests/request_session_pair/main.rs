@@ -3623,11 +3623,9 @@ fn generated_router_repository_identity_operations(tc: hegel::TestCase) {
         .block_on(repository_identity_operations_scenario(alias, observed));
 }
 
-// #2498, #5961: the operator's request lists another home's stalls, without a crew or repo target, as
-// that home lists them.
+// #2498: the operator's request queries replicated stalls without a crew or repo target.
 #[tokio::test]
 async fn operator_crew_stalls_query_reads_remote_obligations() {
-    use flotilla_protocol::{CrewStallRow, StallProposedDisposition, StallRung};
     let leader = empty_daemon_named("stall-reader").await;
     let follower = empty_daemon_named("stall-home").await;
     let remote = follower.lifecycle_reads();
@@ -3693,24 +3691,18 @@ async fn operator_crew_stalls_query_reads_remote_obligations() {
     })
     .await;
     let response = stalls().await;
-    // The home's own answer, which asks no other.
-    let home = topology
-        .follower
-        .execute_query(Command::builder().action(CommandAction::QueryCrewStalls { full: true }).build(), uuid::Uuid::nil())
-        .await
-        .expect("the home's stalls");
-    let CommandValue::CrewStalls(home) = home else { panic!("expected stalls: {home:?}") };
-    let row = &home.rows[0];
-    assert_eq!((row.convoy.as_str(), row.vessel.as_deref(), row.role.as_str()), (launch.as_str(), Some("work"), "coder"));
-    assert_eq!((row.rung, row.proposed_disposition), (Some(StallRung::Operator), Some(StallProposedDisposition::Resume)));
-    assert!(row.evidence.as_deref().is_some_and(|evidence| evidence.starts_with("GitHub rate limit")), "{row:?}");
-    assert!(row.began_at.is_some() && row.supervisor_absence_reason.is_some(), "{row:?}");
-    // The two are asked at different moments, so only the age may differ.
-    let ageless = |mut rows: Vec<CrewStallRow>| {
-        rows.iter_mut().for_each(|row| assert!(row.age_seconds.take().is_some(), "{row:?}"));
-        rows
-    };
-    assert_eq!(ageless(response.rows), ageless(home.rows), "the reader lists what the stall's home does");
+    // The row carries what the attention states: the convoy, the role and the operator rung. Its
+    // vessel, evidence, reason and disposition are the home's note, so they are absent here.
+    assert_eq!(response.rows.len(), 1, "{:?}", response.rows);
+    let row = &response.rows[0];
+    assert_eq!(row.namespace, "flotilla");
+    assert_eq!(row.convoy, launch);
+    assert_eq!(row.role, "coder");
+    assert_eq!(row.rung, Some(flotilla_protocol::StallRung::Operator));
+    assert_eq!((row.vessel.as_deref(), row.evidence.as_deref(), row.proposed_disposition), (None, None, None));
+    // The attention states when it was admitted, not when the stall began.
+    assert!(row.raised_at.is_some(), "{row:?}");
+    assert_eq!((row.began_at, row.age_seconds), (None, None));
 }
 
 mod change_request_observation;

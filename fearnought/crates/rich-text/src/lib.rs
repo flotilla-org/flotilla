@@ -46,7 +46,7 @@ pub use log::{CHUNK_BYTES, CHUNK_LINES, LINE_CAP};
 pub use pages::PAGE;
 pub use present::{byte_at_utf16, diff_lines, fixed_rgb, utf16_len, DiffLine, Header, Marks, Run, Target};
 pub use ring::{Delta, Op, RING_CAPACITY};
-pub use select::{copy_block, html, rendered, Format, Point, Selection};
+pub use select::{copy_block, rendered, Format, Point, Selection};
 pub use tree::{
     Alert, Align, Attr, Cell, Children, Color, Detail, Entry, InlineObject, Key, Kind, NodeContent, NodeId, Part, Pending, Role,
     RunSummary, SectionKind, Span, Table, ToolKind, ToolStatus, Tree, NO_STRING, TABLE_MEDIA_TYPE,

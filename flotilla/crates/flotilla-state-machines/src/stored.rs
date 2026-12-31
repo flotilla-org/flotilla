@@ -27,8 +27,8 @@ use flotilla_schema::{
 
 use crate::{
     machines::{
-        agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person, promise::Promise,
-        service::Service, vessel::Vessel,
+        agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person, service::Service,
+        vessel::Vessel,
     },
     EdgeEventOf, EdgeKind, EdgePayload, Label, Machine, NoRecords, Resource, Version,
 };
@@ -50,7 +50,6 @@ pub fn kinds() -> Result<KindRegistry, RegistryError> {
     registry.register::<Resource<AwaitingReply>>()?;
     registry.register::<Resource<Person>>()?;
     registry.register::<Resource<Service>>()?;
-    registry.register::<Resource<Promise>>()?;
     Ok(registry)
 }
 

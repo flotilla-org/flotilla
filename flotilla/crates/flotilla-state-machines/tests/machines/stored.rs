@@ -24,7 +24,6 @@ use flotilla_state_machines::{
             RequestBody,
         },
         person::Person,
-        promise::Promise,
         vessel::{live_leases, Vessel, VesselSpec},
     },
     placement::{Dimension, Host, Lease, Ledger, LedgerError, Request, VesselId},
@@ -44,7 +43,6 @@ fn kind_codes_are_pinned() {
         (Resource::<Convoy>::KIND, Resource::<Convoy>::CODE),
         (Resource::<Message>::KIND, Resource::<Message>::CODE),
         (Resource::<Person>::KIND, Resource::<Person>::CODE),
-        (Resource::<Promise>::KIND, Resource::<Promise>::CODE),
         (
             Resource::<flotilla_state_machines::machines::service::Service>::KIND,
             Resource::<flotilla_state_machines::machines::service::Service>::CODE,
@@ -57,7 +55,6 @@ fn kind_codes_are_pinned() {
         ("Convoy", KindCode::new("cv")),
         ("Message", KindCode::new("ms")),
         ("Person", KindCode::new("pn")),
-        ("Promise", KindCode::new("pm")),
         ("Service", KindCode::new("sv")),
         ("Vessel", KindCode::new("ve")),
     ];
