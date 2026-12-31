@@ -42,6 +42,8 @@ pub struct WheelhouseAct {
     pub confirm: Text,
     /// Why it can't run on this row; empty when it can.
     pub unavailable: Text,
+    /// 1 when it destroys something.
+    pub destructive: u32,
     pub fields: *const WheelhouseActField,
     pub fields_len: usize,
 }
@@ -126,6 +128,7 @@ impl ActViews {
                 help: Text::borrowed(&act.help),
                 confirm: Text::borrowed(&act.confirm),
                 unavailable: Text::borrowed(&act.unavailable),
+                destructive: act.destructive.into(),
                 fields: nonnull(fields),
                 fields_len: fields.len(),
             });

@@ -71,6 +71,8 @@ struct UIShell_Acts
   UIShell_TextBoxFrame *fields;
   F32 *field_y;
   UIShell_ActPlace **choices;
+  // The form's line of help; none where it asks a question.
+  String8 help;
   F32 confirm_y;
   UIShell_ActPlace *places;
   U64 place_count;

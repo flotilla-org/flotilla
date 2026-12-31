@@ -989,6 +989,21 @@ async fn a_client_reads_the_convoy_verbs_from_the_daemons_watches() {
         });
         assert_eq!(offered.count() == 0, over, "{phase:?}");
     }
+
+    let offered = |stalled: bool, open: u64| {
+        let row = rigging_verbs::Fields::from_iter([
+            ("status.phase".to_owned(), json!("Active")),
+            ("crew.stalled".to_owned(), json!(stalled)),
+            ("promises.open".to_owned(), json!(open)),
+        ]);
+        let writes = catalogue.verbs_for("convoy").filter(|verb| verb.effect != rigging_verbs::Effect::Read);
+        writes.filter(|verb| rigging_verbs::for_person(verb, &row)).map(|verb| verb.label.as_str()).collect::<Vec<_>>()
+    };
+    let (always, endings) = (["Rename convoy", "Send message"], ["End convoy", "Abandon convoy"]);
+    assert_eq!(offered(false, 0), [always, endings].concat(), "the milder ending first, and no second way to send a message");
+    assert_eq!(offered(false, 1), [&["Settle a promise"][..], &always, &endings].concat());
+    assert_eq!(offered(true, 0), [&["Rename convoy", "Resolve a stalled crew", "Send message"][..], &endings].concat());
+    assert!(catalogue.verb("convoy.resume").is_some_and(|verb| verb.unlisted), "still there to call by name");
 }
 
 // Behaviour (#4760, binnacle#289 ruling 3): a subject picker reads a convoy's vessels. A read

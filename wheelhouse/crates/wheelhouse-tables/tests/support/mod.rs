@@ -361,6 +361,8 @@ pub fn give_verbs(reads: &mut impl Reads, asks: &[(Slot, Ask)], verbs: Vec<Json>
         texts("person_when"),
         text("confirm"),
         flag("crew_only"),
+        flag("unlisted"),
+        json!({"name": "order", "type": "integer"}),
         texts("reads"),
         text("source")
     ]);

@@ -1,7 +1,10 @@
 //! The `convoys` table: each launch that has not retired as [`convoy_reads`] reads it, at every
 //! home. Its rows are read from the engine's records as they are asked for, and nothing is kept.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use flotilla_address::Address;
@@ -11,7 +14,7 @@ use flotilla_resources::{
     convoy_records::UnreadableLaunch,
     lifecycle_reads::LifecycleReads,
     standing::next_start,
-    CrewSource, Project, Resource, WorkPhase,
+    CrewSource, CrewWorkPhase, Project, Resource, WorkPhase,
 };
 use flotilla_schema::{ColumnType, Described, TableSet};
 use flotilla_store::{ConvoyIdentity, ConvoyName, CONVOYS};
@@ -51,6 +54,9 @@ const COLUMNS: &[Column] = &[
     ("entry.vessel", ColumnType::Text, false, "Entry vessel"),
     ("entry.role", ColumnType::Text, false, "Entry role"),
     ("entry.due", ColumnType::Bool, false, "Entry due"),
+    // What a person may have to deal with. Read with the row; nothing stores them.
+    ("crew.stalled", ColumnType::Bool, false, "Crew stalled"),
+    ("promises.open", ColumnType::Integer, false, "Open promises"),
     ("launch", ColumnType::Integer, true, "Launch"),
     // A standing convoy's alone (#5633).
     ("standing.started", ColumnType::Bool, false, "Crew started"),
@@ -136,6 +142,9 @@ impl ConvoyTable {
             let ended = convoy.seat(vessel, &member.role).is_some_and(|seat| seat.phase.is_terminal());
             matches!(member.source, CrewSource::Agent { .. }) && !ended
         });
+        // This home's stalls are noted; another home's show only as what its seats read.
+        let stalled = convoy.stalls().any(|stall| stall.seat().is_some())
+            || (!convoy.is_over() && convoy.crew.values().flat_map(BTreeMap::values).any(|seat| seat.phase == CrewWorkPhase::Stalled));
         let host = launch.placement().map(|decision| &decision.target_host.display_name);
         let mut row = self.launched(&identity, &launch.home, launch.launch, launch.admitted_at, launch.workflow_ref.as_deref());
         row.extend([
@@ -151,6 +160,8 @@ impl ConvoyTable {
             ("entry.vessel".into(), json!(entry.map(|(vessel, _)| vessel))),
             ("entry.role".into(), json!(entry.map(|(_, member)| &member.role))),
             ("entry.due".into(), json!(due)),
+            ("crew.stalled".into(), json!(stalled)),
+            ("promises.open".into(), json!(convoy.promises().filter(|promise| !promise.state.terminal()).count())),
         ]);
         if launch.standing() && !convoy.is_over() {
             // Its count outlives the restart that answers it, as the start of a run of failures.

@@ -3,6 +3,7 @@
   label: Abandon convoy
   help: Archive work best-effort and tear the convoy down; one that has ended refuses
   key: A
+  order: 2
   picks: each
   # Not `when`: the engine refuses an ended convoy itself, saying how it ended.
   # A failed one may still be open, so it is offered there.
@@ -17,6 +18,7 @@
   label: End convoy
   help: End the convoy as delivered; its open promises are retracted
   key: E
+  order: 1
   picks: each
   when:
     - .status.phase != Landed
@@ -35,35 +37,33 @@
 - verb: convoy.resume
   label: Resume convoy
   help: Send the crew a prompt
-  key: r
   picks: one
-  person_when:
-    - .status.phase != Landed
-    - .status.phase != Failed
-    - .status.phase != Abandoned
-    - .status.phase != Ended
+  # To a person it is `message.send`.
+  unlisted: true
   params:
     vessel:
       pick_where: convoy == row.subject
 - verb: convoy.supervise
-  label: Rule on a stalled crew
+  label: Resolve a stalled crew
   help: Resume the crew member that stopped, fail its work, or escalate it
   picks: one
   person_when:
     - .status.phase != Landed
     - .status.phase != Abandoned
     - .status.phase != Ended
+    - .crew.stalled == true
   params:
     vessel:
       pick_where: convoy == row.subject
 - verb: convoy.promise_verdict
-  label: Rule on a promise
-  help: Keep or retract a promise in its crew's place, saying why
+  label: Settle a promise
+  help: Mark a promise kept, or retract it, in its crew's place, saying why
   picks: one
   person_when:
     - .status.phase != Landed
     - .status.phase != Abandoned
     - .status.phase != Ended
+    - .promises.open > 0
 - verb: convoy.wait
   label: Wait for convoys
   help: Wait until a convoy ends, asks a question or changes, and read its report

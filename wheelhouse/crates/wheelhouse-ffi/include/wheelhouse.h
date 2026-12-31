@@ -1818,6 +1818,8 @@ typedef struct {
   WheelhouseText confirm;
   // Why it can't run on this row; empty when it can.
   WheelhouseText unavailable;
+  // 1 when it destroys something.
+  uint32_t destructive;
   const WheelhouseActField *fields;
   size_t fields_len;
 } WheelhouseAct;

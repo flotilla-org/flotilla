@@ -136,6 +136,9 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
     assert_eq!((text(&first, "kind"), text(&first, "waits_on")), ("stopped", "operator"), "{first:?}");
     assert!(text(&first, "subject").ends_with("/role:worker"), "it is about the crew: {first:?}");
     assert_eq!(text(&first, "title"), "First?", "it says what the crew asked, not that no governor took it: {first:?}");
+    // The convoy's row says so too, for as long as the crew is stopped.
+    let stalled = |stalled: bool| move |row: &Row| row["crew.stalled"] == json!(stalled);
+    fleet.wait_row("a stalled crew", "convoys", "", stalled(true)).await;
     let place = text(&first, "place");
     assert!(!place.is_empty(), "a list names the crew that stopped: {first:?}");
     let evidence = first["evidence"].as_array().expect("evidence");
@@ -156,6 +159,7 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
     ruling.as_object_mut().expect("params").extend(target.fills.into_iter().map(|(name, value)| (name, value.into())));
     done(&fleet, "convoy.supervise", &target.address, ruling).await;
     reaches(text(&first, "address").to_owned(), "over").await;
+    fleet.wait_row("the crew carrying on", "convoys", "", stalled(false)).await;
     counts(&mut waiting, 0).await;
 
     let second = fleet.wait_row("the second stop", "inbox", WAITING, asks("Second?")).await;

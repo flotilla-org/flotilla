@@ -182,7 +182,9 @@ uishell_acts_layout(UIShell_Acts *a, B32 done, F32 width)
     const WheelhouseAct *act = a->form;
     y += l->line + l->space_xs;
     if(a->of.size) { y += uishell_text_lines(arena, a->of, l->font, l->size, inner).count*l->line + l->space_xs; }
-    if(act->help.len) { y += uishell_text_lines(arena, uishell_sidebar_string(act->help), l->font, l->size, inner).count*l->line; }
+    // A question says what its help would.
+    a->help = act->confirm.len ? str8_zero() : uishell_sidebar_string(act->help);
+    if(a->help.size) { y += uishell_text_lines(arena, a->help, l->font, l->size, inner).count*l->line; }
     a->fields = push_array(arena, UIShell_TextBoxFrame, act->fields_len);
     a->choices = push_array(arena, UIShell_ActPlace *, act->fields_len);
     a->field_y = push_array(arena, F32, act->fields_len);
@@ -360,7 +362,7 @@ uishell_acts_form(UIShell_Acts *a, UI_Box *card)
   { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###acts_title"), uishell_sidebar_string(act->label)); }
   y += l->line + l->space_xs;
   if(a->of.size) { y += uishell_text(l, card, v2f32(l->space_m, y), inner, a->of, l->text, str8_lit("acts_of"), 0) + l->space_xs; }
-  if(act->help.len) { uishell_text(l, card, v2f32(l->space_m, y), inner, uishell_sidebar_string(act->help), l->muted, str8_lit("acts_help"), 0); }
+  if(a->help.size) { uishell_text(l, card, v2f32(l->space_m, y), inner, a->help, l->muted, str8_lit("acts_help"), 0); }
   B32 run = 0;
   for(U64 i = 0; i < act->fields_len; i += 1)
   {
@@ -402,7 +404,7 @@ uishell_acts_form(UIShell_Acts *a, UI_Box *card)
   UI_Parent(card)
   {
     cancel = uishell_button_quiet(l, a->places[0].rect, a->places[0].label, str8_lit("acts_cancel")) || cancel;
-    run = uishell_button_primary(l, a->places[1].rect, a->places[1].label, str8_lit("acts_run"), busy) || (run && !busy);
+    run = (act->destructive ? uishell_button_destructive : uishell_button_primary)(l, a->places[1].rect, a->places[1].label, str8_lit("acts_run"), busy) || (run && !busy);
   }
   if(run) { uishell_acts_run_form(a); }
   else if(cancel)

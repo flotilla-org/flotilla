@@ -99,16 +99,19 @@ between groups and an empty group left out:
 
 1. **Openings:** Open, Open in split (beside what the shown workspace has).
 2. **What its owner offers:** the verbs its table's server lists for its
-   subject, in the server's words. Wheelhouse names no verb and no kind. One
-   that doesn't apply now isn't listed.
+   subject, in the server's words and order. Wheelhouse names no verb and no
+   kind. One that doesn't apply now, or that the server marks `unlisted`,
+   isn't listed.
 3. **Its link:** Open in browser, Copy link, where its owner publishes one.
 4. **The owner's destructive verbs,** in the theme's `bad` color, and Remove
    from sidebar for an ended row, which changes this Wheelhouse only.
 
 - A verb with fields or a question opens its form where the menu was: what it
   does, to what, the question, Cancel. It is the form a table's row has
-  (`uishell_acts.c`). A destructive verb always asks, with its help if its
-  server gave no question. Any other runs at once.
+  (`uishell_acts.c`). A question stands in place of the verb's help, never
+  beside it. A destructive verb always asks, with its help if its server gave
+  no question, and the button that runs it is in the theme's `bad`. Any other
+  runs at once.
 - **The row says how it went:** Sending… in its status's place, and a refusal
   with its reason on lines under the row, until its × or the next run. A
   refusal whose row is gone is a notice.

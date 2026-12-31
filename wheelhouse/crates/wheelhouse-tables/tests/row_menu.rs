@@ -119,6 +119,9 @@ fn serve_verbs(provider: &mut Provider, asked: &[(Slot, Ask)]) {
         verb("convoy.rename", "Rename", "write", json!({"person_when": going})),
         verb("convoy.explain", "Explain", "read", json!({})),
         verb("convoy.report", "Report", "write", json!({"crew_only": true})),
+        verb("convoy.nudge", "Nudge", "write", json!({"unlisted": true})),
+        verb("berth.sell", "Sell", "destructive", json!({"order": 2})),
+        verb("berth.lease", "Lease", "destructive", json!({"order": 1})),
         verb("berth.dredge", "Dredge", "write", json!({"when": [".state == Free"]})),
         verb("berth.scuttle", "Scuttle", "destructive", json!({"help": "Sinks what is moored there"})),
         verb("berth.paint", "Paint", "write", json!({})),
@@ -179,11 +182,11 @@ fn no_menu_no_catalogue() {
 fn a_kind_nothing_here_names_has_its_own_verbs() {
     let mut fleet = Fleet::new("Active");
     let free = fleet.menu("berth", "Berth a");
-    assert_eq!(labels(&free), ["Dredge", "Paint…", "Scuttle…"]);
+    assert_eq!(labels(&free), ["Dredge", "Paint…", "Scuttle…", "Lease…", "Sell…"], "in the order its owner gives");
     let scuttle = &free.acts()[act(&free, "Scuttle…")];
     assert_eq!(scuttle.confirm, "Sinks what is moored there", "one that destroys asks, though its server gave no question");
     let taken = fleet.menu("berth", "Berth b");
-    assert_eq!(labels(&taken), ["Paint…", "Scuttle…"]);
+    assert_eq!(labels(&taken), ["Paint…", "Scuttle…", "Lease…", "Sell…"]);
     // Its row changes while its menu is open.
     let mut open = free;
     let (slot, _) = fleet.run(&open, "Dredge", &[]).map(|(slot, run)| (slot, run.name)).unwrap();

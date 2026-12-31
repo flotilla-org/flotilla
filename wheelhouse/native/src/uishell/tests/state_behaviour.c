@@ -1751,6 +1751,18 @@ state_menu_says(RD_WindowState *ws, char *text)
   return 0;
 }
 
+// The fill of the open form's button that runs it.
+internal Vec4F32
+state_menu_run_fill(RD_WindowState *ws)
+{
+  ui_select_state(ws->ui);
+  UI_Box *root = ws->ui->ctx_menu_root;
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  { if(str8_find_needle(box->string, 0, str8_lit("###acts_run_button"), 0) < box->string.size) { return box->background_color; } }
+  StateCheck(!"a button that runs it");
+  return v4f32(0, 0, 0, 0);
+}
+
 internal UIShell_SidebarNode
 state_row(RD_WindowState *ws, char *kind, char *id)
 {
@@ -1814,6 +1826,8 @@ state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
   state_menu_choose(ws, "Halt…");
   MenuShows("Cancel;Halt;");
   StateCheck(state_menu_says(ws, "Halt") && state_menu_says(ws, "Fix the pump") && state_menu_says(ws, "Halt going? Its crew stops."));
+  StateCheck(!state_menu_says(ws, "Stops the crew at once"));
+  Vec4F32 halt_fill = state_menu_run_fill(ws);
   state_menu_choose(ws, "Cancel");
   MenuClosed();
   StateCheck(state_row(ws, "convoy", going).acting == WHEELHOUSE_ACTING_IDLE);
@@ -1855,7 +1869,9 @@ state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
   state_row_menu(ws, "convoy", going);
   state_menu_choose(ws, "Rename…");
   MenuShows(";Cancel;Rename;");
-  StateCheck(state_menu_says(ws, "Title"));
+  StateCheck(state_menu_says(ws, "Title") && state_menu_says(ws, "Gives it another title"));
+  Vec4F32 rename_fill = state_menu_run_fill(ws);
+  StateCheck(!MemoryMatchStruct(&halt_fill, &rename_fill));
   state_window_frame(ws);
   state_type(ws, "Mend the pump");
   state_event(ws, (UI_Event){.kind = UI_EventKind_Press, .slot = UI_EventActionSlot_Cancel, .key = WM_Key_Esc});
