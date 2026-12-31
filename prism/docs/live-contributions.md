@@ -530,3 +530,23 @@ views displayed all six states. The secondary missed neutral and first
 showed one state 460 ms later than primary. Nineteen surviving Helm
 captures matched offline. This tests the delivery mechanism separately
 from the linked [onward route](scene-handover.md#the-onward-route).
+
+## Later experiment — programming the generator
+
+[Latent Space Programming](https://latent-space-programming.github.io/#how-it-works)
+shows an agent iterating on code that changes a frozen generator's internal
+state. Its MiniMax-H3 walkthrough is a useful reference for directing a
+journey. Playback of a generated walk gives no evidence of live inference
+latency. Treat this as research. No model dependency belongs in Prism.
+
+Try a single reversible gesture. A fader opens a passage through a surface.
+Record the gesture once, including a stop, reversal and seek. Give a producer
+the intended opening fraction, anchor, source timestamp and expiry. Keep the
+same visible boundary and contact response in the native scene. Compare a
+prepared clip, cached latent samples with local decoding and speculative
+generation for the next phrase. See whether a learned interior can change
+while the doorway stays fixed to the world through a camera move.
+
+Measure time to first usable output, input-to-display p95, memory, transfer,
+temporal consistency and how often the result survives a change of musical
+direction. Include decoding and transport. Miss a deadline deliberately.
