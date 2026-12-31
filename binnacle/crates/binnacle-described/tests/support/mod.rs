@@ -169,6 +169,10 @@ impl PumpSource for Table {
         self.0.row_actions(row)
     }
 
+    fn row_questions(&mut self, row: Key) -> Vec<(String, String)> {
+        self.0.row_questions(row)
+    }
+
     fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
         self.0.facet_routes(row)
     }

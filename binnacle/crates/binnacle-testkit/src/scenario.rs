@@ -549,6 +549,10 @@ impl<S: ScenarioSource> PumpSource for Answering<'_, S> {
         answer
     }
 
+    fn row_questions(&mut self, row: Key) -> Vec<(String, String)> {
+        self.source.row_questions(row)
+    }
+
     fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
         let answer = self.source.facet_routes(row);
         if !answer.is_empty() {
