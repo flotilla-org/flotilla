@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentInfo, ToolInventory};
 use rigging_alloc::held::HeapBytes;
-#[async_trait]
+/// This host's environments as it holds them: a read asks no provider about one.
 pub trait EnvironmentSummaries: Send + Sync {
     fn local_inventory(&self) -> ToolInventory;
-    async fn host_summary_environments(&self) -> Vec<EnvironmentInfo>;
-    async fn visible_environments(&self) -> Vec<EnvironmentInfo>;
+    fn host_summary_environments(&self) -> Vec<EnvironmentInfo>;
+    fn visible_environments(&self) -> Vec<EnvironmentInfo>;
 }
 
 pub use flotilla_resources::lifecycle_reads::{LateLifecycleReads, LifecycleReads, NoLifecycleReads, ProvisioningKind};

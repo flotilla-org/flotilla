@@ -132,6 +132,8 @@ pub struct DummyEnvironmentCounts {
     pub live: u64,
     /// Devices of the host given to backings.
     pub devices_given: u64,
+    /// Times the vendor was asked what became of a backing.
+    pub observed: u64,
 }
 
 // A backing's vendor-side state, beside its requested destruction.
@@ -242,6 +244,7 @@ pub struct DummyEnvironmentProvider {
     provisioned: AtomicU64,
     devices_given: AtomicU64,
     destroyed_counter: Arc<AtomicU64>,
+    observed_counter: Arc<AtomicU64>,
     vanished: AtomicU64,
 }
 
@@ -262,6 +265,7 @@ impl DummyEnvironmentProvider {
             provisioned: AtomicU64::new(0),
             devices_given: AtomicU64::new(0),
             destroyed_counter: Arc::default(),
+            observed_counter: Arc::default(),
             vanished: AtomicU64::new(0),
         }
     }
@@ -346,6 +350,7 @@ impl DummyEnvironmentProvider {
             cleanup: self.cleanup.clone(),
             journal: self.journal.clone(),
             destroyed_count: Arc::clone(&self.destroyed_counter),
+            observed_count: Arc::clone(&self.observed_counter),
         }
     }
 
@@ -612,6 +617,7 @@ impl DummyEnvironmentProvider {
             vanished: self.vanished.load(Ordering::Relaxed),
             live: self.handles().values().chain(self.making().values()).filter(|handle| handle.held()).count() as u64,
             devices_given: self.devices_given.load(Ordering::Relaxed),
+            observed: self.observed_counter.load(Ordering::Relaxed),
         }
     }
 
@@ -899,6 +905,7 @@ struct DummyEnvironment {
     cleanup: Option<DummyEnvironmentCleanup>,
     journal: Option<DummyVendorJournal>,
     destroyed_count: Arc<AtomicU64>,
+    observed_count: Arc<AtomicU64>,
     id: EnvironmentId,
     image: ImageId,
     local_image_id: String,
@@ -1386,6 +1393,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
         self.mounts.clone()
     }
     async fn observe(&self) -> super::ProviderObservation {
+        self.observed_count.fetch_add(1, Ordering::Relaxed);
         let vendor = self.vendor.load(Ordering::Acquire);
         let state = if self.destroyed.load(Ordering::Acquire) {
             super::ObservationState::Gone { cause: Some(super::GoneCause::DestroyedByRequest) }
@@ -1972,7 +1980,17 @@ mod tests {
         provision(&provider, "accepted").await.expect("accepted");
         paused.destroy().await.expect("destroy");
         assert!(!provider.vanish("paused"), "a destroyed backing cannot vanish");
-        assert_eq!(provider.counts(), DummyEnvironmentCounts { provisioned: 3, destroyed: 1, vanished: 1, live: 1, devices_given: 0 });
+        assert_eq!(
+            provider.counts(),
+            DummyEnvironmentCounts {
+                provisioned: 3,
+                destroyed: 1,
+                vanished: 1,
+                live: 1,
+                devices_given: 0,
+                observed: provider.counts().observed
+            }
+        );
     }
 
     // A cloud-class vendor takes cloud sandbox inputs and offers no local image

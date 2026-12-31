@@ -13,7 +13,7 @@ use flotilla_resources::{
     agent_activity::AgentSessionReads,
     checkout_records::CheckoutRecords,
     clone_records::CloneRecords,
-    convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, ListedConvoy, Over},
+    convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, ListedConvoy, Over, PlacementListing},
     environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords},
     feeder_records::FeederRecords,
     held_joins::HeldJoins,
@@ -329,6 +329,11 @@ impl ConvoyRecords for CountedConvoys {
         self.records.unretired()
     }
 
+    fn placements(&self, name: Option<&str>) -> Result<PlacementListing<Over>, String> {
+        Meter::count(if name.is_some() { &self.meter.convoys } else { &self.meter.convoy_listings });
+        self.records.placements(name)
+    }
+
     fn at(&self, home: &str) -> Result<ConvoyListing, String> {
         Meter::count(&self.meter.convoy_listings);
         self.records.at(home)
@@ -397,6 +402,17 @@ impl CountedEnvironments {
 impl EnvironmentRecords for CountedEnvironments {
     fn vessel_of(&self, name: &str) -> Result<Option<String>, String> {
         self.port().vessel_of(name)
+    }
+
+    fn provider_host(&self, name: &str) -> Result<Option<String>, String> {
+        self.port().provider_host(name)
+    }
+
+    fn standing(
+        &self,
+        name: &str,
+    ) -> Result<Option<(flotilla_protocol::LifecycleReading, Option<flotilla_resources::VesselPower>)>, String> {
+        self.port().standing(name)
     }
 
     fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {

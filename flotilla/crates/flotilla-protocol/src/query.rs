@@ -431,6 +431,9 @@ pub struct FleetHostRow {
     pub daemon_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_uptime_seconds: Option<u64>,
+    /// When the daemon started: unlike its uptime, no two readings of one daemon differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_started_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -468,6 +471,19 @@ pub struct FleetHostRow {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credential_attention: Vec<CredentialAttention>,
+}
+
+impl FleetHostRow {
+    /// This row without the figures that differ at every reading of an unchanged host: a daemon's
+    /// uptime, for which its start stands, and the times a current host was last heard from.
+    pub fn settled(mut self) -> Self {
+        self.daemon_uptime_seconds = None;
+        if self.staleness == FleetHostStaleness::Current {
+            self.heartbeat_at = None;
+            self.replica_last_sync = None;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

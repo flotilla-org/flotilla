@@ -15,7 +15,7 @@ use flotilla_engine_store::{
     views::Found,
 };
 use flotilla_resources::{
-    engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    engine_records::{KindRecords, LogPosition, Record, Since, Stamps, Ticks, WriteError},
     unreadable::UnreadableRecord,
     Resource,
 };
@@ -143,6 +143,10 @@ impl<K: PlainKind> flotilla_store::ServesKinds for PlainRecords<K> {
 impl<K: PlainKind> KindRecords<K::Resource> for PlainRecords<K> {
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
         vec![K::CODE]
+    }
+
+    fn stamps(&self) -> Stamps {
+        Stamps::Dropped
     }
 
     /// From the shared follower of the log.

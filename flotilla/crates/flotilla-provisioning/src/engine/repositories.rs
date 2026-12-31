@@ -17,7 +17,7 @@ use flotilla_engine_store::{
 use flotilla_resources::repository::forge_service_url_key;
 use flotilla_resources::{
     definition_provenance::{SUPERSEDED_BY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION},
-    engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, Stamps, Ticks, WriteError},
     unreadable::UnreadableRecord,
     Repository, RepositoryKey, RepositorySpec, RepositoryStatus,
 };
@@ -209,6 +209,10 @@ impl flotilla_store::ServesKinds for EngineRepositories {
 impl KindRecords<Repository> for EngineRepositories {
     fn codes(&self) -> Vec<KindCode> {
         vec![CODE]
+    }
+
+    fn stamps(&self) -> Stamps {
+        Stamps::Dropped
     }
 
     /// From the shared follower of the log.
