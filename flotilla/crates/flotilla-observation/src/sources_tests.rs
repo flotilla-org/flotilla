@@ -152,15 +152,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
             CachedObservation::builder()
                 .begun_at(tokio::time::Instant::now())
                 .expires_at(expires_at)
-                .queried(
-                    [1, 2, 3, 4]
-                        .map(|number| {
-                            let address =
-                                flotilla_resources::address::stored_change_request_address("github.com", "team/repo", number, &[]);
-                            (number, address.expect("address"))
-                        })
-                        .into(),
-                )
+                .queried([1, 2, 3, 4].into())
                 .next_history_start(0)
                 .result(result)
                 .build(),
@@ -429,6 +421,31 @@ async fn merged_record_excluded_from_bound_batch() {
     assert_eq!(*batches.lock().await, vec![vec![42, 43]]);
     assert_eq!(source.observe(&subjects[0]).await.expect("merged record").state.value, Some(ObservedChangeRequestState::Merged));
     assert_eq!(batches.lock().await.len(), 1);
+}
+
+// A change request no longer followed leaves the next batch, though the batch before still stands.
+#[tokio::test(start_paused = true)]
+async fn a_batch_asks_only_for_what_is_followed() {
+    let repository = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository");
+    let reads = snapshot_reads("ops", vec![held(&repository.key().to_string(), repository, None)], Vec::new());
+    let batches = Arc::new(Mutex::new(Vec::new()));
+    let source = ProviderChangeRequestObservationSource::new(reads, Arc::new(BoundBatchReads(batches.clone())));
+    let followed = |numbers: &[u64]| {
+        numbers
+            .iter()
+            .map(|number| {
+                let address = flotilla_resources::address::stored_change_request_address("github.com", "org/repo", *number, &[]);
+                ChangeRequestKey::new("ops", address.expect("address")).expect("subject")
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = followed(&[1, 2]);
+    source.observe_group(&before, &before[0], None).await.expect("both followed");
+    let after = followed(&[1, 3]);
+    source.observe_group(&after, &after[1], None).await.expect("2 is followed no more");
+    // Each batch starts at another number.
+    let asked = batches.lock().await.iter().map(|batch| batch.iter().copied().collect()).collect::<Vec<BTreeSet<u64>>>();
+    assert_eq!(asked, [BTreeSet::from([1, 2]), BTreeSet::from([1, 3])]);
 }
 
 /// A host whose repository tracker is the Forgejo provider on a fake forge, and whose clone

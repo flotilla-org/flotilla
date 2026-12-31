@@ -217,12 +217,13 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
         flotilla_resources::address::stored_change_request_address("github.com", "team/one", 6, &[]).expect("address"),
     )
     .expect("key");
-    source.observe_group(std::slice::from_ref(&sixth), &sixth, None).await.expect("expanded batch");
+    let four = subjects[..3].iter().chain([&sixth]).cloned().collect::<Vec<_>>();
+    source.observe_group(&four, &sixth, None).await.expect("expanded batch");
     assert_eq!(calls(), 3, "a CR the repository's batch does not hold is read");
-    for subject in subjects[..3].iter().chain([&sixth]) {
+    for subject in &four {
         source.observe(subject).await.expect("held observation");
     }
-    assert_eq!(calls(), 3, "with those it held");
+    assert_eq!(calls(), 3, "with the others followed");
 
     runner.rate_limit_two.store(true, std::sync::atomic::Ordering::SeqCst);
     let limited = &subjects[3];

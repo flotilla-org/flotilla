@@ -47,7 +47,7 @@ struct CachedObservation {
     begun_at: tokio::time::Instant,
     expires_at: tokio::time::Instant,
     /// What it asked for, by number.
-    queried: BTreeMap<u64, Address>,
+    queried: BTreeSet<u64>,
     next_history_start: usize,
     result: Result<BoundObservations, ObservationError>,
 }
@@ -66,7 +66,7 @@ impl CachedObservation {
     fn put(&mut self, number: u64, read: &Result<flotilla_resources::ChangeRequestStatus, ObservationError>) {
         let Ok(statuses) = &mut self.result else { return };
         match read {
-            Ok(status) if self.queried.contains_key(&number) => {
+            Ok(status) if self.queried.contains(&number) => {
                 statuses.insert(number, Ok(status.clone()));
             }
             // What was read before the event no longer answers for it.
@@ -377,7 +377,7 @@ impl ProviderChangeRequestObservationSource {
         let mut requests = BTreeMap::from([(subject.number(), subject.address().clone())]);
         if let Read::Shared { after } = read {
             if let Some(entry) =
-                unexpired.filter(|entry| entry.queried.contains_key(&subject.number()) && after.is_none_or(|after| entry.begun_at >= after))
+                unexpired.filter(|entry| entry.queried.contains(&subject.number()) && after.is_none_or(|after| entry.begun_at >= after))
             {
                 return entry
                     .result
@@ -388,8 +388,6 @@ impl ProviderChangeRequestObservationSource {
                     .unwrap_or_else(|| Err(format!("change request {} was not found", subject.number()).into()));
             }
             requests.extend(subjects.iter().map(|other| (other.number(), other.address().clone())));
-            // This read takes the held one's place, so it answers for all that one did.
-            requests.extend(unexpired.into_iter().flat_map(|entry| entry.queried.clone()));
             self.drop_merged(subject, &service, &scope, &mut requests).await?;
         }
 
@@ -403,8 +401,8 @@ impl ProviderChangeRequestObservationSource {
             .map(|(number, request)| (*number, self.reads.crews.credentials(request)))
             .filter(|(_, credentials)| !credentials.is_empty())
             .collect::<BTreeMap<u64, BTreeSet<String>>>();
-        let queried = requests;
-        let mut numbers = queried.keys().copied().collect::<Vec<_>>();
+        let queried = requests.into_keys().collect::<BTreeSet<_>>();
+        let mut numbers = queried.iter().copied().collect::<Vec<_>>();
         // The provider is rediscovered per observation. Keep fair history
         // scheduling with this source's cache rather than on that provider.
         let history_start = cache.as_ref().map_or(0, |cached| cached.next_history_start) % numbers.len().max(1);
