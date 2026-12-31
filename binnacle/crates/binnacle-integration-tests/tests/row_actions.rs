@@ -621,13 +621,14 @@ fn the_prompt_counts_several_targets_then_shows_five_lines() {
     let several = RowConfirm {
         action: &action,
         targets: &targets,
+        questions: &[None, Some("End {it}?".into())],
     };
     assert_eq!(
         several.lines(cell),
         [
             "7 rows",
             "n1 on p1 {nope",
-            "n2 on p2 {nope",
+            "End {it}?",
             "n3 on p3 {nope",
             "n4 on p4 {nope",
             "n5 on p5 {nope",
@@ -638,6 +639,7 @@ fn the_prompt_counts_several_targets_then_shows_five_lines() {
     let one = RowConfirm {
         action: &action,
         targets: &targets[..1],
+        questions: &[],
     };
     assert_eq!(one.lines(cell), ["Abandon n1 {other}?"]);
 }

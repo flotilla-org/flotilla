@@ -213,7 +213,7 @@ fn the_table_is_consistent() {
     let shape = ThemeSet::default().shape;
     let shaped = |setting: &&Setting| themes::default_from(&shape, setting.name, you::want_of(setting)).is_some();
     let user = SCOPES.iter().find(|scope| scope.name == "user").unwrap();
-    assert_eq!(user.settings.iter().filter(shaped).count(), 8, "a theme shapes settings of the types it gives");
+    assert_eq!(user.settings.iter().filter(shaped).count(), 9, "a theme shapes settings of the types it gives");
 }
 
 #[test]

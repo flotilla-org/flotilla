@@ -15,8 +15,8 @@ preset "Groups redesign"; the operator's knob values are at the end.
   It has no side accent strip, and no horizontal rule under the title.
 - **The header** has no icon. Its title is semibold and lines up with the
   rows' icons. Collapse indicators follow the
-  title at every level, before inline actions. A group's indicator shows on
-  hover. A collapsed group shows its count, dimmed, after the indicator, in
+  title at every level, before inline actions. A group's indicator is a
+  small control (below). A collapsed group shows its count, dimmed, after the indicator, in
   room its title always leaves it, so collapsing moves neither the indicator
   nor the header's buttons. A project keeps its chips.
 - **Three levels:** section (small uppercase), group (semibold), row
@@ -27,8 +27,12 @@ preset "Groups redesign"; the operator's knob values are at the end.
   double-click renames a local group in place; a project's name is its data.
   Opening stays on dedicated targets: a project's overview chip, and later a
   group's opening recipe.
-- **Actions** appear on hover after the title: `⋯` opens the same menu as a
-  right-click.
+- **Small controls** of sections and groups (the grip, collapse indicators,
+  `+`, `⋯`, `×` and a section's toggles) are always there, faint, and plain once the pointer is on
+  their row or header. So nothing appears or moves under the pointer. The theme
+  says how faint (`controls` in its shape), and Small Controls in Settings
+  overrides it; at 0 they show only under the pointer. `⋯` opens the same menu
+  as a right-click.
 - **Hovered** is one rule (`ui_pointed_at`) for all that shows only then: the
   pointer is over it, nothing on top has the pointer, and no press or drag
   from elsewhere holds it. So nothing shows or hides as a divider is dragged
@@ -57,11 +61,10 @@ predict.
   repository shows. Repositories of one name go by their owners too. The
   repository and number come from the subject's address (`subject.repository`,
   `subject.number`). Clicking opens it in the browser for now (#754).
-- **New is on the header.** A group or project header shows `+` while
-  hovered, as the Claude app's groups do, and it opens the picker
+- **New is on the header.** A group or project header has `+`, which opens the picker
   (new-picker/README.md) in a workspace living in the group or project.
-  A header's menu is a right-click on it, or `⋯` in its
-  status slot, as a row's is. A project's menu is its level's view (Sort by
+  A header's menu is a right-click on it, or `⋯` at its
+  end, as a row's is. A project's menu is its level's view (Sort by
   name, My own order; sidebar-rules.md, decision 10), then its project
   workspace's close. Its `⋯`
   always shows, and opens only if the menu has an item: whether it does is
@@ -71,8 +74,8 @@ predict.
   toggle `sidebar_footer_rows`, kept to compare (see Making workspaces and
   groups), and Workspaces' fixed first row goes with them.
   The toggle and its footers go once making a workspace is settled (#751).
-- **A row ends in its status, which becomes `⋯` while hovered** (or while
-  its menu is open). `⋯` opens the row's menu, which leads with the close
+- **A row ends in its status, which becomes `⋯` while pointed at** (or while
+  its menu is open): a `⋯` on every row would only be noise. `⋯` opens the row's menu, which leads with the close
   the core chooses: Detach workspace for a subject, Close workspace for
   none, and Remove for an ended row no open workspace stands for. An ended
   row stays only while a workspace on its path is open (a convoy's, or one

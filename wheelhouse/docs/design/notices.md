@@ -88,8 +88,6 @@ are outlined, the sections that were closed are listed above the footer with
 Bring back, beside New section, and the shortcuts are added, removed and
 dragged. Settings can't be removed.
 
-The bottom status bar shows no notices.
-
 ## Pictures
 
 Each state in both themes, with a narrow sidebar and a wide one, as

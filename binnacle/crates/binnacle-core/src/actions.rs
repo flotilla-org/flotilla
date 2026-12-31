@@ -423,12 +423,16 @@ impl RowForm<'_> {
 pub struct RowConfirm<'a> {
     pub action: &'a RowAction,
     pub targets: &'a [Key],
+    /// What each target listed asks in place of the template, in their
+    /// order ([`Grid::row_questions_answered`]).
+    pub questions: &'a [Option<String>],
 }
 
 impl RowConfirm<'_> {
-    /// The prompt's lines: each target's line is the action's confirm
-    /// template with each `{column}` filled by `cell`, the target's text in
-    /// the column named so (a name it gives none for stays as written).
+    /// The prompt's lines: each target's line is the question its Table
+    /// Source gave for it, else the action's confirm template with each
+    /// `{column}` filled by `cell`, the target's text in the column named so
+    /// (a name it gives none for stays as written).
     /// With several targets the count comes first, then the first five
     /// lines and "…and N more".
     pub fn lines(&self, mut cell: impl FnMut(Key, &str) -> Option<String>) -> Vec<String> {
@@ -438,8 +442,11 @@ impl RowConfirm<'_> {
         if n > 1 {
             lines.push(format!("{n} rows"));
         }
-        for &row in self.targets.iter().take(CONFIRM_LINES) {
-            lines.push(fill(template, |name| cell(row, name)));
+        for (i, &row) in self.targets.iter().take(CONFIRM_LINES).enumerate() {
+            lines.push(match self.questions.get(i) {
+                Some(Some(question)) => question.clone(),
+                _ => fill(template, |name| cell(row, name)),
+            });
         }
         if n > CONFIRM_LINES {
             lines.push(format!("…and {} more", n - CONFIRM_LINES));
@@ -478,7 +485,8 @@ fn fill(template: &str, mut cell: impl FnMut(&str) -> Option<String>) -> String 
 type Answer = Option<Vec<(String, Availability)>>;
 
 /// The targets whose availability was asked for, each origin's answer for
-/// each so far, and the routes of each one's Open actions.
+/// each so far, the routes of each one's Open actions, and the questions its
+/// actions ask, by action id.
 #[derive(Clone, Debug)]
 struct Asked {
     /// The row the menu is on or Activate was pressed on; none for a
@@ -488,6 +496,7 @@ struct Asked {
     answers: Vec<[Answer; 2]>,
     routes: Vec<Vec<(String, FacetRoute)>>,
     subjects: Vec<Option<String>>,
+    questions: Vec<Vec<(String, String)>>,
 }
 
 impl Asked {
@@ -495,13 +504,30 @@ impl Asked {
         let answers = vec![Default::default(); targets.len()];
         let routes = vec![Vec::new(); targets.len()];
         let subjects = vec![None; targets.len()];
+        let questions = vec![Vec::new(); targets.len()];
         Asked {
             row,
             targets,
             answers,
             routes,
             subjects,
+            questions,
         }
+    }
+
+    /// What action `id` of `origin` asks on each of `targets` the prompt
+    /// lists, where the Table Source gave a question for it.
+    fn questions(&self, origin: ActionOrigin, id: &str, targets: &[Key]) -> Vec<Option<String>> {
+        if origin != ActionOrigin::Source {
+            return Vec::new();
+        }
+        (targets.iter().take(CONFIRM_LINES))
+            .map(|row| {
+                let t = self.targets.iter().position(|k| k == row)?;
+                let (_, question) = self.questions[t].iter().find(|(i, _)| i == id)?;
+                Some(question.clone())
+            })
+            .collect()
     }
 
     /// What `origin` answered for action `id` on each target.
@@ -525,12 +551,13 @@ struct Confirming {
     id: String,
     targets: Vec<Key>,
     values: Vec<(String, ParamValue)>,
+    questions: Vec<Option<String>>,
     confirmed: bool,
 }
 
 /// An action whose form is open: its targets, each parameter's field, the
-/// address of its one target's subject, and the field a pick is pending
-/// for.
+/// address of its one target's subject, what it asks next, and the field a
+/// pick is pending for.
 #[derive(Clone, Debug)]
 struct Filling {
     origin: ActionOrigin,
@@ -539,6 +566,7 @@ struct Filling {
     fields: Vec<String>,
     field: usize,
     subject: Option<String>,
+    questions: Vec<Option<String>>,
     picking: Option<usize>,
 }
 
@@ -823,6 +851,22 @@ impl Grid {
         }
     }
 
+    /// Gives what the Table Source's actions ask on `row` before they run,
+    /// by action id, ahead of their availability through
+    /// [`Grid::row_actions_answered`]: the Confirming prompt shows it in
+    /// place of the action's confirm template, whose `{column}`s the row may
+    /// lack or hold for something else. An action with no template asks
+    /// nothing all the same. Ignored for a row not asked about; a new answer
+    /// replaces the last.
+    pub fn row_questions_answered(&mut self, row: Key, questions: Vec<(String, String)>) {
+        self.follow_row_menu();
+        if let Some(asked) = self.actions.asked.as_mut()
+            && let Some(t) = asked.targets.iter().position(|&k| k == row)
+        {
+            asked.questions[t] = questions;
+        }
+    }
+
     /// What running the action `id` on `rows` with `values` emits:
     /// `FacetOpened` if it runs on one row that gave a route for it, else
     /// `ActionInvoked`.
@@ -954,6 +998,9 @@ impl Grid {
             return;
         };
         self.pending_damage.selection = true;
+        let questions = (self.actions.asked.as_ref())
+            .map(|asked| asked.questions(origin, &id, &targets))
+            .unwrap_or_default();
         if !action.params.is_empty() {
             let fields = (action.params.iter())
                 .map(|p| p.default.clone().unwrap_or_default())
@@ -970,6 +1017,7 @@ impl Grid {
                 fields,
                 field: 0,
                 subject,
+                questions,
                 picking: None,
             });
         } else if action.confirm.is_some() {
@@ -978,6 +1026,7 @@ impl Grid {
                 id,
                 targets,
                 values: Vec::new(),
+                questions,
                 confirmed: false,
             });
         } else {
@@ -1081,6 +1130,7 @@ impl Grid {
             id: form.id,
             targets: form.targets,
             values,
+            questions: form.questions,
             confirmed: false,
         });
         if confirmed {
@@ -1314,6 +1364,7 @@ impl Grid {
         Some(RowConfirm {
             action: self.actions.find(c.origin, &c.id)?,
             targets: &c.targets,
+            questions: &c.questions,
         })
     }
 
