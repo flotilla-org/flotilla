@@ -162,82 +162,6 @@ host through Tender, and `flotilla attach` there waits. The host is degraded (`F
 its fingerprint, the fleet and the charter. List the fingerprint under `spec.homes`: the condition
 clears, and an attach already waiting opens the terminal.
 
-### People in Muster
-
-A fleet can keep its people in Muster instead of the charter (#5370). Someone is then added or
-removed with a command at one home, with no commit, and every home it can reach follows at once.
-Each person says which devices are theirs, once for every fleet they are in.
-
-A **person** is an id that never changes and the devices they added themselves. A fleet's
-**roster** is its own list of people, each with the name the fleet calls them. Both are signed
-changes: whoever holds a copy can check it, so any home, or any person's machine, can give a home
-its people back.
-
-Everything is done with `flotilla people`, which `flotilla` runs from the `flotilla-people` program
-beside it:
-
-| Command | What it does |
-|---|---|
-| `flotilla people` | Lists the fleet's people and their devices, and anything only a person can settle |
-| `flotilla people begin` | Makes you a person, with this machine as your first device. It prints twelve words once: keep them away from your devices |
-| `flotilla people me` | Says who you are on this machine, and lists your devices |
-| `flotilla people start --name <name>` | Starts the roster of a fleet that has none, with you in it |
-| `flotilla people offer <roster> --name <name>` | Offers yourself to a fleet; it prints an offer and a number |
-| `flotilla people add <offer>` | Adds whoever made the offer, once the number matches theirs |
-| `flotilla people remove <name>`, `rename <name> <new>` | Takes someone out, or changes what the fleet calls them |
-| `flotilla people device offer <your id>` | On a new machine, offers it to yourself. With `--server`, a server you use |
-| `flotilla people device add <offer>`, `device remove <label>` | Adds a device of yours, or removes it from every fleet you are in |
-| `flotilla people settle [<name>]` | Settles what homes may see differently after a device is gone |
-| `flotilla people move` | Prints the charter lines that move the fleet to its roster |
-| `flotilla people sync` | Compares this machine's records with every fleet it reaches, and gives each what it lacks |
-
-`--fleet` names the fleet when there is more than one, and `--json` prints JSON. Each offer has a
-number both machines show. Compare them before you add: that is what says the offer is theirs. In a
-script, `--check <number>` says it.
-
-- A **server** you use is added with `--server`. What is done from it counts as yours. Its signing
-  key is destroyed as soon as it has signed its own offer, so nobody can add anyone from it.
-- Anyone in the roster may add and remove others.
-- A home trusts the devices of the fleet's people itself, and stops when one is removed. Whatever that
-  device has open closes at once. A member of the Trusted Group that Muster never listed is left alone.
-- A home keeps this in `muster.sqlite`, beside `engine.sqlite`. A person's machine keeps a copy too,
-  and its own key in `device.key`. Homes compare what they hold as they connect, and pass each change
-  on as it comes; nothing polls.
-- A home that has lost the file refuses every person until it has it back. Another home gives it back as
-  they connect, and so does `flotilla people sync` from the machine of anyone the home's Tender trusts.
-  Where there is no other home, use the machine that heard the latest: an old copy brings back who was in
-  the fleet then, until someone in it syncs a newer one.
-- Someone with no device left starts again with `flotilla people begin --anew`. Someone else in the fleet
-  removes who they were, and adds them.
-- The people and their devices are the tables `fleet_people` and `fleet_devices`.
-
-Records then say a person by id, `person:<id>`, in `made_by`; `made_by_name` beside it, prompts and
-`flotilla convoy explain` say the name. You go on typing names, in commands and in charters. A name
-nobody has, or two people have, is never guessed: a command refuses it, and a charter's degrades the
-host (`FleetPeople`), saying where it is written.
-
-#### Moving a fleet
-
-1. Upgrade every home and every person's machine. The charter still decides who gets in.
-2. Everyone runs `flotilla people begin`, and adds their other devices. One person runs `start`; the
-   others `offer` themselves and are added. The names are the charter's.
-3. `flotilla people move` prints the new lines. It prints them only when every instance the charter
-   lists is in the roster under the same name, and otherwise names those that are not. `--leave-out`
-   leaves one out. A name the roster can't have, such as one with a capital, is matched with `--called Ada=ada`.
-4. One commit replaces `people` in the `FleetDesignation` with those lines:
-
-```yaml
-spec:
-  roster: <the roster's id>
-  names_before:
-    ada: <ada's id>
-```
-
-`names_before` is how records from before the move go on naming the right people. It is written once,
-and never changes. A home takes the commit only once it holds that roster; until then it keeps the
-charter it has and says why. To go back, revert the commit. A charter with both `people` and `roster`
-is refused.
-
 ### Starting a fleet, and adding a home
 
 1. On the first host, bind the charter (`[manifests]`, [below](#resource-manifests)) or apply its
@@ -1813,8 +1737,8 @@ add up to the last one, the whole process. Two rows belong to no operation:
 not freed. It is what decides how much memory the allocator keeps, and it does not add up. A run
 that hands memory to another operation or thread counts it until the run ends, so this can read
 high. What a run still holds at its end passes to the operation it ran in. A named scope, which may
-be a loop as long as the daemon's life, starts over each time a thread enters it, and work outside
-any span each time it leaves one.
+be a loop as long as the daemon's life, starts over each time a thread enters it. Work outside any
+span has no runs, and no such figure.
 
 `/metrics` has the same figures, to rank operations over a day:
 
@@ -1845,6 +1769,12 @@ that cannot say what it holds has no row, and is in `unclaimed`.
 
 `/metrics` has the same figures as `flotilla_held_bytes{part="..."}`, with `unclaimed` among the
 parts, and `flotilla_held_items{part="..."}`.
+
+Under the parts is what the allocator has from the system for them: the bytes **in use**, which are
+more than the process holds, as its blocks are larger than those asked for and C libraries' are
+among them, and the bytes **free**, which it keeps to give out again. They are
+`flotilla_heap_in_use_bytes` and `flotilla_heap_free_bytes` in `/metrics`. On Linux flotillad has
+an allocator of its own, tcmalloc; elsewhere it uses the system's, which does not say.
 
 ### Which code allocates
 

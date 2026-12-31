@@ -31,7 +31,6 @@ mod fearnought;
 mod fed_conversations;
 mod fleet_people;
 mod fleet_publications;
-mod fleet_roster;
 mod fleets;
 mod github_readers;
 mod given_once;

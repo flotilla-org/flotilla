@@ -74,7 +74,6 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
             .any(|prefix| condition.condition_type.starts_with(prefix))
             || [
                 flotilla_resources::FLEET_HOMES_CONDITION_TYPE,
-                flotilla_resources::FLEET_PEOPLE_CONDITION_TYPE,
                 flotilla_resources::CREWS_CLOSED_CONDITION_TYPE,
                 flotilla_resources::CAPABILITY_REGRESSION_CONDITION_TYPE,
             ]

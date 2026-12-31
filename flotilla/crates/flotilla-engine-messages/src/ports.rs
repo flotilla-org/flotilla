@@ -36,32 +36,6 @@ use super::{
     view::condition_leaf,
 };
 
-/// How a fleet names its people (#5370): a charter by the name someone goes by, a record by their id
-/// once the fleet's people are in Muster, or by the name they had before.
-pub trait PersonNames: Send + Sync {
-    /// The person a charter or a command means by `name`, or why nobody can say.
-    fn typed(&self, name: &str) -> Result<String, String>;
-    /// The person a record means by `name`.
-    fn recorded(&self, name: &str) -> String;
-    /// What to call the person a record says as `name`.
-    fn shown(&self, name: &str) -> String;
-}
-
-/// A fleet whose people are in its charter: everyone is their name.
-pub struct NamedByCharter;
-
-impl PersonNames for NamedByCharter {
-    fn typed(&self, name: &str) -> Result<String, String> {
-        Ok(name.to_owned())
-    }
-    fn recorded(&self, name: &str) -> String {
-        name.to_owned()
-    }
-    fn shown(&self, name: &str) -> String {
-        name.to_owned()
-    }
-}
-
 /// A live crew session at this home and the role inboxes it holds.
 #[derive(Debug, Clone)]
 pub struct RoleHolder {

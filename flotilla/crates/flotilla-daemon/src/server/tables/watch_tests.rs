@@ -77,12 +77,7 @@ impl Homes {
     }
 
     pub(super) fn table(&self, name: &str) -> TableSource {
-        TableSource::Decided {
-            service: Arc::clone(&self.here),
-            people: Arc::new(flotilla_muster::People::in_memory()),
-            name: name.into(),
-            subject: None,
-        }
+        TableSource::Decided { service: Arc::clone(&self.here), name: name.into(), subject: None }
     }
 
     /// Writes, at the followed home or here.

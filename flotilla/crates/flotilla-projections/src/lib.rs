@@ -60,7 +60,6 @@ pub fn run(
             .with_issue_polling_health(issue_polling)
             .with_engine_namespace(namespace)
             .with_attentions(context.attentions, namespace)
-            .with_shown(context.shown, context.names)
             .with_clock(context.clock);
         aggregator
             .run(
@@ -76,9 +75,6 @@ pub fn run(
             .await
     })
 }
-
-/// How an address is said to a person.
-pub type Shown = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// Runtime inputs for one supervised projection lifetime.
 pub struct AggregatorContext {
@@ -96,10 +92,6 @@ pub struct AggregatorContext {
     /// The decided store's AgentSessions, at every home followed (#3108); `NoAgentSessions`
     /// where none is composed.
     pub agent_sessions: Arc<dyn ports::AgentSessions>,
-    /// How to say an address to a person: one of a person by the name they go by (#5370).
-    pub shown: Shown,
-    /// Counts up as `shown` may say otherwise.
-    pub names: tokio::sync::watch::Receiver<u64>,
     /// The daemon's injected wall clock, which the projection judges times against.
     pub clock: Arc<dyn flotilla_resources::Clock>,
 }

@@ -70,11 +70,9 @@ pub struct CrewTurnIntent {
 /// One end of a crew message: whom it is from or to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Party {
-    /// A person, as records say them where they are known: they send and receive as the role they hold
-    /// in the project the message concerns.
+    /// A person, by name where they are known: they send and receive as the role they hold in the
+    /// project the message concerns.
     Person(Option<String>),
-    /// A person, as a charter names them.
-    Named(String),
     /// A crew member: role `role` of convoy `convoy` in `project`.
     Seat { project: String, convoy: String, role: String },
     /// A fleet role, by name: read on the FleetDesignation where the message is sent.
@@ -107,7 +105,7 @@ impl Party {
 
     /// Whether what it sends is an operator's: a person's, or a session's acting as one may.
     pub fn is_operator(&self) -> bool {
-        matches!(self, Self::Person(_) | Self::Named(_) | Self::Session(_))
+        matches!(self, Self::Person(_) | Self::Session(_))
     }
 
     /// A fleet role, by name.
@@ -119,7 +117,7 @@ impl Party {
     /// role inbox a crew role address names.
     pub fn of_policy_address(address: &str) -> Result<Self, String> {
         match flotilla_resources::person_name(address) {
-            Some(person) => Ok(Self::Named(person.to_owned())),
+            Some(person) => Ok(Self::Person(Some(person.to_owned()))),
             None => flotilla_resources::convoy::engine::role_inbox(address).map(Self::Inbox),
         }
     }
@@ -135,10 +133,6 @@ impl Party {
     ) -> Result<flotilla_address::Address, String> {
         match self {
             Self::Person(person) => messages.person(namespace, person.as_deref(), Some(project)).await.map_err(|error| error.to_string()),
-            Self::Named(name) => {
-                let person = messages.person_named(name);
-                messages.person(namespace, Some(&person), Some(project)).await.map_err(|error| error.to_string())
-            }
             Self::Fleet(role) => messages.fleet_role(namespace, role).await.map_err(|error| error.to_string()),
             Self::Seat { project, convoy, role } => flotilla_address::Address::project(project)
                 .map_err(|error| error.to_string())

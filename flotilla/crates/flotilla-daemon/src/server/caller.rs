@@ -88,10 +88,17 @@ pub(super) async fn agent_caller(
     Ok((CommandCaller { by: By::known(&connection.address), ..caller.clone() }, Some(connection)))
 }
 
-/// The address of the person someone calls `name`, when they are in the fleet, else why not.
+/// The address of person `name` when the fleet's designation lists them, else why not.
 async fn listed_person(members: &FleetMembers, name: &str) -> Result<Address, String> {
-    let id = members.person_named(name).await.map_err(|reason| format!("`--for {name}`: {reason}"))?;
-    Address::root(Kind::Person, &id).map_err(|error| format!("`--for {name}`: {error}"))
+    let Some(people) = members.people().await? else {
+        return Err(format!("`--for {name}`: this host holds no fleet designation, so no person is listed; leave `--for` out"));
+    };
+    if !people.iter().any(|person| person.name == name) {
+        let listed = people.iter().map(|person| person.name.as_str()).collect::<Vec<_>>().join(", ");
+        let listed = if listed.is_empty() { "nobody".to_owned() } else { listed };
+        return Err(format!("`--for {name}`: the fleet's designation lists no person `{name}`; it lists {listed}"));
+    }
+    Address::root(Kind::Person, name).map_err(|error| format!("`--for {name}`: {error}"))
 }
 
 /// The process at the other end of a socket of this machine: [`resolve_main_caller`] says who it is.

@@ -765,7 +765,6 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                     image_cache: None,
                     homes: vec!["0".repeat(64)],
                     people: Vec::new(),
-                    ..Default::default()
                 },
             )
             .await

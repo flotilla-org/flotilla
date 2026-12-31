@@ -20,7 +20,7 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
 };
 #[cfg(target_os = "linux")]
-use std::{fs::Permissions, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use std::path::Path;
 
@@ -33,11 +33,6 @@ use tender::{
     api::{self, BindingEntry, Diagnostics, PeerState},
     paths::{self, binding_path},
     ssh::{Identity, SshTender},
-};
-#[cfg(target_os = "linux")]
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    time::timeout,
 };
 use tokio::{
     io::{copy, split},
@@ -342,80 +337,6 @@ async fn bindings_reach_through_an_instance_both_link_to() {
         !diagnostics.routes.iter().any(|route| route.instance == c.instance.fingerprint)
     })
     .await;
-}
-
-// Three homes that all link to each other, and a new device that dials one of
-// them over SSH and that every home comes to trust by key alone. Through the
-// one home it dials, the device reaches all three. A home that has not heard
-// of it yet refuses it, and lets it in as soon as it has. A home that removes
-// it closes what it has open there, and the others go on.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_new_device_reaches_every_home_through_the_one_it_dials() {
-    let sshd = ssh_fixture::Sshd::start().await;
-    let alias = node::SshAlias::new(&sshd);
-    let homes = [Node::start("").await, Node::start("").await, Node::start("").await];
-    for (at, home) in homes.iter().enumerate() {
-        for (_, other) in homes.iter().enumerate().filter(|(other, _)| *other != at) {
-            home.trust(other).await;
-        }
-    }
-    let mut doors = Vec::new();
-    for home in &homes {
-        let service = home.endpoint("echo.sock");
-        let id = PublicationId { scope: Scope::instance(&home.instance.fingerprint), name: "door".into() };
-        doors.push((echo(&service), id.clone()));
-        home.cli(&["publish", &id.scope.0, "door", "--label", "echo", "--endpoint", service.to_str().expect("path")]).await;
-    }
-
-    let device = Node::start_with("", alias.env.clone()).await;
-    let [dialed, second, third] = &homes;
-    let remote = format!("env TENDER_ROOT={} {}", dialed.root.path().display(), env!("CARGO_BIN_EXE_tender"));
-    device.cli(&["trust", "add", &dialed.instance.key.0, "--name", "dialed", "--ssh", "tender-peer", "--remote-tender", &remote]).await;
-    for far in [second, third] {
-        device.cli(&["trust", "add", &far.instance.key.0, "--name", "far"]).await;
-    }
-    let trusts_device = async |home: &Node| {
-        home.cli(&["trust", "add", &device.instance.key.0, "--name", "device"]).await;
-    };
-    let reaches = async |at: usize, via: Option<&Node>| {
-        let (home, id) = (&homes[at], &doors[at].1);
-        let route = Route { instance: home.instance.fingerprint.clone(), via: via.map(|via| via.instance.fingerprint.clone()) };
-        eventually("the device binds the home's door", || async {
-            device.binding(id).await.is_some_and(|binding| binding.state == BindingState::Available { route: route.clone() })
-        })
-        .await;
-        assert!(round_trip(&binding_path(&device.runtime(), id), b"at the door").await);
-    };
-    let refused_by = async |home: &Node| {
-        eventually("the home refuses the device", || async {
-            let diagnostics: Diagnostics = device.control.get(api::DIAGNOSTICS).await.expect("diagnostics");
-            diagnostics.peers.iter().any(|peer| {
-                peer.fingerprint == home.instance.fingerprint
-                    && matches!(&peer.state, PeerState::Unreachable { reason } if reason.contains("Denied"))
-            })
-        })
-        .await;
-    };
-
-    trusts_device(dialed).await;
-    reaches(0, None).await;
-    refused_by(second).await;
-    refused_by(third).await;
-    trusts_device(second).await;
-    reaches(1, Some(dialed)).await;
-    refused_by(third).await;
-    trusts_device(third).await;
-    reaches(2, Some(dialed)).await;
-
-    let mut open = rigging_stream::local::connect(&binding_path(&device.runtime(), &doors[1].1)).await.expect("the second home's door");
-    open.write_all(b"held").await.expect("write");
-    let mut held = [0; 4];
-    open.read_exact(&mut held).await.expect("the echo");
-    second.cli(&["trust", "remove", &device.instance.fingerprint.0]).await;
-    let ended = timeout(Duration::from_secs(10), open.read(&mut held)).await.expect("closed at once");
-    assert!(matches!(ended, Ok(0) | Err(_)), "the removed device's connection stayed open: {ended:?}");
-    reaches(2, Some(dialed)).await;
 }
 
 // Accepting a key already trusted with a route keeps the route, so pairing

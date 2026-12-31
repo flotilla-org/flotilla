@@ -142,11 +142,6 @@ pub enum SubCommand {
     /// tool call runs its verb as the agent that launched it.
     #[command(disable_help_flag = true)]
     Mcp(McpArgs),
-    /// Who you are, the devices you use, and the people of your fleets
-    ///
-    /// Runs the flotilla-people binary beside this one; `flotilla people --help` shows its commands.
-    #[command(disable_help_flag = true)]
-    People(PeopleArgs),
     /// Validate resource documents and stored records
     Resource {
         #[command(subcommand)]
@@ -304,15 +299,6 @@ pub struct LsArgs {
 pub struct TableArgs {
     /// A table name (omit to list the tables), then flotilla-table's flags: --view, --where,
     /// --format, --columns, --sort, --namespace and the rest
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args: Vec<std::ffi::OsString>,
-}
-
-/// `flotilla people`'s arguments, handed to the flotilla-people sibling as they are (#5370): Muster
-/// and the file its records are in stay out of this binary.
-#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
-pub struct PeopleArgs {
-    /// A command: list, me, begin, device, start, offer, add, remove, rename, settle, move or sync
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<std::ffi::OsString>,
 }
@@ -821,7 +807,6 @@ impl SubCommand {
             | Self::Hooks { .. }
             | Self::Web { .. }
             | Self::Completions(_)
-            | Self::People(_)
             | Self::View(_)
             | Self::Tui(_) => false,
             _ => true,

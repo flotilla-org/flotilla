@@ -100,8 +100,7 @@ impl MessagePrimitives {
     pub fn outside_session(&self, address: &Address) -> Result<Option<OutsideSession>, String> {
         let Some((home, name)) = outside_session(address) else { return Ok(None) };
         let read = self.read().map_err(|error| error.to_string())?;
-        let session = outside_at(&read.in_place(), name, home).map_err(|error| error.to_string())?;
-        Ok(session.map(|session| OutsideSession { on_behalf_of: session.on_behalf_of.map(|person| self.recorded(person)), ..session }))
+        outside_at(&read.in_place(), name, home).map_err(|error| error.to_string())
     }
 
     /// The person `by` acts for: the one the session says it works for, or whoever its convoy's
@@ -109,12 +108,7 @@ impl MessagePrimitives {
     /// this replica does not hold what says so.
     pub fn acts_for(&self, by: &By) -> Result<Option<Address>, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        Ok(acts_for(&read.in_place(), by).map_err(|error| error.to_string())?.map(|person| self.recorded(person)))
-    }
-
-    /// `person`, as a record says them, as a record made now would.
-    fn recorded(&self, person: Address) -> Address {
-        Address::root(Kind::Person, &self.person_names().recorded(person.name())).unwrap_or(person)
+        acts_for(&read.in_place(), by).map_err(|error| error.to_string())
     }
 
     /// How question `message`, sent to a session, stands in this replica.

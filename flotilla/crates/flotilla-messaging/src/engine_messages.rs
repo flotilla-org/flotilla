@@ -158,10 +158,6 @@ pub trait EngineMessages: Send + Sync {
     /// The inbox of fleet role `role` (`fleet:<fleet>/role:<role>`), read on the FleetDesignation
     /// by its name; refused for a role the fleet does not declare.
     async fn fleet_role(&self, namespace: &str, role: &str) -> Result<flotilla_address::Address, flotilla_resources::ResourceError>;
-    /// The person a charter means by `name`, as records say them, or `name` where nobody has it (#5370).
-    fn person_named(&self, name: &str) -> String {
-        name.to_owned()
-    }
     /// The inbox of the role person `principal` holds in `project`, or under the fleet with no
     /// project: the one role the project's charter says they hold, else the person role named as
     /// they are, else the operator role. Read on the project's declaration by its name.

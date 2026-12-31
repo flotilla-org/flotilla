@@ -12,9 +12,8 @@ Wheelhouse.app/Contents/
 ├── Info.plist                  work.flotilla.wheelhouse; the oldest Tender it works with
 ├── MacOS/wheelhouse            the app: Cleat, Jackstay and the Rust crates linked in
 ├── MacOS/flotilla              what its terminals and the + entry run
-├── MacOS/flotilla-table,       `flotilla` runs these for `flotilla table`, `tui`, `mcp` and
-│   flotilla-tui, flotilla-mcp,   `people`, and looks for them beside itself
-│   flotilla-people
+├── MacOS/flotilla-table,       `flotilla` runs these for `flotilla table`, `tui` and `mcp`,
+│   flotilla-tui, flotilla-mcp    and looks for them beside itself
 ├── MacOS/cleat                 what `flotilla attach` views a terminal with
 └── Resources/Tender.app.zip    the Tender it installs
 ```

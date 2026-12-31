@@ -28,15 +28,13 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{debug, info, warn, Instrument};
 
-use super::people::{keep_same, OtherHome};
-
 /// The wait before asking a door again after its first failed round in a row; each further one
 /// doubles it, up to [`MAX_BACKOFF`].
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest a follower waits before asking a home's door again, whatever the home asked for.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How long a request waits for the door to answer.
-pub(super) const IO_DEADLINE: Duration = Duration::from_secs(15);
+const IO_DEADLINE: Duration = Duration::from_secs(15);
 // The producer holds a quiet round for ten seconds and waits fifteen for each frame to be taken.
 // Allow another five seconds for the frame to cross, so its specific failure reaches the follower.
 const FRAME_DEADLINE: Duration = Duration::from_secs(20);
@@ -199,9 +197,8 @@ type Followed = BTreeMap<String, Following>;
 
 struct Following {
     door: PathBuf,
-    // Dropping them stops following.
+    // Dropping it stops following.
     _task: AbortOnDropHandle<()>,
-    _people: AbortOnDropHandle<()>,
 }
 
 /// Followed homes are searched until one holds the record. A failed read makes absence unknown,
@@ -285,7 +282,6 @@ impl Replication {
                 return;
             }
             info!(%home, door = %door.display(), "following a home through its front door");
-            let anew = Arc::new(tokio::sync::Notify::new());
             let following = follow(
                 Arc::clone(&self.daemon),
                 home.to_owned(),
@@ -293,14 +289,9 @@ impl Replication {
                 self.holds.clone(),
                 Arc::clone(&self.metrics),
                 doors.clone(),
-                Arc::clone(&anew),
             );
             let task = tokio::spawn(following.instrument(operation("replication follower")));
-            let other = OtherHome { home: home.to_owned(), door: door.clone(), fleet: self.daemon.fleet_name().map(str::to_owned) };
-            let people = keep_same(Arc::clone(self.daemon.fleet_people()), other, anew);
-            let people = tokio::spawn(people.instrument(operation("people follower")));
-            let following = Following { door, _task: AbortOnDropHandle::new(task), _people: AbortOnDropHandle::new(people) };
-            followed.insert(home.to_owned(), following);
+            followed.insert(home.to_owned(), Following { door, _task: AbortOnDropHandle::new(task) });
         }
         self.daemon.set_home_linked(&NodeId::new(home), true).await;
     }
@@ -397,7 +388,7 @@ fn report(daemon: &InProcessDaemon, service: &Service, home: &str, result: &Resu
 
 /// The wait before asking a door again after `failures` failed rounds in a row, or as long as the
 /// home asked, within [`MAX_BACKOFF`] either way.
-pub(super) fn backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
+fn backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
     retry_after.unwrap_or_else(|| FIRST_BACKOFF.saturating_mul(1_u32 << failures.saturating_sub(1).min(5))).min(MAX_BACKOFF)
 }
 
@@ -416,7 +407,6 @@ async fn follow(
     holds: StreamHolds,
     metrics: Arc<ReplicationLoadMetrics>,
     doors: DoorChanges,
-    answers_anew: Arc<tokio::sync::Notify>,
 ) {
     use flotilla_projections::fleet::ChangeStreamUpdate;
     let service = daemon.decided_store();
@@ -434,7 +424,6 @@ async fn follow(
                     answering = run;
                     anew = true;
                     doors.changed(&home);
-                    answers_anew.notify_one();
                 }
                 receive(Arc::clone(&service), &home, opened, &holds).await
             }

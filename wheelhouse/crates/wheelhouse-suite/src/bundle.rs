@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// The programs beside `wheelhouse` in `Contents/MacOS`: `flotilla` and the
 /// siblings it runs for the verbs a client uses, and `cleat`, which
 /// `flotilla attach` runs.
-pub const PROGRAMS: [&str; 6] = ["flotilla", "flotilla-table", "flotilla-tui", "flotilla-mcp", "flotilla-people", "cleat"];
+pub const PROGRAMS: [&str; 5] = ["flotilla", "flotilla-table", "flotilla-tui", "flotilla-mcp", "cleat"];
 
 /// Tender.app as an archive, so the account has one Tender.app on disk:
 /// SMAppService handles several copies of an app badly

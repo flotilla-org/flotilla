@@ -175,23 +175,3 @@ fn the_commands_that_replaced_the_resource_names_exist() {
         assert!(output.status.success() && help.contains(&format!("flotilla {replaced}")), "{replaced}: {help}");
     }
 }
-
-// Behaviour (#5370): `flotilla people` runs the flotilla-people beside it on this machine's own
-// directories and socket, with what followed it.
-#[cfg(unix)]
-#[test]
-fn people_runs_the_flotilla_people_beside_it() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let _alone = alone();
-    let directory = tempfile::tempdir().expect("directory");
-    let people = directory.path().join("flotilla-people");
-    std::fs::write(&people, "#!/bin/sh\nprintf '%s\\n' \"$FLOTILLA_PARENT_BUILD\" \"$@\"\nexit 7\n").expect("flotilla-people");
-    std::fs::set_permissions(&people, std::fs::Permissions::from_mode(0o755)).expect("executable");
-    let global = ["--config-dir", "/c", "--state-dir", "/s", "--socket", "/d", "--json", "--fleet", "lab"];
-    let output = installed(directory.path(), &[&global[..], &["people", "remove", "sam"]].concat());
-    assert_eq!(output.status.code(), Some(7), "{}", String::from_utf8_lossy(&output.stderr));
-    let received = String::from_utf8(output.stdout).expect("UTF-8");
-    let handed = ["--socket", "/d", "--config-dir", "/c", "--state-dir", "/s", "--json", "--fleet", "lab", "remove", "sam"];
-    assert_eq!(received.lines().collect::<Vec<_>>(), [&[env!("FLOTILLA_BUILD_ID")], &handed[..]].concat());
-}

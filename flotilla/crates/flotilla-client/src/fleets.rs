@@ -104,13 +104,6 @@ impl Fleets {
         Ok(Self { fleets: fleets(found, &said), default, here })
     }
 
-    /// The daemons of `fleet`'s homes, those that can be used now first.
-    pub fn endpoints(&self, fleet: &Fleet, config_dir: &Path, env: &dyn EnvVars) -> Vec<DaemonEndpoint> {
-        let (reachable, other): (Vec<_>, Vec<_>) = fleet.doors.iter().partition(|door| door.reachable);
-        let doors = reachable.into_iter().chain(other);
-        doors.filter_map(|door| endpoint(door, self.here.as_deref(), config_dir, env).ok()).collect()
-    }
-
     /// The fleet a command acts on: `asked`, else the default, else the only one. `None` when there
     /// is none to use.
     pub fn choose(&self, asked: Option<&str>) -> Result<Option<&Fleet>, String> {

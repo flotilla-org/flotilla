@@ -550,7 +550,7 @@ impl Live {
         let Held::Positions(at) = &mut self.held else { return Ok(()) };
         if self.catching.is_none() {
             let service = self.source.service().expect("a table of the store");
-            let state = State::now(&service, self.source.people().expect("a table of the store"))?;
+            let state = State::now(&service)?;
             match state.since(&self.query.shape, at, true)? {
                 Since::Same => {
                     *at = state.positions();

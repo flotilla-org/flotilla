@@ -18,7 +18,7 @@ use rigging_http_wire::Encoding;
 use super::{login::SessionId, session_api, HttpRouter, RouterState};
 use crate::server::{
     caller::{self, CallerResolution, PeerCredential},
-    environment_connection, CallerPerson, GIVES_BACK_ONLY,
+    environment_connection, CallerPerson,
 };
 
 /// Test double only for the kernel/procfs evidence boundary; resolution remains real. A test
@@ -69,9 +69,6 @@ pub(in crate::server) enum CallerAuth {
     /// instances (#4981): the caller acts as that person, with the fleet-level control every person
     /// of the fleet has.
     Person(CallerPerson),
-    /// An instance this host trusts and can't name, having lost its fleet's roster: it reaches only
-    /// the exchange that gives it back ([`super::gives_back_only`] refuses it the rest).
-    GivingBack(CallerHost),
 }
 
 impl CallerAuth {
@@ -84,7 +81,6 @@ impl CallerAuth {
             Self::Hook { .. } => Some((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
             Self::Anonymous => Some((StatusCode::UNAUTHORIZED, "authentication required".into())),
             Self::Host(host) => Some((StatusCode::FORBIDDEN, format!("this route is not available to host:{}", host.name))),
-            Self::GivingBack(_) => Some((StatusCode::FORBIDDEN, GIVES_BACK_ONLY.into())),
         }
     }
     /// The refusal for a caller of the read-only fleet data: a trusted host reads what it already
@@ -139,7 +135,7 @@ impl FromRequestParts<RouterState> for VerbCaller {
     async fn from_request_parts(parts: &mut Parts, state: &RouterState) -> Result<Self, Self::Rejection> {
         let encoding = refusal_encoding(&parts.headers);
         let authenticated = parts.extensions.get::<CallerAuth>().cloned().unwrap_or(CallerAuth::Anonymous);
-        if let CallerAuth::Hook { .. } | CallerAuth::Anonymous | CallerAuth::Host(_) | CallerAuth::GivingBack(_) = authenticated {
+        if let CallerAuth::Hook { .. } | CallerAuth::Anonymous | CallerAuth::Host(_) = authenticated {
             let (status, message) = authenticated.user_refusal().expect("refused callers are not the user");
             return Err(encoding.error_code(status, "unauthorized", message));
         }
@@ -254,7 +250,6 @@ async fn command_caller_claiming(
         CallerAuth::Hook { .. } => Err((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
         CallerAuth::Anonymous => Err((StatusCode::UNAUTHORIZED, "authentication required".into())),
         CallerAuth::Person(person) => Ok(CallerResolution { caller: caller::person_caller(person.clone()), transport_bound: false }),
-        CallerAuth::GivingBack(_) => Err((StatusCode::FORBIDDEN, GIVES_BACK_ONLY.into())),
         CallerAuth::Host(host) => Ok(CallerResolution { caller: caller::host_caller(host.clone()), transport_bound: false }),
     }
 }

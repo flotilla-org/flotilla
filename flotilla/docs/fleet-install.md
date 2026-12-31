@@ -272,7 +272,6 @@ allowlisted sibling whose crate has landed:
 | --- | --- | --- |
 | `flotilla-table` | `flotilla table` | shipped |
 | `flotilla-mcp` | `flotilla mcp` | shipped |
-| `flotilla-people` | `flotilla people` | shipped |
 | `flotilla-tui` | `flotilla` with no subcommand, `flotilla view` (and the hidden `flotilla tui` the checks below run) | shipped |
 
 The candidate build reads the allowlist from that file, builds the siblings with
@@ -290,8 +289,7 @@ A failure names the sibling and leaves the generation active; reinstall it.
 
 Vessels and the crew image get `flotilla-table` and `flotilla-mcp` beside their
 CLI through the `table` and `mcp` members of the guest tool composition
-(`stdlib/guest-layers`), and never `flotilla-tui` or
-`flotilla-people`: a person acts from a device of theirs.
+(`stdlib/guest-layers`), and never `flotilla-tui`.
 
 The first generation carrying a sibling was a payload-boundary crossing: an
 installed validator older than it refused `bin/flotilla-table` as an unexpected

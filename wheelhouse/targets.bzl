@@ -126,7 +126,6 @@ MAC_PROGRAMS = {
     "flotilla-table": "//flotilla:flotilla-table-bin-flotilla-table",
     "flotilla-tui": "//flotilla:flotilla-tui-bin-flotilla-tui",
     "flotilla-mcp": "//flotilla:flotilla-mcp-bin-flotilla-mcp",
-    "flotilla-people": "//flotilla:flotilla-people-bin-flotilla-people",
     "cleat": "//cleat:cleat-bin-cleat",
 }
 

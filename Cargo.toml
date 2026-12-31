@@ -70,6 +70,7 @@ members = [
     "flotilla/crates/flotilla-forge-github",
     "flotilla/crates/flotilla-forgejo-providers",
     "flotilla/crates/flotilla-github-providers",
+    "flotilla/crates/flotilla-heap",
     "flotilla/crates/flotilla-inbox",
     "flotilla/crates/flotilla-inbox-testkit",
     "flotilla/crates/flotilla-issue-tracker",
@@ -79,8 +80,6 @@ members = [
     "flotilla/crates/flotilla-manifest",
     "flotilla/crates/flotilla-mcp",
     "flotilla/crates/flotilla-messaging",
-    "flotilla/crates/flotilla-muster",
-    "flotilla/crates/flotilla-people",
     "flotilla/crates/flotilla-observation",
     "flotilla/crates/flotilla-orchestration-testkit",
     "flotilla/crates/flotilla-paths",
@@ -284,6 +283,7 @@ flotilla-forge-forgejo = {path = "flotilla/crates/flotilla-forge-forgejo"}
 flotilla-forge-github = {path = "flotilla/crates/flotilla-forge-github"}
 flotilla-forgejo-providers = {path = "flotilla/crates/flotilla-forgejo-providers"}
 flotilla-github-providers = {path = "flotilla/crates/flotilla-github-providers"}
+flotilla-heap = {path = "flotilla/crates/flotilla-heap"}
 flotilla-inbox = {path = "flotilla/crates/flotilla-inbox"}
 flotilla-inbox-testkit = {path = "flotilla/crates/flotilla-inbox-testkit"}
 flotilla-issue-tracker = {path = "flotilla/crates/flotilla-issue-tracker"}
@@ -293,8 +293,6 @@ flotilla-log-testkit = {path = "flotilla/crates/flotilla-log-testkit"}
 flotilla-manifest = {path = "flotilla/crates/flotilla-manifest"}
 flotilla-mcp = {path = "flotilla/crates/flotilla-mcp"}
 flotilla-messaging = {path = "flotilla/crates/flotilla-messaging"}
-flotilla-muster = {path = "flotilla/crates/flotilla-muster"}
-flotilla-people = {path = "flotilla/crates/flotilla-people"}
 flotilla-observation = {path = "flotilla/crates/flotilla-observation"}
 flotilla-orchestration-testkit = {path = "flotilla/crates/flotilla-orchestration-testkit"}
 flotilla-paths = {path = "flotilla/crates/flotilla-paths"}
@@ -386,8 +384,6 @@ memchr = "2"
 minijinja = "2"
 miniz_oxide = "0.9"
 mio = "1"
-muster = {path = "rigging/crates/muster"}
-muster-sqlite = {path = "rigging/crates/muster-sqlite"}
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
 netlink-sys = {version = "0.9", default-features = false}

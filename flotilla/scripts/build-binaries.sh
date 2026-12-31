@@ -4,8 +4,7 @@
 #   scripts/build-binaries.sh [--release] [--out DIR] [NAME...]
 #
 # DIR is target/debug, or target/release with --release. Without a NAME it builds what an
-# installation runs: flotilla, flotillad, flotilla-people, flotilla-table, flotilla-tui and
-# flotilla-vessel.
+# installation runs: flotilla, flotillad, flotilla-table, flotilla-tui and flotilla-vessel.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 profile=debug out='' config=()
@@ -17,7 +16,7 @@ while [[ "${1:-}" == --* ]]; do
   esac
 done
 out="${out:-$PWD/flotilla/target/$profile}"
-[[ $# -gt 0 ]] || set -- flotilla flotillad flotilla-people flotilla-table flotilla-tui flotilla-vessel
+[[ $# -gt 0 ]] || set -- flotilla flotillad flotilla-table flotilla-tui flotilla-vessel
 buck2/fetch-tools.sh
 mkdir -p "$out"
 for name; do

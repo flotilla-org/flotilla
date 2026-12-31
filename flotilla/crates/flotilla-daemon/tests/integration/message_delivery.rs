@@ -221,7 +221,6 @@ async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin
         image_cache: None,
         homes: vec!["0".repeat(64)],
         people: Vec::new(),
-        ..Default::default()
     };
     fleet.apply::<flotilla_resources::FleetDesignation>(flotilla_resources::FLEET_DESIGNATION_NAME, designation).await;
     tokio::time::timeout(REFUSED_BACKOFF_CAP, async {

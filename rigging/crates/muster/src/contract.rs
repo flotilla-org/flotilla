@@ -20,9 +20,7 @@ pub fn check<S: Store<Error: Debug>>(mut fresh: impl FnMut() -> S, mut reopen: i
     assert_eq!(records(&reopen(store)), [], "and still has none after a restart");
 
     let mut store = fresh();
-    // The highest arrival a store has to hold is SQLite's highest integer.
-    let last = i64::MAX.unsigned_abs();
-    let changes = [(&list, held(1, 1)), (&roster, held(1, 1)), (&list, held(3, last)), (&other, held(2, 1)), (&list, held(4, 1))];
+    let changes = [(&list, held(1, 1)), (&roster, held(1, 1)), (&list, held(3, u64::MAX)), (&other, held(2, 1)), (&list, held(4, 1))];
     for (record, change) in &changes {
         store.add(record, change).expect("add a change");
         assert!(read(&store, record).contains(change), "an added change is read back exactly, at once");

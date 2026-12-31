@@ -409,7 +409,6 @@ async fn designate_fleet(daemon: &flotilla_core::in_process::InProcessDaemon) {
         image_cache: None,
         homes: vec!["0".repeat(64)],
         people: Vec::new(),
-        ..Default::default()
     };
     reads
         .keyed::<FleetDesignation>()

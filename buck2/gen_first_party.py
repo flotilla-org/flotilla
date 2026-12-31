@@ -274,7 +274,6 @@ BUILDSCRIPT_ENV = {
     "flotillad": BUILD_ID_ENV | {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
-    "flotilla-people": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,
     # The same for every commit, as most of flotilla is above this crate: `flotillad` puts the
     # commit in its place (`flotilla_resources::stdlib::initialize_tree_commit`).
@@ -284,7 +283,7 @@ BUILDSCRIPT_ENV = {
 # stamps the tools image of a release; without it the script reads the checked-in address.
 BUILDSCRIPT_ENV_IF_SET = {"drydock": {"DRYDOCK_TOOLS_IMAGE": ("drydock", "tools_image")}}
 # The binaries that share one build id (flotilla/crates/build_identity.rs).
-BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp", "flotilla-people"]
+BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
 
 # Sources of a crate whose directory is its project's root (flotilla), which
 # would otherwise take the whole project.

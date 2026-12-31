@@ -238,14 +238,7 @@ async fn a_host_that_cannot_read_its_designation_at_start_follows_nobody_until_i
 
     assert_eq!(next().await, ("there-node".to_owned(), false), "a trusted instance's door is not followed on an unread designation");
     let homes = vec![there.scope().await.owner().expect("an instance").0];
-    let listed = FleetDesignationSpec {
-        fleet: Some("lab".into()),
-        project: "fleet".into(),
-        image_cache: None,
-        homes,
-        people: Vec::new(),
-        ..Default::default()
-    };
+    let listed = FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None, homes, people: Vec::new() };
     designation.0.send_replace(Some(listed));
     while next().await != ("there-node".to_owned(), true) {}
     known(Some(BTreeSet::from(["there-node".to_owned()]))).await;

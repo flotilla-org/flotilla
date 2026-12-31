@@ -162,7 +162,6 @@ async fn list_members(daemon: &TestDaemon, homes: &[&Instance], people: &[(&str,
         image_cache: None,
         homes: homes.iter().map(|home| home.fingerprint.0.clone()).collect(),
         people: people.iter().map(person).collect(),
-        ..Default::default()
     };
     daemon.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
 }

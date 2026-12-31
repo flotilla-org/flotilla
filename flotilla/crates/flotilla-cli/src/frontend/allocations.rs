@@ -231,7 +231,7 @@ mod tests {
             .to_vec();
         let report = Report {
             operations,
-            outside: allocated(900_000, 40),
+            outside: Allocated { most_held_bytes: None, ..allocated(900_000, 40) },
             running: allocated(53_000, 1),
             total: Allocated { most_held_bytes: None, ..allocated(2_161_000_000, 15_000_058) },
         };
@@ -247,7 +247,7 @@ mod tests {
                 vec!["Operation", "Runs", "Bytes each", "Allocations each", "Most held", "Bytes", "Allocations", "Share"],
                 vec!["views.load", "3", "720 MB", "5,000,000", "216 MB", "2.16 GB", "15,000,000", "100.0%"],
                 vec!["(2 more operations)", "7", "6.71 kB", "2", "4.00 kB", "47.0 kB", "17", "0.0%"],
-                vec!["(outside any span)", "", "", "", "90.0 kB", "900 kB", "40", "0.0%"],
+                vec!["(outside any span)", "", "", "", "", "900 kB", "40", "0.0%"],
                 vec!["(in spans running now)", "", "", "", "5.30 kB", "53.0 kB", "1", "0.0%"],
                 vec!["Total since the daemon started", "", "", "", "", "2.16 GB", "15,000,058", "100.0%"],
             ]

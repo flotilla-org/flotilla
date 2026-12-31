@@ -68,7 +68,6 @@ impl Home {
                 .iter()
                 .map(|(name, instance)| FleetPerson { name: (*name).to_owned(), instances: vec![instance.fingerprint.0.clone()] })
                 .collect(),
-            ..Default::default()
         };
         self.daemon.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
     }

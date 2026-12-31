@@ -91,7 +91,6 @@ closes or the system shuts down.
   | Route | Body | Answer |
   |---|---|---|
   | `GET /v1/identity` | | `Instance`: public key, fingerprint, peer socket |
-  | `POST /v1/identity/sign-device` | `SignDevice` | this instance's signature on a Muster device's first change or offer, and on nothing else: 400 when the bytes are not one that says this instance's key is how the device connects |
   | `GET /v1/publications` | | `PublicationList`: the start `epoch` and every `PublicationEntry` this instance hosts |
   | `POST /v1/publish` | `PublishEndpoint` | the `Publication`, unavailable when the endpoint does not answer yet; 400 `relative_endpoint`; 409 `live_publisher` while one is live |
   | `POST /v1/withdraw` | `PublicationId` | withdraws a publication this instance published, again harmlessly; 403 `denied` once another publisher has taken it over; 404 when the authority has no such publication |

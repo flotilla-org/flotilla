@@ -470,7 +470,6 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
-                ..Default::default()
             },
         )
         .await

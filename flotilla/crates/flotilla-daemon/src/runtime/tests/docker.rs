@@ -316,7 +316,6 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
                     }),
                     homes: vec!["0".repeat(64)],
                     people: Vec::new(),
-                    ..Default::default()
                 },
             )
             .await

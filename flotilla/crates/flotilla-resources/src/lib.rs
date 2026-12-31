@@ -200,7 +200,9 @@ pub use environment::{
 };
 pub use error::{FinalizerWaitReason, ResourceError};
 pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
-pub use fleet_designation::{designation_refusal, FleetDesignation, FleetDesignationSpec, FleetPerson, FLEET_DESIGNATION_NAME};
+pub use fleet_designation::{
+    designation_refusal, FleetDesignation, FleetDesignationSpec, FleetMember, FleetPerson, FLEET_DESIGNATION_NAME,
+};
 pub use flotilla_protocol::{provider::PublicationId, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_least, CapabilityNeed};
@@ -210,9 +212,9 @@ pub use host::{
     FreeSpace, FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch,
     ModelFact, ModelFactSource, ModelProbeState, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
     CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, CREWS_CLOSED_CONDITION_TYPE, DRYDOCKD_CONDITION_PREFIX,
-    ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, FLEET_PEOPLE_CONDITION_TYPE, HEARTBEAT_READY_TTL_SECS,
-    HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE,
-    SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
+    ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY,
+    OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY,
+    TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 pub use issue::{Issue, IssueSpec, IssueStatus, ObservedIssueState};
 pub use labels::{

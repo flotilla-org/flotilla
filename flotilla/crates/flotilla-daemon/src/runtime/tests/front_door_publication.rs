@@ -21,14 +21,7 @@ use crate::runtime::{
 /// Has `daemon` hold a designation of the fleet that lists `homes`, as the store takes it:
 /// `manifest apply` and a charter refuse one that lists none, which an older build stored.
 pub(super) async fn designate(daemon: &InProcessDaemon, homes: Vec<String>) {
-    let spec = FleetDesignationSpec {
-        fleet: Some("lab".into()),
-        project: "fleet".into(),
-        image_cache: None,
-        homes,
-        people: Vec::new(),
-        ..Default::default()
-    };
+    let spec = FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None, homes, people: Vec::new() };
     let namespace = daemon.provisioning_namespace().await;
     let project = ProjectSpec::builder().display_name("Fleet".into()).build();
     daemon.resource_reads().keyed::<Project>().apply(&namespace, ApplyMeta::named("fleet"), project).await.expect("the fleet's Project");

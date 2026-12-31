@@ -349,35 +349,22 @@ fn freeing_what_others_allocated_takes_nothing_below_zero() {
     assert_eq!(most_held("given"), 700_000);
 }
 
-/// A loop hands on all it makes. Its scope starts over at each poll, and work in no span as it
-/// is left for one, so neither adds up.
+/// A loop hands on all it makes. Its scope starts over at each poll, so it does not add up. Work
+/// in no span may have no such turns, and has no figure.
 #[test]
-fn a_loop_and_work_outside_spans_start_over() {
+fn a_loop_starts_over_and_work_outside_spans_has_no_most_held() {
     let _alone = alone();
-    // A thread of its own: what earlier work outside held is not this test's.
-    let dispatch = counted();
-    let outside = || report().outside.most_held_bytes.expect("counted");
-    let before = outside();
-    thread::spawn(move || {
-        tracing::dispatcher::with_default(&dispatch, || {
-            let mut handed = Vec::with_capacity(100);
-            let mut task = pin!(attributed(caller("held: loop"), async {
-                for _ in 0..50 {
-                    handed.push(black_box(vec![1_u8; 200_000]));
-                    once_pending().await;
-                }
-            }));
-            let mut kept = Vec::with_capacity(100);
-            while task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
-                kept.push(black_box(vec![1_u8; 3_000_000]));
-            }
-        });
-    })
-    .join()
-    .expect("thread");
+    let _default = tracing::dispatcher::set_default(&counted());
+    let mut handed = Vec::with_capacity(100);
+    let mut task = pin!(attributed(caller("held: loop"), async {
+        for _ in 0..50 {
+            handed.push(black_box(vec![1_u8; 200_000]));
+            once_pending().await;
+        }
+    }));
+    while task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {}
     assert!(about(200_000).contains(&most_held("held: loop")), "{}", most_held("held: loop"));
-    let outside = outside();
-    assert!((3_000_000..3_100_000).contains(&outside), "{outside}, {before} before");
+    assert_eq!(report().outside.most_held_bytes, None);
 }
 
 #[test]

@@ -10,9 +10,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
     Fingerprint, Publication, PublicationId,
     api::{
-        AUDIENCE, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, DeviceSignature, Diagnostics, EVENTS, ErrorBody, IDENTITY, Instance,
-        PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, SIGN_DEVICE, SetAudience, SignDevice, TRUSTED, TrustedInstance,
-        TrustedMember, UNTRUST, Untrust, WITHDRAW, caller_path,
+        AUDIENCE, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, Diagnostics, EVENTS, ErrorBody, IDENTITY, Instance, PUBLICATIONS, PUBLISH,
+        PublicationList, PublishEndpoint, SetAudience, TRUSTED, TrustedMember, WITHDRAW, caller_path,
     },
     paths::control_socket,
 };
@@ -57,12 +56,6 @@ impl TenderControl {
         self.call(Method::GET, IDENTITY, None::<&()>).await
     }
 
-    /// This instance's signature on a Muster device's first change or its offer of itself, which
-    /// must list this instance's key.
-    pub async fn sign_device(&self, request: &SignDevice) -> Result<DeviceSignature, ControlError> {
-        self.call(Method::POST, SIGN_DEVICE, Some(request)).await
-    }
-
     pub async fn publications(&self) -> Result<PublicationList, ControlError> {
         self.call(Method::GET, PUBLICATIONS, None::<&()>).await
     }
@@ -80,19 +73,6 @@ impl TenderControl {
     /// The members of this instance's Trusted Group, by the names it gave them.
     pub async fn trusted(&self) -> Result<Vec<TrustedMember>, ControlError> {
         self.call(Method::GET, TRUSTED, None::<&()>).await
-    }
-
-    /// Trusts `instance`. A member already there takes the name and route given here.
-    pub async fn trust(&self, instance: &TrustedInstance) -> Result<TrustedMember, ControlError> {
-        self.call(Method::POST, TRUSTED, Some(instance)).await
-    }
-
-    /// Stops trusting a member, which closes its links. False when it was not one.
-    pub async fn untrust(&self, fingerprint: &Fingerprint) -> Result<bool, ControlError> {
-        match self.call::<()>(Method::POST, UNTRUST, Some(&Untrust { fingerprint: fingerprint.clone() })).await {
-            Err(ControlError::Refused { status: StatusCode::NOT_FOUND, code, .. }) if code == "not_member" => Ok(false),
-            answered => answered.map(|()| true),
-        }
     }
 
     /// Who is behind the open connection Tender made from client socket `socket` to an endpoint

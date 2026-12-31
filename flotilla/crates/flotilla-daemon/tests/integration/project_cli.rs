@@ -929,7 +929,6 @@ async fn ops_entries_materialization_scenario() {
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
-                ..Default::default()
             },
         )
         .await
@@ -2612,7 +2611,6 @@ async fn moved_project_scenario() {
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
-                ..Default::default()
             },
         )
         .await

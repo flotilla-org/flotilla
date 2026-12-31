@@ -20,8 +20,6 @@ pub enum Sibling {
     Table,
     /// The MCP server harnesses launch: the daemon's verbs as tools (#4201).
     Mcp,
-    /// Who a person is, their devices and their fleets' people (#5370).
-    People,
     /// The old dashboard: `flotilla` with no subcommand, and `flotilla view` (#4263).
     Tui,
 }
@@ -32,7 +30,6 @@ impl Sibling {
         match self {
             Sibling::Table => "table",
             Sibling::Mcp => "mcp",
-            Sibling::People => "people",
             Sibling::Tui => "tui",
         }
     }
@@ -43,7 +40,6 @@ impl Sibling {
         match self {
             Self::Table => "`flotilla table`",
             Self::Mcp => "`flotilla mcp`",
-            Self::People => "`flotilla people`",
             Self::Tui => "the flotilla dashboard (`flotilla` with no subcommand, or `flotilla view`)",
         }
     }
@@ -167,8 +163,7 @@ mod tests {
             .collect();
         // `command` matches exhaustively, so a new variant has an arm here and fails this until
         // it is listed too, which checks that the packaging parse reads its arm.
-        let commands: Vec<&str> =
-            [Sibling::Table, Sibling::Mcp, Sibling::People, Sibling::Tui].iter().map(|sibling| sibling.command()).collect();
+        let commands: Vec<&str> = [Sibling::Table, Sibling::Mcp, Sibling::Tui].iter().map(|sibling| sibling.command()).collect();
         assert_eq!(arms, commands);
     }
 
