@@ -2094,11 +2094,11 @@ fn a_following_slot_reaches_c() {
 
         let mut spec: ViewSpecView = std::mem::zeroed();
         spec.content = WHEELHOUSE_SLOT_SELECTION;
-        spec.relative_to = text("u:0");
+        spec.relative_to = text("selection");
         assert_eq!(wheelhouse_slot_set(h, id.into(), text("u:1"), &spec, WHEELHOUSE_REBIND_REPLACE, &mut error), 1);
         let slots = wheelhouse_slots_get(h, id.into(), &mut error);
         let slot = &slice((*slots).slots, (*slots).slot_count).unwrap()[1];
-        assert_eq!((slot.spec.content, slot.spec.relative_to.read().unwrap()), (WHEELHOUSE_SLOT_SELECTION, "u:0".into()));
+        assert_eq!((slot.spec.content, slot.spec.relative_to.read().unwrap()), (WHEELHOUSE_SLOT_SELECTION, "selection".into()));
         assert_eq!(wheelhouse_slot_follows_provider(slot), 1, "its spec is not the View's to set");
         wheelhouse_slots_free(slots);
         assert!(error.is_null());

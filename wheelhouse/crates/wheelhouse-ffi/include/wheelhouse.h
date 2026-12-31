@@ -1191,8 +1191,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 // WHEELHOUSE_SLOT_AGENT_SESSION's is: a subagent's, or a pinned View's.
 #define WHEELHOUSE_SLOT_AGENT_DOCUMENT 8
 
-// What the slot relative_to has selected (wheelhouse_select): HELD while it
-// has nothing. A plan resolves it to what the item is about, or to
+// What the workspace's variable relative_to holds (wheelhouse_select): HELD
+// while that is nothing. A plan resolves it to what the item is about, or to
 // WHEELHOUSE_SLOT_TEXT.
 #define WHEELHOUSE_SLOT_SELECTION 9
 
@@ -2498,7 +2498,7 @@ typedef struct {
   WheelhouseText agent_transport;
   WheelhouseText agent_host;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
-  // WHEELHOUSE_SLOT_SELECTION: the followed slot's.
+  // WHEELHOUSE_SLOT_SELECTION: the name of the variable it shows.
   WheelhouseText relative_to;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
   // document's key, such as "checklist".

@@ -58,6 +58,7 @@ pub mod target_resolution;
 pub mod template_config;
 pub mod tool_strip;
 pub mod touch;
+pub mod variables;
 pub mod versioned;
 pub mod wait;
 pub mod workspace;

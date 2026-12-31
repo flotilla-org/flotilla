@@ -154,11 +154,11 @@ fn edit(slot: Option<&SlotInfo>, tab: &SyncTab, spec: &Result<ViewSpec, String>)
 
 /// Whether a slot's View follows its provider (`follows_provider`): the
 /// provider's own slot, or one whose View shows what its plan resolves (a
-/// facet, a host's state document, a selection), so the slot's spec is not the View's to
+/// facet, a host's state document, a variable), so the slot's spec is not the View's to
 /// set.
 pub fn follows_provider(slot: &SlotInfo) -> bool {
     (slot.in_baseline && !slot.detached)
-        || matches!(slot.spec.content, Content::ProviderFacet { .. } | Content::HostDocument { .. } | Content::Selection { .. })
+        || matches!(slot.spec.content, Content::ProviderFacet { .. } | Content::HostDocument { .. } | Content::Variable { .. })
 }
 
 /// `spec` as a View shows it: a command as the line it runs, with no role (a

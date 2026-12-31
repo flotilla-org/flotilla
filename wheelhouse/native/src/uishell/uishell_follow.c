@@ -180,7 +180,7 @@ uishell_follow_beside(RD_ViewAddress view)
   {
     String8 key = push_str8_copy(scratch.arena, str8(made.data, made.len));
     wheelhouse_bytes_free(made);
-    UIShell_ViewSpec spec = {.content = WHEELHOUSE_SLOT_SELECTION, .relative_to = slot.key};
+    UIShell_ViewSpec spec = {.content = WHEELHOUSE_SLOT_SELECTION};
     CFG_Node *follower = uishell_store_view_from_spec(slot.owner, key, &spec);
     RD_PanelAddress panel = rd_panel_from_view(view);
     RD_Arrangement *a = rd_arrangement_from_panel_owner(scratch.arena, panel.owner);

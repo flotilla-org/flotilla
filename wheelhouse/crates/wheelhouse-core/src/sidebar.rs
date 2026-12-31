@@ -37,7 +37,8 @@ use crate::{
     state::{ControllerState, ControllerTab, EntityActivation, LevelOffers, RevisionEvaluation, KEY_SUBJECT_STATE},
     stream::{self, SidebarDelta, SubscriptionId, UnknownSubscription},
     suggested_layout::{
-        AgentOpensAs, Content, Facet, PrimarySlot, RebindPolicy, Slot, SlotResolution, SuggestedLayout, ViewSpec, PRIMARY_SLOT,
+        AgentOpensAs, Content, Facet, PrimarySlot, RebindPolicy, Slot, SlotResolution, SuggestedLayout, ViewSpec, CONVERSATION_FACET,
+        PRIMARY_SLOT,
     },
     target_resolution::{PortableResolution, SavedResolution},
     template_config::{parse_template_config_kdl, TemplateConfigCatalog},
@@ -1927,7 +1928,8 @@ impl Sidebar {
     /// [`add_host_document_slot`](Self::add_host_document_slot)'s is.
     pub fn add_selection_slot(&mut self, workspace: WorkspaceId, of: &str, at_least: u64) -> Result<String, String> {
         let slot = self.next_user_slot(workspace, of, at_least)?;
-        let content = Content::Selection { of: of.to_owned() };
+        let name = self.with_workspace(workspace, |record, clock, _, _| Ok::<_, String>(record.row_variable(clock, of)))?;
+        let content = Content::Variable { name, prefer: Some(CONVERSATION_FACET.to_owned()) };
         self.set_slot(workspace, &slot, ViewSpec { content, presentation: None, role: None }, RebindPolicy::Replace)?;
         Ok(slot)
     }
@@ -2007,8 +2009,10 @@ impl Sidebar {
     /// the other slot has selected; one that follows a follower is held.
     fn slot_source(&self, workspace: WorkspaceId, record: &WorkspaceRecord, slot: &SlotInfo) -> SlotSource {
         match &slot.spec.content {
-            Content::Selection { of } if record.slots.get().followed(of).is_none() => {
-                self.following.selected(workspace, of).map_or(SlotSource::Held, |selected| selected.source(&self.managed))
+            Content::Variable { .. } => {
+                let slots = record.slots.get();
+                let of = slots.followed(&slot.key).filter(|of| slots.followed(of).is_none());
+                of.and_then(|of| self.following.selected(workspace, of)).map_or(SlotSource::Held, |selected| selected.source(&self.managed))
             }
             _ => record.slot_source(slot, &self.managed),
         }
@@ -2087,7 +2091,7 @@ impl Sidebar {
     pub fn slot_label(&self, workspace: WorkspaceId, key: &str) -> Result<Option<String>, String> {
         Ok(match self.workspace(workspace)?.slot(key)?.spec.content {
             Content::ProviderFacet { entity, .. } => self.state.subject_label(&entity),
-            Content::Local(_) | Content::HostDocument { .. } | Content::Selection { .. } => None,
+            Content::Local(_) | Content::HostDocument { .. } | Content::Variable { .. } => None,
         })
     }
 

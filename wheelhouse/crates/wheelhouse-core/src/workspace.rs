@@ -21,6 +21,7 @@ use crate::{
     },
     suggested_layout::{Content, RebindPolicy, ViewSpec, PRIMARY_SLOT},
     target_resolution::{PortableResolution, SavedResolution, SavedResolutions},
+    variables,
     versioned::{Clock, CommitError, Versioned},
     workspace_layout::{LayoutPlan, Planner},
     EntityRef,
@@ -111,7 +112,7 @@ impl WorkspaceRecord {
     /// Read a record [`encode`](Self::encode) wrote, giving its parts
     /// generations no earlier state had (an arrangement only once stored).
     pub fn decode(text: &str, clock: &mut Clock) -> Result<Self, String> {
-        let mut workspace: Self = records::decode(text, "workspace")?;
+        let mut workspace: Self = records::decode(&variables::convert(text)?, "workspace")?;
         if let Some(arrangement) = workspace.arrangement.get() {
             arrangement.doc.check()?;
             if arrangement.owned && !arrangement.soft.is_empty() {
@@ -150,6 +151,13 @@ impl WorkspaceRecord {
             || !layouts.stashed.is_empty()
             || self.arrangement.get().as_ref().is_some_and(|arrangement| arrangement.owned || !arrangement.soft.is_empty());
         !self.finished.get().had_views && !added && !arranged && self.resolutions.get().by_slot.is_empty()
+    }
+
+    /// See [`WorkspaceSlots::row_variable`].
+    pub fn row_variable(&mut self, clock: &mut Clock, of: &str) -> String {
+        let mut name = String::new();
+        self.slots.follow(clock, |slots| name = slots.row_variable(of));
+        name
     }
 
     /// Whether the user's own slots include `key` (`u:<id>`).
@@ -202,7 +210,7 @@ impl WorkspaceRecord {
             (Some(subject), true, _) => SlotSource::Provider { entity: subject.clone(), slot: slot.key.clone() },
             (_, _, Content::ProviderFacet { entity, facet }) => SlotSource::Provider { entity: entity.clone(), slot: facet.clone() },
             (_, _, Content::Local(recipe)) => SlotSource::Local(recipe.clone()),
-            (_, _, Content::HostDocument { .. } | Content::Selection { .. }) => SlotSource::Held,
+            (_, _, Content::HostDocument { .. } | Content::Variable { .. }) => SlotSource::Held,
         }
     }
 

@@ -869,7 +869,7 @@ uishell_store_view_from_spec(CFG_Node *owner, String8 key, UIShell_ViewSpec *spe
   if(!unshown.size && spec->content == WHEELHOUSE_SLOT_TEXT) { uishell_store_set_setting(view, str8_lit("markdown"), spec->text); }
   if(!unshown.size && spec->content == WHEELHOUSE_SLOT_SELECTION)
   {
-    uishell_store_set_setting(view, str8_lit("follows"), spec->relative_to);
+    // `follows` comes with its plan, which has the Slot that sets the variable.
     uishell_store_mark_follows(view, 1);
     uishell_store_set_setting(view, str8_lit("content_state"), str8_lit("held"));
   }

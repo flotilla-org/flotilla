@@ -4,6 +4,7 @@ mod common;
 use common::{entity, list, patch, text, worker, Feed, CONFIG};
 use hegel::generators as gs;
 use hegel::TestCase;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use wheelhouse_core::following::{FollowState, Selection, Showing};
 use wheelhouse_core::managed::ContentState;
@@ -129,10 +130,10 @@ fn a_closed_list_leaves_the_panel_its_item() {
 #[test]
 fn a_panel_follows_only_a_view_with_a_selection_of_its_own() {
     let (mut sidebar, panel) = session();
-    let own = ViewSpec { content: Content::Selection { of: panel.clone() }, presentation: None, role: None };
-    assert!(sidebar.set_slot(worker(), &panel, own, RebindPolicy::Replace).is_err());
+    let own = ViewSpec { content: Content::Variable { name: "selection-2".into(), prefer: None }, presentation: None, role: None };
     assert!(sidebar.add_selection_slot(worker(), "u:99", 0).is_err(), "no such slot");
     let second = sidebar.add_selection_slot(worker(), &panel, 0).unwrap();
+    assert!(sidebar.set_slot(worker(), &panel, own, RebindPolicy::Replace).is_err());
     sidebar.select(worker(), &panel, Some(&Selection { item: "one", title: "", about: &[], text: "text" }));
     assert_eq!(sidebar.plan_slot(worker(), &second, "").unwrap().state, ContentState::Held);
 }
@@ -151,6 +152,57 @@ fn the_relation_is_saved_and_the_selection_is_not() {
     assert_eq!(restored.plan_slot(worker(), &panel, "").unwrap().state, ContentState::Held);
     select(&mut restored, "one", &[]);
     assert_eq!(shows(&mut restored, &panel).as_deref(), Some("# one"));
+}
+
+fn saved(sidebar: &Sidebar) -> Value {
+    serde_json::from_str(&sidebar.export_record(&RecordName::Workspace(worker()).to_string()).unwrap()).unwrap()
+}
+
+/// A sidebar with the workspace an earlier build saved as `record`.
+fn reopened(record: &Value) -> Sidebar {
+    let mut sidebar = Sidebar::new(CONFIG).unwrap();
+    sidebar.import_record(&RecordName::Workspace(worker()).to_string(), &record.to_string()).unwrap();
+    observe(&mut sidebar);
+    sidebar
+}
+
+// Behaviour: an inbox saved when a Slot followed another by its key opens as
+// it was: the same Slots and arrangement, the second showing what is chosen in
+// the first. Saved again, only how it follows is written otherwise.
+#[test]
+fn an_inbox_saved_before_variables_opens_unchanged() {
+    let before: Value = serde_json::from_str(include_str!("fixtures/inbox-following-a-slot.json")).unwrap();
+    let mut sidebar = reopened(&before);
+    sidebar.select(worker(), "u:3", Some(&Selection { item: "one", title: "One", about: &[], text: "# one" }));
+    assert_eq!(shows(&mut sidebar, "u:4").as_deref(), Some("# one"));
+    let mut expected = before;
+    expected["slots"]["user"][1]["spec"]["content"] = json!({"Variable": {"name": "selection", "prefer": "conversation"}});
+    expected["slots"]["variables"] = json!({"selection": {"type": "item", "set_by": {"u:3": "row"}}});
+    assert_eq!(saved(&sidebar), expected);
+    assert_eq!(saved(&reopened(&expected)), expected, "and it reads what it writes");
+}
+
+// Behaviour: of a workspace saved before variables, those that followed one
+// Slot show one variable, and another Slot's follower another.
+#[test]
+fn followers_saved_before_variables_keep_what_each_followed() {
+    let mut record: Value = serde_json::from_str(include_str!("fixtures/inbox-following-a-slot.json")).unwrap();
+    let slots = record["slots"]["user"].as_array_mut().unwrap();
+    let (list, follower) = (slots[0].clone(), slots[1].clone());
+    let keyed = |slot: &Value, key: &str| {
+        let mut slot = slot.clone();
+        slot["key"] = key.into();
+        slot
+    };
+    let mut other = keyed(&follower, "u:7");
+    other["spec"]["content"]["Selection"]["of"] = "u:6".into();
+    slots.extend([keyed(&follower, "u:5"), keyed(&list, "u:6"), other]);
+    let mut sidebar = reopened(&record);
+    for (slot, item) in [("u:3", "one"), ("u:6", "two")] {
+        sidebar.select(worker(), slot, Some(&Selection { item, title: item, about: &[], text: item }));
+    }
+    let shown = ["u:4", "u:5", "u:7"].map(|key| shows(&mut sidebar, key).unwrap());
+    assert_eq!(shown, ["one", "one", "two"]);
 }
 
 // Behaviour: a draft stays with its item, whatever is selected meanwhile.
