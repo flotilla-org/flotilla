@@ -4194,6 +4194,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "http",
  "libc",
+ "notify",
  "reqwest 0.13.5",
  "rigging-http-serve",
  "rigging-stream",
