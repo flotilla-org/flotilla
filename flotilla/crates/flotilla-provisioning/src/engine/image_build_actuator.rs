@@ -300,11 +300,11 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
         let (service, materials, wrapper, owned, launch) =
             (Arc::clone(&self.service), Arc::clone(&self.materials), Arc::clone(&self.probe_wrapper), spec.clone(), name.to_owned());
         // Its own task, so a panicking build ends this try as an infrastructure failure.
-        let built = tokio::spawn(async move {
+        let built = tokio::spawn(flotilla_schema::reads::carry_task(async move {
             let mut log = String::new();
             let outcome = execute(service.as_ref(), materials.as_ref(), &launch, &owned, &wrapper, &mut log).await;
             (outcome, log)
-        })
+        }))
         .await;
         let (outcome, log) = match built {
             Ok(built) => built,

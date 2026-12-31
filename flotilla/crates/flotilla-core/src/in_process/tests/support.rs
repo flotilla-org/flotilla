@@ -948,8 +948,3 @@ pub(super) fn account_access(reads: &ResourceReads) -> flotilla_admission::accou
         hosts: reads.listed(),
     }
 }
-
-/// Declares the Codex login `codex-a` and grants it to `project`.
-pub(in crate::in_process) async fn grant_codex_login(resources: &ResourceReads, project: &str) {
-    flotilla_store_testkit::fixtures::codex_login((&*resources.keyed(), &*resources.keyed()), "flotilla", project).await;
-}

@@ -522,7 +522,7 @@ impl TerminalControllerRuntime {
                         // #3909: a place whose discovery found no harness takes the pinned one.
                         carries_harness: vessel.is_none() && registry.agent_adapters.get(&requirement.adapter).is_some(),
                     };
-                    deliver_access(&self.state, &launch, agent).await?
+                    deliver_access(&self.state, &launch, agent, &credential_env).await?
                 };
                 // #3909: a harness the access layer delivered is the one this launch runs.
                 let adapter = match &delivered.harness {

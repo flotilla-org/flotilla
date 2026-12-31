@@ -260,7 +260,7 @@ async fn delivered_account(stand_in: &StandIn, adapter: &str, file: &str) -> Pat
         carries_harness: true,
     };
     let agent = stand_in.handle().await.expect("provisioned handle").agent();
-    let delivered = held(deliver_access(&stand_in.state, &launch, agent)).await.expect("delivered");
+    let delivered = held(deliver_access(&stand_in.state, &launch, agent, &[])).await.expect("delivered");
     let named = delivered.environment.into_iter().find(|(name, _)| name == file).expect("the file's variable").1;
     let family = if adapter == "opencode" { "opencode" } else { "claude" };
     let own = flotilla_resources::account_access::requester_material(Path::new(""), &stand_in.convoy, "coder", family);
@@ -415,15 +415,16 @@ fn another_user() -> Option<std::process::Command> {
     None
 }
 
-// #5159, #4377: a Codex crew in a drydock vessel runs in its requester's own home on the login its
-// binding names: the home links a read-only copy, without the refresh token, that lies off the
-// durable home. A login file the crew removed or wrote over there is a link again at its next
-// launch, and a new login replaces the copy in the running vessel.
+// #5159: a Codex crew in a drydock vessel runs on the host's central login, as one in flotilla's
+// own Docker vessel does: its home holds a read-only copy, without the central refresh token, and
+// when the host's refresher rotates the login credential delivery replaces the copy in the running
+// vessel.
 #[tokio::test(start_paused = true)]
-async fn a_codex_crew_in_a_drydock_vessel_holds_its_bindings_login_and_follows_its_rotation() {
+async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_its_rotation() {
     use std::os::unix::fs::PermissionsExt;
     let stand_in = stand_in(None, true).await;
     let root = stand_in.root().to_path_buf();
+    super::ssh_host_harness::write_central_login(&root.join("daemon-home"), "access-one");
     let env_id = stand_in.env_id.clone();
     let provisioning = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
     let provisioned = held(provisioning.provision_environment(env_id.as_str(), &stand_in.spec)).await.expect("a drydock vessel");
@@ -439,8 +440,6 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_its_bindings_login_and_follows_i
     );
     let (convoy, vessel) = freeze_crew(&stand_in.state.daemon, "codex-crew", "coder", "codex", Vec::new()).await;
     stand_in.guest.convoys.lock().expect("convoys").push(convoy.clone());
-    let login = root.join("logins/codex.json");
-    super::launch_support::bind_codex_login(&stand_in.state.daemon, &convoy, "coder", "codex-box-a", &login).await;
     let session = TerminalLaunchRequest {
         session: "terminal-codex-crew-work-coder".to_string(),
         environment: env_id.to_string(),
@@ -473,19 +472,16 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_its_bindings_login_and_follows_i
     let launched = stand_in.pool.ensured.lock().await.iter().flat_map(|launch| launch.env_vars.clone()).collect::<BTreeMap<_, _>>();
     assert_eq!(launched.get("CODEX_HOME").map(String::as_str), home.to_str(), "the crew runs in the home its login is in");
     let held_login = || {
-        let copy = fs::read_link(home.join("auth.json")).expect("a link to its login");
-        assert!(!copy.starts_with(&home), "off the durable home: {copy:?}");
+        let copy = home.join("auth.json");
         assert_eq!(fs::metadata(&copy).expect("its login").permissions().mode() & 0o777, 0o400, "a crew never rewrites it");
-        super::launch_support::codex_login_held(&fs::read_to_string(home.join("auth.json")).expect("its login"))
+        let login: serde_json::Value = serde_json::from_slice(&fs::read(copy).expect("its login")).expect("JSON");
+        assert_eq!(login["tokens"]["refresh_token"], "", "a crew copy never carries the central refresh token");
+        login["tokens"]["access_token"].as_str().expect("an access token").to_owned()
     };
     assert_eq!(held_login(), "access-one");
-    super::launch_support::write_codex_login(&login, "access-two");
-    held(super::super::account_access::reconcile_place_provisions(&stand_in.state, NAMESPACE)).await.expect("place pass");
-    assert_eq!(held_login(), "access-two");
-    fs::remove_file(home.join("auth.json")).expect("the crew logs out");
-    fs::write(home.join("auth.json"), "a login of the crew's own").expect("the crew logs in");
-    held(terminals.ensure_session(&requested(&session), &starting(&session), &[])).await.expect("relaunch");
-    assert_eq!(held_login(), "access-two", "it starts on its binding's login");
+    super::ssh_host_harness::write_central_login(&root.join("daemon-home"), "access-two");
+    let retry = held(super::super::access_layer::redeliver_central_logins(&stand_in.state, true)).await.expect("redelivery");
+    assert_eq!((held_login(), retry), ("access-two".to_owned(), None));
     held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");
 }
 
@@ -2251,6 +2247,7 @@ async fn stand_in_built(
     let spec = EnvironmentSpec {
         provider_address: Some(address.clone()),
         cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+            devices: Vec::new(),
             probe_needs: Default::default(),
             image: stand_in_image(),
             image_build_ref: None,
@@ -2279,7 +2276,7 @@ async fn stand_in_built(
         Arc::new(ReplayHttpClient::new(Session::replaying_from_str("interactions: []\n", Masks::new()))),
         config.state_dir().as_path().to_path_buf(),
     ));
-    let agent_material = Arc::new(AgentMaterialRegistry::new(Arc::new(TestEnvVars::new([
+    let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
         (FLOTILLA_SKILLS_DIR_ENV, source.supply.display().to_string()),
         ("HOME", root.join("daemon-home").display().to_string()),
     ]))));

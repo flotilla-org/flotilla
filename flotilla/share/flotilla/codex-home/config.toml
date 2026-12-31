@@ -2,12 +2,15 @@
 #
 # This directory is baked into a fleet generation at
 # `share/flotilla/codex-home` and pointed at by `FLOTILLA_CODEX_HOME_TEMPLATE`
-# (`scripts/fleet-install`). No daemon reads it: a crew's `CODEX_HOME` is its
-# requester's own home, which the agent adapter writes. Generations still carry
-# it, since their validation requires it.
+# (`scripts/fleet-install`). At provision, `CodexMaterialAdapter::seed_scratch`
+# (`crates/flotilla-credentials/src/agent_material.rs`) copies every top-level entry
+# into the crew's `CODEX_HOME`, skipping entries the crew already has — so a
+# resumed crew keeps its own `sessions/`, history, and any local edits to this
+# file.
 #
-# The template is credential-free by contract: a login is delivered by its
-# crew's account binding, and a generation carrying one under this directory
+# The template is credential-free by contract: `auth.json` is host-owned
+# credential material, delivered separately as a read-only `0400` copy of the
+# single central login, and a generation carrying one under this directory
 # fails generation validation.
 #
 # Two things deliberately do not live here:
@@ -22,4 +25,5 @@
 #
 # What belongs here is fleet-wide Codex configuration that is the same for
 # every crew and is not supplied by any of those paths. There is none today,
-# so this file carries no settings.
+# so this file carries no settings — it is the pinned, editable base a crew
+# starts from.

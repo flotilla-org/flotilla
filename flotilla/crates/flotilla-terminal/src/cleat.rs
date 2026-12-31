@@ -256,11 +256,11 @@ impl CleatTerminalPool {
         drop(last);
         let runner = Arc::clone(&self.runner);
         let binary = self.binary.clone();
-        tokio::spawn(async move {
+        tokio::spawn(flotilla_provider_runtime::inherit(async move {
             if let Err(error) = Self::prune_retained_recordings_with(runner.as_ref(), &binary).await {
                 tracing::warn!(%error, "prune retained cleat recordings failed");
             }
-        });
+        }));
     }
 
     fn parse_list_output(json: &str) -> Result<Vec<SessionInfo>, String> {

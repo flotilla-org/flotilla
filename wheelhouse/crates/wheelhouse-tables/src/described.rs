@@ -292,9 +292,13 @@ impl Described {
     }
 
     /// What to say about the table above it, if anything: connecting,
-    /// loading, retrying, failed, or only part of its rows shown.
+    /// loading, retrying, failed, only part of its rows shown, or a filter
+    /// whose column has gone.
     pub fn status(&self) -> Option<String> {
-        self.feed.status(&self.source)
+        self.feed.status(&self.source).or_else(|| {
+            let gone = self.source.conditions_gone().next()?;
+            Some(format!("The filter on {gone} isn't applied: the table no longer has that column"))
+        })
     }
 
     /// Writes a cell as it read at the last tick, and answers its side. A time its server

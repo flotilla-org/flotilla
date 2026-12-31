@@ -302,3 +302,119 @@ fn a_links_clauses_name_its_fields_as_the_server_does() {
     // A null names no row, so its link has nowhere to go.
     assert_eq!(clauses(&["a", "b"], &[text("x"), Wire::Null]), None);
 }
+
+/// The convoys as a server without `phase` describes them, and with `zone`.
+fn updated() -> Vec<Message> {
+    let mut messages = convoys();
+    if let Message::Table(table) = &mut messages[0] {
+        let zone = json!({"type": "table", "schema": {"fields": [
+            {"name": "zone", "type": "string", "whereOperators": ORDERED}
+        ]}});
+        let Message::Table(zone) = Message::from_json(&zone).unwrap() else {
+            unreachable!()
+        };
+        table.schema.fields.retain(|f| f.name != "phase");
+        table.schema.fields.extend(zone.schema.fields);
+    }
+    messages
+}
+
+/// The one watch `source` asks for, as its clauses and its values' fields.
+fn asked(source: &mut DescribedSource) -> (Vec<String>, Vec<String>) {
+    let asked: Vec<_> = std::iter::from_fn(|| source.poll_request()).collect();
+    let [HostRequest::OpenWatch(request)] = asked.as_slice() else {
+        panic!("{asked:?}")
+    };
+    (request.wheres.clone(), request.values.clone())
+}
+
+fn filtered(conditions: Vec<Condition>) -> ViewSpec {
+    ViewSpec::default().with_filter(
+        Axis::Rows,
+        FilterSpec::default().with_conditions(conditions.into()),
+    )
+}
+
+// wheelhouse#994: a server that restarted without a column refuses the watch
+// that names it, and only a stream that opens says so.
+#[test]
+fn a_refused_watch_is_opened_without_what_an_earlier_description_said() {
+    let mut source = source();
+    let running = Condition::one_of(key(&source, "phase"), texts(&["Running"]));
+    let retries = Comparison::Less(Scalar::Number(6.0));
+    let retries = Condition::compare(key(&source, "retries"), retries);
+    source.view(&filtered(vec![running, retries.clone()]));
+    let (wheres, values) = asked(&mut source);
+    assert_eq!(wheres.len(), 2);
+    assert!(values.contains(&"phase".to_owned()), "{values:?}");
+    for message in convoys() {
+        source.receive(message);
+    }
+    assert_eq!(names(&mut source), ["a"]);
+
+    source.ended();
+    assert_eq!(asked(&mut source), (wheres, values));
+    assert!(source.refused(Some(400)));
+    assert_eq!(asked(&mut source), (vec![], vec![]));
+    assert_eq!(names(&mut source), ["a"], "its rows stay meanwhile");
+
+    let mut messages = updated().into_iter();
+    source.receive(messages.next().unwrap());
+    let (spec, _) = source.poll_view().expect("the View Spec changed");
+    assert_eq!(spec.rows.filter.conditions.conditions(), [retries]);
+    assert_eq!(source.conditions_gone().collect::<Vec<_>>(), ["phase"]);
+    let (wheres, values) = asked(&mut source);
+    assert_eq!(wheres, ["retries < 6"]);
+    assert!(values.contains(&"zone".to_owned()) && !values.contains(&"phase".to_owned()));
+    for message in updated() {
+        source.receive(message);
+    }
+    assert_eq!(source.poll_request(), None);
+    assert!(source.status().synced);
+    assert_eq!(names(&mut source), ["a", "d"]);
+}
+
+#[test]
+fn a_table_refused_for_itself_is_not_asked_for_again() {
+    let mut source = source();
+    assert!(!source.refused(Some(403)), "not for what the watch names");
+    assert_eq!(source.poll_request(), None);
+    assert!(source.refused(None), "a transport may have no status");
+    assert_eq!(asked(&mut source), (vec![], vec![]));
+    assert!(!source.refused(Some(400)));
+    assert_eq!(source.poll_request(), None);
+    // A new source has nothing to leave out.
+    let mut new = DescribedSource::new("convoys", Scope::new("flotilla"));
+    new.poll_request();
+    assert!(!new.refused(Some(400)));
+}
+
+// It describes a column and refuses it: the rows still follow, and it isn't
+// asked over and over.
+#[test]
+fn what_a_server_describes_and_refuses_is_asked_for_once_a_stream() {
+    let mut source = source();
+    let running = Condition::one_of(key(&source, "phase"), texts(&["Running"]));
+    source.view(&filtered(vec![running.clone()]));
+    let full = asked(&mut source);
+    for _ in 0..2 {
+        assert!(source.refused(Some(400)));
+        assert_eq!(asked(&mut source), (vec![], vec![]));
+        for message in convoys() {
+            source.receive(message);
+        }
+        assert_eq!(source.poll_request(), None, "not again");
+        assert!(source.status().synced);
+        assert_eq!(names(&mut source), ["a"], "filtered here");
+        // Another filter may do, and the first is still refused.
+        source.view(&filtered(vec![running.clone().not(true)]));
+        assert_ne!(asked(&mut source), full);
+        source.view(&filtered(vec![running.clone()]));
+        assert_eq!(asked(&mut source), (vec![], vec![]));
+        // The next server may not refuse it.
+        source.ended();
+        assert_eq!(asked(&mut source), (vec![], vec![]));
+        source.receive(convoys().remove(0));
+        assert_eq!(asked(&mut source), full);
+    }
+}

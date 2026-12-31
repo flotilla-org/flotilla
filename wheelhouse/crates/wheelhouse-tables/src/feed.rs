@@ -161,6 +161,9 @@ impl Feed {
                 Event::Retrying { attempt, status, body, .. } => {
                     self.connection = Connection::Retrying { attempt, status, body: text(&body) };
                 }
+                Event::Failed { status, body } if source.refused(status) => {
+                    self.connection = Connection::Retrying { attempt: 1, status, body: text(&body) };
+                }
                 // The transport does not open a failed watch again, so this
                 // stands until the table is opened anew.
                 Event::Failed { status, body } => self.connection = Connection::Failed { status, body: text(&body) },

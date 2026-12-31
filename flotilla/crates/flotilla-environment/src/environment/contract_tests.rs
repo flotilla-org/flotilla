@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     path::Path,
     sync::{
@@ -112,10 +113,10 @@ impl CommandRunner for DockerEngine {
             _ => panic!("unexpected Docker invocation: {args:?}"),
         }
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, input: Cow<'_, [u8]>) -> Result<String, String> {
         assert_eq!(cmd, "docker");
         assert_eq!(args, ["build", "--platform", "linux/amd64", "--quiet", "--network=none", "-"]);
-        let dockerfile = std::str::from_utf8(input).unwrap();
+        let dockerfile = std::str::from_utf8(&input).unwrap();
         assert!(dockerfile.contains("COPY --from=tools /opt/drydock /opt/drydock"));
         self.tags.resolve_build(dockerfile)?;
         Ok(DIGEST.into())
@@ -165,6 +166,7 @@ fn providers() -> Vec<(Arc<dyn EnvironmentProvider>, flotilla_resources::Environ
             flotilla_resources::EnvironmentSpec {
                 provider_address: Some("account:dummy-cloud/provider:dummy-cloud".parse().unwrap()),
                 cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+                    devices: Vec::new(),
                     image: format!("example.test/crew@{DIGEST}"),
                     image_build_ref: None,
                     size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) },

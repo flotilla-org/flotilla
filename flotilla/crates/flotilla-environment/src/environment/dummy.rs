@@ -34,6 +34,7 @@
 //! from them.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -115,6 +116,9 @@ enum DummyEnvironmentClass {
 /// where there are none.
 pub const DUMMY_DEVICE_PROBE: &str = "dummy-devices";
 
+/// Names the devices a cloud-sandbox backing was given.
+const DUMMY_DEVICES_ENV: &str = "DUMMY_DEVICES";
+
 /// What the vendor holds, by environment, since the provider was created.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DummyEnvironmentCounts {
@@ -150,6 +154,8 @@ pub struct DummyEnvironmentBehaviour {
     pub seed: u64,
     pub realise_delay: Duration,
     pub failure_rate: f64,
+    /// The devices a cloud-sandbox instance lends, each to one backing at a time.
+    pub devices: Vec<String>,
 }
 
 /// In-process providers model resources that a real container destroys with it.
@@ -480,6 +486,11 @@ impl DummyEnvironmentProvider {
         true
     }
 
+    /// The devices `environment`'s backing was given; empty when the vendor holds no such backing.
+    pub fn devices(&self, environment: &str) -> Vec<String> {
+        self.backing(environment).map(|handle| handle.devices()).unwrap_or_default()
+    }
+
     /// The vendor stops `environment`'s backing; it stays in the inventory.
     pub fn stop(&self, environment: &str) -> bool {
         self.end(environment, STOPPED, |id| DummyVendorChange::Stopped { id })
@@ -648,6 +659,9 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(dummy_drydock)
     }
+    fn offered_devices(&self) -> Option<Vec<String>> {
+        (self.class == DummyEnvironmentClass::CloudSandbox).then(|| self.behaviour.devices.clone())
+    }
     fn inventory_is_shared(&self) -> bool {
         self.class == DummyEnvironmentClass::CloudSandbox
     }
@@ -715,6 +729,13 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         environment.insert(DUMMY_FLEET_ENV.into(), "1".into());
         environment.insert("FLOTILLA_ENVIRONMENT_ID".into(), id.to_string());
         environment.insert("HOME".into(), DUMMY_HOME.into());
+        if self.class == DummyEnvironmentClass::CloudSandbox && !opts.devices.is_empty() {
+            let holder = self.handles().values().find(|held| opts.devices.iter().any(|device| held.devices().contains(device))).cloned();
+            if let Some(holder) = holder {
+                return Err(super::EnvironmentProvisionError::Held(format!("{} holds {}", holder.id, opts.devices.join(" "))));
+            }
+            environment.insert(DUMMY_DEVICES_ENV.into(), opts.devices.join(" "));
+        }
         let handle = Arc::new(self.backing_of(id.clone(), image, opts.provisioned_mounts, environment));
         if !self.behaviour.realise_delay.is_zero() {
             self.making().insert(id.clone(), Arc::clone(&handle));
@@ -1282,6 +1303,12 @@ impl super::VesselAgent for DummyVesselAgent {
 }
 
 impl DummyEnvironment {
+    /// The devices it was given, while the vendor holds it.
+    fn devices(&self) -> Vec<String> {
+        let given = self.environment.get(DUMMY_DEVICES_ENV).filter(|_| self.held());
+        given.map(|given| given.split(' ').map(str::to_owned).collect()).unwrap_or_default()
+    }
+
     /// What the vendor reports of the backing's memory, in the vendor's own form: a Docker engine
     /// states both limits and a full account of an exit; a drydockd states what its engine does,
     /// here no swap limit, and a memory kill beside the exit code.
@@ -1578,6 +1605,7 @@ impl DummyCommandRunner {
 
     fn execute(&self, cmd: &str, args: &[&str]) -> CommandOutput {
         match cmd {
+            DUMMY_DEVICE_PROBE => self.environment.get(DUMMY_DEVICES_ENV).map_or_else(|| absent(cmd), succeeded),
             "true" | "chmod" | "chown" | "touch" | "sync" => succeeded(""),
             "mkdir" => {
                 self.change(DummyFileChange::Made { paths: Self::operands(args).map(PathBuf::from).collect() });
@@ -1726,8 +1754,19 @@ impl CommandRunner for DummyCommandRunner {
         Ok(self.execute(cmd, args))
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, _input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        _input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         self.run(cmd, args, cwd, label).await
+    }
+
+    async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, _source: &Path) -> Result<(), String> {
+        self.run(cmd, args, cwd, &ChannelLabel::Default).await.map(drop)
     }
 
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
@@ -1940,6 +1979,7 @@ mod tests {
         assert!(provider.prepare(&docker_spec("dummy/crew:latest"), &PrepareOpts::default()).await.is_err());
         let spec = EnvironmentSpec {
             cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+                devices: Vec::new(),
                 image: format!("dummy/crew@sha256:{}", "a".repeat(64)),
                 image_build_ref: None,
                 size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1, disk_bytes: Some(1) },
@@ -1991,7 +2031,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_failure_rate_refuses_exactly_the_drawn_environments() {
-        let behaviour = DummyEnvironmentBehaviour { seed: 11, realise_delay: Duration::ZERO, failure_rate: 0.5 };
+        let behaviour = DummyEnvironmentBehaviour { seed: 11, failure_rate: 0.5, ..Default::default() };
         let provider = DummyEnvironmentProvider::new(behaviour);
         let mut failures = 0;
         for index in 0..200 {

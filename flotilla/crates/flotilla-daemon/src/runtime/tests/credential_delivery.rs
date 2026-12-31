@@ -541,8 +541,10 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
         Arc::clone(&runner),
         config.state_dir().as_path().to_path_buf(),
     ));
-    let agent_material =
-        Arc::new(AgentMaterialRegistry::new(Arc::new(TestEnvVars::new([(FLOTILLA_SKILLS_DIR_ENV, source.supply.display().to_string())]))));
+    let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([(
+        FLOTILLA_SKILLS_DIR_ENV,
+        source.supply.display().to_string(),
+    )]))));
     engine_environments(&daemon);
     let state = Arc::new(
         ControllerRuntimeState::new(
@@ -610,6 +612,319 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
     assert_eq!(mechanisms.get("skills"), Some(&"agent-push"));
     // #3980: a place whose provider reports no agent connection shows none.
     assert_eq!(delivery.agent_connection, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn codex_adapter_delivers_the_central_credential_in_a_writable_codex_home() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().expect("tempdir");
+    let config_base = temp.path().join("config");
+    fs::create_dir_all(&config_base).expect("config directory");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"codex-material-test\"\n").expect("daemon config");
+    let home = temp.path().join("home");
+    let skill_sources = write_test_skill_sources(temp.path());
+    let central = home.join(".config/flotilla/credentials/codex-central/auth.json");
+    fs::create_dir_all(central.parent().expect("central credential directory")).expect("central credential directory");
+    fs::write(&central, "{\"tokens\":{\"access_token\":\"access-token-one\"}}").expect("central auth");
+    fs::set_permissions(&central, fs::Permissions::from_mode(0o600)).expect("protect central auth");
+    let config = Arc::new(ConfigStore::with_base(config_base));
+    let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
+    let provider = Arc::new(CapturingFailingEnvironmentProvider { create_opts: Mutex::new(None), prepared_auth: Mutex::new(None) });
+    let mut local_registry = ProviderRegistry::new();
+    local_registry.environment_providers.insert(
+        "docker",
+        flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::EnvironmentProvider, "docker"),
+        Arc::clone(&provider) as Arc<dyn EnvironmentProvider>,
+    );
+    let credential_store = Arc::new(CredentialStore::new(
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
+        NAMESPACE,
+        Arc::new(TestEnvVars::new([("HOME", home.display().to_string())])),
+        EnvironmentBag::new(),
+        Arc::new(ProcessCommandRunner),
+        config.state_dir().as_path().to_path_buf(),
+    ));
+    let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
+        ("HOME", home.display().to_string()),
+        (FLOTILLA_SKILLS_DIR_ENV, skill_sources.display().to_string()),
+    ]))));
+    engine_environments(&daemon);
+    let state = Arc::new(
+        ControllerRuntimeState::new(
+            daemon,
+            Arc::clone(&config),
+            Arc::new(local_registry),
+            Some(DaemonHostPath::new("/tmp/flotilla.sock")),
+            "host-test".to_string(),
+            "host-direct-host-test".to_string(),
+        )
+        .with_environment_tools(fixed_environment_tools(config.state_dir().as_path().to_path_buf()))
+        .with_credential_store(credential_store)
+        .with_agent_material(agent_material),
+    );
+    let spec = flotilla_resources::DockerEnvironmentSpec {
+        image_build_ref: None,
+        host_ref: "host-test".to_string(),
+        image: "contained-image".to_string(),
+        declared_agent_adapters: BTreeSet::from(["codex".to_string()]),
+        required_agent_adapters: BTreeSet::from(["codex".to_string()]),
+        pull_policy: Default::default(),
+        mounts: Vec::new(),
+        env: BTreeMap::new(),
+        devices: Vec::new(),
+    };
+
+    let error = DockerControllerRuntime { state: Arc::clone(&state) }
+        .provision_docker("contained-work", &spec)
+        .await
+        .expect_err("capture provider should stop provision");
+
+    assert_eq!(error.to_string(), "stop after capturing create options");
+    let opts = provider.create_opts.lock().await.take().expect("captured create options");
+    // Docker keeps the writable Codex home on the host throughout the session.
+    let mount = opts
+        .provisioned_mounts
+        .iter()
+        .find(|mount| mount.environment_path.as_path() == Path::new(CONTAINER_CODEX_HOME))
+        .expect("Codex home must be a host mount");
+    assert_eq!(mount.host_path.as_path(), home.join(".local/share/flotilla/agent-homes/contained-work/codex"));
+    assert_eq!(mount.mode, flotilla_environment::environment::ProvisionedMountMode::Rw);
+    assert!(
+        opts.tools.iter().flat_map(|tool| &tool.assets).all(|asset| asset.environment_path.as_path() != Path::new(CONTAINER_CODEX_HOME)),
+        "a mounted Codex home must not also be pushed"
+    );
+    let mut expected_tokens = vec![("CODEX_HOME".to_string(), CONTAINER_CODEX_HOME.to_string())];
+    expected_tokens.extend(crew_git_identity_environment(&[]));
+    assert_eq!(opts.tokens, expected_tokens);
+
+    // Explicit mounts must not replace, contain, or hide managed agent material.
+    // Exhaust the exact target, an ancestor, and a descendant at the provider seam.
+    for target in [
+        CONTAINER_CODEX_HOME.to_string(),
+        "/tmp".to_string(),
+        format!("{CONTAINER_CODEX_HOME}/auth.json"),
+        format!("{CONTAINER_CODEX_HOME}/."),
+        format!("/tmp/../{CONTAINER_CODEX_HOME}"),
+    ] {
+        let mut conflicting = spec.clone();
+        conflicting.mounts.push(flotilla_resources::EnvironmentMount {
+            source_path: home.display().to_string(),
+            target_path: target.clone(),
+            mode: flotilla_resources::EnvironmentMountMode::Rw,
+        });
+        let error = DockerControllerRuntime { state: Arc::clone(&state) }
+            .provision_docker("contained-conflicting-mount", &conflicting)
+            .await
+            .expect_err("managed material is reserved");
+        let expected = if target.contains("/../") {
+            format!("mount target {target} must not contain parent traversal")
+        } else {
+            format!("mount target {} overlaps reserved agent material at {CONTAINER_CODEX_HOME}", Path::new(&target).display())
+        };
+        assert_eq!(error.to_string(), expected);
+        assert!(provider.create_opts.lock().await.is_none(), "conflicts must fail before provider provisioning");
+    }
+
+    let mut preconfigured = spec;
+    preconfigured.env.insert("CODEX_HOME".to_string(), "/image/codex".to_string());
+    DockerControllerRuntime { state }
+        .provision_docker("contained-preconfigured", &preconfigured)
+        .await
+        .expect_err("capture provider should stop provision");
+    let opts = provider.create_opts.lock().await.take().expect("captured preconfigured create options");
+    let mut expected_tokens = vec![("CODEX_HOME".to_string(), "/image/codex".to_string())];
+    expected_tokens.extend(crew_git_identity_environment(&[]));
+    assert_eq!(opts.tokens, expected_tokens);
+    assert!(
+        opts.provisioned_mounts.iter().all(|mount| mount.environment_path.as_path() != Path::new(CONTAINER_CODEX_HOME)),
+        "a placement-provided CODEX_HOME must not be overwritten with a delivered Codex home"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn codex_credential_and_agent_material_conflict_before_container_creation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().expect("tempdir");
+    let config_base = temp.path().join("config");
+    fs::create_dir_all(&config_base).expect("config directory");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"codex-material-conflict-test\"\n").expect("daemon config");
+    let home = temp.path().join("home");
+    let skills = home.join(".codex/skills/pr-shepherd");
+    fs::create_dir_all(&skills).expect("skill directory");
+    fs::write(skills.join("SKILL.md"), "# PR shepherd\n").expect("skill definition");
+    let central = home.join(".config/flotilla/credentials/codex-central/auth.json");
+    fs::create_dir_all(central.parent().expect("central credential directory")).expect("central credential directory");
+    fs::write(&central, "{\"tokens\":{\"access_token\":\"access-token-one\"}}").expect("central auth");
+    fs::set_permissions(&central, fs::Permissions::from_mode(0o600)).expect("protect central auth");
+    let config = Arc::new(ConfigStore::with_base(config_base));
+    let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
+    daemon
+        .resource_reads()
+        .keyed::<CredentialSpec>()
+        .create(
+            NAMESPACE,
+            &InputMeta::builder().name("openai".to_string()).build(),
+            CredentialSpecSpec {
+                consumer: CredentialConsumer::Codex,
+                source: CredentialSource::Env { name: "TEST_CODEX_TOKEN".into() },
+                lifecycle: CredentialLifecycle::Static,
+                placement: CredentialPlacementRequirements::default(),
+                authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
+            },
+        )
+        .await
+        .expect("create Codex credential");
+    let provider = Arc::new(CapturingFailingEnvironmentProvider { create_opts: Mutex::new(None), prepared_auth: Mutex::new(None) });
+    let mut local_registry = ProviderRegistry::new();
+    local_registry.environment_providers.insert(
+        "docker",
+        flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::EnvironmentProvider, "docker"),
+        Arc::clone(&provider) as Arc<dyn EnvironmentProvider>,
+    );
+    let env = Arc::new(TestEnvVars::new([("HOME", home.display().to_string()), ("TEST_CODEX_TOKEN", "secret".to_string())]));
+    let credential_store = Arc::new(CredentialStore::new(
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
+        NAMESPACE,
+        env.clone(),
+        EnvironmentBag::new(),
+        Arc::new(ProcessCommandRunner),
+        config.state_dir().as_path().to_path_buf(),
+    ));
+    let agent_material = Arc::new(test_agent_material_registry(env));
+    engine_environments(&daemon);
+    let state = Arc::new(
+        ControllerRuntimeState::new(
+            daemon,
+            Arc::clone(&config),
+            Arc::new(local_registry),
+            Some(DaemonHostPath::new("/tmp/flotilla.sock")),
+            "host-test".to_string(),
+            "host-direct-host-test".to_string(),
+        )
+        .with_environment_tools(fixed_environment_tools(config.state_dir().as_path().to_path_buf()))
+        .with_credential_store(credential_store)
+        .with_agent_material(agent_material),
+    );
+    let spec = flotilla_resources::DockerEnvironmentSpec {
+        image_build_ref: None,
+        host_ref: "host-test".to_string(),
+        image: "contained-image".to_string(),
+        declared_agent_adapters: BTreeSet::from(["codex".to_string()]),
+        required_agent_adapters: BTreeSet::from(["codex".to_string()]),
+        pull_policy: Default::default(),
+        mounts: Vec::new(),
+        env: BTreeMap::from([(
+            CREDENTIAL_REFS_ENV.to_string(),
+            serde_json::to_string(&BTreeSet::from(["openai".to_string()])).expect("encode credential refs"),
+        )]),
+        devices: Vec::new(),
+    };
+
+    let error = DockerControllerRuntime { state }
+        .provision_docker("contained-work", &spec)
+        .await
+        .expect_err("two Codex-home contributors must conflict")
+        .to_string();
+
+    assert!(error.contains("CODEX_HOME"), "error must name the target key: {error}");
+    assert!(error.contains("agent-material/codex codex-central"), "error must name agent material: {error}");
+    assert!(error.contains("credential/codex openai"), "error must name the credential: {error}");
+    assert!(provider.create_opts.lock().await.is_none(), "conflicting config must fail before creating a container");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unprovisioned_central_codex_credential_fails_before_registry_preflight() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_base = temp.path().join("config");
+    fs::create_dir_all(&config_base).expect("config directory");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"codex-central-missing-test\"\n").expect("daemon config");
+    let home = temp.path().join("home");
+    let skill_sources = write_test_skill_sources(temp.path());
+    let config = Arc::new(ConfigStore::with_base(config_base));
+    let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
+    daemon
+        .resource_reads()
+        .keyed::<CredentialSpec>()
+        .create(
+            NAMESPACE,
+            &InputMeta::builder().name("private-registry".to_string()).build(),
+            CredentialSpecSpec {
+                consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".into(), username: "crew".into() },
+                source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".into() },
+                lifecycle: CredentialLifecycle::Static,
+                placement: CredentialPlacementRequirements::default(),
+                authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
+            },
+        )
+        .await
+        .expect("create registry credential");
+    let provider = Arc::new(CapturingFailingEnvironmentProvider { create_opts: Mutex::new(None), prepared_auth: Mutex::new(None) });
+    let mut local_registry = ProviderRegistry::new();
+    local_registry.environment_providers.insert(
+        "docker",
+        flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::EnvironmentProvider, "docker"),
+        Arc::clone(&provider) as Arc<dyn EnvironmentProvider>,
+    );
+    let registry_runner = Arc::new(RejectingRegistryRunner::default());
+    let credential_store = Arc::new(CredentialStore::new(
+        crate::kind_reads::credential_reads(&daemon.resource_reads()),
+        NAMESPACE,
+        Arc::new(TestEnvVars::new([("HOME", home.display().to_string()), ("TEST_REGISTRY_TOKEN", "registry-secret".to_string())])),
+        EnvironmentBag::new(),
+        registry_runner.clone(),
+        config.state_dir().as_path().to_path_buf(),
+    ));
+    let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
+        ("HOME", home.display().to_string()),
+        (FLOTILLA_SKILLS_DIR_ENV, skill_sources.display().to_string()),
+    ]))));
+    engine_environments(&daemon);
+    let state = Arc::new(
+        ControllerRuntimeState::new(
+            daemon,
+            Arc::clone(&config),
+            Arc::new(local_registry),
+            Some(DaemonHostPath::new("/tmp/flotilla.sock")),
+            "host-test".to_string(),
+            "host-direct-host-test".to_string(),
+        )
+        .with_environment_tools(fixed_environment_tools(config.state_dir().as_path().to_path_buf()))
+        .with_credential_store(credential_store)
+        .with_agent_material(agent_material),
+    );
+    let spec = flotilla_resources::DockerEnvironmentSpec {
+        image_build_ref: None,
+        host_ref: "host-test".to_string(),
+        image: "registry.example/crew:latest".to_string(),
+        declared_agent_adapters: BTreeSet::from(["codex".to_string()]),
+        required_agent_adapters: BTreeSet::from(["codex".to_string()]),
+        pull_policy: Default::default(),
+        mounts: Vec::new(),
+        env: BTreeMap::from([(
+            CREDENTIAL_REFS_ENV.to_string(),
+            serde_json::to_string(&BTreeSet::from(["private-registry".to_string()])).expect("encode credential refs"),
+        )]),
+        devices: Vec::new(),
+    };
+
+    let error = DockerControllerRuntime { state }
+        .provision_docker("unprovisioned-environment", &spec)
+        .await
+        .expect_err("a host with no central Codex login cannot provision a Codex crew");
+
+    assert!(error.to_string().contains("codex-central/auth.json"), "the failure must name the central path: {error}");
+    assert!(error.to_string().contains("not provisioned"), "the failure must say the host lacks the credential: {error}");
+    assert_eq!(registry_runner.calls.load(Ordering::SeqCst), 0, "registry login and pull must not run before material is available");
+    assert!(provider.create_opts.lock().await.is_none(), "provider create must not run without agent material");
+    assert!(
+        !config.state_dir().as_path().join("credential-runtime").exists(),
+        "a failed provision must not leave a credential cache on disk"
+    );
 }
 
 // #2487: the actual work-credential pass can stall after environment adoption

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -158,10 +159,23 @@ impl CommandRunner for SshCommandRunner {
         self.runner.run_output("ssh", &as_strs(&ssh_args), Path::new("/"), label).await
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         let script = self.remote_exec_script(cmd, args, cwd);
         let ssh_args = self.ssh_shell_args(&script);
         self.runner.run_with_input("ssh", &as_strs(&ssh_args), Path::new("/"), label, input).await
+    }
+
+    async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, source: &Path) -> Result<(), String> {
+        let script = self.remote_exec_script(cmd, args, cwd);
+        let ssh_args = self.ssh_shell_args(&script);
+        self.runner.run_from_file("ssh", &as_strs(&ssh_args), Path::new("/"), source).await
     }
 
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
@@ -191,13 +205,19 @@ impl CommandRunner for SshCommandRunner {
     async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
         let script = atomic_write_script(path, &Uuid::new_v4().to_string(), None)?;
         let ssh_args = self.ssh_shell_args(&script);
-        self.runner.run_with_input("ssh", &as_strs(&ssh_args), Path::new("/"), &ChannelLabel::Default, content.as_bytes()).await.map(|_| ())
+        self.runner
+            .run_with_input("ssh", &as_strs(&ssh_args), Path::new("/"), &ChannelLabel::Default, Cow::Borrowed(content.as_bytes()))
+            .await
+            .map(|_| ())
     }
 
     async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
         let script = atomic_write_script(path, &Uuid::new_v4().to_string(), Some(mode))?;
         let ssh_args = self.ssh_shell_args(&script);
-        self.runner.run_with_input("ssh", &as_strs(&ssh_args), Path::new("/"), &ChannelLabel::Default, content.as_bytes()).await.map(|_| ())
+        self.runner
+            .run_with_input("ssh", &as_strs(&ssh_args), Path::new("/"), &ChannelLabel::Default, Cow::Borrowed(content.as_bytes()))
+            .await
+            .map(|_| ())
     }
 
     async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
@@ -217,6 +237,7 @@ impl CommandRunner for SshCommandRunner {
 #[cfg(test)]
 mod tests {
     use std::{
+        borrow::Cow,
         collections::VecDeque,
         path::{Path, PathBuf},
         sync::Mutex,
@@ -327,14 +348,14 @@ mod tests {
             args: &[&str],
             cwd: &Path,
             _label: &ChannelLabel,
-            input: &[u8],
+            input: Cow<'_, [u8]>,
         ) -> Result<String, String> {
             self.calls.lock().expect("calls mutex").push((
                 cmd.to_string(),
                 args.iter().map(|arg| (*arg).to_string()).collect(),
                 cwd.to_path_buf(),
             ));
-            self.inputs.lock().expect("inputs mutex").push(input.to_vec());
+            self.inputs.lock().expect("inputs mutex").push(input.into_owned());
             self.run_results.lock().expect("run_results mutex").pop_front().expect("run result not configured")
         }
 
@@ -566,7 +587,7 @@ mod tests {
             args[index + 1..].join(" ")
         }
 
-        async fn shell(&self, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
+        async fn shell(&self, args: &[&str], input: Option<Cow<'_, [u8]>>) -> Result<String, String> {
             let command = Self::remote_command(args);
             let home = self.home.to_string_lossy().into_owned();
             let home_assignment = format!("HOME={home}");
@@ -592,7 +613,7 @@ mod tests {
             args: &[&str],
             _cwd: &Path,
             _label: &ChannelLabel,
-            input: &[u8],
+            input: Cow<'_, [u8]>,
         ) -> Result<String, String> {
             assert_eq!(cmd, "ssh");
             self.shell(args, Some(input)).await

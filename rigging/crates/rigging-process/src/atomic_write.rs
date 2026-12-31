@@ -57,7 +57,8 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: Option<u32>, durability:
 /// stops waiting for it.
 pub async fn write_atomic_async(path: &Path, contents: impl Into<Vec<u8>>, mode: Option<u32>, durability: Durability) -> io::Result<()> {
     let (path, contents) = (path.to_owned(), contents.into());
-    tokio::task::spawn_blocking(move || write_atomic(&path, &contents, mode, durability)).await?
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(|| write_atomic(&path, &contents, mode, durability))).await?
 }
 
 #[cfg(all(test, unix))]

@@ -7,6 +7,7 @@
 
 use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tracing::Instrument;
 
 /// The longest line a stream returns, counting its line ending. A longer line
 /// is an error, so a command writing without line endings cannot grow the
@@ -54,7 +55,7 @@ impl ChildLines {
         let group = crate::ProcessGroupGuard::for_child(&child)?;
         // Spawn above requested both pipes; neither has been taken.
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let stderr = tokio::spawn(stderr_report(child.stderr.take().expect("piped stderr")));
+        let stderr = tokio::spawn(stderr_report(child.stderr.take().expect("piped stderr")).in_current_span());
         Ok(Self {
             child,
             stdout,

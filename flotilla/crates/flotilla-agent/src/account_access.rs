@@ -29,12 +29,10 @@ pub const CLAUDE_SUBSCRIPTION: &str = "claude:subscription";
 pub const OPENCODE_GO: &str = "opencode:go";
 /// The service an OpenCode Go key's declaration names.
 pub const OPENCODE_GO_SERVICE: &str = "opencode-go";
-/// A Codex login's access: a ChatGPT account's, or an API key's.
-pub const CODEX_LOGIN: &str = "codex:login";
 
 /// The account access each harness the daemon registered declares (#3879 "Requirement, not a
-/// switch"), by item id: the agent adapter that runs it. A harness absent here declares none, and
-/// its crews need no account.
+/// switch"), by item id: the agent adapter that runs it. A harness absent here (Codex in this
+/// slice) declares none, and keeps the declared-credential pipeline.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountDeclarations(BTreeMap<&'static str, AccessName>);
 
@@ -78,17 +76,11 @@ pub trait AccountProvisioner: Send + Sync {
     fn home_name(&self) -> &'static str;
     /// The delivered material's file name within the material directory.
     fn material_file(&self) -> &'static str;
-    /// The name the harness reads its material by inside its home, where it reads it nowhere else:
-    /// a link there leads to the delivered file, so the material stays off the durable home.
-    fn home_link(&self) -> Option<&'static str> {
-        None
-    }
     /// How it supplies its access, wherever the crew runs.
     fn plan(&self) -> ProvisionPlan;
     /// The headers its harness sends the material in, and to which destinations: what the proxy
-    /// writes for a captured place, which holds only a placeholder. Else why no proxy can, which
-    /// refuses its crews every captured place.
-    fn injected(&self) -> Result<Vec<InjectedHeader>, String>;
+    /// writes for a captured place, which holds only a placeholder.
+    fn injected(&self) -> Vec<InjectedHeader>;
     /// The session variables that point the harness at its durable `home` and at the material
     /// delivered into the material directory `dir` (#4012). Never the material itself.
     fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)>;
@@ -106,7 +98,7 @@ pub struct AccountProvisioners {
 
 impl AccountProvisioners {
     pub fn seeded() -> Self {
-        Self { implementations: vec![Arc::new(ClaudeDirect), Arc::new(OpenCodeKey), Arc::new(CodexLogin)] }
+        Self { implementations: vec![Arc::new(ClaudeDirect), Arc::new(OpenCodeKey)] }
     }
 
     /// The implementation supplying `access`.
@@ -197,8 +189,8 @@ impl AccountProvisioner for ClaudeDirect {
         }
     }
 
-    fn injected(&self) -> Result<Vec<InjectedHeader>, String> {
-        Ok(vec![InjectedHeader { destination: "api.anthropic.com:443".into(), name: "authorization", form: HeaderForm::Bearer }])
+    fn injected(&self) -> Vec<InjectedHeader> {
+        vec![InjectedHeader { destination: "api.anthropic.com:443".into(), name: "authorization", form: HeaderForm::Bearer }]
     }
 
     fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)> {
@@ -212,7 +204,7 @@ impl AccountProvisioner for ClaudeDirect {
 
     async fn deliver(&self, dir: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String> {
         let script = format!("umask 077 && mkdir -p \"$1\" \"$1/{CLAUDE_TMP_DIR}\" && chmod 700 \"$1\" \"$1/{CLAUDE_TMP_DIR}\"");
-        deliver_file(&script, dir, CLAUDE_OAUTH_TOKEN_FILE, material, 0o600, runner).await
+        deliver_file(&script, dir, CLAUDE_OAUTH_TOKEN_FILE, material, runner).await
     }
 
     async fn remove(&self, dir: &str, runner: &dyn CommandRunner) -> Result<(), String> {
@@ -221,16 +213,13 @@ impl AccountProvisioner for ClaudeDirect {
 }
 
 /// Writes `material` to `file` in the requester's material directory `dir`, which `script` makes.
-async fn deliver_file(script: &str, dir: &str, file: &str, material: &str, mode: u32, runner: &dyn CommandRunner) -> Result<(), String> {
+async fn deliver_file(script: &str, dir: &str, file: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String> {
     if !Path::new(dir).is_absolute() {
         return Err(format!("requester material directory `{dir}` is not absolute"));
     }
     runner.run("sh", &["-c", script, "flotilla-requester-home", dir], Path::new("/"), &ChannelLabel::Default).await?;
-    runner.write_file_with_mode(&Path::new(dir).join(file), material, mode).await
+    runner.write_file_with_mode(&Path::new(dir).join(file), material, 0o600).await
 }
-
-/// Makes the material directory, its owner's alone.
-const MATERIAL_DIR_SCRIPT: &str = "umask 077 && mkdir -p \"$1\" && chmod 700 \"$1\"";
 
 async fn remove_file(dir: &str, file: &str, runner: &dyn CommandRunner) -> Result<(), String> {
     let file = Path::new(dir).join(file).display().to_string();
@@ -292,15 +281,11 @@ impl AccountProvisioner for OpenCodeKey {
         }
     }
 
-    fn injected(&self) -> Result<Vec<InjectedHeader>, String> {
+    fn injected(&self) -> Vec<InjectedHeader> {
         // OpenCode 2.7.0 serves every Go model from one host, and sends the key in the header of the
         // model's wire format: OpenAI's, Anthropic's Messages or Google's.
         let header = |name, form| InjectedHeader { destination: "opencode.ai:443".into(), name, form };
-        Ok(vec![
-            header("authorization", HeaderForm::Bearer),
-            header("x-api-key", HeaderForm::Raw),
-            header("x-goog-api-key", HeaderForm::Raw),
-        ])
+        vec![header("authorization", HeaderForm::Bearer), header("x-api-key", HeaderForm::Raw), header("x-goog-api-key", HeaderForm::Raw)]
     }
 
     fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)> {
@@ -311,90 +296,11 @@ impl AccountProvisioner for OpenCodeKey {
     }
 
     async fn deliver(&self, dir: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String> {
-        deliver_file(MATERIAL_DIR_SCRIPT, dir, OPENCODE_KEY_FILE, material, 0o600, runner).await
+        deliver_file("umask 077 && mkdir -p \"$1\" && chmod 700 \"$1\"", dir, OPENCODE_KEY_FILE, material, runner).await
     }
 
     async fn remove(&self, dir: &str, runner: &dyn CommandRunner) -> Result<(), String> {
         remove_file(dir, OPENCODE_KEY_FILE, runner).await
-    }
-}
-
-/// Codex's home, which replaces the user's own.
-pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
-/// The login's file name, in Codex's home and in the requester's material directory.
-pub const CODEX_AUTH_FILE: &str = "auth.json";
-
-/// Codex access by direct delivery: the vessel agent writes the account's `auth.json` into the
-/// requester's material directory, and Codex runs in the requester's own `CODEX_HOME`, where
-/// `auth.json` is a link to it.
-///
-/// Codex ([`CODEX_VERIFIED`](crate::adapter::CODEX_VERIFIED)) reads `auth.json` through the link
-/// each time it loads its login (`FileAuthStorage::read_record` in
-/// `codex-rs/login/src/auth/storage.rs`). A save follows the link and is refused, because the
-/// file it leads to is read-only (`resolve_auth_file` and `check_replaceable` in
-/// `storage_file.rs`). A logout removes the link alone, which the next launch puts back.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CodexLogin;
-
-impl CodexLogin {
-    pub const IMPLEMENTATION: &'static str = "codex-login";
-    pub const MECHANISM: &'static str = "auth-file:CODEX_HOME";
-}
-
-#[async_trait]
-impl AccountProvisioner for CodexLogin {
-    fn implementation(&self) -> &'static str {
-        Self::IMPLEMENTATION
-    }
-
-    fn access(&self) -> &'static str {
-        CODEX_LOGIN
-    }
-
-    fn supplies(&self, consumer: &CredentialConsumer) -> Option<SuppliedAccess> {
-        match consumer {
-            CredentialConsumer::CodexOauth { account_email } => Some(SuppliedAccess { account: Some(account_email.to_string()) }),
-            // An API key's declaration names no account.
-            CredentialConsumer::Codex => Some(SuppliedAccess { account: None }),
-            _ => None,
-        }
-    }
-
-    fn home_name(&self) -> &'static str {
-        "codex"
-    }
-
-    fn material_file(&self) -> &'static str {
-        CODEX_AUTH_FILE
-    }
-
-    fn home_link(&self) -> Option<&'static str> {
-        Some(CODEX_AUTH_FILE)
-    }
-
-    fn plan(&self) -> ProvisionPlan {
-        ProvisionPlan {
-            implementation: Self::IMPLEMENTATION.into(),
-            effective_access: "account".into(),
-            mechanism: Self::MECHANISM.into(),
-            update_mode: UpdateMode::Push,
-        }
-    }
-
-    fn injected(&self) -> Result<Vec<InjectedHeader>, String> {
-        Err("a Codex login is not put into a captured vessel's requests".to_string())
-    }
-
-    fn environment(&self, home: &str, _: &str) -> Vec<(String, String)> {
-        vec![(CODEX_HOME_ENV.to_string(), home.to_string())]
-    }
-
-    async fn deliver(&self, dir: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String> {
-        deliver_file(MATERIAL_DIR_SCRIPT, dir, CODEX_AUTH_FILE, material, 0o400, runner).await
-    }
-
-    async fn remove(&self, dir: &str, runner: &dyn CommandRunner) -> Result<(), String> {
-        remove_file(dir, CODEX_AUTH_FILE, runner).await
     }
 }
 
@@ -413,16 +319,17 @@ mod tests {
     use super::*;
 
     // Behaviour (#3879): only the subscription declaration supplies the subscription; the item's
-    // requirement comes from its registration.
+    // requirement comes from its registration, and Codex declares none in this slice.
     #[test]
     fn the_claude_item_declares_the_subscription_that_oauth_declarations_supply() {
         let declared = AccountDeclarations::of(crate::adapter::PROBED_HARNESSES);
         assert_eq!(declared.access("claude-code"), Some(&AccessName(CLAUDE_SUBSCRIPTION.into())));
+        assert_eq!(declared.access("codex"), None);
         let oauth = CredentialConsumer::ClaudeOauth { account_email: "box@example.com".into() };
         assert_eq!(ClaudeDirect.supplies(&oauth), Some(SuppliedAccess { account: Some("box@example.com".into()) }));
         assert_eq!(ClaudeDirect.supplies(&CredentialConsumer::Claude), None);
         assert!(AccountProvisioners::seeded().supplies_any(&oauth));
-        assert!(!AccountProvisioners::seeded().supplies_any(&CredentialConsumer::Claude));
+        assert!(!AccountProvisioners::seeded().supplies_any(&CredentialConsumer::Codex));
     }
 
     // Behaviour (#5758): an agent service's key supplies the access of its own service alone.
@@ -454,40 +361,6 @@ mod tests {
         assert!(!environment.values().any(|value| value.contains("sk-key")));
         provisioner.remove(&dir, &runner).await.expect("removed");
         assert!(!file.exists());
-    }
-
-    // Behaviour: Codex declares its own access, which a ChatGPT login supplies for its account and
-    // an API key supplies for none. Alone of the families it cannot be captured.
-    #[test]
-    fn a_login_or_an_api_key_supplies_codexs_access() {
-        let declared = AccountDeclarations::of(crate::adapter::PROBED_HARNESSES);
-        let access = declared.access("codex").expect("Codex's access");
-        let provisioner = AccountProvisioners::seeded().for_access(access).cloned().expect("its provisioner");
-        let login = CredentialConsumer::CodexOauth { account_email: "box@example.com".into() };
-        assert_eq!(provisioner.supplies(&login), Some(SuppliedAccess { account: Some("box@example.com".into()) }));
-        assert_eq!(provisioner.supplies(&CredentialConsumer::Codex), Some(SuppliedAccess { account: None }));
-        assert_eq!(provisioner.supplies(&CredentialConsumer::Claude), None);
-        assert!(provisioner.injected().is_err());
-        assert!(ClaudeDirect.injected().is_ok() && OpenCodeKey.injected().is_ok());
-    }
-
-    // Behaviour: a Codex login lands read-only in the crew's own material, and one written over
-    // it replaces it whole.
-    #[tokio::test]
-    async fn a_codex_login_is_delivered_read_only_and_replaced_whole() {
-        use std::os::unix::fs::PermissionsExt;
-        let base = tempfile::tempdir().expect("tempdir");
-        let dir = base.path().join("codex").display().to_string();
-        let runner = flotilla_provider_runtime::ProcessCommandRunner;
-        for login in ["first", "second"] {
-            CodexLogin.deliver(&dir, login, &runner).await.expect("delivered");
-            let file = Path::new(&dir).join(CodexLogin.material_file());
-            assert_eq!(std::fs::read_to_string(&file).expect("the login"), login);
-            assert_eq!(std::fs::metadata(&file).expect("metadata").permissions().mode() & 0o777, 0o400);
-        }
-        assert_eq!(CodexLogin.environment("/homes/codex", &dir), [(CODEX_HOME_ENV.to_string(), "/homes/codex".to_string())]);
-        CodexLogin.remove(&dir, &runner).await.expect("removed");
-        assert!(!Path::new(&dir).join(CODEX_AUTH_FILE).exists());
     }
 
     // Review #3910: requesters whose names differ only in characters a path cannot carry get

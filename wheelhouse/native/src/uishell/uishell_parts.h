@@ -301,7 +301,7 @@ struct UIShell_MenuRow
 };
 
 // Something to tell the person: what it says, under it where it is from and
-// when, and then what they can do about it.
+// when, if anything, and then what they can do about it.
 typedef struct UIShell_NoticeRow UIShell_NoticeRow;
 struct UIShell_NoticeRow
 {
@@ -309,6 +309,8 @@ struct UIShell_NoticeRow
   String8 from;
   String8 links[4];
   U64 link_count;
+  // It stays until it is over, and has a red mark.
+  B32 lasts;
 };
 
 // What a list row's value is changed with.

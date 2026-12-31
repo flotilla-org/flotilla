@@ -7,16 +7,17 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_config::ConfigStore;
-use flotilla_credentials::{compose_agent_environment, crew_git_identity_environment, crew_git_identity_fragments, CredentialStore};
+use flotilla_credentials::{compose_agent_environment, crew_git_identity_fragments, AgentMaterialRegistry, CredentialStore};
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_discovery::{rerun_unanswered_detectors, run_provisioned_host_detectors, ProvisionedDetection};
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
-    contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind,
-    EnvironmentVariableUpdate, VesselError, DAEMON_SOCKET_ENV,
+    contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool,
+    EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, VesselError, DAEMON_SOCKET_ENV,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
+use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provisioning::reconcilers::{EnvironmentProvisioning, EnvironmentRuntime, LocalProvisioning};
 use flotilla_resources::{EnvironmentSpec, ResourceError, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV};
 use tracing::{info, warn};
@@ -68,7 +69,29 @@ impl DockerControllerRuntime {
                 .map(|active| active.handle.clone())
         };
         match active {
-            Some(handle) => handle.destroy().await?,
+            Some(handle) => {
+                if let Some(registry) = self
+                    .state
+                    .agent_material
+                    .as_ref()
+                    .filter(|registry| !registry.codex_home_is_shared(environment_ref, &handle.provisioned_mounts()))
+                {
+                    let runner = handle.runner();
+                    let capture = tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        registry.capture_environment_home(environment_ref, runner.as_ref()),
+                    )
+                    .await;
+                    match capture {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            warn!(environment = environment_ref, %error, "session capture failed; continuing environment teardown")
+                        }
+                        Err(_) => warn!(environment = environment_ref, "session capture timed out; continuing environment teardown"),
+                    }
+                }
+                handle.destroy().await?
+            }
             None => match holder {
                 Some(holder) => holder.destroy(container_id).await?,
                 None => self.provider_for_environment(environment_ref).await?.destroy(container_id).await?,
@@ -257,15 +280,82 @@ impl DockerControllerRuntime {
             .filter(|(name, _)| !matches!(name.as_str(), CREDENTIAL_REFS_ENV | CREDENTIAL_SCOPES_ENV | CREDENTIAL_PERMISSIONS_ENV))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect::<Vec<_>>();
-        // Until a launch says whose it is, what commits in the container commits as no one's bot.
-        for (name, value) in crew_git_identity_environment(&[]) {
-            if !spec.env.contains_key(&name) {
-                environment_variables.push((name, value));
+        let credential_config_fragments = match &self.state.credential_store {
+            Some(store) => match store.vessel_config_fragments(&credential_refs, &spec.env).await {
+                Ok(fragments) => fragments,
+                Err(error) => {
+                    return Err(discard_uncreated_environment(
+                        self.state.credential_store.as_deref(),
+                        self.state.agent_material.as_deref(),
+                        name,
+                        error,
+                    )
+                    .await)
+                }
+            },
+            None if credential_refs.is_empty() => Vec::new(),
+            None => {
+                return Err(discard_uncreated_environment(
+                    None,
+                    self.state.agent_material.as_deref(),
+                    name,
+                    "host-local credential store unavailable".to_string(),
+                )
+                .await)
+            }
+        };
+        let agent_material_fragments = self
+            .state
+            .agent_material
+            .as_deref()
+            .map(|registry| registry.fragments(&spec.required_agent_adapters, &spec.env))
+            .unwrap_or_default();
+        let agent_environment_claims =
+            match compose_agent_environment(credential_config_fragments.iter().cloned().chain(agent_material_fragments.iter().cloned())) {
+                Ok(composed) => composed,
+                Err(error) => {
+                    return Err(discard_uncreated_environment(
+                        self.state.credential_store.as_deref(),
+                        self.state.agent_material.as_deref(),
+                        name,
+                        error,
+                    )
+                    .await)
+                }
+            };
+        let creation_agent_environment = compose_agent_environment(agent_material_fragments.iter().cloned())
+            .expect("agent material fragments already composed successfully with credential claims");
+        for (name, value) in &creation_agent_environment.environment {
+            if !environment_variables.iter().any(|(existing, _)| existing == name) {
+                environment_variables.push((name.clone(), value.clone()));
             }
         }
-        if let Some(registry) = &self.state.agent_material {
-            if let Err(error) = registry.prepare(&spec.required_agent_adapters).await {
-                return Err(discard_uncreated_environment(self.state.credential_store.as_deref(), name, error).await);
+        let material_deliveries = match &self.state.agent_material {
+            Some(registry) => match registry.prepare(name, &spec.required_agent_adapters, &spec.env).await {
+                Ok(deliveries) => deliveries,
+                Err(error) => {
+                    return Err(discard_uncreated_environment(
+                        self.state.credential_store.as_deref(),
+                        self.state.agent_material.as_deref(),
+                        name,
+                        error,
+                    )
+                    .await)
+                }
+            },
+            None => Vec::new(),
+        };
+        // Component-wise overlap checks rely on the earlier rejection of `..`
+        // mount targets. Keep that validation ahead of reserved-path checks.
+        for delivery in &material_deliveries {
+            let reserved = delivery.mount.environment_path.as_path();
+            for mount in &spec.mounts {
+                let target = Path::new(&mount.target_path);
+                if target.starts_with(reserved) || reserved.starts_with(target) {
+                    return Err(
+                        format!("mount target {} overlaps reserved agent material at {}", target.display(), reserved.display()).into()
+                    );
+                }
             }
         }
         let prepared_auth = match &self.state.credential_store {
@@ -282,14 +372,44 @@ impl DockerControllerRuntime {
                 Ok(Some(auth)) => Some(auth),
                 Ok(None) => match store.prepare_registry_pull(name, &credential_refs, &spec.image).await {
                     Ok(auth) => auth,
-                    Err(error) => return Err(discard_uncreated_environment(self.state.credential_store.as_deref(), name, error).await),
+                    Err(error) => {
+                        return Err(discard_uncreated_environment(
+                            self.state.credential_store.as_deref(),
+                            self.state.agent_material.as_deref(),
+                            name,
+                            error,
+                        )
+                        .await)
+                    }
                 },
-                Err(error) => return Err(discard_uncreated_environment(self.state.credential_store.as_deref(), name, error).await),
+                Err(error) => {
+                    return Err(discard_uncreated_environment(
+                        self.state.credential_store.as_deref(),
+                        self.state.agent_material.as_deref(),
+                        name,
+                        error,
+                    )
+                    .await)
+                }
             },
             None if credential_refs.is_empty() => None,
-            None => return Err(discard_uncreated_environment(None, name, "host-local credential store unavailable".to_string()).await),
+            // Defence in depth: the earlier credential-config step rejects this
+            // state today. Keep registry preflight independently fail-closed if
+            // the provisioning steps are reordered in a future change.
+            None => {
+                return Err(discard_uncreated_environment(
+                    None,
+                    self.state.agent_material.as_deref(),
+                    name,
+                    "host-local credential store unavailable".to_string(),
+                )
+                .await)
+            }
         };
-        let provisioned_mounts = spec.mounts.iter().map(flotilla_environment::environment::ProvisionedMount::from).collect();
+        let mut provisioned_mounts = Vec::with_capacity(spec.mounts.len() + material_deliveries.len());
+        provisioned_mounts.extend(spec.mounts.iter().map(flotilla_environment::environment::ProvisionedMount::from));
+        let capabilities = provider.capabilities().ok_or("environment provider has not declared its capabilities")?;
+        deliver_agent_material(&capabilities, &material_deliveries, &mut tools, &mut provisioned_mounts).await?;
         let opts = CreateOpts {
             tokens: environment_variables,
             working_directory: None,
@@ -308,14 +428,23 @@ impl DockerControllerRuntime {
             .await
         {
             Ok(prepared) => prepared,
-            Err(error) => return Err(discard_uncreated_environment(self.state.credential_store.as_deref(), name, error).await),
+            Err(error) => {
+                return Err(discard_uncreated_environment(
+                    self.state.credential_store.as_deref(),
+                    self.state.agent_material.as_deref(),
+                    name,
+                    error,
+                )
+                .await)
+            }
         };
         let handle = match provider.provision(env_id.clone(), &prepared, opts.into()).await {
             Ok(handle) => handle,
             // Retained backing may still use staged credentials and harness homes.
             Err(error @ EnvironmentProvisionError::RetryAdoption(_)) => return Err(error),
             Err(error) => {
-                let cleanup_errors = forget_environment_state(self.state.credential_store.as_deref(), name).await;
+                let cleanup_errors =
+                    forget_environment_state(self.state.credential_store.as_deref(), self.state.agent_material.as_deref(), name).await;
                 if !cleanup_errors.is_empty() {
                     return Err(format!("{error}; additionally failed to {}", cleanup_errors.join("; ")).into());
                 }
@@ -323,12 +452,14 @@ impl DockerControllerRuntime {
             }
         };
         let image_ref = handle.image().as_str().to_string();
+        drop(agent_environment_claims);
         let local_image_id = match handle.local_image_id() {
             Some(digest) => digest.to_string(),
             None => {
                 return Err(discard_failed_environment(
                     &handle,
                     self.state.credential_store.as_deref(),
+                    self.state.agent_material.as_deref(),
                     name,
                     format!("docker environment provider did not report an image digest for {name}"),
                 )
@@ -345,30 +476,90 @@ impl DockerControllerRuntime {
                 .await
             {
                 Ok(environment) => delivered = environment,
-                Err(error) => return Err(discard_failed_environment(&handle, Some(store), name, error).await),
+                Err(error) => {
+                    return Err(discard_failed_environment(&handle, Some(store), self.state.agent_material.as_deref(), name, error).await)
+                }
             }
         } else if !credential_refs.is_empty() {
-            return Err(discard_failed_environment(&handle, None, name, "host-local credential store unavailable".to_string()).await);
+            return Err(discard_failed_environment(
+                &handle,
+                None,
+                self.state.agent_material.as_deref(),
+                name,
+                "host-local credential store unavailable".to_string(),
+            )
+            .await);
         }
-        let agent_environment = match compose_agent_environment(crew_git_identity_fragments(&delivered)) {
-            Ok(composed) => composed,
-            Err(error) => {
-                return Err(discard_failed_environment(&handle, self.state.credential_store.as_deref(), name, error).await);
-            }
+        let resolved_credential_fragments = match &self.state.credential_store {
+            Some(store) => match store.vessel_config_fragments_for_runner(&credential_refs, &spec.env, &*handle.runner()).await {
+                Ok(fragments) => fragments,
+                Err(error) => {
+                    return Err(discard_failed_environment(
+                        &handle,
+                        self.state.credential_store.as_deref(),
+                        self.state.agent_material.as_deref(),
+                        name,
+                        error,
+                    )
+                    .await)
+                }
+            },
+            None => Vec::new(),
         };
+        let resolved_agent_environment = compose_agent_environment(
+            resolved_credential_fragments
+                .into_iter()
+                .chain(agent_material_fragments.iter().cloned())
+                .chain(crew_git_identity_fragments(&delivered)),
+        )
+        .expect("resolved fragments preserve the successfully checked agent environment claims");
         if let Err(error) =
-            stage_agent_environment(&*handle.runner(), self.state.config.state_dir().as_path(), &agent_environment.contents).await
+            stage_agent_environment(&*handle.runner(), self.state.config.state_dir().as_path(), &resolved_agent_environment.contents).await
         {
-            return Err(discard_failed_environment(&handle, self.state.credential_store.as_deref(), name, error).await);
+            return Err(discard_failed_environment(
+                &handle,
+                self.state.credential_store.as_deref(),
+                self.state.agent_material.as_deref(),
+                name,
+                error,
+            )
+            .await);
+        }
+        for delivery in &material_deliveries {
+            let args = delivery.preflight.args.iter().map(String::as_str).collect::<Vec<_>>();
+            if let Err(error) = handle.runner().run(&delivery.preflight.command, &args, Path::new("/"), &ChannelLabel::Default).await {
+                return Err(discard_failed_environment(
+                    &handle,
+                    self.state.credential_store.as_deref(),
+                    self.state.agent_material.as_deref(),
+                    name,
+                    format!("{}: {error}", delivery.preflight.failure_context),
+                )
+                .await);
+            }
         }
         let probed = match probe_provisioned_environment(&self.state, &env_id, &handle).await {
             Ok(probed) => probed,
             Err(error) => {
-                return Err(discard_failed_environment(&handle, self.state.credential_store.as_deref(), name, error).await);
+                return Err(discard_failed_environment(
+                    &handle,
+                    self.state.credential_store.as_deref(),
+                    self.state.agent_material.as_deref(),
+                    name,
+                    error,
+                )
+                .await);
             }
         };
         if let Err(error) = verify_declared_agent_adapters(spec, &probed.registry) {
-            return Err(discard_failed_environment(&handle, self.state.credential_store.as_deref(), name, probed.lacking(error)).await);
+            return Err(discard_failed_environment(
+                &handle,
+                self.state.credential_store.as_deref(),
+                self.state.agent_material.as_deref(),
+                name,
+                probed.lacking(error),
+            )
+            .await);
         }
         if let Err(error) = self
             .state
@@ -376,7 +567,14 @@ impl DockerControllerRuntime {
             .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), probed.bag, Some(probed.registry))
             .map_err(|err| format!("failed to register provisioned environment {env_id}: {err}"))
         {
-            return Err(discard_failed_environment(&handle, self.state.credential_store.as_deref(), name, error).await);
+            return Err(discard_failed_environment(
+                &handle,
+                self.state.credential_store.as_deref(),
+                self.state.agent_material.as_deref(),
+                name,
+                error,
+            )
+            .await);
         }
         let handle_registry_digest = handle.registry_digest().map(str::to_owned);
         self.state.register_provisioned_environment(container_id.clone(), handle).await;
@@ -475,7 +673,39 @@ impl EnvironmentRuntime for DockerControllerRuntime {
             warn!(environment = environment_ref, "skipping environment state cleanup: identity must name one state directory");
             return Ok(());
         }
-        let mut cleanup_errors = forget_environment_state(self.state.credential_store.as_deref(), environment_ref).await;
+        let mut cleanup_errors =
+            forget_environment_state(self.state.credential_store.as_deref(), self.state.agent_material.as_deref(), environment_ref).await;
+        if let Some(registry) = self.state.agent_material.as_deref() {
+            let lifecycles = self.state.daemon.lifecycle_reads();
+            // Forced deletion may already have removed the resource owners.
+            // Admission names environments env-convoy-<32 hex UUID>-<vessel>.
+            let mut convoy_ref = environment_ref
+                .strip_prefix("env-")
+                .filter(|name| {
+                    name.starts_with("convoy-")
+                        && name.as_bytes().get(39) == Some(&b'-')
+                        && name[7..39].bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .map(|name| name[..39].to_string())
+                .unwrap_or_else(|| "unowned".to_string());
+            // A failed owner lookup may archive under this fallback rather than
+            // the later-resolved convoy. Preserve the logs and continue cleanup.
+            // The environment's holder is its vessel, whose convoy archives it.
+            if let Some(vessel) = environment.as_ref().and_then(|environment| environment.vessel.as_ref()) {
+                match lifecycles.vessels().and_then(|vessels| vessels.find(vessel)) {
+                    Ok(Some(vessel)) => convoy_ref = flotilla_resources::account_access::path_component(&vessel.convoy),
+                    Ok(None) => {}
+                    Err(error) => cleanup_errors.push(error),
+                }
+            }
+            if !matches!(Path::new(&convoy_ref).components().collect::<Vec<_>>().as_slice(), [std::path::Component::Normal(_)]) {
+                cleanup_errors.push("archive convoy identity must name one directory".to_string());
+                convoy_ref = "unowned".into();
+            }
+            if let Err(error) = registry.archive_environment_home(&convoy_ref, environment_ref).await {
+                cleanup_errors.push(error);
+            }
+        }
         let cleat_state = self.state.config.state_dir().as_path().join("contained-cleat").join(environment_ref);
         match tokio::fs::remove_dir_all(&cleat_state).await {
             Ok(()) => info!(environment = environment_ref, path = %cleat_state.display(), "removed contained-cleat environment state"),
@@ -539,6 +769,7 @@ pub(super) fn credential_permissions_from_environment(
 pub(super) async fn discard_failed_environment(
     handle: &EnvironmentHandle,
     credential_store: Option<&CredentialStore>,
+    agent_material: Option<&AgentMaterialRegistry>,
     environment_ref: &str,
     error: impl Into<String>,
 ) -> EnvironmentProvisionError {
@@ -550,7 +781,7 @@ pub(super) async fn discard_failed_environment(
     if let Err(cleanup_error) = handle.destroy().await {
         cleanup_errors.push(format!("destroy rejected environment: {cleanup_error}"));
     }
-    cleanup_errors.extend(forget_environment_state(credential_store, environment_ref).await);
+    cleanup_errors.extend(forget_environment_state(credential_store, agent_material, environment_ref).await);
     if cleanup_errors.is_empty() {
         error.into()
     } else {
@@ -560,11 +791,12 @@ pub(super) async fn discard_failed_environment(
 
 pub(super) async fn discard_uncreated_environment(
     credential_store: Option<&CredentialStore>,
+    agent_material: Option<&AgentMaterialRegistry>,
     environment_ref: &str,
     error: impl Into<EnvironmentProvisionError>,
 ) -> EnvironmentProvisionError {
     let error = error.into();
-    let cleanup_errors = forget_environment_state(credential_store, environment_ref).await;
+    let cleanup_errors = forget_environment_state(credential_store, agent_material, environment_ref).await;
     if cleanup_errors.is_empty() {
         error
     } else {
@@ -572,11 +804,20 @@ pub(super) async fn discard_uncreated_environment(
     }
 }
 
-pub(super) async fn forget_environment_state(credential_store: Option<&CredentialStore>, environment_ref: &str) -> Vec<String> {
+pub(super) async fn forget_environment_state(
+    credential_store: Option<&CredentialStore>,
+    agent_material: Option<&AgentMaterialRegistry>,
+    environment_ref: &str,
+) -> Vec<String> {
     let mut cleanup_errors = Vec::new();
     if let Some(store) = credential_store {
         if let Err(cleanup_error) = store.forget_environment(environment_ref).await {
             cleanup_errors.push(format!("remove credential cache: {cleanup_error}"));
+        }
+    }
+    if let Some(registry) = agent_material {
+        if let Err(cleanup_error) = registry.discard_delivered_credentials(environment_ref).await {
+            cleanup_errors.push(format!("discard delivered agent credential: {cleanup_error}"));
         }
     }
     cleanup_errors
@@ -668,4 +909,34 @@ pub(super) async fn find_unanswered_tools(state: &ControllerRuntimeState, env_id
     discovery.factories.activate(&mut registry, &bag, &config, &probe_root, &runner).await;
     environments.update_provisioned_environment_discovery(env_id, &known.handle, bag, Some(Arc::new(registry)));
     info!(environment = %env_id, answered = %answered.join("; "), "commands that had given no answer did, and its crew has what they found");
+}
+
+// Agent material chooses a transport independently of executable/tool delivery.
+pub(super) async fn deliver_agent_material(
+    capabilities: &flotilla_protocol::provider::ProviderCapabilities,
+    deliveries: &[flotilla_credentials::AgentMaterialDelivery],
+    tools: &mut Vec<EnvironmentTool>,
+    provisioned_mounts: &mut Vec<flotilla_environment::environment::ProvisionedMount>,
+) -> Result<(), String> {
+    for delivery in deliveries {
+        if !capabilities.material_modes.contains(&flotilla_protocol::provider::MaterialMode::Shared) {
+            let metadata =
+                tokio::fs::symlink_metadata(delivery.mount.host_path.as_path()).await.map_err(|e| format!("agent material source: {e}"))?;
+            let kind = if metadata.is_dir() { EnvironmentToolAssetKind::Directory } else { EnvironmentToolAssetKind::File };
+            // Providers without Shared material receive an initial copy after hello.
+            // Docker keeps the writable home host-backed for the whole session.
+            tools.push(EnvironmentTool::new("agent material", delivery.mount.environment_path.as_path()).with_asset(
+                EnvironmentToolAsset::new(
+                    delivery.mount.host_path.as_path(),
+                    delivery.mount.environment_path.as_path(),
+                    kind,
+                    EnvironmentToolAssetAccess::ReadOnly,
+                    "agent material",
+                ),
+            ));
+        } else {
+            provisioned_mounts.push(delivery.mount.clone());
+        }
+    }
+    Ok(())
 }

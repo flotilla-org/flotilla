@@ -51,22 +51,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let surface = daemon.resource_reads();
 
     let provisioning = engine_startup(&daemon, NAMESPACE, &profile).await.expect("startup resources");
-    // Its Codex crews run on a login this host holds, granted to their project.
-    let login = temp.path().join("codex-a.json");
-    super::launch_support::write_codex_login(&login, "access-one");
-    super::launch_support::declare_codex_login(&daemon, "codex-a", &login).await;
-    let grant = flotilla_resources::CredentialGrantSpec::builder()
-        .selector(flotilla_resources::CredentialGrantSelector::builder().projects([NAMESPACE.to_string()].into()).build())
-        .credentials(["codex-a".to_string()].into())
-        .build();
-    surface.keyed::<flotilla_resources::CredentialGrant>().create(NAMESPACE, &empty_meta("codex-a"), grant).await.expect("grant");
-    let credentials = super::launch_support::host_credentials(&daemon, &config, temp.path());
-    let health = RuntimeHealth::default();
-    health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
-    let identity = test_health_identity();
-    super::super::health::apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &profile, Some(&credentials), &identity, &health)
-        .await
-        .expect("host heartbeat");
+    apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("host heartbeat");
     let state = ControllerRuntimeState::new(
         Arc::clone(&daemon),
         Arc::clone(&config),
@@ -75,7 +60,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         profile.host_id.clone(),
         profile.host_direct_environment_name(),
     );
-    let state = Arc::new(state.with_credential_store(credentials));
+    let state = Arc::new(state);
     let controller_handles = spawn_controller_loops(
         Arc::clone(&state),
         &provisioning,
@@ -443,18 +428,14 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         })
         .collect();
     pool.add_sessions(surviving_sessions).await;
-    let credentials = super::launch_support::host_credentials(&daemon, &config, temp.path());
-    let state = Arc::new(
-        ControllerRuntimeState::new(
-            Arc::clone(&daemon),
-            Arc::clone(&config),
-            local_registry,
-            None,
-            profile.host_id.clone(),
-            profile.host_direct_environment_name(),
-        )
-        .with_credential_store(credentials),
-    );
+    let state = Arc::new(ControllerRuntimeState::new(
+        Arc::clone(&daemon),
+        Arc::clone(&config),
+        local_registry,
+        None,
+        profile.host_id.clone(),
+        profile.host_direct_environment_name(),
+    ));
     let controller_handles = spawn_controller_loops(
         Arc::clone(&state),
         &provisioning,

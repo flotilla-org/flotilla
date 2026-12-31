@@ -138,6 +138,38 @@ impl AccessStatus {
     }
 }
 
+/// Record a push of `need` outside a launch into the home `record` names (#4037): the
+/// digest that landed, or the retry a failure leaves. Answers when that retry falls due, unless
+/// the push has failed `limit` times in a row.
+pub(in crate::runtime) async fn record_push(
+    state: &ControllerRuntimeState,
+    record: &HeldDelivery,
+    need: &str,
+    digest: &str,
+    pushed: Result<(), String>,
+    limit: u32,
+) -> Result<Option<Timestamp>, String> {
+    let now = state.daemon.clock().now();
+    let mut spec = record.spec.clone();
+    spec.retry = match pushed {
+        Ok(()) => {
+            if let Some(landed) = spec.needs.get_mut(need) {
+                landed.digest = digest.to_string().into();
+                landed.at = Timestamp::from_datetime(&now);
+            }
+            // A launch's retry for another need stays recorded.
+            record.spec.retry.clone().filter(|retry| retry.need != need)
+        }
+        Err(error) => {
+            let attempts = record.spec.retry.as_ref().filter(|retry| retry.need == need).map_or(0, |retry| retry.attempts) + 1;
+            let next_at = Timestamp::from_datetime(&(now + retry_delay(attempts)));
+            Some(DeliveryRetry { need: need.to_string().into(), attempts, error: bounded(&error).into(), next_at })
+        }
+    };
+    state.access_deliveries().write(&record.name, Some(record.version), &spec, Timestamp::from_datetime(&now))?;
+    Ok(spec.retry.filter(|retry| retry.need == need && retry.attempts < limit).map(|retry| retry.next_at))
+}
+
 fn delivery_mechanism(mechanism: Mechanism) -> DeliveryMechanism {
     match mechanism {
         Mechanism::HostPath { access: Access::ReadOnly, liveness: Liveness::Live } => DeliveryMechanism::HostPathReadOnlyLive,

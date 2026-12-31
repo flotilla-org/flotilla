@@ -136,7 +136,7 @@ test("a watch asked for while the stream is open replaces it, and none of the ol
 });
 
 /** A table whose request the test changes: `ask(target)` is the table asking for another watch. */
-function askingTable(first: string, parts: { feed?(): void } = {}) {
+function askingTable(first: string, parts: { feed?(): void; instead?: string } = {}) {
   let next: { target: string } | undefined = { target: first };
   const listeners = new Set<() => void>();
   const t = {
@@ -152,6 +152,12 @@ function askingTable(first: string, parts: { feed?(): void } = {}) {
     open() {},
     feed: () => parts.feed?.(),
     ended() {},
+    refused() {
+      if (parts.instead === undefined) return false;
+      next = { target: parts.instead };
+      delete parts.instead;
+      return true;
+    },
     status: () => ({ synced: false }),
   } as unknown as DescribedTable;
   return {
@@ -192,6 +198,16 @@ test("a 4xx stops the loop until the table asks for a different watch, which ope
   w.destroy();
   expect(fetch.mock.calls.map((c) => c[0])).toEqual(["/bad", "/good"]);
   expect(phases.slice(2, 4)).toEqual(["connecting", "open"]);
+});
+
+test("a refused watch the table asks for in another way is opened at once, with no error", async () => {
+  const fetch = fetchBadThenRows();
+  vi.stubGlobal("fetch", fetch);
+  const { w, phases } = start(askingTable("/bad", { instead: "/bare" }).table);
+  await settle();
+  w.destroy();
+  expect(fetch.mock.calls.slice(0, 2).map((c) => c[0])).toEqual(["/bad", "/bare"]);
+  expect(phases.slice(0, 3)).toEqual(["connecting", "connecting", "open"]);
 });
 
 test("a 4xx asked for again with the same target fetches nothing", async () => {

@@ -334,9 +334,14 @@ impl AgentClient for DrydockClient {
             Err(error) => no_such_program(&error).ok_or_else(|| told(error)),
         }
     }
-    async fn run_with_input(&self, request: flotilla::Exec, input: Vec<u8>, limit: usize) -> io::Result<Output> {
+    async fn run_with_input(
+        &self,
+        request: flotilla::Exec,
+        input: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        limit: usize,
+    ) -> io::Result<Output> {
         let process = self.0.spawn(drydock_agent::Exec { stdin: true, ..exec(request) }).await.map_err(told)?;
-        let (written, collected) = tokio::join!(process.write_stdin_bytes(input), async { process.output().await?.collect(limit).await });
+        let (written, collected) = tokio::join!(process.write_stdin(input), async { process.output().await?.collect(limit).await });
         // Forget the handle, so the agent holds no output for it.
         let removed = process.remove().await;
         // A process may exit without reading all of its input, as with a

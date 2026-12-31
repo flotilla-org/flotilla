@@ -218,6 +218,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::{
+        borrow::Cow,
         path::Path,
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -269,7 +270,7 @@ pub(crate) mod test_support {
             _args: &[&str],
             _cwd: &Path,
             _label: &ChannelLabel,
-            _input: &[u8],
+            _input: Cow<'_, [u8]>,
         ) -> Result<String, String> {
             assert_eq!(cmd, "curl", "only credential HTTP preflight uses stdin");
             self.entered.notify_one();

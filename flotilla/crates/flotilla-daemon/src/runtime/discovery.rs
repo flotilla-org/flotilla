@@ -28,9 +28,9 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, CapabilityFinding, ConditionValue, FreeSpace,
     FulfilmentFacts, FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta,
-    ModelProbeState, Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
-    DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, PLACEMENT_SNAPSHOT_KIND,
-    SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
+    ModelProbeState, Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY,
+    CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY,
+    PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
@@ -45,6 +45,7 @@ use crate::fulfilment_probe::{capability_finding, look, probe_kind, DetectionTar
 use crate::stdlib_image_layers::harness_session_environment;
 
 use super::capability_images::{CapabilityImages, AWAITING_IMAGE};
+use super::device_probes::lent_findings;
 use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environment_exists, kind_belongs_to_host};
 use super::ssh_host_vessels::SshHostVessels;
 use super::tasks::FULFILMENT_CHANGE_CHECK_INTERVAL;
@@ -386,6 +387,7 @@ pub(super) async fn apply_ssh_host_observation(
             })
             .collect(),
     };
+    let codex_central_login = flotilla_credentials::has_codex_central_login(&*daemon.discovery_runtime().env).await;
     let patch = HostStatusPatch::SshHost {
         capabilities: BTreeMap::from([
             (flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.to_string(), json!(providers)),
@@ -396,6 +398,8 @@ pub(super) async fn apply_ssh_host_observation(
             (TRANSPORT_CAPABILITY.to_string(), json!("ssh")),
             (PLACEMENT_CAPABILITY.to_string(), json!("host_direct_only")),
             (OWNING_DAEMON_CAPABILITY.to_string(), json!(daemon.local_host_id().map(|id| id.to_string()))),
+            // #4037: the host's Codex crews take a copy of the owner's central login.
+            (CODEX_CENTRAL_LOGIN_CAPABILITY.to_string(), json!(codex_central_login)),
         ]),
         probed_facts,
         vessel_slots,
@@ -552,6 +556,7 @@ pub(super) async fn observe_provider_advertisements(
         .collect()
 }
 
+static NO_FINDINGS: BTreeMap<String, CapabilityFinding> = BTreeMap::new();
 static NO_PINNED_HARNESSES: BTreeMap<String, String> = BTreeMap::new();
 
 pub(super) struct FulfilmentProbeContext<'a> {
@@ -636,9 +641,9 @@ fn drydock_provider<'a>(providers: &'a ProviderRegistry, realisation: &Fulfilmen
     (provider.drydock().as_ref() == Some(drydock)).then_some(provider)
 }
 
-/// Whether `facts` were observed recently enough to stand for this pass too.
-fn recent(facts: &FulfilmentFacts) -> bool {
-    let age = flotilla_resources::clock::now().signed_duration_since(facts.observed_at);
+/// Whether what was observed `at` a time stands for this pass too.
+pub(super) fn recent(at: chrono::DateTime<chrono::Utc>) -> bool {
+    let age = flotilla_resources::clock::now().signed_duration_since(at);
     age.to_std().is_ok_and(|age| age < Duration::from_secs(300))
 }
 
@@ -748,16 +753,25 @@ pub(super) async fn observe_fulfilment_facts(
             // A composed kind has no image until admission resolves each
             // vessel's layers; resolution, not a probe, covers its image needs
             // (ADR 0062). A drydock's vessel is probed in the vessel itself, before its crew
-            // launches. Publish their capacity facts, and what a composed kind's host has.
+            // launches. Publish their capacity facts, and what the kind's host was found to have.
             FulfilmentRealisation::DockerPerVessel { image: None } | FulfilmentRealisation::Drydock { .. } => {
                 let composed = matches!(kind.spec.realisation, FulfilmentRealisation::DockerPerVessel { .. });
-                let prior = previous
-                    .get(&kind.metadata.name)
-                    .filter(|prior| recent(prior) && !prior.capabilities.values().any(|finding| finding.reason == AWAITING_IMAGE));
+                let prior = previous.get(&kind.metadata.name).filter(|prior| {
+                    recent(prior.observed_at) && !prior.capabilities.values().any(|finding| finding.reason == AWAITING_IMAGE)
+                });
                 let (observed_at, capabilities) = match (prior, provider, probe.capability_images) {
                     (Some(prior), ..) if composed => (prior.observed_at, prior.capabilities.clone()),
                     (_, Some(provider), Some(images)) if composed => {
                         (flotilla_resources::clock::now(), composed_findings(&probe, provider.as_ref(), images, host_ref).await)
+                    }
+                    (_, Some(provider), Some(images)) => {
+                        // What this host last published, which a restart of its daemon keeps.
+                        let host = hosts.iter().find(|host| host.metadata.name == host_ref).and_then(|host| host.status.as_ref());
+                        let stood = host.and_then(|status| status.fulfilment_facts.get(&kind.metadata.name));
+                        let stood = stood.map(|facts| &facts.capabilities).unwrap_or(&NO_FINDINGS);
+                        let (name, realisation) = (&kind.metadata.name, &kind.spec.realisation);
+                        let found = lent_findings(name, realisation, provider, images, probe.capabilities, host_ref, stood).await;
+                        (flotilla_resources::clock::now(), found)
                     }
                     _ => (flotilla_resources::clock::now(), BTreeMap::new()),
                 };
@@ -799,7 +813,7 @@ pub(super) async fn observe_fulfilment_facts(
         // while vessels come and go.
         let current = previous
             .get(&name)
-            .filter(|prior| prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref() && recent(prior))
+            .filter(|prior| prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref() && recent(prior.observed_at))
             .cloned();
         let observed = match current {
             Some(current) => Some(current),

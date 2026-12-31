@@ -51,79 +51,6 @@ pub(super) fn pending_binding_of(
     flotilla_resources::account_access::PendingBinding { name: binding_name(convoy, role, &access), spec }
 }
 
-/// The binding of a requester's Codex access to `credential`, as admission opens it.
-pub(super) fn pending_codex_binding(
-    convoy: &str,
-    role: &str,
-    credential: &str,
-    opened_at: flotilla_schema::Timestamp,
-) -> flotilla_resources::account_access::PendingBinding {
-    use flotilla_resources::account_access::{binding_name, AccessName};
-    let mut pending = pending_binding(convoy, role, credential, "box-a@example.com", opened_at);
-    pending.spec.requirement = AccessName(flotilla_agent::account_access::CODEX_LOGIN.into());
-    pending.spec.item = "codex".into();
-    pending.name = binding_name(convoy, role, &pending.spec.requirement);
-    pending
-}
-
-/// Declares `credential` as the Codex login in `file`, which a new login is written to, and binds
-/// the requester's Codex access to it, as admission does.
-pub(super) async fn bind_codex_login(daemon: &InProcessDaemon, convoy: &str, role: &str, credential: &str, file: &Path) {
-    write_codex_login(file, "access-one");
-    declare_codex_login(daemon, credential, file).await;
-    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-    daemon.account_records().open(NAMESPACE, vec![pending_codex_binding(convoy, role, credential, now)]).await.expect("Codex binding");
-}
-
-/// The credentials of a daemon whose login has a runtime directory under `root`, as a Linux host's
-/// has.
-pub(super) fn host_credentials(daemon: &InProcessDaemon, config: &ConfigStore, root: &Path) -> Arc<CredentialStore> {
-    let runtime_dir = root.join("runtime");
-    fs::create_dir_all(&runtime_dir).expect("runtime directory");
-    Arc::new(CredentialStore::new(
-        crate::kind_reads::credential_reads(&daemon.resource_reads()),
-        NAMESPACE,
-        Arc::new(TestEnvVars::new([("XDG_RUNTIME_DIR", runtime_dir.display().to_string())])),
-        EnvironmentBag::new(),
-        Arc::new(ProcessCommandRunner),
-        config.state_dir().as_path().to_path_buf(),
-    ))
-}
-
-/// Declares `credential` as the Codex login in `file`.
-pub(super) async fn declare_codex_login(daemon: &InProcessDaemon, credential: &str, file: &Path) {
-    let spec = CredentialSpecSpec {
-        consumer: CredentialConsumer::CodexOauth { account_email: "box-a@example.com".into() },
-        source: CredentialSource::File { path: file.display().to_string().into() },
-        lifecycle: CredentialLifecycle::Refreshable,
-        placement: CredentialPlacementRequirements::default(),
-        authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
-    };
-    let credentials = daemon.resource_reads().keyed::<CredentialSpec>();
-    credentials.create(NAMESPACE, &empty_meta(credential), spec).await.expect("Codex login declaration");
-}
-
-/// Writes `file` as `codex login` leaves it, live for eight hours. `access` names the login.
-pub(super) fn write_codex_login(file: &Path, access: &str) {
-    let claims = serde_json::json!({ "exp": (flotilla_resources::clock::now() + chrono::Duration::hours(8)).timestamp(), "sub": access });
-    let token =
-        format!("header.{}.signature", base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims.to_string()));
-    let login = serde_json::json!({ "tokens": { "access_token": token, "refresh_token": "the-refresh-token" } });
-    fs::create_dir_all(file.parent().expect("login directory")).expect("login directory");
-    fs::write(file, login.to_string()).expect("Codex login");
-}
-
-/// The login a crew's `auth.json` holds, as [`write_codex_login`] named it. It is never one with
-/// a refresh token.
-pub(super) fn codex_login_held(auth: &str) -> String {
-    let login: serde_json::Value = serde_json::from_str(auth).expect("auth.json");
-    assert_eq!(login["tokens"]["refresh_token"], "", "a crew never holds the refresh token");
-    let token = login["tokens"]["access_token"].as_str().expect("an access token");
-    let claims = token.split('.').nth(1).expect("its claims");
-    let claims = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims).expect("base64");
-    serde_json::from_slice::<serde_json::Value>(&claims).expect("claims")["sub"].as_str().expect("its name").to_owned()
-}
-
 /// Bind a requester's Claude subscription to `credential` at this daemon, as admission does (#3907).
 pub(super) async fn bind_account(daemon: &InProcessDaemon, convoy: &str, role: &str, credential: &str, account: &str) {
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
@@ -354,7 +281,7 @@ interactions:
             "host-direct-host-test".to_string(),
         )
         .with_credential_store(credential_store)
-        .with_agent_material(Arc::new(AgentMaterialRegistry::new(Arc::new(TestEnvVars::new([] as [(&str, &str); 0])))))
+        .with_agent_material(Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([] as [(&str, &str); 0])))))
         .with_environment_sockets(Some(sockets.clone()))
         .with_hook_endpoint(Some(hooks.clone())),
     );

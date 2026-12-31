@@ -125,7 +125,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
     // The project is defined at the home alone, so the home admits its convoys.
     {
         let host = &home;
-        seed_codex_project(host, "flotilla").await;
+        seed_trusted_remote_convoy_project(host, "flotilla").await;
         let projects = host.resource_reads().keyed::<Project>();
         let mut project = projects.get("flotilla", "flotilla").await.unwrap();
         let mut binding = flotilla_resources::IssueSourceBindingSpec::from(source.clone());

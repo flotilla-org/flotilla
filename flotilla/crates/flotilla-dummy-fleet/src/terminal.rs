@@ -13,7 +13,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_agent::account_access::{CLAUDE_OAUTH_TOKEN_FILE_ENV, CODEX_AUTH_FILE, CODEX_HOME_ENV};
+use flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV;
 use flotilla_discovery_api::{
     provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderCategory, ProviderDescriptor, UnmetRequirement,
 };
@@ -363,12 +363,6 @@ pub struct DummyTerminalPool {
     home: Option<String>,
 }
 
-/// The account id a Codex `auth.json` records; empty for a file with none.
-fn codex_account(login: &str) -> String {
-    let login = serde_json::from_str::<serde_json::Value>(login).unwrap_or_default();
-    login["tokens"]["account_id"].as_str().unwrap_or_default().to_owned()
-}
-
 impl DummyTerminalPool {
     /// The session `name` as this pool's environment sees it: cleat inside one container
     /// reaches only that container's sessions, so another environment's is absent here.
@@ -376,26 +370,19 @@ impl DummyTerminalPool {
         self.fleet.sessions.get(name).filter(|session| session.environment == self.environment)
     }
 
-    /// The configured account session `name` starts on: the one its delivered login names, by a
-    /// Claude token's text or by the account id a Codex login records. The login is read as the
-    /// harness starts, as Claude Code's launch and Codex read theirs, and only the name of a
-    /// configured account is kept.
+    /// The configured account session `name` starts on: the one its delivered token names. The
+    /// token is read as the harness starts, as Claude Code's launch reads it, and only the name of
+    /// a configured account is kept.
     async fn account(&self, name: &str, environment: &TerminalEnvVars) -> Result<Option<String>, String> {
-        let value = |name: &str| environment.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
-        let (file, codex) = match (value(CLAUDE_OAUTH_TOKEN_FILE_ENV), value(CODEX_HOME_ENV)) {
-            (Some(file), _) => (file.to_owned(), false),
-            (None, Some(home)) => (format!("{home}/{CODEX_AUTH_FILE}"), true),
-            (None, None) => return Ok(None),
-        };
+        let Some((_, file)) = environment.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV) else { return Ok(None) };
         let read = if self.fleet.on_host(&self.environment) {
-            tokio::fs::read_to_string(&file).await.map_err(|error| error.to_string())
+            tokio::fs::read_to_string(file).await.map_err(|error| error.to_string())
         } else {
             match self.fleet.vendor.runner(&self.environment) {
-                Some(runner) => runner.run("cat", &["--", &file], Path::new("/"), &ChannelLabel::Default).await,
+                Some(runner) => runner.run("cat", &["--", file], Path::new("/"), &ChannelLabel::Default).await,
                 None => Err(format!("environment {} is gone", self.environment)),
             }
         };
-        let read = read.map(|login| if codex { codex_account(&login) } else { login });
         match read {
             Ok(token) if token.trim().is_empty() => Err(format!("session {name} is not started: its login file is empty")),
             Ok(token) if self.fleet.config.agent.accounts.contains_key(token.trim()) => Ok(Some(token.trim().to_owned())),

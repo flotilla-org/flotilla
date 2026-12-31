@@ -306,6 +306,7 @@ impl Runtime {
             timestamp: timestamp.map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.stop_reason, tags: v.labels }),
             mounts: None,
+            devices: vec![],
         })
     }
     async fn image(&self, name: &str, c: &Credentials) -> Result<Option<Image>> {
@@ -492,7 +493,7 @@ impl Provider for Runtime {
         Operations { exec: Some(self), files: Some(self), suspend_resume: Some(self), quota: Some(self), ..Operations::default() }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![TimeLimit::new("prepare", self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into()))]
+        vec![TimeLimit::new(Operation::Prepare, self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into()))]
     }
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.settings.rate_limits.clone().unwrap_or_else(|| vec![RateLimit { operation: "*".into(), requests: 3000, period_seconds: 60 }])
@@ -792,6 +793,8 @@ mod tests {
                 egress: EgressRequest::Open,
                 ssh_public_key: None,
                 mounts: vec![],
+                devices: vec![],
+                overcommit: None,
             };
             let Provisioned::Created(e) = runtime.provision(request, &key()).await.unwrap() else { panic!("not created") };
             assert_eq!((e.id.as_str(), e.label.as_deref(), &e.state), (ID, Some("crew-1"), &kit::starting()));

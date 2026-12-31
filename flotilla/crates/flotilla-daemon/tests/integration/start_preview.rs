@@ -61,10 +61,8 @@ impl Fleet {
         .await;
     }
 
-    /// Weights the fleet's draw for `code` over `fam-a`, `fam-b` and `fam-c`, run by `harnesses`,
-    /// with a login for codex.
+    /// Weights the fleet's draw for `code` over `fam-a`, `fam-b` and `fam-c`, run by `harnesses`.
     async fn weigh(&self, harnesses: Value) {
-        crate::codex_accounts::log_in(&self.fleet, &["codex-a"]).await;
         let weights = serde_json::from_value(json!({
             "models": { "code": { "fam-a": 1.0, "fam-b": 1.0, "fam-c": 1.0 } },
             "harnesses": harnesses,

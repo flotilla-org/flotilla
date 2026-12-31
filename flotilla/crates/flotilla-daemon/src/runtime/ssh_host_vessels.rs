@@ -18,6 +18,7 @@
 //! gone, nothing forwards: the agent has no link to open streams on.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex},
@@ -334,7 +335,14 @@ impl CommandRunner for VesselRunner {
     async fn stream_lines(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
         self.current().stream_lines(cmd, args, cwd, label).await
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         self.current().run_with_input(cmd, args, cwd, label, input).await
     }
     async fn run_to_file(&self, cmd: &str, args: &[&str], cwd: &Path, destination: &Path) -> Result<(), String> {
@@ -618,12 +626,14 @@ impl SshHostVessels {
         vessel: &str,
     ) -> Result<Arc<VesselAccess>, String> {
         let (vessels, profile, name) = (Arc::clone(self), profile.clone(), vessel.to_string());
-        tokio::spawn(async move { vessels.access_here(&preparer.preparation(), &profile, &name).await }).await.map_err(|error| {
-            if error.is_panic() {
-                error!(%vessel, %error, "vessel preparation panicked");
-            }
-            format!("vessel {vessel} preparation stopped: {error}")
-        })?
+        tokio::spawn(flotilla_schema::reads::carry_task(async move { vessels.access_here(&preparer.preparation(), &profile, &name).await }))
+            .await
+            .map_err(|error| {
+                if error.is_panic() {
+                    error!(%vessel, %error, "vessel preparation panicked");
+                }
+                format!("vessel {vessel} preparation stopped: {error}")
+            })?
     }
 
     async fn access_here(

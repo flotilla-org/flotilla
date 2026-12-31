@@ -36,6 +36,7 @@ impl BlockingProbe {
         timeout: Duration,
         probe: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
+        let probe = crate::carry(probe);
         let Some(slots) = &self.slots else {
             return rigging_process::probe::blocking(name, timeout, probe).await;
         };

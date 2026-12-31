@@ -107,18 +107,8 @@ function rest(thread) {
 // `account/rateLimits/read` result, then each `account/rateLimits/updated`'s params.
 // They are the account's, not a thread's, so the served thread carries them.
 const publishRateLimits = (reported) => {
-  if (!main || !reported?.rateLimits) return;
-  publish(main, 'rate-limits', 'application/json', reported);
-  // An update names only the windows that moved, of the limit the last answer counted against.
-  const { limitId, primary, secondary } = reported.rateLimits;
-  const held = limit.id === limitId ? limit : {};
-  limit = { id: limitId, primary: primary ?? held.primary, secondary: secondary ?? held.secondary };
+  if (main && reported?.rateLimits) publish(main, 'rate-limits', 'application/json', reported);
 };
-let limit = {};
-// When the limit last reported lets a turn run again, in milliseconds: once every window of it
-// that is used up has reset. Codex's error names no time of its own.
-const limitResets = () => Math.max(0, ...[limit.primary, limit.secondary]
-  .filter((window) => window?.usedPercent >= 100 && window.resetsAt).map((window) => window.resetsAt * 1000));
 
 const route = (thread, ...parts) => ['', 'threads', thread.id, ...parts].map(encodeURIComponent).join('/');
 
@@ -363,8 +353,7 @@ const outcome = (turn) => (turn.status === 'interrupted' ? { outcome: { type: 'c
 function failure(turn) {
   const info = turn.error?.codexErrorInfo;
   const code = typeof info === 'string' ? info : Object.keys(info ?? {})[0];
-  const resetsAt = code === 'usageLimitExceeded' && limitResets();
-  return { message: turn.error?.message || 'the turn failed', ...(code ? { code } : {}), ...(resetsAt ? { resetsAt } : {}) };
+  return { message: turn.error?.message || 'the turn failed', ...(code ? { code } : {}) };
 }
 const TURN_ENDS = { completed: 'completed', interrupted: 'cancelled', failed: 'failed' };
 

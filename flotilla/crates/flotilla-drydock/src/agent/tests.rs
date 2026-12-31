@@ -18,6 +18,7 @@ use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_resources::PinUnpack;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
@@ -394,13 +395,16 @@ async fn runner_and_material_contract(agent: Arc<dyn TestAgent>) {
     runner.write_file_from(&source, &destination).await.unwrap();
     runner.read_file_to(&destination, &copied).await.unwrap();
     assert_eq!(std::fs::read(copied).unwrap(), bytes);
-    assert_eq!(runner.run_with_input("cat", &[], &cwd, &ChannelLabel::Default, b"stdin secret").await.unwrap(), "stdin secret");
+    assert_eq!(
+        runner.run_with_input("cat", &[], &cwd, &ChannelLabel::Default, Cow::Borrowed(b"stdin secret")).await.unwrap(),
+        "stdin secret"
+    );
     // Input and output larger than any pipe buffer stream concurrently, and a
     // program that never reads its input still succeeds, as with a redirect.
     let large = "0123456789abcdef".repeat(256 * 1024);
-    assert_eq!(runner.run_with_input("cat", &[], &cwd, &ChannelLabel::Default, large.as_bytes()).await.unwrap(), large);
-    assert_eq!(runner.run_with_input("true", &[], &cwd, &ChannelLabel::Default, large.as_bytes()).await.unwrap(), "");
-    assert!(runner.run_with_input("false", &[], &cwd, &ChannelLabel::Default, b"").await.is_err());
+    assert_eq!(runner.run_with_input("cat", &[], &cwd, &ChannelLabel::Default, Cow::Borrowed(large.as_bytes())).await.unwrap(), large);
+    assert_eq!(runner.run_with_input("true", &[], &cwd, &ChannelLabel::Default, Cow::Borrowed(large.as_bytes())).await.unwrap(), "");
+    assert!(runner.run_with_input("false", &[], &cwd, &ChannelLabel::Default, Cow::Borrowed(b"")).await.is_err());
     runner.write_file(&destination, "").await.unwrap();
     assert!(std::fs::read(&destination).unwrap().is_empty());
     assert!(runner.write_file_with_mode(&destination, "bad", 0o1000).await.is_err());

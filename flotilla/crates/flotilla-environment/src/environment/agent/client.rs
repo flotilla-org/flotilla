@@ -139,9 +139,9 @@ pub trait AgentClient: Send + Sync {
     async fn configuration(&self) -> io::Result<(Configuration, String)>;
     /// Run to completion, keeping at most `limit` bytes of each stream.
     async fn run(&self, exec: Exec, limit: usize) -> io::Result<Output>;
-    /// Run with `input` on stdin, written while output is read. A process may
-    /// exit without reading all of it.
-    async fn run_with_input(&self, exec: Exec, input: Vec<u8>, limit: usize) -> io::Result<Output>;
+    /// Run with `input` on stdin, sent as it is read and while output is read.
+    /// A process may exit without reading all of it.
+    async fn run_with_input(&self, exec: Exec, input: Box<dyn AsyncRead + Unpin + Send>, limit: usize) -> io::Result<Output>;
     async fn exec(&self, exec: Exec) -> io::Result<ExecEvents>;
     /// What is at `path`, never following a final symbolic link.
     async fn stat(&self, path: &Path) -> io::Result<DirEntry>;

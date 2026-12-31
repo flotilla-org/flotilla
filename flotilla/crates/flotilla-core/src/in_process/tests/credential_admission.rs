@@ -11,9 +11,7 @@ use flotilla_resources::{
     RepositoryTrust, Selector, VesselRequirement, WorkflowTemplateSpec,
 };
 
-use super::support::{
-    account_access, create_docker_placement, grant_codex_login, put_host, read_host, set_host_credential_expiry, test_meta,
-};
+use super::support::{account_access, create_docker_placement, put_host, read_host, set_host_credential_expiry, test_meta};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 use flotilla_admission::account_access::validate_account_access;
@@ -422,7 +420,6 @@ async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
         )
         .await
         .expect("create project-selected grant");
-    grant_codex_login(&resources, "flotilla").await;
     let vessel = |name: &str, adapter: &str| {
         VesselRequirement::builder()
             .name(name.to_string())
@@ -440,18 +437,12 @@ async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
     resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut workflow, GithubAccess::AsGranted)
         .await
         .expect("resolve grants");
-    // #3907: an account requirement is per requester, never vessel-wide, and only its own
-    // harness's credentials supply it.
+    // #3907: the Claude requirement is per requester, never vessel-wide; Codex declares none.
     assert!(workflow.vessels[0].credential_refs.is_empty());
     let alternatives = validate_account_access(&account_access(&resources), "flotilla", Some("flotilla"), &[], &workflow, None)
         .await
         .expect("alternatives");
-    let supplied = alternatives.iter().map(|alternative| {
-        let credentials = alternative.candidates.keys().map(|name| name.0.to_string()).collect::<Vec<_>>();
-        (alternative.requester.vessel.as_str(), credentials)
-    });
-    let expected = [("claude", vec!["claude-max".to_string()]), ("codex", vec!["codex-a".to_string()])];
-    assert_eq!(supplied.collect::<Vec<_>>(), expected);
+    assert_eq!(alternatives.iter().map(|alternative| alternative.requester.vessel.as_str()).collect::<Vec<_>>(), ["claude"]);
     assert!(workflow.vessels[1].credential_refs.is_empty());
     assert!(workflow.vessels[1].credential_scopes.is_empty());
     create_docker_placement(&resources, "docker-claude", "host-a", BTreeSet::from(["claude-max".to_string()])).await;

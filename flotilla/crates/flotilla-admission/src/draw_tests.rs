@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use flotilla_protocol::{AgentOverride, ConvoyStartIntent};
 use flotilla_resources::{
-    dispatch_weights::FLEET_WEIGHTS, CredentialConsumer, CrewSource, CrewSpec, DispatchSurface, DispatchWeights, DispatchWeightsSpec,
-    FamilyNames, FeatureRow, FeatureSource, HarnessWeights, InputMeta, PrincipalRef, Project, ProjectRepositorySpec, ProjectSpec,
-    Repository, RepositorySpec, ResolvedSetting, Selector, VesselRequirement, Weight, WorkflowTemplate, WorkflowTemplateSpec,
+    dispatch_weights::FLEET_WEIGHTS, CrewSource, CrewSpec, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FamilyNames, FeatureRow,
+    FeatureSource, HarnessWeights, InputMeta, PrincipalRef, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec,
+    ResolvedSetting, Selector, VesselRequirement, Weight, WorkflowTemplate, WorkflowTemplateSpec,
 };
 
 use crate::convoy_admission::{handler_contract_fixture, register_host_direct_kind_with, HandlerContractFixture, PreparedConvoyAdmission};
@@ -45,18 +45,8 @@ async fn fixture(weights: Option<DispatchWeightsSpec>, capability: &str) -> Hand
 }
 
 /// A fixture whose workflow's one agent role selects with `selector`, drawn for the workflow's own
-/// `surface` when it names one. The project is granted one account, a Codex login.
+/// `surface` when it names one.
 async fn fixture_with(
-    weights: Option<DispatchWeightsSpec>,
-    selector: Selector,
-    surface: Option<DispatchSurface>,
-) -> HandlerContractFixture {
-    let fixture = fixture_without_accounts(weights, selector, surface).await;
-    account(&fixture, "codex-a", CredentialConsumer::CodexOauth { account_email: "codex-a@example.com".into() }).await;
-    fixture
-}
-
-async fn fixture_without_accounts(
     weights: Option<DispatchWeightsSpec>,
     selector: Selector,
     surface: Option<DispatchSurface>,
@@ -68,9 +58,8 @@ async fn fixture_without_accounts(
     register_host_direct_kind_with(&fixture.engine.engine, "host", grants, |status| {
         let harnesses = ["claude-code", "codex", "dummy", "terminal-only"];
         status.capabilities.insert(flotilla_resources::AGENT_ADAPTERS_CAPABILITY.into(), serde_json::json!(harnesses));
-        // The accounts the tests grant (#5044).
-        let held = serde_json::json!(["claude-a", "claude-b", "codex-a"]);
-        status.capabilities.insert(flotilla_resources::HELD_CREDENTIALS_CAPABILITY.into(), held);
+        // The Claude accounts the account tests grant (#5044).
+        status.capabilities.insert(flotilla_resources::HELD_CREDENTIALS_CAPABILITY.into(), serde_json::json!(["claude-a", "claude-b"]));
         let observed = flotilla_resources::FulfilmentFacts {
             harnesses: harnesses
                 .iter()
@@ -389,19 +378,14 @@ async fn two_versions_in_a_family_are_drawn_in_proportion_and_one_weighted_zero_
 
 /// A Claude subscription credential `name`, granted to the fixture's project.
 async fn claude_account(fixture: &HandlerContractFixture, name: &str) {
-    account(fixture, name, CredentialConsumer::ClaudeOauth { account_email: format!("{name}@example.com").into() }).await;
-}
-
-/// The credential `name` for `consumer`, granted to the fixture's project.
-async fn account(fixture: &HandlerContractFixture, name: &str, consumer: CredentialConsumer) {
     use flotilla_resources::{
-        CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle, CredentialPlacementRequirements,
-        CredentialSource, CredentialSpec, CredentialSpecSpec,
+        CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
+        CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec,
     };
     let reads = fixture.engine.reads();
     let declaration = CredentialSpecSpec {
-        consumer,
-        source: CredentialSource::Env { name: "TOKEN".into() },
+        consumer: CredentialConsumer::ClaudeOauth { account_email: format!("{name}@example.com").into() },
+        source: CredentialSource::Env { name: "CLAUDE_TOKEN".into() },
         lifecycle: CredentialLifecycle::Static,
         placement: CredentialPlacementRequirements::default(),
         authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -476,86 +460,6 @@ async fn with_every_claude_account_at_a_limit_the_start_runs_on_another_harness(
     let logs = logs.text();
     for named in ["claude-a", "claude-b", reset_a.as_str(), reset_b.as_str(), "no usable account for `claude:subscription`"] {
         assert!(logs.contains(named), "the working names {named}: {logs}");
-    }
-}
-
-// Behaviour (#4377): Codex is drawn only with a login. With none granted the draw drops it, a start
-// naming it is refused with the reason, and with no account for any harness the refusal names each;
-// once a login is granted the same start runs on it.
-#[tokio::test(start_paused = true)]
-async fn codex_is_drawn_only_with_a_login() {
-    let without = |weights| fixture_without_accounts(Some(weights), Selector::for_capability("code"), None);
-    let fixture = without(weights()).await;
-    for seed in 0..16 {
-        let prepared = admit(&fixture, seed, &intent(&[], None)).await.expect("admitted on the other harness");
-        assert_eq!(setting(&prepared, "agent").expect("drawn").value, "dummy", "seed {seed}");
-    }
-    let mut named = intent(&[], None);
-    named.agent_overrides = vec![AgentOverride { capability: "code".into(), adapter: Some("codex".into()), model: None, shape: None }];
-    let refused = admit(&fixture, 1, &named).await.err().expect("named without a login");
-    assert!(refused.contains("requires `codex:login`, but no CredentialGrant authorizes a credential that supplies it"), "{refused}");
-
-    account(&fixture, "codex-a", CredentialConsumer::CodexOauth { account_email: "codex-a@example.com".into() }).await;
-    let prepared = admit(&fixture, 1, &named).await.expect("admitted on the login");
-    assert_eq!(selector(&prepared).adapter.as_deref(), Some("codex"));
-
-    let mut both = claude_or_dummy();
-    let codex = both.harnesses.remove("dummy").expect("a harness");
-    both.harnesses.insert("codex".into(), codex);
-    let refused = admit(&without(both).await, 1, &intent(&[], None)).await.err().expect("no account at all");
-    for reason in [
-        "harness `claude-code`: no CredentialGrant authorizes an account that supplies `claude:subscription`",
-        "harness `codex`: no CredentialGrant authorizes an account that supplies `codex:login`",
-    ] {
-        assert!(refused.contains(reason), "{refused}");
-    }
-}
-
-/// Has the fixture's host offer a drydockd's sandboxes by the kind `sandboxes`, captured or not.
-async fn sandboxes(fixture: &HandlerContractFixture, captured: bool) {
-    use flotilla_protocol::provider::{
-        CheckoutStrategy, EnvironmentClass, ProviderAdvertisement, ProviderCapabilities, ProviderCapture, ProviderKind, ProviderReadiness,
-        PublicationId,
-    };
-    use flotilla_resources::{FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host, ENVIRONMENT_PROVIDERS_CAPABILITY};
-    let reads = fixture.engine.reads();
-    let drydock = PublicationId { scope: "host".into(), name: "drydock".into() };
-    let host = reads.listed::<Host>().get("flotilla", "host").await.expect("host");
-    let mut status = host.status.expect("status");
-    let provider = ProviderAdvertisement {
-        instance: "vendor".into(),
-        kind: Some(ProviderKind::new(EnvironmentClass::CloudSandbox, "fixture")),
-        readiness: ProviderReadiness::Ready,
-        drydock: Some(drydock.clone()),
-        capture: captured.then(|| ProviderCapture { purser: "purser".into(), unmet: None }),
-        capabilities: ProviderCapabilities { checkout_strategies: vec![CheckoutStrategy::CloneInVessel], ..Default::default() },
-    };
-    status.capabilities.insert(ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!([provider]));
-    reads.listed::<Host>().set_status("flotilla", "host", &host.metadata.resource_version, &status).await.expect("host status");
-    let size = flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None };
-    let kind = FulfilmentKindSpec::builder()
-        .host_ref(String::new())
-        .pool("fake-terminals".into())
-        .realisation(FulfilmentRealisation::Drydock { drydock, provider: "vendor".into(), image: None, size })
-        .build();
-    reads.keyed::<FulfilmentKind>().create("flotilla", &InputMeta::builder().name("sandboxes".into()).build(), kind).await.expect("kind");
-}
-
-// Behaviour (#4377): a Codex start pinned to a kind whose provider captures its vessels' requests is
-// refused as it is placed, with the reason. One whose provider does not capture them, and a Claude
-// start on the captured kind, are not refused for it.
-#[tokio::test(start_paused = true)]
-async fn a_codex_start_on_a_captured_kind_is_refused_as_it_is_placed() {
-    let reason = "a Codex login is not put into a captured vessel's requests";
-    for (adapter, captured) in [("codex", true), ("codex", false), ("claude-code", true)] {
-        let fixture = fixture(Some(weights()), "code").await;
-        claude_account(&fixture, "claude-a").await;
-        sandboxes(&fixture, captured).await;
-        let mut pinned = intent(&[], None);
-        pinned.placement_policy = Some("sandboxes".into());
-        pinned.agent_overrides = vec![AgentOverride { capability: "code".into(), adapter: Some(adapter.into()), model: None, shape: None }];
-        let refused = admit(&fixture, 1, &pinned).await.err().unwrap_or_default();
-        assert_eq!(refused.contains(reason), adapter == "codex" && captured, "{adapter}, captured {captured}: {refused}");
     }
 }
 

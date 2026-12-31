@@ -299,7 +299,6 @@ async fn standing_project_at(host: &str, registered: bool, now: chrono::DateTime
         .expect("repository");
     create_host_direct_placement(&daemon, &format!("host-direct-{host}-vessels"), &format!("{host}-vessels")).await;
     create_standing_agent_placement(&daemon).await;
-    flotilla_store_testkit::fixtures::codex_login((&*reads.keyed(), &*reads.keyed()), "flotilla", "standing-project").await;
     if registered {
         reads
             .keyed::<Project>()
@@ -367,7 +366,7 @@ async fn create_standing_agent_placement(daemon: &InProcessDaemon) {
             ..Default::default()
         },
     )]);
-    create_docker_placement(daemon, "standing-agent", "standing-agent-host", ["codex-a".into()].into(), facts).await;
+    create_docker_placement(daemon, "standing-agent", "standing-agent-host", BTreeSet::new(), facts).await;
 }
 
 struct VerifiedDeadBacking;

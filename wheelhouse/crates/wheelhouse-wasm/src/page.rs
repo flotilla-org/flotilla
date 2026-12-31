@@ -158,6 +158,11 @@ impl Page {
         Ok(self.fleet.restanding().map(|standing| standing.into_ts()).transpose()?)
     }
 
+    /// Asks again for what flotillad refused.
+    pub fn retry(&mut self) {
+        self.fleet.retry();
+    }
+
     /// The inbox at `date` (ms since the epoch), where it reads otherwise
     /// than it did.
     pub fn inbox(&mut self, now: f64, date: f64) -> Result<Option<Ts<InboxView>>, JsError> {

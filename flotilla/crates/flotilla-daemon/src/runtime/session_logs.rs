@@ -503,7 +503,7 @@ impl Shipments {
         let (ending, ended) = watch::channel(());
         let (name, environment) = (closed.launch.clone(), closed.environment.clone());
         let shipments = Arc::clone(self);
-        tokio::spawn(async move {
+        tokio::spawn(flotilla_schema::reads::inherit(async move {
             let logs = async {
                 close_each(&name, left).await;
                 let ends = !last.is_empty();
@@ -532,7 +532,7 @@ impl Shipments {
             tokio::join!(logs, ship_memory(memory));
             drop(ending);
             shipments.ended.send_replace(());
-        });
+        }));
         let mut closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
         closing.retain(|(_, close)| close.has_changed().is_ok());
         closing.push((closed, ended));
@@ -769,11 +769,11 @@ impl Shippers {
         let (state, answers, name) = (Arc::clone(&self.state), self.answers.0.clone(), launch.name().to_owned());
         let (environment, harness, home) = (environment.to_owned(), agent.adapter.clone(), agent.home.clone());
         // Not on the shipping task: a vessel slow to answer holds up no other crew's log.
-        tokio::spawn(async move {
+        tokio::spawn(flotilla_schema::reads::inherit(async move {
             let said = vessel_harness_version(&state, &environment, &harness, home.as_deref().map(Path::new)).await;
             // The shipping task has stopped.
             let _ = answers.send((name, said));
-        });
+        }));
         Err(Refusal { why, standing: standing(refused) })
     }
 
@@ -935,12 +935,12 @@ impl Shippers {
             let (state, looks, stream, launch) = (Arc::clone(&self.state), self.looks.0.clone(), stream.clone(), unread.launch.clone());
             let Ok(thread) = ThreadId::new(&unread.crew.thread) else { continue };
             // Not on the shipping task: a vessel slow to answer holds up no other crew's log.
-            tokio::spawn(async move {
+            tokio::spawn(flotilla_schema::reads::inherit(async move {
                 if let Some(error) = unreadable(&state, &launch, thread).await {
                     // The shipping task has stopped.
                     let _ = looks.send(Looked { stream, error });
                 }
-            });
+            }));
         }
     }
 
@@ -957,12 +957,12 @@ impl Shippers {
     /// be told of it. Not on the shipping task: a provider slow to answer holds up no other crew's log.
     fn cut_short(&self, cut: Cut) {
         let (state, untold) = (Arc::clone(&self.state), self.untold.0.clone());
-        tokio::spawn(async move {
+        tokio::spawn(flotilla_schema::reads::inherit(async move {
             if !settle_cut(&state, &cut).await {
                 // The shipping task has stopped.
                 let _ = untold.send(cut);
             }
-        });
+        }));
     }
 
     /// Opens `launch`'s stream in each store it is not open in, keeping the one of a thread its

@@ -101,7 +101,7 @@ async fn hold(service: &Arc<Service>, after: Option<u64>) -> Result<(), String> 
     loop {
         let read = Arc::clone(service);
         let home = home.clone();
-        let last = tokio::task::spawn_blocking(move || read.last_sequence(&home))
+        let last = tokio::task::spawn_blocking(carry(move || read.last_sequence(&home)))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;

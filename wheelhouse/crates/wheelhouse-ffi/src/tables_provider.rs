@@ -16,6 +16,9 @@ pub const WHEELHOUSE_STANDING_WAITING: u32 = 1;
 pub const WHEELHOUSE_STANDING_NO_ROUTE: u32 = 2;
 /// The host is reached, and hasn't let this machine in.
 pub const WHEELHOUSE_STANDING_NOT_ADMITTED: u32 = 3;
+/// The host's flotillad refuses a table, or lists them in a form this can't
+/// read: the fleet isn't followed.
+pub const WHEELHOUSE_STANDING_REFUSED: u32 = 4;
 
 /// A host's patch callback: one MetadataPatch as JSON, for `context`.
 /// Returns what the host's ingress apply returns.
@@ -305,6 +308,7 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_standing(provider: *const Wh
         Standing::Waiting => WHEELHOUSE_STANDING_WAITING,
         Standing::NoRoute => WHEELHOUSE_STANDING_NO_ROUTE,
         Standing::NotAdmitted => WHEELHOUSE_STANDING_NOT_ADMITTED,
+        Standing::Refused => WHEELHOUSE_STANDING_REFUSED,
     }
 }
 

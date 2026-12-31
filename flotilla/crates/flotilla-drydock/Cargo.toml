@@ -34,7 +34,10 @@ reqwest = {workspace = true, features = ["rustls-no-provider"]}
 hegeltest = {workspace = true}
 libc.workspace = true
 libc.features = ["extra_traits"]
+flotilla-discovery-api = {workspace = true}
 flotilla-log-testkit = {workspace = true}
+flotilla-terminal = {workspace = true}
+rigging-alloc = {workspace = true}
 tempfile.workspace = true
 tokio = {workspace = true, features = ["full", "test-util"]}
 

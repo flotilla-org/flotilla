@@ -566,7 +566,7 @@ impl FearnoughtServers {
                     access: access.as_ref(),
                     carries_harness: self.carries_harness(record, vessel_access.as_deref()),
                 };
-                deliver_access(&self.state, &launch, Arc::clone(agent)).await?
+                deliver_access(&self.state, &launch, Arc::clone(agent), &env).await?
             }
         };
         env.retain(|(key, _)| !delivered.environment.iter().any(|(name, _)| name == key));
@@ -882,7 +882,7 @@ impl FearnoughtServers {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
             let (session, harness, thread, thread_given) = (session.clone(), record.harness.clone(), thread.clone(), thread.clone());
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-            tokio::task::spawn_blocking(move || sessions.identify(&session, &harness, &thread, now))
+            tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || sessions.identify(&session, &harness, &thread, now)))
                 .await
                 .map_err(|error| error.to_string())
                 .flatten()

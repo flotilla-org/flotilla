@@ -149,18 +149,14 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
     let local_registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
     engine_environments(&daemon);
-    let credentials = super::launch_support::host_credentials(&daemon, &config, temp.path());
-    let state = Arc::new(
-        ControllerRuntimeState::new(
-            Arc::clone(&daemon),
-            config,
-            local_registry,
-            None,
-            profile.host_id.clone(),
-            profile.host_direct_environment_name(),
-        )
-        .with_credential_store(credentials),
-    );
+    let state = Arc::new(ControllerRuntimeState::new(
+        Arc::clone(&daemon),
+        config,
+        local_registry,
+        None,
+        profile.host_id.clone(),
+        profile.host_direct_environment_name(),
+    ));
     let session_name = "terminal-demo-implement-coder";
     pool.add_sessions(vec![flotilla_terminal::TerminalSession {
         session_name: session_name.to_string(),
@@ -179,8 +175,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
     for root in [&session_cwd, &durable_checkout] {
         assert!(ProcessCommand::new("git").args(["init", "-q"]).current_dir(root).status().expect("git init crew checkout").success());
     }
-    let (convoy, vessel) = freeze_crew(&daemon, "demo", "coder", "codex", Vec::new()).await;
-    super::launch_support::bind_codex_login(&daemon, &convoy, "coder", "codex-a", &temp.path().join("codex-a.json")).await;
+    let (_, vessel) = freeze_crew(&daemon, "demo", "coder", "codex", Vec::new()).await;
     let spec = TerminalLaunchRequest {
         session: session_name.to_string(),
         environment: profile.host_direct_environment_name(),
@@ -222,8 +217,10 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
     assert!(ensured[0].env_vars.iter().any(|(key, value)| key == "DECLARED_VALUE" && value == "hello declared crew"));
     assert!(!ensured[0].env_vars.iter().any(|(_, value)| value == "/unrelated-daemon.sock"));
     drop(ensured);
-    let copied = std::fs::read_to_string(durable_checkout.join(".flotilla/briefs/coder.md")).expect("durable brief copy");
-    assert!(copied.starts_with("Implement the issue.\n"), "{copied}");
+    assert_eq!(
+        std::fs::read_to_string(durable_checkout.join(".flotilla/briefs/coder.md")).expect("durable brief copy"),
+        "Implement the issue."
+    );
 
     runtime.cleanup_session_artifacts(&requested(&spec), &starting(&spec)).await.expect("cleanup generated briefs");
     assert!(!session_cwd.join(".flotilla/briefs/coder.md").exists(), "session brief should be removed");
@@ -282,6 +279,7 @@ async fn terminal_teardown_kills_a_persisted_session_after_runtime_restart() {
 #[tokio::test(start_paused = true)]
 async fn codex_interactive_prompt_is_observed_as_needing_input() {
     use flotilla_state_machines::machines::agent_session::Activity;
+    use std::os::unix::fs::PermissionsExt;
 
     let temp = TempDir::new().expect("tempdir");
     let config_path = temp.path().join("config");
@@ -291,16 +289,31 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
     let local_registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
+    let central = temp.path().join(".config/flotilla/credentials/codex-central/auth.json");
+    std::fs::create_dir_all(central.parent().expect("central credential directory")).expect("central credential directory");
+    std::fs::write(&central, "{\"tokens\":{\"access_token\":\"access-token-one\"}}").expect("central auth");
+    std::fs::set_permissions(&central, std::fs::Permissions::from_mode(0o600)).expect("protect central auth");
+    let material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
+        ("HOME", temp.path().to_string_lossy().into_owned()),
+        (FLOTILLA_SKILLS_DIR_ENV, write_test_skill_sources(temp.path()).display().to_string()),
+    ]))));
+    material
+        .prepare(&profile.host_direct_environment_name(), &BTreeSet::from(["codex".to_string()]), &BTreeMap::new())
+        .await
+        .expect("deliver the central credential");
     engine_environments(&daemon);
     let runtime = TerminalControllerRuntime {
-        state: Arc::new(ControllerRuntimeState::new(
-            Arc::clone(&daemon),
-            config,
-            local_registry,
-            None,
-            profile.host_id.clone(),
-            profile.host_direct_environment_name(),
-        )),
+        state: Arc::new(
+            ControllerRuntimeState::new(
+                Arc::clone(&daemon),
+                config,
+                local_registry,
+                None,
+                profile.host_id.clone(),
+                profile.host_direct_environment_name(),
+            )
+            .with_agent_material(Arc::clone(&material)),
+        ),
     };
     let session_name = "terminal-demo-work-coder";
     pool.add_sessions(vec![flotilla_terminal::TerminalSession {
@@ -431,6 +444,10 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
         .expect("fatal auth failure");
     assert!(failure.contains("token_expired"));
     assert!(failure.contains("selected credential"), "the refusal must not guess which account supplied the credential: {failure}");
+    material
+        .prepare("replacement-environment", &BTreeSet::from(["codex".to_string()]), &BTreeMap::new())
+        .await
+        .expect("a failed crew never blocks another crew from the same central login");
 }
 
 #[tokio::test(start_paused = true)]

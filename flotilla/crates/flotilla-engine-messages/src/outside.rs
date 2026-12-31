@@ -9,7 +9,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_address::Address;
 use flotilla_inbox::{InboxBackend, Observations};
-use flotilla_schema::{reads::carry, Timestamp};
+use flotilla_schema::{
+    reads::{carry, carry_task, inherit},
+    Timestamp,
+};
 use flotilla_state_machines::{
     machines::agent_session::{
         is_outside, outside_name, AgentSession, Attach, Channel, ChannelPresence, Detach, EndReason, MemoryAgentSessionWorld,
@@ -158,11 +161,11 @@ impl Drop for Connection {
         // Without a runtime the daemon is gone; the next one's start detaches the session.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let (primitives, session, address) = (Arc::clone(&self.primitives), self.session.clone(), self.address.clone());
-        runtime.spawn(async move {
+        runtime.spawn(inherit(async move {
             if let Err(error) = primitives.disconnect_outside(&session, &address).await {
                 tracing::warn!(%session, %error, "a session's connection closed, and its detach was not recorded");
             }
-        });
+        }));
     }
 }
 
@@ -176,7 +179,7 @@ impl MessagePrimitives {
     ) -> Result<Connection, String> {
         let primitives = Arc::clone(self);
         // A task of its own: a caller that gives up part way drops the connection it made.
-        let connected = tokio::spawn(async move {
+        let connected = tokio::spawn(carry_task(async move {
             let _turn = primitives.connecting.lock().await;
             let (sessions, now) = (Arc::clone(&primitives.sessions), primitives.world.now());
             let connect = move || sessions.connect(&conversation, on_behalf_of, now);
@@ -188,7 +191,7 @@ impl MessagePrimitives {
             primitives.register_receipts(&name, &consumer).await?;
             primitives.inbox.bind(address, consumer).await.map_err(|error| error.to_string())?;
             Ok(connection)
-        });
+        }));
         connected.await.map_err(|error| error.to_string())?
     }
 

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -144,7 +145,14 @@ impl CommandRunner for MockRunner {
         self.responses.lock().expect("responses").pop_front().expect("MockRunner: no more responses")
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, _input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        _input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         self.run(cmd, args, cwd, label).await
     }
 
@@ -277,7 +285,7 @@ async fn process_runner_run_with_input_drains_output_while_writing_stdin() {
             &["-c", "dd if=/dev/zero bs=131072 count=1 2>/dev/null; cat >/dev/null"],
             Path::new("/"),
             &ChannelLabel::Default,
-            &input,
+            Cow::Owned(input),
         ),
     )
     .await

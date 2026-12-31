@@ -195,13 +195,11 @@ pub(super) async fn sqlite_daemon(tracked_repos: Vec<PathBuf>, config: Arc<Confi
     in_memory_daemon(tracked_repos, config).await
 }
 
-/// A daemon whose crews' accounts are delivered on this host, their homes under its configuration.
 pub(super) async fn crew_daemon(config: Arc<ConfigStore>) -> (Arc<InProcessDaemon>, Arc<FakeTerminalPool>) {
     let pool = Arc::new(FakeTerminalPool::new());
     let mut discovery = fake_discovery_with_provider_set(
         FakeDiscoveryProviders::new().with_terminal_pool(Arc::clone(&pool) as Arc<dyn flotilla_terminal::TerminalPool>),
     );
-    discovery.runner = Arc::new(ProcessCommandRunner);
     discovery.factories.vcs.push(Box::new(flotilla_vcs::factory::GitVcsFactory));
     let daemon =
         InProcessDaemon::new_with_resource_backend(Vec::new(), config, discovery, flotilla_protocol::HostName::new("dinghy")).await;
@@ -293,6 +291,11 @@ pub(super) async fn wait_for_command_result(rx: &mut tokio::sync::broadcast::Rec
     })
     .await
     .expect("timed out waiting for command result")
+}
+
+// Runtime scenarios model Linux placement capability independently of the test host.
+pub(super) fn test_agent_material_registry(env: Arc<dyn EnvVars>) -> AgentMaterialRegistry {
+    AgentMaterialRegistry::with_codex_delivery_support(env, true)
 }
 
 use flotilla_orchestration_testkit::InProcessDiscoveryExt;

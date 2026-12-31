@@ -140,9 +140,6 @@ pub enum CredentialConsumer {
     AgentServiceKey { service: Text, account: Text },
     #[store(code = "cx")]
     Codex,
-    /// A ChatGPT account's Codex login, which only the host holding it refreshes.
-    #[store(code = "xo")]
-    CodexOauth { account_email: Text },
     #[store(code = "dr")]
     DockerRegistry { registry: Text, username: Text },
     #[store(code = "rb")]
@@ -181,7 +178,6 @@ impl CredentialConsumer {
             Self::ClaudeOauth { .. } => "claude-oauth",
             Self::AgentServiceKey { .. } => "agent-service-key",
             Self::Codex => "codex",
-            Self::CodexOauth { .. } => "codex-oauth",
             Self::DockerRegistry { .. } => "docker-registry",
             Self::ReviewBundleStore { .. } => "review-bundle-store",
         }
@@ -205,7 +201,7 @@ impl CredentialConsumer {
         // Exhaustive so a new consumer must decide whether it is harness-bound.
         match self {
             Self::Claude | Self::ClaudeOauth { .. } => Some("claude-code"),
-            Self::Codex | Self::CodexOauth { .. } => Some("codex"),
+            Self::Codex => Some("codex"),
             Self::Gh
             | Self::GithubApp { .. }
             | Self::Forgejo { .. }
@@ -225,7 +221,6 @@ impl CredentialConsumer {
             // `CLAUDE_CODE_OAUTH_TOKEN` in Claude's documented precedence, so the
             // OAuth identity would be silently ignored instead of used.
             Self::Claude | Self::ClaudeOauth { .. } => "claude",
-            Self::Codex | Self::CodexOauth { .. } => "codex",
             _ => self.adapter_name(),
         }
     }

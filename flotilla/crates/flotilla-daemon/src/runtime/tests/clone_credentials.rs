@@ -1,5 +1,7 @@
 // #4218: a cloud vessel clones before any crew session exists, so the clone
 // takes its repository's grants through the session's delivery path.
+use std::borrow::Cow;
+
 use super::*;
 use flotilla_orchestration_testkit::InProcessDiscoveryExt;
 use flotilla_provisioning::checkout_runtime::PreparedCheckout;
@@ -30,7 +32,7 @@ impl ForgeRunner {
         if cmd == "sh" && args.contains(&FORGE_URL) {
             let probe = [args[0], args[1], args[2], "credential", "fill"];
             let answer = ProcessCommandRunner
-                .run_with_input("sh", &probe, Path::new("/"), &ChannelLabel::Default, b"protocol=https\nhost=forge.test\n\n")
+                .run_with_input("sh", &probe, Path::new("/"), &ChannelLabel::Default, Cow::Borrowed(b"protocol=https\nhost=forge.test\n\n"))
                 .await
                 .expect("the clone's Git environment answers for its forge");
             self.signed_in.lock().expect("sign-ins").push(answer);
@@ -59,7 +61,14 @@ impl CommandRunner for ForgeRunner {
         let args = self.clone_args(cmd, args).await;
         ProcessCommandRunner.run_output(cmd, &args, cwd, label).await
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         ProcessCommandRunner.run_with_input(cmd, args, cwd, label, input).await
     }
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
