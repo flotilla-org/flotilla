@@ -9,7 +9,6 @@
 //   &size=15         the font's size
 
 import { loadCleatTerminal, TerminalWidget, type TerminalOptions } from "../src/index";
-import { bench } from "./bench";
 import { load, names, type Chunk } from "./recordings";
 
 const query = new URLSearchParams(location.search);
@@ -50,6 +49,8 @@ function play(widget: TerminalWidget, chunks: Chunk[]) {
   step();
 }
 
+// It counts from its import on, so before there are terminals.
+const bench = query.has("bench") ? (await import("./bench")).bench : undefined;
 const binding = await loadCleatTerminal();
 const of = query.get("of") ?? "busy";
 const shown = show === "all" ? names : show === "many" ? Array<string>(Number(query.get("count") ?? 16)).fill(of) : [show];
@@ -61,7 +62,7 @@ const widgets = await Promise.all(
   shown.map(async (name) => {
     const widget = terminal(name);
     const chunks = await load(name);
-    if (query.has("bench")) return widget;
+    if (bench) return widget;
     if (query.get("at") === "end") for (const { bytes } of chunks) widget.receive(bytes);
     else play(widget, chunks);
     return widget;
@@ -69,7 +70,7 @@ const widgets = await Promise.all(
 );
 
 window.demo = { load, terminal, widgets };
-if (query.has("bench")) {
+if (bench) {
   main.style.setProperty("--height", `${Math.floor(main.clientHeight / Math.ceil(widgets.length / Math.ceil(Math.sqrt(widgets.length)))) - 8}px`);
   said.textContent = JSON.stringify(await bench(widgets, await load(of)));
 }

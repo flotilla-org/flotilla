@@ -17,6 +17,13 @@ window.requestAnimationFrame = (callback) =>
     drew.set(now, (drew.get(now) ?? 0) + performance.now() - from);
   });
 
+/** The context the terminals are drawn with, if they got one. */
+let gl: WebGL2RenderingContext | null = null;
+const getContext = OffscreenCanvas.prototype.getContext;
+OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, kind: "webgl2", options?: object) {
+  return (gl = getContext.call(this, kind, options) as WebGL2RenderingContext | null);
+} as typeof getContext;
+
 const summary = (times: number[]) => {
   const sorted = times.toSorted((a, b) => a - b);
   const at = (part: number) => sorted[Math.floor(sorted.length * part)]!.toFixed(2);
@@ -34,13 +41,12 @@ export async function bench(widgets: TerminalWidget[], chunks: Chunk[]) {
     received.push(performance.now() - from);
   }
   const every = (began.at(-1)! - began[0]!) / (began.length - 1);
-  const gl = new OffscreenCanvas(1, 1).getContext("webgl2", { failIfMajorPerformanceCaveat: true });
   const info = gl?.getExtension("WEBGL_debug_renderer_info");
   return {
     terminals: widgets.length,
     decode: summary(received),
     draw: summary([...drew.values()]),
     frameEvery: every.toFixed(1),
-    renderer: gl ? String(gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)) : "canvas 2D",
+    renderer: gl && !gl.isContextLost() ? String(gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)) : "canvas 2D",
   };
 }
