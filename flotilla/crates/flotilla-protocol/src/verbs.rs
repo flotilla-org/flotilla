@@ -1,10 +1,10 @@
 //! The verb route's wire (#4182 rulings 6 and 7, #4197): `POST /verbs/{name}` takes an
 //! [`Invocation`] and answers an [`Invoked`], one [`Outcome`] per subject.
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// One invocation of a verb.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct Invocation {
     /// The client's invocation id. It flows into the verb's effect: a repeat runs again, and
     /// the effect does nothing new. The route keeps no record of past invocations.
@@ -28,14 +28,16 @@ pub fn unanswered(verb: &str, invocation: &str, why: &str) -> String {
 }
 
 /// What an invocation came to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct Invoked {
     pub invocation: String,
     pub outcomes: Vec<Outcome>,
 }
 
 /// How one subject's run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Done,
@@ -46,7 +48,8 @@ pub enum Status {
 
 /// One subject's outcome. Under `picks: set` the verb runs once for every subject, and each
 /// subject's outcome is that run's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct Outcome {
     pub subject: String,
     pub status: Status,
