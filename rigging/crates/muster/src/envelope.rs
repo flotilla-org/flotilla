@@ -123,6 +123,11 @@ impl Unsigned {
         signed_bytes(self.payload_type, &self.payload)
     }
 
+    /// One of the signatures it needs, by a key held here.
+    pub fn signature(&self, key: &SecretKey) -> Signature {
+        Signature { key: key.key(), sig: Bytes(key.0.sign(&self.message()).to_vec()) }
+    }
+
     /// The envelope with these signatures, if they are the ones it needs.
     pub fn with(self, signatures: Vec<Signature>) -> Result<Signed, Refusal> {
         let signed = Signed { payload_type: self.payload_type.to_owned(), payload: Bytes(self.payload), signatures };
@@ -132,8 +137,7 @@ impl Unsigned {
 
     /// Signs with keys held here.
     pub fn sign(self, keys: &[&SecretKey]) -> Result<Signed, Refusal> {
-        let message = self.message();
-        let signatures = keys.iter().map(|key| Signature { key: key.key(), sig: Bytes(key.0.sign(&message).to_vec()) }).collect();
+        let signatures = keys.iter().map(|key| self.signature(key)).collect();
         self.with(signatures)
     }
 }

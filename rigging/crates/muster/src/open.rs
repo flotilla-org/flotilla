@@ -206,6 +206,8 @@ pub struct About {
     pub record: Record,
     /// The person a roster's change brings in, or settles on: whose device list judging it needs.
     pub person: Option<PersonId>,
+    /// The label a roster's first change gives its fleet.
+    pub label: Option<String>,
 }
 
 impl Signed {
@@ -213,16 +215,16 @@ impl Signed {
     /// keeper would take it rests on what the keeper holds.
     pub fn about(&self) -> Result<About, Refusal> {
         let Opened { id, record, body, .. } = open(self.clone())?;
-        let person = match body {
+        let (person, label) = match body {
             Body::Roster(change, offer) => match (change.action, offer) {
-                (RosterAction::Begin { first, .. }, _) => Some(first.person),
-                (RosterAction::Settle { person, .. }, _) => Some(person),
-                (_, Some(RosterOffer::Person(offer, _))) => Some(offer.offer.person),
-                _ => None,
+                (RosterAction::Begin { first, label, .. }, _) => (Some(first.person), Some(label)),
+                (RosterAction::Settle { person, .. }, _) => (Some(person), None),
+                (_, Some(RosterOffer::Person(offer, _))) => (Some(offer.offer.person), None),
+                _ => (None, None),
             },
-            Body::Device(..) => None,
+            Body::Device(..) => (None, None),
         };
-        Ok(About { id, record, person })
+        Ok(About { id, record, person, label })
     }
 }
 

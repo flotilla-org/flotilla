@@ -55,6 +55,7 @@ pub mod local_host;
 pub mod memory_tables;
 mod vessel_table;
 use flotilla_executor::executor_actions;
+use flotilla_muster::People;
 use flotilla_projections::projections_actions;
 
 mod change_stream;
@@ -900,6 +901,8 @@ pub struct DaemonState {
     fleet_homes: tokio::sync::watch::Sender<Option<std::collections::BTreeSet<String>>>,
     /// The Tender instance of the account this daemon runs as, once Tender has said.
     own_instance: std::sync::Mutex<Option<String>>,
+    /// The fleet's people as Muster has them (#5370).
+    fleet_people: Arc<People>,
     local_environment_id: EnvironmentId,
     environment_manager: Arc<EnvironmentManager>,
     turnover_report: Mutex<Option<flotilla_terminal::generation::RollReport>>,
@@ -1409,6 +1412,11 @@ impl InProcessDaemon {
         let local_host_id = resolve_local_host_id(config.state_dir().as_path(), config_machine_id, &*discovery.runner)
             .await
             .expect("failed to resolve local host id");
+        let people_dir = config.state_dir().as_path().to_path_buf();
+        // A daemon only loaded writes nothing, so it makes no file where there is none.
+        let held = matches!(purpose, Purpose::Run) || people_dir.join(flotilla_muster::FILE_NAME).exists();
+        let fleet_people = tokio::task::spawn_blocking(move || if held { People::open(&people_dir) } else { People::in_memory() });
+        let fleet_people = Arc::new(fleet_people.await.map_err(|error| error.to_string())?);
         let resource_reads = flotilla_read_surface::ResourceReads::new();
         resource_reads.serve_in(DEFAULT_PROVISIONING_NAMESPACE);
         let identity = EngineIdentity { node_id: local_node_id.clone(), host_id: local_host_id.clone(), clock: Arc::clone(&clock) };
@@ -1868,6 +1876,7 @@ impl InProcessDaemon {
             linked_homes: tokio::sync::watch::Sender::new(Default::default()),
             fleet_homes,
             own_instance: std::sync::Mutex::default(),
+            fleet_people: Arc::clone(&fleet_people),
             local_environment_id: local_environment_id.clone(),
             environment_manager: Arc::clone(&environment_manager),
             turnover_report: Mutex::new(None),
@@ -3138,6 +3147,11 @@ impl InProcessDaemon {
     /// The instance [`Self::set_own_instance`] told of.
     pub fn own_instance(&self) -> Option<String> {
         self.own_instance.lock().expect("own instance").clone()
+    }
+
+    /// The fleet's people as Muster has them, and what its charter says of them.
+    pub fn fleet_people(&self) -> &Arc<People> {
+        &self.fleet_people
     }
 
     /// The homes the fleet lists, from now: each telling of others is a change.
@@ -5756,6 +5770,10 @@ impl InProcessDaemon {
             // A home of one fleet holds no designation of another, so none federates to its
             // fleet's other hosts (#4980), and none that would shut their front doors (#5372).
             if let Some(refusal) = designation_refusal(&document, self.fleet_name()) {
+                return Err(ResourceError::invalid(format!("this FleetDesignation {refusal}")));
+            }
+            let roster = document.pointer("/spec/roster").and_then(serde_json::Value::as_str);
+            if let Some(refusal) = self.fleet_people.charter_refusal(roster) {
                 return Err(ResourceError::invalid(format!("this FleetDesignation {refusal}")));
             }
         }

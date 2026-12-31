@@ -15,6 +15,7 @@ mod hook_tests;
 pub(in crate::server) mod hooks;
 mod login;
 pub(in crate::server) mod metrics;
+mod people;
 mod process_memory;
 mod resource_api;
 mod root;
@@ -273,6 +274,7 @@ impl HttpRouter {
             .route("/verbs/{name}", post(verb_api::invoke).layer(Extension(verbs)))
             .route(flotilla_protocol::SESSION_STREAM_PATH, post(session_api::open))
             .route(answer::PATH, get(answer::show).post(answer::answer))
+            .route(flotilla_muster::EXCHANGE_PATH, post(people::exchange))
             .route(LOGIN_CODES_PATH, post(mint_login_code))
             .route(LOGIN_PATH, get(login))
             .route(LOGOUT_PATH, post(logout))
@@ -288,6 +290,7 @@ impl HttpRouter {
             .route("/v1/shutdown", axum::routing::any(commands::handle))
             .fallback(resource_api)
             .with_state(RouterState(Arc::new(self)))
+            .layer(middleware::from_fn(gives_back_only))
             .layer(middleware::from_fn(caller_from_listener))
             .layer(middleware::from_fn(as_operation));
         // Tests stand in for the kernel's peer evidence on the main socket.
@@ -322,6 +325,15 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
         request.extensions_mut().insert(caller);
     } else if request.extensions().get::<CallerAuth>().is_none() {
         request.extensions_mut().insert(CallerAuth::Anonymous);
+    }
+    next.run(request).await
+}
+
+/// Refuses a caller this host can't name anything but giving its fleet's people back.
+async fn gives_back_only(request: Request, next: Next) -> Response {
+    let unnamed = matches!(request.extensions().get::<CallerAuth>(), Some(CallerAuth::GivingBack(_)));
+    if unnamed && request.uri().path() != flotilla_muster::EXCHANGE_PATH {
+        return auth::refusal(StatusCode::FORBIDDEN, crate::server::GIVES_BACK_ONLY);
     }
     next.run(request).await
 }

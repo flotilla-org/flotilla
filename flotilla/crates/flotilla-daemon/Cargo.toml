@@ -28,6 +28,7 @@ flotilla-verbs = {workspace = true}
 rigging-condition = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-messaging = {workspace = true}
+flotilla-muster = {workspace = true}
 flotilla-executor = {workspace = true}
 flotilla-config = {workspace = true}
 flotilla-environment = {workspace = true}

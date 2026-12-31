@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +26,7 @@ impl Resource for FleetDesignation {
         if let Some(cache) = &spec.image_cache {
             cache.validate().map_err(ResourceError::invalid)?;
         }
+        spec.validate_roster().map_err(ResourceError::invalid)?;
         spec.validate_members().map_err(ResourceError::invalid)
     }
 }
@@ -46,7 +49,7 @@ pub fn designation_refusal(document: &serde_json::Value, own: Option<&str>) -> O
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetDesignationSpec {
     /// Fleet identity, independent of its charter Project.
     /// ADR 0047: absence decodes for one roll; role resolution refuses it.
@@ -65,8 +68,18 @@ pub struct FleetDesignationSpec {
     /// The fleet's people, each with the Tender instances that act for them: a caller from one of
     /// them is that person, with the full control of the fleet any person has (#4981). A home's
     /// instance may be listed here too: the account that home runs under is then that person's.
+    ///
+    /// Shim `charter-people`: a fleet whose people are in Muster names its `roster` instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<FleetPerson>,
+    /// The Muster roster that holds the fleet's people, by the id of its first change: 64 hex
+    /// digits (#5370). Instead of `people`, never beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster: Option<String>,
+    /// Whom the names in the fleet's records from before `roster` meant: each name `people` had,
+    /// with that person's Muster id. Written once, as `roster` replaces `people`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names_before: BTreeMap<String, String>,
 }
 
 /// One person of the fleet: a principal with a name, independent of machines, and the Tender
@@ -111,7 +124,7 @@ impl FleetDesignationSpec {
     /// two people's, and no person is listed twice.
     fn validate_members(&self) -> Result<(), String> {
         for instance in self.instances() {
-            if instance.len() != 64 || !instance.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+            if !is_hex_id(instance) {
                 return Err(format!(
                     "FleetDesignation instance `{instance}` is not a Tender instance fingerprint (64 lowercase hex digits)"
                 ));
@@ -136,6 +149,34 @@ impl FleetDesignationSpec {
         }
         Ok(())
     }
+
+    /// The fleet's people are in its charter or in Muster, never both, and each id is one.
+    fn validate_roster(&self) -> Result<(), String> {
+        let Some(roster) = &self.roster else {
+            return match self.names_before.is_empty() {
+                true => Ok(()),
+                false => Err("FleetDesignation has `names_before` and no `roster`: it says whom a fleet's names meant before its people \
+                              moved to that roster"
+                    .into()),
+            };
+        };
+        if !self.people.is_empty() {
+            return Err(
+                "FleetDesignation has both `people` and `roster`: the fleet's people are in its charter or in Muster, not both".into()
+            );
+        }
+        for id in self.names_before.values().chain([roster]) {
+            if !is_hex_id(id) {
+                return Err(format!("FleetDesignation id `{id}` is not a Muster id (64 lowercase hex digits)"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `id` is a Tender fingerprint's or a Muster id's 64 lowercase hex digits.
+fn is_hex_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -179,6 +220,7 @@ mod tests {
                     instances: instances.iter().map(|instance| (*instance).to_owned()).collect(),
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -216,5 +258,27 @@ mod tests {
         };
         let error = validated(&refused.0).expect_err("refused");
         assert!(error.contains(&format!("`{}`", refused.1)), "{error}");
+    }
+
+    // A fleet's people are in its charter or in the roster it names, so one with both is refused.
+    #[test]
+    fn a_designation_names_a_roster_or_lists_people() {
+        let (home, kiwi, roster) = ("a".repeat(64), "c".repeat(64), "e".repeat(64));
+        let moved = FleetDesignationSpec {
+            roster: Some(roster.clone()),
+            names_before: [("ada".to_owned(), "f".repeat(64))].into(),
+            ..spec(&[&home], &[])
+        };
+        assert_eq!(validated(&moved), Ok(()));
+        let with_people = FleetDesignationSpec { people: spec(&[], &[("ada", &[&kiwi])]).people, ..moved.clone() };
+        assert!(validated(&with_people).expect_err("both").contains("both `people` and `roster`"));
+        let no_roster = FleetDesignationSpec { roster: None, ..moved.clone() };
+        assert!(validated(&no_roster).expect_err("names alone").contains("no `roster`"));
+        for bad in [
+            FleetDesignationSpec { roster: Some("lab".into()), ..moved.clone() },
+            FleetDesignationSpec { names_before: [("ada".to_owned(), "ADA".to_owned())].into(), ..moved },
+        ] {
+            assert!(validated(&bad).expect_err("no id").contains("is not a Muster id"));
+        }
     }
 }

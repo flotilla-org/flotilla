@@ -36,6 +36,7 @@ fn designation(homes: &[&Instance], people: &[(&str, &Instance)]) -> FleetDesign
             .iter()
             .map(|(name, instance)| FleetPerson { name: (*name).to_owned(), instances: vec![instance.fingerprint.0.clone()] })
             .collect(),
+        ..Default::default()
     }
 }
 

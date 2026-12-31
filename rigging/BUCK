@@ -8401,6 +8401,18 @@ filegroup(
 )
 
 filegroup(
+    name = "muster-srcs",
+    srcs = glob(["crates/muster/Cargo.toml", "crates/muster/build.rs", "crates/muster/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "muster-sqlite-srcs",
+    srcs = glob(["crates/muster-sqlite/Cargo.toml", "crates/muster-sqlite/build.rs", "crates/muster-sqlite/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
     name = "purser-types-srcs",
     srcs = glob(["crates/purser-types/Cargo.toml", "crates/purser-types/build.rs", "crates/purser-types/src/**"]),
     visibility = ["//flotilla/..."],
