@@ -1,4 +1,4 @@
-use drydock_host::{Host, reference};
+use drydock_host::{Host, parts, reference};
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt()
@@ -25,7 +25,11 @@ async fn main() -> std::io::Result<()> {
     #[cfg(unix)]
     registry.insert("ssh_host".into(), std::sync::Arc::new(drydock_host::ssh_host::SshHostModule));
     registry.insert("tensorlake".into(), std::sync::Arc::new(drydock_host::tensorlake::TensorlakeModule::new()?));
-    let host = Host::new(registry);
+    let mut host = Host::new(registry);
+    if let Some(files) = std::env::var_os(parts::VARIABLE) {
+        let own = rigging_paths::PathPolicy::from_env("drydock", &rigging_process::ProcessEnvVars).map_err(std::io::Error::other)?;
+        host = host.with_files(parts::Folders { files: files.into(), kept: own.cache_dir.join("provider-files") });
+    }
     serve(host, &args).await
 }
 

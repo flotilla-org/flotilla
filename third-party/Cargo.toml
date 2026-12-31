@@ -173,6 +173,7 @@ path = "lib.rs"
 "visibility" = {version = "=0.1.1"}
 "wasm-bindgen" = {version = "=0.2.130"}
 "wasm-bindgen-test" = {version = "=0.3.80"}
+"wasmtime" = {version = "=52.0.1", default-features = false, features = ["call-hook", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"]}
 "webpki-root-certs" = {version = "=1.0.12"}
 "webpki-roots" = {version = "=1.0.12"}
 "wgpu" = {version = "=31.0.1", default-features = false, features = ["dx12", "metal", "noop", "std", "vulkan", "wgsl"]}
@@ -224,7 +225,6 @@ path = "lib.rs"
 
 [target."cfg(not(target_family = \"wasm\"))".dependencies]
 "libloading" = {version = "=0.8.9"}
-"wasmtime" = {version = "=52.0.1", default-features = false, features = ["call-hook", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"]}
 "wasmtime-wasi" = {version = "=52.0.1", default-features = false, features = ["p2", "p3"]}
 
 [target."cfg(target_arch = \"wasm32\")".dependencies]

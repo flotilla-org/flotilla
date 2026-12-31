@@ -9,12 +9,15 @@ drydock-provider = {workspace = true}
 drydock-oci = {workspace = true}
 drydock-kit = {workspace = true}
 drydock-network = {workspace = true}
+drydock-part = {workspace = true}
 drydock-reference = {workspace = true}
 drydock-sprites = {workspace = true}
 drydock-transport = {workspace = true, features = ["websocket"]}
 reqwest = {workspace = true, features = ["json", "query"]}
 sha2.workspace = true
 libc = {workspace = true}
+rigging-part = {workspace = true}
+rigging-part-wasm = {workspace = true}
 rigging-paths.workspace = true
 rigging-process.workspace = true
 drydock-protocol = {workspace = true}
@@ -60,6 +63,9 @@ tempfile = {workspace = true}
 
 # The Hyper-V module's compute system ids and the tar disk's VHD footer.
 uuid = {workspace = true, features = ["v4"]}
+
+# Provider files that are WebAssembly (src/parts).
+wasmtime = {workspace = true, features = ["component-model-async", "runtime"]}
 
 # The Hyper-V module: HCS, virtdisk, Hyper-V sockets and the account's SID.
 [target.'cfg(windows)'.dependencies]

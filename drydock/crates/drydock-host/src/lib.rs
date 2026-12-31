@@ -15,6 +15,7 @@ pub mod local;
 pub use drydock_oci as oci;
 pub mod archil;
 pub use drydock_reference as reference;
+pub mod parts;
 pub mod runtime;
 pub mod sail;
 pub use drydock_sprites as sprites;
@@ -36,6 +37,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{RwLock, watch};
 struct Binding {
     config: ProviderConfiguration,
+    /// The provider file's digest, when it runs from one.
+    file: Option<[u8; 32]>,
     provider: Arc<dyn Provider>,
 }
 /// Loads modules and serves their providers through the public API. Every call
@@ -47,6 +50,7 @@ pub struct Host {
     configuring: Arc<tokio::sync::Mutex<()>>,
     stopping: watch::Sender<bool>,
     credentials: Credentials,
+    files: Arc<parts::Files>,
 }
 impl Host {
     pub fn new(registry: Registry) -> Self {
@@ -56,7 +60,12 @@ impl Host {
             configuring: Arc::default(),
             stopping: watch::channel(false).0,
             credentials: Credentials::default(),
+            files: Arc::default(),
         }
+    }
+    /// Also runs providers from the files in a folder.
+    pub fn with_files(self, folders: parts::Folders) -> Self {
+        Self { files: Arc::new(parts::Files::new(folders)), ..self }
     }
     async fn instance(&self, name: &str) -> Result<Arc<dyn Provider>> {
         let bindings = self.bindings.read().await;
@@ -189,6 +198,8 @@ impl ProviderApi for Host {
         })
     }
     /// Unchanged entries keep their provider, and with it any in-memory state.
+    /// An entry whose provider file has changed is a changed one: new calls go
+    /// to the new version, and what is open finishes in the old.
     /// The whole document is built before any of it applies.
     async fn configure(&self, update: ConfigUpdate) -> ApiResult<()> {
         let _guard = self.configuring.lock().await;
@@ -200,16 +211,20 @@ impl ProviderApi for Host {
             if config.credential.is_some() || config.parent.is_some() {
                 return Err(refused("credential and parent are server-only configuration keys").into());
             }
-            let existing = self.bindings.read().await.get(&name).filter(|b| b.config == config).map(|b| b.provider.clone());
-            let provider = match existing {
-                Some(provider) => provider,
-                None => {
-                    let module = self.registry.get(&config.module).ok_or_else(|| refused("unknown module"))?;
+            let file = self.files.read(&config.run).await?;
+            let digest = file.as_ref().map(|file| file.digest);
+            let same = |b: &&Binding| b.config == config && b.file == digest;
+            let existing = self.bindings.read().await.get(&name).filter(same).map(|b| b.provider.clone());
+            let module = self.registry.get(&config.module).ok_or_else(|| refused("unknown module"))?;
+            let provider = match (existing, file) {
+                (Some(provider), _) => provider,
+                (None, Some(file)) => Arc::new(self.files.load(&name, &config, file).await?),
+                (None, None) => {
                     let network = HostNetwork::new().map_err(|error| refused(format!("invalid HTTP transport configuration: {error}")))?;
                     module.configure(&name, &config, Arc::new(network)).await?
                 }
             };
-            bindings.insert(name, Binding { config, provider });
+            bindings.insert(name, Binding { config, file: digest, provider });
         }
         *self.bindings.write().await = bindings;
         Ok(())

@@ -3,7 +3,7 @@ use crate::credentials::CredentialReference;
 use drydock_agent::Target;
 use drydock_protocol::{
     Capabilities, Configuration, CredentialLocation, DeviceSettings, EgressRequest, EventsConfiguration, ImageRoute, OvercommitSetting,
-    Ownership, Parent, ProviderConfiguration, RegistryAuthKind, SemanticOptions, Size,
+    Ownership, Parent, ProviderConfiguration, RegistryAuthKind, Run, SemanticOptions, Size,
 };
 use rigging_process::EnvVars;
 use serde::{Deserialize, Serialize};
@@ -89,6 +89,9 @@ fn raw_dns() -> Vec<Target> {
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     pub module: String,
+    /// How its module runs: compiled into drydock-host, or from a file.
+    #[serde(default)]
+    pub run: Run,
     #[serde(default)]
     pub settings: BTreeMap<String, serde_json::Value>,
     pub credential: Option<CredentialLocation>,
@@ -194,6 +197,7 @@ impl Provider {
     pub fn configuration(&self) -> ProviderConfiguration {
         ProviderConfiguration {
             module: self.module.clone(),
+            run: self.run.clone(),
             settings: self.settings.clone(),
             credential: self.credential.clone(),
             ownership: self.ownership,

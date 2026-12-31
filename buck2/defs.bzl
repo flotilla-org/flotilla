@@ -4,6 +4,11 @@ load("@prelude//rust:cargo_buildscript.bzl", _prelude_buildscript_run = "buildsc
 load("@prelude//rust:outputs.bzl", "RustcExtraOutputsInfo")
 load("//buck2/script_test:defs.bzl", "script_test")
 
+# Crates that never compile incrementally: rustc 1.101 can give the two compiles
+# of one (its metadata and its library) different crate hashes after an edit of
+# what they depend on, and then nothing links against it (E0460).
+NEVER_INCREMENTAL = ["drydock-part"]
+
 def incremental(crate):
     """Whether CRATE, one of the tree's, compiles with rustc's own incremental
     cache, as under Cargo's dev profile. Such actions run locally only and never
@@ -15,6 +20,8 @@ def incremental(crate):
     Such a crate's outputs keep one path each (`use_content_based_paths`): under
     paths named by content every library was on disk twice, and each edit left
     another copy until the daemon's stale clean, days later."""
+    if crate in NEVER_INCREMENTAL:
+        return False
     if read_config("flotilla", "action_cache", "false") == "true":
         return crate in read_config("flotilla", "incremental_crates", "").split(" ")
     return read_config("flotilla", "incremental", "true") == "true"

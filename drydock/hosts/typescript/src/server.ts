@@ -275,6 +275,8 @@ export async function serve(modules: ProviderModule[], unix: string) {
       signal.throwIfAborted();
       if (entry.credential != null)
         refused("credential is a server-only configuration key");
+      if (entry.run && entry.run.as !== "compiled")
+        refused("this host runs no provider from a file");
       const module = registry.get(entry.module);
       if (!module) refused("unknown module");
       const old = bindings.get(name);

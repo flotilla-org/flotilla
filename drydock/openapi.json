@@ -7048,6 +7048,10 @@
               }
             ]
           },
+          "run": {
+            "$ref": "#/components/schemas/Run",
+            "description": "How the module's code runs."
+          },
           "semantics": {
             "$ref": "#/components/schemas/SemanticOptions",
             "description": "Server only: the guarantees drydockd adds for this instance where the\nmodule's operations do not give them by themselves ([`Semantics`])."
@@ -7913,6 +7917,80 @@
             "$ref": "#/components/schemas/Secret"
           }
         }
+      },
+      "Run": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "As part of drydock-host.",
+            "required": [
+              "as"
+            ],
+            "properties": {
+              "as": {
+                "type": "string",
+                "enum": [
+                  "compiled"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "From a native library, which can do whatever drydock-host can.",
+            "required": [
+              "file",
+              "as"
+            ],
+            "properties": {
+              "as": {
+                "type": "string",
+                "enum": [
+                  "native"
+                ]
+              },
+              "file": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "From a WebAssembly component.",
+            "required": [
+              "file",
+              "as"
+            ],
+            "properties": {
+              "as": {
+                "type": "string",
+                "enum": [
+                  "wasm"
+                ]
+              },
+              "file": {
+                "type": "string"
+              },
+              "limit_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How long it may run each time drydock-host enters it before it is\nstopped. Waiting does not count.",
+                "minimum": 0
+              },
+              "reach": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "The hosts it may reach, wherever they are. Absent: any host whose\naddresses are not private."
+              }
+            }
+          }
+        ],
+        "description": "How a provider's module runs. A file is named, not located: it is one in\nthe folder that whoever runs drydock-host gives it."
       },
       "Secret": {
         "type": "string",

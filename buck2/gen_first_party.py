@@ -224,8 +224,13 @@ WORKSPACE_GRAPH = {"FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-gra
 DRYDOCK_AGENT = {"DRYDOCK_TEST_AGENT_BIN": "$(location //drydock:drydock-agent-bin-drydock-agent)"}
 # Run-time variables left out on a platform whose build lacks the program
 # they name: drydock's agent is a Unix program, which Windows's drydock-host
-# tests never start.
-RUN_ENV_NOT_ON = {"DRYDOCK_TEST_AGENT_BIN": ["prelude//os:windows"]}
+# tests never start, and a WebAssembly component's linker is a shell script
+# (toolchains/wasip3).
+RUN_ENV_NOT_ON = {
+    "DRYDOCK_TEST_AGENT_BIN": ["prelude//os:windows"],
+    "DRYDOCK_TEST_PART_WASM": ["prelude//os:windows"],
+    "DRYDOCK_TEST_PART_WASM_SECOND": ["prelude//os:windows"],
+}
 TEST_RUN_ENV = {
     "binnacle-cli": WORKSPACE_GRAPH,
     "binnacle-described-http": WORKSPACE_GRAPH,
@@ -236,7 +241,12 @@ TEST_RUN_ENV = {
     "cleat": {"CLEAT_GHOSTTY_PREFIX": "$(location //cleat/ghostty:ghostty-vt-install)"},
     "cleat--no-vt": {},
     "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
-    "drydock-host": DRYDOCK_AGENT,
+    "drydock-host": DRYDOCK_AGENT | {
+        "DRYDOCK_TEST_PART": "$(location :drydock-part-reference[cdylib])",
+        "DRYDOCK_TEST_PART_SECOND": "$(location :drydock-part-reference--second[cdylib])",
+        "DRYDOCK_TEST_PART_WASM": "$(location :drydock-part-reference-wasm)",
+        "DRYDOCK_TEST_PART_WASM_SECOND": "$(location :drydock-part-reference-second-wasm)",
+    },
     "rigging-part": {
         "RIGGING_PART_ECHO": "$(location :rigging-part-echo[cdylib])",
         "RIGGING_PART_ECHO_SECOND": "$(location :rigging-part-echo--second[cdylib])",
