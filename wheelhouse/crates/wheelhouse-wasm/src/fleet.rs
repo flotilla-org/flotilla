@@ -242,7 +242,7 @@ impl Fleet {
     /// The inbox at `now`, at `date`, where it reads otherwise than it did.
     pub fn inbox(&mut self, now: Duration, date: Timestamp) -> Option<InboxView> {
         if self.inbox.is_none() {
-            let link = self.provider.link(&inbox::link(""))?;
+            let link = self.provider.link(&inbox::link())?;
             self.inbox = Some(Inbox::open(&link, self.utc_offset, self.random));
         }
         let inbox = self.inbox.as_mut()?;

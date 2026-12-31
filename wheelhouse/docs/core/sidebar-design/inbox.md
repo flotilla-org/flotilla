@@ -8,13 +8,22 @@ catalogue. No message kind and no verb's name is in Wheelhouse.
 
 ## The workspace
 
-**Open Inbox** opens a **Workspace** with two Views: the table as a list, and
-beside it a View that follows what is selected
-([following-panels.md](following-panels.md)). There is one per participant
-and window; opening it again selects it. An agent's row in the sidebar has
-**Open its inbox**, which is the same workspace over that agent's inbox.
+The inbox is a workspace template, `inbox` in
+`templates/flotilla-default.kdl`, and no code knows it from another. It has two
+Views: the table as a list, which sets the variable `message` from its row, and
+beside it a View that shows `message`, preferring its sender's conversation
+([following-panels.md](following-panels.md)). **Open Inbox** opens it
+([workspace-layouts.md](workspace-layouts.md#opening-a-template-by-name)). An
+agent's row in the sidebar has **Open its inbox**, which opens the template
+`inbox-of` on that agent. There is one per participant and window; opening it
+again selects it.
 
-The saved link is `flotilla:/tables/inbox?…`. It names no daemon and no
+An open inbox follows its template, with the person's edits kept over it, as any
+subject's workspace follows its own. An inbox saved before it was a template is an
+ordinary workspace: it opens as it was, and **Open Inbox** opens the template's
+beside it.
+
+The template's link is `flotilla:/tables/inbox?…`. It names no daemon and no
 reader: `reader=to` has whoever is here filled in when the table is opened,
 so a saved workspace is right on another device.
 
@@ -87,9 +96,9 @@ region "inbox" root-template="wheelhouse/inbox" form="compact" \
 ```
 
 `table` is a link, as a table View's: which table and which rows, in the
-order the table gives them. `opens` says what choosing one does; `inbox` is
-the only one there is. The core parses and checks both and gives them with
-the section.
+order the table gives them. `opens` names the workspace template that choosing
+one opens, at that item; a name no template has is an error. The core parses and
+checks both and gives them with the section.
 
 Its heading carries how many rows there are, and no number when there are
 none; it is then the heading alone. Its rows are the table's, each its

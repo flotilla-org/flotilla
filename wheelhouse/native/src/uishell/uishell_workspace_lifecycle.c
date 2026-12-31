@@ -146,9 +146,9 @@ uishell_workspace_set_home(CFG_Node *window, CFG_Node *workspace, B32 to_group, 
 //- The effects
 
 // OPEN_WORKSPACE: a `workspace` node with the core's ID and name, selected,
-// with default panels.
+// with default panels unless its arrangement is the core's (`arranged`).
 internal CFG_Node *
-uishell_workspace_open(CFG_Node *window, UIShell_WorkspaceId id, String8 name)
+uishell_workspace_open(CFG_Node *window, UIShell_WorkspaceId id, String8 name, B32 arranged)
 {
   Temp scratch = scratch_begin(0, 0);
   CFG_Node *workspace = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
@@ -162,9 +162,33 @@ uishell_workspace_open(CFG_Node *window, UIShell_WorkspaceId id, String8 name)
     ws->root_controlled_split_selected_workspace_id = workspace->id;
     ws->active_panel = rd_nil_panel_address;
   }
-  UISHELL_APP_DEFAULT_WORKSPACE_PANELS(window, workspace);
+  if(arranged) { cfg_node_new(rd_state->cfg, workspace, str8_lit("arrangement_fresh")); }
+  else { UISHELL_APP_DEFAULT_WORKSPACE_PANELS(window, workspace); }
   scratch_end(scratch);
   return workspace;
+}
+
+// SHOW_WORKSPACE: select it, after a close.
+internal void
+uishell_workspace_show(CFG_Node *window, UIShell_WorkspaceId id)
+{
+  CFG_Node *workspace = uishell_workspace_node_from_id(window, id);
+  RD_WindowState *ws = rd_window_state_from_cfg(window);
+  if(workspace == &cfg_nil_node || ws == &rd_nil_window_state) { return; }
+  ws->root_controlled_split_initialized = 1;
+  ws->root_controlled_split_selected_workspace_id = workspace->id;
+  ws->window_layout_reset = 1;
+}
+
+// REOPEN_WORKSPACE: a Kept Workspace as it was left, or as the core has it
+// where this window's config doesn't.
+internal void
+uishell_workspace_reopen(CFG_Node *window, UIShell_WorkspaceId id)
+{
+  CFG_Node *workspace = uishell_workspace_node_from_id(window, id);
+  if(workspace == &cfg_nil_node) { uishell_workspace_open(window, id, str8_zero(), 1); return; }
+  cfg_node_equip_string(rd_state->cfg, workspace, str8_lit("workspace"));
+  uishell_workspace_show(window, id);
 }
 
 // CLOSE_WORKSPACE: a kept workspace's node stays, as `detached_workspace`,
@@ -193,18 +217,6 @@ uishell_workspace_close_node(CFG_Node *window, UIShell_WorkspaceId id, B32 kept)
   // prune it with the retained-workspace expiry policy.
   else if(kept) { cfg_node_equip_string(rd_state->cfg, workspace, str8_lit("detached_workspace")); }
   else { cfg_node_release(rd_state->cfg, workspace); }
-}
-
-// SHOW_WORKSPACE: select it, after a close.
-internal void
-uishell_workspace_show(CFG_Node *window, UIShell_WorkspaceId id)
-{
-  CFG_Node *workspace = uishell_workspace_node_from_id(window, id);
-  RD_WindowState *ws = rd_window_state_from_cfg(window);
-  if(workspace == &cfg_nil_node || ws == &rd_nil_window_state) { return; }
-  ws->root_controlled_split_initialized = 1;
-  ws->root_controlled_split_selected_workspace_id = workspace->id;
-  ws->window_layout_reset = 1;
 }
 
 //- Reading a workspace's Life

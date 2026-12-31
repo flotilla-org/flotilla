@@ -1,0 +1,101 @@
+{
+ "subject": {
+  "entity": null,
+  "retained": []
+ },
+ "slots": {
+  "baseline": null,
+  "edits": {},
+  "user": [
+   {
+    "key": "u:3",
+    "spec": {
+     "content": {
+      "Local": {
+       "Url": {
+        "url": "wheelhouse:table?expression=flotilla%3A%2Ftables%2Finbox%3Fnamespace%3Dflotilla%26rows%3Dlist%26sort%3D-state%2C-at%26reader%3Dto%26empty%3DNothing%2520is%2520waiting%2520on%2520you.%26tab%3Dstate%253AWaiting%2520on%2520you%253Awaiting%26tab%3Dstate%253ASet%2520aside%253Aset%2520aside%26tab%3Dstate%253AEverything%253A"
+       }
+      }
+     },
+     "presentation": "table",
+     "role": null
+    },
+    "rebind": "Replace"
+   },
+   {
+    "key": "u:4",
+    "spec": {
+     "content": {
+      "Selection": {
+       "of": "u:3"
+      }
+     },
+     "presentation": null,
+     "role": null
+    },
+    "rebind": "Replace"
+   }
+  ],
+  "name": "Inbox",
+  "mood": null,
+  "departed": {}
+ },
+ "arrangement": {
+  "owned": true,
+  "doc": {
+   "root": {
+    "id": "6",
+    "weight": 1.0,
+    "node": {
+     "Split": {
+      "axis": "Row",
+      "children": [
+       {
+        "id": "4",
+        "weight": 0.42,
+        "node": {
+         "Tabs": {
+          "tabs": [
+           "u:3"
+          ],
+          "selected": "u:3"
+         }
+        }
+       },
+       {
+        "id": "5",
+        "weight": 0.58000004,
+        "node": {
+         "Tabs": {
+          "tabs": [
+           "u:4"
+          ],
+          "selected": "u:4"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "placed": [],
+  "soft": {},
+  "provider_changed": false,
+  "layout": null,
+  "unplaced": []
+ },
+ "resolutions": {},
+ "layouts": {
+  "chosen": null,
+  "stashed": {}
+ },
+ "life": {
+  "kept": false,
+  "home": {}
+ },
+ "finished": {
+  "idle_since_ms": null,
+  "had_views": false
+ }
+}

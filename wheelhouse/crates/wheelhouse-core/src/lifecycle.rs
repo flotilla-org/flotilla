@@ -137,9 +137,9 @@ impl Groups {
 }
 
 /// The one home a local workspace has: its project, else its group while
-/// that exists, else the default group. None for a subject workspace.
+/// that exists, else the default group. None for a workspace of a provider's subject.
 pub fn effective_home(record: &WorkspaceRecord, groups: &Groups) -> Option<EffectiveHome> {
-    if record.subject().is_some() {
+    if !record.is_local() {
         return None;
     }
     let home = &record.life.get().home;

@@ -10,7 +10,6 @@ use common::{entity, patch, refs, text, Feed};
 use wheelhouse_core::presentation::{PlacementNode, PresentationState, Role, Section, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use wheelhouse_core::sidebar::{Action, Workspace};
 use wheelhouse_core::stream::StreamView;
-use wheelhouse_core::template_config::SectionOpens;
 use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, PlacementKey, Sidebar};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
@@ -1034,7 +1033,7 @@ fn the_sidebar_starts_with_the_inbox_whose_rows_are_a_tables() {
     let snapshot = sidebar.snapshot().surface;
     let inbox = &snapshot.sections[0];
     let table = inbox.table.as_ref().expect("its table");
-    assert_eq!((inbox.name.as_str(), table.opens), ("inbox", SectionOpens::Inbox));
+    assert_eq!((inbox.name.as_str(), table.opens.as_str()), ("inbox", "inbox"));
     assert!(table.link.starts_with("flotilla:/tables/inbox?"), "{}", table.link);
     assert!(inbox.nodes.is_empty() && snapshot.sections[1..].iter().all(|section| section.table.is_none()));
 }
@@ -1046,7 +1045,7 @@ fn a_region_lists_a_table_or_entities_and_says_what_choosing_a_row_opens() {
         (r#"table="t" opens="inbox" roots="tree""#, "both a table and entities"),
         (r#"table="t" opens="inbox" placement="git""#, "both a table and entities"),
         (r#"table=" " opens="inbox""#, "table cannot be empty"),
-        (r#"table="t" opens="letters""#, "unsupported region opens: letters"),
+        (r#"table="t" opens="letters""#, "region inbox opens letters, which no workspace template is for"),
         (r#"table="t""#, "opens"),
         (r#"opens="inbox""#, "table"),
     ] {

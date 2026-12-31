@@ -384,7 +384,7 @@ pub unsafe extern "C" fn wheelhouse_has_inbox(kind: Text, id: Text) -> u32 {
     inbox::has_one(kind, id) as u32
 }
 
-/// Whose inbox entity's is, the address wheelhouse_inbox_link takes. Free it
+/// Whose inbox entity's is, by address. Free it
 /// with wheelhouse_string_free; NULL, with error_out set, while its tables
 /// don't say.
 #[no_mangle]
@@ -401,12 +401,4 @@ pub unsafe extern "C" fn wheelhouse_inbox_participant(
         })
     };
     participant.map_or(ptr::null_mut(), string)
-}
-
-/// The table link of the inbox of the participant at address, or of whoever
-/// is reading when empty. Free it with wheelhouse_string_free.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_inbox_link(address: Text) -> *mut c_char {
-    // SAFETY: the caller's contract.
-    unsafe { address.borrow() }.map_or(ptr::null_mut(), |address| string(inbox::link(address)))
 }
