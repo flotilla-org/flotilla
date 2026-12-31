@@ -1131,8 +1131,9 @@ mod flows {
     /// on it. On the other, james settled it from his laptop. Then the laptop removed the phone.
     ///
     /// A keeper that was there says james is out, and a newcomer that he is in, and both report the
-    /// phone. Nobody could draft a settlement, as robert's earlier one was thought to leave out the
-    /// second adding and so to need following, and it follows the removal. But it shows the phone listed.
+    /// phone. From what the newcomer has, robert or james can settle that james stays. That was refused
+    /// once, as robert's earlier settlement was thought to leave out the second adding and so to need
+    /// following, and it follows the removal. But it shows the phone listed.
     #[test]
     fn a_settlement_that_shows_a_lost_device_listed_stops_nobody_settling() {
         for settles in ["kiwi", "laptop"] {

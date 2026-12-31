@@ -350,7 +350,7 @@ what the settled changes include. A current member signs it, and for a disputed 
 **A `Settle` vouches for what it follows** and ends the rest of what the gone devices signed. What one
 left out stays out: a later `Settle` that merely follows it, through honest changes made after it,
 doesn't bring it back. Only one that names it in its own `after` does, and so must each one after
-that. One made before a device went, so showing it still listed, leaves out nothing that device
+that. One that shows a device listed all along, neither gone nor back, leaves out nothing that device
 signed. What a `Settle` says rests only on what it follows and names, so it says the same to every
 keeper.
 
