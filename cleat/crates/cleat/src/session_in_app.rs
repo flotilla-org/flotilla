@@ -249,6 +249,21 @@ impl Sessions {
         let mut look_again: Option<Instant> = None;
         let mut failed = Vec::new();
         for (id, hosted) in &mut self.hosted {
+            // The session stays, with its last screen, for as long as the app
+            // wants it. A daemon closes it instead. Read before the renders,
+            // which then have all that the program wrote.
+            let exit = hosted.actor.observation().exit();
+            let mut untold = Vec::new();
+            for (channel, attachment) in self.clients[CLIENT].channels.iter_mut().filter(|(_, c)| exit.is_some() && c.session_id == *id) {
+                if self.told_exit.insert(*channel) {
+                    untold.push(*channel);
+                    // The last screen replaces a frame that nobody has taken,
+                    // so it has to be whole.
+                    if attachment.live.in_flight_generation.take().is_some() {
+                        attachment.live.last_source_generation = 0;
+                    }
+                }
+            }
             let pushed = contain_session_unwind(id, || {
                 push_due_packet_renders(id, &hosted.actor, &mut self.clients, &mut hosted.packet_render_cache)
             });
@@ -256,15 +271,9 @@ impl Sessions {
                 failed.push(id.clone());
                 continue;
             }
-            // The session stays, with its last screen, for as long as the app
-            // wants it. A daemon closes it instead.
-            if let Some(exit) = hosted.actor.observation().exit() {
-                let client = &mut self.clients[CLIENT];
-                let told = &mut self.told_exit;
-                let untold: Vec<u32> =
-                    client.channels.iter().filter(|(_, c)| c.session_id == *id).map(|(c, _)| *c).filter(|c| told.insert(*c)).collect();
+            if let Some(exit) = exit {
                 for channel in untold {
-                    let _ = client.send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
+                    let _ = self.clients[CLIENT].send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
                 }
             }
             let owed = next_look(id, hosted, &self.clients);

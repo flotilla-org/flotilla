@@ -498,6 +498,19 @@ on_both_hosts! {
     a_move_takes_every_view_along
 }
 
+// A view that is not drawn takes no frames. It still hears of the exit, and
+// what it takes next is the last screen. A daemon can lose that one (cleat#443).
+#[test]
+fn an_in_app_exit_comes_with_the_last_screen() {
+    let app = App::new(Host::InApp, "echo first; read go; echo last-words; exit 7");
+    let mut main = app.main_view();
+    app.until("a frame to take", || unsafe { cleat_session_dirty(app.session) } != CleatDirtyState::Clean);
+    assert!(main.write("\n"));
+    app.until("the exit", || unsafe { cleat_session_program_state(app.session, ptr::null_mut()) } == CLEAT_PROGRAM_EXITED);
+    main.take();
+    assert!(main.has("first") && main.has("last-words"), "{:?}", main.rows);
+}
+
 // What only the app's own host can do: hold a program that has no other owner.
 #[test]
 fn an_in_app_program_ends_with_its_handle() {
