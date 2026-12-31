@@ -41,6 +41,8 @@ knows. With `"until": "declared"`, the reply waits for the feeder's first
 thread, or for its exit (its entry then says why), so a caller can give that
 thread a run as soon as the reply comes: a thread takes no run before its
 feeder declares it, and a feeder may load its harness for a while first.
+`GET /feeders/<id>` gives one feeder's entry, and with `?until=declared` waits
+the same way: for a caller that lost the reply to its `POST`.
 
 ## stdout
 

@@ -67,11 +67,11 @@ use super::{
     agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
-    environments::gone_or_silent,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     given_turns::{newest, Again, Unshown},
     last_output::last_output,
+    launch_asks::{after_failure, connection, FeederAsk},
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
@@ -91,6 +91,8 @@ const SERVER_LOG_KEPT_DAYS: i64 = 30;
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct FeederEntry {
     pub id: u64,
+    #[serde(default)]
+    pub argv: Vec<String>,
     #[serde(default)]
     pub threads: Vec<DeclaredThread>,
     #[serde(flatten)]
@@ -408,6 +410,13 @@ struct Prepared {
     delivered: Option<DeliveredHarness>,
 }
 
+/// The link a feeder's launch goes over: its vessel's agent on an SSH host, and the connection it
+/// began on.
+struct Link {
+    vessel: Option<Arc<VesselAccess>>,
+    before: Option<u64>,
+}
+
 /// This host's vessels' Fearnought servers.
 pub(super) struct FearnoughtServers {
     state: Arc<ControllerRuntimeState>,
@@ -626,23 +635,125 @@ impl FearnoughtServers {
     /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
     /// new thread when there is none or the harness cannot continue it: a resume that fails (its
     /// transcript lost, its thread still held) leaves the crew working as before #4742.
-    async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
+    /// One an earlier try started, whose answer its vessel's link lost, goes on instead.
+    async fn start_continued(&self, record: &FeederRecord, link: &Link) -> Result<FeederLaunched, LaunchFailure> {
+        match self.started_unheard(record, link).await {
+            Ok(None) => {}
+            Ok(Some(launched)) => return Ok(launched),
+            Err(error) => return Err(self.after_failure(record, link, error).await),
+        }
         let mut rebuilt = None;
-        let error = match self.start_feeder(record, &mut rebuilt).await {
+        let error = match self.start_feeder(record, &mut rebuilt, link).await {
             Ok(launched) => return Ok(launched),
-            // One that waits tried no resume.
-            Err(error) if error.next != AfterFailure::GiveUp => return Err(error),
-            Err(error) => error,
+            Err(error) => self.after_failure(record, link, error).await,
         };
+        // One that waits, or was cut off, says nothing of a resume.
+        if error.next != AfterFailure::GiveUp {
+            return Err(error);
+        }
         let Some(home) = &mut rebuilt else { return Err(error) };
         let Some(resumed) = home.resume.take() else { return Err(error) };
         let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
-        self.start_feeder(record, &mut rebuilt).await
+        match self.start_feeder(record, &mut rebuilt, link).await {
+            Ok(launched) => Ok(launched),
+            Err(error) => Err(self.after_failure(record, link, error).await),
+        }
+    }
+
+    /// [`after_failure`], of `record`'s launch over `link`.
+    async fn after_failure(&self, record: &FeederRecord, link: &Link, failure: LaunchFailure) -> LaunchFailure {
+        after_failure(&self.state, &record.environment, link.vessel.as_deref(), link.before, failure).await
+    }
+
+    /// The feeder an earlier try of `record`'s launch asked for and heard no more of, where its
+    /// server runs it, briefed.
+    async fn started_unheard(&self, record: &FeederRecord, link: &Link) -> Result<Option<FeederLaunched>, LaunchFailure> {
+        let Some(ask) = self.state.feeder_asks.of(&record.name) else { return Ok(None) };
+        let lock = self.lock(&record.vessel).await;
+        let held = lock.lock().await;
+        let place = self.place(&record.environment, &record.vessel).await?;
+        // Other crews' feeders may be started alike where their harness chooses the thread, as this
+        // crew's earlier ones were.
+        let others: BTreeSet<String> = (self.state.daemon.lifecycle_reads().feeders()?.of_vessel(&record.vessel)?.iter())
+            .filter(|other| other.name != record.name)
+            .filter_map(|other| other.feeder_id().map(str::to_owned))
+            .collect();
+        let entries = match place.feeders(record).await {
+            Ok(entries) => entries,
+            Err(ControlError::Older(older)) => return Err(older.into()),
+            Err(ControlError::Failed(error)) => match place.running().await? {
+                true => return Err(error.into()),
+                // The server went, and its feeders with it.
+                false => Vec::new(),
+            },
+        };
+        let found =
+            entries.into_iter().find(|entry| entry.id > ask.after && entry.argv == ask.argv && !others.contains(&entry.id.to_string()));
+        drop(held);
+        let Some(entry) = found else {
+            self.state.feeder_asks.forget(&record.name);
+            return Ok(None);
+        };
+        if ask.thread.is_none() && self.state.feeder_asks.another(&record.name, &record.environment, |other| other.argv == ask.argv) {
+            return Err(
+                format!("feeder {} was started without an answer, as another alike was: which is whose is not known", entry.id).into()
+            );
+        }
+        // As its start's answer would have, this waits for its thread or its exit.
+        let path = format!("/feeders/{}?until=declared", entry.id);
+        let entry = place.control(record, Method::GET, &path, None).await.map_err(String::from)?;
+        let entry: FeederEntry = read_json(&path, &entry)?;
+        // A resume that failed is followed by a new thread, as where its answer came.
+        if ask.resumed && !entry.live() {
+            self.state.feeder_asks.forget(&record.name);
+            return Ok(None);
+        }
+        info!(feeder = %record.name, id = entry.id, "the feeder's start was not answered; its launch goes on with it");
+        self.started(record, link, &place, &entry, ask).await.map(Some)
+    }
+
+    /// Briefs the feeder `started` for `record`, as `ask` asked for it.
+    async fn started(
+        &self,
+        record: &FeederRecord,
+        link: &Link,
+        place: &Place,
+        started: &FeederEntry,
+        ask: FeederAsk,
+    ) -> Result<FeederLaunched, LaunchFailure> {
+        if let FeederState::Exited { why } = &started.state {
+            return Err(self.failure(record, place, format!("the feeder exited before it declared a thread: {why}")).await.into());
+        }
+        let brief = match thread(started, ask.thread) {
+            Ok(thread) => self.brief_feeder(record, &ask.prompt, place, started, thread).await,
+            Err(failed) => Err(self.failure(record, place, failed).await),
+        };
+        if let Err(error) = brief {
+            let error = self.after_failure(record, link, error.into()).await;
+            // Cut off, it may have its brief: the next try goes on with it.
+            if error.next != AfterFailure::GiveUp {
+                return Err(error);
+            }
+            // A feeder that failed its launch is not left running: its Process holds no identity
+            // to release it by.
+            if let Err(stopping) = place.control(record, Method::DELETE, &format!("/feeders/{}", started.id), None).await {
+                let stopping = String::from(stopping);
+                warn!(feeder = %record.name, error = %stopping, "a feeder whose launch failed could not be stopped");
+            }
+            return Err(error);
+        }
+        self.state.feeder_asks.forget(&record.name);
+        Ok(FeederLaunched { feeder: started.id.to_string(), agent: ask.agent })
     }
 
     /// Starts the feeder in its crew's harness home, `rebuilt` where an earlier try already did.
-    async fn start_feeder(&self, record: &FeederRecord, rebuilt: &mut Option<Rebuilt>) -> Result<FeederLaunched, LaunchFailure> {
+    async fn start_feeder(
+        &self,
+        record: &FeederRecord,
+        rebuilt: &mut Option<Rebuilt>,
+        link: &Link,
+    ) -> Result<FeederLaunched, LaunchFailure> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
         if record.environment == self.state.host_direct_environment_name {
@@ -710,6 +821,7 @@ impl FearnoughtServers {
         // found by its id.
         let project = project.or_else(|| adapter.as_ref().filter(|_| resume.is_none())?.new_project(&record.name));
         give_account_token(&mut env, &place).await?;
+        let resumed = resume.is_some();
         let request = LaunchRequest {
             session: uuid::Uuid::new_v4().to_string(),
             cwd: record.cwd.clone(),
@@ -740,26 +852,13 @@ impl FearnoughtServers {
         // A thread takes no run until its feeder declares it, which a feeder loading its
         // harness's SDK does only after a while; the reply waits for that, or for its exit.
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
+        let after = place.feeders(record).await.map_err(String::from)?.iter().map(|entry| entry.id).max().unwrap_or(0);
+        let ask = FeederAsk { after, argv, thread: plan.thread, resumed, prompt, agent };
+        self.state.feeder_asks.note(&record.name, &record.environment, ask.clone());
         let started = place.control(record, Method::POST, "/feeders", Some(body)).await.map_err(String::from)?;
         let started: FeederEntry = read_json("/feeders", &started)?;
         drop(held);
-        if let FeederState::Exited { why } = &started.state {
-            return Err(self.failure(record, &place, format!("the feeder exited before it declared a thread: {why}")).await.into());
-        }
-        let brief = match thread(&started, plan.thread) {
-            Ok(thread) => self.brief_feeder(record, &prompt, &place, &started, thread).await,
-            Err(failed) => Err(self.failure(record, &place, failed).await),
-        };
-        if let Err(error) = brief {
-            // A feeder that failed its launch is not left running: its Process holds no identity
-            // to release it by.
-            if let Err(stopping) = place.control(record, Method::DELETE, &format!("/feeders/{}", started.id), None).await {
-                let stopping = String::from(stopping);
-                warn!(feeder = %record.name, error = %stopping, "a feeder whose launch failed could not be stopped");
-            }
-            return Err(error.into());
-        }
-        Ok(FeederLaunched { feeder: started.id.to_string(), agent })
+        self.started(record, link, &place, &started, ask).await
     }
 
     /// Gives the feeder its brief, then identifies its AgentSession with the thread it declared:
@@ -953,22 +1052,23 @@ impl FeederProvider for FearnoughtServers {
             if let Ok(Some(why)) = self.too_old(record).await {
                 return Err(LaunchFailure::refused(why));
             }
-            let failure = match self.start_continued(record).await {
+            let vessel = self.vessel_access(record).await.ok().flatten();
+            let before = connection(&self.state, &record.environment, vessel.as_deref()).await;
+            let link = Link { vessel, before };
+            let failure = match self.start_continued(record, &link).await {
                 Ok(started) => return Ok(started),
                 Err(failure) => failure,
             };
-            self.ended(record).await;
-            // One whose environment went, or whose agent fell silent, under it waits for it.
-            let gone = gone_or_silent(&self.state, &record.environment).await;
+            // One that goes on may have its feeder running already.
+            if failure.next == AfterFailure::GiveUp || self.state.feeder_asks.of(&record.name).is_none() {
+                self.ended(record).await;
+            }
             if self.waits.missing(&record.environment).await.is_none() {
-                return Err(match gone {
-                    Some(gone) => {
-                        // Its agent answered meanwhile: the next look that finds it answering asks for the next try.
-                        self.wait(record);
-                        LaunchFailure::waits(gone)
-                    }
-                    None => failure,
-                });
+                if failure.next == AfterFailure::Wait {
+                    // Its agent answered meanwhile: the next look that finds it answering asks for the next try.
+                    self.wait(record);
+                }
+                return Err(failure);
             }
         }
     }
@@ -998,6 +1098,7 @@ impl FeederProvider for FearnoughtServers {
     }
 
     async fn ended(&self, record: &FeederRecord) {
+        self.state.feeder_asks.forget(&record.name);
         self.forget_runs(record);
         if let Err(error) = self.stop_if_idle(record).await {
             warn!(feeder = %record.name, %error, "the vessel's Fearnought server could not be stopped after its feeder ended");
