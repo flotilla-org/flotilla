@@ -10155,13 +10155,7 @@ rd_window_frame(void)
         ws->workspace_surface_entries[ws->workspace_surface_entry_count] = (RD_WorkspaceSurfaceEntry){child_key.u64[0], child->id, 0, child_full_res};
         ws->active_workspace_surface_entry = &ws->workspace_surface_entries[ws->workspace_surface_entry_count];
         ws->workspace_surface_entry_count += 1;
-        Access *child_workspace_theme_access = access_open();
-        UI_Theme *child_workspace_theme = rd_workspace_theme_from_cfg(scratch.arena,
-                                                                      child_workspace_theme_access,
-                                                                      child->mount.workspace_cfg,
-                                                                      theme_colors,
-                                                                      ws->theme);
-        access_close(child_workspace_theme_access);
+        UI_Theme *child_workspace_theme = rd_workspace_theme_from_cfg(child->mount.workspace_cfg, theme_colors, ws->theme);
         rd_workspace_surface_contribute_version(child_workspace_theme != 0 ? child_workspace_theme->hash : 0);
         UI_ThemeScope(child_workspace_theme) UI_Parent(child_wrapper) UI_Focus(child_focused ? UI_FocusKind_Null : UI_FocusKind_Off)
         {

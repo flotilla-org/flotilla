@@ -129,7 +129,7 @@ internal B32
 uishell_setting_typing_diagnostics(void)
 {
   Temp scratch = scratch_begin(0, 0);
-  String8 preset = rd_theme_preset_display_string_table[RD_ThemePreset_DefaultDark];
+  String8 preset = str8_lit("Default (Dark)");
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
   UIShell_List list = {.core = wheelhouse_list_new(), .arena = arena_alloc(), .edit_arena = arena_alloc()};
   String8Array names = uishell_theme_names(scratch.arena);
