@@ -6,8 +6,12 @@
 //! that followed its log to the end has the receipts, and a session's snapshot carries those a
 //! reader elsewhere may still need ([`needs_receipts`]).
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
+use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::{
     store::{Snapshot, StoreError},
@@ -50,6 +54,18 @@ pub struct Waiting {
     /// It, at the home that stores it.
     pub message: MessageRef,
     pub resource: Resource<Message>,
+}
+
+/// A message that an earlier turn to a crew may have carried: one that waits still, or one that waited
+/// as the first of those was sent.
+#[derive(Clone, Debug)]
+pub struct Carriable {
+    pub message: Waiting,
+    pub sent: DateTime<Utc>,
+    /// When it was received or dropped, where its record says so.
+    pub until: Option<DateTime<Utc>>,
+    /// Whether it waits still.
+    pub waits: bool,
 }
 
 /// What waits for a crew session.
@@ -180,10 +196,16 @@ pub fn pending_for(
             }
         }
     }
-    pending.sort_by(|(one, _, a), (other, _, b)| (&a.home, one).cmp(&(&b.home, other)));
+    Ok((in_order(pending), typed))
+}
+
+/// Messages, each with its place in its home's admission order and when it was created, in the order
+/// they were sent.
+fn in_order(mut messages: Vec<(u64, CreatedAt, MessageRef)>) -> Vec<Dated> {
+    messages.sort_by(|(one, _, a), (other, _, b)| (&a.home, one).cmp(&(&b.home, other)));
     // A clock set back does not put a home's later message before its earlier one.
     let (mut home, mut latest) = (None, CreatedAt(i64::MIN));
-    let mut dated: Vec<_> = pending
+    let mut dated: Vec<_> = messages
         .into_iter()
         .map(|(_, created, message)| {
             if home.as_ref() != Some(&message.home) {
@@ -194,7 +216,7 @@ pub fn pending_for(
         })
         .collect();
     dated.sort_by_key(|(at, _)| *at);
-    Ok((dated, typed))
+    dated
 }
 
 /// Those of `pending` that no session has received, each read whole; one that cannot be waits for a
@@ -319,6 +341,91 @@ impl MessagePrimitives {
         if let Err(error) = noted {
             tracing::warn!(message_id = %message.name, %error, "a notify or mute message was not received");
         }
+    }
+
+    /// The messages that a turn which carried some of `waiting` may have carried, in the order they were
+    /// sent: those, and every other sent to `inboxes` by `by` that had not been received or dropped when
+    /// the first of them was sent, but for those `known` to be in no such turn.
+    pub fn carriable(
+        &self,
+        inboxes: &BTreeSet<Address>,
+        waiting: &[Waiting],
+        by: DateTime<Utc>,
+        known: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Carriable>, String> {
+        let unread = |error: ReadError| error.to_string();
+        let read = self.read().map_err(|error| error.to_string())?;
+        let state = read.in_place();
+        let mut waits: BTreeMap<&MessageRef, &Waiting> = waiting.iter().map(|waiting| (&waiting.message, waiting)).collect();
+        let mut messages = Vec::new();
+        for message in waits.keys() {
+            if let Some(held) = state.get::<MessageSpec>(&message.name, &message.home).map_err(unread)? {
+                let created = held.created().map_err(unread)?.unwrap_or(CreatedAt(0));
+                messages.push((held.get(MessageSpec::ADMITTED_SEQ).map_err(unread)?, created, (*message).clone()));
+            }
+        }
+        let Some(first) = messages.iter().map(|(_, created, _)| *created).min() else { return Ok(Vec::new()) };
+        let by = CreatedAt::from_datetime(&by);
+        for inbox in inboxes {
+            for label in [MessageLabel::Pending, MessageLabel::Awaiting, MessageLabel::Settled, MessageLabel::Dropped] {
+                for message in state.walk(MessageSpec::by_inbox(inbox, &label)).map_err(unread)? {
+                    let message = message.map_err(unread)?;
+                    let reference = MessageRef::new(message.name(), message.home());
+                    if waits.contains_key(&reference) || known(message.name()) {
+                        continue;
+                    }
+                    let entry = || {
+                        let ended = label != MessageLabel::Pending && CreatedAt::from(message.since(MessageSpec::STATE)?) < first;
+                        let created = message.created()?.unwrap_or(CreatedAt(0));
+                        Ok((!ended && created <= by).then_some((message.get(MessageSpec::ADMITTED_SEQ)?, created)))
+                    };
+                    match entry() {
+                        Ok(Some((admitted, created))) => messages.push((admitted, created, reference)),
+                        Ok(None) | Err(ReadError::Unreadable { .. }) => {}
+                        Err(error) => return Err(unread(error)),
+                    }
+                }
+            }
+        }
+        let mut carriable = Vec::new();
+        for (sent, message) in in_order(messages) {
+            let sent = sent.to_datetime();
+            if let Some(waiting) = waits.remove(&message) {
+                carriable.push(Carriable { message: waiting.clone(), sent, until: None, waits: true });
+                continue;
+            }
+            let resource = match read.get::<Resource<Message>>(&message.name, &message.home) {
+                Ok(Some(held)) => Arc::unwrap_or_clone(held),
+                Ok(None) | Err(StoreError::Unreadable { .. }) => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            let ended = (*resource.state() != MessageState::Pending).then(|| resource.state().delivered_at().unwrap_or(resource.since()));
+            if ended.is_some_and(|ended| CreatedAt::from(ended) < first) {
+                continue;
+            }
+            let until = ended.and_then(|ended| ended.to_datetime());
+            carriable.push(Carriable { message: Waiting { message, resource }, sent, until, waits: false });
+        }
+        Ok(carriable)
+    }
+
+    /// [`Self::carriable`], in the inboxes of the crew that session `name` here is of.
+    pub fn carriable_as_it_ends(
+        &self,
+        name: &str,
+        waiting: &[Waiting],
+        by: DateTime<Utc>,
+        known: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Carriable>, String> {
+        let inboxes = {
+            let read = self.read().map_err(|error| error.to_string())?;
+            let state = read.in_place();
+            match state.get::<AgentSessionSpec>(name, &self.home).map_err(|error| error.to_string())? {
+                Some(own) => inboxes_of(&state, &own)?,
+                None => return Ok(Vec::new()),
+            }
+        };
+        self.carriable(&inboxes, waiting, by, known)
     }
 
     /// The messages waiting in the inboxes of the crew that session `name` here is of.

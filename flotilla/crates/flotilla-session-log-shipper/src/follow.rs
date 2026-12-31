@@ -1,18 +1,19 @@
 //! A byte source over a harness home in a vessel, read through the vessel's agent: the thread's
-//! transcript is found by the connector's declared log files, and its bytes come by following it.
+//! transcript is found by the connector's declared log files, and read a part at a time.
 
 use std::{
-    collections::VecDeque,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use flotilla_agent_connector::{identify, LogFilePattern, LogRole, ThreadId};
-use futures::{stream::BoxStream, StreamExt};
-use rigging_alloc::held::{Claim, Figure, HeapBytes};
-use tokio::sync::Mutex;
+use futures::{
+    future::{try_join, try_join_all},
+    stream::BoxStream,
+};
 
 use crate::source::{ByteSource, SourceFile};
 
@@ -36,23 +37,33 @@ pub struct Listed {
     pub modified_ns: i128,
 }
 
-/// The files of a vessel, as its agent lists and follows them.
+/// The files of a vessel, as its agent lists, reads and follows them.
 #[async_trait]
 pub trait VesselFiles: Send + Sync {
     /// The entries of the directory at `path`, or none while nothing is there.
     async fn list(&self, path: &Path) -> io::Result<Option<Vec<Listed>>>;
+    /// What is at `path`, never following a final link, or none while nothing is there. A directory's
+    /// `modified_ns` changes with the names in it.
+    async fn entry(&self, path: &Path) -> io::Result<Option<Listed>>;
     async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed>;
+    /// Up to `len` bytes of the file at `path` from `offset`, fewer only where it ends.
+    async fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>>;
     /// The file at `path` whole, or none while nothing is there; an error where it is larger than
     /// `limit` bytes.
     async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>>;
 }
 
+/// How long a directory's modification time has stood before a listing of it is relied on until that
+/// changes: longer than the clock such times are taken from takes to move on.
+const STOOD: Duration = Duration::from_millis(100);
+
 /// One thread's transcript under a harness home in a vessel. The declared trees are searched for it
-/// until it is found; each look then lists only the directory it is in, which tells its length. They
-/// are searched again on a sign that the thread moved to another file:
+/// until it is found; each look then asks after the directory it is in and the thread's transcripts there,
+/// and lists that directory only where it has changed. The trees are searched again on a sign that the
+/// thread moved to another file:
 ///
 /// - Codex moves a thread when it is reverted: it writes a new rollout, under the day it is reverted
-///   on, and never writes the old one again. One of the same day is in the directory listed, and is
+///   on, and never writes the old one again. One of the same day changes the directory, and is
 ///   current as soon as it is written. One of another day is looked for once the session acts
 ///   ([`ByteSource::acted`]): the hook that tells of a turn follows the turn's first line, and a turn's
 ///   end tells again.
@@ -60,15 +71,14 @@ pub trait VesselFiles: Send + Sync {
 ///   looked for at the same times, and finds the same file.
 /// - Either's file that is no longer where it was is searched for at that look.
 ///
-/// The bytes come from one follow of the file, opened where the stream first reads it.
-pub struct Follow {
+/// Its bytes are read a part at a time, with nothing open or held between reads: following a file costs
+/// a watch of it, and what is appended would wait here until it is shipped.
+pub struct VesselTranscript {
     files: Arc<dyn VesselFiles>,
     home: PathBuf,
     patterns: &'static [LogFilePattern],
     thread: ThreadId,
-    found: StdMutex<Found>,
-    following: Mutex<Option<Following>>,
-    waiting: Arc<Figure>,
+    found: Mutex<Found>,
 }
 
 /// Where the transcript was found.
@@ -79,83 +89,27 @@ struct Found {
     path: Option<String>,
     /// How often the session acted, so what was found by a look it acted during is searched for again.
     acted: u64,
+    /// The directory last looked in.
+    beside: Option<Beside>,
 }
 
-/// The open follow and the bytes it has sent that a read may still want: from where the stream
-/// ends.
-struct Following {
-    path: String,
-    /// Where in the file `held` starts.
-    base: u64,
-    held: Held,
-    /// What `held` takes, in `flotilla memory`.
-    claim: Claim,
-    follow: Followed,
+/// A directory a transcript was found in, as it was last listed.
+#[derive(Clone)]
+struct Beside {
+    /// Its path under the home.
+    directory: String,
+    modified_ns: i128,
+    /// When it was first seen with that modification time.
+    since: Instant,
+    /// Whether it was listed once that time had stood, so that a name added after changes it.
+    settled: bool,
+    /// The thread's transcripts in it, by their paths under the home.
+    transcripts: Vec<String>,
 }
 
-/// Bytes in the pieces the follow sent them in. Letting go of them frees them: a log that is caught
-/// up holds none, and one whose last line is unfinished about that line.
-#[derive(Default)]
-struct Held {
-    pieces: VecDeque<Vec<u8>>,
-    /// How much of the first piece is let go of.
-    skip: usize,
-    len: usize,
-}
-
-impl Held {
-    fn push(&mut self, piece: Vec<u8>) {
-        if !piece.is_empty() {
-            self.len += piece.len();
-            self.pieces.push_back(piece);
-        }
-    }
-
-    /// Up to `len` bytes from `at`.
-    fn copy(&self, at: usize, len: usize) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.len.saturating_sub(at).min(len));
-        let mut before = self.skip + at;
-        for piece in &self.pieces {
-            let wanted = piece.get(before..).unwrap_or_default();
-            before = before.saturating_sub(piece.len());
-            bytes.extend_from_slice(&wanted[..wanted.len().min(len - bytes.len())]);
-            if bytes.len() == len {
-                break;
-            }
-        }
-        bytes
-    }
-
-    /// Lets go of the first `len` bytes. What is left of a piece is copied out once it is no more
-    /// than half of it, so a large piece is not kept for a short end, and is not copied each time.
-    fn release(&mut self, len: usize) {
-        self.len -= len;
-        self.skip += len;
-        while let Some(piece) = self.pieces.pop_front_if(|piece| piece.len() <= self.skip) {
-            self.skip -= piece.len();
-        }
-        match self.pieces.front_mut() {
-            Some(piece) if self.skip * 2 >= piece.len() => {
-                *piece = piece[self.skip..].to_vec();
-                self.skip = 0;
-            }
-            Some(_) => {}
-            None => self.pieces = VecDeque::new(),
-        }
-    }
-}
-
-impl Follow {
+impl VesselTranscript {
     pub fn new(files: Arc<dyn VesselFiles>, home: impl Into<PathBuf>, patterns: &'static [LogFilePattern], thread: ThreadId) -> Self {
-        Self {
-            files,
-            home: home.into(),
-            patterns,
-            thread,
-            found: StdMutex::default(),
-            following: Mutex::new(None),
-            waiting: Figure::new("session log bytes to ship"),
-        }
+        Self { files, home: home.into(), patterns, thread, found: Mutex::default() }
     }
 
     /// The thread's transcript written last. The home is there before its harness names a thread, so
@@ -171,21 +125,47 @@ impl Follow {
     /// The thread's transcript written last in the directory that held it at `found`; none where that is
     /// no longer there.
     async fn beside(&self, found: &str) -> io::Result<Option<SourceFile>> {
-        let (directory, name) = found.rsplit_once('/').unwrap_or(("", found));
-        let Some(entries) = self.files.list(&self.home.join(directory)).await? else { return Ok(None) };
-        let files = || entries.iter().filter(|entry| entry.kind == ListedKind::File);
-        if !files().any(|entry| entry.name == name) {
-            return Ok(None);
+        let (directory, _) = found.rsplit_once('/').unwrap_or(("", found));
+        let path = self.home.join(directory);
+        let known = self.found().beside.clone().filter(|known| known.directory == directory);
+        let transcripts = known.iter().filter(|known| known.settled).flat_map(|known| &known.transcripts);
+        let entries = try_join_all(transcripts.map(|path| async move { Ok((path, self.files.entry(&self.home.join(path)).await?)) }));
+        let (now, entries) = try_join(self.files.entry(&path), entries).await?;
+        // A link's own time says nothing of the directory it names.
+        let modified_ns = now.filter(|now| now.kind == ListedKind::Directory).map(|now| now.modified_ns);
+        if known.as_ref().is_some_and(|known| known.settled && modified_ns == Some(known.modified_ns)) {
+            let entries =
+                entries.into_iter().map(|(path, entry)| Some((path.clone(), entry.filter(|entry| entry.kind == ListedKind::File)?)));
+            if let Some(files) = entries.collect::<Option<Vec<_>>>() {
+                return Ok(newest(files.into_iter().map(|(path, entry)| (entry.modified_ns, SourceFile { path, len: entry.size }))));
+            }
         }
-        let mut path = found.to_owned();
-        let of_thread = files().filter_map(|entry| {
-            path.truncate(found.len() - name.len());
+        let since = known.filter(|known| modified_ns == Some(known.modified_ns)).map_or_else(Instant::now, |known| known.since);
+        let settled = since.elapsed() >= STOOD;
+        let files = self.list(directory).await?.filter(|files| files.iter().any(|(_, file)| file.path == found));
+        self.found().beside = files.as_ref().zip(modified_ns).map(|(files, modified_ns)| Beside {
+            directory: directory.to_owned(),
+            modified_ns,
+            since,
+            settled,
+            transcripts: files.iter().map(|(_, file)| file.path.clone()).collect(),
+        });
+        Ok(files.and_then(|files| newest(files.into_iter())))
+    }
+
+    /// The thread's transcripts in `directory`, each with when it was written; none while that is not there.
+    async fn list(&self, directory: &str) -> io::Result<Option<Vec<(i128, SourceFile)>>> {
+        let Some(entries) = self.files.list(&self.home.join(directory)).await? else { return Ok(None) };
+        let mut path = if directory.is_empty() { String::new() } else { format!("{directory}/") };
+        let within = path.len();
+        let of_thread = entries.iter().filter(|entry| entry.kind == ListedKind::File).filter_map(|entry| {
+            path.truncate(within);
             path.push_str(&entry.name);
             let (thread, role) = identify(self.patterns, &path)?;
             let transcript = role == LogRole::Transcript && thread == self.thread;
             transcript.then(|| (entry.modified_ns, SourceFile { path: path.clone(), len: entry.size }))
         });
-        Ok(newest(of_thread))
+        Ok(Some(of_thread.collect()))
     }
 
     fn found(&self) -> MutexGuard<'_, Found> {
@@ -238,7 +218,7 @@ pub async fn transcripts(
 }
 
 #[async_trait]
-impl ByteSource for Follow {
+impl ByteSource for VesselTranscript {
     async fn transcript(&self) -> io::Result<Option<SourceFile>> {
         let (found, acted) = {
             let found = self.found();
@@ -265,47 +245,15 @@ impl ByteSource for Follow {
         found.acted += 1;
     }
 
-    /// The bytes come from the open follow; a read before them or of another file opens a follow
-    /// at `offset`. A follow that ends before the read has its bytes fails the read and is let
-    /// go, so the next read opens the file as it is now rather than join one file's bytes to
-    /// another's.
     async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         let want = usize::try_from(file.len.saturating_sub(offset)).unwrap_or(usize::MAX).min(len);
         if want == 0 {
             return Ok(Vec::new());
         }
-        let mut following = self.following.lock().await;
-        let open = match following.take() {
-            Some(open) if open.path == file.path && open.base <= offset => open,
-            _ => {
-                let follow = self.files.follow(&self.home.join(&file.path), offset).await?;
-                Following { path: file.path.clone(), base: offset, held: Held::default(), claim: self.waiting.claim(0, 1), follow }
-            }
-        };
-        let open = following.insert(open);
-        let skip = usize::try_from(offset - open.base).unwrap_or(usize::MAX);
-        while open.held.len < skip.saturating_add(want) {
-            let failed = match open.follow.next().await {
-                Some(Ok(bytes)) => {
-                    open.held.push(bytes);
-                    open.claim.set(open.held.pieces.heap_bytes());
-                    continue;
-                }
-                Some(Err(error)) => error,
-                None => io::Error::other(format!("{} changed while it was followed", file.path)),
-            };
-            *following = None;
-            return Err(failed);
-        }
-        Ok(open.held.copy(skip, len))
-    }
-
-    async fn release(&self, file: &SourceFile, offset: u64) {
-        if let Some(open) = self.following.lock().await.as_mut().filter(|open| open.path == file.path && open.base < offset) {
-            let released = usize::try_from(offset - open.base).unwrap_or(usize::MAX).min(open.held.len);
-            open.held.release(released);
-            open.claim.set(open.held.pieces.heap_bytes());
-            open.base += released as u64;
+        let bytes = self.files.read_range(&self.home.join(&file.path), offset, want).await?;
+        match bytes.len() == want {
+            true => Ok(bytes),
+            false => Err(io::Error::other(format!("{} changed while it was read", file.path))),
         }
     }
 }

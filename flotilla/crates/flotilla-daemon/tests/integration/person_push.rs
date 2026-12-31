@@ -7,10 +7,15 @@ use std::{
     time::Duration,
 };
 
-use tokio::sync::watch;
+use tokio::{
+    io::{AsyncReadExt, BufReader},
+    net::UnixStream,
+    sync::watch,
+};
 
+use flotilla_client::crew_verbs;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-use flotilla_protocol::{commands::CommandValue, CommandAction, PersonInboxItem};
+use flotilla_protocol::{commands::CommandValue, verbs::Invocation, CommandAction, PersonInboxItem};
 use flotilla_provider_runtime::{ChannelLabel, HttpClient};
 use flotilla_resources::{Message, ResourceObject};
 use serde_json::Value;
@@ -95,7 +100,7 @@ fn coder(name: &str) -> String {
 /// `form` posted to `path` on the main socket served at `socket`: the status and the page.
 async fn post_form(socket: &std::path::Path, path: &str, form: &str) -> (hyper::StatusCode, String) {
     use http_body_util::BodyExt;
-    let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
+    let stream = UnixStream::connect(socket).await.expect("connect to the main socket");
     let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.expect("handshake");
     tokio::spawn(connection);
     let request = hyper::Request::post(path)
@@ -110,7 +115,7 @@ async fn post_form(socket: &std::path::Path, path: &str, form: &str) -> (hyper::
 
 pub(crate) async fn get_page(socket: &std::path::Path, path: &str) -> (hyper::StatusCode, String) {
     use http_body_util::BodyExt;
-    let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
+    let stream = UnixStream::connect(socket).await.expect("connect to the main socket");
     let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.expect("handshake");
     tokio::spawn(connection);
     let request = hyper::Request::get(path)
@@ -310,6 +315,48 @@ async fn the_user_answers_and_sends_through_the_message_verbs_as_the_person() {
     assert_eq!(refused["outcomes"][0]["status"], "refused", "{refused}");
     let reason = refused["outcomes"][0]["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("in no person role's inbox"), "{refused}");
+}
+
+// Behaviour (#5921): a message is accepted before its sender is answered, so one whose connection breaks in
+// between is told that it may have been accepted. Repeated as the invocation it is told, it is not sent again.
+#[tokio::test(start_paused = true)]
+async fn a_sender_not_answered_is_told_that_its_message_may_have_been_accepted() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "a-sender-not-answered").await;
+    waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
+    let sockets = tempfile::Builder::new().prefix("pv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let convoy = flotilla_address::Address::root(flotilla_address::Kind::Convoy, &name).expect("a convoy address").to_string();
+    let params = serde_json::json!({ "text": "One more thing." }).as_object().cloned().expect("parameters");
+    let invocation = Invocation { invocation: "once".into(), subjects: vec![convoy], params };
+
+    // The daemon's answer is read off its socket, and the sender's connection closed instead.
+    let (sender, mut wire) = tokio::io::duplex(1 << 16);
+    let mut daemon = UnixStream::connect(&socket).await.expect("the main socket");
+    let relay = async {
+        let (mut asked, mut answer) = (BufReader::new(&mut wire), Vec::new());
+        let (mut answers, mut asks) = daemon.split();
+        tokio::select! {
+            _ = tokio::io::copy(&mut asked, &mut asks) => {}
+            read = answers.read_to_end(&mut answer) => { read.expect("the daemon's answer"); }
+        }
+        drop(wire);
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    let claims = std::collections::BTreeMap::new();
+    let (sent, answer) = tokio::join!(crew_verbs::post(sender, "message.send", &invocation, &claims), relay);
+    assert!(answer.contains(r#""status":"done""#), "{answer}");
+    let told = sent.expect_err("no answer came");
+    assert!(told.contains("may have been accepted") && told.contains("invocation `once`"), "{told}");
+    let is_it = |message: &ResourceObject<Message>| message.spec.body == "One more thing.";
+    let accepted = fleet.wait("the message it was not told of", is_it).await;
+
+    let again = UnixStream::connect(&socket).await.expect("the main socket");
+    let again = crew_verbs::post(again, "message.send", &invocation, &claims).await.expect("an answer");
+    let message = again.outcomes[0].result.as_ref().expect("sent")["message"].as_str().expect("the message's address").to_owned();
+    assert!(message.ends_with(&format!("/message:{}", accepted.metadata.name)), "{message}");
+    assert_eq!(fleet.list::<Message>().await.iter().filter(|message| is_it(message)).count(), 1);
 }
 
 /// `verb` on `subject` with `params`, invoked on the main socket at `socket` as the CLI invokes it.

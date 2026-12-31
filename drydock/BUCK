@@ -2994,6 +2994,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3171,6 +3172,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3262,6 +3264,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3353,6 +3356,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3444,6 +3448,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3535,6 +3540,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3626,6 +3632,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3717,6 +3724,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3808,6 +3816,99 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
+        "//third-party:async-trait",
+        "//third-party:axum",
+        "//third-party:base64-0_22",
+        "//third-party:bytes",
+        "//third-party:flate2",
+        "//third-party:futures-util",
+        "//third-party:getrandom-0_3",
+        "//third-party:headers",
+        "//third-party:hegeltest",
+        "//third-party:hickory-proto",
+        "//third-party:http",
+        "//third-party:http-body",
+        "//third-party:http-body-util",
+        "//third-party:hyper",
+        "//third-party:hyper-util",
+        "//third-party:libc",
+        "//third-party:percent-encoding",
+        "//third-party:rustix",
+        "//third-party:rustls",
+        "//third-party:rustls-native-certs",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:serde_urlencoded",
+        "//third-party:sha2",
+        "//third-party:socket2",
+        "//third-party:tar",
+        "//third-party:tempfile",
+        "//third-party:thiserror",
+        "//third-party:tokio",
+        "//third-party:tokio-rustls",
+        "//third-party:tokio-util",
+        "//third-party:tower-http-0_6",
+        "//third-party:tracing",
+        "//third-party:tracing-subscriber",
+        "//third-party:url",
+        "//third-party:webpki-root-certs",
+        ":drydock-agent",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:tokio-vsock",
+        ],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
+    run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "drydock-agent-test-follow_memory",
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    crate = "follow_memory",
+    crate_root = "crates/drydock-agent/tests/follow_memory.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(path_of :drydock-agent-bin-drydock-agent-path)",
+        "CARGO_CRATE_NAME": "follow_memory",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-agent",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//drydock:drydock-protocol",
+        "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3899,6 +4000,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -3990,6 +4092,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4081,6 +4184,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4172,6 +4276,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4263,6 +4368,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4354,6 +4460,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4445,6 +4552,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4536,6 +4644,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4627,6 +4736,7 @@ rust_test(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4717,6 +4827,7 @@ rust_binary(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4799,6 +4910,7 @@ rust_binary(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4881,6 +4993,7 @@ rust_binary(
     deps = [
         "//drydock:drydock-protocol",
         "//drydock:drydock-transport",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:axum",
         "//third-party:base64-0_22",
@@ -4936,7 +5049,7 @@ rustfmt_check(
     name = "drydock-agent-rustfmt",
     srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/drydock-agent/examples/link_throughput.rs", "crates/drydock-agent/examples/tools_probe.rs", "crates/drydock-agent/examples/tunnel_check.rs", "crates/drydock-agent/src/lib.rs", "crates/drydock-agent/src/main.rs", "crates/drydock-agent/tests/activity.rs", "crates/drydock-agent/tests/artifacts.rs", "crates/drydock-agent/tests/bridge.rs", "crates/drydock-agent/tests/contract.rs", "crates/drydock-agent/tests/destinations.rs", "crates/drydock-agent/tests/files.rs", "crates/drydock-agent/tests/follow.rs", "crates/drydock-agent/tests/frozen.rs", "crates/drydock-agent/tests/large_fetch.rs", "crates/drydock-agent/tests/large_files.rs", "crates/drydock-agent/tests/processes.rs", "crates/drydock-agent/tests/services.rs", "crates/drydock-agent/tests/ssh_gateway.rs", "crates/drydock-agent/tests/supervision.rs", "crates/drydock-agent/tests/tcp.rs", "crates/drydock-agent/tests/upgrade.rs"],
+        "2024": ["crates/drydock-agent/examples/link_throughput.rs", "crates/drydock-agent/examples/tools_probe.rs", "crates/drydock-agent/examples/tunnel_check.rs", "crates/drydock-agent/src/lib.rs", "crates/drydock-agent/src/main.rs", "crates/drydock-agent/tests/activity.rs", "crates/drydock-agent/tests/artifacts.rs", "crates/drydock-agent/tests/bridge.rs", "crates/drydock-agent/tests/contract.rs", "crates/drydock-agent/tests/destinations.rs", "crates/drydock-agent/tests/files.rs", "crates/drydock-agent/tests/follow.rs", "crates/drydock-agent/tests/follow_memory.rs", "crates/drydock-agent/tests/frozen.rs", "crates/drydock-agent/tests/large_fetch.rs", "crates/drydock-agent/tests/large_files.rs", "crates/drydock-agent/tests/processes.rs", "crates/drydock-agent/tests/services.rs", "crates/drydock-agent/tests/ssh_gateway.rs", "crates/drydock-agent/tests/supervision.rs", "crates/drydock-agent/tests/tcp.rs", "crates/drydock-agent/tests/upgrade.rs"],
     },
     config = "rustfmt.toml",
 )

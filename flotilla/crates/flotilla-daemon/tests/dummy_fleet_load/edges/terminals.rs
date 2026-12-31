@@ -205,9 +205,13 @@ impl Cleat {
             });
         }
         // What asks only whether a key was accepted: its guard matches no screen.
-        match key {
-            Some(key) if self.sessions.accepted(session, key).await? => Ok(printed(format!("already {}\n", now()))),
-            _ => Ok(failed(format!("not-matched: {} did not match\n", after(options, "--if").unwrap_or_default()))),
+        let accepted = match key {
+            Some(key) => self.sessions.accepted(session, key).await?,
+            None => None,
+        };
+        match accepted {
+            Some(at_unix_ms) => Ok(printed(format!("already {at_unix_ms}\n"))),
+            None => Ok(failed(format!("not-matched: {} did not match\n", after(options, "--if").unwrap_or_default()))),
         }
     }
 }
