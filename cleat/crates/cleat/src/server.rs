@@ -193,7 +193,6 @@ impl SessionService {
     /// Whether the daemon can be connected to. One that lets a client wait for
     /// that is neither here nor gone, which is an error.
     fn daemon_runs(&self) -> Result<bool, String> {
-        let _limit = deadline::begin(format!("connecting to daemon {}", self.layout.daemon_name()), deadline::limit());
         match crate::session::connect_daemon(&self.layout) {
             Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
                 Err(RequestError::connecting(self.layout.socket_path().display(), &err).into())
@@ -212,7 +211,6 @@ impl SessionService {
         timeout: Option<Duration>,
     ) -> Result<cleat_protocol::protocol::TransferResult, String> {
         let timeout = timeout.unwrap_or(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT);
-        let _limit = deadline::begin(format!("transfer {id}"), deadline::limit());
         deadline::allow(timeout);
         self.require_session(id)?;
         crate::session::ensure_daemon_started(&to.layout)?;
@@ -258,7 +256,6 @@ impl SessionService {
     /// and have it take over every session of the processes before it. The same
     /// call finishes an update that left sessions behind.
     pub fn handover(&self, drop_incompatible: bool) -> Result<HandoverReport, String> {
-        let _limit = deadline::begin(format!("handover of daemon {}", self.layout.daemon_name()), deadline::limit());
         let _update = self.layout.lock_update()?;
         // Finish an update whose new process died, if that is what is left.
         crate::session::connect_daemon(&self.layout).map_err(|err| format!("connect daemon: {err}"))?;
@@ -333,7 +330,6 @@ impl SessionService {
     }
 
     fn daemon_exchange(&self, method: Method, path: &str, body: &[u8]) -> Result<http_uds::HttpResponse, String> {
-        let _limit = deadline::begin(format!("asking daemon {}", self.layout.daemon_name()), deadline::limit());
         let mut stream =
             try_connect_session_stream(&self.layout.socket_path()).map(Bounded).map_err(|err| format!("connect daemon: {err}"))?;
         let changes = deadline::changes(&method, path);
@@ -517,7 +513,6 @@ impl SessionService {
     }
 
     fn list_daemons(&self, selectors: &[String], scope: ListScope) -> Result<Vec<SessionInfo>, String> {
-        let _limit = deadline::begin("list", deadline::limit());
         if !self.layout.root().exists() {
             return Ok(vec![]);
         }
@@ -644,7 +639,6 @@ impl SessionService {
     }
 
     pub fn kill_with_purge(&self, id: &str, purge: bool) -> Result<(), String> {
-        let _limit = deadline::begin(format!("kill {id}"), deadline::limit());
         self.require_session(id)?;
         if self.daemon_runs()? {
             let path = format!("/sessions/{}", crate::session_name::path_segment(id));
@@ -886,7 +880,6 @@ impl SessionService {
         no_create: bool,
         options: AttachOptions,
     ) -> Result<(SessionInfo, ForegroundAttach), AttachError> {
-        let _limit = deadline::begin(format!("attach {}", name.as_deref().unwrap_or("to a new session")), deadline::limit());
         let info = if no_create {
             let id = name.ok_or_else(|| "attach --no-create requires a session id".to_string())?;
             crate::session_name::validate_session_name(&id)?;
@@ -959,7 +952,6 @@ impl SessionService {
     }
 
     pub fn watch(&self, id: &str, identity: AttachmentIdentity) -> Result<ForegroundAttach, AttachError> {
-        let _limit = deadline::begin(format!("watch {id}"), deadline::limit());
         self.require_session(id)?;
         let vt_engine = self.inspect_to_attach(id)?.session.vt_engine;
         if vt_engine == VtEngineKind::Passthrough.as_str() {
@@ -1036,7 +1028,6 @@ impl SessionService {
         ),
         String,
     > {
-        let _limit = deadline::begin(format!("subscribing to daemon {}", self.layout.daemon_name()), deadline::limit());
         crate::session::ensure_daemon_started(&self.layout)?;
 
         let output_context = crate::output_admission::client_header()?;
@@ -1189,7 +1180,6 @@ impl SessionService {
         conditions: Vec<crate::protocol::WaitCondition>,
         timeout_ms: u64,
     ) -> Result<(crate::protocol::WaitStatus, u64, Option<serde_json::Value>), String> {
-        let _limit = deadline::begin(format!("wait {id}"), deadline::limit());
         deadline::allow(Duration::from_millis(timeout_ms));
         self.require_session(id)?;
         let conditions = conditions.into_iter().map(wait_condition_to_http).collect();
@@ -1207,7 +1197,6 @@ impl SessionService {
     }
 
     pub fn expect(&self, id: &str, text: &str, since_offset: u64, timeout_ms: u64) -> Result<(crate::protocol::WaitStatus, u64), String> {
-        let _limit = deadline::begin(format!("expect {id}"), deadline::limit());
         deadline::allow(Duration::from_millis(timeout_ms));
         self.require_session(id)?;
         let response: http_uds::WaitResultResponse = self.http_json(
@@ -1245,7 +1234,6 @@ impl SessionService {
         path: &str,
         body: &T,
     ) -> Result<http_uds::HttpResponse, RequestError> {
-        let _limit = deadline::begin(format!("{method} {path}"), deadline::limit());
         let body = if method == Method::GET || method == Method::DELETE {
             Vec::new()
         } else {

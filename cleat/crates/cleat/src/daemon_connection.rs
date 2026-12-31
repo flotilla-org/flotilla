@@ -57,7 +57,6 @@ pub(crate) fn connect_packet_stream(
     layout: &RuntimeLayout,
     selectors: &[String],
 ) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
-    let _limit = deadline::begin(format!("connecting to daemon {}", layout.daemon_name()), deadline::limit());
     let daemon = RuntimeDaemon(layout.clone());
     let subscribe = PacketSubscribeRequest { selectors: selectors.to_vec(), ..Default::default() };
     connect_command_line(|| daemon.connect(), &subscribe, &output_admission::client_header()?).map_err(unanswered)

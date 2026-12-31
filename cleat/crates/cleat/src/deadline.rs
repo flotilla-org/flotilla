@@ -8,7 +8,7 @@
 
 use std::{
     cell::RefCell,
-    fs::{File, TryLockError},
+    fs::File,
     io::{self, Read, Write},
     marker::PhantomData,
     time::{Duration, Instant},
@@ -165,19 +165,15 @@ pub(crate) fn expired() -> io::Error {
 
 /// Take a lock that another process may hold.
 pub(crate) fn lock(file: &File) -> io::Result<()> {
-    if remaining()?.is_none() {
-        return file.lock();
-    }
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(TryLockError::Error(err)) => return Err(err),
-            Err(TryLockError::WouldBlock) => {
-                remaining()?;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    }
+    let Some(left) = remaining()? else { return file.lock() };
+    // The lock belongs to the open file, which the copy shares. One that is
+    // taken too late is released with the copy.
+    let copy = file.try_clone()?;
+    let (tell, taken) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("cleat-lock".into()).spawn(move || {
+        let _ = tell.send(copy.lock());
+    })?;
+    taken.recv_timeout(left).unwrap_or_else(|_| Err(expired()))
 }
 
 /// A stream whose reads and writes end with the verb's time. The limit is on
@@ -195,7 +191,7 @@ mod stream {
     use nix::{
         errno::Errno,
         poll::{poll, PollFd, PollFlags, PollTimeout},
-        sys::socket::{recv, send, MsgFlags},
+        sys::socket::{recv, MsgFlags},
     };
 
     use super::*;
@@ -235,13 +231,15 @@ mod stream {
             if remaining()?.is_none() || bytes.is_empty() {
                 return stream.write(bytes);
             }
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            let flags = MsgFlags::MSG_DONTWAIT | MsgFlags::MSG_NOSIGNAL;
-            // The standard library's sockets raise no signal here.
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            let flags = MsgFlags::MSG_DONTWAIT;
-            let fd = stream.as_raw_fd();
-            when(stream, PollFlags::POLLOUT, || send(fd, bytes, flags))
+            // Darwin's send heeds only the socket's own mode, not MSG_DONTWAIT.
+            // Nothing else uses the stream until it is connected.
+            stream.set_nonblocking(true)?;
+            let written = when(stream, PollFlags::POLLOUT, || {
+                let mut writer: &SessionStream = stream;
+                writer.write(bytes).map_err(|err| err.raw_os_error().map_or(Errno::EIO, Errno::from_raw))
+            });
+            stream.set_nonblocking(false)?;
+            written
         }
 
         fn flush(&mut self) -> io::Result<()> {

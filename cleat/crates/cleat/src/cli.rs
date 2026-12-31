@@ -725,6 +725,7 @@ resolved through the live daemon socket. \n\
                            \x20 0  Condition met (ready)\n\
                            \x20 1  Timeout reached\n\
                            \x20 2  Error or session exited\n\
+                           \x20 124  The daemon did not answer (see --deadline)\n\
                            \n\
                            JSON output (--json): {\"status\": \"ready|timeout|session_gone\", \"elapsed_ms\": N}")]
     Wait {
@@ -766,6 +767,7 @@ resolved through the live daemon socket. \n\
                            \x20 0  Text found\n\
                            \x20 1  Timeout reached\n\
                            \x20 2  Error or session exited\n\
+                           \x20 124  The daemon did not answer (see --deadline)\n\
                            \n\
                            JSON output (--json): {\"status\": \"ready|timeout|session_gone\", \"elapsed_ms\": N}")]
     Expect {

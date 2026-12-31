@@ -1894,7 +1894,6 @@ fn connect_foreground_upgrade(
     strict: bool,
     take: bool,
 ) -> Result<ForegroundAttach, AttachError> {
-    let _limit = deadline::begin(format!("{role} {id}"), deadline::limit());
     let deadline = Instant::now() + Duration::from_millis(250);
     let mut asked_again = 0;
     loop {

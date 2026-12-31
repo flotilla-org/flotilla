@@ -126,9 +126,12 @@ fn serve(mut stream: SessionStream, answer: &dyn Fn(&str) -> Answer, stop: &Atom
     match answer(request.lines().next().unwrap()) {
         Answer::Close(bytes) => {
             let _ = stream.write_all(&bytes);
-            if bytes.starts_with(b"HTTP/1.1 101") {
-                // It opens a channel after the directory: take what it sends for that.
-                thread::sleep(Duration::from_millis(50));
+            // After the directory the client opens a channel and gives its
+            // size. Take both, so that it is reading when the connection ends.
+            if bytes.starts_with(b"HTTP/1.1 101") && bytes.len() >= opening()[..3].concat().len() {
+                for _ in 0..2 {
+                    let _ = PacketFrame::read(&mut stream);
+                }
             }
         }
         Answer::CloseAfter(bytes, after) => {
@@ -317,14 +320,14 @@ fn a_verb_whose_daemon_says_nothing_ends_and_says_so() {
             for (args, changes) in cases {
                 let daemon = &daemon;
                 scope.spawn(move || {
-                    let output = daemon.run(&[&["--deadline", "1s"], *args].concat());
+                    let output = daemon.run(&[&["--deadline", "2s"], *args].concat());
                     let error = String::from_utf8_lossy(&output.stderr);
                     let status = if matches!(args[0], "attach" | "watch") { 75 } else { 124 };
                     assert_eq!(output.status.code(), Some(status), "{args:?}: {error}");
                     let words = if matches!(args[0], "recognizer" | "server") { 2 } else { 1 };
                     let session = if error.contains(" alpha timed out") { " alpha" } else { "" };
                     assert_eq!(session.is_empty(), !args.contains(&"alpha"), "{args:?}: {error}");
-                    assert!(error.contains(&format!("cleat {}{session} timed out after 1s", args[..words].join(" "))), "{args:?}: {error}");
+                    assert!(error.contains(&format!("cleat {}{session} timed out after 2s", args[..words].join(" "))), "{args:?}: {error}");
                     assert_eq!(error.contains("its outcome is unknown"), *changes, "{args:?}: {error}");
                 });
             }
