@@ -306,6 +306,7 @@ impl Runtime {
             timestamp: timestamp.map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.stop_reason, tags: v.labels }),
             mounts: None,
+            devices: vec![],
         })
     }
     async fn image(&self, name: &str, c: &Credentials) -> Result<Option<Image>> {
@@ -792,6 +793,8 @@ mod tests {
                 egress: EgressRequest::Open,
                 ssh_public_key: None,
                 mounts: vec![],
+                devices: vec![],
+                overcommit: None,
             };
             let Provisioned::Created(e) = runtime.provision(request, &key()).await.unwrap() else { panic!("not created") };
             assert_eq!((e.id.as_str(), e.label.as_deref(), &e.state), (ID, Some("crew-1"), &kit::starting()));

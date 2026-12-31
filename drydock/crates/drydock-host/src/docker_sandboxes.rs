@@ -352,6 +352,7 @@ impl DockerSandboxes {
                 tags: core.labels,
             }),
             mounts: None,
+            devices: vec![],
         }
     }
 }

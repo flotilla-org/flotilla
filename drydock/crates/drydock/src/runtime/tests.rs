@@ -452,6 +452,7 @@ mod operation_tests {
             vendor: None,
             mounts: None,
             image_user: None,
+            devices: vec![],
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -506,6 +507,7 @@ mod operation_tests {
             vendor: None,
             mounts: None,
             image_user: None,
+            devices: vec![],
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -953,6 +955,8 @@ mod semantics_layer {
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
+            devices: vec![],
+            overcommit: None,
         }
     }
     fn environment(owner: &str, state: serde_json::Value) -> Environment {

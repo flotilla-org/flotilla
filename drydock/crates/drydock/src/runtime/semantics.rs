@@ -354,6 +354,9 @@ impl Provider for Added {
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.inner.rate_limits()
     }
+    fn devices(&self) -> Vec<OfferedDevice> {
+        self.inner.devices()
+    }
     fn time_limits(&self) -> Vec<TimeLimit> {
         // What drydockd waits for once the module has answered is time the operation takes too.
         let mut limits = self.inner.time_limits();

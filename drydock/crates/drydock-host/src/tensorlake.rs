@@ -337,6 +337,7 @@ impl Tensorlake {
             vendor: Some(VendorState { state: v.status.into(), reason: reason(v.outcome, v.termination_reason), tags }),
             mounts: None,
             image_user,
+            devices: vec![],
         })
     }
     // The SDK reads a 400 from the name lookup as "not registered", as it does a 404.
@@ -763,6 +764,7 @@ impl Provider for Tensorlake {
             vendor: Some(VendorState { state: v.status.into(), reason: None, tags: self.tags(Some(&name)) }),
             mounts: None,
             image_user: user,
+            devices: vec![],
         }))
     }
     /// Every sandbox Tensorlake lists, in whatever state it reports.
@@ -1050,6 +1052,8 @@ mod tests {
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
+            devices: vec![],
+            overcommit: None,
         };
         let made = provider.provision(request.clone(), &credentials()).await.unwrap();
         let Provisioned::Created(made) = made else { panic!("{made:?}") };

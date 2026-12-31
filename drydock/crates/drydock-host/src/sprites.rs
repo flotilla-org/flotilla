@@ -499,6 +499,7 @@ impl Sprites {
             vendor: Some(VendorState { state: v.status.into(), reason: words, tags }),
             mounts: None,
             image_user,
+            devices: vec![],
         })
     }
     /// The Sprite and its network rules, as Sprites states them.

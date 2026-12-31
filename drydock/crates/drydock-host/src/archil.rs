@@ -384,6 +384,7 @@ impl Archil {
             vendor: Some(VendorState { state: v.status.into(), reason: v.exit_reason.filter(|r| !r.is_empty()), tags: v.labels }),
             mounts: None,
             image_user,
+            devices: vec![],
         }
     }
 }

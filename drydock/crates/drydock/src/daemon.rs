@@ -590,6 +590,14 @@ impl Daemon {
         let declaration = status.providers.iter().find(|p| p.provider == name)?;
         self.config.pull_contradiction(name, &declaration.capabilities).map(|reason| crate::configuration_refused(&reason))
     }
+    /// Adds what the instance's configuration chooses for the memory its
+    /// environments share, which its host does not know.
+    fn state_choices(&self, declaration: &mut ProviderDeclaration) {
+        let configured = self.config.providers.get(&declaration.provider);
+        let lends = !declaration.devices.is_empty();
+        declaration.device_choices = lends.then(|| configured.map(|c| c.devices.choices()).unwrap_or_default());
+        declaration.overcommit = configured.filter(|_| declaration.capabilities.machine_memory).map(|c| c.overcommit.choice());
+    }
     /// Adds the time drydockd's own long steps around an operation may take to
     /// what its host's provider declares: staging an image before a prepare,
     /// and putting the agent in a vessel after a provision or a resume.
@@ -635,6 +643,9 @@ impl Daemon {
                 endpoint: None,
                 parent: None,
                 storage_host: None,
+                devices: vec![],
+                device_choices: None,
+                overcommit: None,
             });
         declaration.endpoint = carrier.map(|c| c.local());
         declaration.parent = parent;
@@ -644,6 +655,7 @@ impl Daemon {
             declaration.capabilities.quota = true;
             declaration.ports.quota = true;
         }
+        self.state_choices(&mut declaration);
         self.allow_own_steps(&mut declaration);
         if let Some(readiness) = self.unavailable.get(name) {
             declaration.readiness = readiness.clone();
@@ -827,6 +839,8 @@ impl Daemon {
             ssh_public_key: Some(public),
             mounts: vec![],
             caller: Some(caller),
+            devices: vec![],
+            overcommit: None,
         };
         // Retain key and the resolved digests even on an ambiguous provision error.
         // This is launch evidence and key ownership, never desired-state reconciliation.
@@ -1065,6 +1079,7 @@ impl ProviderApi for Daemon {
     async fn provider(&self, p: &str) -> Result<ProviderDeclaration, Error> {
         if self.credential.is_some() {
             let mut declaration = self.runtime(p)?.provider(p).await?;
+            self.state_choices(&mut declaration);
             self.allow_own_steps(&mut declaration);
             return Ok(declaration);
         }
@@ -1497,6 +1512,7 @@ mod tests {
             vendor: None,
             mounts: None,
             image_user: None,
+            devices: vec![],
         };
         assert_eq!(vessel_platform(None, &environment, std::slice::from_ref(&amd)), Some(amd.clone()));
         assert_eq!(vessel_platform(None, &environment, &[amd.clone(), arm.clone()]), None);

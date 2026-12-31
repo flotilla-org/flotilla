@@ -1,7 +1,9 @@
 //! JSON wire contract shared by the server and language hosts. No provider or HTTP runtime lives here.
 //! Provider IDs are opaque; labels identify a client's environment for idempotent creation.
+mod device;
 mod diagnostic;
 mod exposure;
+pub use device::*;
 pub use diagnostic::DiagnosticMasker;
 pub use exposure::*;
 use serde::{Deserialize, Serialize};
@@ -88,15 +90,26 @@ pub struct ProviderConfiguration {
     /// as the operator names it. drydock checks it against nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_host: Option<String>,
-    /// Server only: lets environments of this instance be made beyond their
-    /// machine's memory. Absent, a provision that does not fit is refused.
+    /// Server only: how far environments of this instance may be made beyond
+    /// their machine's memory. Absent, a provision that does not fit is refused.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub overcommit: bool,
+    pub overcommit: OvercommitSetting,
+    /// Server only: how the memory of the devices this instance lends is held.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub devices: DeviceSettings,
 }
 impl ProviderConfiguration {
     /// The configuration a host receives: without the server-only keys.
     pub fn for_host(&self) -> Self {
-        Self { credential: None, semantics: Default::default(), events: None, parent: None, ..self.clone() }
+        Self {
+            credential: None,
+            semantics: Default::default(),
+            events: None,
+            parent: None,
+            overcommit: Default::default(),
+            devices: Default::default(),
+            ..self.clone()
+        }
     }
 }
 /// An instance's parent, and where its endpoint is: on the parent's machine, or inside one of its environments.
@@ -383,6 +396,16 @@ pub struct ProviderDeclaration {
     /// The configured [`ProviderConfiguration::storage_host`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_host: Option<String>,
+    /// The devices it can lend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<OfferedDevice>,
+    /// Server only: how their memory is held, where it lends any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_choices: Option<DeviceChoices>,
+    /// Server only: how far environments may be made beyond the machine's
+    /// memory, where it declares `machine_memory`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overcommit: Option<OvercommitChoice>,
 }
 /// Which optional operations exist.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1189,6 +1212,13 @@ pub struct ProvisionRequest {
     /// Storage to mount, each already made, in the module's terms.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<Mount>,
+    /// The devices to lend it; it is given no other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceRequest>,
+    /// How far beyond the machine's memory it may be made: one the instance
+    /// allows; absent, its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overcommit: Option<Overcommit>,
     /// Who asks, as drydockd tells its hosts, for the module to record with
     /// the environment. drydockd takes it from the connection and refuses a
     /// client's request that states one.
@@ -1268,6 +1298,9 @@ pub struct Environment {
     /// inspect; absent where the module reads none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Resources>,
+    /// The devices it was given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<GivenDevice>,
 }
 /// What an engine reports of one environment's resources. Each is absent when
 /// the engine does not state it.
@@ -1676,7 +1709,8 @@ impl ResourceKind {
         match self {
             Self::Cpu => matches!(unit, "{vCPU}" | "{vCPU}.s"),
             Self::Memory | Self::Disk | Self::SnapshotStorage | Self::VolumeStorage => matches!(unit, "By" | "By.s"),
-            Self::Gpu => matches!(unit, "{GPU}" | "{GPU}.s"),
+            // A device's own memory is a row of its own, its class the device's name.
+            Self::Gpu => matches!(unit, "{GPU}" | "{GPU}.s" | "By" | "By.s"),
             Self::Environments => matches!(unit, "1" | "s"),
         }
     }

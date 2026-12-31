@@ -385,6 +385,7 @@ impl Provider for Reference {
             vendor: None,
             mounts: None,
             image_user: self.settings.image_user.clone(),
+            devices: vec![],
         };
         state.running_since.insert(s.id.clone(), chrono::Utc::now());
         state.environments.insert(s.id.clone(), s.clone());

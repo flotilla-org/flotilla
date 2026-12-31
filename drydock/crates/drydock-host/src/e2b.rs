@@ -498,6 +498,7 @@ impl E2b {
             timestamp: None,
             vendor: v.state.map(|state| VendorState { state: state.into(), reason, tags: v.metadata }),
             mounts: None,
+            devices: vec![],
         })
     }
     /// What a listed paused row's pause kept: held from an earlier detail
@@ -1147,6 +1148,8 @@ mod tests {
                 egress: EgressRequest::Open,
                 ssh_public_key: None,
                 mounts: vec![],
+                devices: vec![],
+                overcommit: None,
             };
             let Provisioned::Created(e) = e2b.provision(request, &key()).await.unwrap() else { panic!("not created") };
             assert_eq!(

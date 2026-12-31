@@ -574,6 +574,7 @@ impl DockerEngine {
             mounts: None,
             image_user: None,
             resources: None,
+            devices: vec![],
         }
     }
     /// The memory a container uses now; none when the engine does not say.

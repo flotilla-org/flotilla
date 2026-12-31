@@ -119,7 +119,7 @@ impl Daemon {
     }
     /// Sets aside the memory `request` asks for on the machine `provider`'s
     /// environments run on, or refuses it when that does not fit beside all
-    /// drydockd provisioned there and the instance does not overcommit. None where there is nothing to set aside:
+    /// drydockd provisioned there, as far as the instance overcommits. None where there is nothing to set aside:
     /// the instance has no machine of the user's own, its machine is an
     /// environment counted already (a carried one), or the environment the
     /// request names is there and has its memory.
@@ -135,8 +135,15 @@ impl Daemon {
         let mine = Name { provider: provider.to_owned(), holder: request.holder() };
         let turn = self.machines.turn(root);
         let _turn = turn.lock().await;
+        let allowed = self.config.providers[provider].overcommit.choice();
+        let overcommit = request.overcommit.unwrap_or(allowed.default);
+        if !allowed.allows(overcommit) {
+            return Err(
+                crate::launch::refused(format!("{provider} does not let a request overcommit its machine's memory that far")).into()
+            );
+        }
         // Set aside unweighed: the machine's other instances still count it.
-        if self.config.providers[provider].overcommit {
+        if overcommit == Overcommit::Unbounded {
             let memory = own.machine_memory(provider).await?;
             let bytes = if memory.whole { memory.limit_bytes } else { request.size.memory_bytes };
             return Ok(Some(self.machines.reserve(Provisioning { machine: root.to_owned(), name: mine, bytes })));
@@ -152,7 +159,7 @@ impl Daemon {
         });
         let (rows, memory, own_memory) =
             tokio::join!(futures::future::join_all(reads), own.machine_memory(machine), own.machine_memory(provider));
-        let (limit, whole) = (memory?.limit_bytes, own_memory?.whole);
+        let (limit, whole) = (overcommit.of(memory?.limit_bytes), own_memory?.whole);
 
         // One already being made for the same label ends as one environment.
         under_way.remove(&mine);

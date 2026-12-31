@@ -55,6 +55,8 @@ async fn provider_with(settings: serde_json::Value) -> (Runtime, String) {
         egress: EgressRequest::default(),
         ssh_public_key: None,
         mounts: vec![],
+        devices: vec![],
+        overcommit: None,
     };
     let environment = runtime.provision("a", &request).await.unwrap().into_inner();
     (runtime, environment.id)

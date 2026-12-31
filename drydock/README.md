@@ -328,8 +328,8 @@ machine, for any caller, through any instance:
   refuses the provision, saying which.
 - **CPU sizes are ceilings**, and may sum past the machine's CPUs.
 
-An instance may give that up. `overcommit = true` beside its `module` lets its
-environments' memory add up to more than the machine has:
+How far the asks may add up past the machine's memory is the instance's own
+choice, `overcommit` beside its `module`, read by drydockd alone:
 
 ```toml
 [providers.feta]
@@ -338,12 +338,17 @@ overcommit = true
 settings = { endpoint = "unix:///var/run/docker.sock", slice = "crews.slice" }
 ```
 
-It is a boolean, read by drydockd alone, and turns the refusal off for that
-instance only. What it hands out still counts for every other instance on the
-machine. Absent, or `false`, the refusal stands: nothing is inferred from a slice
-or any other setting. On an instance without `machine_memory` it changes nothing.
-What then keeps the crews from taking the machine down is the operator's, usually
-a systemd slice with a `MemoryMax`
+| `overcommit` | A provision is refused |
+|---|---|
+| `false`, or absent | when it does not fit |
+| a number of at least 1, such as `1.5` | when the asks would pass that many times the memory |
+| `true` | never for memory |
+| `{ default = false, most = 1.5 }` | as `default` says, or as the request's own `overcommit` does, which may go as far as `most` |
+
+It is the instance's only: what it hands out still counts for every other instance
+on the machine. The offer states it, as `overcommit`. On an instance without
+`machine_memory` it changes nothing. What then keeps the crews from taking the
+machine down is the operator's, usually a systemd slice with a `MemoryMax`
 ([Docker Engine's settings](docs/provider-credentials.md#docker-engine-docker_engine-rust-host)).
 
 The CPU and memory rows of these instances' quota state as `in_use` what the

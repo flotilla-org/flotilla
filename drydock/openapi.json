@@ -3923,6 +3923,105 @@
           }
         ]
       },
+      "DeviceChoices": {
+        "type": "object",
+        "description": "[`DeviceSettings`] as an instance's offer states them. One the instance\ndoes not set is absent.",
+        "properties": {
+          "hold": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HoldChoice"
+              }
+            ]
+          },
+          "overcommit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OvercommitChoice"
+              }
+            ]
+          }
+        }
+      },
+      "DeviceRequest": {
+        "type": "object",
+        "description": "A device an environment asks for.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "hold": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Hold",
+                "description": "One the instance allows; absent, its default."
+              }
+            ]
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How much of its memory; absent, the whole device.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "As the offer names it.",
+            "minLength": 1
+          },
+          "overcommit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Overcommit",
+                "description": "One the instance allows; absent, its default."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceSettings": {
+        "type": "object",
+        "description": "An instance's choices for the memory of the devices it lends.",
+        "properties": {
+          "hold": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HoldSetting"
+              }
+            ]
+          },
+          "overcommit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OvercommitSetting"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "Direction": {
         "type": "string",
         "description": "Which way an exposure's connections go.",
@@ -4209,6 +4308,13 @@
             ],
             "description": "Who it was made for. Absent when that is not known: it was made before\ndrydock recorded callers, or not by drydock, or where the vendor keeps\nno record of it.",
             "pattern": "^(local|tender-[A-Za-z0-9]+)$"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GivenDevice"
+            },
+            "description": "The devices it was given."
           },
           "egress": {
             "$ref": "#/components/schemas/Enforcement"
@@ -4761,6 +4867,32 @@
         "format": "binary",
         "description": "A file's raw bytes, as the files route takes them."
       },
+      "GivenDevice": {
+        "type": "object",
+        "description": "A device an environment was given.",
+        "required": [
+          "name",
+          "limited"
+        ],
+        "properties": {
+          "limited": {
+            "type": "boolean",
+            "description": "Whether the vessel saw a limit on its own use of the device. False\nuntil the vessel has looked."
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The amount it asked for; absent, the whole device.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "GoneCause": {
         "oneOf": [
           {
@@ -4981,6 +5113,47 @@
             ]
           }
         }
+      },
+      "Hold": {
+        "type": "string",
+        "description": "How the amount an environment asks for is held.",
+        "enum": [
+          "limit",
+          "count",
+          "none"
+        ]
+      },
+      "HoldChoice": {
+        "type": "object",
+        "description": "The holds an instance allows a request to ask for.",
+        "required": [
+          "default"
+        ],
+        "properties": {
+          "allow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hold"
+            },
+            "description": "What a request may name beside it."
+          },
+          "default": {
+            "$ref": "#/components/schemas/Hold",
+            "description": "What a request that names none gets."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HoldSetting": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Hold"
+          },
+          {
+            "$ref": "#/components/schemas/HoldChoice"
+          }
+        ],
+        "description": "A choice as an instance's configuration sets it: the one value every\nrequest gets, or a default and what a request may ask for instead."
       },
       "HostAddress": {
         "type": "string",
@@ -5717,6 +5890,35 @@
           "reconstruction"
         ]
       },
+      "OfferedDevice": {
+        "type": "object",
+        "description": "A device an instance can lend, as a request names it.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "limits": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether an amount can be made a hard limit here ([`Hold::Limit`]).\nAbsent while no vessel has looked."
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The memory environments can share. Absent while no vessel has read it,\nand where the device has none of its own.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Opaque, in the module's own terms."
+          }
+        }
+      },
       "Outward": {
         "type": "object",
         "description": "An outward exposure as it stands.",
@@ -5812,6 +6014,47 @@
             "$ref": "#/components/schemas/Guest"
           }
         }
+      },
+      "Overcommit": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "number",
+            "minimum": 1
+          }
+        ],
+        "description": "How far what environments ask for may add up past the total: `false`, not at all; `true`, without end; a number, to that many times the total."
+      },
+      "OvercommitChoice": {
+        "type": "object",
+        "description": "How far an instance allows a request to overcommit.",
+        "required": [
+          "default"
+        ],
+        "properties": {
+          "default": {
+            "$ref": "#/components/schemas/Overcommit",
+            "description": "What a request that names none gets."
+          },
+          "most": {
+            "$ref": "#/components/schemas/Overcommit",
+            "description": "The most a request may name, where that is more than the default."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OvercommitSetting": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Overcommit"
+          },
+          {
+            "$ref": "#/components/schemas/OvercommitChoice"
+          }
+        ],
+        "description": "See [`HoldSetting`]."
       },
       "OwnPublication": {
         "allOf": [
@@ -6362,6 +6605,10 @@
               }
             ]
           },
+          "devices": {
+            "$ref": "#/components/schemas/DeviceSettings",
+            "description": "Server only: how the memory of the devices this instance lends is held."
+          },
           "endpoint": {
             "oneOf": [
               {
@@ -6388,8 +6635,8 @@
             "type": "string"
           },
           "overcommit": {
-            "type": "boolean",
-            "description": "Server only: lets environments of this instance be made beyond their\nmachine's memory. Absent, a provision that does not fit is refused."
+            "$ref": "#/components/schemas/OvercommitSetting",
+            "description": "Server only: how far environments of this instance may be made beyond\ntheir machine's memory. Absent, a provision that does not fit is refused."
           },
           "ownership": {
             "$ref": "#/components/schemas/Ownership",
@@ -6443,6 +6690,24 @@
           "capabilities": {
             "$ref": "#/components/schemas/Capabilities"
           },
+          "device_choices": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceChoices",
+                "description": "Server only: how their memory is held, where it lends any."
+              }
+            ]
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfferedDevice"
+            },
+            "description": "The devices it can lend."
+          },
           "endpoint": {
             "oneOf": [
               {
@@ -6456,6 +6721,17 @@
           },
           "module": {
             "type": "string"
+          },
+          "overcommit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OvercommitChoice",
+                "description": "Server only: how far environments may be made beyond the machine's\nmemory, where it declares `machine_memory`."
+              }
+            ]
           },
           "parent": {
             "oneOf": [
@@ -6537,6 +6813,13 @@
             "description": "Who asks, as drydockd tells its hosts, for the module to record with\nthe environment. drydockd takes it from the connection and refuses a\nclient's request that states one.",
             "pattern": "^(local|tender-[A-Za-z0-9]+)$"
           },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceRequest"
+            },
+            "description": "The devices to lend it; it is given no other."
+          },
           "egress": {
             "$ref": "#/components/schemas/EgressRequest"
           },
@@ -6550,6 +6833,17 @@
               "$ref": "#/components/schemas/Mount"
             },
             "description": "Storage to mount, each already made, in the module's terms."
+          },
+          "overcommit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Overcommit",
+                "description": "How far beyond the machine's memory it may be made: one the instance\nallows; absent, its default."
+              }
+            ]
           },
           "prepared": {
             "$ref": "#/components/schemas/Prepared"
