@@ -163,10 +163,9 @@ impl Daemon {
         if row.devices.is_empty() || read || row.state != Observation::Running {
             return self.with_devices(provider, row);
         }
-        match tokio::time::timeout(carried::CONNECT, self.ask_devices(provider, &row)).await {
-            Ok(Ok(devices)) => self.learn(provider, &row, &devices),
-            Ok(Err(error)) => tracing::warn!(%provider, id = %row.id, %error, "a vessel did not say what it sees of its devices"),
-            Err(_) => tracing::warn!(%provider, id = %row.id, "a vessel did not say in time what it sees of its devices"),
+        match self.ask_devices(provider, &row).await {
+            Ok(devices) => self.learn(provider, &row, &devices),
+            Err(error) => tracing::warn!(%provider, id = %row.id, %error, "a vessel did not say what it sees of its devices"),
         }
         self.with_devices(provider, row)
     }
@@ -176,7 +175,10 @@ impl Daemon {
         let platform = vessel_platform(None, row, &declared).ok_or_else(|| refused("the vessel's platform is unknown"))?;
         let build = own.agent_build(&platform).await?;
         let agent = own.agent(provider, row, &platform, &build, carried::CONNECT).await?;
-        agent.devices().await.map_err(carried::agent_error)
+        // The connection's own bound ends once it is made, and a card that has failed can hang
+        // the driver's program, with the provision that waits for it.
+        let read = tokio::time::timeout(carried::CONNECT, agent.devices()).await;
+        read.map_err(|_| Error::Transport("the vessel's agent did not read its devices in time".into()))?.map_err(carried::agent_error)
     }
     /// What a vessel sees has none of the names it was given, so only a
     /// vessel with one device says which one it speaks of. The driver can

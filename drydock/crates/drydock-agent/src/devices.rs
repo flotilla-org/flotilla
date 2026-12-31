@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 /// One entry of the reply to `GET /devices`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Device {
-    /// Its address on the machine's PCI bus, as the driver writes it.
-    pub address: String,
     /// The memory programs can use: the total less what the driver reserves.
     /// In a limited vessel the driver may state the limit instead. Absent
     /// where the card has no memory of its own.
@@ -69,13 +67,12 @@ impl System {
 /// card's address, with the domain in four digits or eight.
 fn device(row: &str, limits: &str) -> Option<Device> {
     let mut fields = row.split(',').map(str::trim);
-    let address = fields.next().filter(|address| !address.is_empty())?.to_owned();
+    let address = fields.next().filter(|address| !address.is_empty())?;
     let mut mebibytes = || fields.next()?.parse::<u64>().ok();
     let (total, reserved) = (mebibytes(), mebibytes());
-    let short = address.strip_prefix("0000").unwrap_or(&address).to_ascii_lowercase();
+    let short = address.strip_prefix("0000").unwrap_or(address).to_ascii_lowercase();
     let limit = limits.lines().filter_map(|line| line.rsplit_once(' ')).find(|(region, _)| region.to_ascii_lowercase().contains(&short));
     Some(Device {
-        address,
         memory_bytes: total.map(|total| total.saturating_sub(reserved.unwrap_or(0)) << 20),
         limits: limit.is_some(),
         limited: limit.is_some_and(|(_, limit)| limit != "max"),
