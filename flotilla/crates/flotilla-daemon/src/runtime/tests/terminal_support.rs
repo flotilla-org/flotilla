@@ -55,6 +55,7 @@ impl TerminalPool for DeliveryProbePool {
             status: TerminalStatus::Running,
             working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
             screen_activity: Some(screen_activity),
+            draft_set_aside: false,
         }])
     }
 
@@ -251,6 +252,21 @@ impl TerminalPool for AttachableToolPool {
 pub(super) struct ControllerCleatRunner {
     pub(super) probe: Arc<DeliveryProbePool>,
     pub(super) recognizer_installed: AtomicBool,
+    /// What this cleat keeps of the session's cleared drafts; None for one that cannot.
+    pub(super) set_aside: Option<StdMutex<Vec<String>>>,
+    /// No submission is answered while set, as none reaches a daemon that has stopped.
+    pub(super) stopped_before_submission: AtomicBool,
+}
+
+impl ControllerCleatRunner {
+    pub(super) fn new(probe: Arc<DeliveryProbePool>) -> Self {
+        Self {
+            probe,
+            recognizer_installed: AtomicBool::new(false),
+            set_aside: Some(StdMutex::default()),
+            stopped_before_submission: AtomicBool::new(false),
+        }
+    }
 }
 
 #[async_trait]
@@ -284,7 +300,9 @@ impl CommandRunner for ControllerCleatRunner {
         use flotilla_provider_runtime::CommandOutput;
         let start = args
             .iter()
-            .position(|arg| matches!(*arg, "list" | "capture" | "inspect" | "recognizer" | "send" | "clear-composer"))
+            .position(|arg| {
+                matches!(*arg, "list" | "capture" | "inspect" | "recognizer" | "send" | "clear-composer" | "restore-composer" | "wait")
+            })
             .expect("cleat operation in controlled client envelope");
         let args = &args[start..];
         let quiet = !self.probe.recent_controller_input.load(Ordering::SeqCst);
@@ -292,7 +310,8 @@ impl CommandRunner for ControllerCleatRunner {
         let stdout = match args[0] {
             "list" => {
                 self.probe.observations.fetch_add(1, Ordering::SeqCst);
-                serde_json::json!([{"id":"agent","status":if self.probe.controller_attached.load(Ordering::SeqCst) {"Attached"} else {"Detached"}}]).to_string()
+                serde_json::json!([{"id":"agent","status":if self.probe.controller_attached.load(Ordering::SeqCst) {"Attached"} else {"Detached"},
+                    "draft_set_aside": self.set_aside.as_ref().is_some_and(|held| !held.lock().unwrap().is_empty())}]).to_string()
             }
             "capture" => self.probe.capture_screen("agent").await?.unwrap_or_default(),
             "inspect" => {
@@ -312,12 +331,32 @@ impl CommandRunner for ControllerCleatRunner {
             "clear-composer" => {
                 let draft = args.iter().find_map(|arg| arg.strip_prefix("--draft=")).expect("exact draft guard, including leading hyphens");
                 assert!(args.windows(2).any(|pair| pair == ["--controller-idle", "2m"]));
+                if args.contains(&"--set-aside") && self.set_aside.is_none() {
+                    let stderr = "error: unexpected argument '--set-aside' found\n".into();
+                    return Ok(CommandOutput { stdout: String::new(), stderr, exit_code: Some(2) });
+                }
                 if !quiet || self.probe.draft.lock().unwrap().as_deref() != Some(draft) {
                     return refusal("not-matched: composer changed before clear");
+                }
+                if args.contains(&"--set-aside") {
+                    self.set_aside.as_ref().expect("an option this cleat knows").lock().unwrap().push(draft.into());
                 }
                 *self.probe.draft.lock().unwrap() = None;
                 String::new()
             }
+            "restore-composer" => {
+                let mut held = self.set_aside.as_ref().expect("a command this cleat knows").lock().unwrap();
+                if !held.is_empty() {
+                    if !quiet || self.probe.draft.lock().unwrap().is_some() {
+                        return refusal("not-matched: composer holds a draft");
+                    }
+                    *self.probe.draft.lock().unwrap() = Some(std::mem::take(&mut *held).join("\n"));
+                }
+                String::new()
+            }
+            "wait" => String::new(),
+            // Asks only whether a turn was typed under the key: this cleat accepted none before.
+            "send" if args.contains(&"--paste") && args.contains(&"--key") => return refusal("not-matched: no such composer"),
             "send" if args.contains(&"--paste") => {
                 // A restored draft: pasted behind the controller fence, never submitted.
                 assert!(!args.contains(&"--submit"));
@@ -330,6 +369,9 @@ impl CommandRunner for ControllerCleatRunner {
             }
             "send" => {
                 self.probe.submission_attempts.fetch_add(1, Ordering::SeqCst);
+                if self.stopped_before_submission.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
                 if !quiet {
                     return refusal("controller-active: recent input (controller.cause=quiet-time)");
                 }

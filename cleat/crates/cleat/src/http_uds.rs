@@ -193,6 +193,19 @@ pub(crate) enum InputRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker_name: Option<String>,
     },
+    /// A guarded clear that keeps the draft with the session until it is
+    /// restored or the program ends. Its own kind, so an older daemon rejects
+    /// it rather than clearing without keeping.
+    SetDraftAside {
+        draft: String,
+        controller_idle_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker_name: Option<String>,
+    },
+    /// Type the set-aside drafts into the empty composer, without Enter.
+    RestoreDrafts {
+        controller_idle_ms: u64,
+    },
     AcknowledgeProgramStatus,
     Text {
         text: String,

@@ -288,6 +288,7 @@ const CHANGING: &[&[&str]] = &[
     &["send", "alpha", "text"],
     &["send", "alpha", "text", "--submit", "--key", "k"],
     &["clear-composer", "alpha", "--draft", "text", "--controller-idle", "1s"],
+    &["restore-composer", "alpha", "--controller-idle", "1s"],
     &["interrupt", "alpha"],
     &["escape", "alpha"],
     #[cfg(unix)]

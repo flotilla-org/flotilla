@@ -292,7 +292,7 @@ pub(super) async fn submit(
     message: &str,
     key: &str,
 ) -> Result<TerminalDeliveryOutcome, String> {
-    // An abandoned draft is set aside in memory and typed back after the turn.
+    // An abandoned draft is set aside and typed back after the turn.
     let submission = drafts.guarded_deliver(pool, session_id, message, key).await;
     match submission {
         // Logged at info, as a keyed repeat is (run 5 R5-3): whether the pool took the turn as new,
@@ -777,6 +777,9 @@ impl TerminalControllerRuntime {
         let now = flotilla_resources::clock::now();
         let listing = pools.of(&pool).await?;
         let Some(session) = listing.session(session_id) else { return Ok(None) };
+        if session.draft_set_aside {
+            self.state.composer_drafts.restore_set_aside(&*pool, session_id).await;
+        }
         let (observation, agent) = read_terminal_screen(&*pool, adapter.as_deref(), session, now).await;
         if let (Some(record), Some(activity)) = (launch.agent_session.as_deref(), agent.and_then(screen_activity)) {
             self.observe_agent_screen(launch, record, activity, now).await;

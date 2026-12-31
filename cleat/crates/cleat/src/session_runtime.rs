@@ -61,6 +61,9 @@ pub(crate) struct SessionRuntime {
     recorder: Option<SessionRecorder>,
     markers: HashMap<String, u64>,
     submitted_keys: crate::host::submission::SubmittedKeys,
+    /// Composer text cleared and not yet typed back, oldest first. It is a person's unsent
+    /// input: held only here and in a transfer, and never reported.
+    set_aside_drafts: Vec<String>,
     held_keys: crate::keyboard::HeldKeys,
     held_buttons: crate::mouse::HeldButtons,
     epoch: Instant,
@@ -97,6 +100,7 @@ pub(crate) struct TransferSource {
     pub replay_snapshot: crate::recording::ReplaySnapshot,
     pub markers: HashMap<String, u64>,
     pub submitted_keys: Vec<(String, u64)>,
+    pub set_aside_drafts: Vec<String>,
     pub recording_paused: bool,
     pub controller_input_history: crate::protocol::ControllerInputHistory,
     pub program_status: Vec<cleat_protocol::program_status::ProgramStatusRecord>,
@@ -115,6 +119,7 @@ pub(crate) struct AdoptedSession {
     pub replay_snapshot: crate::recording::ReplaySnapshot,
     pub markers: HashMap<String, u64>,
     pub submitted_keys: Vec<(String, u64)>,
+    pub set_aside_drafts: Vec<String>,
     pub recording_paused: bool,
     pub controller_input_history: crate::protocol::ControllerInputHistory,
     pub program_status: Vec<cleat_protocol::program_status::ProgramStatusRecord>,
@@ -222,6 +227,7 @@ impl SessionRuntime {
             recorder,
             markers: HashMap::new(),
             submitted_keys: Default::default(),
+            set_aside_drafts: Vec::new(),
             held_keys: Default::default(),
             held_buttons: Default::default(),
             epoch: Instant::now(),
@@ -293,6 +299,7 @@ impl SessionRuntime {
             recorder,
             markers: adopted.markers,
             submitted_keys: crate::host::submission::SubmittedKeys::from_entries(adopted.submitted_keys),
+            set_aside_drafts: adopted.set_aside_drafts,
             held_keys: Default::default(),
             held_buttons: Default::default(),
             epoch: Instant::now(),
@@ -360,6 +367,7 @@ impl SessionRuntime {
             },
             markers: self.markers.clone(),
             submitted_keys: self.submitted_keys.entries(),
+            set_aside_drafts: self.set_aside_drafts.clone(),
             recording_paused: self.recorder.as_ref().is_some_and(SessionRecorder::is_paused),
             controller_input_history: self.controller_input_history.clone(),
             program_status: self.vt_engine.program_status().unwrap_or_default(),
@@ -754,6 +762,7 @@ impl SessionRuntime {
             last_controller_input_at: None,
             controller_input_generation: 0,
             controller_fence: Default::default(),
+            draft_set_aside: !self.set_aside_drafts.is_empty(),
         }
     }
 
@@ -824,6 +833,22 @@ impl SessionRuntime {
 
     pub(crate) fn record_submitted_key(&mut self, key: String) {
         self.submitted_keys.record(key, unix_timestamp_millis(SystemTime::now()));
+    }
+
+    /// A clear repeated before the program redraws reads the same draft again, and is not another.
+    pub(crate) fn set_draft_aside(&mut self, draft: String) {
+        if !self.set_aside_drafts.contains(&draft) {
+            self.set_aside_drafts.push(draft);
+        }
+    }
+
+    /// The set-aside drafts as one text, oldest first.
+    pub(crate) fn set_aside_text(&self) -> Option<String> {
+        (!self.set_aside_drafts.is_empty()).then(|| self.set_aside_drafts.join("\n"))
+    }
+
+    pub(crate) fn drop_set_aside(&mut self) {
+        self.set_aside_drafts.clear();
     }
 
     pub(crate) fn resolve_marker(&self, name: &str) -> Option<u64> {
@@ -927,6 +952,7 @@ impl SessionRuntime {
 
     pub(crate) fn program_ended(&mut self) {
         self.vt_engine.program_ended();
+        self.drop_set_aside();
         if let Some(engine) = &mut self.recognizer {
             engine.stop_confirmations();
         }
