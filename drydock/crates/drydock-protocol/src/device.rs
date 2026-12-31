@@ -178,6 +178,11 @@ pub enum HoldSetting {
     Only(Hold),
     Choice(HoldChoice),
 }
+impl Default for HoldSetting {
+    fn default() -> Self {
+        Self::Only(Hold::Count)
+    }
+}
 impl HoldSetting {
     pub fn choice(&self) -> HoldChoice {
         match self {
@@ -206,7 +211,8 @@ impl OvercommitSetting {
         }
     }
 }
-/// An instance's choices for the memory of the devices it lends.
+/// An instance's choices for the memory of the devices it lends. Absent, an
+/// amount is held by `count`, and amounts are not overcommitted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceSettings {
@@ -215,8 +221,8 @@ pub struct DeviceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overcommit: Option<OvercommitSetting>,
 }
-/// [`DeviceSettings`] as an instance's offer states them. One the instance
-/// does not set is absent.
+/// The choices in force on an instance, set or default, as its offer states
+/// them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DeviceChoices {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +232,9 @@ pub struct DeviceChoices {
 }
 impl DeviceSettings {
     pub fn choices(&self) -> DeviceChoices {
-        DeviceChoices { hold: self.hold.as_ref().map(HoldSetting::choice), overcommit: self.overcommit.map(OvercommitSetting::choice) }
+        DeviceChoices {
+            hold: Some(self.hold.clone().unwrap_or_default().choice()),
+            overcommit: Some(self.overcommit.unwrap_or_default().choice()),
+        }
     }
 }

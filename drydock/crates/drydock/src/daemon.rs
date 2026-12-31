@@ -597,7 +597,7 @@ impl Daemon {
         self.state_devices(declaration);
         let configured = self.config.providers.get(&declaration.provider);
         let lends = !declaration.devices.is_empty();
-        declaration.device_choices = lends.then(|| configured.map(|c| c.devices.choices()).unwrap_or_default());
+        declaration.device_choices = lends.then(|| configured.map(|c| c.devices.clone()).unwrap_or_default().choices());
         declaration.overcommit = configured.filter(|_| declaration.capabilities.machine_memory).map(|c| c.overcommit.choice());
     }
     /// Adds the time drydockd's own long steps around an operation may take to
