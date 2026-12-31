@@ -9,6 +9,7 @@ license = "Apache-2.0 OR MIT"
 chrono = {workspace = true, features = ["clock", "serde"]}
 conversation-events = {workspace = true}
 flotilla-agent-connector = {workspace = true}
+rigging-alloc = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true, features = ["raw_value"]}
 

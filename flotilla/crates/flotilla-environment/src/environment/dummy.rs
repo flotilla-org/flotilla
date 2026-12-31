@@ -1108,6 +1108,28 @@ impl super::VesselAgent for DummyVesselAgent {
         );
         Ok(Some(entries))
     }
+    /// The tree keeps no times: a directory's is made of the names in it.
+    async fn entry(&self, path: &Path) -> Result<Option<super::DirEntry>, VesselError> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        self.state.reach()?;
+        if let Some(content) = self.runner.files().get(path) {
+            return Ok(Some(super::DirEntry { name, kind: super::EntryKind::File, size: content.len() as u64, modified_ns: 0 }));
+        }
+        let Some(entries) = self.list_dir(path).await? else { return Ok(None) };
+        let mut names = entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>();
+        names.sort();
+        let mut hasher = DefaultHasher::new();
+        names.hash(&mut hasher);
+        Ok(Some(super::DirEntry { name, kind: super::EntryKind::Directory, size: 0, modified_ns: hasher.finish().into() }))
+    }
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> Result<Vec<u8>, VesselError> {
+        self.state.reach()?;
+        let files = self.runner.files();
+        let content = files.get(path).ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?.as_bytes();
+        let from = usize::try_from(start).unwrap_or(usize::MAX).min(content.len());
+        Ok(content[from..from.saturating_add(len).min(content.len())].to_vec())
+    }
     /// The file's bytes from `start`, then each append as the tree changes; it ends once the
     /// path holds no file, or one that does not begin with what was sent.
     #[cfg(unix)]

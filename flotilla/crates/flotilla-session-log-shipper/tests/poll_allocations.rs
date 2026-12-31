@@ -1,17 +1,20 @@
-//! What finding a transcript allocates, and looking at it again. Its own target, because it installs a
+//! What finding a transcript allocates and looking at it again, and what following one holds. Its own target, because it installs a
 //! process-wide counting allocator.
 
 use std::{
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use flotilla_agent_connector::{identify, LogRole, SessionLogs, ThreadId};
 use flotilla_connector_claude_code::ClaudeCode;
 use flotilla_connector_codex::Codex;
-use flotilla_session_log_shipper::{ByteSource, Follow, Followed, Listed, ListedKind, SourceFile, VesselFiles};
+use flotilla_environment::environment::{host_direct::HostVesselAgent, VesselAgent};
+use flotilla_provider_runtime::ProcessCommandRunner;
+use flotilla_session_log_shipper::{ByteSource, Followed, Listed, ListedKind, VesselFiles, VesselTranscript};
 use futures::StreamExt;
 use rigging_alloc::{counted, held, Counts};
 
@@ -38,6 +41,16 @@ impl VesselFiles for Home {
         Ok((!listed.is_empty()).then_some(listed))
     }
 
+    async fn entry(&self, path: &Path) -> io::Result<Option<Listed>> {
+        let name = path.file_name().expect("a name").to_string_lossy().into_owned();
+        let kind = if self.0.iter().any(|file| Path::new("/home").join(file) == path) { ListedKind::File } else { ListedKind::Directory };
+        Ok(Some(Listed { name, kind, size: 1, modified_ns: 0 }))
+    }
+
+    async fn read_range(&self, _path: &Path, _offset: u64, _len: usize) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     async fn follow(&self, _path: &Path, _offset: u64) -> io::Result<Followed> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -47,89 +60,54 @@ impl VesselFiles for Home {
     }
 }
 
-/// One file of `len` bytes, sent in pieces of 64 KiB, and never ended.
-struct Sent {
-    len: usize,
+/// The bytes this process holds.
+fn holds() -> i64 {
+    held::report().total.expect("counted")
 }
 
-#[async_trait]
-impl VesselFiles for Sent {
-    async fn list(&self, _path: &Path) -> io::Result<Option<Vec<Listed>>> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    async fn follow(&self, _path: &Path, offset: u64) -> io::Result<Followed> {
-        const PIECE: usize = 64 * 1024;
-        let len = self.len;
-        let pieces = (offset as usize..len).step_by(PIECE).map(move |at| (at, PIECE.min(len - at)));
-        let sent = pieces.map(|(at, len)| Ok((at..at + len).map(byte).collect()));
-        Ok(futures::stream::iter(sent).chain(futures::stream::pending()).boxed())
-    }
-
-    async fn read(&self, _path: &Path, _limit: u64) -> io::Result<Option<Vec<u8>>> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-}
-
-/// The byte at `at` of a [`Sent`] file.
-fn byte(at: usize) -> u8 {
-    (at % 251) as u8
-}
-
-/// What `flotilla memory` says followed logs hold.
-fn said() -> i64 {
-    held::report().parts.iter().find(|part| part.name == "session log bytes to ship").map_or(0, |part| part.bytes)
-}
-
-// Behaviour: a followed log whose bytes are shipped holds none of them, one with an unfinished last
-// line holds about that line, and `flotilla memory` says so. Every read has the file's own bytes.
-#[test]
-fn a_caught_up_log_holds_no_bytes() {
-    const CHUNK: usize = 256 * 1024;
-    const LEFT: usize = 100;
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-    let len = 5 * CHUNK + 1_000;
-    let file = SourceFile { path: "log".into(), len: len as u64 };
-    let follow = Follow::new(Arc::new(Sent { len }), "/home", Codex.latest().files(), ThreadId::new(THREAD).expect("a thread"));
-    let read = |at: usize, want: usize| runtime.block_on(follow.read(&file, at as u64, want)).expect("the file's bytes");
-    let release = |at: usize| runtime.block_on(follow.release(&file, at as u64));
-    let (_, before) = held::grown(|| {
-        drop(read(0, 1));
-        release(1);
-    });
-    println!("with one piece begun: {before} bytes");
-    let ((), grown) = held::grown(|| {
-        let mut at = 1;
-        while at < len - LEFT {
-            // A chunk ends at its last finished line, short of what was read.
-            let bytes = read(at, CHUNK);
-            assert!(bytes.iter().enumerate().all(|(n, held)| *held == byte(at + n)), "from {at}");
-            at = (at + bytes.len() - LEFT).max(at + 1);
-            release(at);
+// Behaviour: a file followed on this host is followed whole when megabytes are added after a quiet
+// time, and while it waits, before and after, the follow holds next to nothing.
+#[tokio::test]
+async fn a_followed_file_that_waits_holds_next_to_nothing() {
+    const GROWTH: usize = 5_000_000;
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("log");
+    let bytes = (0..GROWTH).map(|at| (at % 251) as u8).collect::<Vec<_>>();
+    std::fs::write(&path, &bytes[..1_000]).expect("written");
+    let agent = HostVesselAgent::new(Arc::new(ProcessCommandRunner));
+    let before = holds();
+    let mut follow = agent.follow_file(&path, 0).await.expect("followed");
+    let mut at = 0;
+    for end in [1_000, GROWTH] {
+        std::fs::OpenOptions::new().append(true).open(&path).expect("opened").write_all(&bytes[at.max(1_000)..end]).expect("written");
+        while at < end {
+            let more = follow.next().await.expect("still followed").expect("read");
+            assert!(more == bytes[at..at + more.len()], "from {at}");
+            at += more.len();
         }
-        assert_eq!(at, len - LEFT);
-    });
-    let unfinished = before + grown;
-    println!("caught up but for {LEFT} bytes: {unfinished} bytes held, {} said", said());
-    assert!((LEFT as i64..4_096).contains(&unfinished), "{unfinished}");
-    assert!((LEFT as i64..4_096).contains(&said()), "{}", said());
-    let ((), grown) = held::grown(|| release(len));
-    println!("caught up: {} bytes held, {} said", unfinished + grown, said());
-    assert!(unfinished + grown < 1_024, "{}", unfinished + grown);
-    assert_eq!(said(), 0);
+        let waited = tokio::time::timeout(Duration::from_millis(250), follow.next()).await;
+        assert!(waited.is_err(), "nothing more to read");
+        let held = holds() - before;
+        println!("caught up at {at}: {held} bytes held");
+        assert!(held < 32 * 1024, "{held}");
+    }
 }
 
 /// What one look at the thread's transcript allocates, the listing it is given included: the first,
-/// and one after it.
+/// and one once its directory has stood unchanged.
 fn looks(harness: &str, logs: &dyn SessionLogs, paths: Vec<String>) -> (Counts, Counts) {
     let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
-    let follow = Follow::new(Arc::new(Home(paths)), "/home", logs.latest().files(), ThreadId::new(THREAD).expect("a thread"));
+    let transcript = VesselTranscript::new(Arc::new(Home(paths)), "/home", logs.latest().files(), ThreadId::new(THREAD).expect("a thread"));
     let look = || {
-        let (file, made) = counted(|| runtime.block_on(follow.transcript()));
+        let (file, made) = counted(|| runtime.block_on(transcript.transcript()));
         assert!(file.expect("a listed home").is_some());
         made
     };
-    let (first, further) = (look(), look());
+    let first = look();
+    look();
+    std::thread::sleep(Duration::from_millis(120));
+    look();
+    let further = look();
     println!("{harness}: the first look {first:?}, a further one {further:?}");
     (first, further)
 }

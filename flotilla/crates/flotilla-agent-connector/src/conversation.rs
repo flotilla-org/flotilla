@@ -34,6 +34,8 @@ pub trait Translate: Send {
     fn flush(&mut self) -> Vec<Event>;
     /// The end of the conversation, whose transcript is `len` bytes: what it left open is closed.
     fn end(&mut self, len: u64) -> Vec<Event>;
+    /// How many bytes the reading holds between lines, itself included.
+    fn held(&self) -> usize;
 }
 
 /// The most of a call's output that is shown, in bytes.

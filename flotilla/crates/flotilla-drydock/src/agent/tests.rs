@@ -1128,8 +1128,9 @@ async fn file_operations_publish_atomically_without_guest_processes(agent: Arc<d
     assert!(observer.processes().await.unwrap().is_empty(), "file operations must not run guest processes");
 }
 
-// The runner lists a directory and follows a file through the agent: the file from an offset, then
-// each append, until the path names another file; a directory that is not there lists as none.
+// The runner lists a directory, reads part of a file and follows it through the agent: the file from an
+// offset, then each append, until the path names another file; a directory that is not there lists as
+// none. An entry asked after alone is as the listing has it, and a directory's time tells of a new name.
 over_each_transport!(a_file_is_listed_and_followed_through_the_agent);
 async fn a_file_is_listed_and_followed_through_the_agent(agent: Arc<dyn TestAgent>) {
     use flotilla_environment::environment::EntryKind;
@@ -1150,6 +1151,21 @@ async fn a_file_is_listed_and_followed_through_the_agent(agent: Arc<dyn TestAgen
     assert_eq!(listed[0].size, 13);
     assert!(listed[0].modified_ns > 0);
     assert_eq!(VesselAgent::list_dir(&runner, &guest.path().join("absent")).await.unwrap(), None);
+
+    for entry in &listed {
+        assert_eq!(VesselAgent::entry(&runner, &guest.path().join(&entry.name)).await.unwrap().as_ref(), Some(entry));
+    }
+    assert_eq!(VesselAgent::entry(&runner, &guest.path().join("absent")).await.unwrap(), None);
+    let nested = guest.path().join("nested");
+    let before = VesselAgent::entry(&runner, &nested).await.unwrap().unwrap().modified_ns;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    std::fs::write(nested.join("new"), b"").unwrap();
+    assert!(VesselAgent::entry(&runner, &nested).await.unwrap().unwrap().modified_ns > before);
+
+    for (start, len, part) in [(0, 5, &b"first"[..]), (6, 6, b"second"), (6, 100, b"second\n"), (3, 0, b"")] {
+        assert_eq!(VesselAgent::read_range(&runner, &log, start, len).await.unwrap(), part, "{len} from {start}");
+    }
+    assert!(VesselAgent::read_range(&runner, &guest.path().join("absent"), 0, 1).await.is_err());
 
     assert_eq!(VesselAgent::follows_files(&runner), Ok(true));
     let mut follow = VesselAgent::follow_file(&runner, &log, 6).await.unwrap();

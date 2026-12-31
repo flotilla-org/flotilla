@@ -595,7 +595,7 @@ async fn a_message_taken_up_by_a_launch_that_ended_while_no_daemon_ran_is_not_ty
 // Delivery learns of the launch's end only once its vessel, and the transcript in it, are gone.
 #[tokio::test(start_paused = true)]
 async fn a_message_taken_up_as_its_vessel_went_is_received_from_the_shipped_log() {
-    use flotilla_session_log_shipper::{spawn, Follow, Settings, Stream};
+    use flotilla_session_log_shipper::{spawn, Settings, Stream, VesselTranscript};
 
     let mut crew = Playback::of("absorbed_mid_turn").await;
     let store: Arc<dyn object_store::ObjectStore> = Arc::new(object_store::memory::InMemory::new());
@@ -612,7 +612,7 @@ async fn a_message_taken_up_as_its_vessel_went_is_received_from_the_shipped_log(
     let files = Arc::new(AgentFiles(Arc::new(flotilla_environment::environment::host_direct::HostVesselAgent::new(Arc::new(
         ProcessCommandRunner,
     )))));
-    let follow = Follow::new(files, crew.home.path(), log.files(), thread.clone());
+    let follow = VesselTranscript::new(files, crew.home.path(), log.files(), thread.clone());
     let key = flotilla_agent_connector::StreamKey::new("claude-code", thread).expect("a stream key");
     let stream = Stream::open(store, key, &crew.crew.launch, 1 << 16).await.expect("open the stream");
     spawn(stream, Arc::new(follow), Settings::default()).close().await.expect("ship the log");
@@ -1281,6 +1281,12 @@ impl VesselAgent for TestAgent {
             tokio::time::sleep(SLOW_LOOK).await;
         }
         self.inner.list_dir(path).await
+    }
+    async fn entry(&self, path: &Path) -> Result<Option<DirEntry>, VesselError> {
+        self.inner.entry(path).await
+    }
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> Result<Vec<u8>, VesselError> {
+        self.inner.read_range(path, start, len).await
     }
     async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
         self.inner.follow_file(path, start).await

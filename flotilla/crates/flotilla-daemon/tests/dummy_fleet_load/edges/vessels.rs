@@ -471,6 +471,20 @@ impl VesselAgent for Agent {
         }
     }
 
+    async fn entry(&self, path: &Path) -> Result<Option<DirEntry>, VesselError> {
+        match self.vessel.transcript(path, &self.dummy) {
+            Some(path) => self.vessel.files.entry(&path).await,
+            None => self.dummy.entry(path).await,
+        }
+    }
+
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> Result<Vec<u8>, VesselError> {
+        match self.vessel.transcript(path, &self.dummy) {
+            Some(path) => self.vessel.files.read_range(&path, start, len).await,
+            None => self.dummy.read_range(path, start, len).await,
+        }
+    }
+
     async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
         match self.vessel.transcript(path, &self.dummy) {
             Some(path) => self.vessel.files.follow_file(&path, start).await,

@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use async_trait::async_trait;
@@ -29,9 +29,10 @@ use flotilla_core::{
 use flotilla_engine_store::{follow::Followed as Change, watch::EngineWatch};
 use flotilla_resources::{crew_sessions, feeder_records::FeederRecord, outside_session};
 use flotilla_schema::{reads::carry, Kind};
-use flotilla_session_log_shipper::{ByteSource, Follow, Followed, Shipped, SourceFile, VesselFiles};
+use flotilla_session_log_shipper::{ByteSource, Followed, Shipped, SourceFile, VesselFiles, VesselTranscript};
 use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
 use futures::{future::pending, stream, stream::BoxStream, Stream, StreamExt};
+use rigging_alloc::held::{Claim, Figure};
 use tokio::task::spawn_blocking;
 use tracing::info;
 
@@ -50,6 +51,9 @@ const FIRST_READ: u64 = 256 * 1024;
 /// Past this much read, an opening makes do with the items it has, and a stream further behind
 /// opens anew rather than going on.
 const READ_ENOUGH: u64 = 8 * 1024 * 1024;
+
+/// How much room for an unfinished line a followed conversation keeps between lines.
+const LINE_KEPT: usize = 4 * 1024;
 
 /// The number an event had at its crew's server, and what it is passed on as.
 type Passed = Result<(u64, Vec<Event>), String>;
@@ -93,7 +97,7 @@ struct Fed {
 
 /// Where a crew's transcript is followed in its vessel.
 struct Live {
-    source: Follow,
+    source: VesselTranscript,
     files: Arc<dyn VesselFiles>,
     home: PathBuf,
 }
@@ -192,7 +196,7 @@ impl Reader {
         let launch = CrewLaunch::as_latest(launch).map_err(|why| unread(format!("{}: {why}", seat.name)))?;
         let source = transcript_source(&state, &launch).await.map_err(unread)?;
         let source = source.ok_or_else(|| Unserved::Unreadable(format!("{} runs where its conversation cannot be read.", seat.crew)))?;
-        let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), seat.thread.clone());
+        let follow = VesselTranscript::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), seat.thread.clone());
         Ok(Live { source: follow, files: source.files, home: source.home })
     }
 
@@ -433,7 +437,7 @@ impl Conversations for Reader {
             file,
             watch,
             follow: Some(follow),
-            lines: Lines { at: opened.end, held: Vec::new(), reading: opened.reading },
+            lines: Lines::new(opened.end, opened.reading),
         };
         Ok(Watched { hello, more_at: None, events: opening.chain(following.events()).boxed() })
     }
@@ -711,9 +715,17 @@ struct Lines {
     at: u64,
     held: Vec<u8>,
     reading: Box<dyn Translate>,
+    /// What a watched conversation holds between lines, in `flotilla memory`.
+    claim: Claim,
 }
 
 impl Lines {
+    fn new(at: u64, reading: Box<dyn Translate>) -> Self {
+        static WATCHED: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("watched conversations"));
+        let claim = WATCHED.claim(size_of::<Following>() + reading.held(), 1);
+        Self { at, held: Vec::new(), reading, claim }
+    }
+
     /// The events of the lines `bytes` finish.
     fn take(&mut self, bytes: &[u8]) -> Vec<Event> {
         let mut events = Vec::new();
@@ -725,6 +737,9 @@ impl Lines {
                 self.held.clear();
             }
         }
+        // One long line, or many bytes at once, leave no more behind than the lines after them need.
+        self.held.shrink_to(LINE_KEPT);
+        self.claim.set(size_of::<Following>() + self.held.capacity() + self.reading.held());
         events
     }
 }

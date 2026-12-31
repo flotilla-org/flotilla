@@ -4,13 +4,13 @@
 //! the path names another file or nothing, or the file shrinks below what was sent.
 
 use std::{
+    fs::{File, Metadata},
     io,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    os::unix::fs::{FileExt, MetadataExt},
+    path::Path,
+    sync::Arc,
     time::Duration,
 };
-
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::{DirEntry, EntryKind, FileFollow};
 
@@ -42,40 +42,54 @@ fn listed(path: &Path) -> io::Result<Option<Vec<DirEntry>>> {
         let item = item?;
         // An entry removed while listing is simply not listed.
         let Ok(metadata) = std::fs::symlink_metadata(item.path()) else { continue };
-        let file_type = metadata.file_type();
-        let kind = if file_type.is_symlink() {
-            EntryKind::Symlink
-        } else if file_type.is_dir() {
-            EntryKind::Directory
-        } else if file_type.is_file() {
-            EntryKind::File
-        } else {
-            EntryKind::Other
-        };
-        entries.push(DirEntry {
-            name: item.file_name().to_string_lossy().into_owned(),
-            kind,
-            size: metadata.len(),
-            modified_ns: i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec()),
-        });
+        entries.push(described(item.file_name().to_string_lossy().into_owned(), &metadata));
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Some(entries))
 }
 
+fn described(name: String, metadata: &Metadata) -> DirEntry {
+    let file_type = metadata.file_type();
+    let kind = if file_type.is_symlink() {
+        EntryKind::Symlink
+    } else if file_type.is_dir() {
+        EntryKind::Directory
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    };
+    let modified_ns = i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec());
+    DirEntry { name, kind, size: metadata.len(), modified_ns }
+}
+
+/// What is at `path`, never following a final symbolic link, or `None` when nothing is.
+pub(super) async fn entry(path: &Path) -> io::Result<Option<DirEntry>> {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => Ok(Some(described(name, &metadata))),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Follow the regular file at `path` from `start`, at most its length.
 pub(super) async fn follow_file(path: &Path, start: u64) -> Result<FileFollow, String> {
     let failed = |error: io::Error| format!("follow {}: {error}", path.display());
-    let mut file = tokio::fs::File::open(path).await.map_err(failed)?;
-    let opened = file.metadata().await.map_err(failed)?;
+    let opening = path.to_owned();
+    let opened = tokio::task::spawn_blocking(move || {
+        let file = File::open(opening)?;
+        let metadata = file.metadata()?;
+        Ok((file, metadata))
+    });
+    let (file, opened) = opened.await.map_err(io::Error::other).flatten().map_err(failed)?;
     if !opened.is_file() {
         return Err(format!("follow {}: not a regular file", path.display()));
     }
     if start > opened.len() {
         return Err(format!("follow {}: {start} is past its end at {}", path.display(), opened.len()));
     }
-    file.seek(io::SeekFrom::Start(start)).await.map_err(failed)?;
-    let followed = Followed { file, identity: (opened.dev(), opened.ino()), path: path.to_owned(), sent: start };
+    let followed = Followed { file: Arc::new(file), identity: (opened.dev(), opened.ino()), path: path.into(), sent: start };
     Ok(Box::pin(futures::stream::unfold(Some(followed), |followed| async move {
         let mut followed = followed?;
         match followed.next().await {
@@ -87,31 +101,79 @@ pub(super) async fn follow_file(path: &Path, start: u64) -> Result<FileFollow, S
 }
 
 struct Followed {
-    file: tokio::fs::File,
+    file: Arc<File>,
     /// The file's device and inode when it was opened: its path naming another is its end.
     identity: (u64, u64),
-    path: PathBuf,
+    path: Arc<Path>,
     sent: u64,
 }
 
+/// What one look at a followed file finds.
+enum Look {
+    Appended(Vec<u8>),
+    /// Nothing more yet.
+    CaughtUp,
+    Ended,
+}
+
 impl Followed {
-    /// The next bytes appended, once there are any; none once the file has ended.
+    /// The next bytes appended, once there are any; none once the file has ended. A buffer is made
+    /// only for bytes that are there, and of their size, so a follow that waits holds none.
     async fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
-        let mut buffer = vec![0; FOLLOW_CHUNK];
         loop {
-            // Looked at before reading, so bytes written before a replacement or truncation are
-            // still sent.
-            let same = tokio::fs::metadata(&self.path).await.is_ok_and(|now| (now.dev(), now.ino()) == self.identity);
-            let shrunk = !self.file.metadata().await.is_ok_and(|now| now.len() >= self.sent);
-            match self.file.read(&mut buffer).await? {
-                0 if !same || shrunk => return Ok(None),
-                0 => tokio::time::sleep(FOLLOW_POLL).await,
-                read => {
-                    self.sent += read as u64;
-                    buffer.truncate(read);
-                    return Ok(Some(buffer));
+            let (file, path, identity, sent) = (Arc::clone(&self.file), Arc::clone(&self.path), self.identity, self.sent);
+            let look = tokio::task::spawn_blocking(move || look(&file, &path, identity, sent)).await.map_err(io::Error::other)??;
+            match look {
+                Look::Appended(bytes) => {
+                    self.sent += bytes.len() as u64;
+                    return Ok(Some(bytes));
                 }
+                Look::CaughtUp => tokio::time::sleep(FOLLOW_POLL).await,
+                Look::Ended => return Ok(None),
             }
         }
     }
+}
+
+fn look(file: &File, path: &Path, identity: (u64, u64), sent: u64) -> io::Result<Look> {
+    // Looked at before the length, so bytes written before a replacement are still sent.
+    let same = std::fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == identity);
+    let Ok(len) = file.metadata().map(|now| now.len()) else { return Ok(Look::Ended) };
+    if len <= sent {
+        return Ok(if same && len == sent { Look::CaughtUp } else { Look::Ended });
+    }
+    let bytes = read_at(file, sent, usize::try_from(len - sent).unwrap_or(usize::MAX).min(FOLLOW_CHUNK))?;
+    // None where the file was cut short since, which the next look finds.
+    Ok(if bytes.is_empty() { Look::CaughtUp } else { Look::Appended(bytes) })
+}
+
+/// Up to `len` bytes of `file` from `start`, fewer only where it ends.
+fn read_at(file: &File, start: u64, len: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; len];
+    let mut read = 0;
+    while read < len {
+        match file.read_at(&mut bytes[read..], start + read as u64) {
+            Ok(0) => break,
+            Ok(more) => read += more,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    bytes.truncate(read);
+    bytes.shrink_to_fit();
+    Ok(bytes)
+}
+
+/// Up to `len` bytes of the regular file at `path` from `start`, fewer only where it ends.
+pub(super) async fn read_range(path: &Path, start: u64, len: usize) -> Result<Vec<u8>, String> {
+    let opened = path.to_owned();
+    let read = tokio::task::spawn_blocking(move || {
+        let file = File::open(opened)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        read_at(&file, start, usize::try_from(metadata.len().saturating_sub(start)).unwrap_or(usize::MAX).min(len))
+    });
+    read.await.map_err(io::Error::other).flatten().map_err(|error| format!("read {}: {error}", path.display()))
 }
