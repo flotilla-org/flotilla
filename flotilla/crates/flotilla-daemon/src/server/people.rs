@@ -24,8 +24,9 @@ pub(super) struct OtherHome {
 }
 
 enum Failed {
-    /// The home runs an earlier build: asking again helps only once another answers.
-    OlderBuild(String),
+    /// Asking again helps only once something changes: the home runs an earlier build, or this one's
+    /// own records can't be read.
+    UntilChange(String),
     Again(String),
 }
 
@@ -43,7 +44,7 @@ pub(super) async fn keep_same(people: Arc<People>, other: OtherHome, anew: Arc<N
                 failures = 0;
                 None
             }
-            Some(Failed::OlderBuild(reason)) => {
+            Some(Failed::UntilChange(reason)) => {
                 debug!(home = %other.home, %reason, "the fleet's people are not compared with a home's");
                 None
             }
@@ -78,11 +79,11 @@ impl OtherHome {
     /// Gives the home what it lacks and takes what this one does. `theirs` is what it was last known
     /// to have.
     async fn compare(&self, people: &Arc<People>, theirs: &mut Option<Have>) -> Result<(), Failed> {
-        let lacked = |theirs: &Have| people.lacked_by(theirs).map_err(Failed::Again);
+        let lacked = |theirs: &Have| people.lacked_by(theirs).map_err(Failed::UntilChange);
         let mut changes = theirs.as_ref().map(lacked).transpose()?.unwrap_or_default();
         // Once to hear what it has, and once more to give it what that shows it lacks.
         for _ in 0..2 {
-            let have = people.have().map_err(Failed::Again)?;
+            let have = people.have().map_err(Failed::UntilChange)?;
             let answer = self.ask(&Exchange { have, changes, everything: false }).await?;
             for refused in &answer.not_kept {
                 warn!(home = %self.home, change = %refused.id, why = %refused.why, "a home did not keep a change to the fleet's people");
@@ -116,7 +117,8 @@ impl OtherHome {
         };
         let answered = tokio::time::timeout(IO_DEADLINE, asked).await.map_err(|_| again(&"it did not answer"))??;
         // Refused is asked again too: a home that can't tell who calls just then refuses so.
-        answered
-            .map_err(|unanswered| if unanswered.is_older_build() { Failed::OlderBuild(unanswered.to_string()) } else { again(&unanswered) })
+        answered.map_err(
+            |unanswered| if unanswered.is_older_build() { Failed::UntilChange(unanswered.to_string()) } else { again(&unanswered) },
+        )
     }
 }
