@@ -625,7 +625,7 @@ impl SkillBundle {
     /// generation declares no usable skill supply.
     async fn prepare(&self) -> Result<(), String> {
         let source = self.path()?.to_path_buf();
-        tokio::task::spawn_blocking(move || inspect_skill_sources(&source))
+        tokio::task::spawn_blocking(flotilla_store::load_metrics::carry(move || inspect_skill_sources(&source)))
             .await
             .map_err(|error| format!("inspect generation-pinned skill bundle task failed: {error}"))?
             .map(drop)

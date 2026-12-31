@@ -7,6 +7,8 @@
 //! remote host's processes and filesystem behind `SshCommandRunner`, so every
 //! file the launch writes on the host is observable.
 
+use std::borrow::Cow;
+
 use super::*;
 use flotilla_resources::convoy_reads;
 
@@ -163,7 +165,14 @@ impl CommandRunner for FakeHost {
         }
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], _cwd: &Path, _label: &ChannelLabel, _input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        _cwd: &Path,
+        _label: &ChannelLabel,
+        _input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         panic!("credential preparation cannot send model turns: {cmd} {args:?}")
     }
 
@@ -852,7 +861,14 @@ impl CommandRunner for LoopbackSshHost {
         ProcessCommandRunner.run_output("env", &sshd.iter().map(String::as_str).collect::<Vec<_>>(), &self.home, label).await
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], _cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        _cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         assert_eq!(cmd, "ssh");
         let sshd = self.sshd_args(args);
         ProcessCommandRunner.run_with_input("env", &sshd.iter().map(String::as_str).collect::<Vec<_>>(), &self.home, label, input).await

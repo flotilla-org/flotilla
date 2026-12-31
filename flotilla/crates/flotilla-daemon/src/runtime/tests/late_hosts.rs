@@ -1,6 +1,6 @@
 //! A host, or a tool on one, that does not answer as the daemon starts is used once it does (#5446).
 
-use std::os::unix::fs::PermissionsExt;
+use std::{borrow::Cow, os::unix::fs::PermissionsExt};
 
 use flotilla_environment::environment::{EnvironmentInput, ProviderAdvertisement};
 use flotilla_protocol::{Command, CommandAction};
@@ -100,7 +100,14 @@ impl CommandRunner for Boundary {
         }
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         if cmd != "ssh" {
             return NoPrProcessRunner.run_with_input(cmd, args, cwd, label, input).await;
         }

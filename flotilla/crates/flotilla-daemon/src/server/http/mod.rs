@@ -404,7 +404,10 @@ async fn stop_recording(State(router): State<RouterState>, Extension(caller): Ex
         return refused;
     }
     let now = nanos(router.0.logins.now());
-    let stopped = tokio::task::spawn_blocking(move || flotilla_tracing::pprof::stop(now).map(|profile| profile.to_file())).await;
+    let stopped = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+        flotilla_tracing::pprof::stop(now).map(|profile| profile.to_file())
+    }))
+    .await;
     match stopped {
         Ok(Some(Ok(file))) => ([(header::CONTENT_TYPE, "application/octet-stream")], file).into_response(),
         Ok(None) => auth::refusal(StatusCode::CONFLICT, "no allocations are being recorded"),

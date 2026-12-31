@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
 use flotilla_environment::environment::EnvironmentProvisionError;
@@ -352,7 +354,7 @@ impl CommandRunner for CredentialInteriorRunner {
         _args: &[&str],
         _cwd: &Path,
         _label: &ChannelLabel,
-        _input: &[u8],
+        _input: Cow<'_, [u8]>,
     ) -> Result<String, String> {
         Ok("ok".to_string())
     }
@@ -707,7 +709,7 @@ impl CommandRunner for RejectingRegistryRunner {
         _args: &[&str],
         _cwd: &Path,
         _label: &ChannelLabel,
-        _input: &[u8],
+        _input: Cow<'_, [u8]>,
     ) -> Result<String, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Err("registry preflight must not run while waiting for agent material".to_string())
@@ -745,11 +747,18 @@ impl CommandRunner for RegistryPreflightRunner {
             Ok(String::new())
         }
     }
-    async fn run_with_input(&self, _cmd: &str, args: &[&str], _cwd: &Path, _label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        _cmd: &str,
+        args: &[&str],
+        _cwd: &Path,
+        _label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         *self.directory.lock().await =
             Some(PathBuf::from(args.get(1).expect("registry CLI must receive a config directory after --config")));
-        assert_eq!(input, b"registry-secret");
+        assert_eq!(*input, *b"registry-secret");
         if self.outcome == RegistryPreflightOutcome::LoginFailure {
             Err("login refused".to_string())
         } else {

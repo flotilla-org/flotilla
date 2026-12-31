@@ -16,7 +16,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 /// The digest-pinned tools image a [`MemoryLink`] names.
 pub(crate) const TOOLS_IMAGE: &str = "registry.test/drydock-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000";
@@ -184,16 +184,16 @@ impl AgentClient for Agent {
         Ok((configuration, tag.to_string()))
     }
     async fn run(&self, exec: Exec, limit: usize) -> io::Result<Output> {
-        self.run_with_input(exec, Vec::new(), limit).await
+        self.run_with_input(exec, Box::new(tokio::io::empty()), limit).await
     }
-    async fn run_with_input(&self, exec: Exec, input: Vec<u8>, limit: usize) -> io::Result<Output> {
+    async fn run_with_input(&self, exec: Exec, mut input: Box<dyn AsyncRead + Unpin + Send>, limit: usize) -> io::Result<Output> {
         self.live()?;
         let _busy = flotilla_provider_runtime::busy::busy();
         let mut child = self.command(&exec).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let (written, output) = tokio::join!(
             async move {
-                let written = stdin.write_all(&input).await;
+                let written = tokio::io::copy(&mut input, &mut stdin).await;
                 drop(stdin);
                 written
             },

@@ -549,7 +549,7 @@ impl GitCredentialFile {
                 .map_err(|error| format!("write token file: {error}"))?;
             Ok(Self::new(path, directory))
         };
-        tokio::task::spawn_blocking(write).await.map_err(|error| format!("token file task: {error}"))?
+        tokio::task::spawn_blocking(flotilla_provider_runtime::carry(write)).await.map_err(|error| format!("token file task: {error}"))?
     }
 
     /// Refused: only Unix keeps the file private to its owner by mode. No daemon runs elsewhere.
@@ -965,7 +965,7 @@ impl Vcs for FlotillaVcs {
         // A source read has a shorter deadline than a fetch. Its cancellation
         // must not SIGKILL Git mid-write or release exclusion before Git exits.
         // The owned task finishes the transaction even if its reader goes away.
-        let fetch = tokio::spawn(async move {
+        let fetch = tokio::spawn(flotilla_provider_runtime::carry_task(async move {
             let _guard = guard;
             prepare_object_cache(&directory, &runner).await?;
             let backend = GitCliBackend::new(&directory, &*runner);
@@ -1017,7 +1017,7 @@ impl Vcs for FlotillaVcs {
                 }
             }
             Ok(backend.resolve_ref("FETCH_HEAD^{commit}").await?.trim().to_string())
-        });
+        }));
         // Timing out the reader detaches the task; it does not abort the writer.
         tokio::time::timeout(Duration::from_secs(60), fetch)
             .await
@@ -1091,7 +1091,7 @@ impl Vcs for FlotillaVcs {
         let commit = commit.to_string();
         // As for branch fetches, the owned task finishes the transaction and
         // keeps exclusion and the credential until Git exits.
-        let fetch = tokio::spawn(async move {
+        let fetch = tokio::spawn(flotilla_provider_runtime::carry_task(async move {
             let _guard = guard;
             prepare_object_cache(&directory, &runner).await.map_err(CommitFetchError::Transient)?;
             let backend = GitCliBackend::new(&directory, &*runner);
@@ -1157,7 +1157,7 @@ impl Vcs for FlotillaVcs {
                     "{repo} could not serve pinned revision {commit} (not reachable from any advertised branch or tag, and the server refuses fetch by SHA)"
                 )))
             }
-        });
+        }));
         fetch.await.map_err(|error| CommitFetchError::Transient(format!("commit fetch task: {error}")))?
     }
 

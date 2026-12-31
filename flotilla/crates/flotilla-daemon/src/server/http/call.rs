@@ -79,12 +79,13 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         .filter_map(|name| Some((name.to_owned(), headers.get(name)?.to_str().ok()?.to_owned())))
         .collect();
     let span = flotilla_tracing::receive(&carried);
+    let operation = call.command.action.operation();
     let events = match call.command.action {
         CommandAction::InvokeVerb { namespace, verb, invocation } => {
             let Some(verbs) = state.verbs.clone() else { return refuse(StatusCode::SERVICE_UNAVAILABLE, "verb service is unavailable") };
             let (events, receiver) = tokio::sync::mpsc::channel(1);
             let waits = verbs.waits(&verb);
-            let invoking = async move {
+            let invoking = flotilla_schema::reads::inherit_or(operation, async move {
                 let invoked = tokio::select! {
                     biased;
                     () = events.closed() => return,
@@ -95,7 +96,7 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
                     Err(refusal) => CommandValue::Error { message: refusal.to_string() },
                 };
                 let _ = events.try_send(CallEvent::finished(result));
-            }
+            })
             .instrument(span);
             // A verb that waits holds its call open: the answer's head goes at once, so the caller
             // knows the call arrived, and the caller's hanging up ends the wait.

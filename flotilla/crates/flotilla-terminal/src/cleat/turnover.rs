@@ -13,6 +13,8 @@ use std::{
 use async_trait::async_trait;
 use flotilla_discovery_api::EnvironmentBag;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 
 use crate::environment::ControlledTerminalEnvironment;
 use crate::generation::{
@@ -187,6 +189,22 @@ fn contained_incoming(guest: &Result<BTreeMap<String, PathBuf>, String>) -> Resu
     Ok(IncomingTools { cleat: file(CLEAT_ROLE)?, library: file(LIBRARY_ROLE)? })
 }
 
+/// The SHA-256 of the file, read a buffer at a time; none for an empty file.
+async fn file_digest(path: &Path) -> std::io::Result<Option<String>> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut empty = true;
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok((!empty).then(|| format!("{:x}", digest.finalize())));
+        }
+        empty = false;
+        digest.update(&buffer[..read]);
+    }
+}
+
 // Host-local tools already reside in the verified installed release, including
 // its loader-relative library. Contained environments need a private payload
 // reachable through their runner, independent of their original tool mounts.
@@ -199,16 +217,14 @@ async fn incoming_for_target(target: &CleatTarget, incoming: &IncomingBuild) -> 
     }
     let generation = incoming.generation.as_str();
     let tools = contained_incoming(&incoming.guest)?;
-    let mut files = Vec::new();
+    let (mut files, mut manifest) = (Vec::new(), Vec::new());
     for (name, source) in [("bin/cleat", tools.cleat.as_path()), ("lib/libghostty-vt.so.0", tools.library.as_path())] {
-        let bytes = tokio::fs::read(source).await.map_err(|error| format!("read incoming {}: {error}", source.display()))?;
-        if bytes.is_empty() {
-            return Err(format!("incoming {} is empty", source.display()));
-        }
-        files.push((name, bytes));
+        let digest = file_digest(source).await.map_err(|error| format!("read incoming {}: {error}", source.display()))?;
+        let digest = digest.ok_or_else(|| format!("incoming {} is empty", source.display()))?;
+        manifest.push(format!("{digest}  {name}"));
+        files.push((name, source));
     }
-    use sha2::{Digest, Sha256};
-    let manifest = files.iter().map(|(name, bytes)| format!("{:x}  {name}", Sha256::digest(bytes))).collect::<Vec<_>>().join("\n");
+    let manifest = manifest.join("\n");
     let parent = target.runtime_root.join(".fleet-bin");
     let destination = parent.join(generation);
     let temporary = parent.join(format!(".staging-{}", uuid::Uuid::new_v4()));
@@ -222,18 +238,13 @@ async fn incoming_for_target(target: &CleatTarget, incoming: &IncomingBuild) -> 
     }
     let result = async {
         delivery_command(target, "set -eu; umask 077; mkdir -p \"$1/bin\" \"$1/lib\"", vec![temporary_str]).await?;
-        for (name, bytes) in &files {
+        // A file replaced since it was digested fails the check below.
+        for (name, source) in &files {
             let path = temporary.join(name);
             let path = path.to_str().ok_or("cleat staging file is not UTF-8")?;
             tokio::time::timeout(
                 Duration::from_secs(30),
-                target.runner.run_with_input(
-                    "sh",
-                    &["-c", "set -eu; cat > \"$1\"", "flotilla-cleat-copy", path],
-                    Path::new("/"),
-                    &ChannelLabel::Default,
-                    bytes,
-                ),
+                target.runner.run_from_file("sh", &["-c", "set -eu; cat > \"$1\"", "flotilla-cleat-copy", path], Path::new("/"), source),
             )
             .await
             .map_err(|_| "cleat delivery timed out".to_string())??;

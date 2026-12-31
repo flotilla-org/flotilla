@@ -17,7 +17,8 @@ use futures::StreamExt;
 
 use crate::environment_manager::{EnvironmentManager, ManagedEnvironmentKind};
 
-/// How many environments are turned over at once: each is sent the incoming build from memory.
+/// How many environments are turned over at once: each runs its own commands
+/// and is sent the incoming build from disk, held a buffer at a time.
 const TURNOVERS_AT_ONCE: usize = 8;
 
 /// What became of one environment's turnover.

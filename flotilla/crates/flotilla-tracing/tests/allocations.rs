@@ -11,7 +11,7 @@ use std::{
     thread,
 };
 
-use flotilla_schema::reads::{attributed, caller, carry, within};
+use flotilla_schema::reads::{attributed, caller, carry, carry_task, within};
 use flotilla_tracing::{
     allocations::{self, report, traced, Allocated, Report},
     json_layer, SdkTracerProvider, TracerProvider as _,
@@ -253,6 +253,34 @@ fn a_scope_opened_again_inside_itself_is_not_another_run() {
     let (runs, allocated) = line(&report, "again: scope");
     assert_eq!(runs, 2, "another scope in between makes it a run of its own");
     assert!((50_000..60_000).contains(&allocated.bytes), "{allocated:?}");
+}
+
+// A span with its operation's name, begun under another span inside a run of it, is part of the run.
+// What a carried task allocates on another thread counts for the operation it was carried from.
+#[test]
+fn work_carried_from_a_run_is_part_of_it() {
+    let _alone = alone();
+    let dispatch = counted();
+    tracing::dispatcher::with_default(&dispatch, || {
+        let task = within(&caller("a command"), || {
+            info_span!(parent: None, "received").in_scope(|| {
+                info_span!("answer", operation = "a command").in_scope(|| {
+                    allocate(1000);
+                    carry_task(async { allocate(1 << 20) })
+                })
+            })
+        });
+        let dispatch = dispatch.clone();
+        let polled = thread::spawn(move || {
+            tracing::dispatcher::with_default(&dispatch, || pin!(task).as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready())
+        });
+        assert!(polled.join().expect("the other thread"));
+    });
+    let report = report();
+    let (runs, cost) = line(&report, "a command");
+    assert_eq!(runs, 1);
+    assert!(cost.bytes >= 1000 + (1 << 20), "{} bytes", cost.bytes);
+    assert_eq!(line(&report, "answer").0, 0);
 }
 
 fn most_held(operation: &str) -> u64 {

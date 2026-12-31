@@ -768,13 +768,13 @@ impl CommandRunner for InterruptedDelivery {
         flotilla_provider_runtime::ProcessCommandRunner.exists(cmd, args).await
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, source: &Path) -> Result<(), String> {
         use std::sync::atomic::Ordering;
         if args.last().is_some_and(|path| path.ends_with("libghostty-vt.so.0")) && self.0.swap(false, Ordering::SeqCst) {
-            flotilla_provider_runtime::ProcessCommandRunner.run_with_input(cmd, args, cwd, label, &input[..1]).await?;
+            flotilla_provider_runtime::ProcessCommandRunner.run_with_input(cmd, args, cwd, &ChannelLabel::Default, vec![0].into()).await?;
             return Err("interrupted library stream".into());
         }
-        flotilla_provider_runtime::ProcessCommandRunner.run_with_input(cmd, args, cwd, label, input).await
+        flotilla_provider_runtime::ProcessCommandRunner.run_from_file(cmd, args, cwd, source).await
     }
 }
 
