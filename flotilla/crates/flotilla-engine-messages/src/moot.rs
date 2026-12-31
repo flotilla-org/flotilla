@@ -78,6 +78,10 @@ impl Tells {
         if role == Some(STALL_JUDGE.name) && subject.is_some_and(|subject| subject.kind() == Kind::Vessel) {
             return None;
         }
+        // A message its convoy ended without taking up is told of once that has ended.
+        if role == Some(TURN_RULES.name) && subject.is_some_and(|subject| subject.kind() == Kind::Message) {
+            return None;
+        }
         let runs = [CAPABILITIES, STALL_JUDGE, TURN_RULES].iter().any(|sender| role == Some(sender.name));
         let stall = subject.filter(|_| role == Some(STALL_JUDGE.name)).cloned();
         let same = stall.clone().zip(convoy.clone());
