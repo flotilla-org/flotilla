@@ -46,7 +46,7 @@ impl HttpClient for InProcessClient {
         }
         let body = request.body().and_then(reqwest::Body::as_bytes).map(<[u8]>::to_vec).unwrap_or_default();
         let request = builder.body(Body::from(body)).map_err(|error| error.to_string())?;
-        let response = self.router.clone().oneshot(request).await.map_err(|error| error.to_string())?;
+        let Ok(response) = self.router.clone().oneshot(request).await;
         let (parts, body) = response.into_parts();
         let body = to_bytes(body, usize::MAX).await.map_err(|error| error.to_string())?;
         Ok(http::Response::from_parts(parts, body))
