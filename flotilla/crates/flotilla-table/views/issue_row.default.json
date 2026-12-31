@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "view": {
+    "cols": {
+      "hidden": [
+        "reference_source_service",
+        "issue_body",
+        "issue_observed_at",
+        "issue_provider_name",
+        "issue_provider_display_name",
+        "web_url"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "reference_id",
+        "issue_title",
+        "issue_state"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "reference_id",
+      "issue_title",
+      "issue_state",
+      "issue_as_of",
+      "reference_source_scope"
+    ]
+  }
+}

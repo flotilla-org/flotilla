@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "metadata.name", "direction": "ascending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "address",
+        "metadata.namespace",
+        "metadata.deletionTimestamp",
+        "metadata.labels",
+        "metadata.annotations",
+        "status.phase",
+        "status.conditions",
+        "spec",
+        "status"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "spec.display_name"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "spec.display_name",
+      "metadata.name",
+      "metadata.creationTimestamp"
+    ]
+  }
+}

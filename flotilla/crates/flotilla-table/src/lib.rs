@@ -1,7 +1,7 @@
 //! `flotilla-table`: a described table rendered through binnacle (#4106), the first sibling binary
 //! (#4249); `flotilla table` hands off to it. The rows come from the daemon's `/tables/<name>/rows`
 //! over this host's socket or a home's front door, presented with the table's built-in view file when it has one
-//! (`views/<kind>.<name>.json`) and binnacle's default view otherwise. Piped, the table prints as
+//! (`views/<table>.<name>.json`) and binnacle's default view otherwise. Piped, the table prints as
 //! aligned text, TSV or JSON; in a terminal it opens inline, live. With no name, the daemon's
 //! described tables are listed the same way.
 
@@ -21,7 +21,10 @@ use binnacle_described::{
 use binnacle_described_http::{Blocking, Endpoint, Event, Opener, Options};
 use binnacle_format::Timestamp;
 use binnacle_layout::{IdMap, JsonId, Layout};
-use binnacle_ratatui::cli::{run_inline, InlineOptions, Live};
+use binnacle_ratatui::{
+    cli::{run_inline, theme, InlineOptions, Live},
+    ColorSupport,
+};
 use color_eyre::{eyre::eyre, Result};
 use flotilla_cli::frontend::daemon_http::{crew_claims_header, refusal_message};
 use flotilla_client::{endpoint::daemon_endpoint, DaemonEndpoint};
@@ -63,12 +66,12 @@ pub struct Args {
 
 flotilla_presentation::baked!();
 
-/// Whether a view file's `kind` presents `table`: the kind's resource plural, as `views/convoy.*.json`
-/// presents `convoys`, and every kind's log for `views/log.*.json`.
-fn presents(kind: &str, table: &str) -> bool {
-    match kind {
+/// Whether a view file named for `named` presents `table`: that table, or every kind's log for
+/// `views/log.*.json`.
+fn presents(named: &str, table: &str) -> bool {
+    match named {
         "log" => table.ends_with(".log"),
-        kind => table.strip_suffix('s') == Some(kind),
+        named => table == named,
     }
 }
 
@@ -87,24 +90,36 @@ fn views(table: &str) -> Result<Vec<(&'static str, Layout<JsonId, JsonId>)>> {
 
 /// How `source` presents: its built-in `default` view (or binnacle's generic one) laid over
 /// binnacle's default Layout, then patched by the command-line flags. `--view` names a built-in
-/// view of the table. A format a program reads starts from every plain column, keys included.
+/// view of the table. A format a program reads has every plain column, the keys first, whatever a
+/// view shows a person: it takes a view's rows (their sort and filter) alone.
 fn layout(source: &mut DescribedSource, table: &str, flags: &Flags) -> Result<Layout<JsonId, JsonId>> {
     let views = views(table)?;
-    let generic = match flags.format {
-        Some(Format::Tsv | Format::Json | Format::Jsonl) => source.data_layout(),
-        Some(Format::Aligned) | None => source.default_layout(),
-    };
+    let data = matches!(flags.format, Some(Format::Tsv | Format::Json | Format::Jsonl));
+    let generic = if data { source.data_layout() } else { source.default_layout() };
     // `DescribedSource::presentation` with no user Layout, without holding the source.
     let present = |name: &str| {
         let view = views.iter().find(|(view, _)| *view == name).map(|(_, layout)| layout.clone());
         match (view, name) {
-            (Some(view), _) => Some(Layout::layered(generic.clone(), view)),
+            (Some(mut view), _) => {
+                if data {
+                    if let (Some(view), Some(all)) = (&mut view.view, &generic.view) {
+                        view.cols = all.cols.clone();
+                    }
+                    (view.order, view.pins) = (None, None);
+                } else {
+                    view = source.under_view(view);
+                }
+                Some(Layout::layered(generic.clone(), view))
+            }
             (None, "default") => Some(generic.clone()),
             (None, _) => None,
         }
     };
     let base = present("default").unwrap_or_default();
-    flags.apply_to(source, &base, present).map_err(|error| eyre!("{error}"))
+    let views: BTreeMap<_, _> = views.iter().filter_map(|(name, _)| Some((*name, present(name)?))).collect();
+    flags
+        .apply_to(source, &base, |name| if name == "default" { Some(base.clone()) } else { views.get(name).cloned() })
+        .map_err(|error| eyre!("{error}"))
 }
 
 /// The binnacle flags `args` carries; `--json` asks for `json` unless `--format` says otherwise.
@@ -287,6 +302,9 @@ fn show(
         live,
         note: note.map(|note| -> Box<dyn FnMut() -> Option<String> + '_> { Box::new(move || note.borrow().clone()) }),
         origin: Some(now()),
+        theme: theme(flags.theme.as_deref(), variable("NO_COLOR").as_deref()).map_err(|error| eyre!("{error}"))?,
+        colors: ColorSupport::from_colorterm(variable("COLORTERM").as_deref()),
+        home: variable("HOME"),
         ..InlineOptions::default()
     };
     let exit = run_inline(source, &layout, options)?;
@@ -297,6 +315,10 @@ fn show(
         }
     }
     Ok(exit)
+}
+
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// The chosen rows' keys, one line each: a single text key as itself, any other as its JSON.

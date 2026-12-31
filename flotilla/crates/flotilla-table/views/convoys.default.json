@@ -1,0 +1,60 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "attention", "direction": "descending" },
+        { "id": "metadata.creationTimestamp", "direction": "descending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "metadata.name",
+        "address",
+        "metadata.namespace",
+        "spec.workflow_ref",
+        "spec.ref",
+        "spec.issues",
+        "status.disposition",
+        "status.finished_at",
+        "entry.vessel",
+        "entry.role",
+        "entry.due",
+        "crew.stalled",
+        "promises.open",
+        "launch",
+        "standing.started",
+        "standing.changes",
+        "standing.failures",
+        "standing.held",
+        "standing.next_start",
+        "unreadable"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "spec.title",
+        "spec.role",
+        "status.phase"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "spec.title",
+      "spec.role",
+      "status.phase",
+      "attention",
+      "attention.reason",
+      "readiness",
+      "change_requests",
+      "vessels.progress",
+      "spec.project_ref",
+      "status.message",
+      "metadata.creationTimestamp",
+      "host"
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "state_since", "direction": "descending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "resource.name",
+        "convoy",
+        "vessel",
+        "on_behalf_of",
+        "channel",
+        "activity_cause",
+        "stop_resets_at",
+        "thread_id",
+        "reason",
+        "made_by",
+        "inbox",
+        "terminal",
+        "terminal_ended",
+        "attachable",
+        "terminal_reason",
+        "unattachable",
+        "address"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "convoy_name",
+        "role",
+        "state"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "convoy_name",
+      "role",
+      "state",
+      "activity",
+      "activity_since",
+      "harness",
+      "project",
+      "stop_notice",
+      "state_since",
+      "cwd"
+    ]
+  }
+}
