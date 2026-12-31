@@ -155,7 +155,7 @@ function askingTable(first: string, parts: { feed?(): void; instead?: string } =
     refused() {
       if (parts.instead === undefined) return false;
       next = { target: parts.instead };
-      parts.instead = undefined;
+      delete parts.instead;
       return true;
     },
     status: () => ({ synced: false }),
