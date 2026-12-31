@@ -1,0 +1,97 @@
+# Executable marker contract for codex-cli 0.179.0; see README.md.
+
+[[marker]]
+name = "empty"
+state = "idle"
+agree_osc = true
+role = [
+  { role = "composer", value = "" },
+  { role = "status", value = "", state = "idle" },
+]
+
+[[marker]]
+name = "stray-reply"
+state = "idle"
+role = [
+  { role = "composer", value = "6;24;9t" },
+  { role = "status", value = "", state = "idle" },
+]
+
+[[marker]]
+name = "draft"
+state = "idle"
+role = [
+  { role = "composer", value = "3 tests fail. please fix" },
+  { role = "status", value = "", state = "idle" },
+]
+
+[[marker]]
+name = "done"
+contains = ["Worked for"]
+state = "idle"
+role = [
+  { role = "composer", value = "" },
+  { role = "status", value = "", state = "idle" },
+]
+
+[[marker]]
+name = "scrolled-back"
+role = [
+  { role = "composer", value = "" },
+  { role = "scrolled-back", value = "" },
+]
+
+[[marker]]
+name = "scrolled-back-draft"
+role = [
+  { role = "composer", value = "look here" },
+  { role = "scrolled-back", value = "" },
+]
+
+[[marker]]
+name = "streaming"
+state = "working"
+agree_osc = true
+role = [
+  { role = "composer", value = "" },
+  { role = "status", value = "", state = "working" },
+]
+
+[[marker]]
+name = "streaming-draft"
+state = "working"
+agree_osc = true
+role = [
+  { role = "composer", value = "also check the docs" },
+  { role = "status", value = "", state = "working" },
+]
+
+[[marker]]
+name = "streaming-scrolled"
+role = [
+  { role = "composer", value = "" },
+  { role = "scrolled-back", value = "" },
+]
+
+[[marker]]
+name = "interrupted"
+contains = ["Conversation interrupted"]
+state = "idle"
+agree_osc = true
+role = [
+  { role = "composer", value = "" },
+  { role = "status", value = "", state = "idle" },
+]
+
+[[marker]]
+name = "working"
+state = "working"
+agree_osc = true
+role = [
+  { role = "composer", value = "" },
+  { role = "status", value = "", state = "working" },
+]
+
+[[marker]]
+name = "model-picker"
+role = []

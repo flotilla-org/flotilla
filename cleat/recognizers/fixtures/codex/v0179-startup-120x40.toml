@@ -1,0 +1,32 @@
+# Executable marker contract for codex-cli 0.179.0; see README.md.
+
+[[marker]]
+name = "hooks-startup"
+state = "blocked"
+agree_osc = true
+role = [
+  { role = "dialog", value = "hooks", kind = "permission", state = "blocked" },
+]
+
+[[marker]]
+name = "hooks-events"
+state = "blocked"
+role = [
+  { role = "dialog", value = "hooks", kind = "permission", state = "blocked" },
+]
+
+[[marker]]
+name = "hooks-handler"
+state = "blocked"
+role = [
+  { role = "dialog", value = "hooks", kind = "permission", state = "blocked" },
+]
+
+[[marker]]
+name = "empty"
+state = "idle"
+agree_osc = true
+role = [
+  { role = "composer", value = "" },
+  { role = "status", value = "", state = "idle" },
+]
