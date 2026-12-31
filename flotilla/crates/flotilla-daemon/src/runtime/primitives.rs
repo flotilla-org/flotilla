@@ -1663,10 +1663,10 @@ impl MessageDelivery {
     /// ([`Self::close_unconfirmed`]), as do those of one it took up whose log never
     /// closed: the next launch may not find them there. No launch follows in a convoy that ended, so a
     /// message to its seat is received if the agent was given it at all ([`Self::given_last`]). The
-    /// turns are settled together, so what the
-    /// launch did not take up goes on in the order it was admitted (#5425): all stay held while any
-    /// one's transcript is read to its end, or its evidence could not be read, and one whose receipt
-    /// was not written stays held: that is tried again before the session ends. Whether it freed any.
+    /// turns are settled together, so what the launch did not take up goes on in the order it was
+    /// admitted (#5425): all stay held while any one's transcript is read to its end, or its evidence
+    /// could not be read, and one whose receipt was not written stays held: that is tried again before
+    /// the session ends. Whether it freed any.
     pub(super) async fn settle_held(&mut self, launch: &str) -> bool {
         let (mut typed, others): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.held_turns).into_iter().partition(|turn| turn.consumer.id == launch);
@@ -1714,9 +1714,11 @@ impl MessageDelivery {
                 unconfirmed.push((why, turn));
             } else {
                 turn.members.retain(|message| !given_last.contains(message));
-                info!(session = %launch, messages = ?turn.members, unclosed, "a launch ended without taking a held turn, or its log did not close; its messages are undelivered again");
-                turn.members.iter().for_each(|message| self.held.release(&message.name));
-                freed |= !turn.members.is_empty();
+                if !turn.members.is_empty() {
+                    info!(session = %launch, messages = ?turn.members, unclosed, "a launch ended without taking a held turn, or its log did not close; its messages are undelivered again");
+                    turn.members.iter().for_each(|message| self.held.release(&message.name));
+                    freed = true;
+                }
                 self.record_turn(InFlight { members: given_last, ..turn }).await;
             }
         }
