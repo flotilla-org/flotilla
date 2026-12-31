@@ -50,6 +50,9 @@ const HOME: &str = "HOME";
 /// How long one agent connection may take, the vessel's boot included.
 const AGENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How much of a device's memory a look at it asks for: enough to list what the card can do.
+const LOOK_BYTES: u64 = 256 << 20;
+
 /// What drydock last declared for this instance, with the versions it reported.
 #[derive(Clone)]
 struct Declared {
@@ -75,6 +78,9 @@ pub struct DrydockEnvironmentProvider {
     observations: std::sync::OnceLock<Arc<observations::Hub>>,
     active: tokio::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<DrydockEnvironment>>>,
     resume_tokens: power::ResumeTokens,
+    /// Held by a look at the instance's devices until its vessel is gone, and by work that asks
+    /// for them as it is provisioned, so that no look has a crew refused.
+    looking: Arc<tokio::sync::Mutex<()>>,
 }
 impl DrydockEnvironmentProvider {
     /// An instance served by `api`, whose vessels' agents are reached through `link`.
@@ -95,6 +101,7 @@ impl DrydockEnvironmentProvider {
             observations: Default::default(),
             active: Default::default(),
             resume_tokens: Default::default(),
+            looking: Default::default(),
         }
     }
     /// Where the guest's agent listens, for a stand-in vessel that is not a
@@ -219,6 +226,7 @@ impl DrydockEnvironmentProvider {
             power,
             report,
             states_resources: std::sync::atomic::AtomicBool::new(true),
+            look: Default::default(),
         }))
     }
 
@@ -243,6 +251,9 @@ impl DrydockEnvironmentProvider {
                 if unanswered(&error.error) =>
             {
                 Err(EnvironmentProvisionError::NotUp(error.to_string()))
+            }
+            Err(error) if matches!(error.error, ApiError::Protocol { kind: wire::ProtocolErrorKind::QuotaExhausted, .. }) => {
+                Err(EnvironmentProvisionError::Held(error.to_string()))
             }
             Err(error) => Err(vessel_error(&error.error, error.to_string()).into()),
         }
@@ -377,6 +388,21 @@ fn mount(mount: &flotilla_resources::EnvironmentMount) -> wire::Mount {
     }
 }
 
+/// What a vessel asks of the device `name` for `device_use`. A look asks for a little of it once
+/// its total is known and the instance says how it holds an amount; until then it takes the whole,
+/// which is what finds the total. Work has the whole, by its amount where the instance holds one to
+/// a limit, so that the vessel has that limit too.
+fn device_request(offer: &wire::ProviderDeclaration, name: String, device_use: DeviceUse) -> wire::DeviceRequest {
+    let total = offer.devices.iter().find(|device| device.name == name).and_then(|device| device.memory_bytes);
+    let choices = offer.device_choices.as_ref();
+    let hold = choices.filter(|choices| choices.overcommit.is_some()).and_then(|choices| choices.hold.as_ref()).map(|hold| hold.default);
+    let memory_bytes = total.zip(hold).and_then(|(total, hold)| match device_use {
+        DeviceUse::Look => Some(total.min(LOOK_BYTES)),
+        DeviceUse::Work => (hold == wire::Hold::Limit).then_some(total),
+    });
+    wire::DeviceRequest { name, memory_bytes }
+}
+
 struct Prepared {
     prepared: wire::Prepared,
     spec: flotilla_resources::CloudSandboxEnvironmentSpec,
@@ -396,6 +422,10 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     }
     fn capture(&self) -> Option<String> {
         self.capture.clone()
+    }
+    fn offered_devices(&self) -> Option<Vec<String>> {
+        let declared = self.declared.read().expect("declaration lock");
+        Some(declared.as_ref()?.declaration.devices.iter().map(|device| device.name.clone()).collect())
     }
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
@@ -469,12 +499,14 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         if !opts.tools.is_empty() {
             return Err("cloud sandbox tools are delivered by the vessel layer, through the agent".into());
         }
-        if !opts.devices.is_empty() {
-            return Err("this drydock's vessels are given no device of a host".into());
-        }
+        let look = match opts.devices.is_empty() {
+            true => None,
+            false => Some(Arc::clone(&self.looking).lock_owned().await),
+        };
         // The handle carries drydock's declaration (its capabilities and versions): read it for
         // this vessel rather than lean on an earlier readiness read.
-        let remaps_users = self.declaration().await?.capabilities.remaps_users;
+        let offer = self.declaration().await?;
+        let remaps_users = offer.capabilities.remaps_users;
         // Preserve HTTP's creation result: label-idempotent POST may adopt a
         // live backing after a restart. Only 201 grants setup rollback.
         let mut request = wire::ProvisionRequest {
@@ -485,6 +517,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             // Drydock makes and holds the vessel's key under this label.
             ssh_public_key: None,
             mounts: prepared.spec.mounts.iter().map(mount).collect(),
+            devices: opts.devices.into_iter().map(|name| device_request(&offer, name, opts.device_use)).collect(),
         };
         let (mut created, mut environment) = self.provision_backing(&id, &request).await?;
         // One found by its label may be listed without its mounts, which its inspect states.
@@ -506,6 +539,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 None
             }
         };
+        let look = look.filter(|_| opts.device_use == DeviceUse::Look);
         let mounted = request.mounts.iter().map(|mount| mount.target.clone()).collect();
         let image_user = environment.image_user.clone();
         let mut env = prepared.spec.env.clone();
@@ -522,6 +556,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         }
         let handle = self.handle(environment, prepared.spec.image.clone(), env, Some(mounted))?;
         handle.created_for_setup.store(created, std::sync::atomic::Ordering::Release);
+        *handle.look.lock().expect("look") = look;
         if let Err(cause) = self.set_up(&handle, owner, image_user).await {
             // Asked again, a vessel whose set-up got no answer is set up from where it was left.
             if !created || matches!(cause, EnvironmentProvisionError::Unanswered(_)) {
@@ -707,6 +742,8 @@ struct DrydockEnvironment {
     watch: observations::Watch,
     /// Cleared once a running environment's inspect stated no resources: its engine reports none.
     states_resources: std::sync::atomic::AtomicBool,
+    /// Kept by a vessel made to look at devices, for as long as it has them.
+    look: std::sync::Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
 }
 #[async_trait]
 impl ProvisionedEnvironment for DrydockEnvironment {
@@ -831,6 +868,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
     }
     async fn destroy(&self) -> Result<(), String> {
         destroyed(self.api.destroy(&self.instance, &self.backing).await)?;
+        self.look.lock().expect("look").take();
         if let Some(agent) = &self.agent {
             agent.close().await;
         }

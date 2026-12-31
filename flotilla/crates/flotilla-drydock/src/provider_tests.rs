@@ -248,6 +248,7 @@ impl HostFixture {
 pub(super) fn spec() -> flotilla_resources::EnvironmentSpec {
     flotilla_resources::EnvironmentSpec {
         cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+            devices: Vec::new(),
             probe_needs: Default::default(),
             image: format!("example.test/crew@sha256:{}", "a".repeat(64)),
             image_build_ref: None,
@@ -784,7 +785,7 @@ fn protocol_errors_keep_the_kinds_the_adapter_acts_on() {
     assert_eq!(kind(wire::ProtocolError::Refused { reason: "no".into() }), (ProtocolErrorKind::Refused, "no".into()));
     let limited = wire::ProtocolError::RateLimited { reason: "slow down".into(), retry_after: None };
     assert_eq!(kind(limited), (ProtocolErrorKind::Unavailable, "slow down".into()));
-    assert_eq!(kind(wire::ProtocolError::QuotaExhausted { reason: "full".into() }), (ProtocolErrorKind::Other, String::new()));
+    assert_eq!(kind(wire::ProtocolError::QuotaExhausted { reason: "full".into() }), (ProtocolErrorKind::QuotaExhausted, "full".into()));
     let missing = wire::Readiness::MissingCredential { reason: "no key".into() };
     assert_eq!(api_error(::drydock::client::Error::NotReady(missing.clone())), ApiError::NotReady(missing.to_string()));
 }

@@ -7,12 +7,12 @@
 use std::{
     collections::BTreeMap,
     future::Future,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use flotilla_admission::{
     convoy_admission::installation_image_defaults,
-    image_build::{demand_planned_builds, plan_image_build, read_image_catalogue, PlannedImageBuild},
+    image_build::{demand_planned_builds, plan_cloud_image_build, plan_image_build, read_image_catalogue, PlannedImageBuild},
 };
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::CredentialStore;
@@ -22,7 +22,7 @@ use flotilla_resources::{is_image_digest, CapabilityFinding, ImageRequest};
 use flotilla_schema::reads::carry;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::docker::composed_image_pull_auth;
+use super::{device_probes::DeviceProbes, docker::composed_image_pull_auth};
 use crate::fulfilment_probe::not_observed;
 
 /// The reason of a finding that waits for its image. It is looked at again at the next pass.
@@ -31,7 +31,10 @@ pub(super) const AWAITING_IMAGE: &str = "AwaitingImage";
 pub(super) struct CapabilityImages {
     pub(super) daemon: Arc<InProcessDaemon>,
     pub(super) namespace: String,
-    pub(super) images: ImageFetches,
+    /// Set from the first pass that finds an image store here.
+    pub(super) images: OnceLock<ImageFetches>,
+    /// The looks at the devices drydocks lend.
+    pub(super) probes: DeviceProbes,
     pub(super) credentials: Option<Arc<CredentialStore>>,
 }
 
@@ -46,8 +49,22 @@ impl CapabilityImages {
     /// The image on `host` to look for a capability in, composed for `needs`, or the finding that
     /// stands until there is one.
     pub(super) async fn image(&self, host: &str, needs: Option<String>) -> Result<String, CapabilityFinding> {
+        let planned = self.planned(host, needs, false).await;
+        let (build, identity) = self.built(planned).await?;
+        self.fetched(host, &build, &identity).await
+    }
+
+    /// As [`image`](Self::image), for a vessel of a drydock `host` drives, which reads its image
+    /// from the fleet image cache: the image, after its build's name.
+    pub(super) async fn built_for_drydock(&self, host: &str, needs: Option<String>) -> Result<(String, String), CapabilityFinding> {
+        let planned = self.planned(host, needs, true).await;
+        self.built(planned).await
+    }
+
+    /// The name and the image of `planned`'s build, demanded where it is not made yet.
+    async fn built(&self, planned: Result<PlannedImageBuild, String>) -> Result<(String, String), CapabilityFinding> {
         let unknown = |error: String| not_observed("NotObserved", &error);
-        let planned = self.planned(host, needs).await.map_err(unknown)?;
+        let planned = planned.map_err(unknown)?;
         let builds = self.daemon.lifecycle_reads();
         let name = planned.name.clone();
         let build = tokio::task::spawn_blocking(carry(move || builds.image_builds()?.get(&name)))
@@ -55,7 +72,7 @@ impl CapabilityImages {
             .map_err(|error| unknown(error.to_string()))?
             .map_err(unknown)?;
         match build.map(|build| build.reading) {
-            Some(LifecycleReading::Ready { identity }) => self.fetched(host, &planned.name, &identity).await,
+            Some(LifecycleReading::Ready { identity }) => Ok((planned.name, identity)),
             // It is not tried again here: an operator's retry builds it.
             Some(LifecycleReading::GaveUp { cause } | LifecycleReading::Failed { reason: cause }) => {
                 Err(unknown(format!("the image to look for it in did not build: {cause}")))
@@ -67,7 +84,7 @@ impl CapabilityImages {
         }
     }
 
-    async fn planned(&self, host: &str, needs: Option<String>) -> Result<PlannedImageBuild, String> {
+    async fn planned(&self, host: &str, needs: Option<String>, for_drydock: bool) -> Result<PlannedImageBuild, String> {
         let reads = self.daemon.resource_reads();
         let cascade =
             flotilla_store::CascadeSources { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() };
@@ -79,6 +96,9 @@ impl CapabilityImages {
             .build();
         let catalogue = read_image_catalogue(&*reads.listed(), &self.namespace).await?;
         let resolved = flotilla_resources::resolve_image(&catalogue, &request).map_err(|error| error.to_string())?;
+        if for_drydock {
+            return plan_cloud_image_build(&*reads.listed(), &*reads.keyed(), &self.namespace, &resolved).await;
+        }
         plan_image_build(&*reads.listed(), &*reads.keyed(), &self.namespace, &resolved, host).await
     }
 
@@ -90,7 +110,8 @@ impl CapabilityImages {
                 None => Ok(None),
             }
         };
-        self.images.fetched(image, auth).await.map(|()| image.to_owned())
+        let images = self.images.get().ok_or_else(|| not_observed("NotObserved", "this host has no image store"))?;
+        images.fetched(image, auth).await.map(|()| image.to_owned())
     }
 }
 

@@ -220,6 +220,9 @@ impl<R> EnvironmentActuator<R> {
                 }
                 cloud.image = digest;
             }
+            if let Some(vessel) = vessel_of(&request.holder) {
+                cloud.devices = self.launch.launch_devices(vessel).await.map_err(|error| failed(error, true))?;
+            }
         }
         Ok(spec)
     }

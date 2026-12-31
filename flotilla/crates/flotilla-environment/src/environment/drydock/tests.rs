@@ -35,6 +35,7 @@ impl Fixture {
 fn spec() -> flotilla_resources::EnvironmentSpec {
     flotilla_resources::EnvironmentSpec {
         cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+            devices: Vec::new(),
             probe_needs: Default::default(),
             image: format!("example.test/crew@sha256:{}", "a".repeat(64)),
             image_build_ref: None,
@@ -910,4 +911,43 @@ async fn a_vessel_drydock_cannot_reach_yet_refuses_nothing() {
             assert_eq!(matches!(error, VesselError::Refused(_)), refused, "{code:?}: {error:?}");
         }
     }
+}
+
+// #5975: work is given the whole of its device, by the amount where the instance holds one to a
+// limit; a look at it takes a little once its memory is known, and until then the whole, which is
+// how drydock finds it. Work asked for during a look is made once the look's vessel is gone.
+#[tokio::test]
+async fn work_has_the_whole_device_and_waits_for_a_look_to_end() {
+    const CARD: &str = "example/card=0";
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let opts = |device_use| ProvisionOpts { devices: vec![CARD.into()], device_use, ..Default::default() };
+    let make = |name: &str, device_use| provider.provision(EnvironmentId::new(name), &prepared, opts(device_use));
+    let asked = || fixture.api.provisions.lock().unwrap().last().unwrap().devices[0].memory_bytes;
+    let total = 24 << 30;
+    let choices = |hold| Some(wire::DeviceChoices { hold: Some(wire::HoldChoice { default: hold }), overcommit: Some(false.into()) });
+    for (memory_bytes, device_choices, work, look) in [
+        (None, choices(wire::Hold::Limit), None, None),
+        (Some(total), None, None, None),
+        (Some(total), choices(wire::Hold::Other), None, Some(LOOK_BYTES)),
+        (Some(total), choices(wire::Hold::Limit), Some(total), Some(LOOK_BYTES)),
+    ] {
+        {
+            let mut declaration = fixture.api.declaration.lock().unwrap();
+            declaration.devices = vec![wire::OfferedDevice { name: CARD.into(), memory_bytes }];
+            declaration.device_choices = device_choices;
+        }
+        make("work", DeviceUse::Work).await.unwrap().destroy().await.unwrap();
+        assert_eq!(asked(), work);
+        make("look", DeviceUse::Look).await.unwrap().destroy().await.unwrap();
+        assert_eq!(asked(), look);
+    }
+    assert_eq!(provider.offered_devices(), Some(vec![CARD.to_owned()]));
+
+    let look = make("look", DeviceUse::Look).await.unwrap();
+    let mut work = Box::pin(make("work", DeviceUse::Work));
+    assert!(futures::poll!(&mut work).is_pending());
+    look.destroy().await.unwrap();
+    work.await.unwrap();
 }
