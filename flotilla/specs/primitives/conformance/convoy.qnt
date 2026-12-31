@@ -148,7 +148,7 @@ module convoy_conformance {
       .union(Set(C::Unlink({ subject: "cr", authorised: true }), C::Unlink({ subject: "cr", authorised: false }))) else Set())
     .union(if (failProbe) Set(C::FailSeat({ seat: "b", reason: "", authorised: true }),
       C::FailSeat({ seat: "b", reason: "failed", authorised: true })) else Set())
-    .union(Set(C::Deliver({ disposition: "merged" })))
+    .union(holdings.map(h => C::Landing(h)).union(Set(C::ByHand)).map(e => C::Deliver({ disposition: "merged", uncovered: e })))
     .union(Set(true, false).map(a => Set("", "decision").map(r => C::Abandon({ authorised: a, cause: C::OperatorDecision, reason: r }))).flatten())
     .union(if (failProbe) Set(C::Abandon({ authorised: true, cause: C::WorkFailed, reason: "decision" })) else Set())
     .union(holdings.map(h => C::Retire(h)))

@@ -186,7 +186,7 @@ fn each_standing_generation_is_its_own_launch(tc: hegel::TestCase) {
                     Timestamp(3),
                 )
                 .expect("keep");
-            convoys.apply("standing", Deliver { disposition: "merged".into() }, Timestamp(4)).expect("deliver");
+            convoys.apply("standing", Deliver { disposition: "merged".into(), uncovered: None }, Timestamp(4)).expect("deliver");
         } else {
             convoys.world(|world| world.authority.put(&Ref::new("operator"), true));
             convoys

@@ -82,6 +82,7 @@ mod unreadable_records;
 mod unsaved_conversations;
 mod unstarted_convoys;
 mod vessel_providers;
+mod work_given_at_landing;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};
 
