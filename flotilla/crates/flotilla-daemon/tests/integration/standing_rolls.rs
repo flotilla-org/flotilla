@@ -282,6 +282,37 @@ async fn a_roll_of_a_finished_crew_launches_it_again_in_its_convoy() {
     standing.one_open_convoy(&convoy).await;
 }
 
+// Behaviour: a rolled crew's earlier vessel, kept for the clone in it, is lost behind flotilla's back
+// after its own launch ended. Its clone goes with it, so when the convoy ends nothing holds up the
+// vessel the crew runs in now.
+#[tokio::test(start_paused = true)]
+async fn a_rolled_crews_earlier_vessel_that_is_lost_holds_up_nothing_when_its_convoy_ends() {
+    for stopped in [false, true] {
+        let fleet = TestDaemon::builder().tender(true).start().await;
+        let standing = Standing::over(fleet, catalog::DUMMY_CLOUD_FULFILMENT_KIND.to_owned()).await;
+        standing.declare(vec![standing.repository.key()], TERMINAL).await;
+        let convoy = standing.active_convoy().await;
+        standing.finished(&convoy).await;
+        let fleet = &standing.fleet;
+        let vessel = |row: &Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
+        let earlier = text(&fleet.wait_row("its vessel", "environment", "", vessel).await, "resource.name").to_owned();
+        standing.declare_with_a_second_repository(TERMINAL).await;
+        standing.roll().await;
+        let next = |row: &Row| vessel(row) && text(row, "resource.name") != earlier;
+        fleet.wait_row("its next vessel", "environment", "", next).await;
+        assert_eq!(fleet.counts().live_environments, 2, "the earlier vessel is kept for its clone");
+
+        assert!(if stopped { fleet.vendor().stop(&earlier) } else { fleet.vendor().vanish(&earlier) });
+        let ended = |row: &Row| text(row, "resource.name") == earlier && text(row, "state") == "Gone";
+        fleet.wait_row("the earlier vessel's end", "environment", "", ended).await;
+        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
+        assert!(matches!(fleet.execute(abandon).await, CommandValue::ConvoyAbandoned { .. }));
+        // Past the grace a stopped vessel with a checkout of its own is left for.
+        tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+        assert_eq!(fleet.counts().live_environments, 0, "stopped {stopped}");
+    }
+}
+
 // Behaviour: a roll releases the snapshots it replaces and keeps those the convoy now runs by, which
 // the convoy's end releases.
 #[tokio::test(start_paused = true)]

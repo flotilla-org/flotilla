@@ -652,8 +652,8 @@ pub(super) async fn mark_lost_environment(
     // The pass judged from its live read, made before it listed or probed the backing. Read
     // again now, after that evidence: an environment ended since, or whose vessel has ended so
     // its release is due or running, is its release's to end, and the backing it took down is
-    // no loss. Its release starts only once its vessel has ended, so a vessel still live here
-    // means the backing was gone before any teardown.
+    // no loss. Its release starts only once its vessel has ended and no checkout is left in it, so
+    // either still live here means the backing was gone before any teardown.
     if !still_wanted(state, env_id).await? {
         debug!(environment = %env_id, cause = message, "backing gone while the environment is released; not judged");
         return Ok(());
@@ -665,27 +665,27 @@ pub(super) async fn mark_lost_environment(
     if let Some(container_id) = registered_container {
         state.provisioned_environments.lock().await.remove(&container_id);
     }
-    // The checkouts launched in this environment, at any home, keep its work.
+    // The checkouts launched in this environment, at any home, go with it.
     let reads = state.daemon.lifecycle_reads();
     let environment = env_id.as_str().to_owned();
     let launches =
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
             .map_err(|error| error.to_string())??;
-    // One that does not read may hold work too: it is named by its path, or by its name where that
+    // One that does not read may have held work too: it is named by its path, or by its name where that
     // does not read either.
     let unread = launches.unreadable.into_iter().map(|launch| launch.texts.get("path").cloned().unwrap_or(launch.name));
-    let mut retained_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches.found)
+    let mut held_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches.found)
         .into_values()
         .filter_map(|checkout| checkout.path().map(str::to_owned))
         .chain(unread)
         .collect();
-    retained_paths.sort();
-    retained_paths.dedup();
+    held_paths.sort();
+    held_paths.dedup();
     let cause = message;
     let mut message = format!("lost, recoverable: {cause}; rehydration is not available yet (#2872)");
-    if !retained_paths.is_empty() {
-        message = format!("{message}; recover work from retained checkout(s): {}", retained_paths.join(", "));
+    if !held_paths.is_empty() {
+        message = format!("{message}; it held checkout(s), with any work not pushed: {}", held_paths.join(", "));
     }
     // The Environment controller is the launch's single writer: it ends the launch Lost.
     state.observe_environment_backing(env_id.as_str(), Backing::Absent { reason: Some(cause.to_string()) }).await;
@@ -694,8 +694,8 @@ pub(super) async fn mark_lost_environment(
 }
 
 /// Whether this home's environment `env_id` is live and held for no vessel, or for one still
-/// live: keyed reads of the environment and its vessel, as the Environment controller judges its
-/// holder.
+/// live, or holds a live checkout: keyed reads of the environment, its vessel and its checkouts, as
+/// the Environment controller judges its loss.
 async fn still_wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> Result<bool, String> {
     let reads = state.daemon.lifecycle_reads();
     let name = env_id.as_str().to_owned();
@@ -706,7 +706,8 @@ async fn still_wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) ->
         }
         match environment.vessel.as_deref() {
             None => Ok(true),
-            Some(vessel) => Ok(reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.reading.ended())),
+            Some(vessel) => Ok(reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.reading.ended())
+                || reads.checkouts()?.in_environment(&name, None)?.found.iter().any(|checkout| !checkout.reading.ended())),
         }
     }))
     .await
