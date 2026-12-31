@@ -49,6 +49,7 @@ mod streams;
 pub mod tcp;
 #[cfg(unix)]
 pub mod upgrade;
+mod watch;
 #[cfg(unix)]
 pub use artifacts::{Collected, collect};
 pub use client::{Client, Download, ExecOutput, Process};
