@@ -348,13 +348,13 @@ impl ArtifactService<'_> {
     }
 
     /// The session of the crew calling: its crew id names the launch, which is its session's newest
-    /// here and has started its agent.
+    /// here and runs an agent. An agent can call before its launch is recorded as realised.
     pub fn caller_session(&self, crews: &dyn LifecycleReads, caller: &CallerCrew) -> Result<CrewSession, String> {
         if caller.namespace != self.namespace {
             return Err("crew namespace does not match daemon namespace".into());
         }
         let session = crew_sessions::get(crews, launched(&caller.crew_id))?
-            .filter(|session| session.here() && session.launch().name() == caller.crew_id && session.agent().is_some())
+            .filter(|session| session.here() && session.launch().name() == caller.crew_id && session.is_agent())
             .ok_or_else(|| "calling process has no active crew session".to_string())?;
         if session.role() != caller.role
             || session.holder().is_none_or(|holder| holder.convoy != caller.convoy || holder.name != caller.vessel)
@@ -648,8 +648,6 @@ mod tests {
         let engine = &home.engine.engine;
         let vessel = engine.vessels.request(&launch, "work", "home");
         let crew = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
-        let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "trusted".into(), home: None, version: None };
-        engine.terminals.ready(&crew, "crew-session", &TerminalLaunchFacts { agent: Some(agent), ..Default::default() });
         let blobs = MemoryBlobStore::default();
         let reads = home.convoys.reads().as_ref();
         let retention = BTreeMap::from([("review-round".to_string(), 10)]);
@@ -662,6 +660,15 @@ mod tests {
             .role("coder".to_string())
             .crew_id(crew.clone())
             .build();
+        // Its agent may write before this home has recorded its launch as realised.
+        service
+            .put(reads, &caller, input("early", BTreeMap::new(), b"early"), &retention)
+            .await
+            .map(|early| assert_eq!(early.spec.producer, "coder"))
+            .expect("a crew that has just started");
+        artifacts.delete(namespace, &service.list(None, None, Some("early")).await.unwrap()[0].metadata.name).await.unwrap();
+        let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "trusted".into(), home: None, version: None };
+        engine.terminals.ready(&crew, "crew-session", &TerminalLaunchFacts { agent: Some(agent), ..Default::default() });
         let convoy = launch.as_str();
         for (mut invalid, expected) in [
             (input("head", BTreeMap::new(), b"body"), "kind"),

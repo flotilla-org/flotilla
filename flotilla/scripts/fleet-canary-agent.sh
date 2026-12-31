@@ -11,6 +11,8 @@ from pathlib import Path
 import subprocess
 
 home = Path(os.environ['CLAUDE_CONFIG_DIR'])
+# A linked worktree's .git is a file; a clone's is a directory.
+checkout = 'worktree' if Path('.git').is_file() else 'clone' if Path('.git').is_dir() else 'none'
 
 
 def version(tool):
@@ -27,6 +29,7 @@ def version(tool):
 
 print(json.dumps({
     'environment': dict(os.environ),
+    'checkout': checkout,
     'git': {key: subprocess.run(['git', 'config', '--get', key], capture_output=True, text=True).stdout.strip()
             for key in ['user.name', 'user.email', 'push.default']} | {
                 key: subprocess.run(['git', 'var', key], capture_output=True, text=True).stdout.strip()
@@ -36,8 +39,23 @@ print(json.dumps({
     'toolchain': {tool: version(tool) for tool in ['cargo', 'rustc']},
 }))
 PY
-# The installer observes Running and verifies the report before releasing settlement.
-while [[ ! -e "$probe_dir/fleet-canary-continue" ]]; do sleep 1; done
+# Everything below goes through flotilla's crew socket, which the vessel agent carries to the
+# canary's daemon.
+flotilla artifact put --kind test-report --about fleet-canary-report "$probe_dir/fleet-canary-report.json"
+# The canary reads the report, checks it, and sends this crew a message to let it go: the only
+# message it is ever sent. Acknowledging it is the receipt the convoy's teardown waits for.
+release() {
+  flotilla --json convoy "$FLOTILLA_CONVOY" explain | python3 -c '
+import json, sys
+from urllib.parse import quote
+for message in json.load(sys.stdin).get("messages", []):
+    # The receiver is <project>/<convoy>/<vessel>/<role>; a crew names a message by its address.
+    project, convoy, _, role = message["receiver"].split("/")
+    print("project:{}/convoy:{}/role:{}/message:{}".format(*(quote(part, safe="") for part in (project, convoy, role, message["name"]))))
+    break'
+}
+until message="$(release)" && [[ -n $message ]]; do sleep 1; done
+flotilla message acknowledge "$message"
 cat >"$probe_dir/fleet-canary-ledger.md" <<'LEDGER'
 ## Decision ledger
 

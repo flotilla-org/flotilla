@@ -1,3 +1,4 @@
+use super::super::docker::drydock_image_pull_auth;
 use super::*;
 use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
 use flotilla_environment::environment::{EnvironmentProvisionError, EnvironmentToolAssetKind};
@@ -411,6 +412,32 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
             env: BTreeMap::new(),
             devices: Vec::new(),
         };
+        // A drydock vessel's image that its kind names, with no build, is given the same credential
+        // when it is in the image cache, and none when it is elsewhere.
+        for (literal, in_cache) in [(image.clone(), true), (format!("other.example/crew@sha256:{}", "d".repeat(64)), false)] {
+            let cloud = flotilla_resources::CloudSandboxEnvironmentSpec {
+                probe_needs: BTreeSet::new(),
+                image: literal.clone(),
+                image_build_ref: None,
+                size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1, disk_bytes: None },
+                lifetime_cap_seconds: None,
+                env: BTreeMap::new(),
+                mounts: Vec::new(),
+                user: None,
+                capture: None,
+            };
+            let auth =
+                drydock_image_pull_auth(&state.daemon, &state.namespace, "host-test", state.credential_store.as_deref(), &cloud).await;
+            match (in_cache, case) {
+                (false, _) => assert!(auth.expect("no credential to refuse").is_none(), "{case}: {literal}"),
+                (true, "ungranted") => assert!(auth.expect_err("no grant").contains("crew-image-registry-pull"), "{literal}"),
+                (true, _) => auth
+                    .expect("granted")
+                    .expect("fleet pull credential")
+                    .validate(&literal, flotilla_resources::HostImageAction::ImagePull)
+                    .expect("pull of the named digest"),
+            }
+        }
         let error =
             DockerControllerRuntime { state }.provision_docker("composed-environment", &spec).await.expect_err("capture stops provision");
         let opts = provider.create_opts.lock().await.take();
