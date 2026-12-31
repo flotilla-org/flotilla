@@ -31,8 +31,7 @@ read -r group || exit 0
 read -r _
 kill -s TERM -- "-$group" 2>/dev/null || exit 0
 while [ "$1" -gt 0 ]; do
-    # A sleep of whole seconds alone waits out the grace at once.
-    sleep 0.1 2>/dev/null || { sleep "$(($1 / 10))"; set -- 1; }
+    sleep 0.1
     kill -s 0 -- "-$group" 2>/dev/null || exit 0
     set -- "$(($1 - 1))"
 done
@@ -135,7 +134,8 @@ pub(super) async fn end_left(pid: libc::pid_t) -> Result<()> {
         if unsafe { libc::killpg(group, signal) } != 0 {
             return ended(Error::last_os_error());
         }
-        // They are no children of this process, so no event says that they have ended.
+        // They are no children of this process, so no event says that they have ended. A connection
+        // to one is no such event: a server closes it when asked to stop, and ends later.
         let asked = Instant::now();
         while asked.elapsed() < GRACE {
             // SAFETY: as above; signal 0 only asks.
