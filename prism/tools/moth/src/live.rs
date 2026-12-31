@@ -199,15 +199,6 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.08);
         self.last = now;
-        // Never let a failed device stall playback or the smoke run.
-        #[cfg(feature = "foley")]
-        if (self.replay.is_some() || self.pace_replay)
-            && self.output.as_mut().is_some_and(|o| o.stalled(dt))
-        {
-            eprintln!("Moth output stalled. Continuing silently.");
-            self.output = None;
-            self.replay_clock = 0.;
-        }
         if self.replay.is_some() {
             self.replay_clock += if self.smoke && !self.pace_replay {
                 1.

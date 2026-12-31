@@ -9,16 +9,10 @@ pub struct Output {
     fraction: f64,
     scratch: Vec<[f32; 2]>,
     previous: [f32; 2],
-    last_pending: usize,
-    stalled: f32,
     dropped: bool,
     worker: Option<std::thread::JoinHandle<Vec<[f32; 2]>>>,
     tape: Vec<[f32; 2]>,
     playing: bool,
-    times: Vec<u32>,
-    blocks: usize,
-    skips: usize,
-    starts: usize,
 }
 impl Output {
     pub fn open(s: &Instrument) -> Result<Self, String> {
@@ -37,8 +31,6 @@ impl Output {
             scratch: Vec::with_capacity(RATE / 10),
             previous: [0.; 2],
             dropped: false,
-            last_pending: 0,
-            stalled: 0.,
             worker: Some(
                 std::thread::Builder::new()
                     .name("moth-replay".into())
@@ -47,10 +39,6 @@ impl Output {
             ),
             tape: Vec::new(),
             playing: false,
-            times: Vec::with_capacity(Instrument::REPLAY_TICKS),
-            blocks: 0,
-            skips: 0,
-            starts: 0,
         })
     }
     // Only replay follows the device. Catch up every skipped simulation
@@ -74,6 +62,9 @@ impl Output {
             self.playing = true;
             self.queue.resume();
         }
+        if self.queue.status() == sdl2::audio::AudioStatus::Stopped {
+            return Err("replay audio device stopped".into());
+        }
         Ok(due(self.pending(), done))
     }
     pub fn is_replaying(&self) -> bool {
@@ -82,18 +73,8 @@ impl Output {
     fn pending(&self) -> usize {
         self.queue.size() as usize / size_of::<[f32; 2]>()
     }
-    pub fn stalled(&mut self, dt: f32) -> bool {
-        let pending = self.pending();
-        self.stalled = if pending != 0 && pending == self.last_pending {
-            self.stalled + dt
-        } else {
-            0.
-        };
-        self.last_pending = pending;
-        self.stalled > 0.5
-    }
     pub fn drained(&self) -> bool {
-        self.pending() == 0
+        self.pending() == 0 || self.queue.status() == sdl2::audio::AudioStatus::Stopped
     }
     pub fn reset(&mut self, s: &Instrument) {
         self.queue.pause();
@@ -101,8 +82,6 @@ impl Output {
         self.playing = false;
         self.mix = Mix::new(s);
         self.fraction = 0.;
-        self.stalled = 0.;
-        self.last_pending = 0;
         self.previous = [0.; 2];
         self.dropped = false;
     }
@@ -113,27 +92,20 @@ impl Output {
             }
             self.reset(s);
         }
-        self.fraction += dt.min(0.08) * RATE as f64;
+        self.fraction += dt * RATE as f64;
         let len = self.fraction.floor() as usize;
         self.fraction -= len as f64;
         if len == 0 {
             return Ok(());
         }
         self.scratch.resize(len, [0.; 2]);
-        self.blocks += 1;
-        let start = std::time::Instant::now();
         self.mix.render(s, &mut self.scratch);
-        if self.times.len() < Instrument::REPLAY_TICKS {
-            self.times.push(start.elapsed().as_micros() as u32);
-        }
         let pending = self.pending();
         if pending > RATE / 16 {
-            self.skips += 1;
             self.dropped = true;
             return Ok(());
         }
         if pending == 0 {
-            self.starts += 1;
             self.previous = [0.; 2];
             // Two device periods to tolerate ordinary window jitter.
             self.queue.queue_audio(&[0.; 1024])?;
@@ -152,23 +124,6 @@ impl Output {
             self.queue.resume();
         }
         Ok(())
-    }
-}
-
-impl Drop for Output {
-    fn drop(&mut self) {
-        if self.times.len() == Instrument::REPLAY_TICKS {
-            self.times.sort_unstable();
-            eprintln!(
-                "Moth audio blocks {} starts {} skips {}, first {} blocks mixer p50/p95 {}/{} us",
-                self.blocks,
-                self.starts,
-                self.skips,
-                self.times.len(),
-                self.times[self.times.len() / 2],
-                self.times[self.times.len() * 95 / 100]
-            );
-        }
     }
 }
 
