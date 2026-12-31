@@ -134,6 +134,4 @@ fn a_stretch_keeps_the_most_it_held_at_once() {
     assert_eq!(most_held(), 0, "no thread is inside");
     drop(std::hint::black_box(vec![1_u8; 1 << 20]));
     assert_eq!(most_held(), 0, "a stretch outside is not told");
-    assert_eq!(start_stretch(false, 0).most_held, 1 << 20, "but is measured, like any other");
-    assert_eq!(start_stretch(false, 0).most_held, 0, "from nothing each time");
 }

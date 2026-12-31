@@ -114,7 +114,7 @@ struct Counters {
     /// What allocated less freed bytes comes to when nothing of the thread's [`Stretch`] is held.
     /// It wraps, as they may.
     floor: AtomicU64,
-    /// The most bytes held at once in the stretch the thread is in, or was last in on this half.
+    /// The most bytes held at once inside, in the stretch the thread is in. Outside, no one reads it.
     most_held: AtomicU64,
 }
 
@@ -396,7 +396,8 @@ pub struct Stretch {
 }
 
 /// Ends the stretch this thread was in and starts one that holds `held` bytes already, counted
-/// inside or outside as [`set_inside`] has it. Without a slot a thread's stretches are not measured.
+/// inside or outside as [`set_inside`] has it. Only a stretch inside has a `most_held` that means
+/// anything. Without a slot a thread's stretches are not measured.
 pub fn start_stretch(inside: bool, held: u64) -> Stretch {
     LOCAL.with(|local| {
         if local.holding.get() == Holding::Nothing {
@@ -407,10 +408,9 @@ pub fn start_stretch(inside: bool, held: u64) -> Stretch {
         // SAFETY: with a slot, the pointer is to one of its halves, which are static.
         let counters = unsafe { &*local.counters.get() };
         let ended = Stretch { held: counters.held() as u64, most_held: counters.most_held.load(Ordering::Relaxed) };
-        slot.inside.most_held.store(0, Ordering::Relaxed);
+        slot.inside.most_held.store(if inside { held } else { 0 }, Ordering::Relaxed);
         let counters = if inside { &slot.inside } else { &slot.outside };
         counters.hold(held);
-        counters.most_held.store(held, Ordering::Relaxed);
         local.counters.set(counters);
         ended
     })
