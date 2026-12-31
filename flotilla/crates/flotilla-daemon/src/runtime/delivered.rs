@@ -1,6 +1,7 @@
 //! The Messages flotilla typed into a crew, told from what a person typed there: whichever harness
 //! took them, its transcript has each as its user's prompt, opening with the header a turn is framed
-//! with. The brief a crew starts on has no header, and is told by where flotilla says it is kept, or by its words.
+//! with. The brief a crew starts on has no header, and is told by where flotilla says it is kept,
+//! or by its words.
 
 use std::collections::BTreeMap;
 

@@ -239,7 +239,8 @@ impl VesselPlanning {
     }
 
     /// The brief of crew `role` aboard `obj`: its brief artifact's, once replicated, else one
-    /// rendered here, as a whole prompt always is: it says where the crew was placed. `Err` is what seating it waits for or why it cannot be seated.
+    /// rendered here, as a whole prompt always is: it says where the crew was placed. `Err` is what
+    /// seating it waits for or why it cannot be seated.
     async fn agent_brief(
         &self,
         obj: &VesselRead,

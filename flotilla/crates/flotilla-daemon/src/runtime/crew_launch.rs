@@ -179,8 +179,8 @@ pub(super) fn added<'a>(assigned: &str, complete: &'a str) -> &'a str {
 }
 
 /// Adds to a brief what its crew's launch knows: the crew's capabilities, read with the endpoints
-/// `env` names, but for a whole prompt's, why the vessel it replaces was lost, and what its role already delivered, so a crew
-/// launched again does not repeat either.
+/// `env` names, which a whole prompt leaves out; why the vessel it replaces was lost; and what its
+/// role already delivered, so a crew launched again does not repeat either.
 pub(super) async fn complete_brief(
     state: &Arc<ControllerRuntimeState>,
     crew: &BriefedCrew<'_>,

@@ -92,7 +92,7 @@ impl EngineHome {
             change_requests: reads.queried(),
             artifacts: reads.queried(),
             fulfilment_kinds: reads.keyed(),
-            place: PlaceReads { credentials: reads.keyed(), forges: Arc::clone(&self.engine.ports.forges) },
+            place: PlaceReads { credentials: reads.keyed(), forges: Arc::clone(&self.home.engine.ports.forges) },
             attentions: self.attentions(),
         }
     }

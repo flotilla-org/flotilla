@@ -20,6 +20,7 @@ use std::{
 use async_trait::async_trait;
 use conversation_events::{Capabilities, Event, Hello, Page, RunError, Snapshot, StateSnapshot, CONTRACT, STATUS, STATUS_IDLE};
 use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_agent::adapter::crew_brief_path;
 use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
 use flotilla_core::{
     conversations::{Conversations, Unserved, Watched, UNKNOWN_SESSION},
@@ -83,7 +84,7 @@ struct Seat {
 
 /// A session as it is read: from its transcript, or while it runs in Fearnought, from there.
 enum Told {
-    Transcript(Seat),
+    Transcript(Box<Seat>),
     Fearnought(Box<Fed>),
 }
 
@@ -173,7 +174,7 @@ impl Reader {
     /// The session at `address`, read from its transcript.
     async fn seat(&self, address: &Address) -> Result<Seat, Unserved> {
         match self.told(address).await? {
-            Told::Transcript(seat) => Ok(seat),
+            Told::Transcript(seat) => Ok(*seat),
             Told::Fearnought(fed) => Err(unread(format!("{} runs in Fearnought now", fed.name))),
         }
     }
@@ -399,7 +400,12 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
         }
         _ => None,
     };
-    Ok(Told::Transcript(Seat {
+    // A crew whose launch no longer holds its brief is told by where the brief was kept.
+    let brief = brief.or_else(|| {
+        let path = crew_brief_path(launch.as_ref()?.role());
+        Some(TerminalBrief { path, content: String::new(), artifact_digest: None, copies: Vec::new() })
+    });
+    Ok(Told::Transcript(Box::new(Seat {
         name: name.to_owned(),
         crew,
         home: session.home.to_string(),
@@ -409,7 +415,7 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
         launch,
         brief,
         conversation,
-    }))
+    })))
 }
 
 #[async_trait]
@@ -443,7 +449,7 @@ impl Conversations for Reader {
         let following = Following {
             reader: self.clone(),
             address: address.clone(),
-            seat,
+            seat: *seat,
             file,
             watch,
             follow: Some(follow),
