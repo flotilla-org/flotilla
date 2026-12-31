@@ -86,6 +86,13 @@ impl Command {
             | Command::Inspect { id, .. }
             | Command::Signal { id, .. }
             | Command::Record { id }
+            | Command::Recording {
+                command:
+                    RecordingCommand::Status { id, .. }
+                    | RecordingCommand::Pause { id }
+                    | RecordingCommand::Resume { id }
+                    | RecordingCommand::Discard { id, .. },
+            }
             | Command::Mark { id, .. }
             | Command::Send { id, .. }
             | Command::ClearComposer { id, .. }
@@ -122,6 +129,10 @@ impl Command {
             Command::Inspect { .. } => "inspect",
             Command::Signal { .. } => "signal",
             Command::Record { .. } => "record",
+            Command::Recording { command: RecordingCommand::Status { .. } } => "recording status",
+            Command::Recording { command: RecordingCommand::Pause { .. } } => "recording pause",
+            Command::Recording { command: RecordingCommand::Resume { .. } } => "recording resume",
+            Command::Recording { command: RecordingCommand::Discard { .. } } => "recording discard",
             Command::Mark { .. } => "mark",
             Command::Send { .. } => "send",
             Command::ClearComposer { .. } => "clear-composer",
@@ -279,6 +290,44 @@ pub enum ServerCommand {
         drop_incompatible: bool,
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand, PartialEq)]
+pub enum RecordingCommand {
+    /// Show whether the session is recorded, and how much is held
+    #[command(after_long_help = "The state is one of:\n\
+                           \x20 active     output is being recorded\n\
+                           \x20 paused     not recording; the history is kept\n\
+                           \x20 discarded  not recording; the history was deleted\n\
+                           \x20 off        the session is not recorded\n\n\
+                           starts_at is the first offset still held. It is above 0 once history\n\
+                           was discarded.")]
+    Status {
+        id: String,
+        #[arg(long, help = "Output as JSON")]
+        json: bool,
+    },
+    /// Stop recording and keep the history
+    #[command(after_long_help = "What the program writes while paused is not recorded. Resuming marks the\n\
+                           gap in the recording. The file stays: use discard to free its space.")]
+    Pause { id: String },
+    /// Record again, after a pause or a discard
+    #[command(after_long_help = "Also starts a recording where there is none, as the record command does.\n\
+                           The recording goes on with a snapshot of the screen as it is now.")]
+    Resume { id: String },
+    /// Delete the recorded history and stop recording; the program keeps running
+    #[command(after_long_help = "Frees the recording's disk space at once and cannot be undone. Offsets and\n\
+                           markers from before are gone too: commands that use one say so, and a\n\
+                           replay under way stops with an error. New offsets count on from the old\n\
+                           ones. Prints how many bytes were deleted.\n\n\
+                           A session that was discarded and not resumed leaves no recording when it\n\
+                           ends. Filesystem snapshots may still hold the deleted data.")]
+    Discard {
+        id: String,
+        /// Record again at once
+        #[arg(long)]
+        restart: bool,
     },
 }
 
@@ -474,7 +523,7 @@ pub enum Command {
                            For recorded output since a checkpoint, use the transcript command.")]
     Capture { id: String },
     /// Read recorded output since a checkpoint
-    #[command(after_long_help = "Returns recorded PTY output after the given byte offset or named\n\
+    #[command(after_long_help = "Returns recorded PTY output after the given offset or named\n\
                            marker. Requires an active recording.\n\
                            \n\
                            Use mark to set a named checkpoint, then transcript --since-marker\n\
@@ -489,13 +538,13 @@ pub enum Command {
                            `# bounded by EOF (<reason>)` is written to stderr.")]
     Transcript {
         id: String,
-        /// Byte offset in .cast file; return output events after this position
+        /// Offset in the recording, as mark prints it (0: the start of what is held)
         #[arg(long, conflicts_with = "since_marker")]
         since: Option<u64>,
         /// Named marker to use as the start offset
         #[arg(long, conflicts_with = "since")]
         since_marker: Option<String>,
-        /// Byte offset in .cast file; slice ends at this position.
+        /// Offset in the recording at which the slice ends
         #[arg(long, conflicts_with_all = ["until_marker", "until_next_marker", "until_idle"])]
         until: Option<u64>,
         /// Named marker to use as the end offset.
@@ -530,14 +579,14 @@ resolved through the live daemon socket. \n\
         #[arg(long, conflicts_with = "path", required_unless_present = "path")]
         session: Option<String>,
 
-        /// Byte offset in the cast file; slice starts at this position.
+        /// Offset in the recording, as mark prints it (0: the start of what is held)
         #[arg(long, conflicts_with = "since_marker")]
         since: Option<u64>,
         /// Named marker to use as the start offset (requires --session).
         #[arg(long, conflicts_with_all = ["since", "path"])]
         since_marker: Option<String>,
 
-        /// Byte offset in the cast file; slice ends at this position.
+        /// Offset in the recording at which the slice ends
         #[arg(long, conflicts_with_all = ["until_marker", "until_next_marker", "until_idle"])]
         until: Option<u64>,
         /// Named marker to use as the end offset (requires --session).
@@ -622,8 +671,13 @@ resolved through the live daemon socket. \n\
                            Recording can also be enabled at launch time with --record.\n\
                            Markers (via the mark command) require an active recording.")]
     Record { id: String },
+    /// Show, pause, resume or discard a running session's recording
+    Recording {
+        #[command(subcommand)]
+        command: RecordingCommand,
+    },
     /// Set a named marker in the recording
-    #[command(after_long_help = "Returns the byte offset in the .cast file. Named markers can be\n\
+    #[command(after_long_help = "Returns the current offset in the recording. Named markers can be\n\
                            used with transcript --since-marker to get output recorded after\n\
                            that point. Requires an active recording.")]
     Mark {
@@ -774,7 +828,7 @@ resolved through the live daemon socket. \n\
         id: String,
         #[arg(long, required = true, help = "Text pattern to search for in recorded output")]
         text: String,
-        /// Byte offset in .cast file to start searching from
+        /// Offset in the recording to search from (0: the start of what is held)
         #[arg(long, conflicts_with = "since_marker")]
         since: Option<u64>,
         /// Named marker to use as the start offset
@@ -1491,6 +1545,29 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
             Ok(()) => ExecResult::Ok(None),
             Err(e) => ExecResult::Err(e),
         },
+        Command::Recording { command } => {
+            let output = match command {
+                RecordingCommand::Status { id, json } => service.inspect(&id).and_then(|result| {
+                    if json {
+                        // An older daemon leaves the state out.
+                        let state = Some(result.recording.state());
+                        let recording = cleat_protocol::protocol::RecordingInspect { state, ..result.recording };
+                        serde_json::to_string_pretty(&recording).map(Some).map_err(|err| format!("serialize recording status: {err}"))
+                    } else {
+                        Ok(Some(format_recording_status(&result.recording)))
+                    }
+                }),
+                RecordingCommand::Pause { id } => service.record(&id, false).map(|()| None),
+                RecordingCommand::Resume { id } => service.record(&id, true).map(|()| None),
+                RecordingCommand::Discard { id, restart } => {
+                    service.discard_recording(&id, restart).map(|bytes| Some(format!("discarded {bytes} bytes")))
+                }
+            };
+            match output {
+                Ok(output) => ExecResult::Ok(output),
+                Err(e) => ExecResult::Err(e),
+            }
+        }
         Command::Mark { id, name } => {
             let offset = match name {
                 Some(ref n) => service.named_mark(&id, n),
@@ -2088,13 +2165,27 @@ fn format_inspect_human(result: &cleat_protocol::protocol::InspectResult) -> Str
             .join(", ");
         table.add_row(vec!["attachments", &attachments]);
     }
-    table.add_row(vec!["recording", if result.recording.active { "active" } else { "off" }]);
+    table.add_row(vec!["recording", result.recording.state().as_str()]);
     if !result.recording.markers.is_empty() {
-        let markers_str = result.recording.markers.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
-        table.add_row(vec!["markers", &markers_str]);
+        table.add_row(vec!["markers", &format_markers(&result.recording)]);
     }
 
     table.to_string()
+}
+
+fn format_markers(recording: &cleat_protocol::protocol::RecordingInspect) -> String {
+    recording.markers.iter().map(|(name, offset)| format!("{name}={offset}")).collect::<Vec<_>>().join(", ")
+}
+
+fn format_recording_status(recording: &cleat_protocol::protocol::RecordingInspect) -> String {
+    let mut lines = vec![format!("state={}", recording.state().as_str()), format!("bytes={}", recording.bytes_written)];
+    if recording.starts_at > 0 {
+        lines.push(format!("starts_at={} (earlier history was discarded)", recording.starts_at));
+    }
+    if !recording.markers.is_empty() {
+        lines.push(format!("markers: {}", format_markers(recording)));
+    }
+    lines.join("\n")
 }
 
 fn parse_signal_name(name: &str) -> Result<i32, String> {

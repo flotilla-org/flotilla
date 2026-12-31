@@ -262,8 +262,49 @@ impl AttachmentIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordingInspect {
     pub active: bool,
+    /// The size of the recording's file.
     pub bytes_written: u64,
     pub markers: std::collections::HashMap<String, u64>,
+    /// Absent from daemons that cannot discard; read it with [`Self::state`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<RecordingState>,
+    /// The first offset the recording still holds. Above 0 once history was
+    /// discarded: every smaller offset, except 0 for "the start", is gone.
+    #[serde(default)]
+    pub starts_at: u64,
+}
+
+impl RecordingInspect {
+    pub fn state(&self) -> RecordingState {
+        self.state.unwrap_or(match (self.active, self.bytes_written) {
+            (true, _) => RecordingState::Active,
+            (false, 0) => RecordingState::Off,
+            (false, _) => RecordingState::Paused,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordingState {
+    /// The session has no recorder.
+    Off,
+    Active,
+    /// Not recording; the history so far is kept.
+    Paused,
+    /// Not recording; the history was deleted.
+    Discarded,
+}
+
+impl RecordingState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Discarded => "discarded",
+        }
+    }
 }
 
 pub const WIRE_HEADER_LEN: usize = 5;
