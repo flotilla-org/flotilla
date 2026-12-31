@@ -80,6 +80,7 @@ flotilla host list                                # list connected hosts
 flotilla host <name> status                       # host state
 flotilla host <name> providers                    # providers on a remote host
 flotilla host <name> refresh [<repo>]             # refresh on a specific host
+flotilla host <name> accept-adapters              # expect the agent adapters it has now; names those dropped
 flotilla host <name> repo <args>                  # route repo commands to a host
 ```
 
