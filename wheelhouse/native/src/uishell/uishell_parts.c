@@ -1039,7 +1039,7 @@ uishell_failure(UIShell_Look *l, UI_Box *parent, Vec2F32 at, F32 w, String8 word
   F32 pad = l->space_s, x0 = pad + floor_f32(l->px*1.2f) + l->icon_gap, x1 = w - pad;
   F32 words_w = uishell_text_width(l, l->font, words);
   F32 links_w = uishell_link_width(l, act) + l->space_s + l->space_xs + uishell_link_width(l, more);
-  B32 one_line = x0 + words_w + l->space_m + links_w <= x1, two_lines = !one_line && x0 + links_w > x1;
+  B32 one_line = x0 + words_w + l->space_m + links_w <= x1, two_lines = !one_line && x0 - l->space_xs + links_w > x1;
   F32 text_h = one_line ? l->line : uishell_text_lines(scratch.arena, words, l->font, l->size, x1 - x0).count*l->line;
   F32 h = 2*pad + text_h + (one_line ? 0 : l->space_xs + (two_lines ? 2 : 1)*l->line);
   if(parent)
@@ -1057,7 +1057,7 @@ uishell_failure(UIShell_Look *l, UI_Box *parent, Vec2F32 at, F32 w, String8 word
     }
     uishell_text(l, card, v2f32(x0, pad), one_line ? words_w : x1 - x0, words, l->text, str8_lit("failure_words"), 0);
     // uishell_link starts a space after where it is told.
-    Vec2F32 end = v2f32((one_line ? x1 - links_w : x0) - l->space_xs, one_line ? pad : pad + text_h + l->space_xs);
+    Vec2F32 end = v2f32((one_line ? x1 - links_w : x0 - l->space_xs) - l->space_xs, one_line ? pad : pad + text_h + l->space_xs);
     F32 y = end.y + l->line;
     if(uishell_link(l, card, &end, x0, x1, &y, act, str8_lit("failure_act")) && clicked) { *clicked = UIShell_FailureClick_Act; }
     end.x += l->space_s;
