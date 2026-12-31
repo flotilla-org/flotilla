@@ -1277,7 +1277,7 @@ async fn a_recaptured_place_has_its_delivered_account_bound_again() {
     let dir = TempDir::new().expect("purser directory");
     let (_running, endpoints) = start_purser(dir.path(), "purser").await;
     fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
-    purser.capture(ENVIRONMENT, "fleet", None, async |_| Ok(())).await.expect("captured again");
+    purser.capture(ENVIRONMENT, "fleet", &[], None, async |_| Ok(())).await.expect("captured again");
     reconcile_place_provisions(&runtime.state, NAMESPACE).await.expect("place pass");
     let before = purser.held("fleet").await;
 

@@ -653,8 +653,23 @@ publication = { name = "drydock/api" }   # as its own [publication] says
 
 [drydock.provider.feta-docker]
 lab_reach = { hostname = "feta", port = 2222 }
-capture = { purser = "lab" }
+capture = { purser = "lab", private = ["cache.lab.example:9092"] }   # `private` is optional
 ```
+
+With `capture`, everything the instance's vessels send goes through the purser that
+Tender publishes under the scope `purser`. Any public HTTPS host is reachable. A host
+on a private address is refused, except:
+
+- **The host of a credential bound to the vessel**, such as the lab's Forgejo, on that
+  credential's port. It needs no entry.
+- **A host in `private`**, such as a build cache that takes no flotilla credential. An
+  entry is one `host:port`, written as the vessel's tools name the host: a name does
+  not cover its address, nor an address its name. The port may be any, not only 443.
+  Patterns and address ranges are refused.
+
+Neither lets a vessel reach the addresses purser never does, such as cloud metadata
+and the purser host's own loopback (`rigging/crates/purser/README.md`). `daemon.toml`
+is read when flotillad starts, and a running vessel gets a changed list then.
 
 The publication is the one drydockd makes itself, to the audience its own
 `[publication]` table names (`drydock/README.md`, "Callers"). Without `scope`, in

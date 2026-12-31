@@ -136,7 +136,7 @@ async fn set_up(
     // A captured vessel's egress goes through its purser before anything in it reaches out:
     // its pre-session clone included. A purser it cannot use fails it; it never runs open.
     if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {
-        if let Err(error) = capture(state, name, scope, &handle).await {
+        if let Err(error) = capture(state, name, scope, provider.as_ref(), &handle).await {
             return Err(discard(state, &handle, name, error).await);
         }
     }
@@ -215,7 +215,7 @@ pub(super) async fn adopt(state: &Arc<ControllerRuntimeState>, environment: &Env
     let handle = provider.adopt(&id, spec, launched).await?;
     // Its purser knows it by what it last captured, which a restart may have lost.
     if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {
-        capture(state, name, scope, &handle).await?;
+        capture(state, name, scope, provider.as_ref(), &handle).await?;
     }
     connect(state, provider.as_ref(), &id, spec, &handle).await?;
     register_running_environment(state, &id, None, &handle).await?;
@@ -277,14 +277,21 @@ const TRUST_BUNDLE: &str =
     "set -e; umask 022; for roots in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do \
     if [ -r \"$roots\" ]; then cat \"$roots\"; break; fi; done > \"$1.partial\"; cat \"$2\" >> \"$1.partial\"; mv \"$1.partial\" \"$1\"";
 
-/// Captures `name`'s egress through `scope`'s purser, under a client of the vessel's convoy, and
-/// points the vessel's tools at roots that trust the proxy's CA beside their own.
-async fn capture(state: &ControllerRuntimeState, name: &str, scope: &str, handle: &EnvironmentHandle) -> Result<(), VesselError> {
+/// Captures `name`'s egress through `scope`'s purser, under a client of the vessel's convoy that
+/// reaches the private hosts `provider` declares, and points the vessel's tools at roots that trust the proxy's CA beside their own.
+async fn capture(
+    state: &ControllerRuntimeState,
+    name: &str,
+    scope: &str,
+    provider: &dyn EnvironmentProvider,
+    handle: &EnvironmentHandle,
+) -> Result<(), VesselError> {
     let purser = state.purser.as_ref().ok_or_else(|| format!("purser scope `{scope}` does not resolve: this daemon controls no purser"))?;
     let mut ca_pem = String::new();
+    let private = provider.capture().map(|capture| capture.private).unwrap_or_default();
     let convoy = environment_convoy(state, name).await;
     purser
-        .capture(name, scope, convoy, async |capture| {
+        .capture(name, scope, &private, convoy, async |capture| {
             ca_pem.clone_from(&capture.ca_pem);
             handle.capture_egress(capture).await
         })

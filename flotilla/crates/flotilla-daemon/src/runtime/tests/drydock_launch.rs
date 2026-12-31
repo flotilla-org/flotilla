@@ -19,7 +19,7 @@ use flotilla_discovery_api::{HostDetector, NoAnswer};
 use flotilla_environment::environment::{
     drydock::{api as dd, DrydockEnvironmentProvider, ProviderApi},
     EnvironmentProvisionError, EnvironmentTool, EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind,
-    DAEMON_SOCKET_ENV,
+    InstanceCapture, DAEMON_SOCKET_ENV,
 };
 use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -315,7 +315,7 @@ async fn purser_writes_each_familys_account_on_its_own_requests() {
     let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
     held(runtime.provision_environment(env_id.as_str(), &stand_in.spec)).await.expect("provisioned");
     drop(runtime);
-    held(purser.capture(env_id.as_str(), "fleet", None, async |_| Ok(()))).await.expect("captured");
+    held(purser.capture(env_id.as_str(), "fleet", &[], None, async |_| Ok(()))).await.expect("captured");
     for (adapter, file) in [
         ("claude-code", flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV),
         ("opencode", flotilla_agent::account_access::OPENCODE_KEY_FILE_ENV),
@@ -329,7 +329,7 @@ async fn purser_writes_each_familys_account_on_its_own_requests() {
     assert!(held_before.contains(&"controller/claude-claude-max@api.anthropic.com:443".to_owned()), "{held_before:?}");
 
     let restarted = controller(&mut stand_in);
-    held(restarted.capture(env_id.as_str(), "fleet", None, async |_| Ok(()))).await.expect("captured again");
+    held(restarted.capture(env_id.as_str(), "fleet", &[], None, async |_| Ok(()))).await.expect("captured again");
     held(super::super::account_access::recapture_accounts(&stand_in.state, env_id.as_str())).await.expect("put back");
     assert_eq!(restarted.writes("fleet", "oauth-secret-material").await, claude);
     assert_eq!(restarted.writes("fleet", GO_KEY).await, opencode);
@@ -975,6 +975,40 @@ async fn an_answer_lost_in_the_egress_capture_keeps_the_vessel_for_the_next_try(
             assert_eq!(made.iter().map(|backing| backing.backing_id.as_str()).collect::<Vec<_>>(), ["environment-1"]);
         }
     }
+}
+
+// #5829: a purser that gives no answer while a new vessel is captured costs it nothing: the next try
+// captures that vessel, for a client that reaches the private hosts its instance declares (#6047).
+#[tokio::test(start_paused = true)]
+async fn a_purser_answer_lost_in_the_capture_keeps_the_vessel_for_the_next_try() {
+    let (mut stand_in, wire) = stand_in_over(vec![("egress", Fate::Slow(Duration::from_secs(1)))]).await;
+    let (purser, fixed) = Purser::fixed("controller");
+    let (lost, endpoints) = held(start_purser(stand_in.root(), "lost")).await;
+    held(lost.stop()).await.expect("the first purser stops");
+    fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
+    Arc::get_mut(&mut stand_in.state).expect("the only holder").purser = Some(purser.clone());
+    stand_in.spec.cloud_sandbox.as_mut().expect("a cloud sandbox").capture = Some("fleet".into());
+    let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+
+    let error = held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect_err("not captured");
+    assert!(matches!(error, EnvironmentProvisionError::Unanswered(_)), "{error:?}");
+    assert!(purser.clients("fleet").await.is_empty());
+    let (_running, endpoints) = held(start_purser(stand_in.root(), "back")).await;
+    fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
+    let capturing = async {
+        wire.slow.notified().await;
+        let made = stand_in.provider.list_backings().await.expect("inventory");
+        let clients = purser.clients("fleet").await;
+        // The call holds the paused clock (`busy`), so the test moves it.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        (made, clients)
+    };
+    let (_, (made, clients)) =
+        held(async { tokio::join!(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec), capturing) }).await;
+
+    assert_eq!(made.iter().map(|backing| backing.backing_id.as_str()).collect::<Vec<_>>(), ["environment-1"], "the vessel first made");
+    let client = clients.get(&format!("controller/{}", stand_in.env_id)).expect("the vessel's client");
+    assert_eq!(client.private, ["cache.lab:9092"]);
 }
 
 // #5666: a pull that fails is one failure, not asked again; answers that never come end too, after
@@ -2066,7 +2100,9 @@ fn stand_in_provider(api: Arc<dyn ProviderApi>, root: &Path) -> Arc<DrydockEnvir
         DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
             .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
             .with_guest_agent_socket(root.join("vessel/agent.sock"))
-            .with_guest_homes(root.join("homes")),
+            .with_guest_homes(root.join("homes"))
+            // Used only for a vessel whose spec is captured.
+            .with_capture(Some(InstanceCapture { purser: "fleet".into(), private: vec!["cache.lab:9092".into()] })),
     )
 }
 
