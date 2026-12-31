@@ -275,8 +275,8 @@ def native_checks(build):
         srcs = native.glob(["native/src/shell/tests/**"]),
     )
     _run(
-        "docking-integration-flush",
-        ["$(location :docking-integration-harness)", "--async_thread_count:1", "--flush"],
+        "docking-integration-classic",
+        ["$(location :docking-integration-harness)", "--async_thread_count:1", "--look:classic"],
         LINUX,
         srcs = native.glob(["native/src/shell/tests/**"]),
     )

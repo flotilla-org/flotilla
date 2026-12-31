@@ -2623,6 +2623,8 @@ typedef struct {
   WheelhouseText name;
   // The View's kind.
   WheelhouseText kind;
+  // This device's own `look`, if it has one.
+  WheelhouseText look;
   // By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
   WheelhouseText saved[WHEELHOUSE_SETTING_LEVELS];
   // The levels that take part, a bit each (1 << WHEELHOUSE_SETTING_VIEW).
@@ -3424,44 +3426,11 @@ typedef struct {
   WheelhouseText value;
 } WheelhouseOldSetting;
 
-// A theme color someone changed: its tags, and its value as 0xrrggbbaa.
+// A theme color an older file has: its tags, and its value as 0xrrggbbaa.
 typedef struct {
   WheelhouseText tags;
   uint32_t value;
-} WheelhouseThemeColor;
-
-// A theme's side, as lists and saved files name it.
-typedef struct {
-  // What a person sees, such as `Solarized (Light)`, and settings save.
-  WheelhouseText label;
-  // What a workspace's mood holds, such as `solarized_light`.
-  WheelhouseText code;
-  // Every device has it.
-  uint32_t built_in;
-} WheelhouseThemeName;
-
-// One of the person's theme files: its name, and what it holds.
-typedef struct {
-  WheelhouseText name;
-  WheelhouseText text;
-} WheelhouseThemeFile;
-
-// A theme to draw from.
-typedef struct {
-  // The same for the same theme and colors, until a theme file changes.
-  uint64_t key;
-  // How floating surfaces are drawn; empty for the host's own choice.
-  WheelhouseText glass;
-  size_t color_count;
-} WheelhouseTheme;
-
-// A color as it is drawn: linear light, and the tags of what it is for, with
-// a space between them. Of two with as many tags in common with a thing, the
-// first is its.
-typedef struct {
-  WheelhouseText tags;
-  float linear[4];
-} WheelhouseDrawnColor;
+} WheelhouseOldColor;
 
 // One named field of a portable Target Resolution.
 typedef struct {
@@ -6399,46 +6368,10 @@ void wheelhouse_shortcuts_reset(WheelhouseSettings *h);
 void wheelhouse_you_import(WheelhouseSettings *h,
                            const WheelhouseOldSetting *settings,
                            size_t setting_count,
-                           const WheelhouseThemeColor *colors,
+                           const WheelhouseOldColor *colors,
                            size_t color_count,
                            const WheelhouseShortcut *shortcuts,
                            size_t shortcut_count);
-
-// The theme at `index` of the list of them. Returns 0 past the last. Its
-// texts live until wheelhouse_theme_files.
-uint32_t wheelhouse_theme_name(const WheelhouseSettings *h, size_t index, WheelhouseThemeName *out);
-
-// The theme `name` is for: its label, or its code. Returns 0 for none.
-uint32_t wheelhouse_theme_named(const WheelhouseSettings *h,
-                                WheelhouseText name,
-                                WheelhouseThemeName *out);
-
-// Reads the person's theme files in place of those there were. Returns what
-// is wrong in them, a line each; empty for nothing, and where they are the
-// same ones. It lives until the next call.
-WheelhouseText wheelhouse_theme_files(WheelhouseSettings *h,
-                                      const WheelhouseThemeFile *files,
-                                      size_t count);
-
-// The window is drawn in the theme `name`, whose shape settings take their
-// defaults from. Returns what to tell the user the first time there is no
-// such theme, or empty; it lives until the next read of a setting.
-WheelhouseText wheelhouse_theme_follow(WheelhouseSettings *h, WheelhouseText name);
-
-// The theme `name`, with a person's own `colors` over it. Where there is
-// none, returns 0, or with `instead` the default on the same side. Its texts,
-// and wheelhouse_theme_drawn's, live until the next call.
-uint32_t wheelhouse_theme(WheelhouseSettings *h,
-                          WheelhouseText name,
-                          const WheelhouseThemeColor *colors,
-                          size_t color_count,
-                          uint32_t instead,
-                          WheelhouseTheme *out);
-
-// A color of the theme last asked for. Returns 0 past the last.
-uint32_t wheelhouse_theme_drawn(const WheelhouseSettings *h,
-                                size_t index,
-                                WheelhouseDrawnColor *out);
 
 // A registered workspace's slots. Free them with wheelhouse_slots_free.
 WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,

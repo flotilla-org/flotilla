@@ -441,12 +441,13 @@ uishell_sidebar_layout_shots(UIShell_LayoutDiag *d)
 {
   B32 ok = 1;
   Temp scratch = scratch_begin(0, 0);
+  Access *access = access_open();
   UI_Theme *saved = d->theme;
   struct { char *theme; char *name; } themes[] = {{"Default (Dark)", "dark"}, {"Default (Light)", "light"}};
   struct { F32 width; char *name; } widths[] = {{200, "narrow"}, {360, "wide"}};
   for EachElement(t, themes)
   {
-    d->theme = rd_theme_from_name_and_colors(str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
+    d->theme = rd_theme_from_name_and_colors(scratch.arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
     for EachElement(w, widths)
     {
 #define LayoutShot(what) LayoutCheck(uishell_sidebar_layout_shot(d, (char *)push_str8f(scratch.arena, "%s-%s-%s", what, themes[t].name, widths[w].name).str), "no picture of %s", what)
@@ -493,6 +494,7 @@ uishell_sidebar_layout_shots(UIShell_LayoutDiag *d)
     uishell_sidebar_layout_drag_end(d);
   }
   d->theme = saved;
+  access_close(access);
   scratch_end(scratch);
   return ok;
 }

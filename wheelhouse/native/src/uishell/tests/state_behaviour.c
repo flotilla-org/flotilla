@@ -442,8 +442,10 @@ state_drawn_in(CFG_Node *workspace, String8 name)
 {
   Temp scratch = scratch_begin(0, 0);
   UI_Theme window_theme = {0};
-  UI_Theme *drawn = rd_workspace_theme_from_cfg(workspace, (RD_ThemeColorArray){0}, &window_theme);
-  UI_Theme *named = name.size ? rd_theme_from_name_and_colors(name, (RD_ThemeColorArray){0}, 0) : &window_theme;
+  Access *access = access_open();
+  UI_Theme *drawn = rd_workspace_theme_from_cfg(scratch.arena, access, workspace, (RD_ThemeColorArray){0}, &window_theme);
+  UI_Theme *named = name.size ? rd_theme_from_name_and_colors(scratch.arena, access, name, (RD_ThemeColorArray){0}, 0) : &window_theme;
+  access_close(access);
   B32 result = named && (name.size ? drawn != &window_theme && drawn->hash == named->hash : drawn == &window_theme);
   scratch_end(scratch);
   return result;
@@ -3195,42 +3197,42 @@ entry_point(CmdLine *cmdline)
   // them to the core: they are in its record, not this device's file, and
   // survive a restart. The label and the colours follow the core.
   {
-    String8 far_manager = str8_lit("Far Manager");
+    String8 grove = rd_theme_preset_display_string_table[RD_ThemePreset_Grove];
     WheelhouseWorkspaceId id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(reviewer));
     U64 calls = state->store_calls;
     // A settings edit leaves an Automation Endpoint's receipt alone.
     uishell_workspace_lifecycle_request = 0x5eed;
     uishell_workspace_lifecycle_refusal = str8_lit("an endpoint's refusal");
     state_setting_edit(reviewer, str8_lit("label"), str8_lit("Review"));
-    state_setting_edit(reviewer, str8_lit("theme"), far_manager);
+    state_setting_edit(reviewer, str8_lit("theme"), grove);
     StateCheck(state->store_calls > calls);
     StateCheck(uishell_workspace_lifecycle_request == 0x5eed &&
                str8_match(uishell_workspace_lifecycle_refusal, str8_lit("an endpoint's refusal"), 0));
     WheelhouseOverlay *overlay = wheelhouse_overlay_get(state->core, id, 0);
     StateCheck(overlay && overlay->has_name && str8_match(uishell_sidebar_string(overlay->name), str8_lit("Review"), 0) &&
-               overlay->has_mood && str8_match(uishell_sidebar_string(overlay->mood), str8_lit("far_manager"), 0));
+               overlay->has_mood && str8_match(uishell_sidebar_string(overlay->mood), str8_lit("grove"), 0));
     wheelhouse_overlay_free(overlay);
     StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("label")), str8_lit("Review"), 0) &&
-               str8_match(uishell_store_setting(reviewer, str8_lit("theme")), far_manager, 0) && state_drawn_in(reviewer, far_manager));
+               str8_match(uishell_store_setting(reviewer, str8_lit("theme")), grove, 0) && state_drawn_in(reviewer, grove));
     state_frame(ws);
     // The logical state's mood is the core's code name, not the copy's display name.
     String8 logical = uishell_logical_state_text(scratch.arena);
-    StateCheck(str8_find_needle(logical, 0, str8_lit(" mood=\"far_manager\""), 0) < logical.size);
+    StateCheck(str8_find_needle(logical, 0, str8_lit(" mood=\"grove\""), 0) < logical.size);
     // A name the core refuses changes nothing: a theme that is none.
     state_setting_edit(reviewer, str8_lit("theme"), str8_lit("No such theme"));
-    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("theme")), far_manager, 0));
+    StateCheck(str8_match(uishell_store_setting(reviewer, str8_lit("theme")), grove, 0));
     rd_autosave();
     state_pump();
     String8 presentation = data_from_file_path(scratch.arena, uishell_dashboard.presentation_path);
     StateCheck(str8_find_needle(presentation, 0, str8_lit("Review"), 0) == presentation.size &&
-               str8_find_needle(presentation, 0, far_manager, 0) == presentation.size);
+               str8_find_needle(presentation, 0, grove, 0) == presentation.size);
     String8 before = push_str8_copy(scratch.arena, state_workspaces_text(scratch.arena));
     ws = state_restart(ws, &theme, str8_zero());
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
     reviewer = state_workspace_labelled(window, str8_lit("Review"));
-    StateCheck(reviewer != &cfg_nil_node && str8_match(uishell_store_setting(reviewer, str8_lit("theme")), far_manager, 0) &&
-               state_drawn_in(reviewer, far_manager));
+    StateCheck(reviewer != &cfg_nil_node && str8_match(uishell_store_setting(reviewer, str8_lit("theme")), grove, 0) &&
+               state_drawn_in(reviewer, grove));
     String8 after = state_workspaces_text(scratch.arena);
     StateCheck(str8_match(before, after, 0));
     if(!str8_match(before, after, 0)) { fprintf(stderr, "before:\n%.*s\nafter:\n%.*s\n", str8_varg(before), str8_varg(after)); }
@@ -3252,7 +3254,7 @@ entry_point(CmdLine *cmdline)
     // and themes in this device's file: each is sent once, as the user's.
     // One whose mood the core already has was sent its theme's display
     // name: it is sent again as the code name.
-    String8 solarized = str8_lit("Solarized (Dark)");
+    String8 solarized = rd_theme_preset_display_string_table[RD_ThemePreset_SolarizedDark];
     WheelhouseWorkspaceId seeded = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(state_workspace_labelled(window, str8_lit("Workspace 1"))));
     WheelhouseIntent seed = {.kind = WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD, .workspace_id = seeded, .has_value = 1, .value = uishell_sidebar_text(solarized)};
     StateCheck(wheelhouse_apply_intent(state->core, &seed, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED);
@@ -3265,7 +3267,7 @@ entry_point(CmdLine *cmdline)
     StateCheck(at < presentation.size);
     at += id_line.size;
     String8 old = push_str8f(scratch.arena, "%S\nlabel: \"Old review\"\ntheme: \"%S\"%S", str8_prefix(presentation, at),
-                             str8_lit("Solarized (Dark)"), str8_skip(presentation, at));
+                             rd_theme_preset_display_string_table[RD_ThemePreset_SolarizedDark], str8_skip(presentation, at));
     // A theme file that isn't installed is kept by its name, not dropped.
     CFG_Node *notes_node = state_workspace_labelled(window, str8_lit("Notes"));
     WheelhouseWorkspaceId notes_id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(notes_node));
@@ -3310,7 +3312,7 @@ entry_point(CmdLine *cmdline)
     WheelhouseWorkspaceId late_id = uishell_sidebar_workspace(late_ws);
     StateCheck(wheelhouse_workspace_forget(state->core, late_id, 0));
     uishell_store_set_setting(late, str8_lit("label"), str8_lit("Late"));
-    uishell_store_set_setting(late, str8_lit("theme"), far_manager);
+    uishell_store_set_setting(late, str8_lit("theme"), grove);
     // Registered by the Automation Endpoint's rename as by Workspace
     // Settings: the saved theme migrates, and the endpoint's name wins.
     WheelhouseIngressIntent rename = {.name = {(U8 *)"rename-workspace", 16}, .has_value = 1, .value = {(U8 *)"Renamed late", 12}};
@@ -3320,7 +3322,7 @@ entry_point(CmdLine *cmdline)
     StateCheck(uishell_automation_apply_lifecycle(scratch.arena, window, &rename, &applied, &why) == 0);
     overlay = wheelhouse_overlay_get(state->core, late_id, 0);
     StateCheck(overlay && overlay->has_name && str8_match(uishell_sidebar_string(overlay->name), str8_lit("Renamed late"), 0) &&
-               overlay->has_mood && str8_match(uishell_sidebar_string(overlay->mood), str8_lit("far_manager"), 0));
+               overlay->has_mood && str8_match(uishell_sidebar_string(overlay->mood), str8_lit("grove"), 0));
     wheelhouse_overlay_free(overlay);
     StateCheck(uishell_workspace_close(window, late_ws, 0));
     state_frame(ws);

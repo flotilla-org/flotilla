@@ -1887,7 +1887,7 @@ class IngressTests(unittest.TestCase):
         # A workspace the window doesn't have.
         unknown = 'workspace/01920a6b-7c3d-7e4f-8a1b-2c3d4e5f6a7e'
         for body in ({'intent': 'rename-workspace', 'owner': w, 'workspace': unknown, 'name': 'X'},
-                     {'intent': 'set-workspace-mood', 'owner': w, 'workspace': unknown, 'mood': 'far_manager'}):
+                     {'intent': 'set-workspace-mood', 'owner': w, 'workspace': unknown, 'mood': 'grove'}):
             status, receipt = self.intend(path, body)
             self.assertEqual((status, receipt['accepted']), (422, False), body)
         nodes = self.get(path, '/v1/observed/semantic')[1]['nodes']

@@ -753,11 +753,8 @@ reboot clears and the next launch fills again (#4012):
   ```
 
   A launch without a binding is refused: no OpenCode login or key already on the
-  host is used. Every host needs a build that knows `agent-service-key` before
-  one is declared.
-- In a captured vessel neither harness's file holds the account's credential, only
-  a placeholder. Purser writes the credential on the vessel's requests to
-  `api.anthropic.com` for Claude Code, and to `opencode.ai` for OpenCode.
+  host is used. A cloud sandbox takes no OpenCode crew. Every host needs a build
+  that knows `agent-service-key` before one is declared.
 - Codex uses `<base>/agent-homes/<environment>/codex`, or a delivered Codex key's
   home. Workspace trust is seeded in that home's `config.toml`, and the host's
   existing Codex login (`auth.json`) is linked into it.

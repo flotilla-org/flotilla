@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use conversation_events::Event;
 use futures_util::stream::{self, StreamExt};
@@ -49,10 +49,7 @@ pub fn conversations(server: Arc<Server>) -> Router {
 
 /// What starts, lists and stops feeders, for whoever runs the server.
 pub fn control(server: Arc<Server>) -> Router {
-    Router::new()
-        .route("/feeders", get(feeders).post(add_feeder))
-        .route("/feeders/{id}", get(feeder).delete(stop_feeder))
-        .with_state(server)
+    Router::new().route("/feeders", get(feeders).post(add_feeder)).route("/feeders/{id}", delete(stop_feeder)).with_state(server)
 }
 
 /// The prototypes' error shape, which Wheelhouse reads as it is.
@@ -345,7 +342,7 @@ struct AddFeeder {
     until: Option<Until>,
 }
 
-/// What the reply to `POST /feeders` or `GET /feeders/{id}` waits for.
+/// What the reply to `POST /feeders` waits for.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Until {
@@ -364,29 +361,14 @@ async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeed
         _ => return refuse(StatusCode::BAD_REQUEST, "name the feeder by argv or command, one of them"),
     };
     match Feeder::spawn(&server, argv, asked.cwd, asked.env) {
-        Ok(feeder) => (StatusCode::CREATED, entry_once(&feeder, asked.until).await).into_response(),
+        Ok(feeder) => {
+            match asked.until {
+                Some(Until::Declared) => feeder.until_declared().await,
+                None => {}
+            }
+            (StatusCode::CREATED, Json(feeder.entry())).into_response()
+        }
         Err(error) => refuse(StatusCode::BAD_REQUEST, format!("the feeder didn't start: {error}")),
-    }
-}
-
-/// `feeder`'s entry once it is `until`.
-async fn entry_once(feeder: &Feeder, until: Option<Until>) -> Response {
-    match until {
-        Some(Until::Declared) => feeder.until_declared().await,
-        None => {}
-    }
-    Json(feeder.entry()).into_response()
-}
-
-#[derive(Deserialize)]
-struct ReadFeeder {
-    until: Option<Until>,
-}
-
-async fn feeder(State(server): State<Arc<Server>>, Path(id): Path<u64>, Query(asked): Query<ReadFeeder>) -> Response {
-    match server.feeders().into_iter().find(|feeder| feeder.id == id) {
-        Some(feeder) => entry_once(&feeder, asked.until).await,
-        None => refuse(StatusCode::NOT_FOUND, format!("no feeder {id}")),
     }
 }
 

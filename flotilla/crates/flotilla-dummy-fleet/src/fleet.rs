@@ -15,7 +15,7 @@ use flotilla_config::dummy_fleet::{DummyAgentConfig, DummyFleetConfig};
 use flotilla_environment::{
     environment::dummy::{
         DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyFileChange, DummyVendorChange, DummyVendorJournal,
-        LaunchAnswer, DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
+        DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
     },
     factories::dummy::DummyEnvironmentFactory,
 };
@@ -544,21 +544,6 @@ impl DummyVendor {
     /// [`DummyEnvironmentProvider::drop_link`], of whichever vendor holds the backing.
     pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
         self.each().any(|vendor| vendor.drop_link(environment, dropped))
-    }
-
-    /// See [`DummyEnvironmentFactory::lose_launch_answer`].
-    pub fn lose_launch_answer(&self, answer: LaunchAnswer) {
-        self.each().for_each(|vendor| vendor.lose_launch_answer(answer));
-    }
-
-    /// See [`DummyEnvironmentFactory::feeders_started`].
-    pub fn feeders_started(&self, environment: &str) -> Option<u64> {
-        self.each().find_map(|vendor| vendor.feeders_started(environment))
-    }
-
-    /// See [`DummyEnvironmentFactory::loses`].
-    pub(crate) fn loses(&self, environment: &str, answer: LaunchAnswer) -> bool {
-        self.each().any(|vendor| vendor.loses(environment, answer))
     }
 
     /// See [`DummyEnvironmentFactory::hold_directories`].

@@ -106,9 +106,6 @@ pub(super) struct RuntimeFields {
     /// How each vessel's agent last looked at answered: nothing starts in an environment whose agent
     /// does not, and a person is told of one that has not for a while.
     pub(super) agent_links: super::agent_links::AgentLinks,
-    /// What launches here asked their vessels to start and have no answer to.
-    pub(super) session_asks: super::launch_asks::LaunchAsks<super::launch_asks::SessionAsk>,
-    pub(super) feeder_asks: super::launch_asks::LaunchAsks<super::launch_asks::FeederAsk>,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Each environment whose agent answers again after it did not.
@@ -420,11 +417,9 @@ impl ControllerRuntimeState {
         let _ = self.agents_answering.send(env_id.clone());
     }
 
-    /// Forgets the agent of environment `env_id`, which is gone, and what it was asked to start.
+    /// Forgets the agent of environment `env_id`, which is gone.
     pub(super) fn forget_agent(&self, env_id: &EnvironmentId) {
         self.agent_links.forget(env_id.as_str(), None);
-        self.session_asks.forget_environment(env_id.as_str());
-        self.feeder_asks.forget_environment(env_id.as_str());
     }
 
     /// Why a launch in environment `env_ref` waits, while that environment's agent, which readies
@@ -574,8 +569,6 @@ impl ControllerRuntimeState {
             environment_looks: StdMutex::default(),
             unadopted: Arc::default(),
             agent_links: Default::default(),
-            session_asks: Default::default(),
-            feeder_asks: Default::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             agents_returned: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),

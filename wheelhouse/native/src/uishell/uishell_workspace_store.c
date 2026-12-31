@@ -2355,12 +2355,7 @@ uishell_store_follow_overlay(CFG_Node *owner, WheelhouseOverlay *overlay)
   if(!overlay) { return; }
   if(overlay->has_name) { uishell_store_set_setting(owner, str8_lit("label"), uishell_sidebar_string(overlay->name)); }
   else if(overlay->has_subject_name) { uishell_store_set_setting(owner, str8_lit("label"), uishell_sidebar_string(overlay->subject_name)); }
-  if(overlay->has_mood)
-  {
-    Temp scratch = scratch_begin(0, 0);
-    uishell_store_set_setting(owner, str8_lit("theme"), uishell_theme_name_from_code(scratch.arena, uishell_sidebar_string(overlay->mood)));
-    scratch_end(scratch);
-  }
+  if(overlay->has_mood) { uishell_store_set_setting(owner, str8_lit("theme"), uishell_theme_name_from_code(uishell_sidebar_string(overlay->mood))); }
   else { uishell_store_drop_setting(owner, str8_lit("theme")); }
 }
 

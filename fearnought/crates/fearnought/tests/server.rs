@@ -140,27 +140,6 @@ fn a_feeder_added_to_a_running_server_is_served() {
     served.until("/threads", "the second added feeder's thread", |v| v.as_array().is_some_and(|t| t.len() == 2));
 }
 
-// A caller that lost the reply to its start asks again of the feeder it finds
-// listed, and waits as the reply would have: for its thread, or its exit.
-#[test]
-fn a_listed_feeder_is_read_once_it_has_declared() {
-    let served = Served::start(&[], &[]);
-    let slow = |thread: &str, ms: &str| json!([test_feeder_path(), "--start-after", ms, "--thread", thread]);
-    let (_, never) = served.post("/feeders", json!({"argv": slow("never", "60000")}));
-    assert_eq!(served.get(&format!("/feeders/{}", never["id"])).1["state"], "starting", "asked for no wait");
-    let (_, added) = served.post("/feeders", json!({"argv": slow("t1", "300")}));
-    let (status, read) = served.get(&format!("/feeders/{}?until=declared", added["id"]));
-    assert_eq!((status, read["state"].clone()), (200, json!("running")), "{read}");
-    assert_eq!(read["threads"][0]["threadId"], "t1", "{read}");
-
-    let (_, exiting) = served.post("/feeders", json!({"argv": ["sh", "-c", "exit 4"]}));
-    let (_, read) = served.get(&format!("/feeders/{}?until=declared", exiting["id"]));
-    assert_eq!(read["state"], "exited", "{read}");
-    assert_eq!(served.get("/feeders/99").0, 404);
-    // Not left asleep where a feeder doesn't die with its server.
-    assert_eq!(served.delete("/feeders/1").0, 200);
-}
-
 // A feeder slow to start is listed starting with no thread; asked to wait,
 // the reply lists the thread it declared, which then takes a run at once.
 // One that exits first is listed exited.

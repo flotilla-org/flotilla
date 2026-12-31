@@ -44,7 +44,6 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `muster` | One shared record of people, their devices, and a fleet's agents and services, made of signed changes that merge without a server, to answer whom a key belongs to. Storage is its user's; [design](crates/muster/DESIGN.md); builds for wasm32 |
 | `rigging-text` | Paragraph layout over parley and fontique (bundled and system fonts, bidi, tabs, inline boxes, ellipsis), and caret, hit-test and selection queries over its flat arrays; native only |
 | `rigging-text-field` | An editable text field over `rigging-text`: text, selection, half-typed (marked) text and undo, and the questions an operating system's text input asks of it, in UTF-16 or bytes; native only |
-| `rigging-theme` | Themes: how an interface looks, read from KDL files and worked out into finished colors and measures; draws nothing, builds for wasm32 |
 | `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
 | `rigging-paths` | Application-named XDG config, data, state and cache directories, and the per-user runtime directory (a pipe-name prefix on Windows) |
 | `rigging-alloc` | A global allocator over the system one that counts what each thread allocates and frees, in a slot no other thread writes: no lock and no allocation of its own, about 2 to 3 ns for an allocation and its free. The process's totals keep what ended threads counted. `held` is what each part of a program says it holds now, and what no part claims |

@@ -17,7 +17,7 @@ use flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV;
 use flotilla_discovery_api::{
     provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderCategory, ProviderDescriptor, UnmetRequirement,
 };
-use flotilla_environment::environment::dummy::{dummy_draw, LaunchAnswer, DUMMY_FLEET_ENV};
+use flotilla_environment::environment::dummy::{dummy_draw, DUMMY_FLEET_ENV};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
@@ -497,11 +497,7 @@ impl TerminalPool for DummyTerminalPool {
             // every process of the vessel does.
             runner.run("true", &[], cwd.as_path(), &ChannelLabel::Default).await?;
         }
-        self.launch(session_name, command, cwd, env_vars, account)?;
-        if self.fleet.vendor.loses(&self.environment, LaunchAnswer::Started) {
-            return Err("operation was canceled".into());
-        }
-        Ok(())
+        self.launch(session_name, command, cwd, env_vars, account)
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {

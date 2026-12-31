@@ -177,8 +177,6 @@ pub struct AgentRunner {
     host_directory: PathBuf,
     bases: WritableBases,
     closed: std::sync::atomic::AtomicBool,
-    /// See [`VesselAgent::connection`].
-    connection: std::sync::atomic::AtomicU64,
     user: std::sync::OnceLock<flotilla_resources::EnvironmentUser>,
     /// What gives the vessel's user a directory where the agent, running as that user, cannot.
     owner: Option<Arc<dyn DirectoryOwner>>,
@@ -235,7 +233,6 @@ impl AgentRunner {
             host_directory,
             bases: WritableBases::Contained,
             closed: std::sync::atomic::AtomicBool::new(false),
-            connection: Default::default(),
             user: Default::default(),
             owner: None,
         }
@@ -293,10 +290,6 @@ impl AgentRunner {
         let client = self.connector.connect().await?;
         state.push(client.as_ref()).await?;
         state.client = Some(client.clone());
-        // Numbered across runners: one made anew for the same agent is on another connection.
-        static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let number = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.connection.store(number, std::sync::atomic::Ordering::Relaxed);
         Ok(client)
     }
 
@@ -688,9 +681,6 @@ impl VesselAgent for Arc<AgentRunner> {
     }
     async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         self.client().await?.has_artifact(sha256).await.map_err(failed(format_args!("look up artifact {sha256}")))
-    }
-    fn connection(&self) -> u64 {
-        self.connection.load(std::sync::atomic::Ordering::Relaxed)
     }
     async fn ready(&self) -> Result<(), VesselError> {
         let Err(unhealthy) = self.healthy().await else { return Ok(()) };

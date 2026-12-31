@@ -9763,13 +9763,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigging-theme"
-version = "0.1.0"
-dependencies = [
- "kdl",
-]
-
-[[package]]
 name = "rigging-tls"
 version = "0.1.0"
 dependencies = [
@@ -12215,7 +12208,6 @@ dependencies = [
  "kdl",
  "rigging-address",
  "rigging-alloc",
- "rigging-theme",
  "serde",
  "serde_json",
  "smallvec",

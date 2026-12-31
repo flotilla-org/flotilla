@@ -223,8 +223,9 @@ entry_point(CmdLine *cmdline)
   // a deep split chain copies without exhausting the C stack.
   CFG_Node *user = cfg_node_new(rd_state->cfg, cfg_node_root(), str8_lit("user"));
   CFG_Node *window = cfg_node_new(rd_state->cfg, user, str8_lit("window"));
-  // --flush: in a theme with flush panels, else the default.
-  if(cmd_line_has_flag(cmdline, str8_lit("flush"))) { uishell_flush_theme_use(); }
+  // --look: the look to run in, else the default.
+  String8 look = cmd_line_string(cmdline, str8_lit("look"));
+  if(look.size != 0) { rd_cfg_setting_write(user, str8_lit("look"), look); }
   // Nonzero spacing makes renderer/measurement drift observable.
   rd_cfg_setting_write(user, str8_lit("panel_gap"), str8_lit("1"));
   rd_cfg_setting_write(user, str8_lit("font_size"), str8_lit("16"));

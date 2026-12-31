@@ -3495,10 +3495,12 @@ uishell_agent_view_screenshots(RD_WindowState *ws)
 {
   UI_Theme *saved = ws->theme;
   Arena *arena = arena_alloc();
+  Access *access = access_open();
   B32 ok = uishell_agent_view_screenshots_in(ws, str8_zero());
-  ws->theme = rd_theme_from_name_and_colors(str8_lit("Default (Light)"), (RD_ThemeColorArray){0}, 1);
+  ws->theme = rd_theme_from_name_and_colors(arena, access, str8_lit("Default (Light)"), (RD_ThemeColorArray){0}, 1);
   ok &= uishell_agent_view_screenshots_in(ws, str8_lit("-light"));
   ws->theme = saved;
+  access_close(access);
   arena_release(arena);
   fprintf(stderr, "agent view screenshots %s\n", ok ? "written" : "failed");
   return ok;

@@ -129,7 +129,7 @@ internal B32
 uishell_setting_typing_diagnostics(void)
 {
   Temp scratch = scratch_begin(0, 0);
-  String8 preset = str8_lit("Default (Dark)");
+  String8 preset = rd_theme_preset_display_string_table[RD_ThemePreset_DefaultDark];
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
   UIShell_List list = {.core = wheelhouse_list_new(), .arena = arena_alloc(), .edit_arena = arena_alloc()};
   String8Array names = uishell_theme_names(scratch.arena);
@@ -165,7 +165,9 @@ uishell_setting_typing_diagnostics(void)
   uishell_list_release(&list);
   fprintf(stderr, "%s a theme applies while typed only once it names one, and a finished edit saves a listed one\n", ok ? "PASS" : "FAIL");
   // A name that isn't a theme still draws with the fallback's colours.
-  UI_Theme *unknown = rd_theme_from_name_and_colors(str8_prefix(preset, 3), (RD_ThemeColorArray){0}, 1);
+  Access *access = access_open();
+  UI_Theme *unknown = rd_theme_from_name_and_colors(scratch.arena, access, str8_prefix(preset, 3), (RD_ThemeColorArray){0}, 1);
+  access_close(access);
   B32 drawn = unknown != 0 && unknown->patterns_count > 0;
   fprintf(stderr, "%s an unknown theme name falls back\n", drawn ? "PASS" : "FAIL");
   scratch_end(scratch);

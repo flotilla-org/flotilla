@@ -920,8 +920,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         for provision in &binding.provisions {
             let _ = writeln!(
                 output,
-                "  Provisioned at {}: {} {} into {}, update {}{}",
+                "  Provisioned at {} ({}): {} {} into {}, update {}{}",
                 provision.place,
+                provision.environment_kind,
                 provision.implementation,
                 provision.mechanism,
                 provision.home,

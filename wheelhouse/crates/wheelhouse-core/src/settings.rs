@@ -12,16 +12,12 @@ pub mod shortcuts;
 mod table;
 #[cfg(test)]
 mod tests;
-mod themes;
 mod you;
 
 use crate::FastHashMap;
 use number::{read_amount, read_count, read_switch};
-pub use rigging_theme::Name as ThemeName;
-use rigging_theme::Shape;
 use shortcuts::Platform;
-use table::SCOPES;
-pub use themes::{Finished, ThemeSet};
+use table::{SCOPES, THEMES};
 pub use you::{Old, Problem, Shortcut, You};
 
 /// What a setting holds, with its default and the range a slider gives it.
@@ -254,8 +250,8 @@ pub struct Query<'a> {
     pub want: Want,
     /// The View's kind, for Level::View.
     pub kind: &'a str,
-    /// The shape of the theme in use, which [`Settings`] fills in.
-    pub shape: Option<&'a Shape>,
+    /// This device's own `look`, if it has one: else it is the person's.
+    pub look: &'a str,
     /// Each level's saved text, in LEVELS' order: None for a level that
     /// takes no part, and empty where it has no value.
     pub levels: [Option<&'a str>; LEVELS.len()],
@@ -270,7 +266,6 @@ pub struct Query<'a> {
 /// unreadable values it has reported.
 pub struct Settings {
     you: You,
-    themes: ThemeSet,
     reported: HashSet<u64, FixedState>,
     message: String,
 }
@@ -308,7 +303,7 @@ pub enum Written {
 
 impl Settings {
     pub fn new(platform: Platform) -> Self {
-        Self { you: You::new(platform), themes: ThemeSet::default(), reported: HashSet::default(), message: String::new() }
+        Self { you: You::new(platform), reported: HashSet::default(), message: String::new() }
     }
 
     pub fn you(&self) -> &You {
@@ -317,37 +312,13 @@ impl Settings {
     pub fn you_mut(&mut self) -> &mut You {
         &mut self.you
     }
-    pub fn themes(&self) -> &ThemeSet {
-        &self.themes
-    }
-    pub fn themes_mut(&mut self) -> &mut ThemeSet {
-        &mut self.themes
-    }
-
-    /// The first time a theme that isn't there is asked for, what to tell the
-    /// user.
-    pub fn report_no_theme(&mut self, name: &str) -> Option<&str> {
-        if !self.reported.insert(FixedState::default().hash_one(("theme", name))) {
-            return None;
-        }
-        let instead = self.themes.instead_of(name);
-        self.message.clear();
-        let _ = write!(self.message, "There is no theme \"{name}\". Using {instead}.");
-        Some(&self.message)
-    }
-
-    /// Whether `value` names a theme from a file, which another device may
-    /// not have.
-    fn is_theme_file(&self, name: &str, value: &str) -> bool {
-        name == "theme" && self.themes.named(value).is_some_and(|theme| !theme.built_in)
-    }
 
     /// Gives one of the user's settings `value`; an empty one goes back to
     /// what it has without. It changes this device where the setting is the
     /// device's, or where this device already differs (`differs`).
     pub fn write(&mut self, name: &str, value: &str, differs: bool) -> Written {
         let setting = find(Level::You.name(), name);
-        if differs || setting.is_some_and(|setting| setting.part == Part::Device) || self.is_theme_file(name, value) {
+        if differs || setting.is_some_and(|setting| setting.part == Part::Device) || is_theme_file(name, value) {
             return Written::Device;
         }
         if value.is_empty() {
@@ -360,7 +331,7 @@ impl Settings {
             None => read_amount(value).map(|amount| value_text(&Value::Amount(amount))),
         };
         let Some(text) = text else { return Written::Nowhere };
-        let default = setting.is_some_and(|setting| you::is_default(setting, &text, &self.themes.shape));
+        let default = setting.is_some_and(|setting| you::is_default(setting, &text, self.you.get("look").unwrap_or_default()));
         self.you.set(name, (!default).then_some(text.as_str()));
         Written::You
     }
@@ -370,32 +341,28 @@ impl Settings {
         let setting = find(Level::You.name(), name)?;
         let mut levels = [None; LEVELS.len()];
         levels[Level::You as usize] = Some("");
-        let query = Query { name, want: you::want_of(setting), kind: "", shape: None, levels, own: true, declared: None };
+        let query = Query { name, want: you::want_of(setting), kind: "", look: "", levels, own: true, declared: None };
         Some(value_text(&value_of(&self.with_you(&query))))
     }
 
     /// Reads a host's older settings into [`You`], once.
     pub fn import(&mut self, old: &Old) {
-        // A theme that isn't built in was a file on the device.
-        let kept = |name: &str, value: &str| name != "theme" || self.themes.named(value).is_some_and(|theme| theme.built_in);
-        let settings: Vec<_> = old.settings.iter().copied().filter(|(name, value)| kept(name, value)).collect();
-        let shape = &self.themes.shape;
-        self.you.import(&Old { settings: &settings, ..*old }, |name, value| {
-            find(Level::You.name(), name).is_some_and(|setting| you::is_default(setting, value, shape))
+        let settings: Vec<_> = old.settings.iter().copied().filter(|(name, value)| !is_theme_file(name, value)).collect();
+        self.you.import(&Old { settings: &settings, ..*old }, |you, name, value| {
+            find(Level::You.name(), name).is_some_and(|setting| you::is_default(setting, value, you.get("look").unwrap_or_default()))
         });
     }
 
-    /// `query`, with what the person changed at their level, and the shape of
-    /// the theme in use.
+    /// `query`, with what the person changed at their level.
     pub fn with_you<'a>(&'a self, query: &Query<'a>) -> Query<'a> {
-        with_you(&self.you, &self.themes, query)
+        with_you(&self.you, query)
     }
 
     /// The value of the first level that has one, else the default. A value
     /// that isn't of the setting's type gives the default too.
     pub fn read<'a>(&'a mut self, query: &Query<'a>) -> Result<Reading<'a>, WrongType> {
-        let Self { you, themes, reported, message } = self;
-        let query = with_you(you, themes, query);
+        let Self { you, reported, message } = self;
+        let query = with_you(you, query);
         let (value, level, unreadable) = resolve(&query)?;
         let message = unreadable.and_then(|(level, text)| report(reported, message, &query, level, text, value));
         Ok(Reading { value, level, message })
@@ -435,14 +402,21 @@ fn report<'a>(
     Some(message)
 }
 
-fn with_you<'a>(you: &'a You, themes: &'a ThemeSet, query: &Query<'a>) -> Query<'a> {
+fn with_you<'a>(you: &'a You, query: &Query<'a>) -> Query<'a> {
     let mut query = *query;
     let own = |name: &str| you.get(name).unwrap_or_default();
     if let Some(saved) = &mut query.levels[Level::You as usize] {
         *saved = own(query.name);
     }
-    query.shape = Some(&themes.shape);
+    if query.look.is_empty() {
+        query.look = own("look");
+    }
     query
+}
+
+/// Whether `value` names a theme by its file, which another device may not have.
+pub fn is_theme_file(name: &str, value: &str) -> bool {
+    name == "theme" && !value.is_empty() && !THEMES.contains(&value)
 }
 
 /// Whose the user's setting `name` is; what no scope lists is the person's.
@@ -528,8 +502,8 @@ fn default_of<'a>(query: &Query<'a>) -> Result<Value<'a>, WrongType> {
     for scope in scopes(query) {
         let Some(setting) = find(scope, query.name) else { continue };
         let own = own_default(query.want, setting)?;
-        let shape = query.shape.filter(|_| scope == Level::You.name());
-        if let Some(value) = shape.and_then(|shape| themes::default_from(shape, query.name, query.want)).or(own) {
+        let look = if scope == Level::You.name() { look_default(query.name, query.want, query.look) } else { None };
+        if let Some(value) = look.or(own) {
             return Ok(value);
         }
     }
@@ -553,6 +527,19 @@ fn own_default(want: Want, setting: &Setting) -> Result<Option<Value<'static>>, 
         (Want::Text, _) => None,
         _ => return Err(WrongType),
     })
+}
+
+fn look_default(name: &str, want: Want, look: &str) -> Option<Value<'static>> {
+    let look = if look.is_empty() {
+        match find(Level::You.name(), "look")?.kind {
+            Kind::Text { default: Some(default) } => default,
+            _ => return None,
+        }
+    } else {
+        look
+    };
+    let (_, _, text) = table::LOOKS.iter().find(|(of, set, _)| *set == name && of.eq_ignore_ascii_case(look))?;
+    parse(want, text)
 }
 
 pub fn parse(want: Want, text: &str) -> Option<Value<'_>> {

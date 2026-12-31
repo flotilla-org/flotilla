@@ -24,7 +24,7 @@ use flotilla_protocol::{AgentHookTerminalRef, TerminalStatus};
 use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::engine::terminal_actuator::{
-    AfterFailure, LaunchFailure, ScreenReading, TerminalLaunched, TerminalLiveness, TerminalProvider,
+    LaunchFailure, ScreenReading, TerminalLaunched, TerminalLiveness, TerminalProvider,
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -51,9 +51,8 @@ use super::agent_exit::{exited_at_every_launch, gave_up};
 use super::crew_launch::{
     added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
 };
-use super::environments::backing_gone_now;
+use super::environments::{backing_gone_now, gone_or_silent};
 use super::last_output::last_output;
-use super::launch_asks::{after_failure, connection, SessionAsk};
 use super::restore::{rebuild_home, Launching};
 use super::ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess};
 use super::state::{ControllerRuntimeState, OnHost};
@@ -643,49 +642,21 @@ impl TerminalControllerRuntime {
         }
         // #4173: flotilla's own launches run with exactly their declared
         // environment; no login shell rebuilds it from a profile.
-        let launched = TerminalLaunched {
-            session_id: session_id.clone(),
-            facts: TerminalLaunchFacts { endpoint: None, agent: crew, build_jobs: None },
-        };
-        let ask = SessionAsk { launched, recovered_from_lost };
-        self.state.session_asks.note(&launch.name, &launch.environment, ask.clone());
         pool.ensure_declared_session(&session_id, &command, &cwd, &env, &pool_tags, initial_size).await?;
-        Ok(self.started(launch, &*pool, ask).await)
-    }
-
-    /// The session an earlier try of `launch` asked for and heard no more of, where it was started:
-    /// it runs, or its agent left its exit's receipt.
-    async fn started_unheard(&self, launch: &TerminalRecord) -> Result<Option<TerminalLaunched>, String> {
-        let Some(ask) = self.state.session_asks.of(&launch.name) else { return Ok(None) };
-        let pool = self.pool_for_launch(launch).await?;
-        let listed = pool.list_sessions().await?.iter().any(|session| session.session_name == ask.launched.session_id);
-        if !listed && !(launch.is_agent() && self.agent_exit_code(launch).await?.is_some()) {
-            self.state.session_asks.forget(&launch.name);
-            return Ok(None);
-        }
-        info!(session = %ask.launched.session_id, "the session's start was not answered; its launch goes on with it");
-        Ok(Some(self.started(launch, &*pool, ask).await))
-    }
-
-    /// Completes `launch`, whose session `ask` names was started.
-    async fn started(&self, launch: &TerminalRecord, pool: &dyn TerminalPool, ask: SessionAsk) -> TerminalLaunched {
-        let SessionAsk { mut launched, recovered_from_lost } = ask;
-        self.state.session_asks.forget(&launch.name);
-        let (name, session_id) = (launch.session_name(), &launched.session_id);
         if recovered_from_lost {
             if let Err(error) = pool.retain_recovered_recording(name).await {
                 tracing::warn!(%error, session = name, "retain old cleat recording after recovery failed");
             }
         }
         // The daemon a direct attach connects to, by its name; a pool without one has none.
-        launched.facts.endpoint = match pool.cleat_endpoint(session_id).await {
+        let endpoint = match pool.cleat_endpoint(&session_id).await {
             Ok(endpoint) => endpoint.map(|endpoint| (endpoint.runtime_root, endpoint.daemon)),
             Err(error) => {
                 warn!(session = %session_id, %error, "cleat endpoint discovery failed at launch");
                 None
             }
         };
-        launched
+        Ok(TerminalLaunched { session_id, facts: TerminalLaunchFacts { endpoint, agent: crew, build_jobs: None } })
     }
 
     pub(super) async fn session_liveness(
@@ -1149,36 +1120,26 @@ impl TerminalProvider for TerminalControllerRuntime {
     /// A session never starts in an environment whose backing is gone, and one that cannot start
     /// because it is gone does not fail: the environment is judged lost, which ends this launch
     /// with it, and its vessel's next launch replaces both. One whose environment stopped answering
-    /// waits until its provider says which it is, and one cut off by a link that is back is tried
-    /// again, taking up the session where the cut lost only its answer.
+    /// waits until its provider says which it is.
     async fn launch(&self, launch: &TerminalRecord) -> Result<TerminalLaunched, LaunchFailure> {
         let launch: &TerminalRecord = launch;
         if let Some(gone) = backing_gone_now(&self.state, &launch.environment).await {
             return Err(LaunchFailure::waits(gone));
         }
         self.make_agent_session(launch).await.map_err(LaunchFailure::failed)?;
-        let vessel = self.vessel_for_launch(launch).await.ok().flatten();
-        let before = connection(&self.state, &launch.environment, vessel.as_deref()).await;
         let started = async {
-            if let Some(started) = self.started_unheard(launch).await? {
-                return Ok(started);
-            }
             let tags = self.launch_tags(launch)?;
             self.ensure_session(launch, &self.start_of(launch)?, &tags).await
         };
-        let message = match started.await {
-            Ok(launched) => return Ok(launched),
-            Err(message) => message,
-        };
-        let failure = after_failure(&self.state, &launch.environment, vessel.as_deref(), before, LaunchFailure::refused(message)).await;
-        let failure = match self.environment_missing(&launch.environment) {
-            Some(missing) if failure.next != AfterFailure::Wait => LaunchFailure::waits(missing),
-            _ => failure,
-        };
-        if failure.next == AfterFailure::GiveUp {
-            self.state.session_asks.forget(&launch.name);
+        match started.await {
+            Ok(launched) => Ok(launched),
+            Err(message) => match gone_or_silent(&self.state, &launch.environment).await {
+                Some(gone) => Err(LaunchFailure::waits(gone)),
+                None => {
+                    Err(self.environment_missing(&launch.environment).map_or_else(|| LaunchFailure::refused(message), LaunchFailure::waits))
+                }
+            },
         }
-        Err(failure)
     }
 
     /// A session that stopped or disappeared with its environment's backing is not judged: the
@@ -1238,7 +1199,6 @@ impl TerminalProvider for TerminalControllerRuntime {
     }
 
     fn forget(&self, name: &str) {
-        self.state.session_asks.forget(name);
         let terminal = AgentHookTerminalRef { namespace: self.state.namespace.clone(), session_name: launched(name).to_owned() };
         let agent = terminal_hook_id(None, Some(&terminal));
         let mut agents = self.state.daemon.agent_state_store().lock().unwrap_or_else(PoisonError::into_inner);

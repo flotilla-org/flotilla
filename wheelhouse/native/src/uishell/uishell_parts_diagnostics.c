@@ -369,8 +369,7 @@ uishell_look_diag_panel(Temp scratch, RD_WindowState *ws, CFG_Node *owner, RD_Pa
   return result;
 }
 
-// The window's shape, from a theme with cards and one with flush panels,
-// switched between frames.
+// The window's looks: Cards and Classic, switched between frames.
 internal U32
 uishell_look_diagnostics(RD_WindowState *ws)
 {
@@ -378,14 +377,13 @@ uishell_look_diagnostics(RD_WindowState *ws)
   Temp scratch = scratch_begin(0, 0);
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
   ui_select_state(test_ui);
-  String8 names[] = {str8_lit("theme"), str8_lit("panel_gap")};
+  String8 names[] = {str8_lit("look"), str8_lit("panel_gap")};
   String8 saved[ArrayCount(names)];
   for EachElement(i, names)
   {
     saved[i] = push_str8_copy(scratch.arena, rd_device_setting(rd_user_cfg(), names[i]));
     uishell_look_diag_set(names[i], str8_zero());
   }
-  uishell_theme_follow(str8_lit("Default (Dark)"));
   CFG_Node *owner = cfg_node_new(rd_state->cfg, cfg_node_from_id(ws->cfg_id), str8_lit("workspace"));
   RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
   rd_fixture_view(left, str8_lit("text"), str8_zero(), 1);
@@ -401,32 +399,31 @@ uishell_look_diagnostics(RD_WindowState *ws)
     RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
     rd_fixture_view(right, str8_lit("text"), str8_zero(), 1);
     UIShell_LookDiagPanel a = uishell_look_diag_panel(scratch, ws, owner, left, content), b = uishell_look_diag_panel(scratch, ws, owner, right, content);
-    PartsCheck(rd_panel_inset_px(12) > 0 && b.rect.x0 - a.rect.x1 == 2*rd_panel_inset_px(12), "Cards: panels stand the theme's gap apart");
+    PartsCheck(rd_panel_inset_px(12) > 0 && b.rect.x0 - a.rect.x1 == 2*rd_panel_inset_px(12), "Cards: panels stand the look's gap apart");
     PartsCheck(length_3f32(sub_3f32(a.corner.xyz, a.outside.xyz)) < 0.02f && uishell_parts_diag_same_color(a.middle, content),
                "Cards: the ground shows through a panel's corner, over its content");
 
     uishell_look_diag_set(str8_lit("panel_gap"), str8_lit("0"));
     a = uishell_look_diag_panel(scratch, ws, owner, left, content); b = uishell_look_diag_panel(scratch, ws, owner, right, content);
-    PartsCheck(a.rect.x1 == b.rect.x0 && !uishell_parts_diag_same_color(a.corner, content), "a person's own gap wins over the theme's, which keeps the rest");
+    PartsCheck(a.rect.x1 == b.rect.x0 && !uishell_parts_diag_same_color(a.corner, content), "a person's own gap wins over the look's, which keeps the rest");
     uishell_look_diag_set(str8_lit("panel_gap"), str8_zero());
 
-    uishell_flush_theme_use();
+    uishell_look_diag_set(str8_lit("look"), str8_lit("classic"));
     a = uishell_look_diag_panel(scratch, ws, owner, left, content); b = uishell_look_diag_panel(scratch, ws, owner, right, content);
-    PartsCheck(a.rect.x1 == b.rect.x0 && uishell_parts_diag_same_color(a.corner, content), "Flush, from the next frame: panels meet, with square corners");
+    PartsCheck(a.rect.x1 == b.rect.x0 && uishell_parts_diag_same_color(a.corner, content), "Classic, from the next frame: panels meet, with square corners");
   }
   for EachElement(i, names) { uishell_look_diag_set(names[i], saved[i]); }
-  uishell_themes_read();
-  uishell_theme_follow(rd_window_theme_name_from_settings());
 
   //- The ground, from the theme or made from its background.
   {
+    Access *access = access_open();
     RD_ThemeColor color = {str8_lit("ground background"), 0x00ff00ff};
     RD_ThemeColorArray own = {&color, 1};
     String8 themes[] = {str8_lit("Default (Dark)"), str8_lit("Default (Light)")};
     B32 made = 1, kept = 1;
     for EachElement(i, themes) for(U32 given = 0; given < 2; given += 1)
     {
-      UI_Theme *theme = rd_theme_from_name_and_colors(themes[i], given ? own : (RD_ThemeColorArray){0}, 1);
+      UI_Theme *theme = rd_theme_from_name_and_colors(scratch.arena, access, themes[i], given ? own : (RD_ThemeColorArray){0}, 1);
       UI_IconInfo icons = ws->ui->icon_info;
       UI_AnimationInfo animation = {0};
       UI_EventList events = {0};
@@ -441,6 +438,7 @@ uishell_look_diagnostics(RD_WindowState *ws)
       if(given) { kept &= uishell_parts_diag_same_color(title_bar, ground) && uishell_parts_diag_same_color(ground, v4f32(0, 1, 0, 1)); }
       else { made &= uishell_parts_diag_same_color(title_bar, ground) && uishell_look_contrast(ground, background) >= 1.05f && uishell_look_contrast(ground, background) < 1.3f; }
     }
+    access_close(access);
     PartsCheck(made, "a theme with no ground gets one a step from its background");
     PartsCheck(kept, "a theme's own ground is used, under the title bar too");
   }
@@ -540,10 +538,11 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
   {
     struct { char *theme; char *name; } themes[] = {{"Default (Dark)", "dark"}, {"Default (Light)", "light"}};
     F32 widths[] = {420, 960};
+    Access *access = access_open();
     for EachElement(t, themes) for EachElement(wi, widths)
     {
       Temp scratch = scratch_begin(&arena, 1);
-      d->theme = rd_theme_from_name_and_colors(str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
+      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
       d->rect = r2f32p(0, 0, widths[wi], 720);
       d->sample.menu_open = 1;
       d->sample.reach = 0;
@@ -594,6 +593,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
       }
       scratch_end(scratch);
     }
+    access_close(access);
   }
 
   fprintf(stderr, "page parts diagnostics %s (%u failures)\n", failures == 0 ? "passed" : "failed", failures);

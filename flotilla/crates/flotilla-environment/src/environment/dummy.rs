@@ -22,8 +22,7 @@
 //! [`DummyEnvironmentProvider::fail_commands`],
 //! [`DummyEnvironmentProvider::hang_commands`],
 //! [`DummyEnvironmentProvider::silence_agent`],
-//! [`DummyEnvironmentProvider::drop_link`],
-//! [`DummyEnvironmentProvider::lose_launch_answer`] and
+//! [`DummyEnvironmentProvider::drop_link`] and
 //! [`DummyEnvironmentProvider::refuse_provisioning`]: the provider then reports
 //! only what the vendor did, and no stored record is touched.
 //!
@@ -229,7 +228,6 @@ pub struct DummyEnvironmentProvider {
     making: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
     refusing: AtomicBool,
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
-    losing_answer: Arc<Mutex<Option<LaunchAnswer>>>,
     provisioned: AtomicU64,
     devices_given: AtomicU64,
     destroyed_counter: Arc<AtomicU64>,
@@ -248,7 +246,6 @@ impl DummyEnvironmentProvider {
             making: Mutex::new(HashMap::new()),
             refusing: AtomicBool::new(false),
             holding_directories: Arc::default(),
-            losing_answer: Arc::default(),
             provisioned: AtomicU64::new(0),
             devices_given: AtomicU64::new(0),
             destroyed_counter: Arc::default(),
@@ -295,20 +292,15 @@ impl DummyEnvironmentProvider {
         let workspace = (self.class == DummyEnvironmentClass::CloudSandbox).then(|| self.class.capabilities().workspace_root);
         let made = mounts.iter().map(|mount| mount.environment_path.as_path()).chain(workspace.as_deref());
         let directories = made.chain(IMAGE_DIRECTORIES.iter().map(Path::new)).flat_map(Path::ancestors).map(Path::to_path_buf).collect();
-        let link = Arc::new(tokio::sync::watch::Sender::new(Link::Up));
-        let breaks = Arc::<AtomicU64>::default();
-        let losing =
-            Arc::new(LostAnswers { losing: Arc::clone(&self.losing_answer), link: Arc::clone(&link), breaks: Arc::clone(&breaks) });
         let runner = Arc::new_cyclic(|this| DummyCommandRunner {
             journal,
-            #[cfg(unix)]
-            fearnought: fearnought::Servers::losing(Arc::clone(&losing)),
             environment: environment.clone(),
             this: this.clone(),
             image: true,
             directories: Mutex::new(directories),
             ..DummyCommandRunner::default()
         });
+        let link = Arc::new(tokio::sync::watch::Sender::new(Link::Up));
         DummyEnvironment {
             commands: Arc::new(DaemonCommands {
                 inner: Arc::clone(&runner),
@@ -326,8 +318,6 @@ impl DummyEnvironmentProvider {
             agent: Arc::new(DummyAgentState {
                 holding_directories: Arc::clone(&self.holding_directories),
                 link,
-                breaks,
-                losing,
                 ..DummyAgentState::default()
             }),
             id,
@@ -488,10 +478,6 @@ impl DummyEnvironmentProvider {
     }
 
     fn end(&self, environment: &str, state: u8, change: impl FnOnce(String) -> DummyVendorChange) -> bool {
-        // One still being made is recorded with its end once its provision answers.
-        if let Some(making) = self.making().get(&EnvironmentId::new(environment)) {
-            return making.vendor.compare_exchange(RUNNING, state, Ordering::AcqRel, Ordering::Acquire).is_ok();
-        }
         let Some(handle) = self.backing(environment) else { return false };
         let ended = handle.vendor.compare_exchange(RUNNING, state, Ordering::AcqRel, Ordering::Acquire).is_ok();
         if ended {
@@ -544,32 +530,8 @@ impl DummyEnvironmentProvider {
     /// no such backing.
     pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        let link = if dropped { Link::Dropped } else { Link::Up };
-        if handle.agent.link.send_replace(link) == Link::Up && dropped {
-            handle.agent.breaks.fetch_add(1, Ordering::Relaxed);
-        }
+        handle.agent.link.send_replace(if dropped { Link::Dropped } else { Link::Up });
         true
-    }
-
-    /// The next launch of a crew's session in any backing that asks for what `answer` answers has it
-    /// done, and its link [drops](Self::drop_link) before the answer comes. Once.
-    pub fn lose_launch_answer(&self, answer: LaunchAnswer) {
-        *self.losing_answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
-    }
-
-    /// How many feeders were started in `environment`'s backing, those stopped since included.
-    pub fn feeders_started(&self, environment: &str) -> Option<u64> {
-        let handle = self.backing(environment)?;
-        #[cfg(unix)]
-        return Some(handle.runner.fearnought.feeders_started());
-        #[cfg(not(unix))]
-        return handle.held().then_some(0);
-    }
-
-    /// Whether the link to `environment`'s backing drops now, before `answer` comes.
-    pub fn loses(&self, environment: &str, answer: LaunchAnswer) -> bool {
-        let Some(handle) = self.backing(environment) else { return false };
-        handle.agent.losing.loses(answer)
     }
 
     /// While set, the vendor refuses to realise any new backing.
@@ -691,14 +653,6 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         self.handles().retain(|_, handle| handle.held());
         let existing = self.handles().get(&id).cloned();
         if let Some(existing) = existing {
-            // As a drydock, which takes up no stopped environment by its label.
-            if self.class == DummyEnvironmentClass::CloudSandbox && existing.vendor.load(Ordering::Acquire) != RUNNING {
-                return Err(super::EnvironmentProvisionError::RetryAdoption(format!(
-                    "drydock refused to adopt the existing backing: environment {} under label {id} is stopped; \
-                     destroy it to provision the label again",
-                    existing.container_name
-                )));
-            }
             return Ok(existing);
         }
         let mut environment: HashMap<String, String> = opts.tokens.into_iter().collect();
@@ -720,8 +674,6 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         if dummy_draw(self.behaviour.seed, "environment-failure", id.as_str()) < self.behaviour.failure_rate {
             return Err(format!("dummy environment {id} failed to realise (configured failure rate)").into());
         }
-        // One that stopped as it was set up is the vendor's all the same.
-        let ended = handle.vendor.load(Ordering::Acquire);
         let mut handles = self.handles();
         let held = handles.entry(id).or_insert_with(|| {
             self.provisioned.fetch_add(1, Ordering::Relaxed);
@@ -732,18 +684,8 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
                 mounts: handle.mounts.clone(),
                 environment: handle.environment.clone().into_iter().collect(),
             });
-            let id = handle.id.to_string();
-            match ended {
-                STOPPED => self.record(DummyVendorChange::Stopped { id }),
-                KILLED_FOR_MEMORY => self.record(DummyVendorChange::KilledForMemory { id }),
-                _ => {}
-            }
             handle
         });
-        if ended != RUNNING {
-            // Its connections dropped before anything said it stopped.
-            return Err(super::EnvironmentProvisionError::Unanswered("operation was canceled".into()));
-        }
         Ok(Arc::clone(held) as EnvironmentHandle)
     }
 
@@ -894,35 +836,6 @@ impl Link {
     }
 }
 
-/// What a launch of a crew's session waits to hear from the vessel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LaunchAnswer {
-    /// That its session, or its feeder, was started.
-    Started,
-    /// That its feeder took its brief.
-    Briefed,
-}
-
-/// The [launch answer](DummyEnvironmentProvider::lose_launch_answer) to lose next, and the link of the
-/// backing whose launch loses it.
-#[derive(Default)]
-struct LostAnswers {
-    losing: Arc<Mutex<Option<LaunchAnswer>>>,
-    link: Arc<tokio::sync::watch::Sender<Link>>,
-    breaks: Arc<AtomicU64>,
-}
-
-impl LostAnswers {
-    fn loses(&self, answer: LaunchAnswer) -> bool {
-        let lost = self.losing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_if(|losing| *losing == answer).is_some();
-        if lost {
-            self.link.send_replace(Link::Dropped);
-            self.breaks.fetch_add(1, Ordering::Relaxed);
-        }
-        lost
-    }
-}
-
 /// Waits for the end of a vendor's hold: its caller has `holding`, so only that ends the wait.
 async fn released(holding: &tokio::sync::watch::Sender<bool>) {
     let _ = holding.subscribe().wait_for(|held| !held).await;
@@ -997,9 +910,6 @@ struct DummyAgentState {
     /// Whether it leaves the daemon's hellos unanswered.
     silent: tokio::sync::watch::Sender<bool>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
-    /// How often the link broke, each time ending the connection it carried.
-    breaks: Arc<AtomicU64>,
-    losing: Arc<LostAnswers>,
     /// Its vendor's [hold](DummyEnvironmentProvider::hold_directories) on making directories.
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
 }
@@ -1035,9 +945,6 @@ struct DummyVesselAgent {
 
 #[async_trait]
 impl super::VesselAgent for DummyVesselAgent {
-    fn connection(&self) -> u64 {
-        self.state.breaks.load(Ordering::Relaxed)
-    }
     async fn ready(&self) -> Result<(), VesselError> {
         Ok(self.state.hello().await?)
     }

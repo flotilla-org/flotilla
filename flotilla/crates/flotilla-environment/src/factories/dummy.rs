@@ -13,7 +13,7 @@ use flotilla_discovery_api::UnmetRequirement;
 
 use crate::environment::dummy::{
     DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyEnvironmentProvider, DummyVendorChange,
-    DummyVendorJournal, LaunchAnswer, DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE, DUMMY_FLEET_ENV,
+    DummyVendorJournal, DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE, DUMMY_FLEET_ENV,
 };
 use crate::environment::EnvironmentProvider;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
@@ -118,21 +118,6 @@ impl DummyEnvironmentFactory {
     /// Act as the vendor: see [`DummyEnvironmentProvider::refuse_provisioning`].
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.provider.refuse_provisioning(refuse);
-    }
-
-    /// See [`DummyEnvironmentProvider::lose_launch_answer`].
-    pub fn lose_launch_answer(&self, answer: LaunchAnswer) {
-        self.provider.lose_launch_answer(answer);
-    }
-
-    /// See [`DummyEnvironmentProvider::feeders_started`].
-    pub fn feeders_started(&self, environment: &str) -> Option<u64> {
-        self.provider.feeders_started(environment)
-    }
-
-    /// See [`DummyEnvironmentProvider::loses`].
-    pub fn loses(&self, environment: &str, answer: LaunchAnswer) -> bool {
-        self.provider.loses(environment, answer)
     }
 
     /// See [`DummyEnvironmentProvider::hold_directories`].

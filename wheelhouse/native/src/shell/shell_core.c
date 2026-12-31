@@ -565,8 +565,8 @@ rd_device_setting(CFG_Node *user, String8 name)
   {
     // An older file's theme that is itself a file was never the person's.
     String8 theme = cfg_node_child_from_string(user, name)->first->string;
-    WheelhouseThemeName known = {0};
-    return wheelhouse_theme_named(rd_state->settings, rd_setting_text(theme), &known) && known.built_in ? str8_zero() : theme;
+    for EachEnumVal(RD_ThemePreset, p) { if(str8_match(theme, rd_theme_preset_display_string_table[p], 0)) { theme = str8_zero(); } }
+    return theme;
   }
   return own->first->string;
 }
@@ -594,6 +594,7 @@ rd_setting_query(String8 name)
 {
   WheelhouseSettingQuery query = {0};
   query.name = rd_setting_text(name);
+  query.look = rd_setting_text(rd_device_setting(rd_user_cfg(), str8_lit("look")));
   return query;
 }
 
@@ -8242,7 +8243,6 @@ rd_window_frame(void)
   //
   CFG_Node *window          = cfg_node_from_id(uishell_regs()->window);
   RD_WindowState *ws      = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
-  uishell_theme_follow(rd_window_theme_name_from_settings());
   // From here the frame's panel trees point into the config: the
   // arrangement stores sync at its end.
   uishell_sidebar_store_frame_begin();
@@ -8276,7 +8276,8 @@ rd_window_frame(void)
   //
   {
     Access *access = access_open();
-    ws->theme = rd_theme_from_name_and_colors(rd_window_theme_name_from_settings(), theme_colors, 1);
+    String8 theme_name = rd_window_theme_name_from_settings();
+    ws->theme = rd_theme_from_name_and_colors(scratch.arena, access, theme_name, theme_colors, 1);
     access_close(access);
   }
   
@@ -10005,7 +10006,13 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part panel area
     //
-    UI_Theme *selected_workspace_theme = rd_workspace_theme_from_cfg(workspace_mount->workspace_cfg, theme_colors, ws->theme);
+    Access *workspace_theme_access = access_open();
+    UI_Theme *selected_workspace_theme = rd_workspace_theme_from_cfg(scratch.arena,
+                                                                     workspace_theme_access,
+                                                                     workspace_mount->workspace_cfg,
+                                                                     theme_colors,
+                                                                     ws->theme);
+    access_close(workspace_theme_access);
 
     // The boundary first: the first box under the pointer takes a press, and
     // the sidebar's rows and the tool strip's buttons run under its edges.
@@ -10155,7 +10162,13 @@ rd_window_frame(void)
         ws->workspace_surface_entries[ws->workspace_surface_entry_count] = (RD_WorkspaceSurfaceEntry){child_key.u64[0], child->id, 0, child_full_res};
         ws->active_workspace_surface_entry = &ws->workspace_surface_entries[ws->workspace_surface_entry_count];
         ws->workspace_surface_entry_count += 1;
-        UI_Theme *child_workspace_theme = rd_workspace_theme_from_cfg(child->mount.workspace_cfg, theme_colors, ws->theme);
+        Access *child_workspace_theme_access = access_open();
+        UI_Theme *child_workspace_theme = rd_workspace_theme_from_cfg(scratch.arena,
+                                                                      child_workspace_theme_access,
+                                                                      child->mount.workspace_cfg,
+                                                                      theme_colors,
+                                                                      ws->theme);
+        access_close(child_workspace_theme_access);
         rd_workspace_surface_contribute_version(child_workspace_theme != 0 ? child_workspace_theme->hash : 0);
         UI_ThemeScope(child_workspace_theme) UI_Parent(child_wrapper) UI_Focus(child_focused ? UI_FocusKind_Null : UI_FocusKind_Off)
         {
@@ -11628,39 +11641,113 @@ rd_window_theme_name_from_settings(void)
   return rd_user_setting(str8_lit("theme"));
 }
 
-// The theme `name` with `colors` over it, for this frame. None is called that:
-// 0, or with `instead` the default on the same side.
 internal UI_Theme *
-rd_theme_from_name_and_colors(String8 name, RD_ThemeColorArray colors, B32 instead)
+rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, RD_ThemeColorArray colors, B32 fallback_to_default)
 {
-  Temp scratch = scratch_begin(0, 0);
-  WheelhouseThemeColor *over = push_array(scratch.arena, WheelhouseThemeColor, colors.count + 1);
-  for EachIndex(i, colors.count) { over[i] = (WheelhouseThemeColor){rd_setting_text(colors.v[i].tags), colors.v[i].rgba}; }
-  WheelhouseTheme found = {0};
-  UI_Theme *theme = 0;
-  if(wheelhouse_theme(rd_state->settings, rd_setting_text(name), over, colors.count, instead, &found))
+  MD_Node *theme_tree = rd_theme_tree_from_name(scratch_arena, access, theme_name);
+  if(theme_tree == &md_nil_node)
   {
-    theme = push_array(rd_frame_arena(), UI_Theme, 1);
-    theme->hash = found.key;
-    theme->glass = push_str8_copy(rd_frame_arena(), str8((U8 *)found.glass.data, found.glass.len));
-    theme->patterns = push_array(rd_frame_arena(), UI_ThemePattern, found.color_count);
-    U8 split_char = ' ';
-    WheelhouseDrawnColor color = {0};
-    for(; theme->patterns_count < found.color_count && wheelhouse_theme_drawn(rd_state->settings, theme->patterns_count, &color); theme->patterns_count += 1)
+    if(fallback_to_default)
     {
-      UI_ThemePattern *pattern = &theme->patterns[theme->patterns_count];
-      String8List tags = str8_split(scratch.arena, str8((U8 *)color.tags.data, color.tags.len), &split_char, 1, 0);
-      pattern->tags = str8_array_from_list(rd_frame_arena(), &tags);
-      for EachIndex(i, pattern->tags.count) { pattern->tags.v[i] = push_str8_copy(rd_frame_arena(), pattern->tags.v[i]); }
-      pattern->linear = v4f32(color.linear[0], color.linear[1], color.linear[2], color.linear[3]);
+      theme_tree = rd_state->theme_preset_trees[RD_ThemePreset_DefaultDark];
+    }
+    else
+    {
+      return 0;
     }
   }
-  scratch_end(scratch);
+
+  typedef struct ThemePatternNode ThemePatternNode;
+  struct ThemePatternNode
+  {
+    ThemePatternNode *next;
+    UI_ThemePattern pattern;
+  };
+  ThemePatternNode *first_pattern = 0;
+  ThemePatternNode *last_pattern = 0;
+  U64 pattern_count = 0;
+  String8 glass = {0};
+  U8 split_char = ' ';
+  U64 theme_hash = u64_hash_from_seed_str8(5381, theme_name);
+  for EachIndex(i, colors.count)
+  {
+    theme_hash = u64_hash_from_seed_str8(theme_hash, colors.v[i].tags);
+    theme_hash = u64_hash_from_seed_str8(theme_hash, str8_struct(&colors.v[i].rgba));
+    String8List tags = str8_split(scratch_arena, colors.v[i].tags, &split_char, 1, 0);
+    ThemePatternNode *node = push_array(scratch_arena, ThemePatternNode, 1);
+    node->pattern.tags = str8_array_from_list(rd_frame_arena(), &tags);
+    node->pattern.linear = linear_from_srgba(rgba_from_u32(colors.v[i].rgba));
+    SLLQueuePush(first_pattern, last_pattern, node);
+    pattern_count += 1;
+  }
+  {
+    MD_Node *tree_root = theme_tree;
+    for(MD_Node *n = tree_root; !md_node_is_nil(n); n = md_node_rec_depth_first_pre(n, tree_root).next)
+    {
+      if(str8_match(n->string, str8_lit("glass"), 0))
+      {
+        glass = n->first->string;
+      }
+      if(str8_match(n->string, str8_lit("theme_color"), 0))
+      {
+        MD_Node *tags_child = md_child_from_string(n, str8_lit("tags"), 0);
+        MD_Node *value_child = md_child_from_string(n, str8_lit("value"), 0);
+        String8List tags = str8_split(scratch_arena, tags_child->first->string, &split_char, 1, 0);
+        U32 color_u32 = (U32)rd_setting_u64_from_string(value_child->first->string);
+        Vec4F32 color_linear = linear_from_srgba(rgba_from_u32(color_u32));
+        ThemePatternNode *node = push_array(scratch_arena, ThemePatternNode, 1);
+        node->pattern.tags = str8_array_from_list(rd_frame_arena(), &tags);
+        node->pattern.linear = color_linear;
+        SLLQueuePush(first_pattern, last_pattern, node);
+        pattern_count += 1;
+      }
+    }
+  }
+
+  // The ground: the theme's own, else a step from its background. A tag more
+  // than the title bar's, so it is the title bar's on a ground too.
+  {
+    Vec4F32 background = {0}, text = {0}, ground = {0};
+    B32 has_background = 0, has_text = 0, has_ground = 0;
+    for(ThemePatternNode *n = first_pattern; n != 0; n = n->next)
+    {
+      String8Array t = n->pattern.tags;
+      if(t.count == 1 && !has_background && str8_match(t.v[0], str8_lit("background"), 0)) { has_background = 1; background = n->pattern.linear; }
+      if(t.count == 1 && !has_text && str8_match(t.v[0], str8_lit("text"), 0)) { has_text = 1; text = n->pattern.linear; }
+      if(t.count == 2 && !has_ground && str8_match(t.v[0], str8_lit("ground"), 0) && str8_match(t.v[1], str8_lit("background"), 0)) { has_ground = 1; ground = n->pattern.linear; }
+    }
+    if(!has_ground && has_background) { ground = uishell_look_ground_from_background(background, text); }
+    String8 names[] = {str8_lit("ground"), str8_lit("menu_bar"), str8_lit("background")};
+    for(U64 i = has_ground; i < 2 && (has_ground || has_background); i += 1)
+    {
+      ThemePatternNode *node = push_array(scratch_arena, ThemePatternNode, 1);
+      node->pattern.tags.count = 2 + i;
+      node->pattern.tags.v = push_array(rd_frame_arena(), String8, 2 + i);
+      node->pattern.tags.v[0] = names[0];
+      if(i == 1) { node->pattern.tags.v[1] = names[1]; }
+      node->pattern.tags.v[1 + i] = names[2];
+      node->pattern.linear = ground;
+      SLLQueuePush(first_pattern, last_pattern, node);
+      pattern_count += 1;
+    }
+  }
+
+  // Theme results are frame-scoped; scratch_arena is only for parsing and task lists.
+  UI_Theme *theme = push_array(rd_frame_arena(), UI_Theme, 1);
+  theme->patterns_count = pattern_count;
+  theme->patterns = push_array(rd_frame_arena(), UI_ThemePattern, theme->patterns_count);
+  theme->hash = theme_hash;
+  theme->glass = glass.size != 0 ? push_str8_copy(rd_frame_arena(), glass) : str8_zero();
+  U64 idx = 0;
+  for(ThemePatternNode *n = first_pattern; n != 0; n = n->next, idx += 1)
+  {
+    theme->patterns[idx] = n->pattern;
+  }
   return theme;
 }
 
 internal UI_Theme *
-rd_workspace_theme_from_cfg(CFG_Node *workspace_cfg, RD_ThemeColorArray colors, UI_Theme *fallback_theme)
+rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, RD_ThemeColorArray colors, UI_Theme *fallback_theme)
 {
   UI_Theme *theme = fallback_theme;
   if(workspace_cfg != &cfg_nil_node)
@@ -11668,7 +11755,7 @@ rd_workspace_theme_from_cfg(CFG_Node *workspace_cfg, RD_ThemeColorArray colors, 
     CFG_Node *theme_cfg = cfg_node_child_from_string(workspace_cfg, str8_lit("theme"));
     if(theme_cfg != &cfg_nil_node && theme_cfg->first != &cfg_nil_node && theme_cfg->first->string.size != 0)
     {
-      UI_Theme *workspace_theme = rd_theme_from_name_and_colors(theme_cfg->first->string, colors, 0);
+      UI_Theme *workspace_theme = rd_theme_from_name_and_colors(scratch_arena, access, theme_cfg->first->string, colors, 0);
       if(workspace_theme != 0)
       {
         theme = workspace_theme;
@@ -11676,6 +11763,43 @@ rd_workspace_theme_from_cfg(CFG_Node *workspace_cfg, RD_ThemeColorArray colors, 
     }
   }
   return theme;
+}
+
+internal MD_Node *
+rd_theme_tree_from_name(Arena *arena, Access *access, String8 theme_name)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+  MD_Node *theme_tree = &md_nil_node;
+  if(theme_name.size != 0)
+  {
+    for EachEnumVal(RD_ThemePreset, p)
+    {
+      if(str8_match(theme_name, rd_theme_preset_display_string_table[p], 0))
+      {
+        theme_tree = rd_state->theme_preset_trees[p];
+        break;
+      }
+    }
+    if(theme_tree == &md_nil_node)
+    {
+      String8 path = str8f(scratch.arena, "%S/themes/%S", rd_app_data_folder(scratch.arena), theme_name);
+      U64 endt_us = now_time_us()+100;
+      if(rd_state->frame_index <= 5)
+      {
+        endt_us = now_time_us()+50000;
+      }
+      U128 hash = fs_hash_from_path_range(path, r1u64(0, max_U64), endt_us);
+      String8 data = c_data_from_hash(access, hash);
+      // A name with no theme file is not a theme: an empty tree would give a
+      // theme with no colours, instead of the fallback.
+      if(data.size != 0)
+      {
+        theme_tree = md_tree_from_string(arena, data);
+      }
+    }
+  }
+  scratch_end(scratch);
+  return theme_tree;
 }
 
 internal Vec4F32
@@ -12322,6 +12446,14 @@ rd_init(CmdLine *cmdln)
   rd_state->drag_drop_arena = arena_alloc();
   rd_state->drag_drop_regs = push_array(rd_state->drag_drop_arena, UIShell_Regs, 1);
   rd_state->top_regs = &rd_state->base_regs;
+  
+  // rjf: set up theme presets
+  {
+    for EachEnumVal(RD_ThemePreset, p)
+    {
+      rd_state->theme_preset_trees[p] = md_tree_from_string(rd_state->arena, rd_theme_preset_cfg_string_table[p])->first;
+    }
+  }
   
   // rjf: set up vocab info map
   {
@@ -13069,7 +13201,6 @@ rd_frame_build(RD_Turn *turn)
   //
   Access *frame_access_restore = rd_state->frame_access;
   rd_state->frame_access = access_open();
-  uishell_themes_frame();
   
   //////////////////////////////
   //- rjf: calculate avg length in us of last many frames

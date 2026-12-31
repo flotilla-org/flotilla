@@ -22,7 +22,7 @@ uishell_you_import(CFG_Node *user)
   U64 cap = 1;
   for(CFG_Node *c = user->first; c != &cfg_nil_node; c = c->next) { cap += 1; }
   WheelhouseOldSetting *settings = push_array(scratch.arena, WheelhouseOldSetting, cap);
-  WheelhouseThemeColor *colors = push_array(scratch.arena, WheelhouseThemeColor, cap);
+  WheelhouseOldColor *colors = push_array(scratch.arena, WheelhouseOldColor, cap);
   U64 setting_count = 0, color_count = 0;
   // Before `glass` there were these two switches (#908).
   CFG_Node *blur = cfg_node_child_from_string(user, str8_lit("background_blur"));
@@ -30,7 +30,7 @@ uishell_you_import(CFG_Node *user)
   for(CFG_Node *c = user->first; c != &cfg_nil_node; c = c->next)
   {
     RD_ThemeColor color = {0};
-    if(rd_theme_color_from_cfg(c, &color)) { colors[color_count++] = (WheelhouseThemeColor){rd_setting_text(color.tags), color.rgba}; }
+    if(rd_theme_color_from_cfg(c, &color)) { colors[color_count++] = (WheelhouseOldColor){rd_setting_text(color.tags), color.rgba}; }
     // The first of a name was the one read.
     else if(c != blur && c != opaque && c->first->string.size != 0 && cfg_node_child_from_string(user, c->string) == c)
     { settings[setting_count++] = (WheelhouseOldSetting){rd_setting_text(c->string), rd_setting_text(c->first->string)}; }

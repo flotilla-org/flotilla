@@ -108,9 +108,28 @@ RD_CodeColorSlot_CodeLineNumbersSelected,
 RD_CodeColorSlot_COUNT,
 } RD_CodeColorSlot;
 
+typedef enum RD_ThemePreset
+{
+RD_ThemePreset_DefaultDark,
+RD_ThemePreset_DefaultLight,
+RD_ThemePreset_VSDark,
+RD_ThemePreset_VSLight,
+RD_ThemePreset_SolarizedDark,
+RD_ThemePreset_SolarizedLight,
+RD_ThemePreset_HandmadeHero,
+RD_ThemePreset_Naysayer,
+RD_ThemePreset_FourCoder,
+RD_ThemePreset_Grove,
+RD_ThemePreset_FarManager,
+RD_ThemePreset_COUNT,
+} RD_ThemePreset;
+
 C_LINKAGE_BEGIN
 extern String8 rd_icon_kind_text_table[78];
 extern String8 rd_code_color_slot_name_table[14];
+extern String8 rd_theme_preset_display_string_table[11];
+extern String8 rd_theme_preset_code_string_table[11];
+extern String8 rd_theme_preset_cfg_string_table[11];
 extern String8 rd_icon_font_bytes;
 extern String8 rd_default_main_font_bytes;
 extern String8 rd_default_main_semibold_font_bytes;

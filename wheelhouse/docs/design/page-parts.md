@@ -30,12 +30,12 @@ the parts grow with the font.
 | `icon_gap` | Between an icon and the icon or words after it |
 | `paragraph_gap`, `item_gap` | After a paragraph, a code block and a list; between the items of a list written close |
 | `run_gap`, `speaker_gap` | Between two neighbours in a conversation: of one speaker's run; where the speaker changes, and above the first and below the last |
-| `section_pad` | What the window's shape adds round a page or a group; 0 in a flush theme. Terminals, tables and code don't use them |
+| `section_pad` | What the window's look adds round a page or a group; 0 in Classic. Terminals, tables and code don't use them |
 | `radius_small` | A row or a quiet button |
 | `radius_card` | Cards, tiles, menus and a prompt's bubble |
 | `radius_panel` | A panel's corners |
 | `radius_pill` | Buttons and chips: past half a box's height it draws a pill |
-| `control_h`, `row_h` | A button or chip; a menu row, with what the shape adds to a row |
+| `control_h`, `row_h` | A button or chip; a menu row, with what the look adds to a row |
 | `on_ground`, `ground` | Whether panels sit on a ground, and its colour: the theme's `ground background`, or one made from its `background` |
 | `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
 | `edge` | The one-pixel edge of a card and an unselected tile: a small step from `surface` toward the text, a little longer in a dark theme |
@@ -53,11 +53,12 @@ The theme's colours are linear. `muted` and `raised_rule` are steps as the
 eye sees them, so they look the same distance apart in a light theme and a
 dark one.
 
-The window's theme has a shape too, which sets the defaults of the settings
-that shape panels, tabs, rows and sections ([settings](settings.md#themes)).
-`uishell_look()` reads those settings, and the panels, the tabs and the sidebar
-read theirs from it or from the same settings, so there is one set of
-measurements.
+The window has a look of its own (the `look` setting: Cards or Classic),
+which sets the defaults of the settings that shape panels, tabs, rows and
+sections. `uishell_look()` reads those settings, and the panels, the tabs and
+the sidebar read theirs from it or from the same settings, so there is one set
+of measurements. The table of what each look sets is `LOOKS` in
+`crates/wheelhouse-core/src/settings/table.rs`.
 
 ## The parts
 

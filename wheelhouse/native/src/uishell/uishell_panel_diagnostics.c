@@ -1636,7 +1636,7 @@ uishell_tab_edge_diagnostics(RD_WindowState *ws)
 }
 
 internal U32
-uishell_panel_diagnostics_in_theme(RD_WindowState *ws)
+uishell_panel_diagnostics_in_look(RD_WindowState *ws)
 {
   Temp scratch = scratch_begin(0, 0);
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
@@ -1922,15 +1922,19 @@ uishell_panel_diagnostics_in_theme(RD_WindowState *ws)
   return failures;
 }
 
-// --panel_flush: check the panels in that theme, else the user's.
-global B32 uishell_panel_flush;
+// --panel_look: the look to check the panels in, else the user's.
+global String8 uishell_panel_look;
 
 internal B32
 uishell_panel_diagnostics(RD_WindowState *ws)
 {
-  if(uishell_panel_flush) { uishell_flush_theme_use(); }
+  if(uishell_panel_look.size)
+  {
+    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+    rd_device_setting_write(user, str8_lit("look"), uishell_panel_look);
+  }
   U32 failures = 0;
-  UIShell_RegsScope(.window = ws->cfg_id) { failures = uishell_panel_diagnostics_in_theme(ws); }
+  UIShell_RegsScope(.window = ws->cfg_id) { failures = uishell_panel_diagnostics_in_look(ws); }
   fprintf(stderr, "Panel diagnostics: %u failures\n", failures);
   return failures == 0;
 }

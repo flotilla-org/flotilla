@@ -1095,6 +1095,9 @@ struct RD_State
   C_Key transient_cfg_string_key;
   C_Key shell_output_key;
 
+  // rjf: default theme table
+  MD_Node *theme_preset_trees[RD_ThemePreset_COUNT];
+
   // rjf: vocab table
   RD_VocabInfoMap vocab_info_map;
 
@@ -1839,6 +1842,7 @@ internal void rd_set_completion(UI_Key field, String8 sources, String8 query);
 //~ rjf: Colors, Fonts, Config
 
 //- rjf: colors
+internal MD_Node *rd_theme_tree_from_name(Arena *arena, Access *access, String8 theme_name);
 // Colors laid over a theme's: the tags a color is for, and 0xrrggbbaa.
 typedef struct RD_ThemeColor RD_ThemeColor;
 struct RD_ThemeColor
@@ -1857,8 +1861,8 @@ struct RD_ThemeColorArray
 internal B32 rd_theme_color_from_cfg(CFG_Node *cfg, RD_ThemeColor *color_out);
 internal RD_ThemeColorArray rd_theme_colors_from_user_project(Arena *arena);
 internal String8 rd_window_theme_name_from_settings(void);
-internal UI_Theme *rd_theme_from_name_and_colors(String8 name, RD_ThemeColorArray colors, B32 instead);
-internal UI_Theme *rd_workspace_theme_from_cfg(CFG_Node *workspace_cfg, RD_ThemeColorArray colors, UI_Theme *fallback_theme);
+internal UI_Theme *rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, RD_ThemeColorArray colors, B32 fallback_to_default);
+internal UI_Theme *rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, RD_ThemeColorArray colors, UI_Theme *fallback_theme);
 internal Vec4F32 rd_rgba_from_code_color_slot(RD_CodeColorSlot slot);
 internal RD_CodeColorSlot rd_code_color_slot_from_txt_token_kind(TXT_TokenKind kind);
 

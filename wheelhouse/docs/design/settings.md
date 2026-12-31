@@ -31,8 +31,8 @@ The first of these that has a value wins:
 7. the project
 
 With no value anywhere, the setting has its default: the first of those scopes'
-that has one. The user's defaults for the settings that shape the window are
-their theme's. A window has the user's text size, row height and tab height
+that has one. The user's defaults for the settings that shape the window follow
+their `look`. A window has the user's text size, row height and tab height
 until it has its own.
 
 An empty value is no value.
@@ -83,8 +83,8 @@ nothing.
 Any other can differ on one device. Changing a setting changes it everywhere,
 unless this device already differs, and then only here. A settings page says
 which: "You", "This device" or "Default", with "Only on this device" and "Same
-as everywhere" to go between them. A theme from a file of yours stays on the
-device, which is the one sure to have it.
+as everywhere" to go between them. A theme that is a file stays on the device,
+which is the one sure to have it.
 
 ### Where the native app keeps them
 
@@ -98,22 +98,6 @@ defaults is read into one, once. That leaves the user file byte for byte as it
 was, and what it held stays in it after this device's settings change too, for
 an older build. A default shortcut missing from it comes back, since the file
 can't say whether it was removed or is newer.
-
-## Themes
-
-A theme is colors and a shape, in a KDL file that `rigging-theme` reads (its
-README has the format). Three come with the app. Your own are the `.kdl` files
-in the `themes` folder of Wheelhouse's app data, read again when one is
-saved; a mistake in one is a notice that names its line.
-
-The shape is what Panel Ground, Panel Corner Radius, Panel Gap, Panel Border,
-Rounded Corner Amount, Tab Style, Row Padding and Section Padding are when they
-aren't set. It is the window's theme's; a workspace with a theme of its own
-takes only its colors. Your own settings, and your own theme colors, win over
-any theme.
-
-Where no theme has a saved name, Default is drawn instead, light for a name that
-ends in "(Light)", and you are told once.
 
 ## What is saved elsewhere
 

@@ -449,7 +449,6 @@ rigging-ssh = {path = "rigging/crates/rigging-ssh"}
 rigging-stream = {path = "rigging/crates/rigging-stream"}
 rigging-text = {path = "rigging/crates/rigging-text"}
 rigging-text-field = {path = "rigging/crates/rigging-text-field"}
-rigging-theme = {path = "rigging/crates/rigging-theme"}
 rigging-tls = {path = "rigging/crates/rigging-tls"}
 rigging-verbs = {path = "rigging/crates/rigging-verbs"}
 ring = "0.17"
