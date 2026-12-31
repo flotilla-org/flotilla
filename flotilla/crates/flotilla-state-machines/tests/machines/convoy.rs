@@ -523,7 +523,7 @@ fn a_retired_convoy_keeps_why_it_was_abandoned() {
     let mut home = convoy(request(&[(0, PromiseSource::Template)]));
     let mut world = world();
     world.holds.put(&Ref::new("free"), BTreeSet::new());
-    let abandon = Abandon { by: seat("lead"), cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new(YES) };
+    let abandon = Abandon { by: None, cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new(YES) };
     apply(&mut home, abandon).expect("abandoned");
     let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
     home.apply(&launch, Retire { holds: Ref::new("free") }, &world, at()).expect("retired");

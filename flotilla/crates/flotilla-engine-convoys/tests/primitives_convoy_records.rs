@@ -354,12 +354,7 @@ async fn steps_to_find_the_failed_beside(others: usize) -> u64 {
     failed_and_retired(&convoys, &failed);
     for _ in 0..others {
         let launch = admitted(&convoys);
-        let abandon = Abandon {
-            by: SeatName::new("coder", ""),
-            cause: AbandonCause::Operator,
-            reason: "not wanted".into(),
-            authority: Ref::new("granted"),
-        };
+        let abandon = Abandon { by: None, cause: AbandonCause::Operator, reason: "not wanted".into(), authority: Ref::new("granted") };
         convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned");
         assert_eq!(convoys.retire(&launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
     }
