@@ -119,12 +119,16 @@ impl Observations for GateWorld {
 /// the fleet for a sender in none, sent as turn-rules. A person's own message is not
 /// dead-lettered to a person. The fleet's roles are learned on each sweep, the pass that drops
 /// messages; none is sent before the first.
-#[derive(Default)]
 struct DeadLetters {
+    keyed: Arc<keyed_reads::KeyedReads>,
     roles: std::sync::RwLock<Option<FleetRoles>>,
 }
 
 impl DeadLetters {
+    fn new(keyed: Arc<keyed_reads::KeyedReads>) -> Self {
+        Self { keyed, roles: std::sync::RwLock::default() }
+    }
+
     fn learn(&self, roles: &FleetRoles) {
         *self.roles.write().expect("dead letter roles") = Some(roles.clone());
     }
@@ -146,6 +150,10 @@ impl Supervision for DeadLetters {
         // Asked only after `supervisor` named one, so the roles are learned.
         let roles = self.roles.read().expect("dead letter roles");
         roles.as_ref().and_then(|roles| roles.address(TURN_RULES.name)).expect("turn-rules is a declared fleet role")
+    }
+    fn called(&self, inbox: &Address) -> Option<String> {
+        let called = self.keyed.lifecycle().and_then(|reads| keyed_reads::party_called(reads.as_ref(), inbox));
+        called.inspect_err(|error| tracing::debug!(%inbox, %error, "whom an undelivered message was to could not be read")).ok()
     }
 }
 
@@ -1100,7 +1108,8 @@ impl MessagePrimitives {
         let log = flotilla_engine_store::MessageLog::new(store);
         let receipts = log.consumers();
         let world = Arc::new(GateWorld::new(Arc::clone(&clock)));
-        let dead_letters = Arc::new(DeadLetters::default());
+        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), kinds));
+        let dead_letters = Arc::new(DeadLetters::new(Arc::clone(&keyed)));
         let inbox = SqliteInbox::open(home, log, world.clone(), Arc::clone(&dead_letters) as Arc<dyn Supervision>)
             .map_err(|error| error.to_string())?;
         service.carry_receipts(<Resource<AgentSession> as StoredKind>::CODE, Arc::new(crews::needs_receipts));
@@ -1120,7 +1129,6 @@ impl MessagePrimitives {
         }));
         let changes =
             flotilla_engine_store::watch::SharedChanges::new(Arc::clone(&service), [<Resource<Message> as StoredKind>::CODE], "messages");
-        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), kinds));
         let observation_staleness = Arc::new(std::sync::OnceLock::new());
         Ok(Self {
             home: home.to_owned(),
