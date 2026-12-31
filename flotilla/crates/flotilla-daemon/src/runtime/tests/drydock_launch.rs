@@ -218,6 +218,125 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     held(handle.destroy()).await.expect("destroy");
 }
 
+/// The text of the OpenCode Go key the stand-in's crew is bound to.
+const GO_KEY: &str = "go-key-material";
+
+/// Binds the stand-in's crew to an OpenCode Go key, beside its Claude account.
+async fn bind_go_key(stand_in: &StandIn) {
+    let key = stand_in.root().join("go-key");
+    fs::write(&key, format!("{GO_KEY}\n")).expect("key");
+    let spec = serde_json::json!({
+        "consumer": { "adapter": "agent-service-key", "service": "opencode-go", "account": "ops@example.invalid" },
+        "lifecycle": "static",
+        "source": { "kind": "file", "path": key },
+    });
+    let credentials = stand_in.surface.keyed::<CredentialSpec>();
+    credentials.create(NAMESPACE, &empty_meta("go-key"), serde_json::from_value(spec).expect("credential")).await.expect("declared");
+    let access = ("opencode", flotilla_agent::account_access::OPENCODE_GO);
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let binding = super::launch_support::pending_binding_of(access, &stand_in.convoy, "coder", "go-key", "ops@example.invalid", now);
+    stand_in.state.daemon.account_records().open(NAMESPACE, vec![binding]).await.expect("bound");
+}
+
+/// Delivers the access layer of the stand-in's crew running `adapter`, and returns the file its
+/// variable `file` names.
+async fn delivered_account(stand_in: &StandIn, adapter: &str, file: &str) -> PathBuf {
+    use super::super::{
+        access_layer::{deliver_access, AccessLaunch},
+        account_access::AccountLaunch,
+    };
+    let access = stand_in.state.daemon.discovery_runtime().account_declarations().access(adapter).cloned();
+    let launch = AccessLaunch {
+        account: AccountLaunch {
+            namespace: NAMESPACE,
+            convoy: &stand_in.convoy,
+            role: "coder",
+            env_ref: stand_in.env_id.as_str(),
+            ssh_host: false,
+        },
+        vessel_ref: &stand_in.vessel,
+        adapter,
+        access: access.as_ref(),
+        carries_harness: true,
+    };
+    let agent = stand_in.handle().await.expect("provisioned handle").agent();
+    let delivered = held(deliver_access(&stand_in.state, &launch, agent, &[])).await.expect("delivered");
+    let named = delivered.environment.into_iter().find(|(name, _)| name == file).expect("the file's variable").1;
+    let family = if adapter == "opencode" { "opencode" } else { "claude" };
+    let own = flotilla_resources::account_access::requester_material(Path::new(""), &stand_in.convoy, "coder", family);
+    let named = PathBuf::from(named);
+    assert!(named.parent().is_some_and(|dir| dir.ends_with(&own)), "the crew's own material: {}", named.display());
+    named
+}
+
+// Behaviour (#5945): an OpenCode crew in an uncaptured drydock vessel has its key as it does in a
+// directly made one, 0600 in its own material.
+#[tokio::test(start_paused = true)]
+async fn an_opencode_crew_has_its_key_in_a_drydock_vessel() {
+    use std::os::unix::fs::PermissionsExt;
+    let stand_in = stand_in(None, true).await;
+    bind_go_key(&stand_in).await;
+    let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+    held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect("provisioned");
+
+    let file = delivered_account(&stand_in, "opencode", flotilla_agent::account_access::OPENCODE_KEY_FILE_ENV).await;
+
+    assert_eq!(fs::read_to_string(&file).expect("the key").trim(), GO_KEY);
+    assert_eq!(fs::metadata(&file).expect("metadata").permissions().mode() & 0o777, 0o600);
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// Behaviour (#5945): a captured vessel holds a placeholder for each account, and purser writes each
+// family's credential on that family's destination alone, in the headers its harness sends. A
+// restarted flotillad, whose purser controller holds nothing, puts both back as it captures the
+// vessel again.
+#[tokio::test(start_paused = true)]
+async fn purser_writes_each_familys_account_on_its_own_requests() {
+    use purser_types::Form;
+    let mut stand_in = stand_in(None, true).await;
+    bind_go_key(&stand_in).await;
+    let (_running, endpoints) = held(start_purser(stand_in.root(), "purser")).await;
+    let env_id = stand_in.env_id.clone();
+    let controller = |stand_in: &mut StandIn| {
+        let (purser, fixed) = Purser::fixed("controller");
+        fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints.clone());
+        Arc::get_mut(&mut stand_in.state).expect("the only holder").purser = Some(purser.clone());
+        purser
+    };
+    let written = |to: &str, name: &str, form: Form| (to.to_owned(), name.to_owned(), form);
+    let claude = [written("api.anthropic.com:443", "authorization", Form::Bearer)];
+    let opencode = [
+        written("opencode.ai:443", "authorization", Form::Bearer),
+        written("opencode.ai:443", "x-api-key", Form::Raw),
+        written("opencode.ai:443", "x-goog-api-key", Form::Raw),
+    ];
+
+    let purser = controller(&mut stand_in);
+    let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+    held(runtime.provision_environment(env_id.as_str(), &stand_in.spec)).await.expect("provisioned");
+    drop(runtime);
+    held(purser.capture(env_id.as_str(), "fleet", None, async |_| Ok(()))).await.expect("captured");
+    for (adapter, file) in [
+        ("claude-code", flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV),
+        ("opencode", flotilla_agent::account_access::OPENCODE_KEY_FILE_ENV),
+    ] {
+        let file = delivered_account(&stand_in, adapter, file).await;
+        assert_eq!(fs::read_to_string(&file).expect("the copy"), flotilla_credentials::capture::PLACEHOLDER, "{adapter}");
+    }
+    assert_eq!(purser.writes("fleet", "oauth-secret-material").await, claude);
+    assert_eq!(purser.writes("fleet", GO_KEY).await, opencode);
+    let (held_before, bound_before) = purser.held("fleet").await;
+    assert!(held_before.contains(&"controller/claude-claude-max@api.anthropic.com:443".to_owned()), "{held_before:?}");
+
+    let restarted = controller(&mut stand_in);
+    held(restarted.capture(env_id.as_str(), "fleet", None, async |_| Ok(()))).await.expect("captured again");
+    held(super::super::account_access::recapture_accounts(&stand_in.state, env_id.as_str())).await.expect("put back");
+    assert_eq!(restarted.writes("fleet", "oauth-secret-material").await, claude);
+    assert_eq!(restarted.writes("fleet", GO_KEY).await, opencode);
+    assert_eq!(restarted.held("fleet").await, (held_before, bound_before));
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
 // #5897: a container's agent unpacks a crew's skills as root, and the crew is the user its image
 // declares. The archive flotilla builds, unpacked by the real agent, is read and run by a user who
 // does not own it, and that user cannot change it. The stand-in vessel has one user, so the reader
