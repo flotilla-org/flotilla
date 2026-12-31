@@ -39,7 +39,7 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     attentions::Attentions,
     crew_changes::{self, CrewChange},
-    is_prepared_snapshot, Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project, ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, PLACEMENT_SNAPSHOT_KIND, relaunches,
+    host_direct_environment_name, is_prepared_snapshot, Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project, ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, PLACEMENT_SNAPSHOT_KIND, relaunches,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_store::load_metrics::{attributed, caller, inherit};
@@ -722,8 +722,8 @@ fn probed_kinds(
     futures::stream::unfold((changes, snapshots), move |(mut changes, mut snapshots)| {
         let (kinds, namespace) = (Arc::clone(&kinds), namespace.clone());
         async move {
-            loop {
-                let Ok(change) = changes.next().await? else { break };
+            // An error says some were missed.
+            while let Ok(change) = changes.next().await? {
                 let key = (change.name, change.home);
                 match change.what {
                     // Only the paths it is shown with.
@@ -1616,18 +1616,15 @@ pub(super) fn spawn_provisioned_environment_reconciliation_task(state: Arc<Contr
 /// that it runs, while it is not registered here, or that this host's own environment failed.
 fn unheeded(state: &ControllerRuntimeState, name: &str) -> bool {
     let reads = state.daemon.lifecycle_reads();
-    // Most changes are to one that runs and is registered, which takes no more of its record.
-    let ready = reads.environments().and_then(|environments| environments.ready(name, state.daemon.decided_store().home()));
-    if ready == Ok(true) && state.daemon.environment_registry_for_environment(&EnvironmentId::new(name)).is_some() {
-        return false;
+    if !name.starts_with(&host_direct_environment_name("")) {
+        let ready = reads.environments().and_then(|environments| environments.ready(name, state.daemon.decided_store().home()));
+        return match ready {
+            Ok(ready) => ready && state.daemon.environment_registry_for_environment(&EnvironmentId::new(name)).is_none(),
+            Err(_) => !*state.local_backing_observed.borrow(),
+        };
     }
     match reads.environments().and_then(|environments| environments.get(name, None)) {
-        Ok(Some(held)) if held.spec.host_direct.is_some() => matches!(held.reading, LifecycleReading::Exhausted { .. }),
-        Ok(Some(held)) => {
-            super::environments::environment_readiness(&held).is_ready()
-                && state.daemon.environment_registry_for_environment(&EnvironmentId::new(name)).is_none()
-        }
-        Ok(None) => false,
+        Ok(held) => held.is_some_and(|held| matches!(held.reading, LifecycleReading::Exhausted { .. })),
         Err(_) => !*state.local_backing_observed.borrow(),
     }
 }
@@ -1673,8 +1670,8 @@ pub(super) fn spawn_agent_link_attentions(state: Arc<ControllerRuntimeState>, na
 }
 
 /// Reclaims what this host's providers run for no live environment: looked for at the start and as a
-/// provider is found, a grace after an environment here changes, for what one that ended left or was
-/// made late, and as a found one's grace ends. However many change, one look a grace covers them. A
+/// provider is found, soon after environments here change and once more a grace later, for what was
+/// made late, and as a found one's grace ends. However many change, one soon look covers them. A
 /// failed look is tried again on [`LOCAL_RETRY_BACKOFF`].
 pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
     // Called only after StartupRestoration has completed. A retry of restoration
@@ -1692,14 +1689,15 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
         let mut providers = state.host_changes();
         let mut changes = environments.changes();
         let mut sweeps = OrphanSweeps::default();
-        let (mut failures, mut late) = (0, LateLook::default());
+        let (mut failures, mut owed) = (0, OwedLooks::default());
         loop {
             sweeps.hear(&state);
+            owed.looked(tokio::time::Instant::now());
             let swept = sweeps.pass(&state, environments).instrument(tracing::info_span!("periodic", task = "environment orphan sweep"));
             failures = if swept.await { 0 } else { failures + 1 };
             let retry = (failures > 0).then(|| tokio::time::Instant::now() + LOCAL_RETRY_BACKOFF.delay(failures));
             loop {
-                let due = retry.or_else(|| sweeps.due()).into_iter().chain(late.due).min();
+                let due = retry.or_else(|| sweeps.due()).into_iter().chain(owed.due()).min();
                 tokio::select! {
                     Some(()) = providers.next() => break,
                     change = changes.recv() => {
@@ -1710,13 +1708,12 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
                             Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => true,
                             Err(broadcast::error::RecvError::Closed) => return,
                         };
-                        late.changed(now);
+                        owed.changed(now);
                         if look {
                             break;
                         }
                     }
                     () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
-                        late.looked(tokio::time::Instant::now());
                         break;
                     }
                 }
@@ -1725,25 +1722,32 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
     }))
 }
 
-/// The look owed for environments that changed: due a grace after the first change it covers, and
-/// followed by another where one changed since, whose leavings it may have come too early for.
+/// How long the first of a run of changed environments waits for the others, to be looked for with
+/// them. Most have taken their backing with them by then.
+const CHANGED_TOGETHER: Duration = Duration::from_secs(60);
+
+/// The looks owed for environments that changed: one soon, over all that changed by then, and one a
+/// grace after the last, for what was made late.
 #[derive(Default)]
-pub(super) struct LateLook {
-    pub(super) due: Option<tokio::time::Instant>,
-    last_change: Option<tokio::time::Instant>,
+pub(super) struct OwedLooks {
+    soon: Option<tokio::time::Instant>,
+    late: Option<tokio::time::Instant>,
 }
 
-impl LateLook {
+impl OwedLooks {
     pub(super) fn changed(&mut self, now: tokio::time::Instant) {
-        self.last_change = Some(now);
-        self.due.get_or_insert(now + ORPHAN_GRACE);
+        self.soon.get_or_insert(now + CHANGED_TOGETHER);
+        self.late = Some(now + ORPHAN_GRACE);
     }
 
-    /// Everything was looked at `now`.
+    pub(super) fn due(&self) -> Option<tokio::time::Instant> {
+        self.soon.into_iter().chain(self.late).min()
+    }
+
+    /// Everything is looked at `now`.
     pub(super) fn looked(&mut self, now: tokio::time::Instant) {
-        if self.due.is_some_and(|due| due <= now) {
-            self.due = self.last_change.map(|last| last + ORPHAN_GRACE).filter(|due| *due > now);
-        }
+        self.soon = None;
+        self.late = self.late.filter(|late| *late > now);
     }
 }
 

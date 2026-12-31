@@ -102,6 +102,8 @@ PLATFORMS = {
             ("//rigging:rigging-sqlite-test-shared", []),
             # Connecting to this host's daemon, whose service on macOS is launchd's.
             ("//flotilla:flotilla-client-unittest", ["connect_tests::"]),
+            # Following a file of the host's own, which kqueue tells of.
+            ("//flotilla:flotilla-environment-unittest", ["only_this_hosts_vessel_follows_its_files_here"]),
         ],
     },
     "windows": {

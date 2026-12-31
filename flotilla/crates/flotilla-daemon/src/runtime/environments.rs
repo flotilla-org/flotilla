@@ -123,11 +123,8 @@ async fn reconcile_environments(
     again: &Again,
 ) -> Result<(), String> {
     // This home's environments: the ones its providers realise.
-    let (mut candidates, whole) =
-        state.readable_environments().await.map_err(|error| format!("list environments for adoption: {error}"))?;
-    if let Some(only) = only {
-        candidates.retain(|environment| environment.name == only.as_str());
-    }
+    let (candidates, whole) =
+        state.readable_environments(only).await.map_err(|error| format!("list environments for adoption: {error}"))?;
     retry_failed_hosts(state, &candidates, again);
     let local_host_id = CanonicalHostId::resolved(&state.local_host_ref);
     let mut environments = Vec::new();

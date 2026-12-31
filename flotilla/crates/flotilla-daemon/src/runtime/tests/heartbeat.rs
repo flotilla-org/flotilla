@@ -2,7 +2,7 @@ use super::*;
 use crate::runtime::discovery::Probed;
 use crate::runtime::health::{HeartbeatPublish, HostStatusPublish};
 use crate::runtime::local_host::LocalHost;
-use crate::runtime::tasks::{probe_on_changes, probed_records, LateLook, LocalFulfilmentProbe};
+use crate::runtime::tasks::{probe_on_changes, probed_records, LocalFulfilmentProbe, OwedLooks};
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_admission::support::ensure_prepared_placement_snapshot;
 use flotilla_provisioning_testkit::EngineReads;
@@ -1244,21 +1244,24 @@ async fn a_convoys_placement_snapshot_wakes_no_fulfilment_probe() {
     assert!(told().await, "a kind removed");
 }
 
-// Behaviour: however many environments change, one look a grace covers them, and the last to change
-// is looked for a whole grace after it.
+// Behaviour: however many environments change, one look a minute covers them, and what the last to
+// change made late is looked for a whole grace after it.
 #[tokio::test(start_paused = true)]
-async fn environments_changing_all_the_time_are_looked_for_once_a_grace() {
+async fn environments_changing_all_the_time_are_looked_for_once_a_minute() {
     let start = tokio::time::Instant::now();
     let at = |seconds| start + Duration::from_secs(seconds);
-    let mut late = LateLook::default();
-    (0..=500).for_each(|second| late.changed(at(second)));
-    assert_eq!(late.due, Some(at(600)));
-    late.looked(at(300));
-    assert_eq!(late.due, Some(at(600)), "a look before then is too early for some");
-    late.looked(at(600));
-    assert_eq!(late.due, Some(at(1100)));
-    late.looked(at(1100));
-    assert_eq!(late.due, None);
+    let mut owed = OwedLooks::default();
+    let mut looks = Vec::new();
+    for second in 0..2000 {
+        if owed.due().is_some_and(|due| due <= at(second)) {
+            owed.looked(at(second));
+            looks.push(second);
+        }
+        if second < 200 {
+            owed.changed(at(second));
+        }
+    }
+    assert_eq!(looks, [60, 120, 180, 240, 799]);
 }
 
 // Behaviour: a fulfilment probe looks again as it is told of a change, on a backoff while something
