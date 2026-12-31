@@ -666,6 +666,38 @@ opt-level = 3
 [profile.dev.package.tokio]
 opt-level = 3
 
+# wasmtime's compiler. Unoptimized, it takes longer over one of drydock's provider files on a CI
+# machine than a request to drydock-host may.
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 1
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 1
+
+[profile.dev.package.cranelift-bitset]
+opt-level = 1
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 1
+
+[profile.dev.package.cranelift-entity]
+opt-level = 1
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 1
+
+[profile.dev.package.regalloc2]
+opt-level = 1
+
+[profile.dev.package.wasmparser]
+opt-level = 1
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 1
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 1
+
 # And the workspace crates every daemon's reads and writes go through. Level 1 costs little to
 # compile and keeps assertions and overflow checks.
 [profile.dev.package.flotilla-address]

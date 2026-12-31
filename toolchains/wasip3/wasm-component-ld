@@ -2,11 +2,12 @@
 # The linker toolchains/BUCK names for wasm32-wasip3: rustc's own
 # wasm-component-ld, which rustc puts on the linker's PATH and which runs its
 # rust-lld. The prelude adds a C driver's flags, which it does not know
-# (toolchains/wasm32/wasm-ld says which).
+# (toolchains/wasm32/wasm-ld says which), and from a Mac `-install_name
+# @rpath/<name>`, whose second half it would read as a file of arguments.
 for arg in "$@"; do
   shift
   case "$arg" in
-    -fuse-ld=*|-Wl,-soname,*) ;;
+    -fuse-ld=*|-Wl,-soname,*|-install_name|@rpath/*) ;;
     *) set -- "$@" "$arg" ;;
   esac
 done
