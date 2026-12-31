@@ -2,7 +2,6 @@
 //! library and as WebAssembly. conformance.rs has what they do when nothing goes wrong.
 use drydock::api::{ConfigUpdate, ProviderApi};
 use drydock_protocol::*;
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[path = "support/binary.rs"]
@@ -26,13 +25,6 @@ async fn configure(host: &Binary, run: &Run) -> Result<(), String> {
 }
 async fn start(run: &Run) -> Binary {
     let host = Binary::start().await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host.client.hello().await.is_err() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
     configure(&host, run).await.unwrap();
     host
 }
@@ -151,7 +143,7 @@ async fn a_provider_that_never_yields_is_stopped_and_another_is_unaffected() {
             environments = host.client.list("b") => { environments.unwrap(); answered += 1; }
         }
     };
-    assert!(started.elapsed() >= Duration::from_secs(1) && answered > 10, "{answered} in {:?}", started.elapsed());
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1) && answered > 10, "{answered} in {:?}", started.elapsed());
     assert!(error.contains("this copy has gone"), "{error}");
     host.client.list("a").await.unwrap();
 }

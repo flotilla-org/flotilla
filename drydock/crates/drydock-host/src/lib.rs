@@ -52,6 +52,8 @@ pub struct Host {
     credentials: Credentials,
     files: Arc<parts::Files>,
 }
+/// What the log says once a server is bound, and so takes connections.
+pub const SERVING: &str = "serving";
 impl Host {
     pub fn new(registry: Registry) -> Self {
         Self {
@@ -112,8 +114,9 @@ impl Host {
     ) -> std::io::Result<()> {
         use rigging_http_serve::{Caller, UnixServer};
         let stopping = self.stopping.clone();
-        UnixServer::bind(path, 0o600)
-            .await?
+        let server = UnixServer::bind(path, 0o600).await?;
+        tracing::info!("{SERVING}");
+        server
             .serve(self.router(), Caller::<()>::Unix, async move {
                 shutdown.await;
                 stopping.send_replace(true);
@@ -129,7 +132,9 @@ impl Host {
         shutdown: F,
     ) -> std::io::Result<()> {
         let stopping = self.stopping.clone();
-        rigging_http_serve::PipeServer::bind(name)?
+        let server = rigging_http_serve::PipeServer::bind(name)?;
+        tracing::info!("{SERVING}");
+        server
             .serve(self.router(), rigging_http_serve::Caller::<()>::Custom(()), async move {
                 shutdown.await;
                 stopping.send_replace(true);
@@ -154,6 +159,7 @@ impl Host {
         server: rigging_http_serve::TcpServer,
         shutdown: F,
     ) -> std::io::Result<()> {
+        tracing::info!("{SERVING}");
         // The host protocol specifies bearer auth, so disallow rigging's optional cookie mode.
         use axum::{
             extract::Request,

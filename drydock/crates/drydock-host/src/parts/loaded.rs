@@ -22,9 +22,6 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// How much of a stream waits for its reader.
 const WAITING: usize = 64 << 10;
-/// How long a relay that its client drops may take to finish by itself, so that what the client
-/// wrote last still arrives.
-const GRACE: Duration = Duration::from_millis(500);
 /// How many credentials' readiness is kept: a provider has one, and a client may bring its own.
 const READINESS: usize = 8;
 
@@ -191,12 +188,16 @@ fn finished<T>(call: Call, answer: std::result::Result<std::result::Result<T, St
 async fn both_ways(call: Call, ask: impl FnOnce(Reader) -> Answer<std::result::Result<Reader, String>>) -> Result<ByteStream> {
     let (writer, input) = pipe(WAITING);
     let reader = finished(call, ask(input).await)?;
-    Ok(Box::new(Exchange(Some(Joined { reader, writer }))))
+    Ok(Box::new(Exchange { joined: Some(Joined { reader, writer }), written: false }))
 }
-struct Exchange(Option<Joined>);
+struct Exchange {
+    joined: Option<Joined>,
+    /// The client has said it writes no more.
+    written: bool,
+}
 impl Exchange {
     fn joined(self: Pin<&mut Self>) -> Pin<&mut Joined> {
-        Pin::new(self.get_mut().0.as_mut().expect("taken only by drop"))
+        Pin::new(self.get_mut().joined.as_mut().expect("taken only by drop"))
     }
 }
 impl AsyncRead for Exchange {
@@ -211,16 +212,20 @@ impl AsyncWrite for Exchange {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.joined().poll_flush(cx)
     }
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.written = true;
         self.joined().poll_shutdown(cx)
     }
 }
 impl Drop for Exchange {
+    /// What the client wrote last still arrives: an input that ends in failure is written out by
+    /// the copy, which then ends its answer. Dropping the answer cancels the call at once.
     fn drop(&mut self) {
-        if let (Some(Joined { mut reader, writer }), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
+        let (Some(Joined { mut reader, mut writer }), false) = (self.joined.take(), self.written) else { return };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            writer.end(Err("the client has gone".into()));
             drop(writer);
-            // Dropping the reader cancels what is left of the call.
-            runtime.spawn(async move { tokio::time::timeout(GRACE, tokio::io::copy(&mut reader, &mut tokio::io::sink())).await });
+            runtime.spawn(async move { tokio::io::copy(&mut reader, &mut tokio::io::sink()).await });
         }
     }
 }
@@ -367,7 +372,9 @@ impl VendorEvents for Loaded {
 impl VendorFeed for Loaded {
     async fn open(&self, c: &Credentials) -> Result<ByteStream> {
         let copy = self.own_copy().await?;
-        both_ways(Call::Reads, |_| copy.feed(credential(c))).await
+        let reader = finished(Call::Reads, copy.feed(credential(c)).await)?;
+        // Nothing is written to a feed.
+        Ok(Box::new(Joined { reader, writer: pipe(1).0 }))
     }
 }
 #[async_trait]
