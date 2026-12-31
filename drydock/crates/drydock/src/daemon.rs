@@ -1417,11 +1417,11 @@ impl Daemon {
         Box::pin(async_stream::stream! {
             let mut streams=futures::stream::select_all(streams);
             loop {
-                enum Next<T> { Host(T), Exposure(crate::exposures::Notice), Skip, End }
+                enum Next<T> { Host(T), Exposure(Box<crate::exposures::Notice>), Skip, End }
                 let next=tokio::select! {
                     value=streams.next()=>value.map_or(Next::End, Next::Host),
                     notice=exposures.recv()=>match notice {
-                        Ok(notice)=>Next::Exposure(notice),
+                        Ok(notice)=>Next::Exposure(Box::new(notice)),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>Next::Skip,
                         Err(tokio::sync::broadcast::error::RecvError::Closed)=>Next::End,
                     },
