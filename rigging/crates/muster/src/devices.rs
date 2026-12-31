@@ -356,9 +356,7 @@ impl DeviceList {
     pub fn picked_against(&self, disputes: &[Vec<usize>], upto: &Places, key: &Key) -> bool {
         let picks = disputes.iter().filter_map(|rivals| Some((rivals, Self::picked(rivals, upto)?)));
         let passed_over: Vec<_> = picks.flat_map(|(rivals, picked)| rivals.iter().copied().filter(move |rival| *rival != picked)).collect();
-        // One that holds an approval of the device doesn't rule it out.
-        let holds = upto.iter().any(|place| self.graph.nodes[place].what.adds(key));
-        !holds && self.came_only_by(&passed_over, key)
+        self.came_only_by(&passed_over, key)
     }
 
     /// What a new change by `by` follows: the newest that count from `start`.

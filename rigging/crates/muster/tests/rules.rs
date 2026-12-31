@@ -1154,6 +1154,35 @@ mod flows {
         }
     }
 
+    /// robert settled the first dispute before the second. The keeper had the second wrong recovery first,
+    /// so what the tablet did then counts there. Settling on the right one ends it, without his having to
+    /// say so, though the tablet came by the first wrong recovery as well.
+    #[test]
+    fn settling_the_second_dispute_ends_what_a_device_from_both_wrong_sides_did() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let first = recover(&keeper, &james, "studio code", "second code", &["phone"]).expect("a draft");
+        let rival = recover(&keeper, &james, "studio code", "thief code", &["tablet"]).expect("a draft");
+        let first = keep(&mut keeper, first);
+        keep(&mut keeper, rival);
+        settle_keeping(&mut keeper, &lab, (&robert, "kiwi"), &james, Some(&first), &[joined]);
+        let right = recover(&keeper, &james, "second code", "third code", &["laptop"]).expect("a draft");
+        let wrong = recover(&keeper, &james, "second code", "thief code 2", &["tablet"]).expect("a draft");
+        keep(&mut keeper, wrong);
+        let rename = RosterAction::RenamePerson { person: robert.clone(), name: name("bob") };
+        let tablets = roster_change(&keeper, &lab, &james, "tablet", rename).expect("a draft");
+        let tablets = keep(&mut keeper, tablets);
+        assert_eq!(standing(&keeper, &lab, &tablets), Standing::Counts);
+        let right = keep(&mut keeper, right);
+        settle(&mut keeper, &lab, (&robert, "kiwi"), &james, Some(&right));
+        let mut late = common::keeper();
+        late.receive(everything(&keeper)).expect("memory");
+        for keeper in [&keeper, &late] {
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+            assert_eq!(standing(keeper, &lab, &tablets), Standing::Ended);
+            assert_eq!(fleet_labels(keeper, &lab, &james), ["laptop"]);
+        }
+    }
+
     /// robert added james on two keepers at once, both times agreed to by james's phone. On one, whoever
     /// had the phone then removed james, and robert settled james's list after that, with the phone still
     /// on it. On the other, james settled it from his laptop. Then the laptop removed the phone.
