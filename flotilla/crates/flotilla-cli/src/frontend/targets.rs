@@ -227,6 +227,7 @@ pub fn complete_command_convoy(command: &mut Command) -> Result<(), String> {
         | CommandAction::ConvoyAbandon { name, .. }
         | CommandAction::ConvoyEnd { name, .. }
         | CommandAction::ConvoyRebind { name, .. }
+        | CommandAction::ConvoyRoll { name, .. }
         | CommandAction::ConvoyResume { name, .. }
         | CommandAction::ConvoyWithdrawPendingBrief { name, .. }
         | CommandAction::CrewSupervise { convoy: name, .. }

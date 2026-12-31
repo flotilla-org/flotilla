@@ -749,8 +749,8 @@ async fn an_edit_raced_by_another_write_plans_again() {
 // edge keeps its duties; the next generation is a launch of its own, and ending one leaves the
 // other as it was.
 #[tokio::test]
-async fn standing_admission_uses_the_ensure_role_identity() {
-    use flotilla_resources::{Selector, ENSURED_FROM_ANNOTATION};
+async fn standing_admission_uses_the_role_identity() {
+    use flotilla_resources::{Selector, StandingAdmission};
     use flotilla_state_machines::Ref;
     let fixture = fixture();
     let governor = CrewSpec::builder()
@@ -760,7 +760,8 @@ async fn standing_admission_uses_the_ensure_role_identity() {
     let name = "project:fleet/convoy:governor";
     let workflow = bootstrapped(vec![("work", vec![governor])]);
     let mut standing = convoy(name, ConvoySpec { role: "governor".into(), ..spec() }, workflow);
-    standing.admission_mut().expect("started").provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
+    standing.admission_mut().expect("started").standing =
+        Some(StandingAdmission::builder().project_ref("fleet".into()).role("governor".into()).build());
     assert_eq!(convoy_map::address(&standing).unwrap().as_str(), name);
     let first = admit(&fixture, &standing).await.expect("admitted");
     assert_eq!(fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties.len(), 1);

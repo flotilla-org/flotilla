@@ -77,8 +77,8 @@ state alone is not evidence that its backing content is current.
 
 ## Flotilla standing roles
 
-`flotilla pm connect` (Flotilla #1908) publishes one entity per `ConvoyEnsure`
-declaration. Its identity survives every convoy attempt that backs it.
+`flotilla pm connect` (Flotilla #1908) publishes one entity per standing
+role. Its identity survives every convoy attempt that backs it.
 
 | Fact | Meaning |
 | --- | --- |

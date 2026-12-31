@@ -1,4 +1,5 @@
 use color_eyre::Result;
+use flotilla_commands::commands::convoy::{ConvoyNoun, ConvoyRollArgs, ConvoyVerb};
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
@@ -134,6 +135,9 @@ pub async fn run_domain_command(cli: &Cli, command: DomainCommand, format: Outpu
         if super::verbs::run_domain_command(cli, &command, format).await? {
             return Ok(());
         }
+    }
+    if let DomainCommand::Convoy(ConvoyNoun { subject: None, verb: ConvoyVerb::Roll(ConvoyRollArgs { drifted: true, .. }) }) = &command {
+        return super::manifest::run_roll_drifted(cli, format).await;
     }
     dispatch(command.resolve()?, cli, format).await
 }

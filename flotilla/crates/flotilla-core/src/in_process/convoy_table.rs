@@ -10,7 +10,8 @@ use flotilla_resources::{
     convoy_reads::{self, ConvoyRead, ConvoyReads},
     convoy_records::UnreadableLaunch,
     lifecycle_reads::LifecycleReads,
-    CrewSource, Project, Resource,
+    standing::next_start,
+    CrewSource, Project, Resource, WorkPhase,
 };
 use flotilla_schema::{ColumnType, Described, TableSet};
 use flotilla_store::{ConvoyIdentity, ConvoyName, CONVOYS};
@@ -51,8 +52,12 @@ const COLUMNS: &[Column] = &[
     ("entry.role", ColumnType::Text, false, "Entry role"),
     ("entry.due", ColumnType::Bool, false, "Entry due"),
     ("launch", ColumnType::Integer, true, "Launch"),
-    ("ensured_from", ColumnType::Text, false, "Standing role"),
-    ("ensure_admission", ColumnType::Cbor, false, "Admitted under"),
+    // A standing convoy's alone (#5633).
+    ("standing.started", ColumnType::Bool, false, "Crew started"),
+    ("standing.changes", ColumnType::Cbor, false, "Changed since it started"),
+    ("standing.failures", ColumnType::Integer, false, "Failures in a row"),
+    ("standing.held", ColumnType::Bool, false, "Held for a person"),
+    ("standing.next_start", ColumnType::Timestamp, false, "Starts again"),
     ("unreadable", ColumnType::Text, false, "Unreadable"),
 ];
 
@@ -138,8 +143,6 @@ impl ConvoyTable {
             (TITLE.into(), json!(launch.title)),
             ("spec.ref".into(), json!(launch.branch())),
             ("spec.issues".into(), json!(issues)),
-            ("ensured_from".into(), json!(launch.ensured_from())),
-            ("ensure_admission".into(), json!(launch.admission.as_ref().and_then(|admission| admission.ensure_admission.as_ref()))),
             (PHASE.into(), json!(convoy.phase)),
             (MESSAGE.into(), json!(convoy.message())),
             ("status.disposition".into(), json!(convoy.disposition())),
@@ -149,6 +152,19 @@ impl ConvoyTable {
             ("entry.role".into(), json!(entry.map(|(_, member)| &member.role))),
             ("entry.due".into(), json!(due)),
         ]);
+        if launch.standing() && !convoy.is_over() {
+            // Its count outlives the restart that answers it, as the start of a run of failures.
+            let failing = convoy.work.values().any(|work| work.phase == WorkPhase::Failed);
+            let failed = launch.last_failure_at.filter(|_| launch.failures > 0 && failing);
+            let next = failed.map(|last| next_start(launch.failures, last));
+            row.extend([
+                ("standing.started".into(), json!(launch.started())),
+                ("standing.changes".into(), json!(launch.changes())),
+                ("standing.failures".into(), json!(launch.failures)),
+                ("standing.held".into(), json!(next.is_some_and(|next| next.is_none()))),
+                ("standing.next_start".into(), json!(next.flatten())),
+            ]);
+        }
         row
     }
 

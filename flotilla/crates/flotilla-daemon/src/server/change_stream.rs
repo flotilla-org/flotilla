@@ -397,7 +397,9 @@ fn backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
 /// committed prefix, since the home holds a round open until its log advances. After a failure,
 /// the door is asked again after a backoff, because a door that stays published may have an
 /// unhealthy home behind it. `doors` is told as each run of the home's daemon first answers, whether
-/// or not the round it opens can then be installed.
+/// or not the round it opens can then be installed; the daemon is told that the home answers once a
+/// round of that run is installed, and with it what the home says of its build, and once a round
+/// succeeds after failures.
 async fn follow(
     daemon: Arc<InProcessDaemon>,
     home: String,
@@ -412,6 +414,7 @@ async fn follow(
     daemon.report_change_stream(&node, ChangeStreamUpdate::Progress(service.watermark(&home).expect("cached watermark").home_seq));
     let mut failures: u32 = 0;
     let mut answering = None;
+    let mut anew = true;
     loop {
         holds.released(&home).await;
         let result = match open(&service, &home, &door, daemon.fleet_name()).await {
@@ -419,6 +422,7 @@ async fn follow(
                 let run = opened.headers().get(RUN_HEADER).cloned();
                 if run != answering {
                     answering = run;
+                    anew = true;
                     doors.changed(&home);
                 }
                 receive(Arc::clone(&service), &home, opened, &holds).await
@@ -436,6 +440,10 @@ async fn follow(
                 if failures > 0 {
                     info!(%home, failures, "change stream resumed");
                 }
+                if anew || failures > 0 {
+                    daemon.home_answers(&node, anew);
+                }
+                anew = false;
                 failures = 0;
             }
             Err(error) => {

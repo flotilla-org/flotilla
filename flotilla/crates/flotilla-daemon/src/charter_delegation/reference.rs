@@ -240,7 +240,7 @@ pub(super) async fn expand_registered_charters(
                     if path.starts_with(&layer_prefix) {
                         continue;
                     }
-                    let values = parse_charter_file(&path, &contents, &project, &spec)
+                    let (values, _) = parse_charter_file(&path, &contents, &project, &spec)
                         .map_err(|error| format!("{source}/{path}: charter scope `{ns}/{project}`: {error}"))?;
                     for (index, mut value) in values.into_iter().enumerate() {
                         // A delegated source's omitted namespace inherits the registration.
@@ -342,7 +342,6 @@ pub(super) async fn expand_registered_charters(
                                     fleets.get(scope_ns).map(String::as_str),
                                 ))
                     }
-                    "ConvoyEnsure" => document.value.pointer("/spec/project_ref").and_then(Value::as_str).is_some_and(in_scope),
                     "WorkflowTemplate" => {
                         document
                             .value
@@ -436,9 +435,6 @@ fn validate_repository_targets(
     catalog: &BTreeMap<String, ProjectSpec>,
 ) -> Result<(), String> {
     let mut references = Vec::new();
-    if kind == "ConvoyEnsure" {
-        references.extend(document.pointer("/spec/repositories").and_then(Value::as_array).into_iter().flatten());
-    }
     if kind == "WorkflowTemplate" {
         references.extend(document.pointer("/spec/repository_refs").and_then(Value::as_array).into_iter().flatten());
         for vessel in document.pointer("/spec/vessels").and_then(Value::as_array).into_iter().flatten() {

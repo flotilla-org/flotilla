@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::{
     host::HostStatus,
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
-    AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults,
+    AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, CredentialGrant, CredentialSpec, CrewDefaults,
     DispatchWeights, FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Issue, ManifestRoot, Message, OwnerReference, Project,
     ReplicationClass, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, WorkflowTemplate,
 };
@@ -25,7 +25,6 @@ enum RegisteredResource {
     Artifact,
     ChangeRequest,
     Issue,
-    ConvoyEnsure,
     CredentialGrant,
     CredentialSpec,
     CrewDefaults,
@@ -49,7 +48,6 @@ pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
     kind::<Artifact>(RegisteredResource::Artifact, &[]),
     kind::<ChangeRequest>(RegisteredResource::ChangeRequest, &["cr", "change_request", "change-request"]),
     kind::<Issue>(RegisteredResource::Issue, &[]),
-    kind::<ConvoyEnsure>(RegisteredResource::ConvoyEnsure, &["convoyensure", "convoy_ensure", "convoy-ensure"]),
     kind::<CredentialGrant>(
         RegisteredResource::CredentialGrant,
         &["credentialgrant", "credential_grant", "credential_grants", "credential-grant", "credential-grants"],
@@ -138,7 +136,6 @@ macro_rules! dispatch_resource_kind {
         match $resource {
             RegisteredResource::Artifact => $body::<Artifact>(),
             RegisteredResource::ChangeRequest => $body::<ChangeRequest>(),
-            RegisteredResource::ConvoyEnsure => $body::<ConvoyEnsure>(),
             RegisteredResource::CredentialGrant => $body::<CredentialGrant>(),
             RegisteredResource::CredentialSpec => $body::<CredentialSpec>(),
             RegisteredResource::CrewDefaults => $body::<CrewDefaults>(),
@@ -163,7 +160,6 @@ macro_rules! dispatch_resource_kind {
         match $resource {
             RegisteredResource::Artifact => $body::<Artifact>($($arg),*),
             RegisteredResource::ChangeRequest => $body::<ChangeRequest>($($arg),*),
-            RegisteredResource::ConvoyEnsure => $body::<ConvoyEnsure>($($arg),*),
             RegisteredResource::CredentialGrant => $body::<CredentialGrant>($($arg),*),
             RegisteredResource::CredentialSpec => $body::<CredentialSpec>($($arg),*),
             RegisteredResource::CrewDefaults => $body::<CrewDefaults>($($arg),*),
@@ -207,7 +203,6 @@ pub fn declared_resource_kinds() -> Vec<crate::ResourceKind> {
         .map(|registered| match registered.resource {
             RegisteredResource::Artifact => crate::ResourceKind::of::<Artifact>(),
             RegisteredResource::ChangeRequest => crate::ResourceKind::of::<ChangeRequest>(),
-            RegisteredResource::ConvoyEnsure => crate::ResourceKind::of::<ConvoyEnsure>(),
             RegisteredResource::CredentialGrant => crate::ResourceKind::of::<CredentialGrant>(),
             RegisteredResource::CredentialSpec => crate::ResourceKind::of::<CredentialSpec>(),
             RegisteredResource::CrewDefaults => crate::ResourceKind::of::<CrewDefaults>(),

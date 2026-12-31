@@ -1,76 +1,54 @@
-//! A standing role's ended runs leave the fleet once a newer run replaces them, whichever home
+//! A standing role's ended convoys leave the fleet once a newer run replaces them, whichever home
 //! either ran at and however the older one ended; the newest ended run stays until then. A run that
 //! ended Failed is written to a stopped home's store, as the builds before a role relaunched its
 //! crew in place ended one.
 
 use std::time::Duration;
 
-use flotilla_charter::ops_entry::{MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION};
-use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_engine_convoys::convoys::Convoys;
 use flotilla_engine_store::stream::Service;
-use flotilla_protocol::{commands::CommandValue, CommandAction, QueryId, ResultSet, StandingRoleHold, StandingRoleRow};
-use flotilla_resources::{
-    convoy_reads::ConvoyRead, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Forge, Project, ProjectRepositorySpec, WorkflowTemplate,
-};
+use flotilla_protocol::{commands::CommandValue, CommandAction};
+use flotilla_resources::{convoy_reads::ConvoyRead, ConvoyPhase, Project, ProjectRepositorySpec};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::convoy::{Abandon, AbandonCause, SeatName},
     Ref,
 };
 
-use crate::{dummy_fleet::apply_annotated, later_build::store_file};
+use crate::{
+    later_build::store_file,
+    standing_roles::{catalog_repository, declare_roles, holds, role, rolled, standing_workflow, LONG_TURNS},
+};
 
-const ENSURE: &str = "standing-governor";
 pub(crate) const WORKFLOW: &str = "governor-workflow";
 
 pub(crate) async fn host(name: &str) -> TestDaemon {
-    let daemon = TestDaemon::builder().settings(&format!("host_name = \"{name}\"\n")).tender(true).start().await;
-    declare_workflow(&daemon, WORKFLOW).await;
+    let daemon = TestDaemon::builder().agent(LONG_TURNS).settings(&format!("host_name = \"{name}\"\n")).tender(true).start().await;
+    standing_workflow(&daemon, WORKFLOW).await;
     daemon
 }
 
-async fn declare_workflow(daemon: &TestDaemon, name: &str) {
-    let mut standing = CrewMix::Coder.workflow(1_000);
-    standing.exit = None;
-    daemon.apply::<WorkflowTemplate>(name, standing).await;
-}
-
-/// Declares the fleet project's governor at `daemon`, running `workflow`, as project operations do.
+/// Declares the fleet project's governor at `daemon`, running `workflow`, as the host that reads
+/// its git does.
 pub(crate) async fn declare(daemon: &TestDaemon, workflow: &str) {
-    let forge = catalog::forge(&daemon.get::<Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url);
-    let repository = catalog::repository(&forge).expect("repository").key();
+    let repository = catalog_repository(daemon).await;
     let mut project = daemon.get::<Project>("fleet").await.expect("project").spec;
     project.repositories = vec![ProjectRepositorySpec::builder().repo(repository.clone()).build()];
     daemon.apply::<Project>("fleet", project).await;
-    let source = repository.to_string();
-    let annotations = [
-        (MATERIALIZED_PROJECT_ANNOTATION, "fleet"),
-        (SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-        (SOURCE_COMMIT_ANNOTATION, "fixture"),
-    ];
-    let ensure = ConvoyEnsureSpec::builder()
-        .project_ref("fleet".into())
-        .role("governor".into())
-        .workflow_ref(workflow.into())
-        .placement_policy(DUMMY_FULFILMENT_KIND.into())
-        .repositories(vec![repository])
-        .build();
-    apply_annotated::<ConvoyEnsure>(daemon, ENSURE, &annotations, ensure).await;
+    declare_roles(daemon, "fleet", vec![role("governor", workflow, vec![repository])]).await;
 }
 
 /// The role's run `daemon` holds in `phase` at `home`.
 pub(crate) async fn run_at(daemon: &TestDaemon, home: &str, phase: ConvoyPhase) -> String {
-    let run = daemon.wait_convoy("the role's run", |run: &ConvoyRead| {
-        run.launch.ensured_from() == Some(ENSURE) && run.launch.home == home && run.phase == phase
-    });
+    let run = daemon
+        .wait_convoy("the role's run", |run: &ConvoyRead| holds(run, "fleet", "governor") && run.launch.home == home && run.phase == phase);
     run.await.launch.name
 }
 
 /// The role's runs in `daemon`'s listing, each by its name and home, with its phase.
 fn listed(daemon: &TestDaemon) -> Vec<((String, String), ConvoyPhase)> {
-    let runs = daemon.convoys().into_iter().filter(|run| run.launch.ensured_from() == Some(ENSURE));
+    let runs = daemon.convoys().into_iter().filter(|run| holds(run, "fleet", "governor"));
     runs.map(|run| ((run.launch.name, run.launch.home), run.phase)).collect()
 }
 
@@ -115,14 +93,6 @@ async fn failed_while_stopped(daemon: TestDaemon, name: &str) -> TestDaemon {
     stopped.start().await
 }
 
-/// The role's row at `daemon`, once `done`.
-async fn role(daemon: &TestDaemon, done: impl Fn(&StandingRoleRow) -> bool) -> StandingRoleRow {
-    let found =
-        |set: &ResultSet| set.rows.as_standing_roles().into_iter().flatten().find(|row| row.resource.name == ENSURE && done(row)).cloned();
-    let set = daemon.wait_query(QueryId::StandingRoles { scope: None }, |set| found(set).is_some()).await;
-    found(&set).expect("the role's row")
-}
-
 /// The role's home moves: `here` admitted its run while it held only its own copy of the project,
 /// and `there`, whose copy is the earlier, is the project's home once the two link. Returns both
 /// and that run.
@@ -146,30 +116,14 @@ async fn a_role_that_moved_home_lets_its_abandoned_run_go_once_it_runs_there() {
     let (here, there, old) = moved_home().await;
     let abandoned = abandon(&here, &old.0).await;
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
+    there.at_least(&here.written()).await;
+    // It stays ended until its entry changes, which opens the role at its project's home.
+    standing_workflow(&there, "governor-workflow-next").await;
+    declare(&there, "governor-workflow-next").await;
     let new = (run_at(&there, &there.home(), ConvoyPhase::Active).await, there.home());
     for daemon in [&here, &there] {
         gone(daemon, &old).await;
         assert_eq!(only_open(daemon), std::slice::from_ref(&new), "the current run stays at {}", daemon.host_name());
-    }
-}
-
-// Behaviour: a role's new home counts the failure of the run its earlier home left, once, so two more
-// failed crew launches reach the limit of three; the failed run leaves every listing.
-#[tokio::test(start_paused = true)]
-async fn a_failed_run_at_the_earlier_home_leaves_and_counts_once_towards_the_restart_limit() {
-    let (here, there, old) = moved_home().await;
-    // Every crew launch from here on fails.
-    there.vendor().refuse_provisioning(true);
-    let here = failed_while_stopped(here, &old.0).await;
-    let held = role(&there, |row| row.hold == Some(StandingRoleHold::RestartLimit)).await;
-    let new = held.convoy_ref.expect("the convoy the role is held on");
-    assert_eq!(held.strikes, 3);
-    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: new.clone() };
-    let CommandValue::ConvoyExplanation(explained) = there.execute(explain).await else { panic!("an explanation") };
-    assert_eq!(explained.launches.len(), 2, "the failed run and two crew launches make three: {:?}", explained.launches);
-    for daemon in [&here, &there] {
-        gone(daemon, &old).await;
-        assert_eq!(only_open(daemon), [(new.clone(), there.home())], "at {}", daemon.host_name());
     }
 }
 
@@ -184,7 +138,7 @@ async fn a_run_superseded_by_an_earlier_one_leaves_while_that_one_runs() {
     let here = host("here").await;
     // One more write numbers this home's run apart from the other's: a checkout names its holder
     // without its home, so the running run's would hold a namesake too.
-    declare_workflow(&here, "unused").await;
+    standing_workflow(&here, "unused").await;
     declare(&here, WORKFLOW).await;
     let later = (run_at(&here, &here.home(), ConvoyPhase::Active).await, here.home());
     assert_ne!(kept.0, later.0);
@@ -204,12 +158,10 @@ async fn a_failed_run_stays_and_refuses_abandon_until_a_newer_run_replaces_it() 
     let fleet = host("fleet").await;
     declare(&fleet, WORKFLOW).await;
     let run = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
-    // The role cannot be admitted again while the workflow it now declares is not there.
-    declare(&fleet, "governor-workflow-next").await;
     let fleet = failed_while_stopped(fleet, &run.0).await;
     let failed = [(run.clone(), ConvoyPhase::Failed)];
     tokio::time::sleep(Duration::from_secs(60 * 60)).await;
-    assert_eq!(listed(&fleet), failed, "nothing has replaced it");
+    assert_eq!(listed(&fleet), failed, "it stays ended while git declares the same of it");
 
     let refused = "has already ended (failed: work failed); there is nothing to abandon";
     let CommandValue::Error { message } = abandon(&fleet, &run.0).await else { panic!("abandon of an ended run is refused") };
@@ -227,7 +179,8 @@ async fn a_failed_run_stays_and_refuses_abandon_until_a_newer_run_replaces_it() 
     drop(serving);
     assert_eq!(listed(&fleet), failed, "a refused abandon changes nothing");
 
-    declare_workflow(&fleet, "governor-workflow-next").await;
+    let opened = rolled(&fleet, &run.0).await;
+    assert!(opened.contains("opened again as convoy"), "{opened}");
     let new = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
     gone(&fleet, &run).await;
     assert_eq!(only_open(&fleet), [new]);
@@ -239,18 +192,32 @@ async fn a_failed_run_leaves_once_its_role_is_no_longer_declared() {
     let fleet = host("fleet").await;
     declare(&fleet, WORKFLOW).await;
     let run = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
-    declare(&fleet, "governor-workflow-next").await;
     let fleet = failed_while_stopped(fleet, &run.0).await;
     // Its teardown has settled, so only the declaration's withdrawal is left to release it.
     tokio::time::sleep(Duration::from_secs(60 * 60)).await;
     assert_eq!(listed(&fleet), [(run.clone(), ConvoyPhase::Failed)]);
-    let withdraw = CommandAction::ResourceDelete {
-        namespace: NAMESPACE.into(),
-        kind: "ConvoyEnsure".into(),
-        name: ENSURE.into(),
-        replica_origin: None,
-    };
-    let withdrawn = fleet.execute(withdraw).await;
-    assert!(!matches!(withdrawn, CommandValue::Error { .. }), "{withdrawn:?}");
+    declare_roles(&fleet, "fleet", Vec::new()).await;
     gone(&fleet, &run).await;
+}
+
+// Behaviour: a role removed from git while the run a person ended is still releasing stays removed.
+// The run leaves once its last checkout does, and the same entry declared again before then opens
+// another.
+#[tokio::test(start_paused = true)]
+async fn an_ended_run_still_releasing_leaves_once_its_role_is_no_longer_declared() {
+    for again in [false, true] {
+        let fleet = TestDaemon::builder().agent(LONG_TURNS).vcs("failed_removals = 3").start().await;
+        standing_workflow(&fleet, WORKFLOW).await;
+        declare(&fleet, WORKFLOW).await;
+        let run = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
+        let ended = abandon(&fleet, &run.0).await;
+        assert!(!matches!(ended, CommandValue::Error { .. }), "{ended:?}");
+        declare_roles(&fleet, "fleet", Vec::new()).await;
+        assert_eq!(listed(&fleet), [(run.clone(), ConvoyPhase::Abandoned)], "its checkout still holds it");
+        if again {
+            declare(&fleet, WORKFLOW).await;
+            assert_ne!(run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, run.0);
+        }
+        gone(&fleet, &run).await;
+    }
 }

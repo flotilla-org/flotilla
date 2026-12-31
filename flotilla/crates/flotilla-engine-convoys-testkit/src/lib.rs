@@ -13,11 +13,12 @@ use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::Engin
 use flotilla_engine_store::stream::Service;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    convoy::engine::{split_launch, EngineConvoyPath, SettlementEvidence, VerdictScope},
+    convoy::engine::{split_launch, EngineConvoyPath, OpenStanding, SettlementEvidence, VerdictScope},
     convoy_reads::{self, ConvoyRead},
     convoy_records::{ConvoyNotes, ConvoyRecord},
     lifecycle_reads::LifecycleReads,
-    AdmissionDocument, Clock, ConvoySpec, CrewSource, CrewSpec, Selector, VesselRequirement, WorkflowSnapshot,
+    AdmissionDocument, Clock, ConvoySpec, CrewSource, CrewSpec, DeclaredRole, Selector, StandingConfiguration, VesselRequirement,
+    WorkflowSnapshot,
 };
 pub use home::EngineHome;
 
@@ -139,6 +140,14 @@ impl EngineConvoysHome {
     pub fn note(&self, launch: &str, change: impl FnOnce(&mut ConvoyNotes)) {
         self.path.memory().update(launch, change);
     }
+}
+
+/// Opens standing role `role` of `project` on `path`, as its declaration does, running workflow
+/// `standing` over no repositories: its crew has not started (#5633). Returns the convoy's name.
+pub async fn open_role(path: &EngineConvoyPath, project: &str, role: &str) -> String {
+    let configuration = StandingConfiguration::builder().workflow_ref("standing".to_owned()).repositories(Vec::new()).build();
+    let declared = DeclaredRole::builder().role(role.to_owned()).configuration(configuration).build();
+    path.open_standing(&OpenStanding { project: project.to_owned(), declared }).await.expect("open the role's convoy")
 }
 
 /// Admits `convoy` on `path` as the next launch of what it is a launch of, the way admission

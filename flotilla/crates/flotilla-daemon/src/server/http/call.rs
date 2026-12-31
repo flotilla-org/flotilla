@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use flotilla_protocol::{
-    call::{CallEvent, CommandCall},
+    call::{CallEvent, CommandCall, UNREADABLE_COMMAND},
     versions::{Interface, HEADER},
     CommandAction, CommandCaller, CommandValue,
 };
@@ -47,9 +47,13 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "command service is unavailable");
     };
     let headers = request.headers().clone();
-    let call = match Body::read(request, CALL_LIMIT).await.and_then(|body| body.decode::<CommandCall>()) {
-        Ok(call) => call,
+    let body = match Body::read(request, CALL_LIMIT).await {
+        Ok(body) => body,
         Err(refused) => return refuse(refused.status(), refused.message()),
+    };
+    let call = match body.decode::<CommandCall>() {
+        Ok(call) => call,
+        Err(refused) => return errors.error_code(refused.status(), UNREADABLE_COMMAND, refused.message()),
     };
     let caller = match (&authenticated, call.on_behalf_of) {
         (CallerAuth::Host(host), Some(on_behalf_of)) => CommandCaller {

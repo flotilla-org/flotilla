@@ -1,34 +1,28 @@
 //! Standing-convoy behavior scenarios driven by an injected controller.
 use async_trait::async_trait;
 use chrono::Utc;
-use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, StandingConvoyBackingInspector};
-use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
+use flotilla_admission::reconcilers::standing::StandingSelection;
+use flotilla_admission::standing::StandingConvoyBackingInspector;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_config::ConfigStore;
-use flotilla_engine_messages_testkit::{acknowledge, person_messages};
-use flotilla_protocol::{CommandAction, HostName, NodeId};
+use flotilla_protocol::HostName;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
     convoy_records::ConvoyRecord,
-    CheckoutSpec as ResourceCheckoutSpec, Clock, ConvoyEnsure, InputMeta, Project, ProjectSpec, Repository, RepositoryKey, RepositorySpec,
-    ResourceObject, WorkflowTemplate,
+    CheckoutSpec as ResourceCheckoutSpec, Clock, DeclaredRole, InputMeta, Project, ProjectSpec, Repository, RepositoryKey, RepositorySpec,
+    ResourceObject, StandingConfiguration, WorkflowTemplate,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 use flotilla_store::{PreparedSnapshotGarbageCollector, PreparedSnapshots};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::TimeZone;
-use flotilla_charter::ops_entry::PRESENTS_AS_ANNOTATION;
-use flotilla_charter::ops_entry::SOURCE_ENTRY_PATH_ANNOTATION;
 use flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION;
 use flotilla_discovery_testkit::fake_discovery;
-use flotilla_projections::ports::{StandingRoleReading, StandingRoles};
-use flotilla_protocol::StandingRoleHold;
 use flotilla_resources::attentions::{OpenAttention, Sender};
-use flotilla_resources::ConvoyEnsureSpec;
 use flotilla_resources::ConvoyPhase;
 use flotilla_resources::CrewSource;
 use flotilla_resources::CrewSpec;
@@ -46,7 +40,7 @@ use flotilla_resources::VesselRequirement;
 use flotilla_resources::WorkflowTemplateSpec;
 use flotilla_store_testkit::VirtualClock;
 
-#[path = "ensure_scenarios/admission.rs"]
+#[path = "standing_scenarios/admission.rs"]
 mod admission;
 pub use admission::*;
 
@@ -56,89 +50,90 @@ pub use flotilla_core::in_process::InProcessDaemon;
 pub use in_process::InProcessDiscoveryExt;
 mod vessels;
 pub use vessels::{run_vessels, RunningVessels};
-#[path = "ensure_scenarios/retry.rs"]
+#[path = "standing_scenarios/retry.rs"]
 mod retry;
 pub use retry::*;
-#[path = "ensure_scenarios/teardown.rs"]
+#[path = "standing_scenarios/teardown.rs"]
 mod teardown;
 pub use teardown::*;
-#[path = "ensure_scenarios/addressing.rs"]
+#[path = "standing_scenarios/addressing.rs"]
 mod addressing;
 pub use addressing::*;
+
+/// The project whose one standing role, [`ROLE`], the scenarios declare.
+const PROJECT: &str = "standing-project";
+const ROLE: &str = "quartermaster";
 
 /// The passes a scenario drives on `daemon`'s standing-convoy controller, the daemon admitting
 /// and, unless a scenario names another, inspecting backing.
 #[async_trait]
-pub trait EnsurePasses {
-    async fn reconcile_convoy_ensures_once(&self, namespace: &str) -> Result<Vec<String>, String>;
-    async fn reconcile_convoy_ensures_once_with_backing_inspector(
-        &self,
-        namespace: &str,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<Vec<String>, String>;
-    async fn reconcile_convoy_ensure_now(
-        &self,
-        namespace: &str,
-        name: &str,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<String, String>;
-    async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String>;
+pub trait StandingPasses {
+    /// Sends `roles`, every one `project`'s git declares, to its home, this daemon.
+    async fn declare_standing(&self, project: &str, roles: &[DeclaredRole]) -> Result<Vec<String>, String>;
+    async fn standing_pass(&self) -> Result<Vec<String>, String>;
+    async fn standing_pass_with(&self, backing_inspector: &dyn StandingConvoyBackingInspector) -> Result<Vec<String>, String>;
+    async fn roll_standing(&self, convoy: &str) -> Result<String, String>;
 }
 
 #[async_trait]
-impl EnsurePasses for InProcessDaemon {
-    async fn reconcile_convoy_ensures_once(&self, namespace: &str) -> Result<Vec<String>, String> {
-        self.reconcile_convoy_ensures_once_with_backing_inspector(namespace, self).await
+impl StandingPasses for InProcessDaemon {
+    async fn declare_standing(&self, project: &str, roles: &[DeclaredRole]) -> Result<Vec<String>, String> {
+        let reader = self.local_host_id().expect("the daemon's host").to_string();
+        self.standing().declare("flotilla", project, &reader, roles, self).await.map(|taken| taken.changes)
     }
-    async fn reconcile_convoy_ensures_once_with_backing_inspector(
-        &self,
-        namespace: &str,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<Vec<String>, String> {
-        self.convoy_ensures().reconcile_convoy_ensures(self, namespace, EnsureSelection::Every, backing_inspector).await
+    async fn standing_pass(&self) -> Result<Vec<String>, String> {
+        self.standing_pass_with(self).await
     }
-    async fn reconcile_convoy_ensure_now(
-        &self,
-        namespace: &str,
-        name: &str,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<String, String> {
-        self.convoy_ensures().reconcile_convoy_ensure_now(self, namespace, name, backing_inspector).await
+    async fn standing_pass_with(&self, backing_inspector: &dyn StandingConvoyBackingInspector) -> Result<Vec<String>, String> {
+        self.standing().reconcile(self, "flotilla", StandingSelection::Every, backing_inspector).await
     }
-    async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
-        self.convoy_ensures().roll_convoy_ensure(self, namespace, name).await
+    async fn roll_standing(&self, convoy: &str) -> Result<String, String> {
+        self.standing().roll(self, "flotilla", convoy).await
     }
 }
 
-/// The admission `daemon` serves its controller, for a scenario that drives one pass directly.
-pub fn admission(daemon: &InProcessDaemon) -> &dyn ConvoyEnsureAdmission {
-    daemon
+/// [`ROLE`] as [`PROJECT`]'s git declares it at first.
+fn declared_role() -> DeclaredRole {
+    let repository = RepositorySpec::remote("https://github.com/acme/standing").expect("repository spec").key();
+    let configuration = StandingConfiguration::builder()
+        .workflow_ref("quartermaster".into())
+        .placement_policy("standing-agent".into())
+        .repositories(vec![repository])
+        .build();
+    DeclaredRole { role: ROLE.into(), title: Some("fleet".into()), configuration }
+}
+
+/// [`PROJECT`]'s git declares [`ROLE`] with `change` made to its configuration, and nothing else.
+async fn declare_changed(daemon: &InProcessDaemon, change: impl FnOnce(&mut StandingConfiguration)) -> Vec<String> {
+    let mut role = declared_role();
+    change(&mut role.configuration);
+    daemon.declare_standing(PROJECT, &[role]).await.expect("the declared set is taken")
 }
 
 async fn assert_independent_placement_snapshots(replica_before_admission: bool) {
-    // The second origin declared the ensure first, so it stays the ensure's home once the first
-    // origin's copy replicates to it: an ensure belongs to its earliest declaration.
-    let declared_later = standing_epoch() + chrono::Duration::seconds(1);
-    let (first, first_reads, _first_clock, _first_temp) = standing_ensure_fixture_at("feta", true, declared_later).await;
-    let (second, second_reads, _second_clock, _second_temp) = standing_ensure_fixture_for("udder", true).await;
-    for daemon in [&first, &second] {
-        configure_standing_ensure_agent(daemon, Vec::new()).await;
-    }
+    // The second origin registered the project first, so it stays the project's home once the first
+    // origin's copy replicates to it.
+    let registered_later = standing_epoch() + chrono::Duration::seconds(1);
+    let (first, first_reads, _first_clock, _first_temp) = standing_project_at("feta", true, registered_later).await;
+    let (second, second_reads, _second_clock, _second_temp) = standing_project_at("udder", true, standing_epoch()).await;
     let replicate = |from: &InProcessDaemon, to: &InProcessDaemon| {
         flotilla_provisioning_testkit::replicate_home(&from.decided_store(), from.node_id().as_str(), &to.decided_store());
     };
 
     // Exercise both simultaneous first admissions and an already-visible replica.
-    first.reconcile_convoy_ensures_once("flotilla").await.expect("first admission");
+    declare_changed(&first, |_| {}).await;
+    first.standing_pass().await.expect("first admission");
     if replica_before_admission {
         replicate(&first, &second);
-        // The first origin's live launch holds the role wherever it is seen: no second launch is
-        // admitted beside it (#4861).
-        second.reconcile_convoy_ensures_once("flotilla").await.expect("the role is held");
-        assert!(generations(&second).is_empty(), "no second launch");
+        // The first origin's open convoy holds the role wherever it is seen: no second one opens
+        // beside it (#4861).
+        assert!(declare_changed(&second, |_| {}).await.is_empty());
+        second.standing_pass().await.expect("the role is held");
+        assert!(generations(&second).is_empty(), "no second convoy");
         return;
     }
-    second.reconcile_convoy_ensures_once("flotilla").await.expect("second admission");
+    declare_changed(&second, |_| {}).await;
+    second.standing_pass().await.expect("second admission");
     replicate(&first, &second);
     replicate(&second, &first);
     // A remote reference may still be in flight when the first origin releases
@@ -228,16 +223,6 @@ async fn open_attentions(daemon: &InProcessDaemon) -> Vec<OpenAttention> {
     daemon.attentions().open("flotilla", None, None).await.expect("attentions")
 }
 
-/// A person acknowledges every message waiting for them at `daemon`'s home, and says how many.
-async fn acknowledge_waiting(daemon: &InProcessDaemon) -> usize {
-    let messages = daemon.message_primitives();
-    let waiting = person_messages(&messages, "flotilla").await;
-    for message in &waiting {
-        acknowledge(&messages, "flotilla", message).await;
-    }
-    waiting.len()
-}
-
 /// The engine over `daemon`'s decided store: one per store, so a scenario's writes go through the
 /// same lifecycles its readings serve, and a daemon restarted over the store reads the same one.
 fn engine(daemon: &InProcessDaemon) -> Arc<flotilla_provisioning_testkit::EngineFixture> {
@@ -278,25 +263,17 @@ fn replicate_other_home(daemon: &InProcessDaemon, home: &str) {
     other_home(daemon, home).replicate_to(&daemon.decided_store());
 }
 
-/// Writes `project` at the other home `home` with its stamps, and sends that home to `daemon`.
-async fn project_at_other_home(daemon: &InProcessDaemon, home: &str, project: &ResourceObject<Project>) {
-    other_home(daemon, home).project(&project.metadata.name, &project.metadata.labels, &project.metadata.annotations, &project.spec).await;
-    replicate_other_home(daemon, home);
-}
-
 fn test_meta(name: &str) -> InputMeta {
     InputMeta::builder().name(name.to_string()).build()
 }
 
-async fn standing_ensure_fixture() -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
-    standing_ensure_fixture_for("local", true).await
-}
+type Fixture = (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir);
 
-async fn standing_ensure_fixture_for(
-    host: &str,
-    materialize_ensure: bool,
-) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
-    standing_ensure_fixture_at(host, materialize_ensure, standing_epoch()).await
+/// A daemon that is [`PROJECT`]'s home, [`ROLE`] declared and its crew not started.
+async fn standing_fixture() -> Fixture {
+    let fixture = standing_project_at("local", true, standing_epoch()).await;
+    declare_changed(&fixture.0, |_| {}).await;
+    fixture
 }
 
 /// The instant a standing fixture's daemon starts at.
@@ -304,12 +281,9 @@ fn standing_epoch() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 8, 15, 12, 0, 0).single().expect("timestamp")
 }
 
-/// [`standing_ensure_fixture_for`], its daemon started, and its ensure declared, at `now`.
-async fn standing_ensure_fixture_at(
-    host: &str,
-    materialize_ensure: bool,
-    now: chrono::DateTime<Utc>,
-) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
+/// A daemon named `host`, started at `now`, that may place [`ROLE`]'s crew; when `registered`, it
+/// registers [`PROJECT`] itself. No role is declared yet.
+async fn standing_project_at(host: &str, registered: bool, now: chrono::DateTime<Utc>) -> Fixture {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), format!("machine_id = \"standing-{host}\"\n")).expect("daemon config");
     let clock = Arc::new(VirtualClock::new(now));
@@ -325,7 +299,7 @@ async fn standing_ensure_fixture_at(
         .expect("repository");
     create_host_direct_placement(&daemon, &format!("host-direct-{host}-vessels"), &format!("{host}-vessels")).await;
     create_standing_agent_placement(&daemon).await;
-    if materialize_ensure {
+    if registered {
         reads
             .keyed::<Project>()
             .create(
@@ -366,35 +340,6 @@ async fn standing_ensure_fixture_at(
         )
         .await
         .expect("standing workflow");
-    if materialize_ensure {
-        reads
-            .keyed::<ConvoyEnsure>()
-            .create(
-                "flotilla",
-                &InputMeta::builder()
-                    .name("quartermaster".to_string())
-                    .annotations(BTreeMap::from([
-                        (MATERIALIZED_PROJECT_ANNOTATION.to_string(), "standing-project".to_string()),
-                        (SOURCE_REPOSITORY_ANNOTATION.to_string(), repository_key.to_string()),
-                        (SOURCE_COMMIT_ANNOTATION.to_string(), "abc123".to_string()),
-                        (SOURCE_ENTRY_PATH_ANNOTATION.to_string(), "ops/quartermaster.md".to_string()),
-                    ]))
-                    .build(),
-                ConvoyEnsureSpec {
-                    project_ref: "standing-project".to_string(),
-                    role: "quartermaster".to_string(),
-                    driver_ref: None,
-                    workflow_ref: "quartermaster".to_string(),
-                    placement_policy: Some("standing-agent".to_string()),
-                    escalation_reason: None,
-                    repositories: vec![repository_key],
-                    presents_as: Some("fleet".to_string()),
-                    agent_overrides: Vec::new(),
-                },
-            )
-            .await
-            .expect("ensure declaration");
-    }
     (daemon, reads, clock, temp)
 }
 
@@ -402,15 +347,7 @@ async fn standing_ensure_fixture_at(
 /// decided store; a daemon started again over the same `dir` reads what the first one wrote.
 async fn start_daemon(dir: &std::path::Path, host: &str, clock: Arc<VirtualClock>) -> Arc<InProcessDaemon> {
     let config = Arc::new(ConfigStore::with_base(dir));
-    // The scenarios hold each standing role's running values in memory, fresh at every start.
-    let open = flotilla_core::in_process::decided::opener(config.state_dir().as_path());
-    let engine: flotilla_core::in_process::EngineOpener = Box::new(move |identity| {
-        Box::pin(async move {
-            let mut engine = open(identity).await?;
-            engine.standing_roles = Arc::new(flotilla_store_testkit::MemoryStandingRoles::default());
-            Ok(engine)
-        })
-    });
+    let engine = flotilla_core::in_process::decided::opener(config.state_dir().as_path());
     let daemon = InProcessDaemon::new_composed(Vec::new(), config, fake_discovery(false), HostName::new(host), clock, engine)
         .await
         .expect("compose the daemon with its decided store");
@@ -420,7 +357,7 @@ async fn start_daemon(dir: &std::path::Path, host: &str, clock: Arc<VirtualClock
 
 /// A standing convoy's obligation is its agent seats' lifetime duties, so its governor is an
 /// agent, placed where a harness is (#3108: the engine refuses a convoy that owes nothing). This
-/// is the `standing-agent` kind such an ensure places onto, at `daemon`.
+/// is the `standing-agent` kind such a role places onto, at `daemon`.
 async fn create_standing_agent_placement(daemon: &InProcessDaemon) {
     let facts = BTreeMap::from([(
         "standing-agent".into(),
@@ -509,29 +446,6 @@ async fn abandon_generation(daemon: &InProcessDaemon, name: &str) {
     convoy_engine(daemon).abandon(&convoy, "operator", "operator reap").await.expect("abandon generation");
 }
 
-/// The fixture's standing role, `quartermaster` of `standing-project`, as `daemon` reads it from
-/// its generations, their attention and its project (#3108): the ensure stores none of it.
-async fn quartermaster(daemon: &InProcessDaemon) -> StandingRoleReading {
-    StandingRoles::reading(daemon, "flotilla", "standing-project", "quartermaster").await.expect("the standing role reads")
-}
-
-async fn fail_ensured_generation(daemon: &InProcessDaemon) -> String {
-    let convoy_ref = quartermaster(daemon).await.convoy_ref.expect("live generation");
-    fail_generation(daemon, &convoy_ref, "placement failed").await;
-    convoy_ref
-}
-
-/// Sets the standing ensure's agent overrides; the fixture already placed its governor agent.
-async fn configure_standing_ensure_agent(daemon: &InProcessDaemon, overrides: Vec<flotilla_protocol::AgentOverride>) {
-    let ensures = daemon.resource_reads().keyed::<ConvoyEnsure>();
-    let mut ensure = ensures.get("flotilla", "quartermaster").await.expect("standing ensure");
-    ensure.spec.agent_overrides = overrides;
-    ensures
-        .update("flotilla", &InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, ensure.spec)
-        .await
-        .expect("update standing ensure");
-}
-
 /// The standing workflow's governor: an agent seat on a codex harness.
 fn governor() -> CrewSpec {
     CrewSpec::builder()
@@ -545,7 +459,7 @@ fn governor() -> CrewSpec {
 }
 
 async fn admitted_standing_workflow(daemon: &InProcessDaemon) -> WorkflowTemplateSpec {
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit standing convoy");
+    daemon.standing_pass().await.expect("admit standing convoy");
     let reads = daemon.resource_reads();
     let convoy = generations(daemon).into_iter().next().expect("admitted convoy");
     let snapshot = convoy.launch.admission.as_ref().expect("started").workflow_template.as_deref().expect("a frozen workflow template");

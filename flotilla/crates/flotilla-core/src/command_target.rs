@@ -97,6 +97,7 @@ impl InProcessDaemon {
             | A::ConvoyRename { .. }
             | A::ConvoyAbandon { .. }
             | A::ConvoyEnd { .. }
+            | A::ConvoyRoll { .. }
             | A::ConvoyRebind { .. }
             | A::ConvoyResume { .. }
             | A::ConvoyWithdrawPendingBrief { .. }
@@ -110,7 +111,7 @@ impl InProcessDaemon {
             | A::CrewSupervise { .. }
             | A::ResourceApply { .. }
             | A::ResourceManifestResolve { .. }
-            | A::ConvoyEnsureRoll { .. }
+            | A::StandingRolesDeclare { .. }
             | A::ResourceReconcileNow { .. }
             | A::PersonAcknowledge { .. }
             | A::PersonAnswer { .. }
@@ -120,6 +121,8 @@ impl InProcessDaemon {
             | A::RepositoryRemoteRemove { .. } => TargetReason::RecordHome,
             // The verb route finds its subjects' home and calls that home with it.
             A::InvokeVerb { .. } => TargetReason::LocalMutation,
+            // The home of the project asks the host that reads its git, by name.
+            A::ProjectRolesRead { .. } => TargetReason::LocalMutation,
             A::QueryCrewCapabilities { .. } | A::CrewStart { .. } => TargetReason::CrewSessionHome,
             A::ArchiveSession { .. } => TargetReason::CrewSessionHome,
             A::QueryHostList { .. }

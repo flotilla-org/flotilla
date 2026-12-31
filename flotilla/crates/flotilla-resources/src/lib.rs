@@ -35,7 +35,6 @@ mod controller_retry;
 #[doc(hidden)]
 pub mod convoy;
 pub mod convoy_compose;
-mod convoy_ensure;
 pub mod convoy_notes;
 pub mod convoy_reads;
 pub mod convoy_records;
@@ -131,8 +130,12 @@ pub mod resource;
 #[doc(hidden)]
 pub mod retention;
 mod review_bundle;
-pub mod standing_roles;
+pub mod standing;
 mod started_convoys;
+pub use standing::{
+    configuration_changes, distinct_repositories, drift_message, membership_changes, roll_command, standing_branch, DeclaredRole,
+    StandingAdmission, StandingConfiguration,
+};
 pub use started_convoys::{child_ended_key, child_ended_source, outside_session, turn_message_producer_key};
 mod status_patch;
 pub mod terminal_records;
@@ -178,11 +181,7 @@ pub use convoy::{
     StallEvidenceSource, StallNudge, StallProposedDisposition, StallReason, StallRung, StallSupervisor, StalledCondition, Stalls,
     SubjectDiscovery, SubjectDiscoverySource, TargetMismatch, TurnDeliveryEpisode, TurnDeliveryFailure, TurnDeliveryFailureKind,
     TurnDeliveryOutcome, TurnDeliveryRung, TurnDeliveryStatus, UnmetSettlementExpectation, UnresolvedChangeRequestSubject,
-    VesselPlacementPin, WorkCompletionAuthority, WorkPhase, WorkState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
-};
-pub use convoy_ensure::{
-    admission_changes, distinct_repositories, drift_message, ensure_roll_command, generation_changes, membership_changes, standing_branch,
-    ConvoyEnsure, ConvoyEnsureSpec, ConvoyEnsureStatus,
+    VesselPlacementPin, WorkCompletionAuthority, WorkPhase, WorkState, WorkflowSnapshot,
 };
 pub use credential::{
     capped_github_app_permissions, permission_level_rank, read_only_github_app_permissions, validate_matching_grant_permissions,

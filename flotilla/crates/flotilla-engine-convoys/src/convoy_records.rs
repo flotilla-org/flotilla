@@ -39,7 +39,7 @@ use flotilla_resources::{
     lifecycle_reads::{ChangeCursor, CursorSince},
     promises::SubmissionVerdict,
     relaunches::launch_name,
-    DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
+    DiscoveredSubject, StandingConfiguration, SubjectDiscovery, SubjectDiscoverySource,
 };
 use flotilla_schema::{
     read::EngineRead, reads::operation, Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, ReadError, Timestamp,
@@ -632,7 +632,8 @@ pub(crate) fn relaunch_history(log: &mut dyn ResourceLog, crews: &map::Crews) ->
 fn end_of(cause: AbandonCause, reason: String) -> ConvoyEnd {
     match cause {
         AbandonCause::Failed => ConvoyEnd::Failed { reason },
-        AbandonCause::Operator | AbandonCause::NotDeclared => ConvoyEnd::Abandoned { reason },
+        AbandonCause::Operator => ConvoyEnd::Abandoned { reason },
+        AbandonCause::NotDeclared => ConvoyEnd::NotDeclared { reason },
     }
 }
 
@@ -720,7 +721,7 @@ fn role_of(launch: &Unreadable) -> Option<String> {
         return launch.text::<Resource<Convoy>>("role").map(str::to_owned);
     };
     let admission = AdmissionDocument::decode(&launch.identity.name, admission).ok()?;
-    Some(admission.ensure_admission.map_or(admission.role, |ensure| ensure.role))
+    Some(admission.standing.map_or(admission.role, |standing| standing.role))
 }
 
 /// The launch `launch` as its readers take it, or as unreadable where what it holds does not
@@ -849,6 +850,12 @@ fn entry(
     // A relink after an unlink appends another row: the subject is linked again.
     unlinked.retain(|subject| !subjects.iter().any(|linked| linked.subject == *subject));
 
+    let wanted = spec.wanted.as_ref().map(|wanted| StandingConfiguration::decode(convoy.name(), wanted.value().bytes()));
+    let wanted = match wanted.transpose() {
+        Ok(wanted) => wanted.map(Arc::new),
+        Err(error) => return Ok(Some(Err(unreadable(error)))),
+    };
+
     Ok(Some(Ok(ConvoyRecord {
         home: home.to_owned(),
         version,
@@ -856,6 +863,9 @@ fn entry(
         launch: spec.launch,
         project: project.get(AddressKind::Project).unwrap_or_default().to_owned(),
         workflow_ref: spec.workflow_ref.as_ref().map(ToString::to_string),
+        wanted,
+        failures: spec.failures,
+        last_failure_at: spec.last_failure_at.map(time),
         admitted_at,
         ended,
         retired: is_retired,

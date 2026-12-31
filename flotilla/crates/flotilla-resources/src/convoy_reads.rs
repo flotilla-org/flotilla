@@ -153,7 +153,9 @@ impl ConvoyRead {
         };
         match ended {
             Ending::Held(ConvoyEnd::Delivered { .. }, _) => None,
-            Ending::Held(ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason }, _) => Some(reason),
+            Ending::Held(ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason } | ConvoyEnd::NotDeclared { reason }, _) => {
+                Some(reason)
+            }
             Ending::NotHeld => Some(ConvoyRecord::END_NOT_HELD),
         }
     }

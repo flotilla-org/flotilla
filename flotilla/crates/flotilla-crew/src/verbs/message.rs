@@ -88,7 +88,7 @@ struct Answer {
 }
 
 /// Relaunches the standing role a message says is running with old settings, in the convoy it has,
-/// with the settings it is declared with now, as `flotilla ensure roll` does. The message is
+/// with the settings it is declared with now, as `flotilla convoy roll` does. The message is
 /// withdrawn once the role runs with them. One already running with them is left as it is.
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "message.relaunch", subject = "message", effect = "write", idempotent)]

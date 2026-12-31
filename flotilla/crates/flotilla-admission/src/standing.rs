@@ -1,195 +1,149 @@
-//! A standing role's restart decision, from its running values (#3108 retirement, #4957).
-//!
-//! A standing role keeps one convoy and relaunches its crew in place (#4957). The role's admitting
-//! home folds each crew launch's end into its running values once ([`fold`]), and the decision is
-//! read from those values and the open standing attention ([`derive`]); no launch is walked or
-//! kept for it:
-//! - **Strikes** count the failed launches in a row under one admitted configuration, by when they
-//!   ended. A convoy that ended any other way (delivered, abandoned by an operator) ends the run,
-//!   as a person's acknowledgement of the hold does. A failed launch that ran for [`RESET_AFTER`]
-//!   or more is the first strike of a new run, and one under another configuration starts one
-//!   too. A role that now declares a configuration other than its strikes' has none.
-//! - **Backoff** runs from the last strike's end, by [`PROVISIONING_RETRY_BACKOFF`] at the strike
-//!   count.
-//! - **Hold**: [`STRIKE_LIMIT`] strikes hold the role, its convoy open with no crew running, until
-//!   a person rolls the role, acknowledges the hold or reconciles it now. A roll or an
-//!   acknowledgement ends the run.
-//!
-//! Its ends are folded by when they ended, not by launch number: a crew's vessel launches at two
-//! homes number apart.
+//! The ports the standing-convoy controller reaches the composition root through.
+use std::{collections::BTreeSet, sync::Arc};
 
-use chrono::{DateTime, Duration, Utc};
-use flotilla_resources::{standing_roles::RunningValues, PROVISIONING_RETRY_BACKOFF};
+use async_trait::async_trait;
+use flotilla_resources::{
+    convoy::engine::RelaunchCause, convoy_records::ConvoyRecord, lifecycle_reads::LifecycleReads, relaunches::CrewLaunch, StandingAdmission,
+};
 
-/// A failed launch that ran this long is still a strike, the first of a new run.
-pub const RESET_AFTER: Duration = Duration::minutes(10);
-/// Consecutive strikes that hold the role for a person.
-pub const STRIKE_LIMIT: u32 = 3;
+use crate::convoy_admission::PreparedConvoyAdmission;
 
-/// How a launch ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ending {
-    /// Its crew's vessel failed, or its convoy did: a strike, unless another rule ends the run.
-    Failed,
-    /// An operator abandoned its convoy.
-    Operator,
-    /// Its convoy delivered.
-    Delivered,
+/// Admission operations used by the standing-convoy controller. Preparation reads only; a start or
+/// a roll writes what it prepared under the convoy's own name. The controller holds its own guard
+/// across both.
+#[async_trait]
+pub trait StandingConvoyAdmission: Send + Sync {
+    /// What starting `standing`'s crew now would use, with each repository under its forge
+    /// identity, or why admission refuses it.
+    async fn prepare(&self, namespace: &str, standing: &StandingAdmission) -> Result<(StandingAdmission, PreparedConvoyAdmission), String>;
+    /// Starts the crew of `convoy`, which has none, as `admission` was prepared (#5633).
+    async fn start(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRecord,
+        standing: &StandingAdmission,
+        admission: PreparedConvoyAdmission,
+    ) -> Result<(), String>;
+    /// Rolls `convoy` onto `admission` in place (#4957): its crew is relaunched in it, for
+    /// `changes`. Returns the crew launches started (`<work>#<n>`).
+    async fn roll(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRecord,
+        standing: &StandingAdmission,
+        admission: PreparedConvoyAdmission,
+        changes: &str,
+    ) -> Result<Vec<String>, String>;
+    /// Relaunches `works` of `convoy` in place, for `cause` and `reason` (#4957). Returns the crew
+    /// launches started.
+    async fn relaunch(&self, convoy: &ConvoyRecord, works: &[String], cause: RelaunchCause, reason: &str) -> Result<Vec<String>, String>;
+    /// Each work of `convoy` as its current crew launch runs; none when it is not held here.
+    async fn crew_launches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewLaunch>, String>;
 }
 
-/// One launch's end: a crew launch's failed vessel, or the end of the convoy it ran in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaunchEnd {
-    /// What ended, named once: a failed vessel launch `<launch>@<home>`, or a convoy's name.
-    pub launch: String,
-    /// An ended convoy's launch number, which a role folded per convoy before #4957 counted by.
-    pub number: Option<u64>,
-    /// The configuration it was admitted under.
-    pub config: String,
-    /// When it was requested.
-    pub admitted_at: DateTime<Utc>,
-    /// How and when it ended.
-    pub ending: Ending,
-    pub finished_at: DateTime<Utc>,
-    /// Why, when it says.
-    pub reason: Option<String>,
+/// Verifies the provider backing of a terminal standing convoy before the
+/// standing-convoy controller starts the role's next one. Implementations must fail closed: `Ok`
+/// means the backing was positively observed dead, while any live, unknown,
+/// or uninspectable state is an error that holds teardown.
+#[async_trait]
+pub trait StandingConvoyBackingInspector: Send + Sync {
+    async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String>;
 }
 
-impl LaunchEnd {
-    fn ran_long(&self) -> bool {
-        self.finished_at - self.admitted_at >= RESET_AFTER
+/// Default fail-closed inspection of a standing convoy's backing Environment records.
+pub struct ResourceStandingConvoyBackingInspector {
+    lifecycle_reads: Arc<dyn LifecycleReads>,
+}
+
+impl ResourceStandingConvoyBackingInspector {
+    pub fn new(lifecycle_reads: Arc<dyn LifecycleReads>) -> Self {
+        Self { lifecycle_reads }
     }
+}
 
-    /// Whether `values` already count it: it is the last folded, or ended before that one, two that
-    /// ended at once in the order of their names. A role folded per convoy before #4957 counted
-    /// ends by their convoy's launch number.
-    fn counted(&self, values: &RunningValues) -> bool {
-        let last = values.counted_launch.as_deref();
-        match values.counted_through {
-            Some(through) => last.map_or(self.finished_at < through, |last| (self.finished_at, self.launch.as_str()) <= (through, last)),
-            None => {
-                last == Some(self.launch.as_str()) || self.number.zip(values.counted).is_some_and(|(number, counted)| number <= counted)
+#[async_trait]
+impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
+    async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String> {
+        // The convoy's environments are those held for its works' launches.
+        let works = convoy.workflow().vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
+        let convoy_name = convoy.name.clone();
+        let reads = Arc::clone(&self.lifecycle_reads);
+        let (launched, environments) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            let environments = reads.environments()?;
+            let vessels = reads.vessels()?.of_convoy(&convoy_name)?;
+            let mut launched = false;
+            let mut held = Vec::new();
+            for vessel in vessels.iter().filter(|vessel| works.contains(vessel.work())).map(|vessel| &vessel.name) {
+                launched = true;
+                held.extend(environments.held(vessel)?);
             }
+            Ok::<_, String>((launched, held))
+        }))
+        .await
+        .map_err(|error| format!("could not inspect backing environments: {error}"))?
+        .map_err(|error| format!("could not inspect backing environments: {error}"))?;
+        if environments.is_empty() {
+            // One that launched no vessel never began provisioning.
+            if !launched {
+                return Ok(());
+            }
+            return Err("no backing environment evidence is available".to_string());
         }
-    }
-}
-
-/// `values` with `end` folded in: a Failed end is a strike, continuing the run under its own
-/// configuration unless it ran long; any other end ends the run. An end already counted, or one
-/// that ended before the last counted, changes nothing.
-pub fn fold(values: &RunningValues, end: &LaunchEnd) -> RunningValues {
-    if end.counted(values) {
-        return values.clone();
-    }
-    let mut next = RunningValues {
-        counted_launch: Some(end.launch.clone()),
-        counted_through: Some(end.finished_at),
-        counted: end.number.or(values.counted),
-        ..values.clone()
-    };
-    if end.ending == Ending::Failed {
-        let continues = values.strike_config.as_deref() == Some(end.config.as_str()) && !end.ran_long();
-        next.strikes = if continues { values.strikes + 1 } else { 1 };
-        next.strike_config = Some(end.config.clone());
-        next.backoff_from = Some(end.finished_at);
-        next.last_failure = end.reason.clone();
-    } else {
-        next.strikes = 0;
-    }
-    next
-}
-
-/// The open standing attention about the role's hold.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct HoldAttention {
-    /// Whether one is raised and unsettled.
-    pub open: bool,
-    /// Whether a person acknowledged the hold on the role's last strike: the run ends, by
-    /// [`acknowledge`].
-    pub acknowledged: bool,
-}
-
-/// `values` once a person acknowledged the role's hold or rolled its failed crew: the run ends, so
-/// the next launch starts from no strikes.
-pub fn acknowledge(values: &RunningValues) -> RunningValues {
-    RunningValues { strikes: 0, ..values.clone() }
-}
-
-/// What the role does next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decision {
-    /// Its crew is running.
-    Running,
-    /// Launch its crew now: relaunch it in its convoy, or admit a convoy where it has none.
-    Admit,
-    /// Launch it at this time.
-    BackOff { until: DateTime<Utc> },
-    /// Held for a person; `raise` when no attention is open yet.
-    Held { raise: bool },
-}
-
-/// The role's strike run and its decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StandingReading {
-    pub strikes: u32,
-    pub decision: Decision,
-}
-
-/// A standing role as every host reads it: derived from its running values, its convoy, its hold
-/// attention and its project's declaration, with the refusal note of the host that admits it when
-/// that is the reading host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StandingRole {
-    /// Its convoy: the open one, or the ended one it is held on.
-    pub convoy: Option<String>,
-    pub hold: Option<StandingHold>,
-    /// Consecutive failed launches in its current strike run.
-    pub strikes: u32,
-    /// When it will next try to admit: its backoff, or the reading host's refusal note.
-    pub next_attempt: Option<DateTime<Utc>>,
-    /// Why it is not running as declared, the most pressing first.
-    pub last_failure: Option<String>,
-}
-
-/// Why a standing role is held for a person.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StandingHold {
-    /// Its ended convoy's backing could not be verified dead.
-    BackingUnverified,
-    /// Its strike run reached the limit.
-    RestartLimit,
-}
-
-/// Reads a standing role from its running values, whether its crew is `live` (running), the
-/// configuration it declares now, its hold attention, and `now`. `forced` is an operator's
-/// reconcile-now: it admits whatever the strikes say.
-pub fn derive(
-    values: &RunningValues,
-    live: bool,
-    declared_config: &str,
-    attention: HoldAttention,
-    now: DateTime<Utc>,
-    forced: bool,
-) -> StandingReading {
-    if live {
-        return StandingReading { strikes: 0, decision: Decision::Running };
-    }
-    let strikes = if values.strike_config.as_deref() == Some(declared_config) { values.strikes } else { 0 };
-    let decision = if forced || strikes == 0 {
-        Decision::Admit
-    } else if strikes >= STRIKE_LIMIT {
-        Decision::Held { raise: !attention.open }
-    } else {
-        let finished_at = values.backoff_from.expect("a strike has ended");
-        let until = finished_at + Duration::from_std(PROVISIONING_RETRY_BACKOFF.delay(strikes)).expect("the backoff fits chrono");
-        if until > now {
-            Decision::BackOff { until }
+        let not_dead = environments
+            .into_iter()
+            // An ended environment is dead: released, given up, or observed gone (Lost, or Failed
+            // when its home said why). Exhaustion is not yet GiveUp.
+            .filter(|environment| !environment.reading.ended())
+            .map(|environment| format!("Environment/{} is {}", environment.name, environment.reading.label()))
+            .collect::<Vec<_>>();
+        if not_dead.is_empty() {
+            Ok(())
         } else {
-            Decision::Admit
+            Err(format!("backing is not verified dead: {}", not_dead.join(", ")))
         }
-    };
-    StandingReading { strikes, decision }
+    }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use flotilla_provisioning_testkit::{Ending, EngineReads};
+    use flotilla_resources::{ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement, WorkflowSnapshot};
+
+    // Teardown accepts any ended environment: a release, a give-up, or one observed gone.
+    #[tokio::test]
+    async fn backing_inspection_reads_the_engine_without_a_status_copy() {
+        for ending in [Ending::Lost("/work"), Ending::Failed("container is not running"), Ending::Released, Ending::GaveUp("失敗")] {
+            let home = EngineReads::open("home");
+            let snapshot = WorkflowSnapshot {
+                cascade: None,
+                exit: None,
+                turn_delivery: Default::default(),
+                stall_nudges: Default::default(),
+                supervision: None,
+                vessels: vec![VesselRequirement::builder().name("work".into()).crew(Vec::new()).build()],
+            };
+            // The convoy as the engine hands it to teardown; the inspector reads only its launches.
+            let convoy = flotilla_engine_convoys_testkit::convoy(
+                "convoy#1",
+                ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build(),
+                snapshot,
+            );
+            let engine = &home.engine;
+            let fixture = &engine.environments;
+            let inspector = ResourceStandingConvoyBackingInspector::new(engine.reads());
+            assert!(inspector.verify_backing_dead(&convoy).await.is_ok(), "a convoy that launched no vessel never provisioned");
+            let spec = EnvironmentSpec {
+                host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/work".into() }),
+                ..Default::default()
+            };
+            // The work's launch holds its environment.
+            let launch = engine.vessels.request("convoy#1", "work", "host");
+            assert!(inspector.verify_backing_dead(&convoy).await.is_err(), "a provisioning convoy with no environment has no evidence");
+            fixture.request("env", &spec, Some(&launch));
+            assert!(inspector.verify_backing_dead(&convoy).await.is_err());
+            fixture.finish("env", ending);
+            assert!(inspector.verify_backing_dead(&convoy).await.is_ok(), "an ended environment is verified dead");
+        }
+    }
+}

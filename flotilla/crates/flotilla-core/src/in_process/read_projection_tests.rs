@@ -1780,8 +1780,8 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             );
             // It is the current generation of the standing role.
-            target.admission_mut().expect("started").provenance =
-                BTreeMap::from([(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "guide".into())]);
+            target.admission_mut().expect("started").standing =
+                Some(flotilla_resources::StandingAdmission::builder().project_ref("flotilla".into()).role("guide".into()).build());
             let launch = fixture.home.convoys.launch(target).await;
             let primitives = fixture.home.messages.primitives();
             let admit = |name: String, receiver: String| {
@@ -1834,8 +1834,6 @@ mod tests {
                 explanation.messages.iter().map(|message| message.name.as_str()).collect::<Vec<_>>(),
                 vec!["alias".to_string(), format!("message-{n}")]
             );
-            // A standing role's current generation comes from the convoys alone (#3108).
-            assert!(!reads.contains_key("ConvoyEnsure"), "no declarations read: {reads:?}");
             reads
         }
         assert_eq!(explain(10).await, explain(200).await);

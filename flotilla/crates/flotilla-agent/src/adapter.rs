@@ -199,7 +199,7 @@ impl CrewBriefRenderOptions {
     /// The pinned exit declaration is the same signal used by convoy exit
     /// instantiation: an absent declaration keeps the convoy standing.
     fn for_convoy(mut self, convoy: &ConvoyRecord) -> Self {
-        self.is_standing = convoy.ensured_from().is_some() || convoy.workflow().exit.is_none();
+        self.is_standing = convoy.standing() || convoy.workflow().exit.is_none();
         self
     }
 }
@@ -2075,11 +2075,8 @@ mod tests {
     #[test]
     fn standing_brief_keeps_the_convoy_active_across_tasks() {
         let (mut convoy, _) = convoy_brief_fixture();
-        convoy
-            .admission_mut()
-            .expect("started")
-            .provenance
-            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
+        convoy.admission_mut().expect("started").standing =
+            Some(flotilla_resources::StandingAdmission::builder().project_ref("flotilla".into()).role("ops".into()).build());
         let content = build_convoy_crew_brief_with_options(
             &convoy,
             &TerminalCrewContext {
@@ -2661,18 +2658,15 @@ mod tests {
     }
 
     #[test]
-    fn standing_brief_selection_follows_the_pinned_exit_or_ensure() {
+    fn standing_brief_selection_follows_the_pinned_exit_or_the_role() {
         let (mut convoy, _) = convoy_brief_fixture();
         let standing = |convoy: &ConvoyRecord| CrewBriefRenderOptions::default().for_convoy(convoy).is_standing;
         assert!(!standing(&convoy), "its workflow declares an exit");
         let exit = convoy.admission_mut().expect("started").workflow_snapshot.exit.take();
         assert!(standing(&convoy));
         convoy.admission_mut().expect("started").workflow_snapshot.exit = exit;
-        convoy
-            .admission_mut()
-            .expect("started")
-            .provenance
-            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
+        convoy.admission_mut().expect("started").standing =
+            Some(flotilla_resources::StandingAdmission::builder().project_ref("flotilla".into()).role("ops".into()).build());
         assert!(standing(&convoy));
     }
 

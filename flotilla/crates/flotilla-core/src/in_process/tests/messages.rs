@@ -134,41 +134,25 @@ async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
         .await
         .unwrap_err()
         .contains("no admitted convoy"));
-    let declarations = resources.listed::<flotilla_resources::ConvoyEnsure>();
-    declarations
-        .create(
-            "flotilla",
-            &test_meta("waiting-governor"),
-            flotilla_resources::ConvoyEnsureSpec::builder()
-                .project_ref("flotilla".into())
-                .role("governor".into())
-                .repositories(Vec::new())
-                .build(),
-        )
-        .await
-        .expect("declared role before admission");
+    flotilla_engine_convoys_testkit::open_role(&daemon.convoy_engine_path(), "flotilla", "governor").await;
     assert_eq!(
         daemon
             .message_creation_origin("flotilla", &document("project:flotilla/role:governor"))
             .await
-            .expect("declared absent holder must wait"),
+            .expect("a message to a role whose crew has not started must wait"),
         Some(daemon.node_id().clone())
     );
-    // The reviewer is declared at another home and reaches this daemon through that home's log.
+    // The reviewer's convoy is open at another home and reaches this daemon through that home's log.
     let decided = daemon.decided_store();
     let remote = flotilla_provisioning_testkit::other_home_for(&decided, "remote-holder-home");
-    let reviewer = flotilla_resources::ConvoyEnsureSpec::builder()
-        .project_ref("flotilla".into())
-        .role("reviewer".into())
-        .repositories(Vec::new())
-        .build();
-    remote.definition::<flotilla_resources::ConvoyEnsure>("waiting-reviewer", &reviewer).await;
+    let reads = flotilla_provisioning_testkit::EngineFixture::over_service(remote.service()).reads();
+    let surface = flotilla_read_surface::ResourceReads::new();
+    let clock = Arc::new(flotilla_store_testkit::PausedClock::start());
+    let remote_convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(remote.service(), "flotilla", &surface, clock, reads);
+    flotilla_engine_convoys_testkit::open_role(&remote_convoys.path(), "flotilla", "reviewer").await;
     remote.replicate_to(&decided);
     assert_eq!(
-        daemon
-            .message_creation_origin("flotilla", &document("project:flotilla/role:reviewer"))
-            .await
-            .expect("remote declared absent holder"),
+        daemon.message_creation_origin("flotilla", &document("project:flotilla/role:reviewer")).await.expect("a role open at another home"),
         Some(NodeId::new("remote-holder-home"))
     );
     // A system producer sends as its fleet role, to the crew that replies.

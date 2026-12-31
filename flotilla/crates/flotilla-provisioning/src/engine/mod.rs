@@ -38,7 +38,6 @@ pub mod reads;
 pub mod reclaims;
 pub mod record_feed;
 pub mod repositories;
-pub mod standing_roles;
 pub mod terminal_actuator;
 pub mod terminals;
 #[cfg(test)]

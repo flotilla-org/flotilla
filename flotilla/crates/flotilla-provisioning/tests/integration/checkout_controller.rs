@@ -629,7 +629,7 @@ async fn a_worktree_of_a_branch_an_ended_convoys_worktree_still_has_waits_for_it
     world.checkouts.open_convoy("old");
     world.checkouts.open_convoy("new");
     let old = world.ready_worktree("old", "governor").await;
-    world.checkouts.abandon_convoy("old", "operator rolls changed ConvoyEnsure configuration");
+    world.checkouts.abandon_convoy("old", "operator rolls a changed role");
     let clone = world.clone(true);
     let spec = CheckoutSpec::Worktree(CheckoutWorktreeSpec { target_path: "/work/c/next".into(), ..world_worktree(&clone, "governor") });
     let new = world.checkouts.request("next", &spec, Some(&world.checkouts.holder("new")));

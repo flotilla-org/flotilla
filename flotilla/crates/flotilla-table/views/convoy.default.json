@@ -17,8 +17,11 @@
         "entry.role",
         "entry.due",
         "launch",
-        "ensured_from",
-        "ensure_admission",
+        "standing.started",
+        "standing.changes",
+        "standing.failures",
+        "standing.held",
+        "standing.next_start",
         "unreadable"
       ]
     }

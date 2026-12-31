@@ -13,8 +13,7 @@ use flotilla_engine_messages_testkit::{designate_fleet, person_messages};
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     artifact::blob_digest_of, attentions::Attentions, terminal_records::TerminalLaunchFacts, vessel_records::VesselLaunchRequest, Artifact,
-    ArtifactSpec, ConvoyEnsure, ConvoyEnsureSpec, ConvoySpec, InputMeta, Project, ProjectSpec, Repository, RepositorySpec,
-    ENSURED_FROM_ANNOTATION,
+    ArtifactSpec, ConvoySpec, InputMeta, Project, ProjectSpec, Repository, RepositorySpec, StandingAdmission,
 };
 use flotilla_store::{
     kind_ports::ApplyMeta,
@@ -119,19 +118,12 @@ impl Home {
         placed.terminals.ready(&session, &format!("pool-{}", self.realised), &TerminalLaunchFacts::default());
     }
 
-    /// Admits the next generation of standing role `coder`, ensured from `ensure-coder`, and
-    /// returns its launch.
+    /// Admits the next generation of standing role `coder`, and returns its launch.
     async fn standing(&mut self) -> String {
-        let ensure = ConvoyEnsureSpec::builder()
-            .project_ref(NAMESPACE.into())
-            .role("coder".into())
-            .workflow_ref("workflow".into())
-            .repositories(Vec::new())
-            .build();
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).role("coder".into()).build();
         let mut generation = convoy("standing", spec, single_agent("coder"));
-        generation.admission_mut().expect("started").ensure_admission = Some(ensure);
-        generation.admission_mut().expect("started").provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
+        generation.admission_mut().expect("started").standing =
+            Some(StandingAdmission::builder().project_ref(NAMESPACE.into()).role("coder".into()).build());
         self.home.convoys.launch(generation).await
     }
 
@@ -387,18 +379,6 @@ async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
     let mut home = Home::open(0, 0).await;
     let standing = home.standing().await;
     let standing_session = home.crew_here(&standing);
-    // The standing role is declared, as every standing launch's is.
-    let ensure = ConvoyEnsureSpec::builder()
-        .project_ref(NAMESPACE.into())
-        .role("coder".into())
-        .workflow_ref("workflow".into())
-        .repositories(Vec::new())
-        .build();
-    home.home
-        .keyed::<ConvoyEnsure>()
-        .create(NAMESPACE, &InputMeta::builder().name("ensure-coder".to_owned()).build(), ensure)
-        .await
-        .expect("the standing role's ensure");
     let primitives = home.home.messages.primitives();
     let project = Address::project(NAMESPACE).expect("project");
     for (launch, session) in [(home.crew.clone(), home.session.clone()), (standing, standing_session)] {
@@ -432,20 +412,6 @@ async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
 #[tokio::test(start_paused = true)]
 async fn a_standing_role_is_held_by_its_newest_generations_crew() {
     let mut home = Home::open(0, 0).await;
-    home.home
-        .keyed::<ConvoyEnsure>()
-        .create(
-            NAMESPACE,
-            &InputMeta::builder().name("ensure-coder".into()).build(),
-            ConvoyEnsureSpec::builder()
-                .project_ref(NAMESPACE.into())
-                .role("coder".into())
-                .workflow_ref("workflow".into())
-                .repositories(Vec::new())
-                .build(),
-        )
-        .await
-        .expect("the ensure");
     let standing =
         Address::project(NAMESPACE).and_then(|project| project.child(Kind::Role, "coder")).expect("the standing role").to_string();
     let holding = |holders: &BTreeMap<String, BTreeSet<String>>| {

@@ -572,8 +572,8 @@ pub(in crate::in_process) fn held(reads: &Arc<dyn LifecycleReads>, name: &str) -
     convoy_reads::held(reads.as_ref(), name).expect("the convoy reads")
 }
 
-/// Admits standing role `role` of project `project` on `daemon`, as its ConvoyEnsure admits a
-/// generation, its workflow frozen as `snapshot`. Returns the launch.
+/// Admits standing role `role` of project `project` on `daemon`, its crew started, its
+/// workflow frozen as `snapshot`. Returns the launch.
 pub(in crate::in_process) async fn admit_standing(
     daemon: &InProcessDaemon,
     project: &str,
@@ -581,14 +581,9 @@ pub(in crate::in_process) async fn admit_standing(
     snapshot: flotilla_resources::WorkflowSnapshot,
 ) -> String {
     let spec = ConvoySpec::builder().workflow_ref("standing".to_string()).project_ref(project.to_string()).role(role.to_string()).build();
-    let ensure = flotilla_resources::ConvoyEnsureSpec::builder()
-        .project_ref(project.to_string())
-        .role(role.to_string())
-        .repositories(Vec::new())
-        .build();
+    let standing = flotilla_resources::StandingAdmission::builder().project_ref(project.to_string()).role(role.to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(role, spec, snapshot);
-    convoy.admission_mut().expect("started").ensure_admission = Some(ensure);
-    convoy.admission_mut().expect("started").provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), role.to_string());
+    convoy.admission_mut().expect("started").standing = Some(standing);
     admit_convoy(daemon, convoy).await
 }
 

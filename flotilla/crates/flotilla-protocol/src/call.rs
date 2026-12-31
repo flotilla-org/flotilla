@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Command, CommandCaller, CommandValue, RepoIdentity, StepStatus};
 
+/// The code of a home's refusal of a call whose command its build cannot read: the calling host's
+/// build is newer.
+pub const UNREADABLE_COMMAND: &str = "unreadable_command";
+
 /// The body of a call: `POST /v1/commands` accepting a sequence (`application/cbor-seq` or JSON Lines).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandCall {

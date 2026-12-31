@@ -2210,9 +2210,9 @@ impl CrewService {
                     (None, None) => String::new(),
                 };
                 let failed = convoy.work.values().any(|work| work.phase == flotilla_resources::WorkPhase::Failed);
-                let ensure = convoy.launch.ensured_from().filter(|_| failed);
-                let start = ensure.map_or_else(String::new, |ensure| {
-                    format!("; its crew failed: start it again with `{}`", flotilla_resources::ensure_roll_command(ensure))
+                let role = convoy.launch.standing_role().filter(|_| failed);
+                let start = role.map_or_else(String::new, |(project, role)| {
+                    format!("; its crew failed: start it again with `{}`", flotilla_resources::roll_command(project, role))
                 });
                 return Err(format!("convoy `{name}` has no active or completed crew work{scope}{start}"));
             }
@@ -3204,27 +3204,16 @@ impl CrewService {
         error
     }
 
-    /// A standing role's reap of its convoy generation `name`. A convoy ends on the engine and is
-    /// never deleted (#3108): a live one is abandoned, and an ended one has nothing left to end.
-    /// Either retires in the reap when nothing holds it, so a read after the reap does not list
-    /// it. Its vessels, checkouts and sessions are released by their controllers once it has
-    /// ended, and a convoy they still hold retires as they release it. A reap of an ended convoy
-    /// that is still held is refused, naming what holds it.
-    pub async fn reap(&self, namespace: &str, name: &str) -> Result<(), String> {
+    /// Withdraws standing convoy `name`, whose role git no longer declares, for `reason` (#5633): an
+    /// open one ends, and what it holds is released by its controllers. One that had ended retires
+    /// as its last hold is released.
+    pub async fn withdraw(&self, namespace: &str, name: &str, reason: &str) -> Result<(), String> {
         let convoy = self.convoy(name)?;
-        let ended = convoy.is_over();
         self.cascade_convoy_children(namespace, name).await?;
         let Some(engine) = deciding(&self.convoy_engine, &convoy) else {
-            return if ended { Ok(()) } else { Err(format!("convoy `{name}` is not held at this home")) };
+            return Err(format!("convoy `{name}` is not held at this home"));
         };
-        let holds = engine.delete(&convoy.launch, "operator").await?;
-        // An open convoy's reap ends it, and its vessels and checkouts release after. An ended
-        // one still held is what the reap could not change, so the holds answer it.
-        if ended && !holds.is_empty() {
-            let holds = holds.into_iter().collect::<Vec<_>>().join(", ");
-            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}"));
-        }
-        Ok(())
+        engine.withdraw(&convoy.launch, reason).await.map(drop)
     }
 }
 

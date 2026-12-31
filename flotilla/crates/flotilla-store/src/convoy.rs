@@ -7,31 +7,16 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
 };
 
-/// Each named standing role's open convoy, by the ConvoyEnsure name the convoy was ensured from. A
-/// role with no open convoy is absent. Every host reads the same convoys, so the answer needs no
-/// status of the ensure's own (#3108).
-pub fn standing_convoys(
-    reads: &dyn LifecycleReads,
-    ensures: impl IntoIterator<Item = String>,
-) -> Result<BTreeMap<String, ConvoyRead>, String> {
-    let ensures: std::collections::BTreeSet<String> = ensures.into_iter().collect();
-    if ensures.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let live = convoy_reads::live(reads)?.convoys;
-    let named = live.iter().filter(|convoy| convoy.launch.ensured_from().is_some_and(|ensure| ensures.contains(ensure)));
-    Ok(open_standing_convoys(named).into_iter().map(|(ensure, convoy)| (ensure, convoy.clone())).collect())
-}
-
-/// Each standing role's open convoy among `convoys`, by the ConvoyEnsure name it was ensured from.
-/// A role keeps one convoy and relaunches its crew in it (#4957); where two homes each admitted one
-/// before either read the other's (#4861), the later launch answers until the earlier retires it.
-pub fn open_standing_convoys<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -> BTreeMap<String, &'a ConvoyRead> {
-    let mut current = BTreeMap::<String, &ConvoyRead>::new();
+/// Each standing role's open convoy among `convoys`, by its project and role. A role keeps one
+/// convoy and relaunches its crew in it (#4957); where two homes each admitted one before either
+/// read the other's (#4861), the later launch answers until the earlier retires it.
+pub fn open_standing_convoys<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -> BTreeMap<(String, String), &'a ConvoyRead> {
+    let mut current = BTreeMap::<(String, String), &ConvoyRead>::new();
     for convoy in convoys {
-        let Some(ensure) = convoy.launch.ensured_from().filter(|_| !convoy.is_over()) else { continue };
-        if current.get(ensure).is_none_or(|held| held.launch.launch < convoy.launch.launch) {
-            current.insert(ensure.to_owned(), convoy);
+        let Some((project, role)) = convoy.launch.standing_role().filter(|_| !convoy.is_over()) else { continue };
+        let role = (project.to_owned(), role.to_owned());
+        if current.get(&role).is_none_or(|held| held.launch.launch < convoy.launch.launch) {
+            current.insert(role, convoy);
         }
     }
     current
@@ -292,6 +277,20 @@ pub fn resolve_convoy_record(reads: &dyn LifecycleReads, name: &str) -> Result<S
     match convoy.lookup(reads)? {
         Some(convoy) => Ok(convoy.launch.name),
         None => Err(format!("no convoy matches `{convoy}`")),
+    }
+}
+
+/// The convoy a roll of `<name>[@<project>]` is of, read whichever home it is at. A role's several
+/// ended convoys do not make its name ambiguous here: it is the role's current one, as its
+/// controller has it. Any other name is [`resolve_convoy_record`]'s.
+pub fn resolve_rolled_convoy(reads: &dyn LifecycleReads, name: &str) -> Result<ConvoyRead, String> {
+    let convoy = ConvoyName::parse(name);
+    let project = convoy.placed(reads)?;
+    let placed = ConvoyName { project: project.as_deref(), name: convoy.name };
+    let holders = placed.holders(reads)?.into_iter().filter(|holder| holder.launch.standing());
+    match holders.max_by(|a, b| a.launch.standing_order().cmp(&b.launch.standing_order())) {
+        Some(current) => Ok(current),
+        None => convoy.lookup(reads)?.ok_or_else(|| format!("no convoy matches `{convoy}`")),
     }
 }
 
