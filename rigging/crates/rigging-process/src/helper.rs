@@ -268,10 +268,8 @@ async fn supervise(
         let (ended, next, lasted) = match Process::start(&spec) {
             Ok((process, pipes)) => run(process, pipes, &spec, &mut output, &mut asked, &status, &runs).await,
             Err(error) => {
-                let error = match &spec.folder {
-                    Some(folder) => crate::spawn_error(error, folder),
-                    None => error.to_string(),
-                };
+                let folder = spec.folder.as_deref().unwrap_or(std::path::Path::new("."));
+                let error = crate::spawn_error(&spec.program, error, folder);
                 (Ended { why: Why::NotStarted(error), ready: false, output: String::new() }, Next::Policy, Duration::ZERO)
             }
         };

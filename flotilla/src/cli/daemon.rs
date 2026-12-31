@@ -34,7 +34,7 @@ pub(crate) async fn run_daemon(cli: &Cli, timeout_secs: u64, http_listen: Option
     if let Some(address) = http_listen {
         command.arg("--http-listen").arg(address);
     }
-    let status = command.status().await?;
+    let status = command.status().await.map_err(|error| color_eyre::eyre::eyre!("cannot run `{}`: {error}", daemon_binary.display()))?;
     if status.success() {
         Ok(())
     } else {

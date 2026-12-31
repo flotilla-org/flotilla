@@ -211,7 +211,7 @@ impl CommandRunner for HostCommands {
             match host_gh {
                 HostGh::StallsOnVersion if args == ["--version"] => return std::future::pending().await,
                 HostGh::StallsOnLogin if args.starts_with(&["auth", "status"]) => return std::future::pending().await,
-                HostGh::Absent => return Err(std::io::Error::from_raw_os_error(libc::ENOENT).to_string()),
+                HostGh::Absent => return Err(flotilla_provider_runtime::program_missing("gh")),
                 _ => {}
             }
             return self.world.gh(args, None);
