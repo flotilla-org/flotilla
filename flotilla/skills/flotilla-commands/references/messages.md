@@ -47,7 +47,7 @@ flotilla crew RECIPIENT handoff --help
 [end]
 ```
 
-flotilla writes the heading and the ending line, never the sender. The heading's
+The heading and the ending line are flotilla's, never the sender's. The heading's
 last fact names the line that ends the message: `until end` is `[end]`, and
 `until end 2` is `[end 2]`. Everything before that line is the sender's, whatever
 headings or endings it quotes. One prompt may hold several messages.
