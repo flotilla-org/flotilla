@@ -173,7 +173,11 @@ mod tests {
             .expect("provisioned environment should be visible");
         assert_eq!(provisioned.0, &EnvironmentId::new("env-1"));
         assert_eq!(provisioned.1, &ImageId::new("test-image:latest"));
-        assert!(matches!(provisioned.2, EnvironmentStatus::Unknown(_)), "no record of it is held: {:?}", provisioned.2);
+        assert!(
+            matches!(provisioned.2, EnvironmentStatus::Failed(reason) if reason.starts_with(EnvironmentStatus::UNKNOWN)),
+            "no record of it is held: {:?}",
+            provisioned.2
+        );
     }
 
     #[tokio::test]
@@ -226,7 +230,10 @@ mod tests {
             flotilla_protocol::EnvironmentInfo::Provisioned { id, image, status, .. } => {
                 assert_eq!(id, &EnvironmentId::new("env-1"));
                 assert_eq!(image, &ImageId::new("test-image:latest"));
-                assert!(matches!(status, EnvironmentStatus::Unknown(_)), "no record of it is held: {status:?}");
+                assert!(
+                    matches!(status, EnvironmentStatus::Failed(reason) if reason.starts_with(EnvironmentStatus::UNKNOWN)),
+                    "no record of it is held: {status:?}"
+                );
             }
             other => panic!("expected only provisioned environment in summary, got {other:?}"),
         }

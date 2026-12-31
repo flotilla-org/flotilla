@@ -45,8 +45,8 @@ impl ProjectionEnvironmentSummaries<'_> {
         let standing = self.lifecycles.environments().and_then(|environments| environments.standing(environment.as_str()));
         let (reading, power) = match standing {
             Ok(Some(standing)) => standing,
-            Ok(None) => return EnvironmentStatus::Unknown("this host holds no record of it".into()),
-            Err(error) => return EnvironmentStatus::Unknown(error),
+            Ok(None) => return EnvironmentStatus::unknown("this host holds no record of it"),
+            Err(error) => return EnvironmentStatus::unknown(&error),
         };
         match reading {
             LifecycleReading::Ready { .. } if power.is_some_and(|power| power.state == VesselPowerState::Suspended) => {
