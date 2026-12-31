@@ -44,6 +44,7 @@ mod message_delivery;
 mod message_framing;
 mod moved_crews;
 mod moved_store;
+mod needs_a_person;
 mod operator_commands;
 mod outside_sessions;
 mod overlay_replication;
