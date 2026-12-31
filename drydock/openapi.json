@@ -5919,6 +5919,21 @@
           }
         }
       },
+      "Operation": {
+        "type": "string",
+        "description": "An operation a [`TimeLimit`] can be of. drydockd states one of each.",
+        "enum": [
+          "prepare",
+          "provision",
+          "reach",
+          "suspend",
+          "pause",
+          "resume",
+          "export",
+          "files",
+          "destroy"
+        ]
+      },
       "Outward": {
         "type": "object",
         "description": "An outward exposure as it stands.",
@@ -7814,7 +7829,7 @@
         ],
         "properties": {
           "operation": {
-            "type": "string"
+            "$ref": "#/components/schemas/Operation"
           },
           "seconds": {
             "type": "integer",

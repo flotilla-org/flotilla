@@ -509,29 +509,45 @@ pub struct RateLimit {
     pub requests: u32,
     pub period_seconds: u64,
 }
+/// An operation a [`TimeLimit`] can be of. drydockd states one of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Prepare,
+    Provision,
+    Reach,
+    Suspend,
+    Pause,
+    Resume,
+    Export,
+    Files,
+    Destroy,
+}
+impl Operation {
+    pub const ALL: [Self; 9] =
+        [Self::Prepare, Self::Provision, Self::Reach, Self::Suspend, Self::Pause, Self::Resume, Self::Export, Self::Files, Self::Destroy];
+}
 /// How long one `operation` of a provider may take. A module declares what its
 /// own settings allow; drydockd declares what it allows in all, its own steps
 /// included, and that is how long a client waits for the answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TimeLimit {
-    pub operation: String,
+    pub operation: Operation,
     pub seconds: u64,
 }
 impl TimeLimit {
-    pub fn new(operation: &str, seconds: u64) -> Self {
-        Self { operation: operation.to_owned(), seconds }
+    pub fn new(operation: Operation, seconds: u64) -> Self {
+        Self { operation, seconds }
     }
 }
-/// The operations that make, move or stop something, and so may outlast a
-/// call that only reads state.
-pub const LONG_OPERATIONS: [&str; 8] = ["prepare", "provision", "reach", "suspend", "pause", "resume", "export", "files"];
-/// How long a long operation may take where nothing declares longer.
+/// How long an operation may take where nothing declares longer. A destroy
+/// alone has the time of an ordinary call.
 pub const LONG_OPERATION_SECONDS: u64 = 600;
 /// How long `operation` may take at a declarer of `declared`: at least
-/// [`LONG_OPERATION_SECONDS`] for one of the [`LONG_OPERATIONS`]; none for an
-/// ordinary call nothing is declared of.
-pub fn time_limit(declared: &[TimeLimit], operation: &str) -> Option<std::time::Duration> {
-    let long = LONG_OPERATIONS.contains(&operation).then_some(LONG_OPERATION_SECONDS);
+/// [`LONG_OPERATION_SECONDS`], but for a destroy, of which there is none
+/// where nothing is declared.
+pub fn time_limit(declared: &[TimeLimit], operation: Operation) -> Option<std::time::Duration> {
+    let long = (operation != Operation::Destroy).then_some(LONG_OPERATION_SECONDS);
     let declared = declared.iter().filter(|limit| limit.operation == operation).map(|limit| limit.seconds).max();
     long.max(declared).map(std::time::Duration::from_secs)
 }

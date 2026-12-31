@@ -531,7 +531,7 @@ impl Provider for Daytona {
         }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![TimeLimit::new("files", self.settings.upload_seconds)]
+        vec![TimeLimit::new(Operation::Files, self.settings.upload_seconds)]
     }
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.settings.rate_limits.clone()

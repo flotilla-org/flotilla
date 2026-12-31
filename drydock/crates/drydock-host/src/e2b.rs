@@ -805,7 +805,7 @@ impl Provider for E2b {
         }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![TimeLimit::new("prepare", self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into()))]
+        vec![TimeLimit::new(Operation::Prepare, self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into()))]
     }
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.settings.rate_limits.clone().unwrap_or_default()

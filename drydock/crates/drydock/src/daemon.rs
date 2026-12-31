@@ -606,13 +606,13 @@ impl Daemon {
             self.config.providers.get(&declaration.provider).is_some_and(|p| !p.pull_from.is_empty()) || declaration.ports.push_access;
         let staging = if staged { LONG_OPERATION_SECONDS } else { 0 };
         let upload = match self.uploads(&declaration.provider) {
-            true => time_limit(&declaration.time_limits, "files").map_or(0, |limit| limit.as_secs()),
+            true => time_limit(&declaration.time_limits, Operation::Files).map_or(0, |limit| limit.as_secs()),
             false => 0,
         };
         for limit in &mut declaration.time_limits {
-            let own = match limit.operation.as_str() {
-                "prepare" => staging,
-                "provision" | "resume" => upload,
+            let own = match limit.operation {
+                Operation::Prepare => staging,
+                Operation::Provision | Operation::Resume => upload,
                 _ => 0,
             };
             limit.seconds = limit.seconds.saturating_add(own);

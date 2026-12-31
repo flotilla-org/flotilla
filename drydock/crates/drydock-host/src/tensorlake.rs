@@ -668,8 +668,8 @@ impl Provider for Tensorlake {
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
         vec![
-            TimeLimit::new("prepare", self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into())),
-            TimeLimit::new("files", self.settings.upload_seconds),
+            TimeLimit::new(Operation::Prepare, self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into())),
+            TimeLimit::new(Operation::Files, self.settings.upload_seconds),
         ]
     }
     /// Tensorlake's webhooks are registered in its dashboard, per project, and

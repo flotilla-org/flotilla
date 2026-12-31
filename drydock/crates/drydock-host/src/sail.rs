@@ -627,9 +627,9 @@ impl Provider for Sail {
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
         vec![
-            TimeLimit::new("prepare", self.settings.build_seconds),
-            TimeLimit::new("provision", self.settings.create_seconds),
-            TimeLimit::new("files", self.settings.upload_seconds),
+            TimeLimit::new(Operation::Prepare, self.settings.build_seconds),
+            TimeLimit::new(Operation::Provision, self.settings.create_seconds),
+            TimeLimit::new(Operation::Files, self.settings.upload_seconds),
         ]
     }
     fn ways_in(&self) -> Vec<WayIn> {

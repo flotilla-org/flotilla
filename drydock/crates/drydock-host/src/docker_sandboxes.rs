@@ -428,7 +428,7 @@ impl Provider for DockerSandboxes {
         }
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        vec![TimeLimit::new("files", self.settings.upload_seconds)]
+        vec![TimeLimit::new(Operation::Files, self.settings.upload_seconds)]
     }
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]
