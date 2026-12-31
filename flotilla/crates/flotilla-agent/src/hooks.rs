@@ -30,6 +30,8 @@ pub struct ParsedHookEvent {
     pub stop_notice: Option<String>,
     /// The prompt submitted (#5481): Codex's `UserPromptSubmit`. Absent for every other hook.
     pub prompt: Option<String>,
+    /// The last prompt of the turn the hook is of (#6048): Claude Code's `prompt_id`.
+    pub prompt_id: Option<String>,
     /// The usage windows the payload reported (#5045): Claude Code's status line input carries
     /// them. Empty for every other hook.
     pub usage: Vec<flotilla_protocol::UsageWindowReport>,
@@ -86,6 +88,7 @@ impl HarnessHookParser for CodexParser {
             native_codex_hook: true,
             stop_notice: None,
             prompt: parsed.prompt.filter(|_| parsed.agent_id.is_none()),
+            prompt_id: None,
             usage: Vec::new(),
             helper: None,
             tool_call: None,
@@ -101,6 +104,8 @@ struct ClaudeCommonPayload {
     session_id: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    prompt_id: Option<String>,
     /// The helper agent the hook is of, and its kind: absent on the main agent's hooks. The
     /// session id is the main agent's either way.
     #[serde(default)]
@@ -166,6 +171,7 @@ impl ParsedHookEvent {
             native_codex_hook: false,
             stop_notice: None,
             prompt: None,
+            prompt_id: common.prompt_id,
             usage: Vec::new(),
             helper: common.agent_id.map(|id| HelperAgent { id, kind }),
             tool_call: None,
@@ -487,6 +493,7 @@ pub fn hook_event(
         .native_codex_hook(parsed.native_codex_hook)
         .maybe_stop_notice(parsed.stop_notice)
         .maybe_prompt(parsed.prompt)
+        .maybe_prompt_id(parsed.prompt_id)
         .usage(parsed.usage)
         .maybe_helper(parsed.helper)
         .maybe_tool_call(parsed.tool_call)

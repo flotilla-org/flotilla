@@ -8,7 +8,7 @@ use flotilla_dummy_fleet::{
     catalog::{dispatch, CrewMix, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
 };
-use flotilla_protocol::{CommandAction, CommandValue, CrewCommandContext};
+use flotilla_protocol::{AgentHookTerminalRef, CommandAction, CommandValue, CrewCommandContext};
 use flotilla_resources::{
     promises::{PromiseKind, PromiseState},
     ConvoyPhase, TASK_WORKFLOW,
@@ -68,6 +68,16 @@ async fn resume(daemon: &TestDaemon, convoy: &str, prompt: &str) -> CommandValue
 async fn given(daemon: &TestDaemon, convoy: &str, prompt: &str) {
     let resumed = resume(daemon, convoy, prompt).await;
     assert!(!matches!(resumed, CommandValue::Error { .. }), "{prompt}: {resumed:?}");
+}
+
+/// Sends the crew message `name`, beside any other that waits: a resume supersedes the one before.
+async fn sent(daemon: &TestDaemon, convoy: &str, name: &str, body: &str) {
+    let project = flotilla_address::Address::project(flotilla_dummy_fleet::catalog::FLEET_PROJECT).expect("the fleet project");
+    let seat = flotilla_resources::convoy::engine::seat_address(&project, convoy, "worker").expect("the seat");
+    let mut document = operator_message(name, &seat.to_string());
+    document["spec"]["body"] = body.into();
+    let sent = daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(sent, CommandValue::Error { .. }), "{name}: {sent:?}");
 }
 
 fn phase(daemon: &TestDaemon, convoy: &str) -> ConvoyPhase {
@@ -267,4 +277,131 @@ async fn work_given_as_its_convoy_ends_is_either_taken_up_or_told_of() {
         assert_eq!(told, usize::from(!received), "{got:?}, received {received}: {waiting:?}");
         assert!(received || got != Got::Reported, "the harness had it");
     }
+}
+
+/// What Claude Code 2.1.354 did with two messages typed behind a turn that called no tool.
+fn taken_up_at_turn_end() -> Vec<serde_json::Value> {
+    let recording = include_str!("../../../flotilla-connector-claude-code/tests/fixtures/prompts-2.1.354.json");
+    let recording: serde_json::Value = serde_json::from_str(recording).expect("a recording");
+    recording["scenarios"]["taken_up_at_turn_end"].as_array().expect("the scenario").clone()
+}
+
+/// A crew whose Claude Code does what a recording says it did, its hooks and its transcript's lines
+/// each as recorded.
+struct Recorded<'a> {
+    daemon: &'a TestDaemon,
+    terminal: AgentHookTerminalRef,
+    thread: String,
+    events: std::vec::IntoIter<serde_json::Value>,
+}
+
+impl<'a> Recorded<'a> {
+    async fn of(daemon: &'a TestDaemon, convoy: &str, events: Vec<serde_json::Value>) -> Self {
+        let session = daemon.wait_row("the crew's session", "agent_session", "", |row| text(row, "convoy") == convoy).await;
+        let terminal = crate::crew_terminal(daemon, convoy, "worker").await;
+        Self {
+            daemon,
+            terminal: AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: text(&terminal, "launch_of").to_owned() },
+            thread: text(&session, "thread_id").to_owned(),
+            events: events.into_iter(),
+        }
+    }
+
+    /// Plays on through the next hook, queue operation or prompt that is `what`.
+    async fn play_through(&mut self, what: &str) {
+        loop {
+            let event = self.events.next().unwrap_or_else(|| panic!("no {what} is left in the recording"));
+            let played = if event["hook"].is_object() { self.hook(&event["hook"]).await } else { self.write(&event["line"]) };
+            // Long enough for what was played to be heard.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if played == what {
+                return;
+            }
+        }
+    }
+
+    async fn hook(&self, payload: &serde_json::Value) -> String {
+        let name = payload["hook_event_name"].as_str().expect("a hook").to_owned();
+        let kebab = name.char_indices().map(|(at, c)| if at > 0 && c.is_uppercase() { format!("-{c}") } else { c.into() });
+        let event = kebab.collect::<String>().to_lowercase();
+        let mut payload = payload.clone();
+        payload["session_id"] = self.thread.as_str().into();
+        let payload = payload.to_string();
+        let event = flotilla_agent::hook_event("claude-code", &event, payload.as_bytes(), Some(self.terminal.clone()), None);
+        self.daemon.agent_hook(event.expect("a hook Flotilla reads")).await;
+        name
+    }
+
+    fn write(&self, line: &serde_json::Value) -> String {
+        let mut line = line.clone();
+        let now = flotilla_resources::clock::now();
+        line["timestamp"] = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true).into();
+        if line["sentAtMs"].is_i64() {
+            line["sentAtMs"] = now.timestamp_millis().into();
+        }
+        let (environment, path) = self.daemon.vendor().find(&format!("{}.jsonl", self.thread)).expect("the crew's transcript");
+        assert!(self.daemon.vendor().append(&environment, &path, &format!("{line}\n")));
+        let what = line["operation"].as_str().or(line["promptSource"].as_str()).or(line["type"].as_str());
+        what.expect("a line's type").to_owned()
+    }
+}
+
+// Behaviour (#6048): Claude Code takes messages that waited behind a turn that calls no more tools up as
+// that turn ends, and no hook tells of the turn it gives them. The convoy whose crew had claimed lands once that turn
+// ends, not before.
+#[tokio::test(start_paused = true)]
+async fn work_taken_up_at_the_end_of_a_turn_without_tools_is_done_before_the_convoy_lands() {
+    // The crew's own script does nothing with what is typed: the recording says what its harness does.
+    let daemon = TestDaemon::builder().agent("dropped_turns = 100").start().await;
+    let crew = Waiting::start(&daemon, "toolless").await;
+    let mut harness = Recorded::of(&daemon, &crew.convoy, taken_up_at_turn_end()).await;
+    given(&daemon, &crew.convoy, "Turn B. TALK[5]").await;
+    harness.play_through("UserPromptSubmit").await;
+    assert!(taken_up(&daemon, "Turn B.").await);
+    for (name, message) in [("third", "Waiting message 3."), ("fourth", "Waiting message 4.")] {
+        sent(&daemon, &crew.convoy, name, message).await;
+        harness.play_through("enqueue").await;
+        assert!(!taken_up(&daemon, message).await, "{message} waits behind the turn");
+    }
+    crew.claims(&daemon).await;
+    harness.play_through("Stop").await;
+    assert!(!phase(&daemon, &crew.convoy).is_terminal(), "the messages still wait");
+
+    for message in ["Waiting message 3.", "Waiting message 4."] {
+        harness.play_through("queued").await;
+        assert!(!phase(&daemon, &crew.convoy).is_terminal(), "it landed as the crew took up {message}");
+        assert!(taken_up(&daemon, message).await, "{message} is taken up");
+    }
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!phase(&daemon, &crew.convoy).is_terminal(), "the crew is at work on them");
+
+    harness.play_through("Stop").await;
+    assert_eq!(phase(&daemon, &crew.convoy), ConvoyPhase::Landed, "it lands as the turn that handled them ends");
+}
+
+// Behaviour (#6048): Claude Code may write the line that shows a message taken up only after the hook that ends the
+// turn it was given: the convoy then lands as the line is read, that turn being over.
+#[tokio::test(start_paused = true)]
+async fn a_turn_heard_to_end_before_its_message_is_seen_taken_up_holds_no_landing() {
+    let mut events = taken_up_at_turn_end();
+    events.retain(|event| !event.to_string().contains("Waiting message 3."));
+    let ends = events.pop().expect("the last event");
+    assert_eq!(ends["hook"]["hook_event_name"], "Stop");
+    let shown = events.iter().position(|event| event["line"]["promptSource"] == "queued").expect("the message taken up");
+    events.insert(shown, ends);
+
+    let daemon = TestDaemon::builder().agent("dropped_turns = 100").start().await;
+    let crew = Waiting::start(&daemon, "toolless").await;
+    let mut harness = Recorded::of(&daemon, &crew.convoy, events).await;
+    given(&daemon, &crew.convoy, "Turn B. TALK[5]").await;
+    harness.play_through("UserPromptSubmit").await;
+    sent(&daemon, &crew.convoy, "fourth", "Waiting message 4.").await;
+    harness.play_through("enqueue").await;
+    crew.claims(&daemon).await;
+    harness.play_through("Stop").await;
+    harness.play_through("Stop").await;
+    assert!(!phase(&daemon, &crew.convoy).is_terminal(), "nothing shows the message taken up");
+    harness.play_through("queued").await;
+    assert!(taken_up(&daemon, "Waiting message 4.").await);
+    assert_eq!(phase(&daemon, &crew.convoy), ConvoyPhase::Landed);
 }
