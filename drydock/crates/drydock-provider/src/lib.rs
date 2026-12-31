@@ -21,7 +21,7 @@ pub fn spawn(task: impl Future<Output = ()> + Send + 'static) {
     #[cfg(not(target_family = "wasm"))]
     tokio::spawn(task);
     #[cfg(target_family = "wasm")]
-    wit_bindgen::spawn_local(task);
+    rigging_part_wasm::guest::spawn(task);
 }
 /// A provision's result: a failure says what it left at the vendor.
 pub type ProvisionResult = std::result::Result<Provisioned, ProvisionFailure>;
@@ -215,6 +215,14 @@ pub trait Provider: Send + Sync {
     async fn destroy(&self, id: &str, c: &Credentials) -> Result<()>;
     async fn reach(&self, id: &str, c: &Credentials) -> Result<Reach>;
     async fn relay(&self, id: &str, c: &Credentials) -> Result<ByteStream>;
+    /// What another copy of this provider must know to serve one relay or feed, when it is loaded
+    /// from a file as WebAssembly: a provider that keeps environments itself, not a vendor,
+    /// says what it keeps. No credential is in it.
+    fn handover(&self) -> Option<serde_json::Value> {
+        None
+    }
+    /// Takes what [`Self::handover`] answered elsewhere, before any call.
+    fn take_over(&self, _state: serde_json::Value) {}
 }
 pub type Registry = BTreeMap<String, Arc<dyn Module>>;
 

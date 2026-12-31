@@ -2326,6 +2326,7 @@ dependencies = [
  "winnow 1.0.5",
  "wit-bindgen 0.64.1",
  "wit-bindgen-rust-macro",
+ "wit-parser",
  "worker",
  "worker-macros",
  "xa11y-core",

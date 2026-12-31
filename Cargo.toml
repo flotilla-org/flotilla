@@ -22,6 +22,9 @@ members = [
     "drydock/crates/drydock-kit",
     "drydock/crates/drydock-network",
     "drydock/crates/drydock-oci",
+    "drydock/crates/drydock-part",
+    "drydock/crates/drydock-part-reference",
+    "drydock/crates/drydock-part-sprites",
     "drydock/crates/drydock-protocol",
     "drydock/crates/drydock-provider",
     "drydock/crates/drydock-reference",
@@ -238,6 +241,7 @@ drydock-kit = {path = "drydock/crates/drydock-kit"}
 drydock-network = {path = "drydock/crates/drydock-network"}
 drydock-init = {path = "drydock/crates/drydock-init"}
 drydock-oci = {path = "drydock/crates/drydock-oci"}
+drydock-part = {path = "drydock/crates/drydock-part"}
 drydock-protocol = {path = "drydock/crates/drydock-protocol"}
 drydock-provider = {path = "drydock/crates/drydock-provider"}
 drydock-reference = {path = "drydock/crates/drydock-reference"}
@@ -585,6 +589,7 @@ windows = "0.62.2"
 windows-core = "0.62.2"
 windows-sys = "0.61.2"
 wit-bindgen = {version = "0.64.1", features = ["async-spawn"]}
+wit-parser = {version = "0.264.0", default-features = false, features = ["std"]}
 winnow = "1"
 worker = "0.9.0"
 xa11y-core = {version = "=0.17.2", default-features = false}

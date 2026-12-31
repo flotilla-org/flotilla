@@ -24037,22 +24037,15 @@ third_party.rust_library(
         "default",
         "heapless",
         "heapless-cas",
+        "use-std",
     ],
     platform = {
-        "linux-arm64": dict(
-            features = ["use-std"],
-        ),
-        "linux-x86_64": dict(
-            features = ["use-std"],
-        ),
-        "macos-arm64": dict(
-            features = ["use-std"],
-        ),
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(
-            features = ["use-std"],
-        ),
+        "windows-msvc": dict(),
     },
     visibility = [],
     deps = [
@@ -42176,6 +42169,12 @@ third_party.rust_library(
         ":wasmparser-0.264",
         ":wit-parser-0.264",
     ],
+)
+
+alias(
+    name = "wit-parser",
+    actual = ":wit-parser-0.264",
+    visibility = ["PUBLIC"],
 )
 
 http_archive(

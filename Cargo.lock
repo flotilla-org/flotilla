@@ -2375,6 +2375,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "drydock-part"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "drydock-protocol",
+ "drydock-provider",
+ "futures",
+ "http",
+ "postcard",
+ "proc-macro2",
+ "rigging-part",
+ "rigging-part-wasm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-util",
+ "tracing-subscriber",
+ "url",
+ "wit-bindgen 0.64.1",
+ "wit-parser",
+]
+
+[[package]]
+name = "drydock-part-reference"
+version = "0.1.0"
+dependencies = [
+ "drydock-part",
+ "drydock-reference",
+]
+
+[[package]]
+name = "drydock-part-sprites"
+version = "0.1.0"
+dependencies = [
+ "drydock-part",
+ "drydock-sprites",
+]
+
+[[package]]
 name = "drydock-protocol"
 version = "0.1.0"
 dependencies = [
@@ -2398,12 +2439,13 @@ dependencies = [
  "drydock-protocol",
  "futures-util",
  "http",
+ "rigging-part-wasm",
  "rigging-stream",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
  "url",
- "wit-bindgen 0.64.1",
 ]
 
 [[package]]

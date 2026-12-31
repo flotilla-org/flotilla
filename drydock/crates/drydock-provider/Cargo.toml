@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
-# Everything here builds for wasm32-wasip3 (//drydock:drydock-reference-wasm).
+# Everything here builds for wasm32-wasip3 (//drydock:drydock-part-reference-wasm).
 [dependencies]
 drydock-protocol = {workspace = true}
 async-trait = {workspace = true}
@@ -14,9 +14,10 @@ http.workspace = true
 rigging-stream.workspace = true
 serde.workspace = true
 serde.features = ["derive"]
+serde_json = {workspace = true}
 tokio = {workspace = true, features = ["io-util", "rt"]}
 tokio-util = {workspace = true, features = ["io"]}
 url = {workspace = true}
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-wit-bindgen = {workspace = true}
+rigging-part-wasm = {workspace = true}

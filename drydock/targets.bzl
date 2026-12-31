@@ -77,8 +77,10 @@ STATIC_PROGRAMS = {
 }
 
 def targets():
-    wasip3(name = "drydock-reference-wasm", actual = ":drydock-reference")
-    wasip3(name = "drydock-sprites-wasm", actual = ":drydock-sprites")
+    # The provider files drydock-host loads: `[cdylib]` of the same crates is the native form.
+    wasip3(name = "drydock-part-reference-wasm", actual = ":drydock-part-reference[cdylib]")
+    wasip3(name = "drydock-part-reference-second-wasm", actual = ":drydock-part-reference--second[cdylib]")  # for tests
+    wasip3(name = "drydock-part-sprites-wasm", actual = ":drydock-part-sprites[cdylib]")
     for name, program in STATIC_PROGRAMS.items():
         native.configured_alias(
             name = name,

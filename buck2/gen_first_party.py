@@ -118,6 +118,9 @@ VARIANTS = {
     "cleat-view-wasm": {"no-local-images": {"deps": {"cleat-protocol": "no-local-images", "cleat-view": "no-local-images"}, "tests": []}},
     "cleat-view-wasm-host": {"no-local-images": {"deps": {"cleat-view-wasm": "no-local-images"}, "tests": []}},
     # The second version of the part its tests load.
+    # And of drydock's reference provider as a file.
+    "drydock-reference": {"second": {"add": ["second"], "tests": []}},
+    "drydock-part-reference": {"second": {"add": ["second"], "deps": {"drydock-reference": "second"}, "tests": []}},
     "rigging-part-echo": {"second": {"add": ["second"], "tests": []}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
@@ -186,6 +189,7 @@ BIN_LINK_ARGS = {("cleat", "cleat"): {"windows": ["-Clink-arg=/STACK:8388608"]}}
 # declared input of that script's run, so editing it reruns the script.
 BUILDSCRIPT_INPUTS = {
     "cleat": ["cleat/tools/conpty.toml", "cleat/tools/conpty-LICENSE.txt"],
+    "drydock-part": ["drydock/crates/drydock-protocol/src/**"],  # hashed into the interface's name
     "flotilla-resources": ["Cargo.lock", "flotilla/stdlib/image-layers/**"],
     "wheelhouse-arrangement-oracle": ["wheelhouse/native/src/**", "wheelhouse/crates/wheelhouse-ffi/include/**"],
     "wheelhouse-glyph-cache": ["wheelhouse/native/src/**"],
@@ -405,7 +409,7 @@ PLATFORMS = {
 # The members built for wasm32 whose dependencies there are not Linux's.
 WASM32 = {"rigging-sqlite", "rigging-sqlite-testkit", "tender-types"}
 # And for wasm32-wasip3, as drydock's provider files are.
-WASIP3 = {"drydock-provider", "rigging-part", "rigging-part-echo", "rigging-part-wasm"}
+WASIP3 = {"drydock-part", "drydock-provider", "rigging-part", "rigging-part-echo", "rigging-part-wasm"}
 WASM_PLATFORMS = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none"), "wasip3": ("wasm32-wasip3", "prelude//os:wasi")}
 PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 

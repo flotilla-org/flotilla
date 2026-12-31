@@ -158,7 +158,7 @@ fn default_exclusive_label() -> bool {
     true
 }
 fn default_workspace_root() -> String {
-    "/workspace".into()
+    if cfg!(feature = "second") { "/second" } else { "/workspace" }.into()
 }
 fn default_platforms() -> Vec<Platform> {
     vec![Platform::new("linux", "amd64"), Platform::new("linux", "arm64")]
@@ -459,6 +459,9 @@ impl Provider for Reference {
         self.check()?;
         self.find(id)?;
         if let Some(socket) = &self.settings.relay_socket {
+            #[cfg(target_family = "wasm")]
+            return Err(refused(format!("a WebAssembly file reaches no local socket, such as {}", socket.display())));
+            #[cfg(not(target_family = "wasm"))]
             return rigging_stream::local::connect(socket)
                 .await
                 .map_err(|e| ProtocolError::unavailable(format!("relay socket: {e}"), None));
@@ -482,6 +485,14 @@ impl Provider for Reference {
             }
         });
         Ok(Box::new(client))
+    }
+    fn handover(&self) -> Option<serde_json::Value> {
+        let mut state = self.state.recover();
+        state.switch();
+        Some(serde_json::to_value(&state.environments).expect("environments serialize"))
+    }
+    fn take_over(&self, state: serde_json::Value) {
+        self.state.recover().environments = serde_json::from_value(state).unwrap_or_default();
     }
 }
 
@@ -581,6 +592,12 @@ impl Exec for Reference {
                         Observation::Stopped { cause: Some(StopCause::PausedByProvider), kept: None };
                     serde_json::Value::Null
                 }
+                // What a module's bug does to a copy of a provider file.
+                "panic" => panic!("fixture panic"),
+                #[cfg(target_family = "wasm")]
+                "spin" => loop {
+                    std::hint::spin_loop();
+                },
                 _ => return Err(refused("unknown fixture action")),
             };
             let bytes = serde_json::to_vec(&value).expect("fixture value");

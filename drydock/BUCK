@@ -7781,6 +7781,425 @@ rustfmt_check(
 )
 
 export_file(
+    name = "drydock-part.Cargo.toml",
+    src = "crates/drydock-part/Cargo.toml",
+    mode = "reference",
+)
+
+rust_binary(
+    name = "drydock-part-build-script-build",
+    srcs = glob(["crates/drydock-part/**", "crates/drydock-protocol/src/**"], exclude = ["crates/drydock-part/target/**", "crates/drydock-part/**/node_modules/**", "crates/drydock-part/tests/**", "crates/drydock-part/benches/**"]) + glob(["crates/drydock-protocol/src/**"]),
+    crate = "build_script_build",
+    crate_root = "crates/drydock-part/build.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:proc-macro2",
+        "//third-party:sha2",
+        "//third-party:wit-parser",
+    ],
+    named_deps = {},
+)
+
+# Runs the script in its crate's directory, within a tree of its declared
+# inputs only.
+command_alias(
+    name = "drydock-part-build-script-in-crate",
+    exe = "//buck2:in-crate",
+    args = ["drydock/crates/drydock-part", "$(exe :drydock-part-build-script-build)"],
+    # buildscript_run takes the script as one path: a trampoline.
+    run_using_single_arg = True,
+)
+
+buildscript_run(
+    name = "drydock-part-build-script-run",
+    package_name = "drydock-part",
+    buildscript_rule = ":drydock-part-build-script-in-crate",
+    manifest_files = {"drydock/crates/drydock-part/" + f.removeprefix("crates/drydock-part/"): f for f in glob(["crates/drydock-part/**"], exclude = ["crates/drydock-part/target/**", "crates/drydock-part/**/node_modules/**", "crates/drydock-part/tests/**", "crates/drydock-part/benches/**"])} | {"drydock/" + f: f for f in glob(["crates/drydock-protocol/src/**"])},
+    features = [],
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    version = "0.1.0",
+    rustc_link_lib = True,
+    rustc_link_search = True,
+)
+
+rust_library(
+    name = "drydock-part",
+    srcs = glob(["crates/drydock-part/**", "crates/drydock-protocol/src/**"], exclude = ["crates/drydock-part/target/**", "crates/drydock-part/**/node_modules/**", "crates/drydock-part/tests/**", "crates/drydock-part/benches/**"]),
+    crate = "drydock_part",
+    crate_root = "crates/drydock-part/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_part",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :drydock-part-build-script-run[out_dir])",
+    },
+    rustc_flags = [
+        "@$(location :drydock-part-build-script-run[rustc_flags])",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//drydock:drydock-protocol",
+        "//drydock:drydock-provider",
+        "//rigging:rigging-part",
+        "//third-party:async-trait",
+        "//third-party:bytes",
+        "//third-party:futures",
+        "//third-party:http",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tokio",
+        "//third-party:tokio-util",
+        "//third-party:tracing-subscriber",
+        "//third-party:url",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:postcard",
+        ],
+        "prelude//os:windows": [
+            "//third-party:postcard",
+        ],
+        "prelude//os:wasi": [
+            "//rigging:rigging-part-wasm",
+            "//third-party:wit-bindgen",
+        ],
+        "DEFAULT": [
+            "//third-party:postcard",
+        ],
+    }),
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental("drydock-part"),
+    use_content_based_paths = not incremental("drydock-part"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "drydock-part-unittest",
+    srcs = glob(["crates/drydock-part/**", "crates/drydock-protocol/src/**"], exclude = ["crates/drydock-part/target/**", "crates/drydock-part/**/node_modules/**"]),
+    crate = "drydock_part",
+    crate_root = "crates/drydock-part/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_part",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :drydock-part-build-script-run[out_dir])",
+    },
+    rustc_flags = [
+        "@$(location :drydock-part-build-script-run[rustc_flags])",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//drydock:drydock-protocol",
+        "//drydock:drydock-provider",
+        "//rigging:rigging-part",
+        "//third-party:async-trait",
+        "//third-party:bytes",
+        "//third-party:futures",
+        "//third-party:http",
+        "//third-party:proc-macro2",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:sha2",
+        "//third-party:tokio",
+        "//third-party:tokio-util",
+        "//third-party:tracing-subscriber",
+        "//third-party:url",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:postcard",
+        ],
+        "prelude//os:windows": [
+            "//third-party:postcard",
+        ],
+        "prelude//os:wasi": [
+            "//rigging:rigging-part-wasm",
+            "//third-party:wit-bindgen",
+        ],
+        "DEFAULT": [
+            "//third-party:postcard",
+        ],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental("drydock-part"),
+    use_content_based_paths = not incremental("drydock-part"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-part",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "drydock-part-rustfmt",
+    srcs = glob(["crates/drydock-part/**", "crates/drydock-protocol/src/**"], exclude = ["crates/drydock-part/target/**", "crates/drydock-part/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/drydock-part/build.rs", "crates/drydock-part/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "drydock-part-reference.Cargo.toml",
+    src = "crates/drydock-part-reference/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "drydock-part-reference",
+    srcs = glob(["crates/drydock-part-reference/**"], exclude = ["crates/drydock-part-reference/target/**", "crates/drydock-part-reference/**/node_modules/**", "crates/drydock-part-reference/tests/**", "crates/drydock-part-reference/benches/**"]),
+    crate = "drydock_part_reference",
+    crate_root = "crates/drydock-part-reference/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_part_reference",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part-reference.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part-reference",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"second\"))",
+    ],
+    deps = [
+        "//drydock:drydock-part",
+        "//drydock:drydock-reference",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental("drydock-part-reference"),
+    use_content_based_paths = not incremental("drydock-part-reference"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "drydock-part-reference-unittest",
+    srcs = glob(["crates/drydock-part-reference/**"], exclude = ["crates/drydock-part-reference/target/**", "crates/drydock-part-reference/**/node_modules/**"]),
+    crate = "drydock_part_reference",
+    crate_root = "crates/drydock-part-reference/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_part_reference",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part-reference.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part-reference",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"second\"))",
+    ],
+    deps = [
+        "//drydock:drydock-part",
+        "//drydock:drydock-reference",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental("drydock-part-reference"),
+    use_content_based_paths = not incremental("drydock-part-reference"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-part-reference",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "drydock-part-reference-rustfmt",
+    srcs = glob(["crates/drydock-part-reference/**"], exclude = ["crates/drydock-part-reference/target/**", "crates/drydock-part-reference/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/drydock-part-reference/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "drydock-part-sprites.Cargo.toml",
+    src = "crates/drydock-part-sprites/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "drydock-part-sprites",
+    srcs = glob(["crates/drydock-part-sprites/**"], exclude = ["crates/drydock-part-sprites/target/**", "crates/drydock-part-sprites/**/node_modules/**", "crates/drydock-part-sprites/tests/**", "crates/drydock-part-sprites/benches/**"]),
+    crate = "drydock_part_sprites",
+    crate_root = "crates/drydock-part-sprites/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_part_sprites",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part-sprites.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part-sprites",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//drydock:drydock-part",
+        "//drydock:drydock-sprites",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental("drydock-part-sprites"),
+    use_content_based_paths = not incremental("drydock-part-sprites"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "drydock-part-sprites-unittest",
+    srcs = glob(["crates/drydock-part-sprites/**"], exclude = ["crates/drydock-part-sprites/target/**", "crates/drydock-part-sprites/**/node_modules/**"]),
+    crate = "drydock_part_sprites",
+    crate_root = "crates/drydock-part-sprites/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_part_sprites",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part-sprites.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part-sprites",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//drydock:drydock-part",
+        "//drydock:drydock-sprites",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental("drydock-part-sprites"),
+    use_content_based_paths = not incremental("drydock-part-sprites"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-part-sprites",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "drydock-part-sprites-rustfmt",
+    srcs = glob(["crates/drydock-part-sprites/**"], exclude = ["crates/drydock-part-sprites/target/**", "crates/drydock-part-sprites/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/drydock-part-sprites/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "drydock-protocol.Cargo.toml",
     src = "crates/drydock-protocol/Cargo.toml",
     mode = "reference",
@@ -8039,6 +8458,7 @@ rust_library(
         "//third-party:futures-util",
         "//third-party:http",
         "//third-party:serde",
+        "//third-party:serde_json",
         "//third-party:tokio",
         "//third-party:tokio-util",
         "//third-party:url",
@@ -8046,7 +8466,7 @@ rust_library(
         "prelude//os:macos": [],
         "prelude//os:windows": [],
         "prelude//os:wasi": [
-            "//third-party:wit-bindgen",
+            "//rigging:rigging-part-wasm",
         ],
         "DEFAULT": [],
     }),
@@ -8092,6 +8512,7 @@ rust_test(
         "//third-party:futures-util",
         "//third-party:http",
         "//third-party:serde",
+        "//third-party:serde_json",
         "//third-party:tokio",
         "//third-party:tokio-util",
         "//third-party:url",
@@ -8099,7 +8520,7 @@ rust_test(
         "prelude//os:macos": [],
         "prelude//os:windows": [],
         "prelude//os:wasi": [
-            "//third-party:wit-bindgen",
+            "//rigging:rigging-part-wasm",
         ],
         "DEFAULT": [],
     }),
@@ -8157,7 +8578,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(feature,values(\"second\"))",
     ],
     deps = [
         "//drydock:drydock-protocol",
@@ -8201,7 +8622,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(feature,values(\"second\"))",
     ],
     deps = [
         "//drydock:drydock-protocol",
@@ -9164,6 +9585,92 @@ rust_test(
         },
     }),
     runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "drydock-part-reference--second",
+    srcs = glob(["crates/drydock-part-reference/**"], exclude = ["crates/drydock-part-reference/target/**", "crates/drydock-part-reference/**/node_modules/**", "crates/drydock-part-reference/tests/**", "crates/drydock-part-reference/benches/**"]),
+    crate = "drydock_part_reference",
+    crate_root = "crates/drydock-part-reference/src/lib.rs",
+    edition = "2024",
+    features = [
+        "second",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_part_reference",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-part-reference.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-part-reference",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"second\"))",
+    ],
+    deps = [
+        "//drydock:drydock-part",
+        "//drydock:drydock-reference--second",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental("drydock-part-reference"),
+    use_content_based_paths = not incremental("drydock-part-reference"),
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "drydock-reference--second",
+    srcs = glob(["crates/drydock-reference/**"], exclude = ["crates/drydock-reference/target/**", "crates/drydock-reference/**/node_modules/**", "crates/drydock-reference/tests/**", "crates/drydock-reference/benches/**"]),
+    crate = "drydock_reference",
+    crate_root = "crates/drydock-reference/src/lib.rs",
+    edition = "2024",
+    features = [
+        "second",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "drydock_reference",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-reference.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "drydock-reference",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"second\"))",
+    ],
+    deps = [
+        "//drydock:drydock-protocol",
+        "//drydock:drydock-provider",
+        "//rigging:rigging-stream",
+        "//third-party:async-trait",
+        "//third-party:chrono",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tokio",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental("drydock-reference"),
+    use_content_based_paths = not incremental("drydock-reference"),
     visibility = ["PUBLIC"],
 )
 
