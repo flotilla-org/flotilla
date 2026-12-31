@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
+use objc2::runtime::{AnyObject, Bool, Imp, ProtocolObject, Sel};
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -68,8 +68,33 @@ pub fn write(client: &ProtocolObject<dyn NSTextInputClient>, text: &str, over: N
     unsafe { client.insertText_replacementRange(&NSString::from_str(text), over) };
 }
 
+type OpenMenu = extern "C-unwind" fn(&NSMenu, Sel, *const NSMenuItem, NSPoint, *const NSView) -> Bool;
+
+/// Stands in for AppKit's menu: while one is open, whatever is typed on the
+/// Mac goes to it, and someone may be typing.
+extern "C-unwind" fn open_menu(menu: &NSMenu, _: Sel, _: *const NSMenuItem, _: NSPoint, _: *const NSView) -> Bool {
+    let centre = NSNotificationCenter::defaultCenter();
+    // SAFETY: constants of AppKit's, with the menu each is about.
+    unsafe { centre.postNotificationName_object(NSMenuDidBeginTrackingNotification, Some(menu)) };
+    let soon = NSDate::dateWithTimeIntervalSinceNow(0.05);
+    while soon.timeIntervalSinceNow() > 0.0 {
+        // SAFETY: a mode of AppKit's.
+        NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSEventTrackingRunLoopMode }, &soon);
+    }
+    // SAFETY: as above.
+    unsafe { centre.postNotificationName_object(NSMenuDidEndTrackingNotification, Some(menu)) };
+    Bool::YES
+}
+
+fn open_no_real_menu() {
+    let method = NSMenu::class().instance_method(sel!(popUpMenuPositioningItem:atLocation:inView:)).expect("AppKit's method");
+    // SAFETY: a function with the method's own arguments and result.
+    unsafe { method.set_implementation(std::mem::transmute::<OpenMenu, Imp>(open_menu)) };
+}
+
 impl Test {
     pub fn new(line: Option<Line>) -> Self {
+        open_no_real_menu();
         let options = Options { accessory: true, activate: false };
         let stepper = Stepper::new(options, |wm| {
             let spec = WindowSpec { title: "Test", size: Size::new(400.0, 300.0), ..WindowSpec::default() };
@@ -188,8 +213,8 @@ impl Test {
         self.app.postEvent_atStart(&event.expect("an event"), false);
     }
 
-    /// Does this once, when a menu is open and AppKit is tracking it: that
-    /// loop is AppKit's own, and only what it runs can end it.
+    /// Does this once, when a menu is open and its loop is
+    /// running, which only what it runs can end.
     pub fn while_tracking(&self, act: impl Fn(&NSMenu) + 'static) {
         let open = Rc::new(RefCell::new(None));
         let opened = open.clone();

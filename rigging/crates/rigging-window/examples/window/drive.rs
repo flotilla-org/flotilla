@@ -3,7 +3,8 @@
 //!
 //!     cargo run -p rigging-window --example window -- --drive <a folder>
 //!
-//! Its windows never take the keyboard, and the clipboard is left alone. It
+//! Its windows never take the keyboard, so it opens no menu, which would for
+//! as long as it was open, and the clipboard is left alone. It
 //! says what it found, and leaves pictures in the folder.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
@@ -15,12 +16,10 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageFileType, NSEvent, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSMenu,
-    NSMenuDidBeginTrackingNotification, NSTextInputClient, NSView, NSWindow,
+    NSApplication, NSBitmapImageFileType, NSEvent, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSTextInputClient, NSView,
+    NSWindow,
 };
-use objc2_foundation::{
-    NSDictionary, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
-};
+use objc2_foundation::{NSDictionary, NSNotFound, NSPoint, NSRange, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rigging_window::{Board, Options, Stepper, Surface, Wait};
 
@@ -253,27 +252,6 @@ impl Drive {
             let gone = self.stepper.wm(|wm| wm.window(second).is_none());
             self.check("which its close button closed", gone);
         }
-
-        let act = RcBlock::new(move |note: NonNull<NSNotification>| {
-            // SAFETY: the centre gives a notification.
-            let Some(menu) = unsafe { note.as_ref() }.object().and_then(|menu| menu.downcast::<NSMenu>().ok()) else { return };
-            every(0.1, move |timer| {
-                timer.invalidate();
-                menu.performActionForItemAtIndex(0);
-                menu.cancelTracking();
-            });
-        });
-        let centre = NSNotificationCenter::defaultCenter();
-        // SAFETY: a constant of AppKit's, and a block that takes a notification.
-        let token =
-            unsafe { centre.addObserverForName_object_queue_usingBlock(Some(NSMenuDidBeginTrackingNotification), None, None, &act) };
-        let at = NSPoint::new(40.0, self.view.bounds().size.height - 80.0);
-        self.app.postEvent_atStart(&mouse(&self.window, NSEventType::RightMouseDown, at), false);
-        self.app.postEvent_atStart(&mouse(&self.window, NSEventType::RightMouseUp, at), false);
-        self.pass(800);
-        // SAFETY: what the centre gave.
-        unsafe { centre.removeObserver((*token).as_ref()) };
-        self.picture("after-text-menu");
     }
 
     fn clipboard(&mut self) {
