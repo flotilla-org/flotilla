@@ -57,7 +57,7 @@ CI runs Clippy, tests and doctests over the targets that depend on a changed fil
 
 Desk and crew builds keep rustc's incremental state for the tree's own crates; CI does not. Buck2's daemon removes outputs no build has used for three days, and each fleet host sweeps the caches of checkouts nobody builds in. See [docs/development.md](docs/development.md#build-caches).
 
-**Stable toolchain:** the tree's root `rust-toolchain.toml` is the single compiler pin (currently Rust 1.99.0). Buck2 runs rustup's toolchain of that name, its rustfmt and Clippy included. CI installs that pin and runs `ci/toolchain/assert.sh` to reject a mismatched compiler. Coverage uses stable with line coverage only. Release candidates and the crew image read the same file.
+**Stable toolchain:** the tree's root `rust-toolchain.toml` is the single compiler pin (currently Rust 1.101.0). Buck2 runs rustup's toolchain of that name, its rustfmt and Clippy included. CI installs that pin and runs `ci/toolchain/assert.sh` to reject a mismatched compiler. Coverage uses stable with line coverage only. Release candidates and the crew image read the same file.
 
 **Formatting:** `../buck2/lint.py fmt` uses the same stable pin; no nightly toolchain is required.
 
