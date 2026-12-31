@@ -91,7 +91,7 @@ impl Vessel {
     fn start() -> Self {
         let dir = private_dir();
         let at = |name: &str| dir.path().join(name);
-        std::fs::write(at("nvidia-smi"), "#!/bin/sh\necho 00000000:01:00.0, 24576, 1024\n").unwrap();
+        std::fs::write(at("nvidia-smi"), "#!/bin/sh\ncat \"$0.said\"\n").unwrap();
         std::fs::set_permissions(at("nvidia-smi"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let listener = tokio::net::UnixListener::bind(at("agent.sock")).unwrap();
         let agent = drydock_agent::Agent::new(listener, format!("{:x}", sha2::Sha256::digest(drydockd::BUILD)), at("agent"))
@@ -101,8 +101,11 @@ impl Vessel {
         vessel.limit("max");
         vessel
     }
-    /// What the control group of whoever looks next says.
+    /// What the control group of whoever looks next says. The driver tells a
+    /// limited vessel its limit for the card's total.
     fn limit(&self, limit: &str) {
+        let mebibytes = limit.parse().map_or(24576, |bytes: u64| (bytes >> 20) + 1024);
+        std::fs::write(self.dir.path().join("nvidia-smi.said"), format!("00000000:01:00.0, {mebibytes}, 1024\n")).unwrap();
         std::fs::write(self.dir.path().join("dmem.max"), format!("nvidia/00000000:01:00.0/vidmem {limit}\n")).unwrap();
     }
     fn socket(&self) -> std::path::PathBuf {

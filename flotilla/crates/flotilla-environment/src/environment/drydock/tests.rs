@@ -916,7 +916,7 @@ async fn a_vessel_drydock_cannot_reach_yet_refuses_nothing() {
 // #5975: work is given the whole of its device, by the amount where the instance holds one to a
 // limit; a look at it takes a little once its memory is known, and until then the whole, which is
 // how drydock finds it. Work asked for during a look is made once the look's vessel is gone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn work_has_the_whole_device_and_waits_for_a_look_to_end() {
     const CARD: &str = "example/card=0";
     let fixture = Fixture::new();
@@ -947,7 +947,7 @@ async fn work_has_the_whole_device_and_waits_for_a_look_to_end() {
 
     let look = make("look", DeviceUse::Look).await.unwrap();
     let mut work = Box::pin(make("work", DeviceUse::Work));
-    assert!(futures::poll!(&mut work).is_pending());
+    assert!(tokio::time::timeout(Duration::from_secs(3600), &mut work).await.is_err(), "made during the look");
     look.destroy().await.unwrap();
     work.await.unwrap();
 }
