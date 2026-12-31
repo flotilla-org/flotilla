@@ -1,11 +1,10 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
-// Panels that follow another panel's selection. The rules and their state
-// are the core's (docs/core/sidebar-design/following-panels.md); this
-// reports a table's selection to it, and draws the followed item's header
-// over whatever Renderer shows its content, and what can be done with it
-// under.
+// Panels that follow what is chosen in another. The rules and their state are
+// the core's (docs/core/sidebar-design/following-panels.md); this draws the
+// followed item's header over whatever Renderer shows its content, and what
+// can be done with it under.
 
 #include "uishell/uishell_acts.c"
 
@@ -17,6 +16,7 @@
 typedef struct UIShell_FollowSlot UIShell_FollowSlot;
 struct UIShell_FollowSlot
 {
+  RD_ViewAddress view;
   UIShell_SidebarState *sidebar;
   CFG_Node *owner;
   WheelhouseWorkspaceId workspace;
@@ -28,7 +28,7 @@ global UIShell_FollowState *uishell_follow_states;
 internal UIShell_FollowSlot
 uishell_follow_slot(RD_ViewAddress view)
 {
-  UIShell_FollowSlot slot = {0};
+  UIShell_FollowSlot slot = {.view = view};
   CFG_Node *cfg = rd_cfg_from_view(view);
   slot.key = uishell_store_setting(cfg, str8_lit("slot"));
   if(slot.key.size == 0) { return slot; }
@@ -106,44 +106,32 @@ uishell_follow_focus(RD_ViewAddress view)
 ////////////////////////////////
 //~ The followed View
 
+// What a person chose in the View of `slot`, 0 for nothing, as its `output`.
 internal void
-uishell_follow_report(RD_ViewAddress view, WheelhouseTable *table)
+uishell_follow_set(UIShell_FollowSlot *slot, String8 output, WheelhouseSelection *selection)
 {
-  // Until it has its Slot, what is selected waits in the table.
-  UIShell_FollowSlot slot = uishell_follow_slot(view);
-  if(!slot.sidebar) { return; }
-  WheelhouseTableActs message = {0};
-  WheelhouseText address = {0};
-  wheelhouse_selection_stands(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), wheelhouse_table_message(table, &message, &address));
-  B32 changed = wheelhouse_table_poll_selection(table);
-  WheelhouseTableSelection row = {0};
-  B32 some = wheelhouse_table_selection(table, &row);
-  // A table can outlive the core it told.
-  B32 entering = some && uishell_store_setting(rd_cfg_from_view(view), str8_lit("enter")).size != 0;
-  if(!changed && !entering && (!some || wheelhouse_selection_known(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key)))) { return; }
-  Temp scratch = scratch_begin(0, 0);
-  WheelhouseSelection selection = {row.item, row.title, 0, row.about_count, row.text};
-  if(row.about_count)
-  {
-    String8 provider = rd_view_setting_from_view(view, str8_lit("provider"));
-    if(!provider.size && uishell_subscriptions.first) { provider = uishell_subscriptions.first->id; }
-    if(!provider.size) { selection.about_count = 0; }
-    WheelhouseEntity *about = push_array(scratch.arena, WheelhouseEntity, row.about_count);
-    for(U64 i = 0; i < row.about_count; i += 1) { about[i] = (WheelhouseEntity){uishell_sidebar_text(provider), row.about[i].kind, row.about[i].address}; }
-    selection.about = about;
-  }
+  if(!slot->sidebar) { return; }
   char *error = 0;
-  B32 ok = wheelhouse_select(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), some ? &selection : 0, &error);
-  uishell_sidebar_result(slot.sidebar, ok, error);
-  rd_view_setting_set(view, str8_lit("selected"), some ? uishell_sidebar_string(row.item) : str8_zero());
-  CFG_Node *cfg = rd_cfg_from_view(view);
-  if(some && uishell_store_setting(cfg, str8_lit("enter")).size)
+  B32 ok = wheelhouse_select(slot->sidebar->core, slot->workspace, uishell_sidebar_text(slot->key), uishell_sidebar_text(output), selection, &error);
+  uishell_sidebar_result(slot->sidebar, ok, error);
+  // Opened at an item, that is what was asked for where only one of the two
+  // fits (uishell_template_open).
+  CFG_Node *view = rd_cfg_from_view(slot->view);
+  if(selection && uishell_store_setting(view, str8_lit("enter")).size)
   {
-    uishell_store_drop_setting(cfg, str8_lit("enter"));
-    wheelhouse_selection_enter(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), 1);
+    uishell_store_drop_setting(view, str8_lit("enter"));
+    wheelhouse_selection_enter(slot->sidebar->core, slot->workspace, uishell_sidebar_text(slot->key), 1);
   }
-  scratch_end(scratch);
   rd_request_frame();
+}
+
+internal void
+uishell_follow_choose(RD_ViewAddress view, String8 output, String8 item, String8 text)
+{
+  UIShell_FollowSlot slot = uishell_follow_slot(view);
+  WheelhouseSelection selection = {.item = uishell_sidebar_text(item), .title = uishell_sidebar_text(item), .text = uishell_sidebar_text(text)};
+  uishell_follow_set(&slot, output, &selection);
+  uishell_follow_clicked(view);
 }
 
 internal B32
@@ -168,19 +156,20 @@ internal void
 uishell_follow_beside(RD_ViewAddress view)
 {
   UIShell_FollowSlot slot = uishell_follow_slot(view);
-  if(!slot.sidebar || !str8_match(rd_cfg_from_view(view)->string, str8_lit("table"), 0)) { return; }
+  if(!slot.sidebar || !wheelhouse_view_kind_sets(uishell_sidebar_text(rd_cfg_from_view(view)->string))) { return; }
   Temp scratch = scratch_begin(0, 0);
   slot.key = push_str8_copy(scratch.arena, slot.key);
   // Committed first, so the followed Slot's key is the core's.
   uishell_store_sync_owner(slot.sidebar, slot.owner, 0);
   WheelhouseBytes made = {0};
   char *error = 0;
-  B32 ok = wheelhouse_slot_add_selection(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), 0, &made, &error);
+  B32 ok = wheelhouse_slot_add_following(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key),
+                                              uishell_sidebar_text(rd_cfg_from_view(view)->string), 0, &made, &error);
   if(uishell_sidebar_result(slot.sidebar, ok, error))
   {
     String8 key = push_str8_copy(scratch.arena, str8(made.data, made.len));
     wheelhouse_bytes_free(made);
-    UIShell_ViewSpec spec = {.content = WHEELHOUSE_SLOT_SELECTION, .relative_to = slot.key};
+    UIShell_ViewSpec spec = {.content = WHEELHOUSE_SLOT_SELECTION};
     CFG_Node *follower = uishell_store_view_from_spec(slot.owner, key, &spec);
     RD_PanelAddress panel = rd_panel_from_view(view);
     RD_Arrangement *a = rd_arrangement_from_panel_owner(scratch.arena, panel.owner);

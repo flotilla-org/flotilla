@@ -118,34 +118,27 @@ pub fn ended_at(read: &impl EngineRead, home: &str) -> Result<BTreeSet<String>, 
     Ok(ended)
 }
 
-/// The home and name of each convoy at `homes`, admitted at `since` or later, that failed, and of
-/// each that has retired, which may have: its record no longer says how it ended. Whether it has
-/// retired is told with it. One that does not read is passed over.
-pub fn may_have_failed_since<'h>(
+/// The home and name of each convoy at `homes`, admitted at `since` or later, that failed, retired
+/// or not. One that does not read is passed over, as is one that a build which kept no cause
+/// retired: its record does not say that it failed.
+pub fn failed_since<'h>(
     read: &impl EngineRead,
     homes: impl Iterator<Item = &'h str>,
     since: CreatedAt,
-) -> Result<Vec<(String, String, bool)>, ReadError> {
+) -> Result<Vec<(String, String)>, ReadError> {
     let mut names = Vec::new();
     for home in homes {
         for convoy in read.every_at::<ConvoySpec>(home)? {
             let convoy = convoy?;
-            let retired = || {
+            let failed = || {
                 if convoy.created()?.is_none_or(|created| created < since) {
-                    return Ok(None);
+                    return Ok(false);
                 }
-                Ok(match convoy.get(ConvoySpec::STATE)? {
-                    ConvoyLabel::Open | ConvoyLabel::Delivered => None,
-                    ConvoyLabel::Abandoned => {
-                        let failed = convoy.datum(ConvoySpec::STATE, ConvoyState::CAUSE)? == Some(AbandonCause::Failed);
-                        failed.then_some(false)
-                    }
-                    ConvoyLabel::Retired => Some(true),
-                })
+                Ok(convoy.datum(ConvoySpec::STATE, ConvoyState::CAUSE)? == Some(AbandonCause::Failed))
             };
-            match retired() {
-                Ok(Some(retired)) => names.push((home.to_owned(), convoy.name().to_owned(), retired)),
-                Ok(None) | Err(ReadError::Unreadable { .. }) => {}
+            match failed() {
+                Ok(true) => names.push((home.to_owned(), convoy.name().to_owned())),
+                Ok(false) | Err(ReadError::Unreadable { .. }) => {}
                 Err(error) => return Err(error),
             }
         }

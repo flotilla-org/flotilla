@@ -1,12 +1,12 @@
-//! Views that follow another View's selection
-//! (docs/core/sidebar-design/following-panels.md): what each followed Slot
-//! has selected, the text typed for each item, and which of the two shows
-//! where there is room for one.
+//! What Views set their workspace's variables to
+//! (docs/core/sidebar-design/following-panels.md), the text typed for each
+//! item, and which of a View and its follower shows where there is room for
+//! one.
 use std::collections::BTreeMap;
 
 use crate::{
     managed::{ManagedContent, SlotSource},
-    suggested_layout::{LocalRecipe, CONVERSATION_FACET, PRIMARY_SLOT},
+    suggested_layout::{LocalRecipe, PRIMARY_SLOT},
     EntityRef, WorkspaceId,
 };
 
@@ -45,17 +45,16 @@ impl Selected {
         self.about.extend_from_slice(selection.about);
     }
 
-    /// The first thing it is about that opens, and the Facet to show: a
-    /// conversation where there is one, being what one reads to answer, else
-    /// what it opens on.
-    pub fn opens(&self, managed: &ManagedContent) -> Option<(&EntityRef, &'static str)> {
-        self.about.iter().find_map(|entity| {
-            [CONVERSATION_FACET, PRIMARY_SLOT].into_iter().find(|slot| managed.ready(entity, slot)).map(|slot| (entity, slot))
-        })
+    /// The first thing it is about that opens, and the Facet to show: the one
+    /// its reader prefers where it has that, else what it opens on.
+    pub fn opens<'a>(&'a self, managed: &ManagedContent, prefer: Option<&'a str>) -> Option<(&'a EntityRef, &'a str)> {
+        self.about
+            .iter()
+            .find_map(|entity| prefer.into_iter().chain([PRIMARY_SLOT]).find(|slot| managed.ready(entity, slot)).map(|slot| (entity, slot)))
     }
 
-    pub(crate) fn source(&self, managed: &ManagedContent) -> SlotSource {
-        match self.opens(managed) {
+    pub(crate) fn source(&self, managed: &ManagedContent, prefer: Option<&str>) -> SlotSource {
+        match self.opens(managed, prefer) {
             Some((entity, slot)) => SlotSource::Provider { entity: entity.clone(), slot: slot.to_owned() },
             None => SlotSource::Local(LocalRecipe::Text { markdown: self.text.clone() }),
         }
@@ -80,9 +79,17 @@ pub enum Showing {
     Follower,
 }
 
+/// What a View last set from one of its outputs.
+#[derive(Debug, Default)]
+struct Output {
+    selected: Option<Selected>,
+    /// Later than any set before it.
+    at: u64,
+}
+
 #[derive(Debug, Default)]
 struct Followed {
-    selected: Option<Selected>,
+    outputs: BTreeMap<String, Output>,
     /// Where only one of the two fits, the follower is the one in front.
     entered: bool,
     /// The follower has something of its own to show with nothing selected.
@@ -91,45 +98,54 @@ struct Followed {
 
 impl Followed {
     fn enterable(&self) -> bool {
-        self.selected.is_some() || self.stands
+        self.stands || self.outputs.values().any(|output| output.selected.is_some())
     }
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Following {
     followed: BTreeMap<WorkspaceId, BTreeMap<String, Followed>>,
+    sets: u64,
     /// Kept past the workspace: an item is the same one wherever it shows.
     drafts: BTreeMap<String, String>,
 }
 
 impl Following {
     /// Returns whether it changed; the same selection again allocates nothing.
-    pub(crate) fn select(&mut self, workspace: WorkspaceId, slot: &str, selection: Option<&Selection<'_>>) -> bool {
-        let kept = self.followed.get_mut(&workspace).and_then(|slots| slots.get_mut(slot));
-        let same = match (kept.as_ref().and_then(|followed| followed.selected.as_ref()), selection) {
-            (Some(kept), Some(selection)) => kept.is(selection),
+    pub(crate) fn select(&mut self, workspace: WorkspaceId, slot: &str, output: &str, selection: Option<&Selection<'_>>) -> bool {
+        let same = match (self.selected(workspace, slot, output), selection) {
+            (Some((_, kept)), Some(selection)) => kept.is(selection),
             (None, None) => true,
             _ => false,
         };
         if same {
             return false;
         }
-        let followed = match kept {
-            Some(followed) => followed,
-            None => self.followed.entry(workspace).or_default().entry(slot.to_owned()).or_default(),
-        };
+        self.sets += 1;
+        let followed = self.followed.entry(workspace).or_default().entry(slot.to_owned()).or_default();
+        let set = followed.outputs.entry(output.to_owned()).or_default();
+        set.at = self.sets;
         match selection {
-            Some(selection) => followed.selected.get_or_insert_with(Selected::default).set(selection),
-            None => {
-                followed.selected = None;
-                followed.entered &= followed.stands;
-            }
+            Some(selection) => set.selected.get_or_insert_with(Selected::default).set(selection),
+            None => set.selected = None,
         }
+        followed.entered &= followed.enterable();
         true
     }
 
-    pub(crate) fn selected(&self, workspace: WorkspaceId, slot: &str) -> Option<&Selected> {
-        self.followed.get(&workspace)?.get(slot)?.selected.as_ref()
+    /// What `slot` last set from `output`, and when.
+    pub(crate) fn selected(&self, workspace: WorkspaceId, slot: &str, output: &str) -> Option<(u64, &Selected)> {
+        let set = self.set(workspace, slot, output)?;
+        Some((set.at, set.selected.as_ref()?))
+    }
+
+    /// When `slot` last set `output`, to something or to nothing.
+    pub(crate) fn set_at(&self, workspace: WorkspaceId, slot: &str, output: &str) -> Option<u64> {
+        self.set(workspace, slot, output).map(|set| set.at)
+    }
+
+    fn set(&self, workspace: WorkspaceId, slot: &str, output: &str) -> Option<&Output> {
+        self.followed.get(&workspace)?.get(slot)?.outputs.get(output)
     }
 
     /// Returns whether it changed; the same again allocates nothing.

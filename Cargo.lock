@@ -12336,6 +12336,7 @@ dependencies = [
  "binnacle-group",
  "binnacle-layout",
  "binnacle-memory",
+ "fleet-doors",
  "hegeltest 0.49.2",
  "rigging-alloc",
  "rigging-verbs",

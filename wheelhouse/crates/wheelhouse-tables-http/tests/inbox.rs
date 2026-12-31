@@ -13,7 +13,7 @@ use binnacle_described::{Row, Schema, Wire};
 use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::{json, Value as Json};
-use served::{crewed, hand, inbox_of, param, text, verb, verbs, verbs_params, Host};
+use served::{crewed, hand, inbox_link, inbox_of, param, text, verb, verbs, verbs_params, Host};
 use wheelhouse_tables::{inbox, Acting, Link};
 use wheelhouse_tables_http::{ServedLink, ServedProvider};
 
@@ -362,13 +362,12 @@ fn a_link_that_names_no_server_waits_for_who_is_reading() {
 #[hegel::test]
 fn an_inbox_is_the_readers_or_a_named_participants(tc: hegel::TestCase) {
     let name = tc.draw(hegel::generators::text());
-    let own = Link::subscribed(&inbox::link(""), &name).unwrap();
+    let own = Link::subscribed(&inbox::link(), &name).unwrap();
     let to = format!("to == {}", json!(name));
     assert_eq!((own.table.as_str(), own.wheres.as_slice()), ("inbox", [to.clone()].as_slice()));
     if !name.is_empty() {
-        let theirs = Link::subscribed(&inbox::link(&name), "person:other").unwrap();
+        let theirs = Link::subscribed(&inbox_link(&name), "person:other").unwrap();
         assert_eq!(theirs.wheres, [to]);
-        assert_eq!(theirs.list.unwrap().tabs.len(), own.list.unwrap().tabs.len());
     }
 }
 
@@ -471,7 +470,7 @@ fn no_message_is_offered_where_none_is_taken() {
     mine.insert("to".into(), text("fleet:f/ship:s/hand:ann"));
     let fake = crewed(letters_to_hands(vec![mine]), vec![hand("ann", Some("ship.hail"))]);
     let endpoint = Endpoint::Tcp(fake.url().unwrap());
-    let link = Link::subscribed(&inbox::link(""), "fleet:f/ship:s/hand:ann").unwrap();
+    let link = Link::subscribed(&inbox::link(), "fleet:f/ship:s/hand:ann").unwrap();
     let mut own = Host::open_link(&ServedLink { endpoint, link });
     own.until("the letter", |h| rows(h).len() == 1);
     assert!(own.table.message().is_none(), "one's own inbox is no one to write to");

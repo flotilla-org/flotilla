@@ -118,9 +118,14 @@ pub enum Content {
     /// `relative_to` shows now, so it follows the host as it rebinds or
     /// switches Facet (#706); pinning makes it a [`LocalRecipe::AgentDocument`].
     HostDocument { relative_to: String, key: String },
-    /// What the Slot `of`, of the same workspace, has selected
-    /// ([`following`](crate::following)).
-    Selection { of: String },
+    /// The item the workspace's variable `name` holds
+    /// ([`following`](crate::following)); of what it is about, the Facet
+    /// `prefer` names before what that opens on.
+    Variable {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefer: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

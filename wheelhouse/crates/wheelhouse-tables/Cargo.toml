@@ -11,6 +11,8 @@ binnacle-format.workspace = true
 binnacle-group.workspace = true
 binnacle-layout.workspace = true
 binnacle-memory.workspace = true
+# Which of a host's publications are front doors.
+fleet-doors.workspace = true
 rigging-verbs.workspace = true
 wheelhouse-core.workspace = true
 # A Binding's state, from Tender's change feed.
