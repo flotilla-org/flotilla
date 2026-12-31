@@ -10,7 +10,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_environment::environment::{
-    DeviceUse, EnvironmentProvider, EnvironmentProvisionError, PrepareOpts, ProvisionOpts, VesselError,
+    DeviceUse, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, PrepareOpts, ProvisionOpts, VesselError,
 };
 use flotilla_protocol::EnvironmentId;
 use flotilla_resources::{
@@ -191,15 +191,29 @@ impl Vessel {
         let spec = EnvironmentSpec { provider_address: None, host_direct: None, docker: None, cloud_sandbox: Some(self.cloud.clone()) };
         let prepared = self.provider.prepare(&spec, &opts).await?;
         let opts = ProvisionOpts { devices, device_use: DeviceUse::Look, ..Default::default() };
-        let handle = self.provider.provision(self.id.clone(), &prepared, opts).await?;
+        let handle = match self.provider.provision(self.id.clone(), &prepared, opts).await {
+            Ok(handle) => handle,
+            Err(error) => {
+                // One that was made and did not come up would hold the device, and be refused to
+                // the next look.
+                if let Ok(Some(left)) = self.provider.inspect(&self.id).await {
+                    self.remove(&left).await;
+                }
+                return Err(error);
+            }
+        };
         let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
         let agent = handle.agent();
         let output =
             in_time(program, async { agent.run_command(program, &arguments).await.map_err(|error: VesselError| error.to_string()) });
         let finding = finding_of(program, output.await);
+        self.remove(&handle).await;
+        Ok(finding)
+    }
+
+    async fn remove(&self, handle: &EnvironmentHandle) {
         if let Err(error) = handle.destroy().await {
             warn!(environment = %self.id, %error, "the vessel a device was looked at in is left; the next look removes it");
         }
-        Ok(finding)
     }
 }

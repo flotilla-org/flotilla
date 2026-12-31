@@ -295,3 +295,18 @@ async fn a_drydocks_device_goes_to_the_crew_that_holds_its_unit() {
     daemon.execute(CommandAction::ConvoyAbandon { namespace: None, name: names[1].clone(), reason: "done".into() }).await;
     wait_running(&daemon, &second).await;
 }
+
+// A look whose vessel ends as it is made says so and leaves none behind, which would hold the
+// device from every later look: the next finds what is there.
+#[tokio::test(start_paused = true)]
+async fn a_look_whose_vessel_ends_as_it_is_made_leaves_none_behind() {
+    let daemon = weaving_in_a_drydock("\"example/loom=0\"", DUMMY_DEVICE_PROBE, "").await;
+    daemon.vendor().exit_agents(Some("no such library"));
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    let reason = ruled_out(&daemon).await;
+    assert!(reason.contains("no such library"), "{reason}");
+    assert_eq!(daemon.counts().live_environments, 0);
+    daemon.vendor().exit_agents(None);
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    assert_eq!(ruled_out(&daemon).await, "");
+}
