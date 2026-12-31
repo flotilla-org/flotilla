@@ -870,6 +870,13 @@ impl MessagePrimitives {
         // it above.
         if matches!(state, MessageState::Pending | MessageState::Awaiting { .. }) {
             if let Some(convoy) = timed!(times.ended_seat, self.ended_seat(&spec.inbox))? {
+                if state == MessageState::Pending {
+                    if let Err(error) = self.tell_untaken(roles, &message).await {
+                        tracing::warn!(message_name = %name, %error, "who sent a message its convoy ended without taking up was not told; that is tried again");
+                        index.due.insert(name.to_owned());
+                        return Ok(());
+                    }
+                }
                 self.world().update(|world| world.authority.put(&Ref::new(convoy.as_str()), true));
                 if drop_message(inbox, name, DropReason::Withdrawn { by: convoy.clone(), authority: convoy }).await {
                     report.convoy_ended += 1;
@@ -950,7 +957,7 @@ impl MessagePrimitives {
 
     /// The launch address of the ended convoy whose seat `inbox` is, read from the replica; `None`
     /// when it names no seat, or a convoy holding the seat under that name is still open.
-    fn ended_seat(&self, inbox: &Address) -> Result<Option<Address>, String> {
+    pub(crate) fn ended_seat(&self, inbox: &Address) -> Result<Option<Address>, String> {
         // Most inboxes are no seat's.
         if convoy_records(inbox).is_empty() {
             return Ok(None);
