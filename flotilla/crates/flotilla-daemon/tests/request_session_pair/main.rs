@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     path::{Path, PathBuf},
@@ -2075,10 +2076,10 @@ impl CommandRunner for ArtifactContractRunner {
         let comments = self.comments.lock().expect("comments");
         Ok(serde_json::json!([comments.get(endpoint).into_iter().collect::<Vec<_>>()]).to_string())
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, input: Cow<'_, [u8]>) -> Result<String, String> {
         assert_eq!(cmd, "sh");
         let endpoint = args.iter().find(|arg| arg.starts_with("repos/")).expect("post endpoint");
-        let mut comment: serde_json::Value = serde_json::from_slice(input).expect("comment JSON");
+        let mut comment: serde_json::Value = serde_json::from_slice(&input).expect("comment JSON");
         comment["html_url"] = format!("https://github.com/{endpoint}#issuecomment-1").into();
         let mut comments = self.comments.lock().expect("comments");
         assert!(comments.insert(endpoint.to_string(), comment.clone()).is_none(), "duplicate ledger post");

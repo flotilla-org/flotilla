@@ -1016,7 +1016,9 @@ impl TableSource {
             Self::Resource { .. } => self.describe_stored(),
             Self::Decided { .. } => {
                 let source = self.clone();
-                tokio::task::spawn_blocking(move || source.describe_stored()).await.map_err(|error| Failure::from(error.to_string()))?
+                tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || source.describe_stored()))
+                    .await
+                    .map_err(|error| Failure::from(error.to_string()))?
             }
             Self::Derived { derived, name, .. } => {
                 Ok(Description::of(&derived.set, derived.set.tables[derived.table(name).expect("opened table")].clone()))
@@ -1097,7 +1099,7 @@ impl TableSource {
     pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
         let Self::Decided { service, name, .. } = self else { return Err(bad("no_machine", "resource kind has no declared machine")) };
         let (lookup, name) = (Arc::clone(service), name.clone());
-        let kind = tokio::task::spawn_blocking(move || decided::kind_of(&lookup, &name))
+        let kind = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || decided::kind_of(&lookup, &name)))
             .await
             .map_err(|error| Failure::from(error.to_string()))??
             .map(|set| (set.kind, set.code.to_string()))

@@ -9,6 +9,8 @@ pub mod host_environment;
 mod lazy_http;
 pub use lazy_http::LazyHttpClient;
 pub mod ssh_runner;
+/// How work moved to another thread or task keeps the operation it is part of.
+pub use flotilla_schema::reads::{carry, carry_task, inherit};
 pub use rigging_http_client::http_execute;
 pub use rigging_http_client::{HttpClient, ReqwestHttpClient, StreamingBody};
 pub use rigging_process::atomic_write;

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -927,7 +928,7 @@ impl GitCredentialPreflight {
                         ],
                         Path::new("/"),
                         &ChannelLabel::Default,
-                        material.as_bytes(),
+                        Cow::Borrowed(material.as_bytes()),
                     )
                     .await
                     .map(|_| ())
@@ -2679,7 +2680,7 @@ impl CredentialStore {
                             &["-c", "IFS= read -r token; GH_TOKEN=\"$token\" gh api user --silent"],
                             Path::new("/"),
                             &ChannelLabel::Default,
-                            material.as_bytes(),
+                            Cow::Borrowed(material.as_bytes()),
                         )
                         .await
                         .map_err(|error| format!("authentication preflight failed: {error}"))?;
@@ -2776,7 +2777,13 @@ impl CredentialStore {
                         sanitize_curl_config(&url)
                     );
                     runner
-                        .run_with_input("curl", &["--config", "-"], Path::new("/"), &ChannelLabel::Default, curl_config.as_bytes())
+                        .run_with_input(
+                            "curl",
+                            &["--config", "-"],
+                            Path::new("/"),
+                            &ChannelLabel::Default,
+                            Cow::Owned(curl_config.into_bytes()),
+                        )
                         .await
                         .map_err(|error| format!("authentication preflight failed: {error}"))?;
                 }
@@ -2859,7 +2866,7 @@ impl CredentialStore {
                             &["-c", "CODEX_HOME=\"$1\" codex login --with-api-key", "flotilla-codex-login", &codex_home],
                             Path::new("/"),
                             &ChannelLabel::Default,
-                            material.as_bytes(),
+                            Cow::Borrowed(material.as_bytes()),
                         )
                         .await
                         .map_err(|error| format!("login transformation failed: {error}"))?;
@@ -3227,7 +3234,7 @@ async fn api_key_preflight(runner: &dyn CommandRunner, url: &str, headers: &[(&s
     }
     config.push_str(&format!("url = \"{}\"\n", sanitize_curl_config(url)));
     runner
-        .run_with_input("curl", &["--config", "-"], Path::new("/"), &ChannelLabel::Default, config.as_bytes())
+        .run_with_input("curl", &["--config", "-"], Path::new("/"), &ChannelLabel::Default, Cow::Owned(config.into_bytes()))
         .await
         .map(|_| ())
         .map_err(|error| format!("authentication preflight failed: {error}"))
@@ -4395,12 +4402,12 @@ mod tests {
             args: &[&str],
             _cwd: &Path,
             _label: &ChannelLabel,
-            input: &[u8],
+            input: Cow<'_, [u8]>,
         ) -> Result<String, String> {
             self.calls.lock().expect("calls lock").push((
                 cmd.to_string(),
                 args.iter().map(|arg| (*arg).to_string()).collect(),
-                input.to_vec(),
+                input.into_owned(),
             ));
             if cmd == "docker" && args.contains(&"login") {
                 if let Some(gate) = &self.registry_login_gate {
@@ -4507,7 +4514,7 @@ mod tests {
             _args: &[&str],
             _cwd: &Path,
             _label: &ChannelLabel,
-            _input: &[u8],
+            _input: Cow<'_, [u8]>,
         ) -> Result<String, String> {
             Err("unexpected command".to_string())
         }
@@ -5673,7 +5680,7 @@ interactions:
                 args: &[&str],
                 cwd: &Path,
                 label: &ChannelLabel,
-                input: &[u8],
+                input: Cow<'_, [u8]>,
             ) -> Result<String, String> {
                 self.inner.run_with_input(cmd, args, cwd, label, input).await
             }

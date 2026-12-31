@@ -83,7 +83,7 @@ impl CacheDirectory {
         let path = Arc::clone(&self.path);
         // Thousands of files may go at once: not on a thread that serves requests.
         match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => Some(runtime.spawn_blocking(move || sweep(&path))),
+            Ok(runtime) => Some(runtime.spawn_blocking(flotilla_provider_runtime::carry(move || sweep(&path)))),
             Err(_) => {
                 sweep(&path);
                 None

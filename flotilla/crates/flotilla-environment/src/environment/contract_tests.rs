@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     path::Path,
     sync::{
@@ -112,10 +113,10 @@ impl CommandRunner for DockerEngine {
             _ => panic!("unexpected Docker invocation: {args:?}"),
         }
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, input: Cow<'_, [u8]>) -> Result<String, String> {
         assert_eq!(cmd, "docker");
         assert_eq!(args, ["build", "--platform", "linux/amd64", "--quiet", "--network=none", "-"]);
-        let dockerfile = std::str::from_utf8(input).unwrap();
+        let dockerfile = std::str::from_utf8(&input).unwrap();
         assert!(dockerfile.contains("COPY --from=tools /opt/drydock /opt/drydock"));
         self.tags.resolve_build(dockerfile)?;
         Ok(DIGEST.into())

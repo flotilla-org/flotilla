@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 use crate::runtime::credentials::RuntimeWorkCredentialReconciler;
 use crate::testkits::engine::{admit_convoy, engine};
@@ -455,7 +457,14 @@ impl CommandRunner for StuckRunner {
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         Ok(CommandOutput { stdout: self.run(cmd, args, cwd, label).await?, stderr: String::new(), exit_code: Some(0) })
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, _input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        _input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         self.run(cmd, args, cwd, label).await
     }
     async fn exists(&self, _cmd: &str, _args: &[&str]) -> bool {

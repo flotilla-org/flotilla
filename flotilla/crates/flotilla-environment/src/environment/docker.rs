@@ -3,7 +3,7 @@
 //! Shells out to the `docker` CLI via `CommandRunner`, consistent with how every
 //! other provider interacts with external tools.
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 #[cfg(unix)]
 use super::agent::{
@@ -1485,7 +1485,7 @@ impl DockerEnvironmentProvider {
                     &["build", "--platform", "linux/amd64", "--quiet", "--network=none", "-"],
                     Path::new("/"),
                     &ChannelLabel::Default,
-                    dockerfile.as_bytes(),
+                    Cow::Owned(dockerfile.into_bytes()),
                 )
                 .await?;
             let digest = output.lines().last().unwrap_or("").trim();
@@ -1819,10 +1819,17 @@ mod agent_contract_tests {
                 _ => panic!("unexpected Docker command: {args:?}"),
             }
         }
-        async fn run_with_input(&self, program: &str, args: &[&str], _: &Path, _: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+        async fn run_with_input(
+            &self,
+            program: &str,
+            args: &[&str],
+            _: &Path,
+            _: &ChannelLabel,
+            input: Cow<'_, [u8]>,
+        ) -> Result<String, String> {
             assert_eq!(program, "docker");
             assert_eq!(args, ["build", "--platform", "linux/amd64", "--quiet", "--network=none", "-"]);
-            let file = std::str::from_utf8(input).unwrap();
+            let file = std::str::from_utf8(&input).unwrap();
             assert!(file.starts_with("FROM "));
             assert!(file.contains("@sha256:"));
             assert!(file.ends_with(&format!("FROM --platform=linux/amd64 {TAGGED_BASE}\nCOPY --from=tools /opt/drydock /opt/drydock\n")));

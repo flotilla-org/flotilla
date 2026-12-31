@@ -35,6 +35,9 @@ pub const BYTE_STREAM: &str = "drydock-forward";
 // drain or are dropped.
 const STREAM_WINDOW: u32 = 16 << 20;
 const CONNECTION_WINDOW: u32 = 32 << 20;
+/// How much of one request's body a client holds that its socket has not taken; hyper's default is
+/// 1 MiB. The socket takes more as soon as it has room, so it need not hold a round trip's worth.
+const SEND_BUFFER: usize = 256 << 10;
 
 /// An HTTP/2 client on `stream`. Both ends send keepalive pings every 15
 /// seconds with a 30-second acknowledgement deadline, idle links included.
@@ -48,6 +51,7 @@ where
     let (sender, connection) = http2::Builder::new(TokioExecutor::new())
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(CONNECTION_WINDOW)
+        .max_send_buf_size(SEND_BUFFER)
         .timer(TokioTimer::new())
         .keep_alive_interval(Duration::from_secs(15))
         .keep_alive_timeout(Duration::from_secs(30))

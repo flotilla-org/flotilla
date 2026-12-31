@@ -34,6 +34,7 @@
 //! from them.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -1726,8 +1727,19 @@ impl CommandRunner for DummyCommandRunner {
         Ok(self.execute(cmd, args))
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, _input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        _input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         self.run(cmd, args, cwd, label).await
+    }
+
+    async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, _source: &Path) -> Result<(), String> {
+        self.run(cmd, args, cwd, &ChannelLabel::Default).await.map(drop)
     }
 
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {

@@ -60,7 +60,7 @@ pub(super) fn body(
 pub(super) async fn query_record(service: Arc<Service>, kind: &str, name: &str, now: Timestamp) -> Result<Vec<u8>, String> {
     let kind = KindCode(Code::parse(kind).map_err(|e| e.to_string())?);
     let name = name.to_owned();
-    tokio::task::spawn_blocking(move || service.query(kind, &name, now)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(carry(move || service.query(kind, &name, now))).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
 /// Why a request at a front door failed, and how long the home asked to be left before the next.
@@ -147,12 +147,12 @@ pub async fn read_record(
     now: impl Fn() -> Timestamp,
 ) -> Result<stream::ReadResult, String> {
     let lookup = identity.clone();
-    let local = tokio::task::spawn_blocking(move || {
+    let local = tokio::task::spawn_blocking(carry(move || {
         service.with_reader(|store| {
             let mut read = store.read()?;
             read.resolve(lookup.kind, &lookup.name, &lookup.home)?.map(|id| read.load_snapshot(id)).transpose().map(Option::flatten)
         })
-    })
+    }))
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;

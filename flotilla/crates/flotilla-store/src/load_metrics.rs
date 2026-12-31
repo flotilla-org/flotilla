@@ -22,7 +22,7 @@ use std::{
 };
 
 pub use flotilla_schema::reads::{
-    attributed, caller, callers, carry, counts_since, inherit, inherit_or, measure, measure_now, operation, within, Attributed,
+    attributed, caller, callers, carry, carry_task, counts_since, inherit, inherit_or, measure, measure_now, operation, within, Attributed,
     CallerReads, KindReadCounts, ReadCounts,
 };
 use serde::Serialize;

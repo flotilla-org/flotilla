@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -253,10 +254,23 @@ impl CommandRunner for DockerEnvironmentRunner {
         Ok(output)
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         let docker_args = self.docker_exec_args(cmd, args, cwd, true);
         let arg_refs = docker_args.iter().map(String::as_str).collect::<Vec<_>>();
         self.inner.run_with_input("docker", &arg_refs, Path::new("/"), label, input).await
+    }
+
+    async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, source: &Path) -> Result<(), String> {
+        let docker_args = self.docker_exec_args(cmd, args, cwd, true);
+        let arg_refs = docker_args.iter().map(String::as_str).collect::<Vec<_>>();
+        self.inner.run_from_file("docker", &arg_refs, Path::new("/"), source).await
     }
 
     async fn exists(&self, cmd: &str, _args: &[&str]) -> bool {
@@ -297,13 +311,19 @@ impl CommandRunner for DockerEnvironmentRunner {
     async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
         let script = atomic_write_script(path, &Uuid::new_v4().to_string(), None)?;
         let args = ["exec", "-i", &self.container_name, "sh", "-c", script.as_str()];
-        self.inner.run_with_input("docker", &args, Path::new("/"), &ChannelLabel::Default, content.as_bytes()).await.map(|_| ())
+        self.inner
+            .run_with_input("docker", &args, Path::new("/"), &ChannelLabel::Default, Cow::Borrowed(content.as_bytes()))
+            .await
+            .map(|_| ())
     }
 
     async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
         let script = atomic_write_script(path, &Uuid::new_v4().to_string(), Some(mode))?;
         let args = ["exec", "-i", &self.container_name, "sh", "-c", script.as_str()];
-        self.inner.run_with_input("docker", &args, Path::new("/"), &ChannelLabel::Default, content.as_bytes()).await.map(|_| ())
+        self.inner
+            .run_with_input("docker", &args, Path::new("/"), &ChannelLabel::Default, Cow::Borrowed(content.as_bytes()))
+            .await
+            .map(|_| ())
     }
 
     async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {

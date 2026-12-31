@@ -126,7 +126,7 @@ impl ImageFetches {
         }
         let auth = auth.await.map_err(unknown)?;
         let (images, reference) = (Arc::clone(&self.images), image.to_owned());
-        let fetch = tokio::spawn(async move { images.pull(&reference, auth.as_ref()).await });
+        let fetch = tokio::spawn(flotilla_schema::reads::inherit(async move { images.pull(&reference, auth.as_ref()).await }));
         self.fetching.lock().unwrap_or_else(PoisonError::into_inner).insert(image.to_owned(), AbortOnDropHandle::new(fetch));
         Err(awaited())
     }

@@ -14,6 +14,7 @@ use flotilla_protocol::ResourceCursor;
 use flotilla_protocol::ResourceRecordType;
 use flotilla_resources::Clock;
 use flotilla_resources::ResourceError;
+use flotilla_store::load_metrics::{carry, inherit};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -70,7 +71,7 @@ impl ProjectionsActions<'_> {
             let reads = self.resource_reads.clone();
             let event_sink = self.event_sink.clone();
             let active_ref = Arc::clone(self.active_commands);
-            tokio::spawn(async move {
+            tokio::spawn(inherit(async move {
                 let result = run_resource_watch_command(
                     ResourceWatchCommandContext::builder()
                         .reads(reads)
@@ -96,7 +97,7 @@ impl ProjectionsActions<'_> {
                     result,
                     ran_at: None,
                 });
-            });
+            }));
             return Ok(id);
         }
         Err("ResourceWatch action selected the wrong handler".to_string())
@@ -165,10 +166,9 @@ impl ProjectionsActions<'_> {
                 let generations = self.config.load_daemon_config()?.logging.generations;
                 let state_dir = self.config.state_dir().as_path().to_path_buf();
                 let query = query.clone();
+                let read = carry(move || flotilla_config::log_file::read_daemon_logs(&state_dir, generations, &query));
                 let read_result =
-                    tokio::task::spawn_blocking(move || flotilla_config::log_file::read_daemon_logs(&state_dir, generations, &query))
-                        .await
-                        .map_err(|error| format!("daemon log reader task failed: {error}"))?;
+                    tokio::task::spawn_blocking(read).await.map_err(|error| format!("daemon log reader task failed: {error}"))?;
                 match read_result {
                     Ok(lines) => Ok(CommandValue::DaemonLogs { lines }),
                     Err(message) => Ok(CommandValue::Error { message }),

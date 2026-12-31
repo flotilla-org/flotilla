@@ -103,7 +103,7 @@ impl SkillTree {
                     SkillTreeError::permanent(format!("frozen skills need the generation's skill supply ({FLOTILLA_SKILLS_DIR_ENV})"))
                 })?
                 .to_path_buf();
-            let inspection = tokio::task::spawn_blocking(move || inspect_skill_sources(&supply))
+            let inspection = tokio::task::spawn_blocking(flotilla_store::load_metrics::carry(move || inspect_skill_sources(&supply)))
                 .await
                 .map_err(|error| SkillTreeError::transient(format!("inspect skill supply task: {error}")))?
                 .map_err(SkillTreeError::permanent)?;
@@ -356,7 +356,7 @@ pub async fn validate_frozen_vessel_skills(
     credential_tokens: &BTreeMap<String, PathBuf>,
 ) -> Result<Vec<String>, String> {
     let supply_path = supply.to_path_buf();
-    let inspection = tokio::task::spawn_blocking(move || inspect_skill_sources(&supply_path))
+    let inspection = tokio::task::spawn_blocking(flotilla_store::load_metrics::carry(move || inspect_skill_sources(&supply_path)))
         .await
         .map_err(|error| format!("inspect skill supply task: {error}"))??;
     let mut revisions = BTreeMap::<&str, BTreeMap<&str, &str>>::new();

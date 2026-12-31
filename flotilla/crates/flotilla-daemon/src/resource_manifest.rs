@@ -589,7 +589,7 @@ impl ResourceManifestReconciler {
         }
         if let Some(revision) = &self.fixed_revision {
             let root = self.root.clone();
-            let files = tokio::task::spawn_blocking(move || load_manifest_files(&root))
+            let files = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || load_manifest_files(&root)))
                 .await
                 .map_err(|error| format!("manifest file loading task failed: {error}"))??;
             return Ok((revision.clone(), files));
@@ -1002,9 +1002,11 @@ impl ResourceManifestReconciler {
         let task_identity = identity.clone();
         let existing = existing.clone();
         let default_namespace = self.default_namespace.clone();
-        tokio::task::spawn_blocking(move || Self::adopt_live_spec_blocking(&path, &source, &task_identity, &existing, &default_namespace))
-            .await
-            .map_err(|error| format!("{identity}: manifest adoption task failed: {error}"))?
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            Self::adopt_live_spec_blocking(&path, &source, &task_identity, &existing, &default_namespace)
+        }))
+        .await
+        .map_err(|error| format!("{identity}: manifest adoption task failed: {error}"))?
     }
 
     fn adopt_live_spec_blocking(
