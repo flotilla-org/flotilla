@@ -2,6 +2,7 @@
 //! done crosses as plain objects.
 use std::time::Duration;
 
+use binnacle_described::address_kind;
 use binnacle_format::Timestamp;
 use binnacle_surface::{Call, Socket};
 use binnacle_wasm::{WebDescribed, WebGrid};
@@ -13,6 +14,7 @@ use wheelhouse_tables::{has_crew, Subject};
 use crate::conversation::{ConversationView, Follow};
 use crate::fleet::{Fleet, Leads, Standing, NAMESPACE};
 use crate::inbox::InboxView;
+use crate::message::MessageView;
 use crate::{error, Core};
 
 /// What the page does next to carry the bytes.
@@ -43,6 +45,14 @@ pub enum Carry {
     },
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Tsify)]
+#[serde(rename_all = "kebab-case")]
+pub enum Opens {
+    Message,
+    Conversation,
+    Row,
+}
+
 /// What a table is read within.
 #[derive(Debug, Clone, Serialize, Tsify)]
 pub struct Within {
@@ -60,6 +70,10 @@ pub struct Page {
 
 fn at(ms: f64) -> Duration {
     Duration::from_millis(ms.max(0.0) as u64)
+}
+
+fn timestamp(ms: f64) -> Timestamp {
+    Timestamp::from_unix_nanos(ms as i128 * 1_000_000)
 }
 
 /// Fit for naming runs and spreading waits, not for secrets.
@@ -147,8 +161,7 @@ impl Page {
     /// The inbox at `date` (ms since the epoch), where it reads otherwise
     /// than it did.
     pub fn inbox(&mut self, now: f64, date: f64) -> Result<Option<Ts<InboxView>>, JsError> {
-        let date = Timestamp::from_unix_nanos(date as i128 * 1_000_000);
-        Ok(self.fleet.inbox(at(now), date).map(|view| view.into_ts()).transpose()?)
+        Ok(self.fleet.inbox(at(now), timestamp(date)).map(|view| view.into_ts()).transpose()?)
     }
 
     #[wasm_bindgen(js_name = inboxTab)]
@@ -158,18 +171,22 @@ impl Page {
         }
     }
 
-    #[wasm_bindgen(js_name = inboxChoose)]
-    pub fn inbox_choose(&mut self, key: &str) {
-        if let Some(inbox) = self.fleet.inbox_mut() {
-            inbox.choose(key);
-        }
+    /// The page shows the message at `address`, with the conversation it
+    /// belongs to.
+    pub fn read(&mut self, address: &str, now: f64) {
+        self.fleet.read(address, at(now));
     }
 
-    /// Runs an act of the item chosen, with a text for each of its fields:
+    /// The message shown at `date` (ms since the epoch), where it reads
+    /// otherwise than it did. `conversation` then has whose it is.
+    pub fn message(&mut self, now: f64, date: f64) -> Result<Option<Ts<MessageView>>, JsError> {
+        Ok(self.fleet.message(at(now), timestamp(date)).map(|view| view.into_ts()).transpose()?)
+    }
+
+    /// Runs an act of the message shown, with a text for each of its fields:
     /// why it can't be sent as it is, or `undefined` once it is on its way.
-    #[wasm_bindgen(js_name = inboxRun)]
-    pub fn inbox_run(&mut self, act: usize, given: Vec<String>) -> Option<String> {
-        self.fleet.inbox_mut()?.run(act, &given).err()
+    pub fn act(&mut self, act: usize, given: Vec<String>) -> Option<String> {
+        self.fleet.act(act, &given).err()
     }
 
     /// The page shows the subject at `address`, or none: the sidebar has it as
@@ -178,15 +195,20 @@ impl Page {
         self.fleet.show(address.as_deref());
     }
 
-    /// Whether the subject at `address` opens as its crew's conversation.
-    pub fn converses(&self, address: &str) -> bool {
-        has_crew(address)
+    /// What the subject at `address` opens as.
+    pub fn opens(&self, address: &str) -> Result<Ts<Opens>, JsError> {
+        let opens = match address_kind(address) {
+            Some("message") => Opens::Message,
+            _ if has_crew(address) => Opens::Conversation,
+            _ => Opens::Row,
+        };
+        Ok(opens.into_ts()?)
     }
 
     /// The page shows the conversation of the convoy or session at `address`,
     /// or none.
-    pub fn converse(&mut self, address: Option<String>) {
-        self.fleet.converse(address.as_deref());
+    pub fn converse(&mut self, address: Option<String>, now: f64) {
+        self.fleet.converse(address.as_deref(), at(now));
     }
 
     /// The conversation shown, where it reads otherwise than it did.
