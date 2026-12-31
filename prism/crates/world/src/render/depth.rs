@@ -321,14 +321,12 @@ mod tests {
             trace: false,
             options: RendererOptions {
                 depth: Policy::Primary,
-                partial_indices: true,
                 cel,
                 ..Default::default()
             },
         }
         .build(d, format);
         let other = Renderer::new(d, format);
-        assert!(renderer.partial_indices && !other.partial_indices);
         assert_eq!(other.depth, Policy::Forward);
         assert_eq!(renderer.depth, Policy::Primary);
         drop(other);

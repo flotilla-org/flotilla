@@ -7,8 +7,7 @@ use std::ops::Range;
 use wgpu::RenderPass;
 
 pub(super) struct Selection {
-    gap: u32,
-    shared: Option<Bounds>,
+    shared: Bounds,
     rest: Vec<Bounds>,
     posed: Vec<Bounds>,
     runs: Vec<(Option<u32>, u32)>,
@@ -46,22 +45,11 @@ impl Selection {
             }
         }
         Self {
-            gap: 1024,
-            shared: None,
+            shared: Self::empty(),
             posed: rest.clone(),
             rest,
             runs,
         }
-    }
-
-    pub(super) fn coalesce(mut self) -> Self {
-        self.gap = 8192;
-        self
-    }
-
-    pub(super) fn shared(mut self) -> Self {
-        self.shared = Some(Self::empty());
-        self.coalesce()
     }
 
     fn empty() -> Bounds {
@@ -71,10 +59,8 @@ impl Selection {
         }
     }
 
-    pub(super) fn prepare(&mut self, poses: &[JointPose]) -> Option<Bounds> {
-        if let Some(b) = &mut self.shared {
-            *b = Self::empty();
-        }
+    pub(super) fn prepare(&mut self, poses: &[JointPose]) -> Bounds {
+        self.shared = Self::empty();
         assert_eq!(self.rest.len(), poses.len());
         for ((out, b), pose) in self.posed.iter_mut().zip(&self.rest).zip(poses) {
             if !b.lo.is_finite() {
@@ -86,10 +72,8 @@ impl Selection {
                 + (center.abs() + Vec3::ONE) * 0.0001;
             out.lo = center - radius;
             out.hi = center + radius;
-            if let Some(b) = &mut self.shared {
-                b.lo = b.lo.min(out.lo);
-                b.hi = b.hi.max(out.hi);
-            }
+            self.shared.lo = self.shared.lo.min(out.lo);
+            self.shared.hi = self.shared.hi.max(out.hi);
         }
         self.shared
     }
@@ -97,7 +81,7 @@ impl Selection {
     // A fully contained pose needs no per-run tests, even when joints repeat.
     // Keep the ordinary conservative culler for all intersecting boxes.
     fn contained(&self, offset: Vec3, clip: Mat4) -> bool {
-        let Some(b) = self.shared else { return false };
+        let b = self.shared;
         let lo = b.lo + offset;
         let hi = b.hi + offset;
         let center = ((lo + hi) * 0.5).extend(1.);
@@ -129,7 +113,7 @@ impl Selection {
             if visible {
                 if first == end {
                     first = next;
-                } else if next - end >= self.gap {
+                } else if next - end >= 8192 {
                     // Let the hardware clip small gaps rather than splitting a draw.
                     emit(first..end);
                     drawn += end - first;
@@ -190,7 +174,7 @@ mod tests {
                     color: [0.; 4],
                 });
             }
-            for _ in 0..350 {
+            for _ in 0..3000 {
                 mesh.indices.extend(i * 3..i * 3 + 3);
             }
         }
@@ -206,24 +190,24 @@ mod tests {
             (count, actual)
         };
         a.prepare(&[pose(0.), pose(3.)]);
-        assert_eq!(ranges(&a, Vec3::ZERO), (2100, vec![0..1050, 2100..3150]));
+        assert_eq!(ranges(&a, Vec3::ZERO), (18000, vec![0..9000, 18000..27000]));
         assert_eq!(
             ranges(&a, Vec3::X * -3.),
-            (1050, std::iter::once(1050..2100).collect())
+            (9000, std::iter::once(9000..18000).collect())
         );
         assert_eq!(ranges(&a, Vec3::Z), (0, vec![]));
         a.prepare(&[pose(0.), pose(1.25)]);
         assert_eq!(
             ranges(&a, Vec3::ZERO),
-            (3150, std::iter::once(0..3150).collect())
+            (27000, std::iter::once(0..27000).collect())
         );
     }
 
     #[test]
     fn shared_bounds_match_coalesced_through_motion_and_camera_cuts() {
         let mesh = mesh();
-        let mut baseline = Selection::new(&mesh).coalesce();
-        let mut shared = Selection::new(&mesh).shared();
+        let mut baseline = Selection::new(&mesh);
+        let mut shared = Selection::new(&mesh);
         let ranges = |selection: &Selection, offset, lens| {
             let mut submitted = Vec::new();
             selection.select(offset, lens, |r| submitted.push(r));
@@ -233,7 +217,9 @@ mod tests {
             let x = tick as f32 * 0.1;
             let poses = [pose(x), pose(-x)];
             baseline.prepare(&poses);
-            let b = shared.prepare(&poses).unwrap();
+            // Force the per-run reference even when the whole object fits.
+            baseline.shared = Selection::empty();
+            let b = shared.prepare(&poses);
             assert!(b.lo.x <= -x.abs() - 0.25 && b.hi.x >= x.abs() + 0.25);
             assert_eq!(shared.contained(Vec3::ZERO, Mat4::IDENTITY), x.abs() < 0.75);
             for shift in [-3., 0., 3.] {

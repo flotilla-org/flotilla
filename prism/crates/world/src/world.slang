@@ -76,10 +76,37 @@ void place(inout float4 point, inout float4 normal) {
     float nz = normal.z / (1.-k*x);
     normal.xz = float2(c*normal.x+s*nz, c*nz-s*normal.x);
 }
+// Sample the same travelling gust after placement in every view, including
+// reflected silhouettes and sun casters. No accumulated state on seek.
+void placeSurface(inout float4 point, inout float4 normal, float flex) {
+    place(point,normal);
+    if(point.w==MatFoliage && flex>0.) {
+        // A slow front loads the crown. Shorter crosswinds turn the
+        // tips at a different rate, with a lag proportional to compliance.
+        float t=frame.motion.x-min(2.6*flex,.18);
+        float3 p=point.xyz;
+        float front=sin(dot(p,float3(.96,.19,.59))-1.37*t);
+        float crosswind=sin(dot(p,float3(-1.43,.91,1.82))-2.81*t);
+        float gust=sin(dot(p,float3(1.23,-.37,-1.94))-3.79*t);
+        float flutter=sin(dot(p,float3(-3.31,4.51,2.27))-6.73*t);
+        float load=.49*front+.36*gust+.15*crosswind;
+        // Orthonormal horizontal axes. Keep radial travel inside flex
+        // even if the two components peak together.
+        float2 bend=float2(.86,.51)*(.85*load)
+                   +float2(-.51,.86)*(.33*crosswind+.18*flutter);
+        point.xz+=flex*bend;
+        point.y+=flex*(.27*flutter-.22*dot(bend,bend));
+        // Twist the lighting normal with the shoot. Root vertices, hard
+        // surfaces and the packed roughness are left untouched.
+        float2 turn=bend*min(flex*2.6,.13);
+        normal.xyz=normalize(normal.xyz+float3(turn.x*normal.y,
+                             -dot(turn,normal.xz),turn.y*normal.y));
+    }
+}
 [shader("vertex")]
 float4 sunlight(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,float4 paint:TEXCOORD2,Placement pose):SV_Position {
     posePart(point,normal,pose);
-    place(point,normal);
+    placeSurface(point,normal,paint.w);
     if(water(point.w)) return float4(0,0,-1,1);
     return frame.light.apply(float4(point.xyz,1.));
 }
@@ -121,7 +148,7 @@ Surface projectWorld(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,float4 paint
             if(panel.w>0.) paint=float4(panel.rgb,rgb==0x5207ffu ? -2. : -1.);
         }
     }
-    place(point,normal);
+    placeSurface(point,normal,paint.w);
     s.clip=frame.camera.apply(float4(point.xyz,1.));
     s.point=point;
     s.normal=normal;
@@ -544,7 +571,12 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.
     let pigment=custom ? frame.detail[lane].xy : float2(0.,1.);
     let metal=abs(tag-MatMetal)<.5 ? .82 : (enamel ? layers.y : .0);
     let drop=abs(s.point.w-MatDroplet)<.5;
-    let ambient=(.61+.39*shadow)*lerp(frame.groundLight.rgb,frame.skyLight.rgb,saturate(n.y*.69+.31));
+    // Cosine-weighted sky visibility for a two-colour hemisphere.
+    // Diffusing surfaces retain ground bounce through the terminator.
+    let leaf=abs(tag-MatFoliage)<.5;
+    let soft=abs(tag-MatSoftDiffuse)<.5 || leaf;
+    let skyWeight=soft ? .5+.5*n.y : saturate(n.y*.69+.31);
+    let ambient=(.61+.39*shadow)*lerp(frame.groundLight.rgb,frame.skyLight.rgb,skyWeight);
     let nl=saturate(dot(n,l));
     let nv=saturate(dot(n,v));
     let h=normalize(v+l);
@@ -593,12 +625,27 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.
     // On the alpine floor paint.w carries signed focused light from the
     // surface field. Keep ambient light, shadowing and reflections separate.
     let floorLight=frame.lighting.sky==ALPINE_SKY && abs(tag-MatSoil)<.5;
-    float3 color=diffuse*ambient*(access+.52*s.transfer.rgb)+paint*(custom || floorLight ? 0. : s.paint.w);
+    float3 color=diffuse*ambient*(access+.52*s.transfer.rgb)+paint*(custom || floorLight || leaf ? 0. : s.paint.w);
     let beam=floorLight ? clamp(1.+4.*s.paint.w,.15,4.) : 1.;
+    // Unit-integral wrapped cosine relative to Lambert. The specular
+    // lobe stays at the geometric horizon and shadows still occlude both.
     color+=frame.directLight.rgb*shadow*nl*beam*((1.-f)*diffuse+f*min(spec,80.));
+    if(soft) {
+        let wrap=.35;
+        let incidence=max(0.,dot(n,l)+wrap)/((1.+wrap)*(1.+wrap));
+        color+=frame.directLight.rgb*shadow*(incidence-nl)*(1.-f)*diffuse;
+    }
+    if(leaf) {
+        // A crown contains many small leaves facing the opposite hemisphere.
+        // Tint their transmitted light with the pigment and keep occlusion.
+        let through=paint*float3(.32,.41,.16);
+        color+=through*(.34*access*frame.skyLight.rgb*(1.-skyWeight)
+            +shadow*frame.directLight.rgb*saturate(-dot(n,l)));
+    }
     let r=reflect(-v,n);
-    let env=environment(r,rough,pixelHeight)+frame.rimLight.rgb*pow(saturate(dot(r,normalize(float3(1.,.5,-.2)))),10.);
-    color+=access*lerp(env,bounce.rgb,bounce.a)*reflectedRay(material,nv)*(1.-.88*rough);
+    let rimDirection=normalize(float3(1.,.5,-.2));
+    let env=environment(r,rough,pixelHeight)+frame.rimLight.rgb*pow(saturate(dot(r,rimDirection)),10.);
+    color+=access*lerp(env,bounce.rgb,bounce.a)*reflectedRay(material,nv)*(1.-.88*rough)*(leaf ? .12 : 1.);
 #ifndef PRISM_BASE_MATERIALS
     // Clear lacquer over metallic base coat. The track's horizon and two
     // long luminous strips reflect continuously across curved panels.
@@ -618,6 +665,17 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.
         color+=localLighting(p,n,r,diffuse,.04,max(.04,rough*.23),true);
     }
 #endif // base materials
+    if(abs(tag-MatPolished)<.5) {
+        // A clear top layer resolves the same broad rim as a narrow strip.
+        // Directions are in world space so each view gets its own reflection.
+        let across=normalize(cross(rimDirection,float3(0.,1.,0.)));
+        let up=cross(across,rimDirection);
+        let extent=float2(dot(r,across),dot(r,up));
+        let q=extent/(float2(.098,.061)+rough*rough*.31);
+        let strip=saturate(dot(r,rimDirection))*exp(-dot(q,q));
+        let radiance=frame.skyLight.rgb+.25*frame.rimLight.rgb;
+        color+=access*strip*radiance*(1.-rough);
+    }
     if(drop) color=.38*color+float3(.4,1.5,1.9)*(.08+pow(1.-nv,3.));
     return color;
 }
@@ -778,7 +836,7 @@ float4 shadeWater(Surface s,bool ford) {
     // normal, independent of screen-space derivatives of the ripple phase.
     float3 specularNormal=n;
     float rayVariance=0.;
-    if(frame.detail[0].z>0. && !sea && !tyreWake && s.point.w<=1.125) {
+    if((frame.detail[0].z>0. || frame.waterPlane.w>0.) && !sea && !tyreWake && s.point.w<=1.125) {
         // Gaussian with the pixel box's second moment (1/12 per axis).
         let dx=ddx(ripplePhase);
         let dy=ddy(ripplePhase);
@@ -793,14 +851,33 @@ float4 shadeWater(Surface s,bool ford) {
     let uv=project(float3(p.x,waterline(),p.z));
     let bend=frame.camera.apply(float4(specularNormal.x,0.,specularNormal.z,0.));
     float2 mirrorUV=uv+bend.xy*float2(.028,-.028);
-    if(tyreWake || sea || ford) {
+    let reach=frame.waterPlane.w;
+    if(tyreWake || sea || ford || reach>0.) {
         // Approximate a short ray near the hull or tyre in the reflected camera.
         // With a flat surface at zero this projects to the original pixel.
-        let target=p+r*.52;
+        // At grazing angles a long ray amplifies fine normal changes
+        // into bright horizontal streaks. Retain a short contact probe.
+        let disturbed=smoothstep(.06,.35,length(s.normal.xz)+s.normal.w);
+        let span=lerp(.25+.38*saturate(v.y),1.,disturbed);
+        let distance=reach>0. ? reach*span : .52;
+        let target=p+r*distance;
         mirrorUV=project(float3(target.x,2.*waterline()-target.y,target.z));
     }
     float4 reflected=image.SampleLevel(linearClamp,mirrorUV,0.);
-    if(tyreWake || sea || ford) reflected*=screenCoverage(mirrorUV);
+    if(tyreWake || sea || ford || reach>0.) reflected*=screenCoverage(mirrorUV);
+    // Integrate along the major axis of the reflected pixel footprint.
+    // Limit the filter near silhouettes and preserve premultiplied coverage.
+    if(reach>0.) {
+        let dx=ddx(mirrorUV);
+        let dy=ddy(mirrorUV);
+        let major=dot(dx,dx)>dot(dy,dy) ? dx : dy;
+        let tap=major*min(.35,.005/max(1.e-6,length(major)));
+        let lo=mirrorUV-tap;
+        let hi=mirrorUV+tap;
+        let pair=image.SampleLevel(linearClamp,lo,0.)*screenCoverage(lo)
+            +image.SampleLevel(linearClamp,hi,0.)*screenCoverage(hi);
+        reflected=.4*reflected+.3*pair;
+    }
     // Tiny changes in the reflected normal sweep the horizon across
     // many cloud cells. Filter the cloud layer without widening the sun.
     let skyLight=frame.lighting.sky==SEA_SKY ? seaSky(r,.55,environmentClear(r,0.)) : skyline(r,sqrt(rayVariance));
@@ -811,9 +888,21 @@ float4 shadeWater(Surface s,bool ford) {
     let swell=!ford && frame.waterPlane.y>0.;
     let entry=bottom.SampleLevel(linearClamp,(lanes || swell) ? project(p) : uv,0.);
     let depth=entry.a;
-    let height=depth+(p.y-waterline());
+    // The seabed can end before the water mesh. A transparent clear
+    // represents open water rather than a sandbar at mean sea level.
+    let hasBed=any(entry.rgb>0.) || depth!=0.;
+    let height=sea && swell && !hasBed ? 4. : depth+(p.y-waterline());
     let path=refract(-v,n,.75);
-    let distanceInWater=max(0.,height)/max(.35,-path.y);
+    let raySlope=max(.35,-path.y);
+    float distanceInWater=max(0.,height)/raySlope;
+    if(sea && swell) {
+        // The bottom slopes down towards the viewer. Refraction shifts the
+        // crossing away from the bank, so estimate depth again along the ray.
+        let probe=project(p+path*distanceInWater);
+        let depth2=bottom.SampleLevel(linearClamp,probe,0.).a+p.y-waterline();
+        let trust=screenCoverage(probe)*smoothstep(0.,.06,depth2);
+        distanceInWater+=.7*trust*clamp(depth2-height,-.5*max(0.,height),.5*max(0.,height))/raySlope;
+    }
     let exitUV=project(p+path*distanceInWater);
     let exitSample=bottom.SampleLevel(linearClamp,exitUV,0.);
     // A screen-space ray can miss at a shoreline. Fall back to the entry texel.
@@ -822,13 +911,23 @@ float4 shadeWater(Surface s,bool ford) {
     // A shrinking footprint concentrates the same incident light on less floor.
     let light=refract(-frame.sun.xyz,n,.75);
     let hit=p.xz+light.xz*height/max(.3,-light.y);
-    let focus=clamp(area(p.xz)/max(.00000001,area(hit)),.15,6.);
+    // Compare adjacent light rays at a common depth. A steep bank
+    // changes the distance to the receiver, not the focusing of the rays.
+    let patch=sea && swell ? clamp(height,0.,2.) : 0.;
+    let ray=light.xz/max(.3,-light.y);
+    let dx=ddx(p.xz)+ddx(ray)*patch;
+    let dz=ddy(p.xz)+ddy(ray)*patch;
+    let spread=sea && swell ? abs(dx.x*dz.y-dx.y*dz.x) : area(hit);
+    let focus=clamp(area(p.xz)/max(.00000001,spread),.15,6.);
     let sun=visibility(p,n);
     let through=exp(-distanceInWater*float3(5.,1.94,1.36));
     let scatter=float3(.004,.14,.21)*(.42+.58*sun);
     let caustic=max(0.,focus-1.)*sun*float3(.055,.21,.22);
     float3 transmission=lerp(scatter,bed.rgb*(1.+.55*focus)+caustic,through);
-    if(tyreWake || sea) transmission=lerp(scatter,transmission,screenCoverage(exitUV));
+    if(tyreWake || sea) {
+        let edge=sea && swell ? lerp(scatter,entry.rgb*(1.+.55*focus)+caustic,through) : scatter;
+        transmission=lerp(edge,transmission,screenCoverage(exitUV));
+    }
     let fresnel=.021+.979*pow(1.-saturate(dot(v,n)),5.);
     let f=lerp(fresnel,1.,.47*reflected.a*(1.-saturate(dot(v,n))));
     // Broaden the cosine lobe and keep its hemispherical integral fixed.
@@ -854,7 +953,16 @@ float4 shadeWater(Surface s,bool ford) {
         let glossy=lerp(film,reflection,(.12+.88*f)*smoothstep(-.003,.012,height));
         color=glossy+float3(3.2,2.8,2.25)*glint;
     } else color=lerp(color,s.paint.rgb*(.8+sun),saturate(s.paint.w*1.42));
-    if(s.normal.w>.001) {
+    // Approximate breaking wash only where a crest meets a receiver.
+    // Fade below resolution rather than seeding a distant white contour.
+    float aeration=s.normal.w;
+    if(sea && swell) {
+        let resolved=1.-smoothstep(.04,.16,footprint);
+        let wash=smoothstep(.0,.025,height)*(1.-smoothstep(.04,.21,height));
+        let crest=saturate(.5+.5*(p.y-waterline())/frame.waterPlane.y);
+        aeration=max(aeration,resolved*wash*(.34+.36*crest+.13*ripple.y+.08*ripple.x));
+    }
+    if(aeration>.001) {
         // Resolve the larger cavities first. Below a pixel, converge on
         // their average coverage instead of sparkling in the distance.
         let resolution=1.-smoothstep(.016,.115,footprint);
@@ -871,7 +979,7 @@ float4 shadeWater(Surface s,bool ford) {
             }
             bubble=lerp(.43,filmSum*.25,resolution);
         }
-        let air=saturate(s.normal.w);
+        let air=saturate(aeration);
         let frothDensity=air*(.39+1.22*bubble+.12*ripple.x*resolution);
         let white=smoothstep(.16,.86,frothDensity);
         let froth=lerp(float3(.038,.34,.49),float3(.78,.97,1.),white);

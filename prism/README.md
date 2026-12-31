@@ -285,3 +285,22 @@ buck2 run //prism:prism-world-unittest -- point_strip_and_sun named_strip_lights
 ```
 
 See [Pictures in a custom material](LAYERS.md#pictures-in-a-custom-material) for texture arrays and cut-out coverage.
+
+## Sloping shadow receivers
+
+Set `RendererOptions::receiver_plane_shadows` when building a renderer for
+thin surfaces with reliable world normals. Each tap of the sun filter
+compares against the estimated receiver depth at that texel. This reduces
+false stripes on oblique fabric and walls, especially at smaller map sizes.
+The estimate assumes an orthographic light and may be inaccurate at a crease
+or on strongly perturbed normals. The default retains fixed comparisons.
+Custom layers calling `filteredVisibility` still use their own filter.
+The option uses the fourth lane of the direct light uniform. No new map,
+bind group, draw or extra depth sample is required.
+
+The ordinary World test target includes the two GPU lighting tests even
+without the performance scene features. On a graphics host run
+
+```sh
+buck2 run //prism:prism-world-unittest -- receiver_plane_rejects point_strip_and_sun --ignored --nocapture --test-threads=1
+```
