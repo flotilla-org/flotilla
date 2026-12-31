@@ -893,6 +893,41 @@ fn crew_stalls_format_preserves_full_evidence() {
     assert!(full.contains("artifact/evidence"));
 }
 
+// #5961: where a stall's home did not answer, the row says so and names the host, and says nothing of
+// the convoy that this host does not know.
+#[test]
+fn a_stall_whose_home_did_not_answer_says_the_rest_is_not_known_here() {
+    let row = flotilla_protocol::CrewStallRow::builder()
+        .namespace("flotilla".into())
+        .project("project".into())
+        .convoy("convoy-id".into())
+        .convoy_display_name("implement #2".into())
+        .role("coder".into())
+        .rung(flotilla_protocol::StallRung::Operator)
+        .raised_at(chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap())
+        .evidence("needs a ruling".into())
+        .cause_group("ruling".into())
+        .shared_cause_count(1)
+        .artifacts(Vec::new())
+        .not_known_here("kiwi did not answer: nothing came within 3 seconds".into())
+        .build();
+    let listed = |row| {
+        let stalls = flotilla_protocol::CrewStallsResponse { rows: vec![row], ..Default::default() };
+        format_command_result(&CommandValue::CrewStalls(Box::new(stalls)))
+    };
+    let unanswered = listed(row.clone());
+    assert!(unanswered.contains("not known here / coder | operator | not known here | not known here | not known here |"), "{unanswered}");
+    assert!(unanswered.contains("needs a ruling"), "{unanswered}");
+    assert!(
+        unanswered.contains("the rest of this row is not known here: kiwi did not answer: nothing came within 3 seconds"),
+        "{unanswered}"
+    );
+    assert!(unanswered.contains("operator attention raised: 2023-11-14T22:13:20"), "{unanswered}");
+    assert!(!unanswered.contains("no supervisor recorded"), "{unanswered}");
+    let whole = listed(flotilla_protocol::CrewStallRow { not_known_here: None, ..row });
+    assert!(whole.contains("none: no supervisor recorded") && !whole.contains("not known here"), "{whole}");
+}
+
 // Glue: the crew query's live charter must be visible in text as well as JSON (#1986).
 #[test]
 fn crew_list_renders_live_repository_roles() {

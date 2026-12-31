@@ -13,14 +13,18 @@ use flotilla_core::{
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
-    Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, NodeId, RanAt, RepoIdentity,
-    RepoSelector,
+    Command, CommandAction, CommandCaller, CommandValue, CrewStallRow, CrewStallsResponse, DaemonEvent, DispatcherError,
+    DispatcherErrorClass, NodeId, RanAt, RepoIdentity, RepoSelector,
 };
 use flotilla_resources::reached::Reached;
 use flotilla_schema::Tokens;
 use flotilla_store::off_frame;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tracing::{info, Instrument};
+
+/// How long the other homes have, together, to give their stalls: one that is down does not hold
+/// the listing up.
+const STALLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
 use crate::blobs::TieredBlobStore;
 
@@ -366,9 +370,64 @@ impl RemoteCommandRouter {
     async fn answer(&self, mut command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
         let route = off_frame(|| self.route(&mut command)).await?;
         if route.home == *self.daemon.node_id() {
+            if let CommandAction::QueryCrewStalls { full } = command.action {
+                return self.crew_stalls(None, full).await.map(|stalls| CommandValue::CrewStalls(Box::new(stalls)));
+            }
             return off_frame(|| self.daemon.execute_query(command, session_id)).await;
         }
         off_frame(|| async { self.call(&route, command, None, &mut |_| {}).await.map(|(value, _)| value).map_err(String::from) }).await
+    }
+
+    /// The fleet's stalled crew work, or `project`'s alone. A stall is whole only in its home's
+    /// notes, so each other home with one listed here is asked for its own, all at once and within
+    /// one limit; the stalls of one that gives no answer are what replicated here, saying so.
+    pub(super) async fn crew_stalls(&self, project: Option<&str>, full: bool) -> Result<CrewStallsResponse, String> {
+        let mut listing = off_frame(|| async { self.daemon.projections_actions().await.crew_stalls(full).await }).await?;
+        if let Some(project) = project {
+            listing.of_project(project);
+        }
+        let deadline = tokio::time::Instant::now() + STALLS_WITHIN;
+        let asked = listing.other_homes().into_iter().map(|home| async move {
+            let answer = tokio::time::timeout_at(deadline, self.stalls_of(&home, full)).await;
+            let late = |_| Err(format!("nothing came within {} seconds", STALLS_WITHIN.as_secs()));
+            (home, answer.unwrap_or_else(late))
+        });
+        for (home, answer) in futures::future::join_all(asked).await {
+            match answer {
+                Ok(rows) => listing.answered(&home, rows),
+                Err(reason) => {
+                    let host = self.daemon.home_named(&home).await;
+                    listing.unanswered(&home, &format!("{host} did not answer: {reason}"));
+                }
+            }
+        }
+        Ok(listing.response())
+    }
+
+    /// The stalls `home` holds, from that home, or why it gave none.
+    async fn stalls_of(&self, home: &str, full: bool) -> Result<Vec<CrewStallRow>, String> {
+        let command = Command::builder().action(CommandAction::QueryCrewStalls { full }).build();
+        let calls = self.daemon.owner_calls()?;
+        match calls.call(home, CommandCall { command, on_behalf_of: None }, &mut |_| {}).await {
+            Called::Answered(value, _) => match *value {
+                CommandValue::CrewStalls(stalls) => Ok(stalls.rows),
+                CommandValue::Error { message } => Err(message),
+                value => Err(format!("it answered with no stalls: {value:?}")),
+            },
+            Called::Refused(reason)
+            | Called::Incompatible(reason)
+            | Called::Unreachable(reason)
+            | Called::Unheard(reason)
+            | Called::Lost(reason) => Err(reason),
+        }
+    }
+
+    /// The stalls of the convoys homed here, for another home's listing: no other home is asked.
+    async fn own_stalls(&self, full: bool) -> CommandValue {
+        match off_frame(|| async { self.daemon.projections_actions().await.crew_stalls(full).await }).await {
+            Ok(listing) => CommandValue::CrewStalls(Box::new(listing.own().response())),
+            Err(message) => CommandValue::Error { message },
+        }
     }
 
     /// Runs `command` here for a call, streaming its progress until its outcome. A command whose
@@ -383,6 +442,11 @@ impl RemoteCommandRouter {
         let (events, receiver) = mpsc::channel(64);
         if let CommandAction::QueryBlob { digest } = &command.action {
             let result = self.held_blob(digest).await;
+            let _ = events.send(CallEvent::finished(result)).await;
+            return Ok(receiver);
+        }
+        if let CommandAction::QueryCrewStalls { full } = command.action {
+            let result = self.own_stalls(full).await;
             let _ = events.send(CallEvent::finished(result)).await;
             return Ok(receiver);
         }
