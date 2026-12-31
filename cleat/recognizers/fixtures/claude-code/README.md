@@ -35,7 +35,7 @@ One script drove both sessions.
 | `draft` | `❯ Describe the throwaway file.`, the caret after it. |
 | `draft-caret-home` | The same draft, the caret on its first letter (`C-a`). A guarded send was refused here in both sessions. |
 | `cleared` | The draft cleared with `C-e C-u`. |
-| `draft-space` | Three typed spaces. |
+| `draft-space` | Three typed spaces. With the cursor shown, Claude Code draws nothing and only moves it. |
 | `draft-newline-caret-up` | An empty line under an empty line, the caret on the first. |
 | `cleared-newline` | The empty composer again. |
 | `working` | A guarded send was admitted; its Bash sleep runs. |

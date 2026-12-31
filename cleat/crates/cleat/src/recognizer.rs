@@ -430,21 +430,76 @@ impl Recognizer for Unavailable {
         Err(self.error.clone())
     }
 }
-/// One instance per session. Time is injected as monotonic milliseconds.
-fn output_digest(tree: &ScreenTree, observation: &Observation) -> u64 {
+/// The screen a recognizer reads, and when it must read it again: after output that drew
+/// cells or left the cursor elsewhere, and after a resize. Live sessions and
+/// [`check_fixture`] share it, so a recording is recognized as its session was.
+#[derive(Default)]
+pub(crate) struct RecognizedScreen {
+    generation: u64,
+    /// The cursor `tree` shows. `None` before the first output and after a resize, which
+    /// can move it unseen.
+    cursor: Option<cleat_protocol::vt::CursorState>,
+    tree: Option<ScreenTree>,
+}
+impl RecognizedScreen {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// Call after feeding output to `vt`. Returns whether it drew cells, which a cursor
+    /// move alone does not.
+    pub(crate) fn output_fed(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<bool, String> {
+        let Some(change) = vt.screen_change()? else {
+            return Ok(false);
+        };
+        let cursor = Some(change.cursor);
+        if change.damaged || self.cursor != cursor {
+            self.advance();
+        }
+        self.cursor = cursor;
+        Ok(change.damaged)
+    }
+    pub(crate) fn resized(&mut self) {
+        self.cursor = None;
+        self.advance();
+    }
+    /// The current screen, read from `vt` once per generation.
+    pub(crate) fn tree(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<&ScreenTree, String> {
+        if self.tree.is_none() {
+            self.tree = Some(vt.recognition_tree(self.generation)?);
+        }
+        Ok(self.tree.as_ref().expect("read above"))
+    }
+    fn advance(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.tree = None;
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OutputDigest {
+    /// Every row's text.
+    text: u64,
+    /// The text without what animates or is being typed.
+    output: u64,
+}
+fn output_digest(tree: &ScreenTree, observation: &Observation) -> OutputDigest {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let own =
         observation.roles.iter().filter(|role| matches!(role.role.as_str(), "composer" | "status")).map(|role| (role.row, role.height));
     let own: Vec<_> = own.chain(observation.animated.iter().copied()).collect();
-    let mut hasher = DefaultHasher::new();
+    let (mut all, mut output) = (DefaultHasher::new(), DefaultHasher::new());
     for row in tree.select("row").unwrap_or_default() {
         let text = row.text.trim_end();
-        if !text.is_empty() && !own.iter().any(|(first, height)| (*first..first + height).contains(&row.bounds.row)) {
-            text.hash(&mut hasher);
+        if text.is_empty() {
+            continue;
+        }
+        text.hash(&mut all);
+        if !own.iter().any(|(first, height)| (*first..first + height).contains(&row.bounds.row)) {
+            text.hash(&mut output);
         }
     }
-    hasher.finish()
+    OutputDigest { text: all.finish(), output: output.finish() }
 }
+/// One instance per session. Time is injected as monotonic milliseconds.
 pub struct Engine {
     recognizer: Box<dyn Recognizer>,
     key: Option<(u64, Option<String>)>,
@@ -453,8 +508,7 @@ pub struct Engine {
     state: Option<ProgramState>,
     last_status: Option<(ProgramState, Option<ProgramKind>, ProgramStatusSource)>,
     candidate: Observation,
-    /// The screen's text without what animates or is being typed.
-    output: Option<u64>,
+    output: Option<OutputDigest>,
     output_changed: bool,
 }
 impl Engine {
@@ -538,7 +592,10 @@ impl Engine {
         // A failed evaluation has marked nothing, so it says nothing about output.
         if evaluated && self.inspect.error.is_none() {
             let output = output_digest(tree, &self.candidate);
-            self.output_changed |= self.output.replace(output).is_some_and(|before| before != output);
+            // A cursor that comes or goes brings the composer with it: the same text, counted
+            // differently, is not output.
+            self.output_changed |=
+                self.output.replace(output).is_some_and(|before| before.text != output.text && before.output != output.output);
         }
         let observation = &self.candidate;
         if !observation.roles.is_empty() {
@@ -734,30 +791,22 @@ pub fn check_fixture(
     }
     let mut recognizer = Engine::new(recognizer);
     let mut time = std::time::Duration::ZERO;
-    let mut generation = 0;
-    let mut tree = None;
+    let mut screen = RecognizedScreen::default();
     for line in lines.filter(|line| !line.trim().is_empty()) {
         let event = decode_event(line, &mut time)?;
         match event.code {
             EventCode::Output => {
                 engine.feed(event.data.as_bytes())?;
-                if engine.screen_activity_changed()?.unwrap_or(false) {
-                    generation += 1;
-                    tree = None;
-                }
+                screen.output_fed(engine)?;
             }
             EventCode::Resize => {
                 let (cols, rows) = event.data.split_once('x').ok_or("invalid cast resize")?;
                 engine.resize(cols.parse().map_err(|_| "invalid cast columns")?, rows.parse().map_err(|_| "invalid cast rows")?)?;
-                generation += 1;
-                tree = None;
+                screen.resized();
             }
             _ => {}
         }
-        if tree.is_none() {
-            tree = Some(engine.recognition_tree(generation)?);
-        }
-        let mut annotated = tree.as_ref().unwrap().clone();
+        let mut annotated = screen.tree(engine)?.clone();
         recognizer.evaluate(&mut annotated, engine.title().as_deref(), event.time.as_millis() as u64);
         if let Some(error) = &recognizer.inspect.error {
             return Err(format!("{}: {error}", cast.display()));
@@ -828,6 +877,58 @@ mod tests {
     }
     fn tree(generation: u64) -> ScreenTree {
         ScreenTree::from_root(generation, Node::new("screen", Rect { col: 0, row: 0, width: 80, height: 24 }, ""))
+    }
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn the_screen_is_read_again_only_when_cells_or_the_cursor_changed() {
+        use crate::vt::VtEngine;
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(20, 5);
+        let mut screen = RecognizedScreen::default();
+        vt.feed(b"\x1b[Hdraft").unwrap();
+        assert!(screen.output_fed(&mut vt).unwrap());
+        screen.tree(&mut vt).unwrap();
+        for (output, damaged, read_again) in [
+            ("\x1b[3C", false, true),
+            ("\x1b[6n", false, false),
+            // It goes elsewhere and comes back within one read.
+            ("\x1b[?25l\x1b[H\x1b[1;9H\x1b[?25h", false, false),
+            ("\x1b[?25l", false, true),
+            // A hidden cursor is nowhere.
+            ("\x1b[3;3H", false, false),
+            ("\x1b[?25h", false, true),
+            ("x", true, true),
+        ] {
+            let before = screen.generation();
+            vt.feed(output.as_bytes()).unwrap();
+            assert_eq!(screen.output_fed(&mut vt).unwrap(), damaged, "{output:?}");
+            assert_eq!(screen.generation() != before, read_again, "{output:?}");
+            let cursor = screen.tree(&mut vt).unwrap().select("cursor").unwrap().first().map(|node| (node.bounds.col, node.bounds.row));
+            let expected = vt.screen_grid().unwrap().cursor;
+            assert_eq!(cursor, expected.visible.then_some((expected.col, expected.row)), "{output:?}");
+        }
+    }
+    // The composer's rows are not output while the cursor is in them. Hiding the cursor takes
+    // the role away, and that alone must not turn its draft into output.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_cursor_that_comes_or_goes_is_not_output() {
+        use crate::vt::VtEngine;
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(20, 5);
+        let mut screen = RecognizedScreen::default();
+        let mut engine = Engine::new(Box::new(rules("[[rule]]\nselect='row:has(cursor)'\nrole='composer'")));
+        for (output, composers, changed) in [
+            ("answer\r\ndraft", 1, false),
+            ("\x1b[?25l", 0, false),
+            ("\x1b[?25h", 1, false),
+            ("s", 1, false),
+            ("\x1b[Hanother\x1b[2;7H", 1, true),
+        ] {
+            vt.feed(output.as_bytes()).unwrap();
+            screen.output_fed(&mut vt).unwrap();
+            engine.evaluate(&mut screen.tree(&mut vt).unwrap().clone(), None, 0);
+            assert_eq!(engine.inspect.observation.roles.len(), composers, "{output:?}");
+            assert_eq!(engine.take_output_changed(), changed, "{output:?}");
+        }
     }
     // A cached observation can attach again after a caller supplies valid geometry.
     #[test]
