@@ -32,6 +32,7 @@ use crate::facet::{self, ADDRESS, Endpoint, Facet, Relation};
 use crate::keys::StableKeys;
 use crate::listing::Listing;
 use crate::message::{Category, Field, FieldType, ForeignKey, Message, Row, RowsMessage, Schema};
+use crate::question;
 use crate::scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 use crate::verbs::Verbs;
 use crate::wire::{Wire, deterministic_cbor};
@@ -962,6 +963,27 @@ impl DescribedSource {
             about: true,
             fills,
         })
+    }
+
+    /// What `read` makes of each verb row `row` offers of what else it is
+    /// about, with what the verb runs on.
+    fn about_verbs<T>(
+        &self,
+        row: Key,
+        read: impl Fn(&rigging_verbs::Verb, &VerbTarget) -> Option<T>,
+    ) -> Vec<T> {
+        let verbs = self.verbs.as_ref().and_then(|verbs| {
+            verbs.read(|catalogue, _| {
+                (self.schema.iter().flat_map(|schema| &schema.about))
+                    .flat_map(|about| catalogue.verbs_for(&about.kind))
+                    .filter_map(|verb| {
+                        let target = self.target(catalogue, verb, row)?;
+                        target.about.then(|| read(verb, &target))?
+                    })
+                    .collect()
+            })
+        });
+        verbs.unwrap_or_default()
     }
 
     /// Runs verb `action` on what `rows` give it
@@ -2297,21 +2319,21 @@ impl PumpSource for DescribedSource {
             });
             actions.extend(verbs.unwrap_or_default());
         }
-        let about = self.verbs.as_ref().and_then(|verbs| {
-            verbs.read(|catalogue, _| {
-                (self.schema.iter().flat_map(|schema| &schema.about))
-                    .flat_map(|about| catalogue.verbs_for(&about.kind))
-                    .filter(|verb| (self.target(catalogue, verb, row)).is_some_and(|on| on.about))
-                    .map(|verb| (verb.name.clone(), Availability::Available))
-                    .collect::<Vec<_>>()
-            })
-        });
-        for (name, availability) in about.unwrap_or_default() {
+        let about = self.about_verbs(row, |verb, _| Some(verb.name.clone()));
+        for name in about {
             if !actions.iter().any(|(id, _)| *id == name) {
-                actions.push((name, availability));
+                actions.push((name, Availability::Available));
             }
         }
         actions
+    }
+
+    /// What each verb of what else the row is about asks: the row's own
+    /// cells can't fill its template.
+    fn row_questions(&mut self, row: Key) -> Vec<(String, String)> {
+        self.about_verbs(row, |verb, target| {
+            Some((verb.name.clone(), target.about_question(verb)?))
+        })
     }
 
     /// Each reachable presentation's first reachable route.
@@ -2344,7 +2366,7 @@ fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb)
     if let Some(help) = &verb.help {
         action = action.help(help);
     }
-    if let Some(confirm) = &verb.confirm {
+    if let Some(confirm) = question::template(verb) {
         action = action.confirm(confirm);
     }
     if let Some(broken) = &verb.broken {
