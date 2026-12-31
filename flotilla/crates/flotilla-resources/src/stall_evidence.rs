@@ -1,7 +1,18 @@
 //! The words of stall evidence that more than one reader looks for: the stall judge writes them, and
-//! the judge itself, the attentions and the inbox read them back.
+//! the judge itself, the attentions and the inbox read them back, as the judge wrote them or as a
+//! person is told them ([`in_words`]).
+
+use std::borrow::Cow;
 
 const NEEDS_INPUT: &str = "NeedsInput";
+const AT_PROMPT: &str = "Waiting at a prompt";
+const IDLE: [&str; 2] = ["idle", "Went idle without finishing"];
+const NOT_NUDGED: [&str; 2] = ["nudge delivery failed: ", "Went idle, and could not be nudged: "];
+const SESSION_ENDED: [&str; 2] = ["session dead: ", "Session ended: "];
+
+/// What evidence ends with once no supervisor took the stall: why it came to a person.
+const NO_SUPERVISOR: (&str, &str) = ("; no live ", " for project ");
+const UNDELIVERED: &str = "; supervisor delivery failed: ";
 const REFUSES_TURNS: &str = "refuses its turns: ";
 
 /// The evidence of a crew whose agent waits for a person at a prompt, `asked` where that is known.
@@ -12,7 +23,8 @@ pub fn needs_input(asked: Option<&str>) -> String {
 /// Whether `evidence` is [`needs_input`]'s, and what it says is asked. The message to
 /// a person about it begins with it, on a line of its own.
 pub fn asked(evidence: &str) -> Option<Option<&str>> {
-    match evidence.lines().next()?.strip_prefix(NEEDS_INPUT)? {
+    let line = evidence.lines().next()?;
+    match line.strip_prefix(NEEDS_INPUT).or_else(|| line.strip_prefix(AT_PROMPT))? {
         "" => Some(None),
         // Why it came to a person may follow.
         rest if rest.starts_with(';') => Some(None),
@@ -30,6 +42,44 @@ pub fn refused(evidence: &str) -> Option<&str> {
     evidence.strip_prefix(REFUSES_TURNS)
 }
 
+/// Whether `evidence` says only that the crew went idle; that it could not be nudged is why a person
+/// hears of it.
+pub fn went_idle(evidence: &str) -> bool {
+    IDLE.contains(&evidence) || NOT_NUDGED.iter().any(|said| evidence.starts_with(said))
+}
+
+/// Why the crew's session ended, where `evidence` is that it did.
+pub fn session_ended(evidence: &str) -> Option<&str> {
+    SESSION_ENDED.iter().find_map(|said| evidence.strip_prefix(said))
+}
+
+/// `evidence` without why it came to a person.
+pub fn unrouted(mut evidence: &str) -> &str {
+    if let Some(at) = evidence.find(UNDELIVERED) {
+        evidence = &evidence[..at];
+    }
+    let (absent, project) = NO_SUPERVISOR;
+    while let Some(at) = evidence.rfind(absent).filter(|at| evidence.ends_with(')') && evidence[*at..].contains(project)) {
+        evidence = &evidence[..at];
+    }
+    evidence.trim_end()
+}
+
+/// Why the crew stopped, as a person is told it: `evidence` without who else could not take the
+/// stall, its codes in words.
+pub fn in_words(evidence: &str) -> Cow<'_, str> {
+    let why = unrouted(evidence.trim());
+    if asked(why).is_some() {
+        return why.strip_prefix(NEEDS_INPUT).map_or(Cow::Borrowed(why), |asked| Cow::Owned(format!("{AT_PROMPT}{asked}")));
+    }
+    let [idle, went_idle] = IDLE;
+    if why == idle {
+        return Cow::Borrowed(went_idle);
+    }
+    let said = [NOT_NUDGED, SESSION_ENDED].into_iter().find_map(|[code, words]| Some(format!("{words}{}", why.strip_prefix(code)?)));
+    said.map_or(Cow::Borrowed(why), Cow::Owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,5 +93,30 @@ mod tests {
         assert_eq!(asked("NeedsInputs"), None);
         assert_eq!(refused(&refuses_turns("why")), Some("why"));
         assert_eq!(refused("idle"), None);
+    }
+
+    // Behaviour: a person is told why a crew stopped in words, without who else could not take it, and
+    // the words read back as the evidence does.
+    #[test]
+    fn a_person_is_told_evidence_in_words() {
+        let routing = "; no live governor for project flotilla (no matching convoy in replica view)";
+        for (evidence, words) in [
+            ("NeedsInput", "Waiting at a prompt"),
+            ("NeedsInput: Bash: ls", "Waiting at a prompt: Bash: ls"),
+            ("idle", "Went idle without finishing"),
+            ("nudge delivery failed: no socket", "Went idle, and could not be nudged: no socket"),
+            ("session dead: exited", "Session ended: exited"),
+            ("Which file?\nThere are two.", "Which file?\nThere are two."),
+        ] {
+            for routing in ["", routing, "; supervisor delivery failed: closed"] {
+                assert_eq!(in_words(&format!("{evidence}{routing}")), words);
+            }
+            assert_eq!(in_words(words), words);
+            assert_eq!(
+                (asked(words), went_idle(words), session_ended(words)),
+                (asked(evidence), went_idle(evidence), session_ended(evidence)),
+                "{words}"
+            );
+        }
     }
 }

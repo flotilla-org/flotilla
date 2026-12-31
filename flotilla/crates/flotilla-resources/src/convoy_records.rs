@@ -36,6 +36,21 @@ use flotilla_address::{Address, Kind};
 use flotilla_protocol::{CanonicalHostId, PlacementDecision};
 use flotilla_schema::By;
 
+/// What people call a convoy: its title, else the role it was started as. A message to a person names
+/// it so, and not by its record's name, which says nothing to them.
+pub fn called<'a>(title: Option<&'a str>, role: Option<&'a str>) -> Option<&'a str> {
+    title.into_iter().chain(role).map(str::trim).find(|name| !name.is_empty())
+}
+
+/// What a sentence calls crew member `role` of the convoy it calls `convoy`, which has `seats`.
+pub fn crew_called(convoy: &str, role: &str, seats: usize) -> String {
+    if seats > 1 {
+        format!("{role} in {convoy}")
+    } else {
+        convoy.to_owned()
+    }
+}
+
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConvoyEnd {
@@ -466,9 +481,20 @@ impl ConvoyRecord {
         self.admission.as_mut().map(Arc::make_mut)
     }
 
-    /// What people call it: its title, else its name.
-    pub fn called(&self) -> &str {
-        self.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&self.name)
+    /// What a sentence to a person calls it ([`called`]), a standing role's convoy with its project,
+    /// as each project may have that role. Never its record's name.
+    pub fn called(&self) -> String {
+        match (called(self.title.as_deref(), None), called(None, Some(self.role()))) {
+            (Some(title), _) => title.to_owned(),
+            (None, Some(role)) if self.standing() => format!("the {} {role}", self.project),
+            (None, Some(role)) => role.to_owned(),
+            (None, None) => format!("a convoy of {}", self.project),
+        }
+    }
+
+    /// What a sentence to a person calls its crew member `role`: the convoy, where that is its only one.
+    pub fn crew_called(&self, role: &str) -> String {
+        crew_called(&self.called(), role, self.seats.values().map(BTreeMap::len).sum())
     }
 
     /// The configuration its crew was started with: a standing convoy's, where its admission recorded it.

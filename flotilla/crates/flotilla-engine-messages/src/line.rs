@@ -2,7 +2,7 @@
 //! what is asked, or why the crew stopped. It reads back what flotilla itself wrote around a
 //! crew's words, so that no client has to.
 
-use flotilla_resources::stall_evidence;
+use flotilla_resources::{attentions, stall_evidence};
 
 /// How much of a line is shown.
 const LINE_CHARS: usize = 120;
@@ -11,10 +11,6 @@ const LINE_CHARS: usize = 120;
 const EVIDENCE: &str = ". Evidence: ";
 const AFTER_EVIDENCE: [&str; 2] = [". Proposed disposition: ", ". Resume it with guidance, convert it to failed, or escalate it."];
 const REQUEST: &str = "Supervise stalled crew ";
-
-/// What a stop's reason ends with once no supervisor took it: why it came to a person.
-const NO_SUPERVISOR: (&str, &str) = ("; no live ", " for project ");
-const UNDELIVERED: &str = "; supervisor delivery failed: ";
 
 /// Why a crew stopped.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,40 +31,26 @@ pub(crate) fn escalates(body: &str) -> bool {
 
 /// Why the crew stopped, of the `body` of a message about a stall.
 pub(crate) fn stop(body: &str) -> Stop<'_> {
-    let body = body.trim_start();
+    let body = attentions::reason_of(body.trim_start()).trim_start();
     let reason = match body.strip_prefix("Escalated by ").and_then(|by| by.split_once(": ")) {
         Some((_, message)) if !message.trim_start().starts_with(REQUEST) => return Stop::Said(first(message)),
         _ if escalates(body) => evidence(body).unwrap_or(body),
         _ => body,
     };
-    let reason = unrouted(first(reason));
+    let reason = stall_evidence::unrouted(first(reason));
     if let Some(asked) = stall_evidence::asked(reason) {
         return Stop::NeedsInput(asked);
     }
-    match reason {
-        "idle" => Stop::Idle,
-        // The crew was idle; that it could not be nudged is why a person hears of it.
-        _ if reason.starts_with("nudge delivery failed: ") => Stop::Idle,
-        _ => reason.strip_prefix("session dead: ").map_or(Stop::Said(reason), Stop::SessionEnded),
+    if stall_evidence::went_idle(reason) {
+        return Stop::Idle;
     }
+    stall_evidence::session_ended(reason).map_or(Stop::Said(reason), Stop::SessionEnded)
 }
 
 fn evidence(request: &str) -> Option<&str> {
     let (_, evidence) = request.split_once(EVIDENCE)?;
     let end = AFTER_EVIDENCE.iter().filter_map(|after| evidence.find(after)).min();
     Some(end.map_or_else(|| evidence.trim_end().trim_end_matches('.'), |end| &evidence[..end]))
-}
-
-/// `reason` without why it came to a person.
-fn unrouted(mut reason: &str) -> &str {
-    if let Some(at) = reason.find(UNDELIVERED) {
-        reason = &reason[..at];
-    }
-    let (absent, project) = NO_SUPERVISOR;
-    while let Some(at) = reason.rfind(absent).filter(|at| reason.ends_with(')') && reason[*at..].contains(project)) {
-        reason = &reason[..at];
-    }
-    reason.trim_end()
 }
 
 /// The first line of `text` that says anything, without its heading marks.
@@ -117,6 +99,7 @@ mod tests {
                     let request = request(&evidence, proposal);
                     for body in [
                         format!("{evidence}\n\n{request}"),
+                        format!("coder in Fix the parser stopped and needs you\n\n{}\n\n{request}", stall_evidence::in_words(&evidence)),
                         format!("Escalated from coder@work in readopt-4300@flotilla:\n\n{request}"),
                         request.clone(),
                     ] {

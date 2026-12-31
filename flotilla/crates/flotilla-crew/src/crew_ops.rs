@@ -2624,10 +2624,9 @@ impl CrewService {
         if request.stall_of.is_some() || request.sender.is_operator() {
             return reason;
         }
-        let evidence = format!(
-            "`{}` turn to {}/{} in convoy `{}` cannot be delivered: {reason}",
-            request.source, request.vessel, request.role, request.convoy
-        );
+        let to = self.convoy(&request.convoy).map(|convoy| convoy.launch.crew_called(&request.role));
+        let to = to.unwrap_or_else(|_| format!("{} in a convoy no longer held here", request.role));
+        let evidence = format!("A message to {to} cannot be delivered.\n\nIts `{}` turn: {reason}", request.source);
         if let Party::Seat { convoy, role, .. } = &request.sender {
             match self.stall_sender_seat(&request.namespace, convoy, role, &evidence).await {
                 Ok(()) => return reason,
@@ -3189,6 +3188,7 @@ impl CrewService {
         let body = flotilla_agent::prompts::render(
             flotilla_agent::prompts::HOLD_SIGNAL,
             serde_json::json!({
+                "crew": convoy.launch.crew_called(&request.role),
                 "convoy": request.convoy,
                 "vessel": request.vessel,
                 "role": request.role,

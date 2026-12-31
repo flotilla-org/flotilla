@@ -232,7 +232,8 @@ async fn a_system_turn_no_holder_will_come_for_tells_the_operator() {
         .collect();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].receiver.contains("operator"), "{}", told[0].receiver);
-    assert!(told[0].body.contains("review/reviewer"), "{}", told[0].body);
+    let first = told[0].body.lines().next().unwrap_or_default();
+    assert!(first.starts_with("A message to reviewer in ") && !told[0].body.contains(&held.launch), "{}", told[0].body);
     let convoy = held.convoy();
     assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working, "a system sender stalls no seat");
 }

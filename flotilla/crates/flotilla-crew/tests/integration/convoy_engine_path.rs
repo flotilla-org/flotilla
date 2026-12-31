@@ -422,7 +422,7 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler(&store, Arc::clone(&engine));
     reconciler.pass(&convoy).await.expect("prepare failed");
-    assert_eq!(*engine.failures.lock().expect("failures"), ["work work failed: crew coder failed: coder failed"]);
+    assert_eq!(*engine.failures.lock().expect("failures"), ["crew coder failed: coder failed"]);
 
     engine.memory.update(LAUNCH, |notes| notes.branch_subject_scan_error = Some("held".into()));
     let convoy = ended(convoy.launch, ConvoyEnd::Failed { reason: "coder failed".into() });
