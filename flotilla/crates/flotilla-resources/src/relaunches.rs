@@ -197,11 +197,19 @@ pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, S
     };
     let Some(vessel) = ended.vessel else { return Ok(false) };
     let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(false) };
-    if !work_launches(reads, &launch)?.iter().any(|other| requested(other) > requested(&launch) && other.reading.is_ready()) {
+    if !succeeded(&launch, &work_launches(reads, &launch)?) {
         return Ok(false);
     }
     let made = reads.checkouts()?.in_environment(environment, None)?;
     Ok(made.found.is_empty() && made.unreadable.is_empty())
+}
+
+/// Whether a later one of its work's `launches` runs in `launch`'s place. Each home numbers its own
+/// launches, so a live one at another home may have `launch`'s name, and its environment the same
+/// label at a provider both homes use: which of the two a backing is cannot be told, so then no.
+fn succeeded(launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
+    let namesake = launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended());
+    !namesake && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())
 }
 
 /// Whether a vessel launch that ended closed its crew launch: any end but Lost.
@@ -259,6 +267,20 @@ mod tests {
         assert_eq!(work.newest.as_ref().map(|newest| newest.name.as_str()), Some("c-w#4"));
         assert!(!work.stale());
         assert_eq!(WorkLaunches::of("other", &held, 0).newest, None, "another work's launches are not its own");
+    }
+
+    // Behaviour: a launch is succeeded once a later one of its work runs, at any home, unless a live
+    // launch at another home has its name.
+    #[test]
+    fn a_launch_is_succeeded_once_a_later_one_not_of_its_name_runs() {
+        let ready = || LifecycleReading::Ready { identity: "env".into() };
+        let gone = launch("kiwi", 2, 10, lost());
+        let succeeded_by = |other: VesselRecord| succeeded(&gone, &[gone.clone(), other]);
+        assert!(succeeded_by(launch("kiwi", 3, 20, ready())));
+        assert!(succeeded_by(launch("feta", 1, 20, ready())), "at another home");
+        assert!(!succeeded_by(launch("kiwi", 3, 20, LifecycleReading::InProgress)), "it does not run yet");
+        assert!(!succeeded_by(launch("kiwi", 1, 0, ready())), "an earlier one");
+        assert!(!succeeded_by(launch("feta", 2, 20, ready())), "another home's of its name");
     }
 
     // Behaviour: a relaunch ordered after the newest launch was requested makes it stale; once
