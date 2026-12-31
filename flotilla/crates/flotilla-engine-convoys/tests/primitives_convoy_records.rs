@@ -27,6 +27,7 @@ use flotilla_resources::{
     ConvoyPhase, SubjectDiscoverySource, WorkflowSnapshot,
 };
 use flotilla_schema::{Address, Frozen, Kind, NewChange, Timestamp};
+use flotilla_schema_sqlite_testkit::steps::{count_steps, steps_of};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
@@ -339,6 +340,38 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
     let ended = convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned").0;
     assert_eq!(convoys.retire(launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
     ended
+}
+
+/// The steps SQLite took to find and read the one launch that failed at a home that has also retired
+/// `others`.
+async fn steps_to_find_the_failed_beside(others: usize) -> u64 {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service_at(&dir, HOME);
+    let convoys = Convoys::open(HOME, &service).expect("open");
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
+    let failed = admitted(&convoys);
+    failed_and_retired(&convoys, &failed);
+    for _ in 0..others {
+        let launch = admitted(&convoys);
+        let abandon = Abandon { by: None, cause: AbandonCause::Operator, reason: "not wanted".into(), authority: Ref::new("granted") };
+        convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned");
+        assert_eq!(convoys.retire(&launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
+    }
+    settled(&service).await;
+    let (found, steps) = steps_of(|| records.failed_since(time(0)));
+    let found = found.expect("read").into_iter().map(|record| record.name).collect::<Vec<_>>();
+    assert_eq!(found, [failed]);
+    steps
+}
+
+// Behaviour: the launches that failed are found without the log of any other that has retired.
+#[tokio::test]
+async fn the_failed_are_found_without_the_log_of_any_other_retired() {
+    count_steps();
+    let few = steps_to_find_the_failed_beside(3).await;
+    assert!(few > 0, "the failed launch's end is read from the log");
+    assert_eq!(steps_to_find_the_failed_beside(60).await, few);
 }
 
 // Behaviour: a launch's admission document is read when it is asked for and kept by no one, open or
