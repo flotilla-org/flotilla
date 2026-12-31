@@ -11,6 +11,7 @@ use flotilla_dummy_fleet::{
     },
     SCRIPT_LINE_PREFIX,
 };
+use flotilla_environment::environment::dummy::{LaunchAnswer, AGENT_HELLO};
 use flotilla_protocol::{
     agent_choice::FEARNOUGHT_NEED,
     query::{CrewListMember, CrewMessageView, FleetListRow},
@@ -549,6 +550,109 @@ async fn a_vessel_that_stops_answering_as_its_session_starts_is_waited_for() {
     assert!(daemon.vendor().drop_link(environment, false));
     daemon.wait_row("the session started", "terminal_session", "", |row| text(row, "state") == "Realised").await;
     assert_eq!((daemon.counts().sessions_launched, daemon.counts().environments_provisioned), (1, 1));
+}
+
+/// Starts the convoy `name`, its crew run `way` in a dummy sandbox, and its first launch's row.
+async fn launching_in_a_sandbox(daemon: &TestDaemon, name: &str, way: &str) -> flotilla_protocol::table::Row {
+    let (kind, table) = if way == "tui" { (DUMMY_CLOUD_FULFILMENT_KIND, "terminal_session") } else { ("feeder-sandbox", "process") };
+    if way == "feeder" {
+        let mut sandbox = cloud_fulfilment_kind();
+        sandbox.grants.insert(FulfilmentGrant(FEARNOUGHT_NEED.to_owned()));
+        daemon.apply::<FulfilmentKind>(kind, sandbox).await;
+    }
+    let started = daemon.execute(waiting_task(name, way, kind)).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{way}: {started:?}");
+    daemon.wait_row("the crew's launch", table, "", |row| text(row, "state") == "Requested").await
+}
+
+// Behaviour (#5956): a vessel's link that breaks as its crew's session is asked for, and is back by
+// the time the daemon asks its agent, has the launch go on in that vessel.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_breaks_and_is_back_as_a_session_starts_does_not_end_its_convoy() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    daemon.vendor().hold_launches(true);
+    let launch = launching_in_a_sandbox(&daemon, "broken", "tui").await;
+    let environment = text(&launch, "environment");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(daemon.vendor().drop_link(environment, true));
+    daemon.vendor().hold_launches(false);
+    tokio::time::sleep(AGENT_HELLO / 6).await;
+    assert!(daemon.vendor().drop_link(environment, false));
+
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let convoy = daemon.every_convoy().await.into_iter().find(|convoy| convoy.role() == "broken").expect("the convoy");
+    assert_eq!(convoy.phase, ConvoyPhase::Active, "{:?}", convoy.message());
+    let states: Vec<_> = daemon.rows("terminal_session", "").await.iter().map(|row| text(row, "state").to_owned()).collect();
+    assert_eq!(states, ["Realised"]);
+    assert_eq!((daemon.counts().sessions_launched, daemon.counts().environments_provisioned), (1, 1));
+}
+
+// Behaviour (#5956): a crew's session, or its feeder, that was started, or took its brief, while the
+// answer was lost with the vessel's link is the one its launch goes on with: it is started once and
+// given its brief once, whether the link is back at once or only later.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_answer_was_lost_is_started_once() {
+    let losses = [("tui", LaunchAnswer::Started), ("feeder", LaunchAnswer::Started), ("feeder", LaunchAnswer::Briefed)];
+    for ((way, answer), down) in losses.into_iter().flat_map(|loss| [(loss, AGENT_HELLO / 6), (loss, AGENT_HELLO * 4)]) {
+        let case = format!("{way}, {answer:?} lost, back after {down:?}");
+        let daemon = TestDaemon::builder().tender(true).start().await;
+        daemon.vendor().lose_launch_answer(answer);
+        let launch = launching_in_a_sandbox(&daemon, "lost", way).await;
+        let environment = text(&launch, "environment").to_owned();
+        let started = || match way {
+            "tui" => daemon.counts().sessions_launched,
+            _ => daemon.vendor().feeders_started(&environment).expect("the vendor holds it"),
+        };
+        while started() == 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(down).await;
+        assert!(daemon.vendor().drop_link(&environment, false), "{case}");
+
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let convoy = daemon.every_convoy().await.into_iter().find(|convoy| convoy.role() == "lost").expect("the convoy");
+        assert_eq!(convoy.phase, ConvoyPhase::Active, "{case}: {:?}", convoy.message());
+        let table = if way == "tui" { "terminal_session" } else { "process" };
+        let states: Vec<_> = daemon.rows(table, "").await.iter().map(|row| text(row, "state").to_owned()).collect();
+        assert_eq!(states, ["Realised"], "{case}");
+        assert_eq!((started(), daemon.counts().environments_provisioned), (1, 1), "{case}");
+        if way == "feeder" {
+            let threaded = |row: &flotilla_protocol::table::Row| !text(row, "thread_id").is_empty();
+            let session = daemon.wait_row("its session", "agent_session", "", threaded).await;
+            let listed = servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+            let socket = listed[0].endpoint.clone().expect("a socket");
+            let prompts = crate::given_once::prompts(&socket, text(&session, "thread_id")).await;
+            assert_eq!(prompts.len(), 1, "{case}: {prompts:?}");
+        }
+    }
+}
+
+// Behaviour (#5956): a session that cannot start fails its convoy with its own reason, at once where
+// its vessel's link held, and where the link broke first, once the launch has gone on.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_cannot_start_fails_its_convoy_with_its_own_reason() {
+    for breaks in [false, true] {
+        let daemon = TestDaemon::builder().tender(true).start().await;
+        daemon.vendor().hold_launches(true);
+        let launch = launching_in_a_sandbox(&daemon, "refused", "tui").await;
+        let environment = text(&launch, "environment");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(daemon.vendor().fail_commands(environment, "true", 1));
+        if breaks {
+            assert!(daemon.vendor().drop_link(environment, true));
+        }
+        daemon.vendor().hold_launches(false);
+        if breaks {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(daemon.vendor().drop_link(environment, false));
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let convoy = daemon.every_convoy().await.into_iter().find(|convoy| convoy.role() == "refused").expect("the convoy");
+        let message = convoy.message().unwrap_or_default();
+        assert_eq!(convoy.phase, ConvoyPhase::Failed, "breaks: {breaks}: {message}");
+        assert!(message.contains("DeadlineExceeded"), "breaks: {breaks}: {message}");
+        assert_eq!((daemon.counts().sessions_launched, daemon.counts().environments_provisioned), (0, 1), "breaks: {breaks}");
+    }
 }
 
 // Behaviour (#5638): a crew launched again after its vessel was killed for memory is told so in its

@@ -25,6 +25,9 @@ impl DrydockVesselAgent {
 
 #[async_trait]
 impl VesselAgent for DrydockVesselAgent {
+    fn connection(&self) -> u64 {
+        self.runner.connection()
+    }
     async fn ready(&self) -> Result<(), VesselError> {
         VesselAgent::ready(&self.runner).await
     }

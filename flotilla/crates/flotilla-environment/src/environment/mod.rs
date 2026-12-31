@@ -324,6 +324,12 @@ pub type FileFollow = futures::stream::BoxStream<'static, std::io::Result<Vec<u8
 /// genuinely commands.
 #[async_trait]
 pub trait VesselAgent: Send + Sync {
+    /// Which connection to the agent this handle is on: another number once it was made anew, so
+    /// what was asked between two readings that differ may have lost its answer. Always the same
+    /// for an agent reached without one that lasts.
+    fn connection(&self) -> u64 {
+        0
+    }
     async fn ready(&self) -> Result<(), VesselError>;
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError>;
     /// A standing local socket reaching the Cleat daemon `daemon` (its name, not a generation) at `guest`,
@@ -522,11 +528,14 @@ pub enum EnvironmentProvisionError {
     /// The provider gave no answer, or said it could not serve the request now. It may still
     /// have made the environment: asking again under the same id finds that one.
     Unanswered(String),
+    /// The provider made the environment and says why it did not come up. Where it runs all the same,
+    /// asking again under the same id finds it.
+    NotUp(String),
 }
 impl std::fmt::Display for EnvironmentProvisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Failed(message) | Self::RetryAdoption(message) | Self::Unanswered(message) => f.write_str(message),
+            Self::Failed(message) | Self::RetryAdoption(message) | Self::Unanswered(message) | Self::NotUp(message) => f.write_str(message),
         }
     }
 }

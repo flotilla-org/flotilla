@@ -15,7 +15,7 @@ use flotilla_config::dummy_fleet::{DummyAgentConfig, DummyFleetConfig};
 use flotilla_environment::{
     environment::dummy::{
         DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyFileChange, DummyVendorChange, DummyVendorJournal,
-        DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
+        LaunchAnswer, DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
     },
     factories::dummy::DummyEnvironmentFactory,
 };
@@ -546,6 +546,21 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.drop_link(environment, dropped))
     }
 
+    /// See [`DummyEnvironmentFactory::lose_launch_answer`].
+    pub fn lose_launch_answer(&self, answer: LaunchAnswer) {
+        self.each().for_each(|vendor| vendor.lose_launch_answer(answer));
+    }
+
+    /// See [`DummyEnvironmentFactory::feeders_started`].
+    pub fn feeders_started(&self, environment: &str) -> Option<u64> {
+        self.each().find_map(|vendor| vendor.feeders_started(environment))
+    }
+
+    /// See [`DummyEnvironmentFactory::loses`].
+    pub(crate) fn loses(&self, environment: &str, answer: LaunchAnswer) -> bool {
+        self.each().any(|vendor| vendor.loses(environment, answer))
+    }
+
     /// See [`DummyEnvironmentFactory::hold_directories`].
     pub fn hold_directories(&self, hold: bool) {
         self.each().for_each(|vendor| vendor.hold_directories(hold));
@@ -560,6 +575,11 @@ impl DummyVendor {
     pub(crate) async fn launches_released(&self) {
         // Its sender is this vendor's own, so the wait ends only with the hold.
         let _ = self.holding_launches.subscribe().wait_for(|held| !held).await;
+    }
+
+    /// See [`DummyEnvironmentFactory::exit_agents`].
+    pub fn exit_agents(&self, saying: Option<&str>) {
+        self.each().for_each(|vendor| vendor.exit_agents(saying));
     }
 
     /// While set, refuse every new backing.

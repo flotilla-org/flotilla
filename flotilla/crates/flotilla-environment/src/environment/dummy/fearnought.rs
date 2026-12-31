@@ -13,7 +13,10 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+    },
 };
 
 use serde_json::{json, Value};
@@ -23,7 +26,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::DummyCommandRunner;
+use super::{DummyCommandRunner, LaunchAnswer, LostAnswers};
 
 /// The dummy connector's harness, whose home rule a feeder's transcript follows.
 const HARNESS: &str = "dummy";
@@ -40,6 +43,8 @@ const LOST: &str = "lost before it was taken up";
 pub(super) struct Servers {
     running: Mutex<BTreeMap<PathBuf, Server>>,
     forwards: Mutex<BTreeMap<PathBuf, Sockets>>,
+    lost: Arc<LostAnswers>,
+    started: Arc<AtomicU64>,
 }
 
 /// Where this host reaches one server.
@@ -76,6 +81,11 @@ impl Drop for Bound {
 }
 
 impl Servers {
+    /// Servers whose launches' answers are `lost`.
+    pub(super) fn losing(lost: Arc<LostAnswers>) -> Self {
+        Self { lost, ..Self::default() }
+    }
+
     fn servers(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Server>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -89,7 +99,14 @@ impl Servers {
             Ok::<_, String>((listener, Bound(socket)))
         };
         let (control, conversations) = (bind(control)?, bind(conversations)?);
-        let feeders = Arc::new(Feeders { runner, environment, entries: Mutex::default(), written: Default::default() });
+        let feeders = Arc::new(Feeders {
+            runner,
+            environment,
+            lost: Arc::clone(&self.lost),
+            started: Arc::clone(&self.started),
+            entries: Mutex::default(),
+            written: Default::default(),
+        });
         let serving = tokio::spawn(async move {
             let ((control, _control), (conversations, _conversations)) = (control, conversations);
             loop {
@@ -103,6 +120,10 @@ impl Servers {
         });
         self.servers().insert(dir.to_path_buf(), Server { serving });
         Ok(())
+    }
+
+    pub(super) fn feeders_started(&self) -> u64 {
+        self.started.load(Ordering::Relaxed)
     }
 
     pub(super) fn running(&self, dir: &Path) -> bool {
@@ -132,6 +153,8 @@ impl Servers {
 struct Feeders {
     runner: Weak<DummyCommandRunner>,
     environment: HashMap<String, String>,
+    lost: Arc<LostAnswers>,
+    started: Arc<AtomicU64>,
     entries: Mutex<Vec<Feeder>>,
     /// Bumped as a thread gains events. A stream ends once its server, which holds this, has.
     written: tokio::sync::watch::Sender<u64>,
@@ -230,6 +253,7 @@ impl Feeders {
         }
         let remembered = self.read(&memory)?;
         self.append(&transcript, &json!({ "type": "session-start", "sessionId": thread, "cwd": cwd, "memory": remembered }).to_string())?;
+        self.started.fetch_add(1, Ordering::Relaxed);
         let mut entries = self.entries();
         entries.push(Feeder {
             argv,
@@ -333,6 +357,12 @@ impl Feeders {
             (Serves::Control, "GET", ["feeders"]) => {
                 Ok(Value::from(self.entries().iter().enumerate().map(|(index, feeder)| feeder.entry(index + 1)).collect::<Vec<_>>()))
             }
+            (Serves::Control, "GET", ["feeders", id]) => {
+                let index = id.parse::<usize>().ok().and_then(|id| id.checked_sub(1));
+                let entries = self.entries();
+                let feeder = index.and_then(|index| Some(entries.get(index)?.entry(index + 1)));
+                feeder.ok_or_else(|| format!("no feeder {id}"))
+            }
             (Serves::Control, "POST", ["feeders"]) => self.start(body),
             (Serves::Control, "DELETE", ["feeders", id]) => self.stop(id),
             (Serves::Conversations, "POST", ["threads", thread, "run"]) => self.run(thread, body),
@@ -417,7 +447,15 @@ async fn serve(feeders: Weak<Feeders>, serves: Serves, stream: UnixStream) {
         (Serves::Conversations, "GET", ["threads", thread, "events"]) => feeders.page(thread, query),
         _ => None,
     };
-    let (status, answer) = page.map_or_else(|| feeders.answer(serves, method, path, &body), |page| (200, page));
+    let (status, answer) = page.map_or_else(|| feeders.answer(serves, method, route, &body), |page| (200, page));
+    let asked = match (serves, method, route.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
+        (Serves::Control, "POST", ["feeders"]) => Some(LaunchAnswer::Started),
+        (Serves::Conversations, "POST", ["threads", _, "run"]) => Some(LaunchAnswer::Briefed),
+        _ => None,
+    };
+    if asked.is_some_and(|asked| feeders.lost.loses(asked)) {
+        return;
+    }
     let answer = answer.to_string();
     let response = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
