@@ -1331,8 +1331,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_CLOSE_FINISHED 14
 
-#define WHEELHOUSE_INTENT_OPEN_OWN_WORKSPACE 15
-
 // How a level menu item shows: a Show filter, on or off; or one of the
 // level's orders, the chosen one checked.
 #define WHEELHOUSE_LEVEL_MENU_CHECK 0
@@ -3764,7 +3762,7 @@ typedef struct {
 // An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
 // ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`, and
 // CLOSE_FINISHED a finished group's; COPY_SUBJECT_URL,
-// ACTIVATE, OPEN_IN_SPLIT, OPEN_OWN_WORKSPACE and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
+// ACTIVATE, OPEN_IN_SPLIT and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 // `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 // A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
 // host makes it), `name` (empty: the default name), `group` and

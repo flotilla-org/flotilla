@@ -3,7 +3,7 @@ use super::*;
 use crate::acts::{ActViews, WheelhouseAct};
 use crate::tables::nonnull;
 use crate::tables_provider::WheelhouseTablesProvider;
-use wheelhouse_core::item_actions::{MenuAction, MenuGroup, Opening};
+use wheelhouse_core::item_actions::{MenuAction, MenuGroup};
 use wheelhouse_tables::RowMenu;
 
 /// The groups of a row's menu, in order, with a rule between them.
@@ -59,9 +59,8 @@ impl WheelhouseRowMenu {
         self.items.clear();
         self.items.extend(self.menu.items().iter().map(|item| {
             let (act, intent) = match item.action {
-                MenuAction::Open(Opening::Best) | MenuAction::OpenLink => (None, WHEELHOUSE_INTENT_ACTIVATE),
-                MenuAction::Open(Opening::OwnWorkspace) => (None, WHEELHOUSE_INTENT_OPEN_OWN_WORKSPACE),
-                MenuAction::Open(Opening::InSplit) => (None, WHEELHOUSE_INTENT_OPEN_IN_SPLIT),
+                MenuAction::Open | MenuAction::OpenLink => (None, WHEELHOUSE_INTENT_ACTIVATE),
+                MenuAction::OpenInSplit => (None, WHEELHOUSE_INTENT_OPEN_IN_SPLIT),
                 MenuAction::CopyLink => (None, WHEELHOUSE_INTENT_COPY_SUBJECT_URL),
                 MenuAction::Remove => (None, WHEELHOUSE_INTENT_REMOVE_ENDED),
                 MenuAction::Verb(act) => (Some(act), 0),

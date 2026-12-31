@@ -58,7 +58,6 @@ pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
 pub const WHEELHOUSE_INTENT_OPEN_IN_SPLIT: u32 = 12;
 pub const WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY: u32 = 13;
 pub const WHEELHOUSE_INTENT_CLOSE_FINISHED: u32 = 14;
-pub const WHEELHOUSE_INTENT_OPEN_OWN_WORKSPACE: u32 = 15;
 
 /// How a level menu item shows: a Show filter, on or off; or one of the
 /// level's orders, the chosen one checked.
@@ -709,7 +708,7 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 /// An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
 /// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`, and
 /// CLOSE_FINISHED a finished group's; COPY_SUBJECT_URL,
-/// ACTIVATE, OPEN_IN_SPLIT, OPEN_OWN_WORKSPACE and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
+/// ACTIVATE, OPEN_IN_SPLIT and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 /// `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 /// A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
 /// host makes it), `name` (empty: the default name), `group` and
@@ -765,7 +764,6 @@ impl IntentView {
             },
             WHEELHOUSE_INTENT_REMOVE_ENDED => Intent::RemoveEnded { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_OPEN_IN_SPLIT => Intent::OpenInSplit { entity: self.entity.read()? },
-            WHEELHOUSE_INTENT_OPEN_OWN_WORKSPACE => Intent::OpenOwnWorkspace { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
                 Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
             }

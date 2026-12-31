@@ -15,9 +15,8 @@ enum
   UIShell_HoverCardInlineFallbackHeightEM = 8,
   UIShell_HoverCardPinnedMinimumHeightEM = 4,
   UIShell_HoverCardPinnedGapPT = 8,
-  // A detail's actions: slot 0 (primary), slot 1 (copy URL) and slot 2
-  // (dismiss a failed convoy).
-  UIShell_HoverCardActionCount = 3,
+  // A detail's actions: slot 0 (primary) and slot 1 (copy URL).
+  UIShell_HoverCardActionCount = 2,
 };
 StaticAssert(UIShell_HoverCardNearGapPT > UIShell_HoverCardCorridorPaddingPT, hover_card_scan_gap);
 
@@ -788,7 +787,6 @@ uishell_sidebar_card_action_glyph(String8 intent)
 {
   if(str8_match(intent, str8_lit("copy-url"), 0)) { return str8_lit("⧉"); }
   if(str8_match(intent, str8_lit("open-url"), 0)) { return str8_lit("↗"); }
-  if(str8_match(intent, str8_lit("dismiss-convoy"), 0)) { return str8_lit("⊘"); }
   if(str8_match(intent, str8_lit("materialize-workspace"), 0)) { return str8_lit("+"); }
   return str8_lit("→");
 }

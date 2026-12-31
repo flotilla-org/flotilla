@@ -57,7 +57,8 @@ pub enum MenuGroup {
 /// What choosing one of a row menu's items does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuAction<V> {
-    Open(Opening),
+    Open,
+    OpenInSplit,
     Verb(V),
     OpenLink,
     CopyLink,
@@ -84,10 +85,9 @@ pub struct Offers {
 /// by group, each in the order given.
 pub fn row_menu<V>(offers: Offers, verbs: impl IntoIterator<Item = SourceVerb<V>>) -> Vec<MenuItem<V>> {
     let own = |action, label, group| MenuItem { action, label: Cow::Borrowed(label), group };
-    let open = |opening: Opening| own(MenuAction::Open(opening), opening.label(), MenuGroup::Openings);
     let mut items = Vec::new();
-    items.extend(offers.opens.then(|| open(Opening::Best)));
-    items.extend(offers.splits.then(|| open(Opening::InSplit)));
+    items.extend(offers.opens.then(|| own(MenuAction::Open, Opening::Best.label(), MenuGroup::Openings)));
+    items.extend(offers.splits.then(|| own(MenuAction::OpenInSplit, Opening::InSplit.label(), MenuGroup::Openings)));
     items.extend(verbs.into_iter().map(|verb| MenuItem {
         action: MenuAction::Verb(verb.verb),
         label: verb.label,

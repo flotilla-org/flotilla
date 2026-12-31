@@ -44,8 +44,15 @@ struct UIShell_Acts
   UI_Box *page;
   UIShell_PageFocus *focus;
   WheelhouseCore *core;
+  // What runs its acts: a table, on its selected row, or else a row's menu,
+  // with the provider of its fleet's tables, for `window`.
   WheelhouseTable *table;
+  WheelhouseRowMenu *row;
+  WheelhouseTablesProvider *provider;
+  U64 window;
   String8 item;
+  // What the form's title says it acts on, where nothing beside it does.
+  String8 of;
   WheelhouseTableActs acts;
   // It sends a message to whom the inbox's messages go to, whatever is
   // selected.
@@ -76,6 +83,9 @@ struct UIShell_Acts
 internal F32 uishell_acts_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Box *page, UIShell_PageFocus *focus, WheelhouseCore *core,
                                 String8 item, WheelhouseTable *table, F32 width);
 internal F32 uishell_message_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Acts *item, F32 width);
+internal F32 uishell_acts_form_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Box *page, UIShell_PageFocus *focus, WheelhouseCore *core,
+                                     String8 item, F32 width);
+internal void uishell_acts_open(UIShell_ActsState *s, WheelhouseCore *core, String8 item, const WheelhouseAct *act);
 internal void uishell_acts_end(UIShell_Acts *a, Rng2F32 rect);
 internal B32 uishell_acts_back(UIShell_Acts *a);
 

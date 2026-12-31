@@ -2918,11 +2918,6 @@ impl Sidebar {
         self.state.presented_entity(entity)
     }
 
-    /// How the last verb run on `entity` stands.
-    pub fn verb_run(&self, entity: &EntityRef) -> Option<&VerbRun> {
-        self.state.verb_run(entity)
-    }
-
     /// The person has read why the last verb on `entity` was refused.
     pub fn clear_refusal(&mut self, entity: &EntityRef) {
         if matches!(self.state.verb_run(entity), Some(VerbRun::Refused { .. })) {
