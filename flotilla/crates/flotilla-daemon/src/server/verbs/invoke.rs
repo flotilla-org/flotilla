@@ -14,7 +14,8 @@ use flotilla_protocol::{
     verbs::{unanswered, Invocation, Invoked, Outcome},
     CommandCaller,
 };
-use flotilla_verbs::{Call, Failure, ParamType, Params, Picks, Subject, VerbDeclaration};
+use flotilla_schema::by::asking;
+use flotilla_verbs::{Call, Failure, ParamType, Params, Picks, Subject, VerbDeclaration, VerbEffect};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
@@ -133,6 +134,11 @@ impl Verbs {
         self.catalog.get(name).is_some_and(|entry| entry.declaration.here)
     }
 
+    /// Whether verb `name` may change a record.
+    pub(crate) fn changes(&self, name: &str) -> bool {
+        self.catalog.get(name).is_some_and(|entry| entry.declaration.effect != VerbEffect::Read)
+    }
+
     /// Runs one invocation inside its `verb.invocation` span, which is the intent record
     /// (#4197): the caller, verb, subjects, params and invocation id, then each subject's
     /// outcome or the request's refusal. The verb's own spans nest under it. A `done` outcome's
@@ -166,7 +172,8 @@ impl Verbs {
             verb.outcomes = tracing::field::Empty,
             verb.refusal = tracing::field::Empty,
         );
-        let invoked = self.invoke_inner(arrival, caller, namespace, name, request).instrument(span.clone()).await;
+        let invoked =
+            asking(caller.by.clone(), self.invoke_inner(arrival, caller, namespace, name, request)).instrument(span.clone()).await;
         span.in_scope(|| match &invoked {
             Ok(invoked) => {
                 let outcomes: Vec<_> = invoked.outcomes.iter().map(|outcome| Outcome { result: None, ..outcome.clone() }).collect();
@@ -204,10 +211,11 @@ impl Verbs {
             return Err(Refusal::Unauthorized { subject: other.to_string(), reason: format!("`{name}` is for the session that calls it") });
         }
         // Asked again at a convoy's home on the session's behalf, it is that home's to answer.
-        if let (Some(instead), Some(session), None, Arrival::Client) = (entry.declaration.outside, &caller.session, &caller.crew, arrival) {
+        if let (Some(instead), Some(session), None, Arrival::Client) = (entry.declaration.outside, heard_as(caller), &caller.crew, arrival)
+        {
             let tool = instead.replace('.', "_");
             return Err(Refusal::Unauthorized {
-                subject: session.session.clone(),
+                subject: session.to_string(),
                 reason: format!(
                     "a session flotilla did not start hears what its convoys come to with `{instead}` (MCP tool `{tool}`), not `{name}`"
                 ),
@@ -397,24 +405,29 @@ fn own_session(entry: &Entry, caller: &CommandCaller) -> Result<Option<Address>,
         return Ok(None);
     }
     let name = entry.declaration.name;
-    let Some(session) = &caller.session else {
+    let Some(session) = heard_as(caller) else {
         let reason = format!(
             "`{name}` is for an agent flotilla did not start, whose harness names its conversation to `flotilla mcp`; \
              a person's messages are in their inbox: `flotilla message inbox`"
         );
         return Err(Refusal::Unauthorized { subject: caller_kind(caller).1, reason });
     };
-    session.session.parse().map(Some).map_err(|error| Refusal::Invalid(format!("session `{}`: {error}", session.session)))
+    Ok(Some(session))
+}
+
+/// The session `caller`'s messages reach it by on the connection it calls on.
+fn heard_as(caller: &CommandCaller) -> Option<Address> {
+    caller.session().filter(|_| caller.hears)
 }
 
 /// Who the caller is, as the invocation's span names it (#4967): `crew` and the crew's id,
-/// `session` and the address of an agent's flotilla did not start (#5323), or `user` and the
-/// principal acting.
+/// `session` and the address of an agent's flotilla did not start (#5323), or `user` and
+/// the person acting.
 pub(crate) fn caller_kind(caller: &CommandCaller) -> (&'static str, String) {
-    match (&caller.crew, &caller.session) {
+    match (&caller.crew, caller.session()) {
         (Some(crew), _) => ("crew", crew.crew_id.clone()),
-        (None, Some(session)) => ("session", session.session.clone()),
-        (None, None) => ("user", format!("{}/{}", caller.principal_ref.namespace, caller.principal_ref.name)),
+        (None, Some(session)) => ("session", session.to_string()),
+        (None, None) => ("user", caller.who().to_owned()),
     }
 }
 

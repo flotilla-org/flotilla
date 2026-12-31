@@ -821,7 +821,7 @@ async fn waits_fire_once_and_cancelled_waits_do_not() {
     assert!(client.fence().await.is_empty());
     let current = convoy_reads::held(daemon.daemon.lifecycle_reads().as_ref(), &watched).unwrap();
     let engine = daemon.daemon.convoy_engine_path();
-    engine.fail(&current.launch, "operator", "failed").await.unwrap();
+    engine.fail(&current.launch, "failed").await.unwrap();
     let mut received = client.until(|message| message["type"] == "wait_fired").await;
     let fired = received.last().unwrap().clone();
     assert_eq!((fired["id"].as_str(), fired["value"].as_str()), (Some("w"), Some("Failed")));

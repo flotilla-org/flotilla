@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    by::By,
     engine::{
         log::{Entry, EntryLog, SnapshotPart},
         snapshot::PartSink,
@@ -24,11 +25,13 @@ pub struct Why {
     pub at: Timestamp,
     #[serde(rename = "i", default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ChangeItem>,
+    #[serde(rename = "b", default, skip_serializing_if = "By::is_nobody")]
+    pub by: By,
 }
 
 impl From<&ChangeHeader> for Why {
     fn from(change: &ChangeHeader) -> Self {
-        Why { writer: change.writer.clone(), at: change.at, items: change.items.clone() }
+        Why { writer: change.writer.clone(), at: change.at, items: change.items.clone(), by: change.by.clone() }
     }
 }
 
@@ -41,6 +44,8 @@ pub struct StateRecord {
     pub position: u64,
     /// When it was created at its home; none only for a record whose snapshot did not say.
     pub created: Option<CreatedAt>,
+    /// Who asked for the change that created it.
+    pub made_by: By,
     pub why: Option<Why>,
     /// Its rows, per table in pre-order, each table sorted by key; `objects` is always empty.
     pub rows: Rows,

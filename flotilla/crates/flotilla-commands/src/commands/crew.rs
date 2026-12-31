@@ -46,7 +46,7 @@ pub struct CrewNoun {
     /// Machine-readable settlement answer declared by the brief
     #[arg(long)]
     pub disposition: Option<String>,
-    /// Admit a ledger-less completion or failure as the connected operator principal
+    /// Admit a ledger-less completion or failure as an operator
     #[arg(long)]
     pub force: bool,
     /// Show complete evidence in the fleet-wide stall listing

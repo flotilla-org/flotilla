@@ -28,7 +28,7 @@ use std::{
 use flotilla_schema::{
     engine::{What, Written},
     reads::ReadShape,
-    ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
+    By, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
 };
 use flotilla_schema_sqlite::{
     nodes::TreeMap,
@@ -128,6 +128,8 @@ pub struct Found<K> {
     pub value: Arc<K>,
     /// When it was created at its home.
     pub created_at: CreatedAt,
+    /// Who asked for the change that created it.
+    pub made_by: By,
     /// Its place in the order the store first held its records, across every home: a home's own are
     /// in the order it wrote them.
     pub arrival: i64,
@@ -252,6 +254,7 @@ impl ViewRead {
             version: held.version,
             value: Arc::new(value.with_identity(held.packed.name(), held.version)),
             created_at: held.created_at,
+            made_by: held.packed.made_by(),
             arrival: held.arrival,
         })
     }

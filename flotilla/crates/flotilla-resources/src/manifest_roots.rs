@@ -110,14 +110,7 @@ pub trait ManifestRoots: Send + Sync {
     /// it. False when the request is no longer current or is claimed already.
     async fn claim_resolution(&self, namespace: &str, name: &str, key: &DocumentKey, token: &str) -> Result<bool, String>;
     /// Requests a resolution of `key`, under a new token, returned.
-    async fn request_resolution(
-        &self,
-        namespace: &str,
-        name: &str,
-        key: &DocumentKey,
-        action: ResolutionAction,
-        requested_by: &str,
-    ) -> Result<String, String>;
+    async fn request_resolution(&self, namespace: &str, name: &str, key: &DocumentKey, action: ResolutionAction) -> Result<String, String>;
     /// Suspends `key`, or with `suspended` false resumes it.
     async fn set_suspended(&self, namespace: &str, name: &str, key: &DocumentKey, suspended: bool) -> Result<(), String>;
 }

@@ -763,6 +763,10 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
     if !explanation.role.is_empty() {
         let _ = writeln!(output, "Role: {}", explanation.role);
     }
+    if let Some(by) = &explanation.made_by {
+        let whom = explanation.made_for.as_ref().map(|person| format!(", for {person}")).unwrap_or_default();
+        let _ = writeln!(output, "Made by: {by}{whom}");
+    }
     let _ = writeln!(output, "Phase: {}", explanation.phase);
     if !explanation.features.is_empty() {
         let features: Vec<String> = explanation.features.iter().map(|feature| format!("{} ({})", feature.name, feature.source)).collect();

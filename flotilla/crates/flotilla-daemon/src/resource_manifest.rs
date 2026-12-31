@@ -1721,7 +1721,7 @@ mod tests {
     /// Requests `action` for `key` on the root, as `flotilla manifest` does; returns its token.
     async fn set_resolution(home: &EngineReads, key: DocumentKey, action: ResolutionAction) -> String {
         let root = test_root(home).await;
-        roots(home).request_resolution(NAMESPACE, &root.metadata.name, &key, action, "test").await.expect("set resolution")
+        roots(home).request_resolution(NAMESPACE, &root.metadata.name, &key, action).await.expect("set resolution")
     }
 
     /// Suspends `key` on the root, or resumes it, as `flotilla manifest` does.
@@ -2324,7 +2324,7 @@ mod tests {
         assert_eq!(root.charter_refusal(), None);
         assert_eq!(root.status.documents.keys().collect::<Vec<_>>(), [&key("sync-me")]);
 
-        let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync, "operator").await.expect("request");
+        let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync).await.expect("request");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("sync pass").updated, 1);
         assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "manifest-2");
         let root = roots.root(NAMESPACE, &name).await.expect("read").expect("root");

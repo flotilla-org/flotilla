@@ -11,7 +11,7 @@ use super::attach::{
 };
 use crate::cli::args::{Cli, ManifestApplyArgs, ManifestRecordArgs, ManifestSubCommand, ReconcileArgs};
 
-use super::connection::{cli_surface_from, connect_daemon, reset_sigpipe};
+use super::connection::{connect_daemon, reset_sigpipe};
 use super::resource::run_control_command;
 use super::targets::resolve_optional_host_node;
 
@@ -222,11 +222,7 @@ async fn run_resolution(
 ) -> Result<()> {
     let ManifestRecordArgs { kind, name, namespace, host } = args;
     let node_id = resolve_optional_host_node(cli, host.as_deref()).await?;
-    let principal =
-        cli_surface_from(std::env::var("FLOTILLA_CREW_ROLE").ok().as_deref(), std::env::var("FLOTILLA_NAMESPACE").ok().as_deref())
-            .principal_ref;
-    let requested_by = format!("{}/{}", principal.namespace, principal.name);
-    run_at(cli, node_id, CommandAction::ResourceManifestResolve { namespace, kind, name, resolution, requested_by }, format).await
+    run_at(cli, node_id, CommandAction::ResourceManifestResolve { namespace, kind, name, resolution }, format).await
 }
 
 #[cfg(test)]

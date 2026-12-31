@@ -12,7 +12,7 @@ use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_resources::{convoy_reads::ConvoyRead, ConvoyPhase, Project, ProjectRepositorySpec};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
-    machines::convoy::{Abandon, AbandonCause, SeatName},
+    machines::convoy::{Abandon, AbandonCause},
     Ref,
 };
 
@@ -84,8 +84,8 @@ async fn failed_while_stopped(daemon: TestDaemon, name: &str) -> TestDaemon {
         Timestamp::from_datetime(&flotilla_resources::clock::now()),
         |_, world| {
             world.authority.put(&Ref::new("fail"), true);
-            let (by, reason) = (SeatName::new("operator", "controller"), "work failed".into());
-            Ok((vec![Abandon { by: Some(by), cause: AbandonCause::Failed, reason, authority: Ref::new("fail") }.into()], ()))
+            let reason = "work failed".into();
+            Ok((vec![Abandon { cause: AbandonCause::Failed, reason, authority: Ref::new("fail") }.into()], ()))
         },
     );
     ended.expect("the run ends Failed");

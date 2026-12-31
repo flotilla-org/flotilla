@@ -139,7 +139,6 @@ fn calibrate() {
                 let owner = SeatName::new("coder", "");
                 flotilla_schema::Frozen::new(MessageBody::Request(RequestBody::Convoy(Box::new(ConvoyRequest {
                     wanted: None,
-                    started_by: None,
                     title: None,
                     branches: Vec::new(),
                     role: String::new(),

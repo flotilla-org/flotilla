@@ -10,7 +10,7 @@ use flotilla_client::{DaemonEndpoint, SocketDaemon, SshEndpoint};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
-    ConnectionRole, Message, NodeId, Request, Response, ResponseResult, SurfaceDeclaration,
+    ConnectionRole, Message, NodeId, Request, Response, ResponseResult,
 };
 use flotilla_test_support::TestSocketDir;
 use tokio::{
@@ -63,7 +63,7 @@ fn daemon_hello(versions: VersionRange) -> Message {
         display_name: flotilla_protocol::hello_display_name("daemon", "different-build-id"),
         session_id: uuid::Uuid::nil(),
         connection_role: None,
-        surface: None,
+        agent: None,
         crew_claims: Default::default(),
     }
 }
@@ -74,13 +74,12 @@ fn newer_daemon() -> VersionRange {
     VersionRange::new(ours.current + 1, ours.current + 1)
 }
 
-async fn successful_connection_contract(stream: UnixStream, surface: SurfaceDeclaration) {
+async fn successful_connection_contract(stream: UnixStream) {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     match read_message(&mut reader).await.expect("client Hello") {
-        Message::Hello { connection_role, surface: declared, .. } => {
+        Message::Hello { connection_role, .. } => {
             assert_eq!(connection_role, Some(ConnectionRole::Client));
-            assert_eq!(declared, Some(surface));
         }
         other => panic!("expected client Hello, received {other:?}"),
     }
@@ -98,16 +97,14 @@ async fn successful_connection_contract(stream: UnixStream, surface: SurfaceDecl
 
 // Real clock on purpose: the daemon-bridge and CLI are real subprocesses and sockets the paused runtime cannot see, so its bounds are real seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_and_ssh_share_hello_surface_request_and_teardown_contract() {
+async fn local_and_ssh_share_hello_request_and_teardown_contract() {
     for ssh in [false, true] {
         let directory = TestSocketDir::new();
         let socket = directory.socket_path("daemon.sock");
         let listener = UnixListener::bind(&socket).expect("bind contract daemon");
-        let surface = SurfaceDeclaration::focal_for_namespace("endpoint-contract");
-        let declared = surface.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("accept contract client");
-            successful_connection_contract(stream, declared).await;
+            successful_connection_contract(stream).await;
         });
         let endpoint = if ssh {
             DaemonEndpoint::Ssh(
@@ -116,7 +113,7 @@ async fn local_and_ssh_share_hello_surface_request_and_teardown_contract() {
         } else {
             DaemonEndpoint::Local(socket)
         };
-        let daemon = SocketDaemon::connect_endpoint_with_surface(&endpoint, surface).await.expect("connect contract client");
+        let daemon = SocketDaemon::connect_endpoint(&endpoint).await.expect("connect contract client");
         assert!(daemon.list_repos().await.expect("request through endpoint").is_empty());
         drop(daemon);
         tokio::time::timeout(Duration::from_secs(5), server).await.expect("client stream closes").expect("server contract");
@@ -169,15 +166,7 @@ async fn absent_remote_daemon_does_not_touch_local_daemon_state() {
         DaemonEndpoint::Ssh(SshEndpoint::parse("ssh://contract").expect("parse").with_ssh_program(ssh_bridge(directory.path(), &absent)));
     let config = directory.path().join("local-config");
     let state = directory.path().join("local-state");
-    let error = match flotilla_client::connect_client(
-        &endpoint,
-        &config,
-        &state,
-        false,
-        SurfaceDeclaration::focal_for_namespace("endpoint-contract"),
-    )
-    .await
-    {
+    let error = match flotilla_client::connect_client(&endpoint, &config, &state, false, None).await {
         Ok(_) => panic!("absent daemon cannot yield a connection"),
         Err(error) => error,
     };

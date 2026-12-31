@@ -317,14 +317,7 @@ fn view(
                 .resolutions
                 .iter()
                 .filter_map(|(document, record)| {
-                    Some((
-                        key_of(document)?,
-                        Resolution {
-                            action: action(record.act),
-                            token: record.token.to_string(),
-                            requested_by: record.by.0.as_ref().map(Text::to_string),
-                        },
-                    ))
+                    Some((key_of(document)?, Resolution { action: action(record.act), token: record.token.to_string() }))
                 })
                 .collect(),
         },
@@ -497,7 +490,6 @@ impl ManifestRoots for EngineManifestRoots {
         name: &str,
         key: &DocumentKey,
         action: ResolutionAction,
-        requested_by: &str,
     ) -> Result<String, String> {
         let engine = self.live_or_missing(name)?;
         let token = uuid::Uuid::new_v4().to_string();
@@ -505,8 +497,7 @@ impl ManifestRoots for EngineManifestRoots {
             ResolutionAction::Sync => Act::Sync,
             ResolutionAction::Adopt => Act::Adopt,
         };
-        let by = if requested_by.is_empty() { "unknown".to_owned() } else { requested_by.to_owned() };
-        self.apply(&engine, RequestResolution { document: document_name(key)?.0.into(), act, token: token.clone(), by: Some(by) })?;
+        self.apply(&engine, RequestResolution { document: document_name(key)?.0.into(), act, token: token.clone() })?;
         Ok(token)
     }
 

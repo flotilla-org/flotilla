@@ -32,7 +32,7 @@ use flotilla_schema::{
 };
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, StartedBy},
+        agent_session::AgentSession,
         awaiting_reply::AwaitingReplySpec,
         consumer::{ConsumerKind, Receiver},
         convoy::{ConvoyLabel, ConvoySpec, Progress, Promise, SeatName, Submission},
@@ -146,7 +146,7 @@ pub fn holds_disconnected(read: &impl EngineRead, address: &Address) -> Result<B
     let mut holds = BTreeSet::new();
     for convoy in read.walk(ConvoySpec::unretired())? {
         let convoy = convoy?;
-        if convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?.is_none_or(|starter| starter != *address) {
+        if convoy.made_by()?.text() != Some(address.as_str()) {
             continue;
         }
         if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open {

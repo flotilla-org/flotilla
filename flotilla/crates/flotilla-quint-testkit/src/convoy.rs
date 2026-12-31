@@ -133,7 +133,6 @@ pub fn request_of(v: &Value, launch_of: &str) -> ConvoyRequest {
     let document = || Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze");
     ConvoyRequest {
         wanted: (!crewed).then(document),
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),

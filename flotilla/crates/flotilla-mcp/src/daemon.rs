@@ -77,7 +77,7 @@ impl Verbs for SocketVerbs {
             // Dropped first: a daemon that restarted closed the last one's stream.
             *session = None;
             let open = SessionOpen {
-                harness: conversation.harness.to_owned(),
+                harness: conversation.harness.clone(),
                 conversation: conversation.id.clone(),
                 on_behalf_of: self.works_for.clone(),
             };
@@ -147,12 +147,11 @@ pub fn caller_from(lookup: impl Fn(&str) -> Option<String>) -> Caller {
     }
 }
 
-/// The conversation an environment names: Claude Code gives its stdio MCP servers its session id,
-/// `CLAUDE_CODE_SESSION_ID`, which names the conversation across a `--resume`. Codex names its
-/// conversation in each call instead ([`Conversation::of_call`]).
+/// The conversation an environment names ([`flotilla_protocol::agent_from`]). Codex names it in
+/// each call too, and that comes first ([`Conversation::of_call`]).
 pub fn conversation_from(lookup: impl Fn(&str) -> Option<String>) -> Option<Conversation> {
-    let id = lookup("CLAUDE_CODE_SESSION_ID").filter(|id| !id.trim().is_empty())?;
-    Some(Conversation { harness: "claude-code", id })
+    let agent = flotilla_protocol::agent_from(lookup)?;
+    Some(Conversation { harness: agent.harness, id: agent.conversation })
 }
 
 /// The caller's context, resolved once: `explicit` when given; for a crew, its role in its

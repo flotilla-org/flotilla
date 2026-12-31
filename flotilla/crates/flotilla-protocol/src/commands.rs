@@ -547,6 +547,12 @@ pub struct ConvoyExplanation {
     /// The convoy's role: the name its dispatcher or ensure gave it.
     #[serde(default)]
     pub role: String,
+    /// Who started it, and the person an agent that did works for. Additive: absent from an older
+    /// build's explanation, and where the record does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_for: Option<String>,
     pub phase: String,
     /// Each open stall, one about each stalled seat and one about no seat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -971,11 +977,6 @@ pub struct ConvoyStartIntent {
     /// What people call the convoy (`--title`, #4959); renamed in place later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The session and thread that started it (#4959). Never the client's to set: the daemon a
-    /// crew calls fills it from its caller, a host forwarding a command keeps it, and any other
-    /// caller's is cleared.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_by: Option<crate::StartedBy>,
 }
 
 /// One standing role as a project's git declares it (#5633).
@@ -1570,8 +1571,6 @@ pub enum CommandAction {
         kind: String,
         name: String,
         resolution: ManifestResolution,
-        #[serde(default)]
-        requested_by: String,
     },
     /// Every standing role git declares for `project` now, sent by the host that reads its charter
     /// to the project's home, which opens, changes and closes their convoys to match (#5633).

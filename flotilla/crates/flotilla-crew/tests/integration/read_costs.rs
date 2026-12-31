@@ -236,7 +236,7 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     let link = |id: &'static str| {
         let path = convoys.path();
         let subject = subject(id);
-        async move { path.link(linked, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.expect("link") }
+        async move { path.link(linked, &subject, flotilla_resources::SubjectDiscoverySource::Operator).await.expect("link") }
     };
     // The wake's first sight of the convoy rechecks its vessel: it knows nothing the plan read.
     // That sight is the launch's write, heard above or still to come, or else this link's.
@@ -248,7 +248,7 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     }
     link("6").await;
     let (failed, failed_vessel) = &launched[2];
-    convoys.path().fail(failed, "operator", "failed").await.expect("fail the convoy");
+    convoys.path().fail(failed, "failed").await.expect("fail the convoy");
     // Each wake before the failure's is queued before it.
     let mut before = Vec::new();
     loop {
@@ -489,7 +489,7 @@ async fn read_by_open_launches(others: usize) -> (usize, u64, KeyedGets) {
     assert_eq!(open.read(reads).expect("first read").len(), others + 1, "the first read lists every open launch");
 
     let before = (convoys.convoy_listings(), convoys.keyed_gets());
-    convoys.path().abandon(&launches[0], "operator", "ended").await.expect("end the first launch");
+    convoys.path().abandon(&launches[0], "ended").await.expect("end the first launch");
     let ended = &launches[0].name;
     let admitted = admit(others + 1).await.name;
     quiet(&mut sent).await;
@@ -710,7 +710,7 @@ async fn ended_launches_leave_the_held_joins() {
     let (ended, live) = crewed.launches.split_at(5);
     let engine = crewed.convoys.path();
     for (launch, vessel, session) in ended {
-        engine.abandon(&crewed.convoys.convoy(launch).launch, "operator", "ended").await.expect("end the convoy");
+        engine.abandon(&crewed.convoys.convoy(launch).launch, "ended").await.expect("end the convoy");
         crewed.engine.terminals.release(session);
         crewed.engine.vessels.step(vessel, VesselStep::Released);
     }
@@ -769,7 +769,7 @@ async fn held_before_and_after_ending(convoys: usize) -> (HeldWork, HeldWork) {
 
     let engine = crewed.convoys.path();
     for (n, (launch, vessel, session)) in crewed.launches.iter().enumerate() {
-        engine.abandon(&crewed.convoys.convoy(launch).launch, "operator", "ended").await.expect("end the convoy");
+        engine.abandon(&crewed.convoys.convoy(launch).launch, "ended").await.expect("end the convoy");
         if n % 2 == 0 {
             crewed.engine.terminals.release(session);
             crewed.engine.vessels.step(vessel, VesselStep::Released);
@@ -865,7 +865,7 @@ fn held_convoys_read_as_a_fresh_listing_does(tc: hegel::TestCase) {
                 9 => {
                     let read = own.convoy(launch);
                     if !read.is_over() {
-                        own.convoys.path().abandon(&read.launch, "operator", "stopped").await.expect("abandon");
+                        own.convoys.path().abandon(&read.launch, "stopped").await.expect("abandon");
                     }
                     *crew = Crew::Over;
                 }
@@ -873,7 +873,7 @@ fn held_convoys_read_as_a_fresh_listing_does(tc: hegel::TestCase) {
                     *crew = match std::mem::replace(crew, Crew::None) {
                         // An ended launch that nothing holds retires, and leaves the listing.
                         Crew::Over => {
-                            own.convoys.path().delete(&own.convoy(launch).launch, "operator").await.expect("reap");
+                            own.convoys.path().delete(&own.convoy(launch).launch).await.expect("reap");
                             Crew::Over
                         }
                         Crew::None => Crew::Requested(engine.vessels.request(launch, "work", "host")),

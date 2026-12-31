@@ -62,6 +62,7 @@ pub mod adapt;
 pub mod __private {
     pub use serde_json::json;
 }
+pub mod by;
 mod cell;
 mod code;
 mod codec;
@@ -90,6 +91,7 @@ mod traits;
 mod value;
 mod view;
 
+pub use by::By;
 pub use cell::{held_code, AsCell, Cell, RecordName};
 #[doc(hidden)]
 pub use code::{code_value, decode_code, decode_open_code};
@@ -105,8 +107,8 @@ pub use edge::{
     LabelCheck, MapOf, RecordsOf, RowPath, StateOf,
 };
 pub use event::{
-    decode_arguments, whole_log_topic, Cause, Change, ChangeHeader, ChangeItem, Effect, Event, EventError, Named, NewChange, Step,
-    LOG_LIMITS,
+    decode_arguments, started_by, whole_log_topic, Cause, Change, ChangeHeader, ChangeItem, Effect, Event, EventError, Named, NewChange,
+    Step, LOG_LIMITS, STARTED_BY_SESSION,
 };
 pub use filter::{condition_type, where_operators, Filterable};
 pub use flotilla_address::{respell, Address, Kind as AddressKind};
@@ -130,7 +132,7 @@ pub use text::Text;
 pub use time::{CreatedAt, Timestamp};
 pub use token::{Token, Tokens};
 pub use traits::{
-    CodeEnum, Column, Columns, DecodeArguments, Element, Flat, Intern, KeyColumn, Kind, KindSpec, MayLack, StateData, SUPPORTED_ATTRIBUTES,
+    CodeEnum, Column, Columns, DecodeArguments, Element, Flat, Intern, KeyColumn, Kind, KindSpec, StateData, SUPPORTED_ATTRIBUTES,
 };
 pub use value::{Hash, Identity, KindCode, Row, Rows, Value};
 pub use view::{column_count, enum_columns, render_table_view, render_view, state_data, WIDE};

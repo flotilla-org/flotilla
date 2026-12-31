@@ -218,7 +218,7 @@ impl Playback {
     /// The operator sends message `name`, and flotilla types it.
     pub(super) async fn send(&self, name: &str, body: &str) {
         let before = self.typed().await.len();
-        self.crew.send(name, "principal:operator", MessageRelation::Supervisor, body).await;
+        self.crew.send(name, "person:operator", MessageRelation::Supervisor, body).await;
         self.settle().await;
         assert_eq!(
             self.typed().await[before..],
@@ -281,7 +281,7 @@ impl Playback {
     /// Messages `names` arrive while no daemon runs.
     async fn send_unseen(&self, names: &[&str]) {
         for name in names {
-            self.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+            self.crew.send(name, "person:operator", MessageRelation::Supervisor, name).await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -352,7 +352,7 @@ impl Playback {
 
     /// The messages crew launch `launch` is due at the home of `messages`.
     async fn due(&self, messages: &MessagePrimitives, launch: &str) -> Vec<MessageRef> {
-        let inbox = self.crew.intent_to(&self.crew.convoy, "principal:operator", MessageRelation::Supervisor, "").await.inbox;
+        let inbox = self.crew.intent_to(&self.crew.convoy, "person:operator", MessageRelation::Supervisor, "").await.inbox;
         let (consumer, none) = (messages.consumer(launch), BTreeSet::new());
         let due =
             messages.waiting_for(&consumer, &BTreeSet::from([inbox]), &delivery_rules(), &none, |_| false).await.expect("what is due");
@@ -545,7 +545,7 @@ async fn messages_still_queued_across_a_daemon_restart_are_typed_once() {
     crew.stop_daemon().await;
     assert!(!crew.crew.delivered("first").await, "a stop is no evidence");
     tokio::time::sleep(2 * HOLD).await;
-    crew.crew.send("new", "principal:operator", MessageRelation::Supervisor, "A message no daemon typed yet.").await;
+    crew.crew.send("new", "person:operator", MessageRelation::Supervisor, "A message no daemon typed yet.").await;
     crew.start_daemon().await;
     crew.play_through("PostToolUse").await;
     assert!(!crew.crew.delivered("first").await && !crew.crew.delivered("second").await);
@@ -680,7 +680,7 @@ async fn a_stop_that_receives_a_message_withdraws_what_was_told_of_it() {
     crew.play_through("SessionStart").await;
     crew.delivery.abort();
     let mut delivery = crew.crew.delivery();
-    crew.crew.send("late", "principal:operator", MessageRelation::Supervisor, "Idle message 1.").await;
+    crew.crew.send("late", "person:operator", MessageRelation::Supervisor, "Idle message 1.").await;
     settled_passes(&crew, &mut delivery).await;
     tokio::time::sleep(2 * HOLD).await;
     settled_passes(&crew, &mut delivery).await;
@@ -709,7 +709,7 @@ async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed
         crew.delivery.abort();
         let mut delivery = crew.crew.delivery();
         for name in ["one", "another"] {
-            crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+            crew.crew.send(name, "person:operator", MessageRelation::Supervisor, name).await;
             settled_passes(&crew, &mut delivery).await;
         }
         assert_eq!(crew.typed().await.len(), 2);
@@ -1120,7 +1120,7 @@ async fn a_message_stored_on_another_host_waits_while_this_vessel_cannot_follow_
     let crew = Playback::of("idle").await;
     crew.vessel(&crew.crew.state, &crew.environment(), Arc::new(TestAgent::blind(RunnerVesselAgent(crew.runner())))).await;
     let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
-    let intent = crew.crew.intent_to(&crew.crew.convoy, "principal:operator", MessageRelation::Supervisor, "stored-away").await;
+    let intent = crew.crew.intent_to(&crew.crew.convoy, "person:operator", MessageRelation::Supervisor, "stored-away").await;
     away.messages.primitives().admit("stored-away", &intent).await.expect("admitted there");
     crew.hears(&away);
     crew.send("stored-here", "stored-here").await;

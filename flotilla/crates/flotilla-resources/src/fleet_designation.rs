@@ -63,7 +63,8 @@ pub struct FleetDesignationSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub homes: Vec<String>,
     /// The fleet's people, each with the Tender instances that act for them: a caller from one of
-    /// them is that person, with the full control of the fleet any person has (#4981).
+    /// them is that person, with the full control of the fleet any person has (#4981). A home's
+    /// instance may be listed here too: the account that home runs under is then that person's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<FleetPerson>,
 }
@@ -92,10 +93,13 @@ impl FleetDesignationSpec {
         if self.homes.iter().any(|home| home == instance) {
             return Some(FleetMember::Home);
         }
-        self.people
-            .iter()
-            .find(|person| person.instances.iter().any(|listed| listed == instance))
-            .map(|person| FleetMember::Person(&person.name))
+        self.person_of(instance).map(FleetMember::Person)
+    }
+
+    /// The person `instance` acts for. A home's own instance may be a person's too: what is done
+    /// from the account that home runs under is then done by them.
+    pub fn person_of(&self, instance: &str) -> Option<&str> {
+        self.people.iter().find(|person| person.instances.iter().any(|listed| listed == instance)).map(|person| person.name.as_str())
     }
 
     /// Every instance the designation lists: its homes, then each person's instances.
@@ -103,18 +107,22 @@ impl FleetDesignationSpec {
         self.homes.iter().chain(self.people.iter().flat_map(|person| person.instances.iter())).map(String::as_str)
     }
 
-    /// Each fingerprint is an instance key's: 64 lowercase hex digits. No instance is listed
-    /// twice, as a home and a person's or as two people's, and no person twice.
+    /// Each fingerprint is an instance key's: 64 lowercase hex digits. No instance is two homes or
+    /// two people's, and no person is listed twice.
     fn validate_members(&self) -> Result<(), String> {
-        let mut seen = std::collections::BTreeSet::new();
         for instance in self.instances() {
             if instance.len() != 64 || !instance.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
                 return Err(format!(
                     "FleetDesignation instance `{instance}` is not a Tender instance fingerprint (64 lowercase hex digits)"
                 ));
             }
-            if !seen.insert(instance) {
-                return Err(format!("FleetDesignation lists instance `{instance}` twice; an instance is one home or one person's"));
+        }
+        let homes: Vec<&String> = self.homes.iter().collect();
+        let people: Vec<&String> = self.people.iter().flat_map(|person| person.instances.iter()).collect();
+        for listed in [homes, people] {
+            let mut seen = std::collections::BTreeSet::new();
+            if let Some(twice) = listed.into_iter().find(|instance| !seen.insert(*instance)) {
+                return Err(format!("FleetDesignation lists instance `{twice}` twice; an instance is one home, and one person's"));
             }
         }
         let mut names = std::collections::BTreeSet::new();
@@ -179,8 +187,8 @@ mod tests {
         FleetDesignation::validate_spec(&meta, spec).map_err(|error| error.to_string())
     }
 
-    // Behaviour (#4981): an instance belongs to one home or one person, and a person is listed
-    // once; each instance is a Tender fingerprint. A designation listing someone twice, or an
+    // Behaviour (#4981): an instance is one home, one person's or both (#5696), and a person is
+    // listed once; each instance is a Tender fingerprint. A designation listing someone twice, or an
     // instance that is no fingerprint, is refused naming it.
     #[hegel::test(test_cases = 50)]
     fn a_designation_lists_each_instance_and_person_once(tc: hegel::TestCase) {
@@ -191,9 +199,13 @@ mod tests {
         assert_eq!(valid.member(&home), Some(FleetMember::Home));
         assert_eq!(valid.member(&kiwi), Some(FleetMember::Person("robert")));
         assert_eq!(valid.member(&"d".repeat(64)), None);
+        assert_eq!(valid.person_of(&home), None);
+        let owned = spec(&[&home], &[("james", &[&studio, &home])]);
+        assert_eq!(validated(&owned), Ok(()));
+        assert_eq!((owned.member(&home), owned.person_of(&home)), (Some(FleetMember::Home), Some("james")));
 
         let refused = match tc.draw(gs::integers::<usize>().max_value(4)) {
-            0 => (spec(&[&home], &[("james", &[&home])]), home.clone()),
+            0 => (spec(&[&home], &[("james", &[&home, &home])]), home.clone()),
             1 => (spec(&[&home], &[("james", &[&studio]), ("robert", &[&studio])]), studio.clone()),
             2 => (spec(&[&home, &home], &[]), home.clone()),
             3 => (spec(&[&home], &[("james", &[]), ("james", &[&kiwi])]), "james".to_owned()),

@@ -22,11 +22,11 @@ pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
     let racing_name = name.clone();
     let refused = daemon
         .crew()
-        .abandon_convoy_internal_with_hook(&name, "operator abandons", None, || async move {
+        .abandon_convoy_internal_with_hook(&name, "operator abandons", || async move {
             let current = generation(&racing, &racing_name).launch;
             let engine = convoy_engine(&racing);
             let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
-            engine.keep_by_verdict(&current, &scope, "operator", "concurrent landing won").await.expect("keep the work");
+            engine.keep_by_verdict(&current, &scope, "concurrent landing won").await.expect("keep the work");
             engine.deliver(&current, "claim", &landed(&*engine)).await.expect("concurrent landing");
         })
         .await

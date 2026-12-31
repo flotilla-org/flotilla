@@ -35,7 +35,7 @@ async fn a_listing_leaves_out_ended_work_a_read_by_name_finds() {
     engine.vessels.ready(&lost, "env");
     engine.vessels.step(&lost, VesselStep::Lost { reason: "gone".into() });
     assert_eq!(listed(), std::slice::from_ref(&lost), "a lost launch is listed while its convoy is live");
-    convoys.path().abandon(&convoys.convoy(&launch).launch, "operator", "abandoned").await.expect("abandon");
+    convoys.path().abandon(&convoys.convoy(&launch).launch, "abandoned").await.expect("abandon");
     assert!(listed().is_empty(), "the convoy's end is read at the listing");
 
     let released = engine.vessels.request(&admit("convoy-b").await, "work", "host");

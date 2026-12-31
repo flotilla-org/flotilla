@@ -6,6 +6,7 @@ use flotilla_protocol::{ConvoyStartIntent, NodeId};
 use flotilla_protocol_testkit::event_sink::RecordingEventSink;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{CrewSource, CrewSpec, InputMeta, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec};
+use flotilla_schema::{by::asking, By};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ async fn create_work_template(engine: &EngineReads) {
     engine.keyed::<WorkflowTemplate>().create("flotilla", &InputMeta::builder().name("work".into()).build(), workflow).await.unwrap();
 }
 
-// #2975: admission emits Started before Finished, freezes inputs and principal,
+// #2975: admission emits Started before Finished, freezes inputs, records who asked,
 // and serializes competing admissions so the duplicate creates no resources.
 #[tokio::test]
 async fn direct_admission_contract_success_and_duplicate() {
@@ -68,10 +69,10 @@ async fn direct_admission_contract_success_and_duplicate() {
             adopted_checkout: Some(Box::new(temp.path().to_path_buf())),
         })
         .build();
-    let principal = Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() });
+    let ada = By::person("ada");
     let (first, duplicate) = tokio::join!(
-        actions.execute_action_convoy_create(1, &command, &principal),
-        actions.execute_action_convoy_create(2, &command, &principal)
+        asking(ada.clone(), actions.execute_action_convoy_create(1, &command)),
+        asking(By::person("bob"), actions.execute_action_convoy_create(2, &command))
     );
     assert_eq!(first.unwrap(), 1);
     assert_eq!(duplicate.unwrap(), 2);
@@ -89,7 +90,7 @@ async fn direct_admission_contract_success_and_duplicate() {
     assert_eq!(events.iter().filter(|e| matches!(e, DaemonEvent::CommandFinished { result: CommandValue::Error { message }, .. } if message.contains("already exists"))).count(), 1);
     let convoys = engine.convoys.listed();
     assert_eq!(convoys.len(), 1);
-    assert_eq!(convoys[0].launch.dispatching_principal().cloned(), principal);
+    assert_eq!(convoys[0].launch.made_by, ada);
     assert_eq!(
         convoys[0].launch.admission.as_ref().expect("started").inputs["task"],
         flotilla_resources::InputValue::String("preserve me".into())
@@ -122,7 +123,7 @@ async fn convoy_create_naming_no_project_is_refused_and_writes_nothing() {
             adopted_checkout: Some(Box::new(temp.path().to_path_buf())),
         })
         .build();
-    actions.execute_action_convoy_create(1, &command, &None).await.unwrap();
+    actions.execute_action_convoy_create(1, &command).await.unwrap();
     let events = recording.events();
     assert!(
         matches!(events.last(), Some(DaemonEvent::CommandFinished { command_id: 1, result: CommandValue::Error { message }, .. }) if message == "convoy `unhomed` names no project: pass --project <name>"),
@@ -157,7 +158,7 @@ async fn adopting_a_checkout_outside_the_project_is_refused_and_writes_nothing()
             adopted_checkout: Some(Box::new(temp.path().to_path_buf())),
         })
         .build();
-    actions.execute_action_convoy_create(1, &command, &None).await.unwrap();
+    actions.execute_action_convoy_create(1, &command).await.unwrap();
     let events = recording.events();
     let outsider_key = flotilla_resources::RepositorySpec::remote(outsider).unwrap().key();
     assert!(
@@ -169,7 +170,7 @@ async fn adopting_a_checkout_outside_the_project_is_refused_and_writes_nothing()
 }
 
 // A start the worker cannot take is refused as such; once the worker is available, the next is
-// handed to it with its dispatching principal.
+// handed to it.
 #[tokio::test]
 async fn convoy_start_goes_to_the_worker_once_it_is_available() {
     let HandlerContractFixture { owner, namespace, temp: _temp, engine: _engine } =
@@ -181,15 +182,13 @@ async fn convoy_start_goes_to_the_worker_once_it_is_available() {
     let actions = handlers(&worker, &owner, ActionEvents { sink: &sink, node_id: &node }, &namespace);
     let intent = ConvoyStartIntent::builder().project_ref("project".into()).name("unit".into()).build();
     let command = Command::builder().action(CommandAction::ConvoyStart { intent: Box::new(intent.clone()) }).build();
-    actions.execute_action_convoy_start(1, &command, &None).await.unwrap();
+    actions.execute_action_convoy_start(1, &command).await.unwrap();
     assert!(
         matches!(&recording.events()[1], DaemonEvent::CommandFinished { result: CommandValue::Error { message }, .. } if message == "convoy start worker is unavailable")
     );
     worker.available.store(true, Ordering::SeqCst);
-    let principal = Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() });
-    actions.execute_action_convoy_start(2, &command, &principal).await.unwrap();
+    actions.execute_action_convoy_start(2, &command).await.unwrap();
     let tasks = worker.tasks.lock().unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].command_id, 2);
-    assert_eq!(Some(tasks[0].dispatching_principal_ref.clone()), principal);
 }

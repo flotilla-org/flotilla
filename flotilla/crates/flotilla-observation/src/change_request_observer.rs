@@ -1585,7 +1585,7 @@ mod tests {
 
     /// Links `subject` to launch `launch` as `source` found it.
     async fn link(home: &EngineHome, launch: &str, subject: &flotilla_protocol::Subject, source: SubjectDiscoverySource) {
-        home.convoys.path().link(&home.convoy(launch).launch, subject, source, "coder").await.expect("link");
+        home.convoys.path().link(&home.convoy(launch).launch, subject, source).await.expect("link");
     }
 
     fn cr_name(service: &str, scope: &str, number: u64) -> String {
@@ -1668,7 +1668,7 @@ mod tests {
             launches.push(launch);
         }
         let [abandoned, landed] = <[String; 2]>::try_from(launches).expect("two launches");
-        path.abandon(&home.convoy(&abandoned).launch, "operator", "abandoned").await.expect("abandon");
+        path.abandon(&home.convoy(&abandoned).launch, "abandoned").await.expect("abandon");
         flotilla_engine_convoys_testkit::land(&path, &home.convoy(&landed).launch).await;
         let mut demands = ConvoyDemands::default();
         refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
@@ -1961,7 +1961,7 @@ mod tests {
             launches.insert(name, home.admit(name, spec, single_agent("coder")).await);
         }
         // An admitted launch's work is ready, so it reads Active; the other has ended.
-        home.convoys.path().abandon(&home.convoy(&launches["abandoned"]).launch, "operator", "abandoned").await.expect("abandon");
+        home.convoys.path().abandon(&home.convoy(&launches["abandoned"]).launch, "abandoned").await.expect("abandon");
         assert_eq!(home.convoy(&launches["active"]).phase, ConvoyPhase::Active);
         assert_eq!(home.convoy(&launches["abandoned"]).phase, ConvoyPhase::Abandoned);
 

@@ -303,7 +303,7 @@ pub(super) async fn handle(
         Err(refused) => return refuse(encoding, refused.status(), refused.message()),
     };
     let namespace = daemon.provisioning_namespace().await;
-    let (caller, transport_bound) = match command_caller(daemon, &namespace, &authenticated).await {
+    let (caller, transport_bound) = match command_caller(daemon, &authenticated).await {
         Ok(resolved) => (resolved.caller, resolved.transport_bound),
         Err((status, error)) => return refuse(encoding, status, error),
     };
@@ -407,7 +407,7 @@ pub(super) async fn handle(
         QuerySubscriptions::default(),
         caller.clone(),
     );
-    let response = dispatcher.with_authenticated_user().dispatch(0, rpc).await;
+    let response = dispatcher.dispatch(0, rpc).await;
     let response = match response {
         Message::Response { response, .. } => match *response {
             ResponseResult::Ok { response } => *response,
@@ -478,8 +478,7 @@ impl Commands {
         authenticated: &CallerAuth,
         id: &str,
     ) -> Result<futures::stream::BoxStream<'static, CommandProgress>, (StatusCode, String)> {
-        let namespace = daemon.provisioning_namespace().await;
-        let resolved = command_caller(daemon, &namespace, authenticated).await?;
+        let resolved = command_caller(daemon, authenticated).await?;
         let (caller, transport_bound) = (resolved.caller, resolved.transport_bound);
         let (_, state, _) = self.record(id, &caller, transport_bound).await.map_err(|(status, message)| (status, message.to_owned()))?;
         Ok(progress(state))
@@ -740,7 +739,7 @@ mod tests {
     use crate::server::http::{HttpRouter, ListenerOrigin, LoginStore};
     use crate::server::tests::{caller_mountinfo, engine_environments, placed_crew_daemon, supervisor_daemon};
     use crate::server::{caller, http::auth::PeerEvidence};
-    use flotilla_protocol::PrincipalRef;
+    use flotilla_protocol::By;
 
     struct Harness {
         _temp: tempfile::TempDir,
@@ -833,12 +832,9 @@ mod tests {
     fn host_evidence() -> Arc<PeerEvidence> {
         Arc::new(PeerEvidence {
             caller: CommandCaller {
-                principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
+                by: By::NotKnown,
                 process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
-                crew: None,
-                host: None,
-                via: None,
-                session: None,
+                ..Default::default()
             },
             claims: Default::default(),
             mounts: None,
@@ -925,14 +921,7 @@ mod tests {
                 Record {
                     _permit: permit,
                     command_id: None,
-                    owner: CommandCaller {
-                        principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
-                        process: None,
-                        crew: None,
-                        host: None,
-                        via: None,
-                        session: None,
-                    },
+                    owner: CommandCaller { by: By::NotKnown, ..Default::default() },
                     state,
                     _registration: None,
                 },
@@ -1546,14 +1535,7 @@ mod tests {
     }
 
     fn user() -> CommandCaller {
-        CommandCaller {
-            principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
-            process: None,
-            crew: None,
-            host: None,
-            via: None,
-            session: None,
-        }
+        CommandCaller { by: By::NotKnown, ..Default::default() }
     }
 
     fn step(description: String) -> DaemonEvent {
@@ -1624,7 +1606,6 @@ mod tests {
                 role: "coder".into(),
                 crew_id: format!("crew-{n}"),
                 terminal_session: None,
-                started_by: None,
             }),
             ..user()
         }

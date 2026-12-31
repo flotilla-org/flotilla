@@ -7,7 +7,7 @@ use flotilla_schema::{
     engine::DocumentSource,
     read::{EngineRead, HeldRecord, RowCells},
     reads::{self, ReadShape},
-    Cell, CreatedAt, EqCells, Hash, KindCode, ReadError, RecordName, Rows,
+    By, Cell, CreatedAt, EqCells, Hash, KindCode, ReadError, RecordName, Rows,
 };
 
 use super::{
@@ -44,6 +44,10 @@ impl HeldRecord for MemoryHeld<'_> {
 
     fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
         Ok(self.placed.created)
+    }
+
+    fn made_by(&self) -> Result<By, ReadError> {
+        Ok(self.placed.flat.made_by())
     }
 
     fn version(&self) -> Result<u64, ReadError> {

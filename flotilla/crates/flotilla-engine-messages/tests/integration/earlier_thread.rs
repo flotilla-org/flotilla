@@ -97,7 +97,7 @@ async fn a_crew_moved_to_another_home_continues_the_thread_of_its_newest_launch_
     let convoy = ConvoyId::new("standing", "home-a");
     let launch = |home: &EngineHome, convoy: &ConvoyId, session: &str, vessel: &str, role: &str, thread: &str, at: i64| {
         let vessel = Some(Ref::new(vessel, home.messages.primitives().home()));
-        let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel, started_by: None };
+        let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel };
         let sessions = home.messages.primitives().sessions();
         sessions.ensure(session, request, Timestamp(at)).expect("created");
         sessions.identify(session, "dummy", thread, Timestamp(at + 1)).expect("identified");

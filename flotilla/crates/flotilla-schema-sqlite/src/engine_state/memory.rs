@@ -77,7 +77,7 @@ impl Schema {
         let Held { record, marked, extras } = held;
         let none = CodeColumns::default();
         let codes = self.plans.code_columns(record.kind).unwrap_or(&none);
-        let flat = Flat::pack(record.why.as_ref().map(Reason::from), &record.rows, codes);
+        let flat = Flat::pack(record.why.as_ref().map(Reason::from), &record.made_by, &record.rows, codes);
         Placed {
             undeclared: self.plans.undeclared(record.kind, &flat),
             keys: self.plans.packed(record.kind, &flat),
@@ -251,6 +251,7 @@ impl Placed {
             name: name.to_owned(),
             position: self.position,
             created: self.created,
+            made_by: self.flat.made_by(),
             why: self.flat.why(),
             rows: self.flat.open(),
             unread: false,
@@ -267,7 +268,12 @@ impl Placed {
 fn change_bytes(change: &ChangeHeader) -> usize {
     let items = change.items.iter().map(|item| item.record.name.capacity() + item.record.home.capacity() + item.revision.heap_bytes());
     let block = size_of::<(usize, usize, ChangeHeader)>();
-    block + change.home.capacity() + change.writer.capacity() + change.items.capacity() * size_of::<ChangeItem>() + items.sum::<usize>()
+    block
+        + change.home.capacity()
+        + change.writer.capacity()
+        + change.items.capacity() * size_of::<ChangeItem>()
+        + change.by.text().map_or(0, str::len)
+        + items.sum::<usize>()
 }
 
 /// A deleted record: its delete's position, and its id.
@@ -499,14 +505,14 @@ impl MemoryState {
     pub(crate) fn naming(&self, record: &Identity) -> Option<ChangeHeader> {
         let own = self.own.as_deref()?;
         let Noted { seq, why, .. } = &**self.naming.get(record.into())?;
-        let Why { writer, at, items } = why.why()?;
-        Some(ChangeHeader { home: own.to_owned(), seq: *seq, writer, at, items })
+        let Why { writer, at, items, by } = why.why()?;
+        Some(ChangeHeader { home: own.to_owned(), seq: *seq, writer, at, items, by })
     }
 
     /// Keeps `change` for the entries that name it.
     pub(crate) fn note_change(&mut self, change: Arc<ChangeHeader>) {
         if self.own.as_deref() == Some(change.home.as_str()) && !change.items.is_empty() {
-            let why = Flat::reason(Reason { writer: &change.writer, at: change.at, items: &change.items });
+            let why = Flat::reason(Reason { writer: &change.writer, at: change.at, items: &change.items, by: &change.by });
             self.note_naming(&Noted::new(change.seq, why));
         }
         let log = self.log_mut(&change.home);
@@ -732,15 +738,19 @@ impl MemoryState {
             None => self.delete(&event.home, kind, &event.name, event.home_seq),
             Some(Lowered { mut rows, unread }) => {
                 rows.sort();
-                let (created, marked, extras) = match held.filter(|_| !create) {
-                    Some(placed) => (placed.created, placed.marked, placed.extras()),
-                    None => (Some(event.effect.created.unwrap_or_else(|| CreatedAt::from(change.at))), false, RecordExtras::default()),
+                let (created, made_by, marked, extras) = match held.filter(|_| !create) {
+                    Some(placed) => (placed.created, placed.flat.made_by(), placed.marked, placed.extras()),
+                    None => {
+                        let created = event.effect.created.unwrap_or_else(|| CreatedAt::from(change.at));
+                        (Some(created), event.made_by(change), false, RecordExtras::default())
+                    }
                 };
                 let record = StateRecord {
                     kind,
                     name: event.name.clone(),
                     position: event.home_seq,
                     created,
+                    made_by,
                     why: Some(Why::from(change)),
                     rows,
                     unread: false,

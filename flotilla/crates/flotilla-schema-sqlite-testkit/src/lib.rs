@@ -51,7 +51,7 @@ use flotilla_schema::{
     engine::{start_logs, EntryLog, PageLimit},
     Address, Edge, EdgeEvent, Event, Identity, Kind, KindCode, KindRegistry, NewChange, Position, Records, Ref, Timestamp,
 };
-use flotilla_schema_sqlite::{Applied, SqliteState, Store, StoreError, StoreOptions, Write};
+use flotilla_schema_sqlite::{stream, Applied, SqliteState, Store, StoreError, StoreOptions, Write};
 pub use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person, promise::Promise,
@@ -89,6 +89,17 @@ pub struct GateRead {
 /// `args` with up to two drawn gate reads.
 pub fn payload<A>(tc: &TestCase, pick: Pick, args: A) -> Payload<A> {
     Payload { args, reads: list(tc, pick, 2, |_| GateRead { observed: identity(tc), version: seq(tc) }) }
+}
+
+/// A store homed at `home`.
+pub fn store_at(home: &str) -> Store {
+    Store::in_memory(home, registry()).expect("store")
+}
+
+/// Streams `source`'s home to `target`: a snapshot when `after` is none, else the entries after it.
+pub fn sync(source: &mut Store, target: &mut Store, after: Option<u64>) {
+    let home = source.home().to_owned();
+    stream::Follower::new(target).receive(&home, |sink| stream::serve(source, after, Timestamp(9_999), sink).map(|_| ())).expect("sync");
 }
 
 /// The writer and time of the fixtures' creates, spec edits, deletes and expunges.
