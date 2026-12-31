@@ -731,6 +731,92 @@ spec:
   idle_suspend_grace_seconds: 900
 ```
 
+### Docker crews on a box behind another host's drydockd
+
+A box that runs neither flotillad nor drydockd can still hold crews, each in a container on its own
+Docker engine. The drydockd on another host, here `feta`, makes them over SSH, and that host's
+flotillad places them. Both configuration files below are `feta`'s. `scripts/setup-fleet-host` can write
+them from a description of the host ([Setting up a fleet's host](host-setup.md)).
+
+**The instances.** In `~/.config/drydock/drydock.toml`, an `ssh_host` instance is the box, and a
+`docker_engine` instance is the engine on it. The engine names the box as its `parent`, with the
+path of its socket there, which for a rootless engine is under the runtime directory of the user it
+runs as. Name that user in the `ssh_host` instance, since drydock opens the socket as them:
+
+```toml
+[providers.brie]
+module = "ssh_host"
+
+[providers.brie.settings]
+address = "brie.example"
+port = 22
+user = "crews"
+host_key = "ssh-ed25519 AAAA..."                        # the box's public host key
+identity_file = "/home/fleet/.config/drydock/brie_ed25519"   # on feta, mode 0600
+
+[providers.brie-docker]
+module = "docker_engine"
+parent = { instance = "brie", endpoint = { unix = "/run/user/1001/docker.sock" } }   # 1001: crews' uid on the box
+```
+
+The settings are in drydock's [SSH host](../../drydock/docs/provider-credentials.md#ssh-host-ssh_host-rust-host)
+and [Docker Engine](../../drydock/docs/provider-credentials.md#docker-engine-docker_engine-rust-host).
+
+**The publication.** In the same file, `[publication]` names the Tender instances of the homes that may
+use this drydockd ([Callers](../../drydock/README.md#callers)). `feta`'s `daemon.toml` names the
+drydockd by the same publication:
+
+```toml
+# ~/.config/drydock/drydock.toml
+[publication]
+audience = ["3f1c…"]     # `tender identity` on each home
+name = "drydock/api"
+```
+
+```toml
+# ~/.config/flotilla/daemon.toml
+[[drydock.drydockd]]
+socket = "/home/fleet/.config/drydock/run/drydock.sock"
+publication = { name = "drydock/api" }
+```
+
+**Taking it up.** Reload drydockd after a change to `drydock.toml`
+([drydock daemon](fleet-install.md#drydock-daemon)), then restart flotillad. It reads `daemon.toml`,
+and asks each drydockd for its instances, only as it starts, so a new instance is served from its next
+start.
+
+**The kind.** A [drydock kind](#drydock-kinds) names the engine's instance, not the box's:
+
+```yaml
+kind: FulfilmentKind
+metadata:
+  name: docker-on-brie
+spec:
+  host_ref: ""
+  pool: cleat
+  cost_class: owned_idle
+  realisation: drydock
+  drydock: { scope: "tender/3f1c…", name: "drydock/api" }   # `tender identity` on feta
+  provider: brie-docker
+  size: { cpus: 2, memory_bytes: 6442450944 }   # 6 GiB
+```
+
+`memory_bytes` decides how many vessels fit. drydockd holds what it has granted on the box against the
+box user's memory limit ([Machine memory](../../drydock/README.md#machine-memory)): with a limit of
+14 GiB, two of these fit. CPUs are ceilings and are not counted.
+
+drydockd refuses a vessel that does not fit, and flotillad does not ask again when room comes: that
+vessel fails, with drydockd's reason. To have it wait instead, set `max_vessels` in `feta`'s `daemon.toml`
+to the number that fits. A vessel over the cap waits for its lease. The cap is one for all the
+container vessels `feta` places, on every box and on its own Docker ([Docker vessel cap](#docker-vessel-cap)).
+
+**What the box needs.** Docker, and an account that accepts the SSH key, may open the engine's socket
+and keeps its systemd user manager without a login (`loginctl enable-linger crews`); without
+lingering, drydock does not count the box ready. It needs no GitHub, registry or agent login, no
+checkout and no tools of a crew's. The pull credential of the fleet's image cache is sent with each pull,
+the vessel clones its repositories inside itself, its harness comes from its image, and its credentials
+and flotilla's own tools are delivered into it.
+
 ### SSH hosts
 
 An owning daemon can place a trusted, host-direct crew on an SSH host without
