@@ -30,6 +30,7 @@ mod front_door_publication;
 mod given_turns;
 mod health;
 mod last_output;
+mod launch_asks;
 mod local_host;
 mod passed_on;
 mod ports;

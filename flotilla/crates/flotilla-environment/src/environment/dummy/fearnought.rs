@@ -82,8 +82,8 @@ impl Drop for Bound {
 
 impl Servers {
     /// Servers whose launches' answers are `lost`.
-    pub(super) fn losing(lost: LostAnswers) -> Self {
-        Self { lost: Arc::new(lost), ..Self::default() }
+    pub(super) fn losing(lost: Arc<LostAnswers>) -> Self {
+        Self { lost, ..Self::default() }
     }
 
     fn servers(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Server>> {
@@ -99,7 +99,14 @@ impl Servers {
             Ok::<_, String>((listener, Bound(socket)))
         };
         let (control, conversations) = (bind(control)?, bind(conversations)?);
-        let feeders = Arc::new(Feeders { runner, environment, lost: Arc::clone(&self.lost), started: Arc::clone(&self.started), entries: Mutex::default(), written: Default::default() });
+        let feeders = Arc::new(Feeders {
+            runner,
+            environment,
+            lost: Arc::clone(&self.lost),
+            started: Arc::clone(&self.started),
+            entries: Mutex::default(),
+            written: Default::default(),
+        });
         let serving = tokio::spawn(async move {
             let ((control, _control), (conversations, _conversations)) = (control, conversations);
             loop {

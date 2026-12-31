@@ -642,8 +642,10 @@ async fn a_session_that_cannot_start_fails_its_convoy_with_its_own_reason() {
             assert!(daemon.vendor().drop_link(environment, true));
         }
         daemon.vendor().hold_launches(false);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(daemon.vendor().drop_link(environment, false));
+        if breaks {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(daemon.vendor().drop_link(environment, false));
+        }
         tokio::time::sleep(Duration::from_secs(60)).await;
         let convoy = daemon.every_convoy().await.into_iter().find(|convoy| convoy.role() == "refused").expect("the convoy");
         let message = convoy.message().unwrap_or_default();

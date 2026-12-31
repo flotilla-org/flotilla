@@ -14,8 +14,8 @@ use flotilla_agent::account_access::AccountProvisioners;
 use flotilla_config::dummy_fleet::{DummyAgentConfig, DummyFleetConfig};
 use flotilla_environment::{
     environment::dummy::{
-        DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyFileChange, DummyVendorChange, DummyVendorJournal, LaunchAnswer,
-        DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
+        DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyFileChange, DummyVendorChange, DummyVendorJournal,
+        LaunchAnswer, DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
     },
     factories::dummy::DummyEnvironmentFactory,
 };

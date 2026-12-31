@@ -296,13 +296,13 @@ impl DummyEnvironmentProvider {
         let made = mounts.iter().map(|mount| mount.environment_path.as_path()).chain(workspace.as_deref());
         let directories = made.chain(IMAGE_DIRECTORIES.iter().map(Path::new)).flat_map(Path::ancestors).map(Path::to_path_buf).collect();
         let link = Arc::new(tokio::sync::watch::Sender::new(Link::Up));
+        let breaks = Arc::<AtomicU64>::default();
+        let losing =
+            Arc::new(LostAnswers { losing: Arc::clone(&self.losing_answer), link: Arc::clone(&link), breaks: Arc::clone(&breaks) });
         let runner = Arc::new_cyclic(|this| DummyCommandRunner {
             journal,
             #[cfg(unix)]
-            fearnought: fearnought::Servers::losing(LostAnswers {
-                losing: Arc::clone(&self.losing_answer),
-                link: Arc::clone(&link),
-            }),
+            fearnought: fearnought::Servers::losing(Arc::clone(&losing)),
             environment: environment.clone(),
             this: this.clone(),
             image: true,
@@ -326,6 +326,8 @@ impl DummyEnvironmentProvider {
             agent: Arc::new(DummyAgentState {
                 holding_directories: Arc::clone(&self.holding_directories),
                 link,
+                breaks,
+                losing,
                 ..DummyAgentState::default()
             }),
             id,
@@ -542,7 +544,10 @@ impl DummyEnvironmentProvider {
     /// no such backing.
     pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        handle.agent.link.send_replace(if dropped { Link::Dropped } else { Link::Up });
+        let link = if dropped { Link::Dropped } else { Link::Up };
+        if handle.agent.link.send_replace(link) == Link::Up && dropped {
+            handle.agent.breaks.fetch_add(1, Ordering::Relaxed);
+        }
         true
     }
 
@@ -564,7 +569,7 @@ impl DummyEnvironmentProvider {
     /// Whether the link to `environment`'s backing drops now, before `answer` comes.
     pub fn loses(&self, environment: &str, answer: LaunchAnswer) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        LostAnswers { losing: Arc::clone(&self.losing_answer), link: Arc::clone(&handle.agent.link) }.loses(answer)
+        handle.agent.losing.loses(answer)
     }
 
     /// While set, the vendor refuses to realise any new backing.
@@ -904,6 +909,7 @@ pub enum LaunchAnswer {
 struct LostAnswers {
     losing: Arc<Mutex<Option<LaunchAnswer>>>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
+    breaks: Arc<AtomicU64>,
 }
 
 impl LostAnswers {
@@ -911,6 +917,7 @@ impl LostAnswers {
         let lost = self.losing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_if(|losing| *losing == answer).is_some();
         if lost {
             self.link.send_replace(Link::Dropped);
+            self.breaks.fetch_add(1, Ordering::Relaxed);
         }
         lost
     }
@@ -990,6 +997,9 @@ struct DummyAgentState {
     /// Whether it leaves the daemon's hellos unanswered.
     silent: tokio::sync::watch::Sender<bool>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
+    /// How often the link broke, each time ending the connection it carried.
+    breaks: Arc<AtomicU64>,
+    losing: Arc<LostAnswers>,
     /// Its vendor's [hold](DummyEnvironmentProvider::hold_directories) on making directories.
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
 }
@@ -1025,6 +1035,9 @@ struct DummyVesselAgent {
 
 #[async_trait]
 impl super::VesselAgent for DummyVesselAgent {
+    fn connection(&self) -> u64 {
+        self.state.breaks.load(Ordering::Relaxed)
+    }
     async fn ready(&self) -> Result<(), VesselError> {
         Ok(self.state.hello().await?)
     }

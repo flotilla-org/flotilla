@@ -324,6 +324,12 @@ pub type FileFollow = futures::stream::BoxStream<'static, std::io::Result<Vec<u8
 /// genuinely commands.
 #[async_trait]
 pub trait VesselAgent: Send + Sync {
+    /// Which connection to the agent this handle is on: another number once it was made anew, so
+    /// what was asked between two readings that differ may have lost its answer. Always the same
+    /// for an agent reached without one that lasts.
+    fn connection(&self) -> u64 {
+        0
+    }
     async fn ready(&self) -> Result<(), VesselError>;
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError>;
     /// A standing local socket reaching the Cleat daemon `daemon` (its name, not a generation) at `guest`,
