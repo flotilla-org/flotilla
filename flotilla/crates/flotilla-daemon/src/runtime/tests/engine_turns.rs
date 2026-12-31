@@ -75,7 +75,7 @@ async fn engine_crew_running(agent: &flotilla_resources::terminal_records::Agent
     designate_fleet(&daemon).await;
     let primitives = daemon.message_primitives();
     let (state, shown) = (runtime_state(&daemon, &config, &registry, &profile), HostedSessions::default());
-    state.terminal_feeds.follow("agent", shown.follow());
+    state.terminal_feeds.follow(&Arc::default(), "agent", shown.follow());
     EngineCrew { _temp: temp, daemon, state, primitives, launch, convoy, config, registry, profile, shown }
 }
 
@@ -200,7 +200,7 @@ impl EngineCrew {
     /// in flight or held, is new, and the pool remembers the turns it accepted.
     fn restarted_state(&self) -> Arc<ControllerRuntimeState> {
         let state = runtime_state(&self.daemon, &self.config, &self.registry, &self.profile);
-        state.terminal_feeds.follow("agent", self.shown.follow());
+        state.terminal_feeds.follow(&Arc::default(), "agent", self.shown.follow());
         state
     }
 

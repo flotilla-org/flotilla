@@ -142,6 +142,11 @@ impl CleatConnect {
         let _ = self.said.frames.send(self.said.held(held, false));
     }
 
+    /// Waits until nobody is connected.
+    pub async fn left(&self) {
+        self.said.frames.closed().await;
+    }
+
     /// The daemon has the session no more.
     pub fn remove(&self, session: &str) {
         self.said.sessions().remove(session);

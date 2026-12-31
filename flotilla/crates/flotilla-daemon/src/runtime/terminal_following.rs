@@ -46,24 +46,27 @@ const HOOK_TOLD_WITHIN: chrono::TimeDelta = chrono::TimeDelta::seconds(1);
 /// How soon a launch whose session is not seen is looked at again, at first and at most.
 const LOOK_AGAIN: std::ops::RangeInclusive<Duration> = Duration::from_secs(1)..=Duration::from_secs(60);
 
-/// The feed each followed session is told on, by the session's id in its pool.
+/// The feed each followed session is told on, by the session's id in its pool, with the place whose
+/// follower put it there. A feed kept here keeps its daemon connected.
 #[derive(Default)]
-pub(super) struct TerminalFeeds(Mutex<HashMap<String, SessionFeed>>);
+pub(super) struct TerminalFeeds(Mutex<HashMap<String, (Arc<Notify>, SessionFeed)>>);
 
 impl TerminalFeeds {
     pub(super) fn of(&self, session: &str) -> Option<SessionFeed> {
-        self.lock().get(session).cloned()
+        self.lock().get(session).map(|(_, feed)| feed.clone())
     }
 
-    pub(super) fn follow(&self, session: &str, feed: SessionFeed) {
-        self.lock().insert(session.to_owned(), feed);
+    pub(super) fn follow(&self, by: &Arc<Notify>, session: &str, feed: SessionFeed) {
+        self.lock().insert(session.to_owned(), (Arc::clone(by), feed));
     }
 
-    fn forget(&self, session: &str) {
-        self.lock().remove(session);
+    /// Forgets the sessions `by` follows but those that `runs` holds of. One that another place has
+    /// taken over stays.
+    fn keep(&self, by: &Arc<Notify>, runs: impl Fn(&str) -> bool) {
+        self.lock().retain(|session, (follower, _)| !Arc::ptr_eq(follower, by) || runs(session));
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SessionFeed>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Arc<Notify>, SessionFeed)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -181,7 +184,6 @@ fn follow(
 
 /// What was last taken in of a launch.
 struct Last {
-    session: String,
     sight: PoolSightOf,
     /// It is to be looked at again: its session is not seen.
     again: bool,
@@ -211,18 +213,20 @@ struct Eyes {
     look_again: Option<(Instant, Duration)>,
 }
 
+/// Its last launch has ended, or is followed elsewhere: its task is dropped where it waits.
+impl Drop for Eyes {
+    fn drop(&mut self) {
+        self.provider.state.terminal_feeds.keep(&self.look, |_| false);
+    }
+}
+
 impl Eyes {
     async fn follow(mut self, mut launches: watch::Receiver<Vec<TerminalRecord>>) {
         loop {
             let records = launches.borrow_and_update().clone();
-            let feeds = &self.provider.state.terminal_feeds;
-            self.taken.retain(|launch, last| {
-                let runs = records.iter().any(|record| record.name == *launch);
-                if !runs {
-                    feeds.forget(&last.session);
-                }
-                runs
-            });
+            self.taken.retain(|launch, _| records.iter().any(|record| record.name == *launch));
+            let runs = |session: &str| records.iter().any(|record| record.session_id() == Some(session));
+            self.provider.state.terminal_feeds.keep(&self.look, runs);
             if self.feed.is_none() && !self.reach(&records).await {
                 return;
             }
@@ -301,7 +305,7 @@ impl Eyes {
         for record in records {
             let Some(session) = record.session_id() else { continue };
             if let Some(feed) = &self.feed {
-                self.provider.state.terminal_feeds.follow(session, feed.clone());
+                self.provider.state.terminal_feeds.follow(&self.look, session, feed.clone());
             }
             let seen = match &sight {
                 Some(PoolSight::Connecting) => continue,
@@ -334,7 +338,7 @@ impl Eyes {
                     Taken::Stopped => return None,
                 }
             }
-            let last = Last { session: session.to_owned(), sight: seen, again, recognizer_set: set };
+            let last = Last { sight: seen, again, recognizer_set: set };
             self.taken.insert(record.name.clone(), last);
             if let Some(at) = stands() {
                 let left = (at - flotilla_resources::clock::now()).to_std().unwrap_or_default();

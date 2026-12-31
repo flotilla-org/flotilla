@@ -279,5 +279,9 @@ async fn a_crew_is_followed_through_its_cleat_daemon() {
         cleat.exit("agent", 5);
         let ended = followed.end().await;
         assert!(matches!(&ended, Some(Backing::Absent { reason: Some(reason) }) if reason.contains("code 5")), "{ended:?}");
+
+        engine(&followed.crew.daemon).terminals.exited(&followed.crew.launch, "it ended");
+        let left = tokio::time::timeout(Duration::from_secs(60), cleat.left()).await;
+        left.expect("the daemon whose last crew ended is connected to no more");
     }
 }
