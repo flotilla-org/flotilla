@@ -193,8 +193,8 @@ output tail are appended to the status (`after-install passed:` or
 Each platform's `manifest.json` and its `generation.json` platform entry record
 `components`: per component, the SHA-256 over its files' sorted
 `path, sha256, size` lines, and the number of files. The components are
-`flotilla` (flotilla, flotillad, flotilla-vessel, flotilla-tui and
-flotilla-table, which must match), `tender`, `fearnought`, `cleat` (with libghostty-vt and its
+`flotilla` (flotilla, flotillad, flotilla-vessel and every sibling binary,
+which must match), `tender`, `fearnought`, `cleat` (with libghostty-vt and its
 terminfo), `drydock-agent`, `drydockd`, `drydock-host` (with the TypeScript host's tree),
 `skills`, `codex-home`, `guest-tools`, `installer` (install.sh, the validator and
 the canary) and `other`. A validator refuses a release whose recorded components
@@ -277,6 +277,8 @@ allowlisted sibling whose crate has landed:
 
 The candidate build reads the allowlist from that file, builds the siblings with
 the generation's build id, and refuses a bundle whose siblings differ from it.
+`//flotilla:sibling-builds` checks in a pull request, on macOS, that each reports
+that build.
 They are verified like `flotilla`, and signed with it on macOS. On Linux they
 sit in the generation directory, where the `current` symlink resolves; on macOS
 they are copied beside `flotilla` into `tcc/bin/` (below). A rollback restores

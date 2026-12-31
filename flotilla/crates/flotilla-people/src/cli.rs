@@ -20,7 +20,12 @@ use crate::machine::{offered, whose, FleetLink, Machine, Offered, Packet, Places
 
 /// Who you are, the devices you use, and the people of your fleets
 #[derive(Debug, Parser)]
-#[command(name = "flotilla people", version, about)]
+// The version names the build id, as `flotilla --version` does, so a release can check its siblings.
+#[command(
+    name = "flotilla people",
+    version = concat!(env!("CARGO_PKG_VERSION"), " (wire=", env!("FLOTILLA_BUILD_ID"), ")"),
+    about
+)]
 pub struct Args {
     /// This machine's own flotillad, as `flotilla` resolved it
     #[arg(long, hide = true)]
