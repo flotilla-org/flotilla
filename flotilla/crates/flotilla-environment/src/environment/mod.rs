@@ -528,11 +528,14 @@ pub enum EnvironmentProvisionError {
     /// The provider gave no answer, or said it could not serve the request now. It may still
     /// have made the environment: asking again under the same id finds that one.
     Unanswered(String),
+    /// The provider made the environment and says why it did not come up. Where it runs all the same,
+    /// asking again under the same id finds it.
+    NotUp(String),
 }
 impl std::fmt::Display for EnvironmentProvisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Failed(message) | Self::RetryAdoption(message) | Self::Unanswered(message) => f.write_str(message),
+            Self::Failed(message) | Self::RetryAdoption(message) | Self::Unanswered(message) | Self::NotUp(message) => f.write_str(message),
         }
     }
 }

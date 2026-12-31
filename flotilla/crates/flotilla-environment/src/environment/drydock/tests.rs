@@ -290,12 +290,14 @@ async fn a_refused_adoption_is_retried_and_keeps_the_backing() {
     let fixture = Fixture::new();
     let provider = fixture.provider();
     let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
-    *fixture.api.refuse_provision.lock().unwrap() = Some(("no key for this backing".into(), wire::Left::None));
+    *fixture.api.refuse_provision.lock().unwrap() =
+        Some((wire::ProtocolErrorKind::Refused, "no key for this backing".into(), wire::Left::None));
     let fresh = provider.provision(EnvironmentId::new("survivor"), &prepared, Default::default()).await.err().expect("refused");
     assert!(matches!(&fresh, EnvironmentProvisionError::Failed(message) if message.contains("no key for this backing")), "{fresh}");
     *fixture.api.refuse_provision.lock().unwrap() = None;
     let first = provider.provision(EnvironmentId::new("survivor"), &prepared, Default::default()).await.unwrap();
-    *fixture.api.refuse_provision.lock().unwrap() = Some(("no key for this backing".into(), wire::Left::None));
+    *fixture.api.refuse_provision.lock().unwrap() =
+        Some((wire::ProtocolErrorKind::Refused, "no key for this backing".into(), wire::Left::None));
     let failure = fixture.provider().provision(EnvironmentId::new("survivor"), &prepared, Default::default()).await;
     assert!(failure.is_err(), "another instance's preparation");
     let restarted = fixture.provider();
@@ -315,9 +317,27 @@ async fn a_failed_provision_names_what_it_left() {
     let provider = fixture.provider();
     let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
     let left = wire::Left::Made { provider: "memory".into(), id: "vendor-7".into() };
-    *fixture.api.refuse_provision.lock().unwrap() = Some(("quota".into(), left));
+    *fixture.api.refuse_provision.lock().unwrap() = Some((wire::ProtocolErrorKind::Refused, "quota".into(), left));
     let failure = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.err().expect("refused");
     assert!(matches!(&failure, EnvironmentProvisionError::Failed(message) if message.contains("vendor-7")), "{failure}");
+}
+
+// #5956: drydock's word on why an environment it made did not come up is told from no answer: of
+// one that stopped, asking again brings only a refusal of its label.
+#[tokio::test]
+async fn an_environment_made_that_did_not_come_up_is_told_from_no_answer() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let made = wire::Left::Made { provider: "memory".into(), id: "vendor-7".into() };
+    for (left, not_up) in [(made, true), (wire::Left::Unknown, false)] {
+        let why = "agent exited during startup".to_owned();
+        *fixture.api.refuse_provision.lock().unwrap() = Some((wire::ProtocolErrorKind::Unavailable, why.clone(), left));
+        let failure = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.err().expect("unavailable");
+        assert_eq!(matches!(failure, EnvironmentProvisionError::NotUp(_)), not_up, "{failure:?}");
+        assert_eq!(matches!(failure, EnvironmentProvisionError::Unanswered(_)), !not_up, "{failure:?}");
+        assert!(failure.to_string().contains(&why), "{failure}");
+    }
 }
 
 // An inventory snapshot collected before creation must not override direct

@@ -27,7 +27,7 @@ pub(crate) struct MemoryApi {
     /// Who it reports owning the mounts of what it makes. Only an inspect states mounts.
     pub mounts_owner: Mutex<Option<flotilla_resources::EnvironmentUser>>,
     /// Refuse each provision with this reason, having left this.
-    pub refuse_provision: Mutex<Option<(String, Left)>>,
+    pub refuse_provision: Mutex<Option<(ProtocolErrorKind, String, Left)>>,
     /// Every prepare request, in order.
     pub prepares: Mutex<Vec<PrepareRequest>>,
     pub provisions: Mutex<Vec<ProvisionRequest>>,
@@ -136,8 +136,8 @@ impl ProviderApi for MemoryApi {
         })
     }
     async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned, ProvisionError> {
-        if let Some((reason, left)) = self.refuse_provision.lock().expect("refusal").clone() {
-            return Err(ProvisionError { error: ApiError::protocol(ProtocolErrorKind::Refused, "refused", reason), left });
+        if let Some((kind, reason, left)) = self.refuse_provision.lock().expect("refusal").clone() {
+            return Err(ProvisionError { error: ApiError::protocol(kind, "refused", reason), left });
         }
         self.provisions.lock().expect("provisions").push(request.clone());
         let mut environments = self.environments.lock().expect("environments");

@@ -238,6 +238,12 @@ impl DrydockEnvironmentProvider {
             {
                 Err(EnvironmentProvisionError::RetryAdoption(format!("drydock refused to adopt the existing backing: {reason}")))
             }
+            // Drydock itself answered, of an environment it made.
+            Err(error @ wire::ProvisionError { error: ApiError::Protocol { .. }, left: wire::Left::Made { .. } })
+                if unanswered(&error.error) =>
+            {
+                Err(EnvironmentProvisionError::NotUp(error.to_string()))
+            }
             Err(error) => Err(vessel_error(&error.error, error.to_string()).into()),
         }
     }

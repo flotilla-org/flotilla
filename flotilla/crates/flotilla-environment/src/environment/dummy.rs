@@ -755,7 +755,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
             handle
         });
         if let Some(said) = exited {
-            return Err(super::EnvironmentProvisionError::Unanswered(format!(
+            return Err(super::EnvironmentProvisionError::NotUp(format!(
                 "provision: agent exited during startup; its agent.log ends:\n{said}"
             )));
         }

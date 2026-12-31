@@ -114,7 +114,7 @@ async fn a_vessel_killed_for_memory_as_it_is_set_up_is_lost_and_replaced() {
     let pass = Duration::from_secs(60);
     for after in (0..6).map(|part| pass * part / 6) {
         let provisioning = format!("realise_delay_ms = {}", (pass + after).as_millis());
-        let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").environment(&provisioning).start().await;
+        let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").environment(&provisioning).resync(pass).start().await;
         let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
         let requested = |row: &Row| text(row, "state") == "Requested" && !text(row, "resource.name").starts_with("host-direct-");
         let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
