@@ -61,6 +61,19 @@ async fn one_refused_provider_leaves_the_others_ready() {
     host.abort();
 }
 
+// A low-space threshold that means nothing is refused with the document, and
+// one that leaves either half out takes the agent's default for it.
+#[test]
+fn a_low_space_threshold_is_a_percentage_and_a_quantity() {
+    let parse = |low: &str| Config::parse(&format!("[providers.p]\n{GOOD}disk_low = {low}\n")).map(|c| c.providers["p"].disk_low.clone());
+    let low = parse("{ percent = 5, free = '2GiB' }").unwrap();
+    assert_eq!((low.percent, low.free.unwrap().bytes()), (Some(5), Ok(2 << 30)));
+    assert_eq!(parse("{ free = 1024 }").unwrap().percent, None);
+    for wrong in ["{ percent = 101 }", "{ free = 'much' }", "{ least = 1 }"] {
+        assert!(parse(wrong).is_err(), "{wrong}");
+    }
+}
+
 // A private registry in `pull_from`, for a module that pulls anonymously only,
 // is refused with the reason; the same module pulling from a public one is ready.
 #[tokio::test]

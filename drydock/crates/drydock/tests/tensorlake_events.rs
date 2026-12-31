@@ -56,6 +56,7 @@ fn listed(provider: &str) -> Environment {
         mounts: None,
         image_user: None,
         devices: vec![],
+        disk: None,
     }
 }
 /// drydockd with the `tensorlake` instance reading the relay at `url`, its

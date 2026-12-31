@@ -371,7 +371,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
 }
 
 // #3145: information after a claim neither stages credentials nor changes the
-// completion, even if no terminal session remains intact. Explicit reopen does.
+// completion. Once no terminal session is left to take it up it is refused, saying why (#5986).
 #[tokio::test(start_paused = true)]
 async fn claimed_resume_delivers_information_without_reopening() {
     let (daemon, resources, probe) = resume_staging_fixture().await;
@@ -391,8 +391,11 @@ async fn claimed_resume_delivers_information_without_reopening() {
     let launch = terminals.record("resume-staging-session").name;
     terminals.ready(&launch, "resume-staging-pool-session", &Default::default());
     terminals.failed(&launch, "pool lost the session");
-    daemon.convoy_resume_internal("flotilla", &probe.convoy, "duplicate reminder", None, None, ResumeIntent::Reminder).await.unwrap();
+    let late = daemon.convoy_resume_internal("flotilla", &probe.convoy, "late reminder", None, None, ResumeIntent::Reminder).await;
+    let refused = late.expect_err("no session is left to take it up").to_string();
+    assert!(refused.contains("can take no more work") && refused.contains("pool lost the session"), "{refused}");
     assert_eq!(held(&lifecycles, &probe.convoy), claimed);
+    assert_eq!(resources.listed::<flotilla_resources::Message>().local("flotilla").await.unwrap().len(), 1, "nothing is sent");
 }
 
 // #3145: the command reports information-only delivery without a lifecycle

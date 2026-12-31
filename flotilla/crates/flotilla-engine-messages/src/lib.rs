@@ -29,6 +29,7 @@ pub mod roles;
 pub mod session_inbox;
 pub mod sweep;
 pub mod unconfirmed;
+mod untaken;
 pub mod view;
 
 use flotilla_resources::launch_name::LaunchName;
@@ -976,15 +977,6 @@ pub fn last_guidance(
         }
     }
     Ok(None)
-}
-
-/// When the last message pending in `inbox` became so.
-pub fn last_pending(read: &impl EngineRead, inbox: &Address) -> Result<Option<Timestamp>, ReadError> {
-    let mut last = None;
-    for message in read.walk(MessageSpec::by_inbox(inbox, &MessageLabel::Pending))? {
-        last = last.max(Some(message?.since(MessageSpec::STATE)?));
-    }
-    Ok(last)
 }
 
 /// Why a held launch's AgentSession is not registered as a consumer
@@ -2562,22 +2554,28 @@ impl MessagePrimitives {
         }
     }
 
-    /// `receiver`'s inbox, and until when messages to it, an old crew address, hold its delivery:
-    /// those admitted at this home and still Pending in the inbox each hold for one delivery hold
-    /// from admission, and the latest of those ends is the hold's; none when none holds now. A
-    /// turn still undelivered after its hold no longer holds its recipient; the stall judge
-    /// reports a quiet crew.
-    pub async fn delivery_hold(&self, namespace: &str, receiver: &str) -> Result<flotilla_messaging::DeliveryHold, String> {
+    /// The inbox of `receiver`, an old crew address, and the messages in it from people and other
+    /// agents that it has not taken up, with those it took up at or after `claimed`, where that is
+    /// given. A started convoy's news is its crew's report, so it counts; what else the fleet's
+    /// roles send does not.
+    pub async fn uncovered_work(
+        &self,
+        namespace: &str,
+        receiver: &str,
+        claimed: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<flotilla_messaging::UncoveredWork, String> {
         // Nothing is admitted until the fleet is designated.
         let Ok(roles) = self.roles_or_wait(namespace).await? else { return Ok(Default::default()) };
         let inbox = roles.inbox(receiver)?;
-        let hold = flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.num_microseconds().expect("a bounded hold");
-        let now = self.world.now();
-        let read = self.read().map_err(|error| error.to_string())?;
-        let last = last_pending(&read.in_place(), &inbox).map_err(|error| error.to_string())?;
-        let until = last.map(|last| last.0.saturating_add(hold)).filter(|end| *end > now.0);
-        let until = until.and_then(|end| flotilla_schema::Timestamp(end).to_datetime());
-        Ok(flotilla_messaging::DeliveryHold { inbox: Some(inbox), until })
+        let mut open = self.readable_in(&inbox, MessageLabel::Pending)?;
+        if let Some(claimed) = claimed.map(|at| flotilla_schema::Timestamp::from_datetime(&at)) {
+            let since = |(_, message): &(String, Resource<Message>)| message.state().delivered_at().is_some_and(|at| at >= claimed);
+            open.extend(self.readable_in(&inbox, MessageLabel::Awaiting)?.into_iter().filter(since));
+            open.extend(self.settled_since(&inbox, claimed)?.into_iter().filter(since));
+        }
+        let given = |sender: &Address| roles.role_of(sender).is_none_or(|role| role == roles::STARTED_CONVOYS.name);
+        let messages = open.iter().filter(|(_, message)| given(&message.spec().sender)).map(|(_, message)| message.name().to_owned());
+        Ok(flotilla_messaging::UncoveredWork { messages: messages.collect(), inbox: Some(inbox) })
     }
 
     /// The generic resource verbs' listing (`flotilla get message`, through [`records`]): every
@@ -3168,8 +3166,13 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     async fn end_stalls(&self, namespace: &str, seats: &[String], stalled: &[String], reason: &str) -> Result<Vec<String>, String> {
         MessagePrimitives::end_stalls(self, namespace, seats, stalled, reason).await
     }
-    async fn delivery_hold(&self, namespace: &str, receiver: &str) -> Result<flotilla_messaging::DeliveryHold, String> {
-        MessagePrimitives::delivery_hold(self, namespace, receiver).await
+    async fn uncovered_work(
+        &self,
+        namespace: &str,
+        receiver: &str,
+        claimed: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<flotilla_messaging::UncoveredWork, String> {
+        MessagePrimitives::uncovered_work(self, namespace, receiver, claimed).await
     }
     async fn delivery_wait(&self, namespace: &str) -> Result<Option<String>, String> {
         MessagePrimitives::delivery_wait(self, namespace).await

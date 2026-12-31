@@ -107,10 +107,21 @@ impl CommandRunner for ForgeCommands {
                 "HTTP/2.0 200 OK\n\n{}",
                 serde_json::json!([{"number": 7, "title": "Real issue", "state": "open", "updated_at": "2026-12-01T00:00:00Z"}])
             )),
+            ("gh", ["api", "--include", "repos/acme/app/issues/7"]) => Ok(format!(
+                "HTTP/2.0 200 OK\n\n{}",
+                serde_json::json!({
+                    "number": 7,
+                    "title": "Real issue",
+                    "body": "The last line is lost when a file has no newline at its end.",
+                    "state": "open",
+                    "updated_at": flotilla_resources::clock::now().to_rfc3339(),
+                })
+            )),
             ("gh", ["api", "--include", endpoint]) if endpoint.starts_with("repos/acme/app/pulls/") => Ok(format!(
                 "HTTP/2.0 200 OK\n\n{}",
-                serde_json::json!({"number": 7, "title": "Real work", "head": {"ref": "feature"}, "body": "Notes", "state": "open"})
+                serde_json::json!({"number": 7, "title": "Real work", "head": {"ref": "feature"}, "base": {"ref": "main"}, "body": "Notes", "state": "open"})
             )),
+            ("gh", ["api", "--include", endpoint]) if endpoint.contains("/pulls?head=") => Ok("HTTP/2.0 200 OK\n\n[]".into()),
             _ if write => Ok(String::new()),
             _ => Err(format!("{cmd} {args:?} is not available")),
         }

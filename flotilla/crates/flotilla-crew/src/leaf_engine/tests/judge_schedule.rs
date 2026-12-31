@@ -158,9 +158,14 @@ impl EngineMessages for CountedMessages {
         self.settled.lock().expect("settled").push(seats.to_vec());
         self.inner.end_stalls(namespace, seats, stalled, reason).await
     }
-    async fn delivery_hold(&self, namespace: &str, receiver: &str) -> Result<flotilla_messaging::DeliveryHold, String> {
-        self.count("delivery_hold");
-        self.inner.delivery_hold(namespace, receiver).await
+    async fn uncovered_work(
+        &self,
+        namespace: &str,
+        receiver: &str,
+        claimed: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<flotilla_messaging::UncoveredWork, String> {
+        self.count("uncovered_work");
+        self.inner.uncovered_work(namespace, receiver, claimed).await
     }
     fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {
         self.inner.changes()

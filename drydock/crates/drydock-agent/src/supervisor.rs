@@ -163,13 +163,20 @@ pub async fn run(args: &[OsString]) -> io::Result<()> {
         match tokio::process::Command::new(&executable).args(args).stdin(Stdio::null()).spawn() {
             Ok(mut child) => {
                 if let Err(error) = child.wait().await {
-                    eprintln!("wait for agent: {error}");
+                    report(format_args!("wait for agent: {error}"));
                 }
             }
-            Err(error) => eprintln!("start agent: {error}"),
+            Err(error) => report(format_args!("start agent: {error}")),
         }
         tokio::time::sleep(restart_delay(&mut delay, started.elapsed())).await;
     }
+}
+
+// The log may be on a full disk, where `eprintln!` would panic and end the
+// supervision.
+fn report(line: std::fmt::Arguments) {
+    use io::Write;
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 // Repeated startup failures back off from 250 ms to four seconds. A child that

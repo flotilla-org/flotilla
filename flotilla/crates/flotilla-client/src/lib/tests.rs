@@ -47,6 +47,43 @@ async fn a_daemon_sharing_a_version_is_spoken_to_and_one_sharing_none_is_refused
     );
 }
 
+// A daemon that does not know the query of the fleet's hosts is not asked for it: a request it cannot
+// read would end the connection.
+#[tokio::test]
+async fn an_older_daemon_is_not_asked_for_the_fleets_hosts() {
+    for version in [CLIENT_READS_FLEET_HOSTS - 1, CLIENT_READS_FLEET_HOSTS] {
+        let (client, server) = flotilla_transport::message::message_session_pair();
+        let asked = tokio::spawn(async move {
+            server.read().await.expect("read client hello");
+            server
+                .write(Message::Hello {
+                    protocol_version: version,
+                    oldest_version: Some(CLIENT_READS_FLEET_HOSTS - 1),
+                    node_id: NodeId::new("daemon"),
+                    display_name: flotilla_protocol::hello_display_name("daemon", "daemon-build"),
+                    session_id: uuid::Uuid::nil(),
+                    connection_role: Some(ConnectionRole::Client),
+                    agent: None,
+                    crew_claims: Default::default(),
+                })
+                .await
+                .expect("write daemon hello");
+            let Some(Message::Request { id, request: Request::SubscribeQueries { queries } }) = server.read().await.expect("read request")
+            else {
+                panic!("expected a subscription");
+            };
+            server.write(Message::ok_response(id, Response::SubscribeQueries(vec![]))).await.expect("answer");
+            queries.into_iter().map(|cursor| cursor.query).collect::<Vec<_>>()
+        });
+        let daemon = SocketDaemon::from_session_stateful(client).await.expect("agreed");
+        let convoys = QueryId::Convoys { scope: None };
+        let cursors = [QueryId::FleetHosts, convoys.clone()].map(|query| QueryCursor { query, since: None });
+        daemon.subscribe_queries(uuid::Uuid::nil(), &cursors).await.expect("subscribe");
+        let known = if version < CLIENT_READS_FLEET_HOSTS { vec![convoys] } else { vec![QueryId::FleetHosts, convoys] };
+        assert_eq!(asked.await.expect("the daemon"), known, "client version {version}");
+    }
+}
+
 #[test]
 fn replay_cursors_preserve_host_and_query_streams() {
     let host = StreamKey::Host { environment_id: flotilla_protocol::EnvironmentId::new("env-1") };

@@ -83,6 +83,28 @@ async fn a_daemon_reports_its_own_inventory_after_its_heartbeat_is_stored() {
     assert!(names(&summary.inventory).contains(&"codex".to_string()), "{:?}", summary.inventory);
 }
 
+// A heartbeat describes this host from what the daemon holds: it asks no provider about a vessel.
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_asks_no_provider_about_the_running_vessels() {
+    use flotilla_environment::environment::dummy::{DummyEnvironmentProvider, DummyVendorChange};
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"heartbeat-vessels-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let host_id = daemon.local_host_id().expect("local host id").to_string();
+    let vendor = DummyEnvironmentProvider::cloud(Default::default());
+    for vessel in ["env-one", "env-two", "env-three"] {
+        let (mounts, environment) = (Vec::new(), Default::default());
+        vendor.restore(DummyVendorChange::Provisioned { id: vessel.into(), image: "dummy/crew".into(), mounts, environment });
+        let id = EnvironmentId::new(vessel);
+        let handle = vendor.inspect(&id).await.expect("inspect").expect("a running vessel");
+        daemon.register_provisioned_environment(id, handle, EnvironmentBag::new(), None).expect("register the vessel");
+    }
+
+    let before = vendor.counts().observed;
+    apply_host_heartbeat(&daemon, NAMESPACE, &manual_profile(&host_id, false), &test_health_identity()).await.expect("heartbeat");
+    assert_eq!(vendor.counts().observed, before);
+}
+
 #[tokio::test(start_paused = true)]
 async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     let temp = TempDir::new().expect("tempdir");

@@ -6,7 +6,11 @@
 //! directly and trusts the system's roots. Bytes stream to disk as they arrive and are hashed on the way; an
 //! interrupted body resumes from the staged length with `Range` when the
 //! source honours it, and restarts otherwise.
-use crate::{ErrorKind, RegistryCredential, egress, store::free_space};
+use crate::{
+    ErrorKind, RegistryCredential,
+    disk::{Room, free_space},
+    egress,
+};
 use bytes::Bytes;
 use drydock_transport::ByteStream;
 use http::{StatusCode, header};
@@ -440,7 +444,11 @@ impl Fetcher {
             }
             let mut file =
                 tokio::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(staging).await.map_err(Failure::disk)?;
-            match receive(response.into_body(), &mut file, hasher, offset, total).await {
+            // What arrived stays, for a later fetch.
+            let room = Room::at(staging);
+            let received = receive(response.into_body(), &mut file, hasher, offset, total, &room).await;
+            room.keep();
+            match received {
                 Ok(()) => {
                     file.sync_all().await.map_err(Failure::disk)?;
                     match total {
@@ -513,6 +521,7 @@ async fn receive(
     hasher: &mut Sha256,
     offset: &mut u64,
     total: Option<u64>,
+    room: &Room,
 ) -> Result<(), Stop> {
     let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, file);
     let ended = loop {
@@ -526,6 +535,7 @@ async fn receive(
         if total.is_some_and(|total| *offset + data.len() as u64 > total) {
             break Some(format!("the body runs past its {} bytes", total.unwrap_or_default()));
         }
+        room.take(data.len()).map_err(Stop::Disk)?;
         writer.write_all(&data).await.map_err(Stop::Disk)?;
         hasher.update(&data);
         *offset += data.len() as u64;

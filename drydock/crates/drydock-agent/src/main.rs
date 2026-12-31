@@ -7,6 +7,9 @@ async fn main() -> io::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .with_writer(std::io::stderr)
+        // It would tell stderr that stderr can't be written, and panic, when
+        // the log is on a full disk.
+        .log_internal_errors(false)
         .init();
     if std::process::id() == 1 {
         return Err(io::Error::other("drydock-agent must not be PID 1"));
@@ -44,13 +47,16 @@ async fn main() -> io::Result<()> {
     }
     let mut socket = PathBuf::from("/run/drydock/agent.sock");
     let mut vsock = None;
-    let mut store = None;
+    let (mut store, mut reserved) = (None, None);
     let (mut tcp, mut token_file) = (None, None);
     let mut options = args.iter();
     while let Some(flag) = options.next() {
         match flag.to_str() {
             Some("--socket") => socket = options.next().ok_or_else(|| io::Error::other("--socket requires a path"))?.into(),
             Some("--store") => store = Some(PathBuf::from(options.next().ok_or_else(|| io::Error::other("--store requires a path"))?)),
+            Some("--reserved") => {
+                reserved = Some(PathBuf::from(options.next().ok_or_else(|| io::Error::other("--reserved requires a path"))?))
+            }
             Some("--tcp") => {
                 tcp = Some(
                     options
@@ -74,7 +80,7 @@ async fn main() -> io::Result<()> {
             }
             _ => {
                 return Err(io::Error::other(
-                    "usage: drydock-agent [--socket PATH] [--vsock-port PORT] [--store DIR] [--tcp ADDR:PORT --tcp-token-file PATH]",
+                    "usage: drydock-agent [--socket PATH] [--vsock-port PORT] [--store DIR] [--reserved DIR] [--tcp ADDR:PORT --tcp-token-file PATH]",
                 ));
             }
         }
@@ -114,7 +120,9 @@ async fn main() -> io::Result<()> {
     let fingerprint = drydock_agent::fingerprint()?;
     let executable = drydock_agent::upgrade::startup(&current)
         .map_err(|e| io::Error::new(e.kind(), format!("recover agent {}: {e}", current.display())))?;
-    let mut agent = Agent::new(listener, fingerprint, executable.clone()).with_holder(socket.to_string_lossy().into_owned());
+    let mut agent = Agent::new(listener, fingerprint, executable.clone())
+        .with_holder(socket.to_string_lossy().into_owned())
+        .with_reserved(drydock_agent::reserve(reserved.as_deref(), &socket));
     if let Some(store) = store {
         agent = agent.with_store(store);
     }

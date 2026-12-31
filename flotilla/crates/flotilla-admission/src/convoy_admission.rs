@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, CrewBriefTemplateResolver};
+use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, BriefShape, CrewBriefTemplateResolver};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
@@ -1350,6 +1350,10 @@ impl ConvoyAdmission {
             });
             for process in &requirement.crew {
                 let CrewSource::Agent { prompt, brief_template, .. } = &process.source else { continue };
+                // A whole prompt says where its crew was placed, so it is rendered as the crew is seated.
+                if BriefShape::of_template(brief_template.as_deref()) == BriefShape::Whole {
+                    continue;
+                }
                 let mut options =
                     templates.render_options_with_fork_stance(brief_template.as_deref(), Some(project), roots.clone(), fork_stance);
                 options.apply_cascade(workflow.cascade.as_deref(), &process.role);
@@ -1387,6 +1391,7 @@ impl ConvoyAdmission {
                     repository_refs: &repository_refs,
                     credential_scopes: &requirement.credential_scopes,
                     work_dir: None,
+                    place: None,
                 }
                 .render(&book)?;
                 writer.put_brief(namespace, name, &process.role, name, brief.content.as_bytes(), options.charter_commit.as_deref()).await?;
@@ -2060,6 +2065,9 @@ pub async fn installation_image_defaults(
     Ok(defaults.into_iter().find_map(|defaults| defaults.spec.image))
 }
 
+/// The skill a whole prompt points its crew to.
+const PROMPT_SKILL: &str = "flotilla-org/flotilla@flotilla-commands";
+
 impl AdmissionRuntime<'_> {
     async fn resolve_convoy_skills(
         &self,
@@ -2067,8 +2075,19 @@ impl AdmissionRuntime<'_> {
         intent: &flotilla_protocol::ConvoyStartIntent,
         workflow: &mut WorkflowTemplateSpec,
     ) -> Result<(), String> {
-        use flotilla_resources::{resolve_skills, SkillCatalogEntry};
-        let required = cascade.skill_layers.iter().any(|(_, refs)| !refs.is_empty()) || !intent.skills.is_empty();
+        use flotilla_resources::{resolve_skills, SkillCatalogEntry, SkillLayer};
+        // A whole prompt names the skill that explains what it leaves out. Below every declared
+        // layer, so a fleet or project may still take it away.
+        let explained = |crew: &CrewSpec| {
+            let CrewSource::Agent { brief_template, .. } = &crew.source else { return None };
+            let whole = BriefShape::of_template(brief_template.as_deref()) == BriefShape::Whole;
+            let layer = SkillLayer::Cascade { project: "builtin".into(), role: crew.role.clone() };
+            whole.then(|| (layer, vec![PROMPT_SKILL.to_owned()]))
+        };
+        let mut crews = workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew));
+        let required = crews.any(|crew| explained(crew).is_some())
+            || cascade.skill_layers.iter().any(|(_, refs)| !refs.is_empty())
+            || !intent.skills.is_empty();
         let catalog: Vec<SkillCatalogEntry> = if required {
             let bundle =
                 self.discovery.env.get("FLOTILLA_SKILLS_DIR").ok_or_else(|| "skill admission requires FLOTILLA_SKILLS_DIR".to_string())?;
@@ -2090,8 +2109,8 @@ impl AdmissionRuntime<'_> {
         };
         for crew in workflow.roles.iter_mut().chain(workflow.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
             if matches!(crew.source, CrewSource::Agent { .. }) {
-                crew.skills =
-                    resolve_skills(&catalog, &cascade.skills_for(&crew.role, &intent.skills)).map_err(|error| error.to_string())?;
+                let layers = explained(crew).into_iter().chain(cascade.skills_for(&crew.role, &intent.skills)).collect::<Vec<_>>();
+                crew.skills = resolve_skills(&catalog, &layers).map_err(|error| error.to_string())?;
             }
         }
         Ok(())

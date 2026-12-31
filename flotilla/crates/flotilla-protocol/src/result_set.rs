@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     host::HostName,
     provider_data::{ChangeRequestStatus, Issue},
+    query::FleetHostRow,
     resource_ref::ResourceRef,
     snapshot::RepoKey,
     IssueRef, IssueSource, IssueState, LifecycleAuthority, RepositoryKey,
@@ -63,6 +64,17 @@ pub enum QueryId {
     },
     /// Authoritative Project repository definitions, including known-empty projects.
     ProjectRepositories { scope: Option<QueryScope> },
+    /// Each host of the fleet and its health. Rows are [`FleetHostRow`], kept only while at least
+    /// one client subscribes to this query, and sent whole whenever one changes. A daemon that
+    /// agrees no [`CLIENT_READS_FLEET_HOSTS`](crate::versions::CLIENT_READS_FLEET_HOSTS) does not
+    /// know it. It is read by subscription alone: no table serves it.
+    FleetHosts,
+}
+
+/// What names one row of [`QueryId::FleetHosts`].
+#[derive(flotilla_schema::Describe)]
+struct FleetHostKey {
+    host: HostName,
 }
 
 /// The Project scope owned by a curated query family. Repository membership
@@ -153,6 +165,7 @@ impl QueryId {
                     }],
                 )],
             ),
+            Self::FleetHosts => (FleetHostKey::table_set(), &[]),
             Self::ProjectRepositories { .. } => (
                 ProjectRepositoriesRow::table_set(),
                 &[
@@ -186,6 +199,7 @@ impl QueryId {
             Self::Checkouts { .. } => "checkouts",
             Self::Awareness { .. } => "awareness",
             Self::ProjectRepositories { .. } => "project_repositories",
+            Self::FleetHosts => "fleet_hosts",
         }
     }
 }
@@ -469,6 +483,9 @@ pub enum Rows {
         scope: Option<QueryScope>,
         rows: Vec<ProjectRepositoriesRow>,
     },
+    FleetHosts {
+        rows: Vec<FleetHostRow>,
+    },
 }
 
 impl Rows {
@@ -482,6 +499,9 @@ impl Rows {
             Self::Checkouts { rows, .. } => RowWriter::rows(root, rows),
             Self::Awareness { rows, .. } => RowWriter::rows(root, rows),
             Self::ProjectRepositories { rows, .. } => RowWriter::rows(root, rows),
+            Self::FleetHosts { rows } => {
+                RowWriter::rows(root, &rows.iter().map(|row| FleetHostKey { host: row.host.clone() }).collect::<Vec<_>>())
+            }
         }
     }
 
@@ -502,6 +522,7 @@ impl Rows {
                 QueryId::Awareness { scope: scope.clone(), grouping: *grouping, limit: *limit }
             }
             Self::ProjectRepositories { scope, .. } => QueryId::ProjectRepositories { scope: scope.clone() },
+            Self::FleetHosts { .. } => QueryId::FleetHosts,
         }
     }
 
@@ -513,6 +534,7 @@ impl Rows {
             Self::Checkouts { rows, .. } => rows.len(),
             Self::Awareness { rows, .. } => rows.len(),
             Self::ProjectRepositories { rows, .. } => rows.len(),
+            Self::FleetHosts { rows } => rows.len(),
         }
     }
 

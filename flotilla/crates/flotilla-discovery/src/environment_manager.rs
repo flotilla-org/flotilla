@@ -442,46 +442,35 @@ impl EnvironmentManager {
         Some(ExecutionEnvironmentPath::new(mount.environment_path.as_path().join(suffix)))
     }
 
-    pub async fn host_summary_environments(&self) -> Vec<EnvironmentInfo> {
-        let mut environments = Vec::new();
-        for (env_id, state) in self.managed_environments() {
-            if let ManagedEnvironmentKind::Provisioned(state) = state {
-                let status = environment_display_status(state.handle.observe().await.state);
-                environments.push(EnvironmentInfo::Provisioned {
-                    id: env_id,
-                    display_name: state.display_name.clone(),
-                    image: state.handle.image().clone(),
-                    status,
-                });
-            }
-        }
-        environments.sort_by(|a, b| Self::environment_info_sort_key(a).cmp(&Self::environment_info_sort_key(b)));
+    /// The provisioned environments registered here, each with the status `recorded` gives it. No
+    /// provider is asked.
+    pub fn host_summary_environments(&self, recorded: &dyn Fn(&EnvironmentId) -> EnvironmentStatus) -> Vec<EnvironmentInfo> {
+        let mut environments = self.visible_environments(recorded);
+        environments.retain(|environment| matches!(environment, EnvironmentInfo::Provisioned { .. }));
         environments
     }
 
-    pub async fn visible_environments(&self) -> Vec<EnvironmentInfo> {
-        let mut environments = Vec::new();
-        for (env_id, state) in self.managed_environments() {
-            match state {
-                ManagedEnvironmentKind::Direct(state) => {
-                    environments.push(EnvironmentInfo::Direct {
-                        id: state.host_id.as_ref().map(|host_id| EnvironmentId::host(host_id.clone())).unwrap_or(env_id),
-                        host_id: state.host_id.clone(),
-                        display_name: state.display_name.clone(),
-                        status: EnvironmentStatus::Running,
-                    });
-                }
-                ManagedEnvironmentKind::Provisioned(state) => {
-                    let status = environment_display_status(state.handle.observe().await.state);
-                    environments.push(EnvironmentInfo::Provisioned {
-                        id: env_id,
-                        display_name: state.display_name.clone(),
-                        image: state.handle.image().clone(),
-                        status,
-                    });
-                }
-            }
-        }
+    /// Every environment registered here, the provisioned ones with the status `recorded` gives
+    /// them. No provider is asked.
+    pub fn visible_environments(&self, recorded: &dyn Fn(&EnvironmentId) -> EnvironmentStatus) -> Vec<EnvironmentInfo> {
+        let mut environments: Vec<_> = self
+            .managed_environments()
+            .into_iter()
+            .map(|(env_id, state)| match state {
+                ManagedEnvironmentKind::Direct(state) => EnvironmentInfo::Direct {
+                    id: state.host_id.as_ref().map(|host_id| EnvironmentId::host(host_id.clone())).unwrap_or(env_id),
+                    host_id: state.host_id.clone(),
+                    display_name: state.display_name.clone(),
+                    status: EnvironmentStatus::Running,
+                },
+                ManagedEnvironmentKind::Provisioned(state) => EnvironmentInfo::Provisioned {
+                    status: recorded(&env_id),
+                    id: env_id,
+                    display_name: state.display_name.clone(),
+                    image: state.handle.image().clone(),
+                },
+            })
+            .collect();
         environments.sort_by(|a, b| Self::environment_info_sort_key(a).cmp(&Self::environment_info_sort_key(b)));
         environments
     }
@@ -795,17 +784,4 @@ impl EnvironmentLifecycle for EnvironmentManager {
 enum MountDomain {
     Host,
     Environment,
-}
-
-// The legacy query surface has fewer states; operational consumers use observe.
-fn environment_display_status(state: flotilla_environment::environment::ObservationState) -> EnvironmentStatus {
-    use flotilla_environment::environment::ObservationState;
-    match state {
-        ObservationState::Running => EnvironmentStatus::Running,
-        ObservationState::Stopped { .. } | ObservationState::Gone { .. } => EnvironmentStatus::Stopped,
-        ObservationState::Unknown { reason: flotilla_environment::environment::UnknownReason::GuestUnresponsive } => {
-            EnvironmentStatus::Starting
-        }
-        ObservationState::Unknown { reason } => EnvironmentStatus::Failed(format!("{reason:?}")),
-    }
 }

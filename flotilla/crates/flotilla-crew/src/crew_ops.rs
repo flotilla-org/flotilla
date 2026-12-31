@@ -51,7 +51,8 @@ use tracing::warn;
 
 use crate::ports::WorkCredentialReconciler;
 use crate::reconcilers::vessel::{feeder_choice, feeder_name, FeederChoice};
-use flotilla_agent::adapter::CrewBriefTemplateResolver;
+use crate::seat_place::PlaceReads;
+use flotilla_agent::adapter::{BriefShape, CrewBriefTemplateResolver, SeatPlace};
 
 use crate::crew_capabilities::{credential_references, session_card, CapabilityCardTracker, CardRecords};
 use crate::leaf_engine::{
@@ -134,6 +135,7 @@ pub struct CrewReads {
     /// The artifacts a report submission names (#4968).
     pub artifacts: Arc<dyn KindQueried<flotilla_resources::Artifact>>,
     pub fulfilment_kinds: Arc<dyn KindKeyed<flotilla_resources::FulfilmentKind>>,
+    pub place: PlaceReads,
     pub attentions: Arc<dyn flotilla_resources::attentions::Attentions>,
 }
 
@@ -287,7 +289,7 @@ fn handoff_crew_brief(
     members: &[CrewListMember],
     requirement: &flotilla_resources::VesselRequirement,
     render_options: &flotilla_agent::adapter::CrewBriefRenderOptions,
-    work_dir: Option<&str>,
+    (work_dir, place): (&str, Option<&SeatPlace>),
     book: &flotilla_messaging::CrewAddressBook,
 ) -> Result<TerminalBrief, String> {
     let repository_refs = requirement
@@ -317,7 +319,8 @@ fn handoff_crew_brief(
         options: render_options,
         repository_refs: &repository_refs,
         credential_scopes: &requirement.credential_scopes,
-        work_dir,
+        work_dir: Some(work_dir),
+        place,
     }
     .render(book)
 }
@@ -1854,7 +1857,7 @@ impl CrewService {
             .find(|launch| !launch.reading().ended())
             .map(|launch| (launch.environment().to_owned(), launch.cwd().to_owned()))
             .ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?;
-        let brief = self.handoff_brief(catalog, context, convoy, crew, &cwd).await?;
+        let brief = self.handoff_brief(catalog, context, convoy, crew, (&environment, &cwd)).await?;
         Ok(FeederLaunchRequest {
             process,
             environment,
@@ -1879,7 +1882,7 @@ impl CrewService {
         anchor: HandoffAnchor,
     ) -> Result<(), String> {
         let session = terminal_session_name(&context.vessel_ref, crew.role);
-        let brief = self.handoff_brief(catalog, context, convoy, crew, &anchor.cwd).await?;
+        let brief = self.handoff_brief(catalog, context, convoy, crew, (&anchor.environment, &anchor.cwd)).await?;
         // The vessel may have requested the target meanwhile: a launch it gave up is not revived
         // by a handoff.
         if let Some(current) = self.terminals()?.get(&session, None)? {
@@ -2006,15 +2009,16 @@ impl CrewService {
         Ok(kind.object.spec.pool)
     }
 
-    /// The brief of handoff target `crew` aboard `context`'s vessel, its workspace `cwd`: its
-    /// brief artifact's digest where a writer stores briefs, else its body.
+    /// The brief of handoff target `crew` aboard `context`'s vessel, its workspace `cwd` in
+    /// `environment`: its brief artifact's digest where a writer stores briefs, else its body. A
+    /// whole prompt is always its body, as its seating leaves it.
     async fn handoff_brief(
         &self,
         catalog: &CascadeCatalog,
         context: &ResolvedCrewContext,
         convoy: &ConvoyRead,
         crew: &HandoffTarget<'_>,
-        cwd: &str,
+        (environment, cwd): (&str, &str),
     ) -> Result<TerminalBrief, String> {
         let HandoffTarget { role: target, prompt, brief_template, task, repository_refs, .. } = crew;
         let current_convoy = self.convoy(&context.convoy)?;
@@ -2034,7 +2038,21 @@ impl CrewService {
         let book = flotilla_messaging::crew_address_book(self.lifecycle_reads.as_ref(), catalog, &context.namespace, &address)
             .await
             .map_err(|error| error.to_string())?;
-        let mut brief = handoff_crew_brief(context, convoy, target, *prompt, &current.members, task, &render_options, Some(cwd), &book)?;
+        let shape = BriefShape::of_template(*brief_template);
+        let place = match shape {
+            BriefShape::Sectioned => None,
+            BriefShape::Whole => {
+                let record = self.lifecycle_reads.environments()?.find(environment)?;
+                let record = record.ok_or_else(|| format!("environment {environment} is no longer held"))?;
+                let repositories = self.reads.repositories.as_ref();
+                Some(self.reads.place.place(&context.namespace, &record, task, repositories, repository_refs).await?)
+            }
+        };
+        let seat = (cwd, place.as_ref());
+        let mut brief = handoff_crew_brief(context, convoy, target, *prompt, &current.members, task, &render_options, seat, &book)?;
+        if shape == BriefShape::Whole {
+            return Ok(brief);
+        }
         if let Some(writer) = self.brief_artifact_writer.read().await.clone() {
             let subject = format!("{}/handoff/{}", context.convoy, uuid::Uuid::new_v4().simple());
             brief.artifact_digest = Some(
@@ -2149,6 +2167,7 @@ impl CrewService {
             return Ok(ConvoyResumeOutcome::Repeated);
         }
         if intent == ResumeIntent::Reminder && selected.convoy.crew_claim_is_settled(&selected.vessel, &selected.role) {
+            off_frame(|| self.takes_reminders(name, &selected)).await?;
             return off_frame(|| self.publish_settled_reminder(namespace, name, &selected, prompt, attribution)).await;
         }
         let session = off_frame(|| self.resume_session(name, &selected, &attribution.sender)).await?;
@@ -2248,6 +2267,20 @@ impl CrewService {
             },
         )?;
         Ok(true)
+    }
+
+    /// Refuses, with why, a reminder to a crew member whose claim is settled and whose session no
+    /// longer runs: a reminder starts none, so nothing would take it up before the convoy lands.
+    async fn takes_reminders(&self, name: &str, selected: &ResumeSelection) -> Result<(), String> {
+        let ResumeSelection { vessel, role, .. } = selected;
+        self.ensure_vessel_backing_available(name, vessel).await?;
+        let session = self.resumed_seat(name, vessel, role)?;
+        let gone = match &session {
+            None => "it has no session".to_owned(),
+            Some(session) if matches!(session.state(), CrewState::Starting | CrewState::Running) => return Ok(()),
+            Some(session) => session.not_running().unwrap_or_else(|| "its session ended".to_owned()),
+        };
+        Err(format!("convoy `{name}` can take no more work: crew member `{role}` on vessel `{vessel}` has finished, and {gone}"))
     }
 
     /// A reminder to a crew member whose claim is settled: only the message is published.

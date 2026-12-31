@@ -159,7 +159,7 @@ mod tests {
         let error = ResourceError::store_busy_read_deadline();
         assert!(error.is_store_busy());
         assert!(ResourceError::other(format!("remote error: {error}")).is_store_busy());
-        assert!(!ResourceError::other("resource store busy: interactive request deadline exceeded").is_store_busy());
+        assert!(!ResourceError::other("ran out of time: command query_fleet_health took longer than 5s").is_store_busy());
         assert!(!ResourceError::other("disk error").is_store_busy());
     }
 }

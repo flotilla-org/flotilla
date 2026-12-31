@@ -95,8 +95,16 @@ fn apply(
     home: &mut Home<Convoy>,
     edge: impl Into<flotilla_state_machines::machines::convoy::ConvoyEdge>,
 ) -> Result<(), WriteError<Convoy>> {
+    apply_in(home, edge, &world())
+}
+
+fn apply_in(
+    home: &mut Home<Convoy>,
+    edge: impl Into<flotilla_state_machines::machines::convoy::ConvoyEdge>,
+    world: &MemoryConvoyWorld,
+) -> Result<(), WriteError<Convoy>> {
     let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
-    home.apply(&launch, edge, &world(), at()).map(drop)
+    home.apply(&launch, edge, world, at()).map(drop)
 }
 
 fn refused(refusal: ConvoyRefusal) -> Result<(), WriteError<Convoy>> {
@@ -116,7 +124,7 @@ fn retract(id: u32, by: &str, authority: Authority) -> Retract {
 }
 
 fn merged() -> Deliver {
-    Deliver { disposition: "merged".into() }
+    Deliver { disposition: "merged".into(), uncovered: None }
 }
 
 fn verdict(id: u32, authority: Authority) -> Keep {
@@ -444,6 +452,27 @@ fn deliver_waits_for_promises_then_duties() {
     let delivered = ConvoyState::Delivered { retired_duties: [DutyId(0)].into(), disposition: "merged".into() };
     assert_eq!(state, delivered);
     assert_eq!(apply(&mut home, submit(0, "coder", YES)), refused(ConvoyRefusal::NotOpen));
+}
+
+// A landing waits for every message its claims do not cover, naming them, and unread is not
+// covered. One ended by hand waits for none.
+#[test]
+fn a_landing_waits_for_the_messages_no_claim_covers() {
+    let landing = || Deliver { uncovered: Some(Ref::new("uncovered")), ..merged() };
+    let kept = || {
+        let mut home = convoy(request(&[(0, PromiseSource::Template)]));
+        apply(&mut home, verdict(0, Authority::Operator)).expect("kept");
+        home
+    };
+    let mut home = kept();
+    assert_eq!(apply(&mut home, landing()), refused(ConvoyRefusal::UncoveredUnread));
+    let mut read = world();
+    let untaken = BTreeSet::from(["message:m".to_owned()]);
+    read.uncovered.put(&Ref::new("uncovered"), untaken.clone());
+    assert_eq!(apply_in(&mut home, landing(), &read), refused(ConvoyRefusal::WorkUncovered(untaken)));
+    read.uncovered.put(&Ref::new("uncovered"), BTreeSet::new());
+    apply_in(&mut home, landing(), &read).expect("landed");
+    apply(&mut kept(), merged()).expect("ended by hand");
 }
 
 // Abandon is an authorised decision with a cause and a reason, kept beside the work.

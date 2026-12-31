@@ -2,7 +2,7 @@
 //! role reaches that role's inbox (#3317).
 
 use flotilla_engine_messages_testkit::agent_session_request;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_engine_messages::MessagePrimitives;
 use flotilla_engine_store::stream::Service;
@@ -650,32 +650,31 @@ async fn fleet_identity_is_independent_of_the_designated_project() {
     }
 }
 
-// Behaviour (#3894): a turn admitted to a crew and not yet delivered holds
-// that crew's derived Done, for one delivery hold at most; a delivered turn,
-// or a turn to another crew, does not.
+// Behaviour (#3894, #5986): what a person or another agent sent a crew is uncovered until the crew takes
+// it up, however long that is, and after it where that was no earlier than the crew's claim. A started
+// convoy's news counts; what else the fleet's roles send does not, nor does what another crew was sent.
 #[tokio::test(start_paused = true)]
-async fn an_undelivered_turn_holds_delivery_for_one_hold() {
+async fn a_message_is_uncovered_until_a_claim_follows_its_receipt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(flotilla_resources::clock::now()));
     let primitives = primitives_at(&dir, clock.clone()).await;
     let other = "flotilla/demo/work/reviewer";
-    assert_eq!(primitives.delivery_hold(NAMESPACE, CREW).await.expect("read").until, None, "nothing admitted");
-    let record = flotilla_resources::message_record_name(CREW, "system:nudge", "late");
-    primitives.admit(&record, &intent("system:nudge", CREW)).await.expect("admitted");
-    let admitted = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::Clock::now(clock.as_ref())).to_datetime().expect("now");
-    assert_eq!(
-        primitives.delivery_hold(NAMESPACE, CREW).await.expect("read").until,
-        Some(admitted + flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR),
-        "an undelivered turn holds its crew for one hold from admission"
-    );
-    assert_eq!(primitives.delivery_hold(NAMESPACE, other).await.expect("read").until, None, "only its own crew");
-    clock.advance(flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR);
-    assert_eq!(primitives.delivery_hold(NAMESPACE, CREW).await.expect("read").until, None, "the hold ends after one delivery hold");
+    let uncovered = async |receiver: &str, claimed| primitives.uncovered_work(NAMESPACE, receiver, claimed).await.expect("read").messages;
+    let mut sent = BTreeSet::new();
+    for (sender, counts) in [("flotilla/operator", true), ("system:started-convoys", true), ("system:nudge", false)] {
+        let record = flotilla_resources::message_record_name(CREW, sender, "late");
+        primitives.admit(&record, &intent(sender, CREW)).await.expect("admitted");
+        if counts {
+            sent.insert(engine_message(&primitives, CREW, &record).await.name().to_owned());
+        }
+    }
+    clock.advance(chrono::Duration::days(1));
+    assert_eq!(uncovered(CREW, None).await, sent);
+    assert_eq!(uncovered(other, None).await, BTreeSet::new(), "only its own crew");
 
-    let delivered = flotilla_resources::message_record_name(other, "system:nudge", "delivered");
-    primitives.admit(&delivered, &intent("system:nudge", other)).await.expect("admitted");
-    assert!(primitives.delivery_hold(NAMESPACE, other).await.expect("read").until.is_some());
-    let message = engine_message(&primitives, other, &delivered).await;
+    let given = flotilla_resources::message_record_name(other, "flotilla/operator", "delivered");
+    primitives.admit(&given, &intent("flotilla/operator", other)).await.expect("admitted");
+    let message = engine_message(&primitives, other, &given).await;
     let consumer = primitives.register("reviewer-session", agent_session_request(), flotilla_schema::Timestamp(1)).await.expect("consumer");
     let inbox = primitives.inbox();
     inbox.bind(message.spec().inbox.clone(), consumer.clone()).await.expect("bind");
@@ -687,7 +686,11 @@ async fn an_undelivered_turn_holds_delivery_for_one_hold() {
         )
         .await
         .expect("deliver");
-    assert_eq!(primitives.delivery_hold(NAMESPACE, other).await.expect("read").until, None, "a delivered turn no longer holds its crew");
+    let taken = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::Clock::now(clock.as_ref())).to_datetime().expect("now");
+    let minute = chrono::Duration::minutes(1);
+    assert_eq!(uncovered(other, None).await, BTreeSet::new(), "taken up, and no claim to compare");
+    assert_eq!(uncovered(other, Some(taken - minute)).await, BTreeSet::from([message.name().to_owned()]), "taken up after the claim");
+    assert_eq!(uncovered(other, Some(taken + minute)).await, BTreeSet::new(), "taken up before the claim");
 }
 
 // Regression: a home whose views are reloaded from a checkpoint since the sweep's last refresh is

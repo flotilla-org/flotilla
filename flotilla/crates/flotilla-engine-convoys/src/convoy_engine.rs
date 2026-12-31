@@ -585,7 +585,7 @@ impl EngineConvoys for ConvoyEngine {
                     edges.push(RetireDuty { duty, by: by.clone(), authority: Ref::new(authority.as_str()) }.into());
                 }
             }
-            edges.push(Deliver { disposition: ENDED_DISPOSITION.to_owned() }.into());
+            edges.push(Deliver { disposition: ENDED_DISPOSITION.to_owned(), uncovered: None }.into());
             Ok((edges, ()))
         })
         .await

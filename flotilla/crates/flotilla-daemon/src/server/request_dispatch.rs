@@ -81,7 +81,12 @@ fn deadline_exceeded(request: &Request) -> String {
             "reading the daemon's log took longer than {}s; a shorter --since reads less of it",
             INTERACTIVE_REQUEST_DEADLINE.as_secs()
         ),
-        _ => "resource store busy: interactive request deadline exceeded".to_owned(),
+        _ => format!(
+            "{}{} took longer than {}s",
+            flotilla_protocol::OUT_OF_TIME_PREFIX,
+            client_route(request),
+            INTERACTIVE_REQUEST_DEADLINE.as_secs()
+        ),
     }
 }
 

@@ -772,9 +772,9 @@ fn by() -> SeatName {
     SeatName::new(OWNER, "")
 }
 
-/// The scenario delivers with the disposition `"merged"`.
+/// The scenario delivers with the disposition `"merged"`, a probe as ended by hand.
 fn delivered() -> convoy::Deliver {
-    convoy::Deliver { disposition: "merged".into() }
+    convoy::Deliver { disposition: "merged".into(), uncovered: None }
 }
 
 /// The scenario abandons by an operator's decision.
@@ -1011,7 +1011,14 @@ fn convoy_deliver(trace: &Trace, tally: &mut Tally) {
                 tally,
             ),
             "replaceSeat" => accept(&mut home, &name, convoy::ReplaceSeat(SeatName::new("a", "")), &world, now, &step, tally),
-            "deliver" => accept(&mut home, &name, delivered(), &world, now, &step, tally),
+            "deliver" => {
+                let (mut world, picked) = (world, step.pick("uncovered"));
+                let uncovered = (tag(picked) == "Landing").then(|| Ref::new("uncovered"));
+                if let Some(uncovered) = &uncovered {
+                    world.uncovered.put(uncovered, set(payload(payload(picked))).iter().map(|message| text(message).to_owned()).collect());
+                }
+                accept(&mut home, &name, convoy::Deliver { uncovered, ..delivered() }, &world, now, &step, tally);
+            }
             "abandon" => accept(&mut home, &name, abandon(&reason()), &world, now, &step, tally),
             // Unread holds are absent from the world.
             "retire" => {

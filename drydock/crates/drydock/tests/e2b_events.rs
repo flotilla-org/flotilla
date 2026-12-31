@@ -58,6 +58,7 @@ fn listed() -> Environment {
         mounts: None,
         image_user: None,
         devices: vec![],
+        disk: None,
     }
 }
 

@@ -9,6 +9,7 @@ use common::{
     create_ready_host_direct_environment, meta, owing_tool, single_task_convoy, DockerKindFixture, ReadyCheckoutFixture,
 };
 use flotilla_crew::reconcilers::vessel::{VesselPlanning, VesselPlanningReads, WorktreeMetadataResolver};
+use flotilla_crew::seat_place::PlaceReads;
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_protocol::LifecycleReading;
 use flotilla_protocol::{CanonicalHostId, IssueRef, IssueSource, IssueState, PlacementDecision, PlacementTargetHost};
@@ -245,6 +246,7 @@ fn planning_reads(home: &EngineHome) -> VesselPlanningReads {
         kinds: home.keyed(),
         artifacts: home.keyed(),
         cascade: CascadeCatalog { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
+        place: PlaceReads { credentials: home.keyed(), forges: Arc::clone(&home.engine.ports.forges) },
     }
 }
 

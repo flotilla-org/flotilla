@@ -4,8 +4,8 @@ use std::{
 };
 
 use flotilla_protocol::{
-    issue_query::READY_ISSUE_LABEL, DemandBackedMetadata, IssueRef, IssueRow, QueryChanges, QueryCursor, QueryId, ResultDelta, ResultSet,
-    ResultSetCondition, ResultSetState, Rows,
+    issue_query::READY_ISSUE_LABEL, DemandBackedMetadata, FleetHostRow, IssueRef, IssueRow, QueryChanges, QueryCursor, QueryId,
+    ResultDelta, ResultSet, ResultSetCondition, ResultSetState, Rows,
 };
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
@@ -90,6 +90,22 @@ impl QueryRegistry {
             rows: Rows::Issues { scope: scope.clone(), search: search.clone(), label: label.clone(), rows },
             state: result_state,
         };
+        Some(current.clone())
+    }
+
+    /// Replaces the live fleet hosts with `rows`, each whole. None when they are what subscribers
+    /// hold, or when those the rows were read for have left.
+    pub fn replace_fleet_hosts(&self, generation: u64, rows: Vec<FleetHostRow>) -> Option<ResultSet> {
+        let mut state = self.inner.lock().expect("query registry lock poisoned");
+        if state.generations.get(&QueryId::FleetHosts) != Some(&generation) {
+            return None;
+        }
+        let current = state.demand_backed.get_mut(&QueryId::FleetHosts)?;
+        let rows = Rows::FleetHosts { rows };
+        if current.rows == rows {
+            return None;
+        }
+        *current = ResultSet { seq: current.seq.saturating_add(1), rows, state: ResultSetState::default() };
         Some(current.clone())
     }
 
@@ -204,8 +220,7 @@ impl QueryRegistry {
 }
 
 fn reconcile_demand(state: &mut RegistryState) -> HashSet<QueryId> {
-    let mut demanded: HashSet<QueryId> =
-        state.subscribers.values().flat_map(|queries| queries.iter().filter_map(issue_demand_query)).collect();
+    let mut demanded: HashSet<QueryId> = state.subscribers.values().flat_map(|queries| queries.iter().filter_map(demanded_query)).collect();
     if state.subscribers.values().any(|queries| queries.iter().any(|query| matches!(query, QueryId::Awareness { scope: None, .. }))) {
         demanded.extend(state.fleet_awareness_scopes.iter().cloned().map(|scope| QueryId::Issues {
             scope,
@@ -221,16 +236,17 @@ fn reconcile_demand(state: &mut RegistryState) -> HashSet<QueryId> {
             state.next_generation = state.next_generation.saturating_add(1);
             let generation = state.next_generation;
             state.generations.insert(query.clone(), generation);
-            state.demand_backed.insert(query.clone(), unavailable_issues_result_set(query.clone()));
+            state.demand_backed.insert(query.clone(), pending_result_set(query.clone()));
             created.insert(query);
         }
     }
     created
 }
 
-fn issue_demand_query(query: &QueryId) -> Option<QueryId> {
+/// The demand-backed query that must live while `query` is subscribed.
+fn demanded_query(query: &QueryId) -> Option<QueryId> {
     match query {
-        QueryId::Issues { .. } => Some(query.clone()),
+        QueryId::Issues { .. } | QueryId::FleetHosts => Some(query.clone()),
         QueryId::Awareness { scope: Some(scope), .. } => {
             Some(QueryId::Issues { scope: scope.clone(), search: None, label: Some(READY_ISSUE_LABEL.into()) })
         }
@@ -242,8 +258,14 @@ fn issue_demand_query(query: &QueryId) -> Option<QueryId> {
     }
 }
 
-fn unavailable_issues_result_set(query: QueryId) -> ResultSet {
-    let QueryId::Issues { scope, search, label } = query else { unreachable!("demand-backed registry only materializes issue queries") };
+/// What a demand-backed query answers before its first rows are read. No fleet is without a host,
+/// so its empty rows say so themselves.
+fn pending_result_set(query: QueryId) -> ResultSet {
+    let (scope, search, label) = match query {
+        QueryId::Issues { scope, search, label } => (scope, search, label),
+        QueryId::FleetHosts => return ResultSet { seq: 1, rows: Rows::FleetHosts { rows: vec![] }, state: ResultSetState::default() },
+        other => unreachable!("{other} is not demand-backed"),
+    };
     ResultSet {
         seq: 1,
         rows: Rows::Issues { scope, search, label, rows: vec![] },
@@ -324,6 +346,40 @@ mod tests {
         assert!(registry.result_set(&b).is_some());
         registry.remove(alice);
         assert!(registry.result_set(&b).is_none());
+    }
+
+    // The fleet's hosts are read only while someone subscribes to them, and sent only as they change.
+    #[test]
+    fn fleet_hosts_live_with_their_subscribers_and_move_only_with_their_rows() {
+        let registry = QueryRegistry::default();
+        let (alice, bob) = (Uuid::new_v4(), Uuid::new_v4());
+        let demanded = || registry.subscribe_demand().borrow().contains_key(&QueryId::FleetHosts);
+        let host = |crews| {
+            FleetHostRow::builder()
+                .host(flotilla_protocol::HostName::new("desk"))
+                .is_local(true)
+                .linked(true)
+                .crew_count(crews)
+                .convoy_count(crews)
+                .staleness(flotilla_protocol::FleetHostStaleness::Current)
+                .observation_agreement(flotilla_protocol::FleetObservationAgreement::Agree)
+                .build()
+        };
+
+        registry.replace(bob, &[cursor(issues("a")), cursor(awareness("a"))]);
+        assert!(!demanded(), "a project's queries read no fleet health");
+
+        registry.replace(alice, &[cursor(QueryId::FleetHosts)]);
+        assert!(demanded());
+        let generation = registry.generation(&QueryId::FleetHosts);
+        let sent = registry.replace_fleet_hosts(generation, vec![host(1)]).expect("the first rows");
+        assert_eq!(registry.replace_fleet_hosts(generation, vec![host(1)]), None, "nothing changed");
+        let changed = registry.replace_fleet_hosts(generation, vec![host(2)]).expect("a crew more");
+        assert_eq!((changed.seq, registry.result_set(&QueryId::FleetHosts)), (sent.seq + 1, Some(changed.clone())));
+
+        registry.remove(alice);
+        assert!(!demanded());
+        assert_eq!(registry.replace_fleet_hosts(generation, vec![host(3)]), None, "no one asks any more");
     }
 
     #[test]

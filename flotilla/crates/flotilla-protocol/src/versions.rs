@@ -86,6 +86,10 @@ pub const HOSTS_NAME_UNREADABLE: u32 = 26;
 /// [`CommandCaller::by`](crate::CommandCaller).
 pub const HOSTS_NAME_WHO_ASKED: u32 = 27;
 
+/// The version of [`Interface::ClientSocket`] from which a daemon knows the query
+/// [`FleetHosts`](crate::QueryId::FleetHosts). An older one cannot read a request that names it.
+pub const CLIENT_READS_FLEET_HOSTS: u32 = 24;
+
 /// An interface between builds. Each declares its range here, and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
@@ -105,7 +109,7 @@ impl Interface {
     /// The versions this build speaks of the interface.
     pub const fn range(self) -> VersionRange {
         match self {
-            Interface::ClientSocket => VersionRange::new(23, 23),
+            Interface::ClientSocket => VersionRange::new(23, CLIENT_READS_FLEET_HOSTS),
             // The first versions whose builds read an artifact's address ending `about:<subject>`,
             // which this build writes.
             Interface::Hosts => VersionRange::new(25, HOSTS_NAME_WHO_ASKED),

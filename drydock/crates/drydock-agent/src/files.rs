@@ -2,6 +2,7 @@
 //! response bodies, streamed straight to and from disk.
 use crate::{
     AgentError, Attributes, Compression, Entry, EntryKind, ErrorKind, FileOptions, Link, Rename, TreeOptions, Written,
+    disk::Room,
     durable::{exchange, rename_noreplace, sync_directory},
     query::{DirQuery, LinkQuery, ReadQuery, RemoveQuery, WithBlob},
     rest::{check_path, header_value, if_match, tail_path},
@@ -313,9 +314,10 @@ pub(crate) async fn write(operation: &str, path: &Path, source: Source, options:
     let temporary = tempfile::Builder::new().prefix(".drydock-").tempfile_in(&parent).map_err(at)?;
     let mut file = tokio::fs::File::from_std(temporary.reopen().map_err(at)?);
     let mut hasher = Sha256::new();
+    let room = Room::at(path);
     let size = match source {
         Source::Body(body) => {
-            copy_body(body, &mut file, Some(&mut hasher), None, None).await.map_err(|e| e.refusal(operation, path.display()))?
+            copy_body(body, &mut file, Some(&mut hasher), None, None, &room).await.map_err(|e| e.refusal(operation, path.display()))?
         }
         Source::File(from) => {
             let input = tokio::fs::File::open(&from).await.map_err(|e| AgentError::io(operation, from.display(), e))?;
@@ -325,6 +327,7 @@ pub(crate) async fn write(operation: &str, path: &Path, source: Source, options:
                 Some(&mut hasher),
                 None,
                 None,
+                &room,
             )
             .await
             .map_err(|e| e.refusal(operation, from.display()))?
@@ -367,6 +370,7 @@ pub(crate) async fn write(operation: &str, path: &Path, source: Source, options:
     } else {
         temporary.persist(path).map_err(|e| AgentError::io(operation, path.display(), e.error))?;
     }
+    room.keep();
     sync_directory(&parent).map_err(at)?;
     Ok((Written { sha256, size }, existing.is_none()))
 }
@@ -438,6 +442,7 @@ pub(crate) async fn copy_body(
     mut hasher: Option<&mut Sha256>,
     limit: Option<u64>,
     superseded: Option<&tokio_util::sync::CancellationToken>,
+    room: &Room,
 ) -> Result<u64, Copy> {
     let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, file);
     let mut body = body.into_data_stream();
@@ -476,6 +481,7 @@ pub(crate) async fn copy_body(
         if let Some(hasher) = hasher.as_mut() {
             hasher.update(&chunk);
         }
+        room.take(chunk.len()).map_err(Copy::Write)?;
         writer.write_all(&chunk).await.map_err(Copy::Write)?;
         total += chunk.len() as u64;
     }
@@ -859,7 +865,11 @@ fn unpack_into(reader: &mut impl std::io::Read, compression: Compression, into: 
 }
 fn unpack(reader: impl std::io::Read, compression: Compression, into: &Path) -> (io::Result<()>, String, u64) {
     let mut hashing = Hashing { inner: reader, hasher: Sha256::new(), count: 0 };
-    let result = unpack_into(&mut hashing, compression, into);
+    let room = Room::at(into);
+    let result = unpack_into(&mut room.metered(&mut hashing), compression, into);
+    if result.is_ok() {
+        room.keep();
+    }
     // The digest covers the whole archive, including any trailing padding
     // the unpacker did not need to read.
     let drained = std::io::copy(&mut hashing, &mut std::io::sink());

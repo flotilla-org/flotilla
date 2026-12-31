@@ -14,6 +14,7 @@
 //! artifact entries never interleave.
 use crate::{
     AgentError, ErrorKind, check_sha256,
+    disk::{Room, free_space},
     durable::sync_directory,
     files::{Copy, copy_body, hash_file},
 };
@@ -94,10 +95,6 @@ pub(crate) struct Append {
     pub length: Option<u64>,
     /// When the request arrived.
     pub arrival: Arrival,
-}
-/// Bytes available to an unprivileged writer on the filesystem holding `path`.
-pub(crate) fn free_space(path: &Path) -> Option<u64> {
-    rustix::fs::statvfs(path).ok().map(|stat| stat.f_bavail * stat.f_frsize)
 }
 impl Store {
     pub(crate) fn new(root: PathBuf) -> Self {
@@ -343,7 +340,10 @@ impl Store {
         let mut file = tokio::fs::OpenOptions::new().create(create).append(true).mode(0o600).open(&path).await.map_err(at)?;
         let mut hasher = (start == 0).then(Sha256::new);
         let limit = length.map(|length| length - start);
-        let received = copy_body(body, &mut file, hasher.as_mut(), limit, Some(&held.superseded)).await;
+        // What arrived stays, for the upload to resume.
+        let room = Room::at(&path);
+        let received = copy_body(body, &mut file, hasher.as_mut(), limit, Some(&held.superseded), &room).await;
+        room.keep();
         let synced = file.sync_all().await;
         drop(file);
         match received {

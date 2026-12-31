@@ -231,7 +231,9 @@ impl CheckoutFixture {
         let convoys = &self.convoys;
         let retire = RetireDuty { duty: DUTY, by: lead(), authority: Ref::new(AUTHORITY) };
         convoys.apply(name, retire, &convoy_world(), Self::now()).expect("duty retired");
-        convoys.apply(name, Deliver { disposition: "merged".into() }, &convoy_world(), Self::now()).expect("convoy delivered");
+        convoys
+            .apply(name, Deliver { disposition: "merged".into(), uncovered: None }, &convoy_world(), Self::now())
+            .expect("convoy delivered");
     }
 
     /// Ends the newest launch of engine Convoy `name` as abandoned by the operator, for `reason`.

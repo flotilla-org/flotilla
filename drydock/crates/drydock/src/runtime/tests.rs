@@ -452,6 +452,7 @@ mod operation_tests {
             mounts: None,
             image_user: None,
             devices: vec![],
+            disk: None,
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -507,6 +508,7 @@ mod operation_tests {
             mounts: None,
             image_user: None,
             devices: vec![],
+            disk: None,
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);

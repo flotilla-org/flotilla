@@ -203,7 +203,17 @@ pub enum EnvironmentStatus {
     Starting,
     Running,
     Stopped,
+    /// Why it failed, or, after [`EnvironmentStatus::UNKNOWN`], why its state is not known.
     Failed(String),
+}
+
+impl EnvironmentStatus {
+    pub const UNKNOWN: &'static str = "unknown: ";
+
+    /// What the daemon holds does not say, for `reason`.
+    pub fn unknown(reason: &str) -> Self {
+        Self::Failed(format!("{}{reason}", Self::UNKNOWN))
+    }
 }
 
 /// Kind of managed environment visible in protocol summaries.

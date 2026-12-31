@@ -1,6 +1,7 @@
 //! The Messages flotilla typed into a crew, told from what a person typed there: whichever harness
 //! took them, its transcript has each as its user's prompt, opening with the header a turn is framed
-//! with. The brief a crew starts on has no header, and is told by where flotilla says it is kept.
+//! with. The brief a crew starts on has no header, and is told by where flotilla says it is kept,
+//! or by its words.
 
 use std::collections::BTreeMap;
 
@@ -8,28 +9,28 @@ use conversation_events::{Event, Origin, OriginKind, Role, TextMessageContent, T
 use flotilla_agent::adapter::is_delivered_brief;
 use flotilla_agent_connector::Translate;
 use flotilla_messaging::{read_turn, Expects, Framed, FramedSender, Part, TurnText};
-use flotilla_resources::parse_crew_role_address;
+use flotilla_resources::{parse_crew_role_address, TerminalBrief};
 
 /// A reading whose delivered Messages say who sent them.
 pub(super) struct Delivered {
     pub(super) reading: Box<dyn Translate>,
     /// How far apart in `seq` two bytes of the transcript are.
     pub(super) byte: u64,
-    /// Where the crew's brief is kept.
-    pub(super) brief: Option<String>,
+    /// The crew's brief, as its launch holds it.
+    pub(super) brief: Option<TerminalBrief>,
 }
 
 impl Translate for Delivered {
     fn line(&mut self, offset: u64, line: &[u8]) -> Vec<Event> {
-        attributed(self.reading.line(offset, line), self.byte, self.brief.as_deref())
+        attributed(self.reading.line(offset, line), self.byte, self.brief.as_ref())
     }
 
     fn flush(&mut self) -> Vec<Event> {
-        attributed(self.reading.flush(), self.byte, self.brief.as_deref())
+        attributed(self.reading.flush(), self.byte, self.brief.as_ref())
     }
 
     fn end(&mut self, len: u64) -> Vec<Event> {
-        attributed(self.reading.end(len), self.byte, self.brief.as_deref())
+        attributed(self.reading.end(len), self.byte, self.brief.as_ref())
     }
 
     fn held(&self) -> usize {
@@ -40,7 +41,7 @@ impl Translate for Delivered {
 /// `events`, one line's, each user message that is a delivered turn given its senders: one for each
 /// Message in it, without its header. Each Message beyond the first moves what follows on by a
 /// `byte`, of which its text has many.
-fn attributed(events: Vec<Event>, byte: u64, brief: Option<&str>) -> Vec<Event> {
+fn attributed(events: Vec<Event>, byte: u64, brief: Option<&TerminalBrief>) -> Vec<Event> {
     let mut told = Vec::with_capacity(events.len());
     let mut moved = 0;
     let mut events = events.into_iter().peekable();
@@ -81,11 +82,11 @@ fn attributed(events: Vec<Event>, byte: u64, brief: Option<&str>) -> Vec<Event> 
 }
 
 /// The messages that the user message `start`, whose text is `content`, holds: itself, unless flotilla
-/// delivered it, as it does the crew's brief, kept at `brief`. One of more than `most` is told whole.
+/// delivered it, as it does the crew's `brief`. One of more than `most` is told whole.
 pub(super) fn messages(
     start: &TextMessageStart,
     content: &TextMessageContent,
-    brief: Option<&str>,
+    brief: Option<&TerminalBrief>,
     most: usize,
 ) -> Vec<(TextMessageStart, TextMessageContent)> {
     let told = |id: String, origin: Option<Origin>, text: &str| {
@@ -99,7 +100,7 @@ pub(super) fn messages(
         fields: fields([("name", Some("flotilla".into())), ("rule", rule.map(str::to_owned))]),
     };
     // Before any header is read: what a brief quotes is no message of its own.
-    if brief.is_some_and(|path| is_delivered_brief(&content.delta, path)) {
+    if brief.is_some_and(|brief| is_delivered_brief(&content.delta, brief)) {
         return vec![told(whole, Some(flotilla(Some("brief"))), &content.delta)];
     }
     match read_turn(&content.delta) {
@@ -169,11 +170,21 @@ mod tests {
     const BYTE: u64 = 16;
     const BRIEF: &str = ".flotilla/briefs/coder.md";
 
+    /// A brief kept at [`BRIEF`], which an artifact holds.
+    fn kept() -> TerminalBrief {
+        TerminalBrief { path: BRIEF.into(), content: String::new(), artifact_digest: Some("digest".into()), copies: Vec::new() }
+    }
+
     /// A message's id, role, origin and text.
     type Message = (String, Role, serde_json::Value, String);
 
     /// The messages a prompt of `text` is told as, and the `seq` of each event, a run's start after it.
     fn told(text: &str) -> (Vec<Message>, Vec<u64>) {
+        told_beside(&kept(), text)
+    }
+
+    /// [`told`], for a crew started on `brief`.
+    fn told_beside(brief: &TerminalBrief, text: &str) -> (Vec<Message>, Vec<u64>) {
         let id = || "m".to_owned();
         let events = attributed(
             vec![
@@ -183,7 +194,7 @@ mod tests {
                 Event::RunStarted(RunStarted { seq: 6, ..Default::default() }),
             ],
             BYTE,
-            Some(BRIEF),
+            Some(brief),
         );
         let seqs = events.iter().map(Event::seq).collect();
         let (run, events) = events.split_last().expect("the run");
@@ -237,6 +248,12 @@ mod tests {
         // Another crew's is no brief of this one's.
         let other = tail(".flotilla/briefs/reviewer.md");
         assert!(told(&other).0.iter().all(|(_, _, origin, _)| *origin != brief));
+        // A prompt given alone is told by its words, to which a launch may have added.
+        let alone = TerminalBrief { content: format!("{quoting}\n"), ..kept() };
+        for text in [quoting.to_owned(), format!("{quoting}\n\n## Why you were launched again")] {
+            let (messages, _) = told_beside(&alone, &text);
+            assert_eq!(messages, [("m".to_owned(), Role::System, brief.clone(), text)]);
+        }
     }
 
     #[test]

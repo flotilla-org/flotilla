@@ -199,7 +199,7 @@ fn notice(session: &Address, crew: &Unconfirmable, person: &Address, messages: &
 }
 
 /// A role as a person names it: with its convoy, where it is a crew's.
-fn party(role: &Address) -> String {
+pub(crate) fn party(role: &Address) -> String {
     match convoy_of(role) {
         Some(convoy) => format!("{} in convoy {}", role.name(), convoy.name()),
         None => role.name().to_owned(),

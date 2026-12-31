@@ -172,6 +172,8 @@ fn refusal_of(refusal: ConvoyRefusal) -> Value {
         ConvoyRefusal::NotEnded => "NotEnded",
         ConvoyRefusal::Held(holds) => return variant("Held", set_of(holds.iter().map(|hold| json!(hold)))),
         ConvoyRefusal::HoldsUnread => "HoldsUnread",
+        ConvoyRefusal::WorkUncovered(messages) => return variant("WorkUncovered", set_of(messages.iter().map(|message| json!(message)))),
+        ConvoyRefusal::UncoveredUnread => "UncoveredUnread",
         ConvoyRefusal::NotStarted => "NotStarted",
         ConvoyRefusal::Started => "Started",
     };
@@ -429,7 +431,16 @@ impl Conformance for ConvoyConformance {
                 outcome(home.apply(&name, link, &world, at))
             }
             "Unlink" => outcome(home.apply(&name, Unlink { subject: address(&o["subject"]), authority }, &world, at)),
-            "Deliver" => outcome(home.apply(&name, Deliver { disposition: text(&o["disposition"]).into() }, &world, at)),
+            "Deliver" => {
+                // Unread messages are absent from the world.
+                let landing = &o["uncovered"];
+                let uncovered = (tag(landing) == "Landing").then(|| Ref::new("uncovered"));
+                if let Some(uncovered) = uncovered.as_ref().filter(|_| tag(payload(landing)) == "Read") {
+                    let read = set(payload(payload(landing))).iter().map(|message| text(message).to_owned()).collect();
+                    world.uncovered.put(uncovered, read);
+                }
+                outcome(home.apply(&name, Deliver { disposition: text(&o["disposition"]).into(), uncovered }, &world, at))
+            }
             "Abandon" => {
                 let abandon = Abandon { cause: cause_of(&o["cause"]), reason: text(&o["reason"]).into(), authority };
                 outcome(home.apply(&name, abandon, &world, at))
