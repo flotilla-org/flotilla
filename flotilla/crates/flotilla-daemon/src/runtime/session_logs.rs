@@ -289,6 +289,7 @@ struct Ending {
 
 /// A stopped crew's log whose last lines could not be read from its vessel.
 struct Cut {
+    launch: String,
     ending: Ending,
     environment: String,
     /// The transcript was seen to hold lines that no store has.
@@ -363,6 +364,9 @@ struct Ends {
     running: BTreeSet<String>,
     /// The launches that stopped with lines the stores may not hold.
     unclosed: BTreeSet<String>,
+    /// Each vessel's environment a crew's log ended in, with the launches there whose conversations
+    /// no store is known to have whole. Kept until its backing is destroyed.
+    unsaved: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// What the stores hold of a stopped launch's log.
@@ -445,6 +449,42 @@ impl Shipments {
         self.ends().unclosed.remove(launch);
     }
 
+    /// Whether every crew's conversation in `environment` is known to be in a store. False while one
+    /// is still shipped or being closed, and where none is known of.
+    pub(super) fn saved(&self, environment: &str) -> bool {
+        let Ok(streams) = self.streams.try_lock() else { return false };
+        if streams.shipped.values().any(|shipped| shipped.environment == environment) {
+            return false;
+        }
+        drop(streams);
+        let closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
+        if closing.iter().any(|(closing, close)| closing.environment == environment && close.has_changed().is_ok()) {
+            return false;
+        }
+        drop(closing);
+        self.ends().unsaved.get(environment).is_some_and(BTreeSet::is_empty)
+    }
+
+    /// `environment`'s backing is destroyed: whether its logs were saved is not asked again.
+    pub(super) fn destroyed(&self, environment: &str) {
+        self.ends().unsaved.remove(environment);
+    }
+
+    /// Whether launch `launch`'s conversation in `environment` is known to be `whole` in a store. A
+    /// host's own environment is never reclaimed, so it is not noted.
+    fn note(&self, environment: &str, launch: &str, whole: bool) {
+        if environment.starts_with(flotilla_resources::HOST_DIRECT_NAME_PREFIX) {
+            return;
+        }
+        let mut ends = self.ends();
+        let unsaved = ends.unsaved.entry(environment.to_owned()).or_default();
+        if whole {
+            unsaved.remove(launch);
+        } else {
+            unsaved.insert(launch.to_owned());
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn never_closes(&self, launch: &str) {
         self.ends().unclosed.insert(launch.to_owned());
@@ -505,23 +545,33 @@ impl Shipments {
         let shipments = Arc::clone(self);
         tokio::spawn(flotilla_schema::reads::inherit(async move {
             let logs = async {
-                close_each(&name, left).await;
+                let threads = left.len();
+                if close_each(&name, left).await < threads {
+                    shipments.note(&environment, &format!("{name}, a thread it left"), false);
+                }
                 let ends = !last.is_empty();
                 let standing: Vec<_> = last.iter().map(Shipping::progress).collect();
-                if close_each(&name, last).await > 0 || !ends {
+                let closed = close_each(&name, last).await > 0;
+                let standing: Vec<Progress> = standing.iter().map(|progress| progress.borrow().clone()).collect();
+                let behind = standing.iter().all(|progress| progress.unshipped > 0);
+                if ends {
+                    // A log whose transcript was never found closes too, with nothing of it in the store.
+                    shipments.note(&environment, &name, closed && standing.iter().any(|progress| progress.bytes > 0));
+                }
+                if closed || !ends {
                     return;
                 }
                 shipments.ends().unclosed.insert(name.clone());
                 // No store closed it: cut short where none could read the transcript.
-                let standing: Vec<Progress> = standing.iter().map(|progress| progress.borrow().clone()).collect();
                 let unread = |progress: &Progress| progress.failure.as_ref().is_some_and(|failure| failure.at == FailedAt::Transcript);
                 if let Some(ending) = ending_of.filter(|_| standing.iter().all(unread)) {
                     let cut = ending.cut.clone();
                     // The shipping task has stopped, with the daemon.
                     let _ = cut.send(Cut {
+                        launch: name.clone(),
                         ending,
                         environment,
-                        behind: standing.iter().all(|progress| progress.unshipped > 0),
+                        behind,
                         saved: match standing.iter().any(|progress| progress.bytes > 0) {
                             true => Saved::Start(standing.iter().filter_map(|progress| progress.flushed_at).max().map(Into::into)),
                             false => Saved::Nothing,
@@ -782,6 +832,9 @@ impl Shippers {
     fn refused(&mut self, launch: &crew_sessions::CrewLaunch, standing: Standing) {
         let name = launch.name();
         let crew = launch.crew_id().and_then(|session| self.crew(session).ok()?.ok());
+        if crew.is_some() {
+            self.shipments.note(launch.environment(), name, false);
+        }
         match (crew, standing) {
             (Some(crew), Standing::NotSaved(cause)) => {
                 self.undecided.remove(name);
@@ -1006,6 +1059,7 @@ impl Shippers {
             Ok(Some(source)) => source,
             Ok(None) => {
                 self.undecided.remove(&launch.name);
+                self.shipments.note(&launch.environment, &launch.name, false);
                 self.shipments.unsaved.not_saved(&launch.name, crew.not_saved(), By::Launch, Cause::of(CANNOT_FOLLOW));
                 return;
             }
@@ -1017,6 +1071,7 @@ impl Shippers {
                 // A vessel taken up after its crews started has no agent yet, or one that does not
                 // say yet what it can do. One whose agent stays away is told of by the watch on its link.
                 self.undecided.insert(launch.name.clone());
+                self.shipments.note(&launch.environment, &launch.name, false);
                 self.unopened.insert(launch.name.clone(), (crew.session, launch));
                 return;
             }
@@ -1095,6 +1150,7 @@ impl Shippers {
             self.shipments.close(&mut streams, launch.name.clone());
         }
         if shipping < self.stores.len() && !streams.closed.contains(&launch.name) {
+            self.shipments.note(&launch.environment, &launch.name, false);
             self.unopened.insert(launch.name.clone(), (crew.session, launch));
         } else {
             self.unopened.remove(&launch.name);
@@ -1223,7 +1279,7 @@ pub(super) async fn transcript_source(state: &Arc<ControllerRuntimeState>, launc
 /// Tells a person, once, of a stopped crew whose vessel was lost with the end of its conversation:
 /// lines no store has, or a turn it was in the middle of. False while its vessel is not known to be
 /// gone, or a person could not be told.
-async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { ending, environment, behind, saved }: &Cut) -> bool {
+async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { launch, ending, environment, behind, saved }: &Cut) -> bool {
     if *environment == state.host_direct_environment_name || state.ssh_host.contains_key(environment) {
         // A host is no vessel to lose: the transcript is still there.
         return true;
@@ -1243,6 +1299,9 @@ async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { ending, environme
         }
     };
     if !behind && !working {
+        if let (Saved::Start(_), Some(logs)) = (saved, state.session_logs.get()) {
+            logs.note(environment, launch, true);
+        }
         return true;
     }
     let fact = Fact::ConversationEndLost { convoy: convoy.clone(), role: role.clone() };

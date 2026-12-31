@@ -388,6 +388,12 @@ where
         blockers.extend(live::<TerminalSessionKind>(read, TerminalSessionRequest::by_environment(&environment))?);
         Ok(blockers)
     }
+
+    /// The checkouts made in it.
+    fn holds_its_blockers(&self, read: &Reading, name: &str) -> Result<bool, ReadError> {
+        let environment = Ref::new(name.to_owned(), self.home.clone());
+        Ok(!live::<CheckoutKind>(&read.in_place(), CheckoutRequest::by_environment(&environment))?.is_empty())
+    }
 }
 
 /// The live checkouts and terminal sessions in environment `name` at `home`, each at its version,
