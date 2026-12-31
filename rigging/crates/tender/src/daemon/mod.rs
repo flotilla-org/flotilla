@@ -3,6 +3,7 @@ mod callers;
 mod config;
 mod control;
 mod events;
+mod joining;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,7 +26,7 @@ use rigging_http_serve::PipeServer;
 #[cfg(unix)]
 use rigging_http_serve::UnixServer;
 use rigging_paths::PathPolicy;
-use rigging_process::EnvVars;
+use rigging_process::{EnvVars, ProcessEnvVars};
 use rigging_stream::local;
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
@@ -171,6 +172,12 @@ pub(crate) struct Inner {
     session: Session,
     server: Server,
     state: Mutex<State>,
+    /// The environment of the account whose Tender this is: its home, its name
+    /// and where `tender` is installed. `None` inside another program, which
+    /// is never joined by invite.
+    account: Option<Box<dyn EnvVars>>,
+    /// Held across a change to the messages kept.
+    joining: Mutex<()>,
     endpoints: Endpoints,
     bindings: Bindings,
     callers: Callers,
@@ -204,7 +211,13 @@ impl Drop for Local {
 }
 
 impl Daemon {
+    /// A daemon inside another program: it touches nothing of the account's
+    /// beyond `paths`.
     pub async fn start(paths: Paths) -> io::Result<Self> {
+        Self::start_for(paths, None).await
+    }
+
+    async fn start_for(paths: Paths, account: Option<Box<dyn EnvVars>>) -> io::Result<Self> {
         for directory in [&paths.config, &paths.state] {
             private_directory(directory)?;
         }
@@ -259,6 +272,8 @@ impl Daemon {
             session,
             server,
             state: Mutex::new(state),
+            account,
+            joining: Mutex::new(()),
             endpoints,
             bindings,
             callers,
@@ -567,6 +582,10 @@ impl Inner {
 
     /// Adding a member already present replaces its name and route.
     pub(crate) async fn trust(&self, instance: TrustedInstance) -> Result<TrustedMember, TrustError> {
+        self.trust_locked(&mut *self.state.lock().await, instance)
+    }
+
+    fn trust_locked(&self, state: &mut State, instance: TrustedInstance) -> Result<TrustedMember, TrustError> {
         let fingerprint = instance.key.fingerprint().ok_or(TrustError::InvalidKey)?;
         if &fingerprint == self.fingerprint() {
             return Err(TrustError::OwnKey);
@@ -574,22 +593,20 @@ impl Inner {
         if let Some(route) = &instance.route {
             check_route(route).map_err(TrustError::InvalidRoute)?;
         }
-        let mut state = self.state.lock().await;
         let mut trusted = state.trusted.clone();
         trusted.retain(|member| member.key != instance.key);
         trusted.push(instance.clone());
-        self.change_trust(&mut state, trusted)?;
+        self.change_trust(state, trusted)?;
         Ok(TrustedMember { fingerprint, instance })
     }
 
-    pub(crate) async fn untrust(&self, fingerprint: &Fingerprint) -> Result<(), TrustError> {
-        let mut state = self.state.lock().await;
+    fn untrust_locked(&self, state: &mut State, fingerprint: &Fingerprint) -> Result<(), TrustError> {
         let mut trusted = state.trusted.clone();
         trusted.retain(|member| member.key.fingerprint().as_ref() != Some(fingerprint));
         if trusted.len() == state.trusted.len() {
             return Err(TrustError::NotMember);
         }
-        self.change_trust(&mut state, trusted)
+        self.change_trust(state, trusted)
     }
 
     /// Apply, then persist; a failure at either step restores the previous
@@ -669,6 +686,8 @@ pub(crate) enum TrustError {
     InvalidRoute(String),
     NotMember,
     Storage(io::Error),
+    /// The instance is not trusted, but its line is still in this file.
+    LineStays(PathBuf, io::Error),
     Tender(Error),
 }
 
@@ -763,7 +782,7 @@ async fn open(callers: &Callers, endpoint: &Path, caller: Caller, needs_caller: 
 /// Serve until SIGINT or SIGTERM, or on Windows until Ctrl+C, the console
 /// closes or the system shuts down.
 pub async fn serve(paths: Paths) -> io::Result<()> {
-    let daemon = Daemon::start(paths).await?;
+    let daemon = Daemon::start_for(paths, Some(Box::new(ProcessEnvVars))).await?;
     let instance = daemon.instance();
     tracing::info!(fingerprint = %instance.fingerprint.0, peer = %instance.peer_socket.display(), "tender serving");
     #[cfg(unix)]

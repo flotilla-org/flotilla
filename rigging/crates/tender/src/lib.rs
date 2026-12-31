@@ -27,6 +27,7 @@ pub mod authorized;
 pub mod bridge;
 pub mod cli;
 pub mod daemon;
+pub mod invite;
 pub mod links;
 pub mod memory;
 pub mod runtime;

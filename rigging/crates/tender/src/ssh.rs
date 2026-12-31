@@ -123,7 +123,11 @@ impl Identity {
     }
 
     pub fn public_key(&self) -> PublicKey {
-        PublicKey::from_bytes(&self.0.verifying_key().to_bytes())
+        PublicKey::from_bytes(&self.key_bytes())
+    }
+
+    pub fn key_bytes(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
     }
 }
 
