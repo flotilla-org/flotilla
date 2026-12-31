@@ -129,7 +129,8 @@ async fn an_old_reading_counts_until_a_crew_given_the_account_since_is_open() {
         assert!(pace.windows[0].discounted.is_some(), "{pace:?}");
     }
     let at = Timestamp::from_datetime(&flotilla_resources::clock::now());
-    fixture.engine.engine.ports.accounts.end("flotilla", &given, BindingState::Closed, at).await.expect("ended");
+    let ended = BindingState::Closed { reason: "teardown".into(), delivered_until: None };
+    fixture.engine.engine.ports.accounts.end("flotilla", &given, ended, at).await.expect("ended");
     let next = start(&fixture, 4, "old-reading-4").await.expect("started");
     assert_eq!(open_binding(&fixture, &next).await.spec.credential.0.as_ref(), "claude-a");
 }

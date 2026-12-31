@@ -321,7 +321,7 @@ async fn the_newest_open_binding_of_a_credential_is_the_latest_still_open() {
     assert_eq!(newest, BTreeMap::from([(one.clone(), at(20)), (two, at(30))]));
     for convoy in ["convoy-b", "convoy-c"] {
         let binding = accounts.requester_binding(NS, convoy, "coder", &access()).await.expect("read").expect("bound");
-        accounts.end(NS, &binding, BindingState::Closed, at(40)).await.expect("ended");
+        accounts.end(NS, &binding, BindingState::Closed { reason: "teardown".into(), delivered_until: None }, at(40)).await.expect("ended");
     }
     assert_eq!(accounts.newest_open(NS, &asked).await.expect("newest"), BTreeMap::from([(one, at(10))]));
 }

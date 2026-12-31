@@ -211,8 +211,9 @@ mod tests {
         let reserve = tc.draw(gs::booleans()).then(|| f64::from(tc.draw(gs::integers::<u8>().max_value(50))));
         let readings = Readings { windows: windows.clone(), ..Readings::default() };
         for credential in ["a", "b"] {
-            let newest_crew =
-                tc.draw(gs::booleans()).then(|| now - Duration::minutes(tc.draw(gs::integers::<i64>().min_value(0).max_value(2 * 24 * 60))));
+            let newest_crew = tc
+                .draw(gs::booleans())
+                .then(|| now - Duration::minutes(tc.draw(gs::integers::<i64>().min_value(0).max_value(2 * 24 * 60))));
             let judged = judge(credential, &readings, newest_crew, now, reserve);
             let mut newest: BTreeMap<&str, &WindowReading> = BTreeMap::new();
             for reading in windows.iter().filter(|r| r.credential == credential && r.resets_at.is_none_or(|at| at > now)) {
