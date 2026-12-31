@@ -204,23 +204,36 @@ fn transient(message: impl Into<Text>) -> Cause {
 /// What became of a realised launch, or `None` while it runs.
 async fn ended<P: TerminalProvider + ?Sized>(provider: &P, record: &TerminalRecord, session_id: &str) -> Result<Option<Backing>, Cause> {
     // An agent's exit is read before its session's liveness: its session can outlive it.
-    if record.is_agent() {
-        if let Some(code) = provider.exit_code(record).await.map_err(transient)? {
-            return Ok(Some(match provider.exit_failure(record, session_id, code).await.map_err(transient)? {
-                Some(reason) => Backing::Failed { reason },
-                None => Backing::Absent {
-                    reason: Some(format!("{PROCESS_EXITED}: agent exited with code {code}; resume relaunches it in the existing checkout")),
-                },
-            }));
-        }
+    if let Some(exited) = agent_exit(provider, record, session_id).await? {
+        return Ok(Some(exited));
     }
-    match provider.liveness(record, session_id).await.map_err(transient)? {
-        TerminalLiveness::Running => {}
-        TerminalLiveness::Stopped => return Ok(Some(Backing::Absent { reason: Some(PROCESS_EXITED.into()) })),
-        TerminalLiveness::Lost(reason) => return Ok(Some(Backing::Absent { reason: Some(reason) })),
+    let reason = match provider.liveness(record, session_id).await.map_err(transient)? {
+        TerminalLiveness::Running => return Ok(None),
+        TerminalLiveness::Stopped => PROCESS_EXITED.into(),
+        TerminalLiveness::Lost(reason) => reason,
         TerminalLiveness::Unavailable(message) => return Err(transient(message)),
+    };
+    // And again once its session is gone: it may have exited between the two, and its receipt is
+    // written before its session ends.
+    Ok(Some(agent_exit(provider, record, session_id).await?.unwrap_or(Backing::Absent { reason: Some(reason) })))
+}
+
+/// What the exit of `record`'s agent left it as, or `None` where it left no receipt.
+async fn agent_exit<P: TerminalProvider + ?Sized>(
+    provider: &P,
+    record: &TerminalRecord,
+    session_id: &str,
+) -> Result<Option<Backing>, Cause> {
+    if !record.is_agent() {
+        return Ok(None);
     }
-    Ok(None)
+    let Some(code) = provider.exit_code(record).await.map_err(transient)? else { return Ok(None) };
+    Ok(Some(match provider.exit_failure(record, session_id, code).await.map_err(transient)? {
+        Some(reason) => Backing::Failed { reason },
+        None => Backing::Absent {
+            reason: Some(format!("{PROCESS_EXITED}: agent exited with code {code}; resume relaunches it in the existing checkout")),
+        },
+    }))
 }
 
 /// The launches whose last try found something they wait for missing (their brief's body, their

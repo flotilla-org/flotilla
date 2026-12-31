@@ -58,6 +58,8 @@ struct Asked {
     exit_code: Option<i32>,
     /// Why the harness says its exit failed it.
     exit_failure: Option<String>,
+    /// The code the agent exits with just before its session is next asked about.
+    exits_when_asked: Option<i32>,
     /// Why the crew cannot reach the daemon.
     unreachable: Option<String>,
     /// Why the session cannot be reached to kill it, as when its environment was not adopted.
@@ -97,7 +99,12 @@ impl TerminalProvider for RecordingProvider {
     }
 
     async fn liveness(&self, _: &TerminalRecord, _: &str) -> Result<TerminalLiveness, String> {
-        Ok(self.asked().liveness.clone().unwrap_or(TerminalLiveness::Running))
+        let mut asked = self.asked();
+        if let Some(code) = asked.exits_when_asked.take() {
+            asked.exit_code = Some(code);
+            asked.liveness = Some(TerminalLiveness::Stopped);
+        }
+        Ok(asked.liveness.clone().unwrap_or(TerminalLiveness::Running))
     }
 
     async fn exit_code(&self, _: &TerminalRecord) -> Result<Option<i32>, String> {
@@ -533,6 +540,21 @@ async fn a_harness_failure_on_exit_fails_the_launch() {
     {
         let mut asked = world.provider.asked();
         asked.exit_code = Some(1);
+        asked.exit_failure = Some("credential refused".into());
+    }
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
+    world.until("failed", |world| matches!(world.reading(&launch), LifecycleReading::Failed { .. })).await;
+}
+
+// Behaviour (#6027): an agent that exits after its receipt was looked for, and before its session was, ends
+// with the code it left all the same.
+#[tokio::test(start_paused = true)]
+async fn an_exit_while_it_is_looked_for_keeps_its_code() {
+    let world = World::start(RecordingProvider::default(), true);
+    let (launch, _lease) = world.running_agent("v1").await;
+    {
+        let mut asked = world.provider.asked();
+        asked.exits_when_asked = Some(1);
         asked.exit_failure = Some("credential refused".into());
     }
     assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
