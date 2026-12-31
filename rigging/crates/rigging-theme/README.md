@@ -25,7 +25,9 @@ theme "Garden, tighter" based-on="Garden" {
   then nothing follows, and it is drawn in just those.
 - **`shape`** has `ground` (panels lie on a color of their own), the lengths
   `corner`, `gap`, `row-padding` and `section-padding` in ems of the text,
-  `border` in pixels, and `rounding`, from 0 to 1, for small things.
+  `border` in pixels, and `rounding`, from 0 to 1, for small things. `controls`,
+  from 0 to 1, is how strongly small controls show while the pointer is
+  elsewhere.
 - **`tabs`** is `body`, `line`, `segmented` or `pill`.
 - **`glass`** is how floating surfaces are drawn, as the client's own setting
   says it.

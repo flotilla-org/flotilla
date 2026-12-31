@@ -153,8 +153,8 @@ async fn a_cards_memory_is_found_and_then_never_lent_twice() {
     home.trust(&away).await;
     away.trust(&home).await;
     let vessel = Vessel::start();
-    let config = format!("[publication]\naudience=['{}']\n", away.fingerprint())
-        + &lending("a", &vessel.socket(), "devices={hold='limit', overcommit=false}");
+    let config =
+        format!("[publication]\naudience=['{}']\n", away.fingerprint()) + &lending("a", &vessel.socket(), "devices={hold='limit'}");
     let drydock = Drydock::start(&config, Some(&home)).await;
     let (client, other) = (drydock.local(), away.client(&home).await);
 
@@ -163,6 +163,8 @@ async fn a_cards_memory_is_found_and_then_never_lent_twice() {
     let whole = provision(&client, "a", "whole", json!({})).await.unwrap();
     assert_eq!(whole.devices, [GivenDevice { name: CARD.into(), memory_bytes: None, limited: false }]);
     let offer = client.provider("a").await.unwrap();
+    // The one it does not set is the default.
+    assert_eq!(offer.device_choices.unwrap().overcommit, Some(OvercommitChoice::default()));
     assert_eq!((offer.devices[0].memory_bytes, offer.devices[0].limits), (Some(23 * GIB), Some(true)));
     assert_eq!(row(&client, "a").await, (gib(23), gib(23)));
     for ask in [json!({}), json!({"memory_bytes": GIB})] {
@@ -184,20 +186,15 @@ async fn a_cards_memory_is_found_and_then_never_lent_twice() {
 
 // #5975: how an amount is held, and how far amounts may add up past the
 // card's memory, are the instance's to set, and a request may ask only for
-// what it allows. An instance that sets neither says so to one with an amount.
+// what it allows.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_instance_sets_how_its_cards_memory_is_held() {
     let vessel = Vessel::start();
-    let config = lending("unset", &vessel.socket(), "")
-        + &lending("open", &vessel.socket(), "devices={hold={default='count', allow=['none']}, overcommit={default=false, most=2}}");
+    let config = lending("open", &vessel.socket(), "devices={hold={default='count', allow=['none']}, overcommit={default=false, most=2}}");
     let drydock = Drydock::start(&config, None).await;
     let client = drydock.local();
-    for provider in ["unset", "open"] {
-        let first = provision(&client, provider, "first", json!({})).await.unwrap();
-        client.destroy(provider, &first.id).await.unwrap();
-    }
-    let said = provision(&client, "unset", "crew", json!({"memory_bytes": GIB})).await.unwrap_err();
-    assert!(said.contains("sets no devices.hold"), "{said}");
+    let first = provision(&client, "open", "first", json!({})).await.unwrap();
+    client.destroy("open", &first.id).await.unwrap();
 
     let choices = client.provider("open").await.unwrap().device_choices.unwrap();
     assert_eq!(choices.hold, Some(HoldChoice { default: Hold::Count, allow: vec![Hold::None] }));
@@ -213,4 +210,30 @@ async fn an_instance_sets_how_its_cards_memory_is_held() {
     provision(&client, "open", "over", more(json!({"overcommit": 2}))).await.unwrap();
     provision(&client, "open", "past", more(json!({"hold": "none"}))).await.unwrap();
     assert_eq!(row(&client, "open").await, (gib(60), gib(23)));
+}
+
+// #5988: an instance that sets nothing counts a card's memory and does not
+// overcommit it. Its offer says so, and it allows a request no other choice.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_that_sets_nothing_counts_its_cards_memory() {
+    let vessel = Vessel::start();
+    let drydock = Drydock::start(&lending("unset", &vessel.socket(), ""), None).await;
+    let client = drydock.local();
+    let choices = client.provider("unset").await.unwrap().device_choices.unwrap();
+    assert_eq!(choices.hold, Some(HoldChoice { default: Hold::Count, allow: vec![] }));
+    assert_eq!(choices.overcommit, Some(OvercommitChoice { default: Overcommit::No, most: Overcommit::No }));
+    let first = provision(&client, "unset", "first", json!({})).await.unwrap();
+    client.destroy("unset", &first.id).await.unwrap();
+
+    provision(&client, "unset", "crew", json!({"memory_bytes": 20 * GIB})).await.unwrap();
+    assert_eq!(row(&client, "unset").await, (gib(20), gib(23)));
+    let said = provision(&client, "unset", "more", json!({"memory_bytes": 4 * GIB})).await.unwrap_err();
+    assert!(said.contains("has 3 GiB of memory free") && said.contains("asks for 4 GiB"), "{said}");
+    for other in [json!({"hold": "limit"}), json!({"hold": "none"}), json!({"overcommit": 2})] {
+        let mut ask = json!({"memory_bytes": GIB});
+        ask.as_object_mut().unwrap().extend(other.as_object().unwrap().clone());
+        let said = provision(&client, "unset", "other", ask).await.unwrap_err();
+        assert!(said.contains("does not let a request"), "{said}");
+    }
+    provision(&client, "unset", "rest", json!({"memory_bytes": 3 * GIB, "hold": "count"})).await.unwrap();
 }

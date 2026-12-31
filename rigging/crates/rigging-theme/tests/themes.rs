@@ -49,6 +49,7 @@ fn the_built_in_themes_read_without_a_fault() {
         rounding: 1.0,
         row_padding: 0.3,
         section_padding: 0.5,
+        controls: 0.5,
         tabs: Tabs::Pill,
     };
     for (label, code) in expected {

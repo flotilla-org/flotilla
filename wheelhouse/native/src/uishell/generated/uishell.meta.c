@@ -15,7 +15,6 @@ global B32 DEV_crt_views = 0;
 global B32 DEV_coverflow_overview = 0;
 global B32 DEV_sidebar_footer_rows = 0;
 global B32 DEV_cmd_context_tooltips = 0;
-global B32 DEV_updating_indicator = 0;
 struct {B32 *value_ptr; String8 name;} DEV_toggle_table[] =
 {
 {&DEV_always_refresh, str8_lit_comp("always_refresh")},
@@ -30,7 +29,6 @@ struct {B32 *value_ptr; String8 name;} DEV_toggle_table[] =
 {&DEV_coverflow_overview, str8_lit_comp("coverflow_overview")},
 {&DEV_sidebar_footer_rows, str8_lit_comp("sidebar_footer_rows")},
 {&DEV_cmd_context_tooltips, str8_lit_comp("cmd_context_tooltips")},
-{&DEV_updating_indicator, str8_lit_comp("updating_indicator")},
 };
 C_LINKAGE_BEGIN
 RD_VocabInfo uishell_vocab_info_table[50] =

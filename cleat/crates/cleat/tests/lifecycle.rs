@@ -4713,6 +4713,128 @@ fn record_command_activates_recording_on_running_session() {
     service.kill(&info.id).expect("kill session");
 }
 
+fn recording_state(service: &SessionService, id: &str) -> cleat_protocol::protocol::RecordingState {
+    service.inspect(id).expect("inspect").recording.state()
+}
+
+#[cfg(feature = "ghostty-vt")]
+fn recorded(service: &SessionService, id: &str, since: u64) -> Result<String, String> {
+    service.capture_slice_raw(id, StartBound::Offset(since), EndBound::EndOfRecording).map(|(text, _)| text)
+}
+
+/// Send `line` to a session that runs `cat`, and wait for the terminal's echo
+/// and for `cat` to print it.
+#[cfg(feature = "ghostty-vt")]
+fn say(service: &SessionService, id: &str, line: &str) {
+    service.send_keys(id, format!("{line}\n").as_bytes()).expect("send");
+    wait_until(line, || service.capture(id).is_ok_and(|screen| screen.matches(line).count() >= 2));
+}
+
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn a_recording_is_paused_discarded_and_resumed_while_its_program_runs() {
+    use cleat_protocol::protocol::RecordingState;
+
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = service_for(temp.path());
+    service.create(Some("alpha".into()), None, None, Some("exec cat".into()), true).expect("create");
+    let cast = service.session_dir("alpha").join(CAST_FILE_NAME);
+    let pid = service.inspect("alpha").unwrap().process.leader_pid;
+    let run = |args: &[&str]| cli::execute(Cli::try_parse_from([&["cleat", "recording"], args].concat()).expect("parse"), &service);
+
+    say(&service, "alpha", "first");
+    let mark = service.named_mark("alpha", "m1").expect("mark");
+    run(&["pause", "alpha"]).expect("pause");
+    assert_eq!(recording_state(&service, "alpha"), RecordingState::Paused);
+    say(&service, "alpha", "unrecorded");
+    run(&["resume", "alpha"]).expect("resume");
+    say(&service, "alpha", "second");
+    let since_mark = recorded(&service, "alpha", mark).expect("kept history");
+    assert!(since_mark.contains("second") && !since_mark.contains("unrecorded"), "{since_mark}");
+    assert!(recorded(&service, "alpha", 0).unwrap().contains("first"));
+
+    run(&["pause", "alpha"]).expect("pause");
+    let size = std::fs::metadata(&cast).unwrap().len();
+    let report = run(&["discard", "alpha"]).expect("discard while paused").expect("report");
+    assert_eq!(report, format!("discarded {size} bytes"));
+    let status = run(&["status", "alpha"]).expect("status").expect("report");
+    assert!(status.contains("state=discarded") && status.contains(&format!("starts_at={}", size + 1)), "{status}");
+    assert_eq!(std::fs::read_to_string(&cast).unwrap().lines().count(), 1, "only a header is left");
+    say(&service, "alpha", "third");
+
+    // What names the old recording is told that it is gone.
+    assert!(recorded(&service, "alpha", mark).unwrap_err().contains("discarded"));
+    assert!(service.resolve_marker("alpha", "m1").unwrap_err().contains("discarded"));
+    assert!(service.expect("alpha", "third", mark, 5_000).unwrap_err().contains("discarded"));
+    assert!(service.mark("alpha").unwrap_err().contains("discarded"));
+
+    run(&["resume", "alpha"]).expect("resume after discard");
+    assert_eq!(recording_state(&service, "alpha"), RecordingState::Active);
+    say(&service, "alpha", "fourth");
+    assert!(recorded(&service, "alpha", mark).unwrap_err().contains("discarded"));
+    let text = recorded(&service, "alpha", 0).expect("new recording");
+    assert!(text.contains("fourth") && !text.contains("third"), "{text}");
+    let events = cleat::cast_reader::read_all_events_since(&cast, 0).expect("events");
+    assert!(events[0].data.contains("recording-discarded"), "{events:?}");
+    assert_eq!(events[1].code, cleat::asciicast::EventCode::Custom('S'));
+    assert!(events[1].data.contains("third"), "the snapshot is of the screen at the resume");
+    assert_eq!(service.inspect("alpha").unwrap().process.leader_pid, pid);
+    run(&["discard", "alpha"]).expect("discard while recording");
+    service.kill("alpha").expect("kill");
+    wait_until("an ended session leaves no discarded recording", || !cast.exists());
+}
+
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn a_discard_can_start_recording_again_at_once() {
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = service_for(temp.path());
+    service.create(Some("alpha".into()), None, None, Some("exec cat".into()), true).expect("create");
+    say(&service, "alpha", "first");
+
+    service.discard_recording("alpha", true).expect("discard");
+    assert_eq!(recording_state(&service, "alpha"), cleat_protocol::protocol::RecordingState::Active);
+
+    say(&service, "alpha", "second");
+    let text = recorded(&service, "alpha", 0).expect("new recording");
+    assert!(text.contains("second") && !text.contains("first"), "{text}");
+    service.kill("alpha").expect("kill");
+}
+
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn attaching_leaves_a_paused_or_discarded_recording_alone() {
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = service_for(temp.path());
+    service.create(Some("alpha".into()), None, None, Some("exec cat".into()), true).expect("create");
+    for discard in [false, true] {
+        service.record("alpha", false).expect("pause");
+        if discard {
+            service.discard_recording("alpha", false).expect("discard");
+        }
+        let state = recording_state(&service, "alpha");
+        let options = AttachOptions { record: true, ..Default::default() };
+        let (_info, attach) = service.attach(Some("alpha".into()), None, None, None, true, options).expect("attach");
+        assert_eq!(recording_state(&service, "alpha"), state);
+        drop(attach);
+    }
+    service.kill("alpha").expect("kill");
+}
+
+#[test]
+fn a_session_without_a_recording_has_none_to_discard() {
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = service_for(temp.path());
+    service.create(Some("alpha".into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), false).expect("create");
+    assert!(service.discard_recording("alpha", false).unwrap_err().contains("no recording"));
+    assert_eq!(recording_state(&service, "alpha"), cleat_protocol::protocol::RecordingState::Off);
+    service.kill("alpha").expect("kill");
+}
+
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn create_with_record_flag_activates_recording() {

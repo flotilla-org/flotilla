@@ -1029,7 +1029,6 @@ uishell_sidebar_pinned_card_extent(UIShell_HoverCard *card, F32 em)
   return Max(em*UIShell_HoverCardPinnedMinimumHeightEM, card->content_height)+UIShell_HoverCardPinnedGapPT;
 }
 
-internal Vec4F32 uishell_sidebar_ended_color(void);
 internal String8 uishell_sidebar_status_mark(UIShell_SidebarNode node, String8 status);
 internal String8 uishell_sidebar_chip_status(UIShell_SidebarState *state, UIShell_SidebarNode node);
 

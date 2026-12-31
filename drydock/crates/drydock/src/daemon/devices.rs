@@ -86,17 +86,8 @@ impl Daemon {
             }
             device.hold = device.hold.or(choices.hold.as_ref().map(|choice| choice.default));
             device.overcommit = device.overcommit.or(choices.overcommit.map(|choice| choice.default));
-            let unset = |setting: &str| {
-                refused(format!("{provider}'s configuration sets no devices.{setting}, which an amount of {name}'s memory needs"))
-            };
-            if device.memory_bytes.is_some() {
-                let hold = device.hold.ok_or_else(|| unset("hold"))?;
-                if hold != Hold::None && device.overcommit.is_none() {
-                    return Err(unset("overcommit"));
-                }
-                if hold == Hold::Limit && offered.limits == Some(false) {
-                    device.hold = Some(Hold::Count);
-                }
+            if device.memory_bytes.is_some() && device.hold == Some(Hold::Limit) && offered.limits == Some(false) {
+                device.hold = Some(Hold::Count);
             }
         }
         Ok(request)

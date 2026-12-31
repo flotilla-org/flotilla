@@ -9,12 +9,11 @@ use std::{
 
 use async_trait::async_trait;
 
-use crate::{ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner};
+use crate::{ChannelLabel, CommandLines, CommandOutput, CommandRunner};
 
 /// A command call that a wrapper may refuse, as [`CommandRunner`]'s own defaults do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusableCall {
-    SpawnLongLived,
     StreamLines,
     RunToFile,
     RunFromFile,
@@ -24,7 +23,6 @@ impl RefusableCall {
     /// The words [`CommandRunner`]'s default for this call refuses with.
     fn refusal(self) -> String {
         let unsupported = match self {
-            Self::SpawnLongLived => "long-lived processes",
             Self::StreamLines => "line streams",
             Self::RunToFile => "binary file reads",
             Self::RunFromFile => "binary file writes",
@@ -171,17 +169,6 @@ impl<R: CommandRewrite> CommandRunner for R {
         result
     }
 
-    async fn spawn_long_lived(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-    ) -> Result<Box<dyn CommandProcess>, String> {
-        let (command, arguments) = rewritten(self, Some(RefusableCall::SpawnLongLived), cmd, args).await?;
-        self.inner().spawn_long_lived(&command, &borrowed(&arguments), cwd, label).await
-    }
-
     async fn stream_lines(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
         let (command, arguments) = rewritten(self, Some(RefusableCall::StreamLines), cmd, args).await?;
         self.inner().stream_lines(&command, &borrowed(&arguments), cwd, label).await
@@ -258,7 +245,7 @@ mod tests {
 
     use super::*;
 
-    const REFUSABLE: [RefusableCall; 3] = [RefusableCall::SpawnLongLived, RefusableCall::StreamLines, RefusableCall::RunToFile];
+    const REFUSABLE: [RefusableCall; 2] = [RefusableCall::StreamLines, RefusableCall::RunToFile];
 
     /// Stands in for the process boundary: it records each operation it is given, and has every
     /// command fail to start.
@@ -310,9 +297,6 @@ mod tests {
         ) -> Result<CommandOutput, String> {
             assert_eq!(env, [("NAME", "value")]);
             self.command("run_output_with_env", cmd, args)
-        }
-        async fn spawn_long_lived(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<Box<dyn CommandProcess>, String> {
-            self.command("spawn_long_lived", cmd, args)
         }
         async fn stream_lines(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
             self.command("stream_lines", cmd, args)
@@ -396,7 +380,6 @@ mod tests {
         assert!(runner.run_output("tool", args, root, label).await.is_err());
         assert!(runner.run_output_with_grace("tool", args, root, label, wait).await.is_err());
         assert!(runner.run_output_with_env("tool", args, root, label, &[("NAME", "value")]).await.is_err());
-        assert!(runner.spawn_long_lived("tool", args, root, label).await.is_err());
         assert!(runner.stream_lines("tool", args, root, label).await.is_err());
         runner.run_with_input("tool", args, root, label, Cow::Borrowed(b"")).await.expect_err("run_with_input");
         runner.run_to_file("tool", args, root, root).await.expect_err("run_to_file");
@@ -441,7 +424,7 @@ mod tests {
 
         let refusing = Wrapper::<true>::default();
         runtime.block_on(call_everything(&refusing, &args));
-        let refused = ["spawn_long_lived ", "stream_lines ", "run_to_file "];
+        let refused = ["stream_lines ", "run_to_file "];
         let forwarded: Vec<String> = expected.into_iter().filter(|call| !refused.iter().any(|name| call.starts_with(name))).collect();
         assert_eq!(trimmed(record(&refusing.inner)), forwarded);
     }

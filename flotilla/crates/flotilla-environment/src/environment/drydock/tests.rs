@@ -926,12 +926,17 @@ async fn work_has_the_whole_device_and_waits_for_a_look_to_end() {
     let make = |name: &str, device_use| provider.provision(EnvironmentId::new(name), &prepared, opts(device_use));
     let asked = || fixture.api.provisions.lock().unwrap().last().unwrap().devices[0].memory_bytes;
     let total = 24 << 30;
-    let choices = |hold| Some(wire::DeviceChoices { hold: Some(wire::HoldChoice { default: hold }), overcommit: Some(false.into()) });
+    let choices = |hold: &str| {
+        let stated = serde_json::json!({"hold": {"default": hold, "allow": []}, "overcommit": {"default": false, "most": false}});
+        Some(serde_json::from_value::<wire::DeviceChoices>(stated).unwrap())
+    };
     for (memory_bytes, device_choices, work, look) in [
-        (None, choices(wire::Hold::Limit), None, None),
+        (None, choices("limit"), None, None),
+        // An older drydockd's offer, of an instance that sets nothing.
         (Some(total), None, None, None),
-        (Some(total), choices(wire::Hold::Other), None, Some(LOOK_BYTES)),
-        (Some(total), choices(wire::Hold::Limit), Some(total), Some(LOOK_BYTES)),
+        // What an instance that sets nothing states now.
+        (Some(total), choices("count"), None, Some(LOOK_BYTES)),
+        (Some(total), choices("limit"), Some(total), Some(LOOK_BYTES)),
     ] {
         {
             let mut declaration = fixture.api.declaration.lock().unwrap();

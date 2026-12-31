@@ -3925,7 +3925,7 @@
       },
       "DeviceChoices": {
         "type": "object",
-        "description": "[`DeviceSettings`] as an instance's offer states them. One the instance\ndoes not set is absent.",
+        "description": "The choices in force on an instance, set or default, as its offer states\nthem.",
         "properties": {
           "hold": {
             "oneOf": [
@@ -3997,7 +3997,7 @@
       },
       "DeviceSettings": {
         "type": "object",
-        "description": "An instance's choices for the memory of the devices it lends.",
+        "description": "An instance's choices for the memory of the devices it lends. Absent, an\namount is held by `count`, and amounts are not overcommitted.",
         "properties": {
           "hold": {
             "oneOf": [

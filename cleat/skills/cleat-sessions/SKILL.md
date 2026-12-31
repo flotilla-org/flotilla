@@ -50,6 +50,8 @@ cleat kill build                   # recording survives (--purge discards)
 - `interrupt <id>` (Ctrl-C byte) vs `signal <id> INT --target foreground`
 - `list [--selector k=v]... [--watch]` · `tag <id> +t -t`
 - `kill <id>` preserves the recording; `--purge` discards
+- `recording status|pause|resume|discard <id>` — a recording grown too large:
+  `discard` frees its space and the program runs on
 
 ## Tags (portfolio conventions)
 

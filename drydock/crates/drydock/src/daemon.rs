@@ -6,6 +6,7 @@ use crate::{
     config::{Config, Egress},
     credentials::BuiltinCredentials,
     launch::{self, ImageResolver, LaunchOptions, RegistryResolver},
+    program::{self, Masker},
     runtime::Labels,
 };
 use axum::{
@@ -17,11 +18,11 @@ use axum::{
     routing::post,
 };
 use drydock_protocol::*;
+use rigging_process::helper::Helper;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path as FsPath, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -310,20 +311,21 @@ impl Daemon {
         crate::local::private_dir(run)?;
         let mut supervisor = Supervisor::new(run.join("hosts"), Arc::new(BuiltinCredentials::default()));
         supervisor.state_directory = Some(run.join("events"));
+        let masker = Masker::of(&config).await;
         let mut discovered = Vec::new();
         let mut failed_optional = BTreeSet::new();
         for option in options {
-            match discover(&option, run).await {
+            match discover(&option, run, &masker).await {
                 Ok(hello) => discovered.push((option, hello)),
                 Err(error) if option.optional => {
-                    eprintln!("optional host discovery failed");
-                    failed_optional.insert(if error == "host protocol version mismatch" {
-                        "optional host protocol version mismatch".to_owned()
+                    tracing::warn!(host = %option.name, reason = %error, "optional host discovery failed");
+                    failed_optional.insert(if error == VERSION_MISMATCH {
+                        format!("optional {error}")
                     } else {
-                        "optional host unavailable".to_owned()
+                        format!("optional host unavailable: {error}")
                     });
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(format!("host {}: {error}", option.name)),
             }
         }
         // Input order is the routing priority. Select once for both routing and
@@ -597,7 +599,7 @@ impl Daemon {
         self.state_devices(declaration);
         let configured = self.config.providers.get(&declaration.provider);
         let lends = !declaration.devices.is_empty();
-        declaration.device_choices = lends.then(|| configured.map(|c| c.devices.choices()).unwrap_or_default());
+        declaration.device_choices = lends.then(|| configured.map(|c| c.devices.clone()).unwrap_or_default().choices());
         declaration.overcommit = configured.filter(|_| declaration.capabilities.machine_memory).map(|c| c.overcommit.choice());
     }
     /// Adds the time drydockd's own long steps around an operation may take to
@@ -703,6 +705,11 @@ impl Daemon {
         #[cfg(windows)]
         let served = self.serve_pipe(rigging_http_serve::PipeServer::bind(socket)?, shutdown).await;
         served
+    }
+    /// Ends supervision of every host, and returns once the managed ones and
+    /// what they started have ended.
+    pub async fn stop(&self) {
+        futures::future::join_all(self.hosts.iter().map(|host| host.handle.stop())).await;
     }
     /// Serve the API on a socket already bound, to this user alone.
     #[cfg(unix)]
@@ -1283,68 +1290,72 @@ fn environment<T>(result: Result<T, Error>) -> Result<T, Error> {
         other => other,
     })
 }
-async fn discover(option: &HostOption, run: &FsPath) -> Result<Hello, String> {
+async fn discover(option: &HostOption, run: &FsPath, masker: &Masker) -> Result<Hello, String> {
     let socket = crate::local::endpoint(run, &format!("discover-{}", option.name));
-    let mut child = None;
-    let result = open_host(option, &socket, &mut child).await.map(|(_, hello)| hello);
-    if let Some(mut child) = child {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+    let opened = open_host(option, &socket, masker).await?;
+    if let Some(program) = opened.program {
+        program.stop().await;
         #[cfg(unix)]
         let _ = tokio::fs::remove_file(socket).await;
     }
-    result
+    Ok(opened.hello)
 }
-/// A client of the host `option` names, and its hello. A managed host is
-/// started on `socket`, and `child` holds it: the caller stops it.
-pub(crate) async fn open_host(
-    option: &HostOption,
-    socket: &FsPath,
-    child: &mut Option<tokio::process::Child>,
-) -> Result<(Client, Hello), String> {
-    let client = match &option.connection {
+/// A host looked at outside supervision.
+pub(crate) struct Opened {
+    pub client: Client,
+    pub hello: Hello,
+    /// A managed host's program, which the caller stops.
+    pub program: Option<Helper>,
+}
+/// Open the host `option` names; a managed one is started on `socket`, and
+/// has ended again where this fails.
+pub(crate) async fn open_host(option: &HostOption, socket: &FsPath, masker: &Masker) -> Result<Opened, String> {
+    let (client, program) = match &option.connection {
         HostConnection::Managed { command, .. } => {
-            let (program, args) = command.split_first().ok_or("empty host command")?;
-            *child = Some(
-                tokio::process::Command::new(program)
-                    .args(args)
-                    .arg(crate::HOST_ENDPOINT_FLAG)
-                    .arg(socket)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::inherit())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .map_err(|e| format!("discover {}: {e}", option.name))?,
-            );
-            Client::local(socket)
+            (Client::local(socket), Some(program::start(&option.name, command, socket, None, None, masker)?))
         }
-        HostConnection::ExternalUnix { path } => Client::local(path),
+        HostConnection::ExternalUnix { path } => (Client::local(path), None),
         HostConnection::External { url, token_file } => {
-            Client::external(url, crate::read_bearer_token(token_file).await.map_err(|e| e.to_string())?)
+            (Client::external(url, crate::read_bearer_token(token_file).await.map_err(|e| e.to_string())?), None)
         }
-    }
-    .map_err(|e| e.to_string())?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    };
+    let client = client.map_err(|e| e.to_string())?;
+    let (program, mut runs) = program.unzip();
+    let ended = async {
+        while let Some(run) = runs.as_mut()?.next().await {
+            if let Err(ended) = run {
+                return Some(ended);
+            }
+        }
+        None
+    };
+    let answering = async {
         loop {
             match client.hello().await {
-                Ok(hello) => return Ok((client.clone(), hello)),
-                Err(Error::VersionMismatch) => return Err("host protocol version mismatch".to_owned()),
-                Err(_) => {
-                    if let Some(c) = child.as_mut()
-                        && c.try_wait().map_err(|e| e.to_string())?.is_some()
-                    {
-                        return Err("host exited during discovery".into());
-                    }
-                }
+                Ok(hello) => return Ok(hello),
+                Err(Error::VersionMismatch) => return Err(VERSION_MISMATCH.to_owned()),
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    })
-    .await
-    .map_err(|_| "host discovery timed out".to_owned())
-    .and_then(|v| v)
+    };
+    let opened = tokio::select! {
+        answer = tokio::time::timeout(Duration::from_secs(10), answering) => {
+            answer.unwrap_or_else(|_| Err("host discovery timed out".to_owned()))
+        }
+        Some(ended) = ended => Err(program::reason(&ended, " during discovery", masker)),
+    };
+    match opened {
+        Ok(hello) => Ok(Opened { client, hello, program }),
+        Err(reason) => {
+            if let Some(program) = program {
+                program.stop().await;
+            }
+            Err(reason)
+        }
+    }
 }
+/// Why a host that speaks another protocol version is not used.
+const VERSION_MISMATCH: &str = "host protocol version mismatch";
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum PrepareInput {

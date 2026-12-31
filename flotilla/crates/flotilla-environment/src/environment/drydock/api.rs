@@ -171,7 +171,7 @@ pub struct ProviderDeclaration {
     /// The devices of its machine the instance lends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<OfferedDevice>,
-    /// How the instance holds an amount asked of a device, as far as it is set.
+    /// How the instance holds an amount asked of a device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_choices: Option<DeviceChoices>,
 }
@@ -182,12 +182,13 @@ pub struct OfferedDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
 }
-/// The instance's choices, as far as this adapter reads them.
+/// The choices in force on the instance, as far as this adapter reads them. An older drydockd
+/// leaves out one that is not set, and refuses an amount there.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceChoices {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<HoldChoice>,
-    /// Read only as set or not.
+    /// Read only as stated or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overcommit: Option<serde_json::Value>,
 }

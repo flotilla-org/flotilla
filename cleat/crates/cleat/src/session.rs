@@ -24,7 +24,7 @@ use cleat_protocol::{
         MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT,
         MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
     },
-    protocol::{AttachmentIdentity, ChildExit, Frame, SeatState},
+    protocol::{AttachmentIdentity, ChildExit, Frame, RecordingState, SeatState},
     provider::{DirtyState, TerminalInputEvent, TerminalMouseEventKind, TerminalRenderUpdate},
     screen_activity::ScreenActivity,
     vt::{ScreenGrid, VtEngineKind},
@@ -32,6 +32,7 @@ use cleat_protocol::{
 use http::StatusCode;
 
 use crate::{
+    cast_reader::CastError,
     deadline::{self, Bounded},
     host::actor::{PointerEvent, RawOutputRecovery, RawOutputReplay, RawOutputTap, SessionActor},
     http_uds,
@@ -2138,7 +2139,7 @@ struct PendingExpect {
     stream: SessionStream,
     text: String,
     since_offset: u64,
-    last_checked_file_size: u64,
+    last_checked_end: u64,
     timeout_ms: u64,
     registered_at: Instant,
 }
@@ -3510,11 +3511,9 @@ fn service_hosted_session(
         let mut client_disconnected = false;
         let mut pending = VecDeque::new();
         if let Some(client) = hosted.active_client.as_mut() {
-            match client.drain_input_frames(&mut pending, Duration::ZERO) {
-                Ok(true) => {}
-                Ok(false) => client_disconnected = true,
-                Err(err) => return Err(format!("read client frame: {err}")),
-            }
+            // A read error is the client's, exactly like a clean disconnect: one that closes with
+            // output unread resets the connection. The session goes on without it.
+            client_disconnected = !client.drain_input_frames(&mut pending, Duration::ZERO).unwrap_or(false);
         }
 
         coalesce_resize_bursts(&mut pending);
@@ -3758,17 +3757,24 @@ fn service_pending_expects(
             return false;
         }
 
-        if cast_path.exists() {
-            let file_size = std::fs::metadata(&cast_path).map(|m| m.len()).unwrap_or(0);
-            if file_size > expect.last_checked_file_size {
-                expect.last_checked_file_size = file_size;
-                if let Ok(events) = crate::cast_reader::read_output_since(&cast_path, expect.since_offset) {
+        let Ok(bounds) = crate::cast_reader::bounds(&cast_path) else {
+            return true;
+        };
+        if bounds.end > expect.last_checked_end {
+            expect.last_checked_end = bounds.end;
+            match crate::cast_reader::read_output_since(&cast_path, expect.since_offset) {
+                Ok(events) => {
                     let output: String = events.iter().map(|e| e.data.as_str()).collect();
                     if output.contains(&expect.text) {
                         let _ = write_http_wait_result(&mut expect.stream, crate::protocol::WaitStatus::Ready, elapsed_ms);
                         return false;
                     }
                 }
+                Err(CastError::Discarded(message)) => {
+                    let _ = http_uds::write_error(&mut expect.stream, StatusCode::GONE, &message);
+                    return false;
+                }
+                Err(CastError::Read(_)) => {}
             }
         }
 
@@ -4494,7 +4500,8 @@ fn handle_http_request(
             };
             let body: http_uds::ExpectRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP expect request: {err}"))?;
-            if !hosted.actor.recording_active()? {
+            let recording = hosted.actor.recording()?.state();
+            if recording == RecordingState::Off {
                 http_uds::write_error(stream, StatusCode::CONFLICT, "recording not active")
                     .map_err(|err| format!("write HTTP expect error: {err}"))?;
                 break 'expect Ok(());
@@ -4502,8 +4509,25 @@ fn handle_http_request(
 
             let cast_path = state.layout.session_dir(&id).join(crate::recording::CAST_FILE_NAME);
             hosted.actor.flush_recording()?;
+            let bounds = crate::cast_reader::bounds(&cast_path);
+            let since_offset = match bounds.clone().and_then(|bounds| bounds.pin(body.since_offset)) {
+                Ok(offset) => offset,
+                Err(CastError::Discarded(message)) => {
+                    break 'expect http_uds::write_error(stream, StatusCode::GONE, &message)
+                        .map_err(|err| format!("write HTTP expect error: {err}"));
+                }
+                Err(CastError::Read(_)) => body.since_offset,
+            };
+            if recording == RecordingState::Discarded {
+                break 'expect http_uds::write_error(
+                    stream,
+                    StatusCode::CONFLICT,
+                    "recording not active: it was discarded and has not been resumed",
+                )
+                .map_err(|err| format!("write HTTP expect error: {err}"));
+            }
             if cast_path.exists() {
-                if let Ok(events) = crate::cast_reader::read_output_since(&cast_path, body.since_offset) {
+                if let Ok(events) = crate::cast_reader::read_output_since(&cast_path, since_offset) {
                     let output: String = events.iter().map(|event| event.data.as_str()).collect();
                     if output.contains(&body.text) {
                         http_uds::write_json(
@@ -4523,12 +4547,12 @@ fn handle_http_request(
                     .map_err(|err| format!("write HTTP expect error: {err}"))?;
                 break 'expect Ok(());
             }
-            let initial_file_size = std::fs::metadata(&cast_path).map(|metadata| metadata.len()).unwrap_or(0);
             hosted.pending_expects.push(PendingExpect {
                 stream: pending_stream,
                 text: body.text,
-                since_offset: body.since_offset,
-                last_checked_file_size: initial_file_size,
+                since_offset,
+                // Of before the read above, so nothing recorded since is missed.
+                last_checked_end: bounds.map_or(0, |bounds| bounds.end),
                 timeout_ms: body.timeout_ms,
                 registered_at: Instant::now(),
             });
@@ -4674,9 +4698,23 @@ fn handle_http_request(
             };
             let body: http_uds::RecordRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP record request: {err}"))?;
-            hosted.actor.set_recording(body.enable)?;
-            hosted.metadata.record = body.enable;
+            hosted.actor.set_recording(body.enable, body.only_if_off)?;
+            hosted.metadata.record = hosted.actor.recording()?.active;
             http_uds::write_no_content(stream).map_err(|err| format!("write HTTP record response: {err}"))
+        }
+        http_uds::Route::SessionRecordDiscard { id } => {
+            let Some(hosted) = state.sessions.get_mut(&id) else {
+                return write_missing_session(stream, &id);
+            };
+            let body: http_uds::RecordDiscardRequest =
+                serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP record discard request: {err}"))?;
+            let discarded = hosted.actor.discard_recording(body.restart)?;
+            hosted.metadata.record = hosted.actor.recording()?.active;
+            match discarded {
+                Some(discarded_bytes) => http_uds::write_json(stream, StatusCode::OK, &http_uds::RecordDiscardResponse { discarded_bytes }),
+                None => http_uds::write_error(stream, StatusCode::CONFLICT, &format!("session {id} has no recording to discard")),
+            }
+            .map_err(|err| format!("write HTTP record discard response: {err}"))
         }
         http_uds::Route::SessionTags { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
@@ -4728,8 +4766,14 @@ fn handle_http_request(
             match hosted.actor.resolve_marker(marker_name.clone())? {
                 Some(offset) => http_uds::write_json(stream, StatusCode::OK, &http_uds::MarkResponse { offset })
                     .map_err(|err| format!("write HTTP resolve-marker response: {err}")),
-                None => http_uds::write_error(stream, StatusCode::NOT_FOUND, &format!("marker not found: {marker_name}"))
-                    .map_err(|err| format!("write HTTP resolve-marker error: {err}")),
+                None => {
+                    let mut message = format!("marker not found: {marker_name}");
+                    if hosted.actor.recording()?.starts_at > 0 {
+                        message.push_str("; the recording was discarded, and its earlier markers with it");
+                    }
+                    http_uds::write_error(stream, StatusCode::NOT_FOUND, &message)
+                        .map_err(|err| format!("write HTTP resolve-marker error: {err}"))
+                }
             }
         }
         http_uds::Route::SessionResolveNextMarker { id } => {
@@ -4992,6 +5036,7 @@ fn route_waits_for_transfer(route: &http_uds::Route) -> bool {
             | Route::SessionPasteWithMark { .. }
             | Route::SessionMark { .. }
             | Route::SessionRecord { .. }
+            | Route::SessionRecordDiscard { .. }
             | Route::SessionResize { .. }
             | Route::SessionSignal { .. }
             | Route::SessionTags { .. }
@@ -6948,6 +6993,60 @@ fn http_error_message(response: http_uds::HttpResponse) -> String {
 
 #[cfg(test)]
 mod tests {
+    // An `expect` that waits on a recording is answered when it is discarded,
+    // also when it waits from the start and recording goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_pending_expect_ends_with_the_recording_it_waits_on() {
+        use std::io::Read;
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let dir = layout.session_dir("alpha");
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = SessionMetadata {
+            id: "alpha".into(),
+            vt_engine: cleat_protocol::vt::VtEngineKind::Passthrough,
+            cwd: None,
+            cmd: Some("sleep 30".into()),
+            argv: None,
+            tags: vec![],
+            environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+            environment: vec![],
+            record: true,
+            initial_size: Default::default(),
+            colors: Default::default(),
+        };
+        let runtime_dir = dir.clone();
+        let actor = super::SessionActor::spawn(24, Arc::new(|| {}), move || {
+            crate::session_runtime::SessionRuntime::spawn(
+                runtime_dir,
+                &session,
+                Box::new(vt::passthrough::PassthroughVtEngine::new(80, 24)),
+            )
+        })
+        .unwrap();
+        let held = crate::cast_reader::bounds(&dir.join(crate::recording::CAST_FILE_NAME)).unwrap();
+        let (stream, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut expects = vec![super::PendingExpect {
+            stream,
+            text: "never said".into(),
+            since_offset: held.pin(0).unwrap(),
+            last_checked_end: held.end,
+            timeout_ms: 60000,
+            registered_at: Instant::now(),
+        }];
+        super::service_pending_expects(&layout, "alpha", &actor, &mut expects).unwrap();
+        assert_eq!(expects.len(), 1, "it waits while the recording is there");
+
+        actor.discard_recording(true).unwrap();
+        super::service_pending_expects(&layout, "alpha", &actor, &mut expects).unwrap();
+        assert!(expects.is_empty());
+        let mut response = String::new();
+        peer.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 410") && response.contains("discarded"), "{response}");
+    }
+
     // Once a registered selector's provider fails, reply immediately with a
     // structured error and remove it; unrelated waits remain pending.
     #[cfg(unix)]

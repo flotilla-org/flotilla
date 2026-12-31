@@ -389,7 +389,7 @@ fn mount(mount: &flotilla_resources::EnvironmentMount) -> wire::Mount {
 }
 
 /// What a vessel asks of the device `name` for `device_use`. A look asks for a little of it once
-/// its total is known and the instance says how it holds an amount; until then it takes the whole,
+/// its total is known and the offer states how an amount is held; until then it takes the whole,
 /// which is what finds the total. Work has the whole, by its amount where the instance holds one to
 /// a limit, so that the vessel has that limit too.
 fn device_request(offer: &wire::ProviderDeclaration, name: String, device_use: DeviceUse) -> wire::DeviceRequest {
