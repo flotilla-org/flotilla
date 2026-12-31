@@ -307,8 +307,9 @@ fn the_work_panel_goes_to_a_subagent_and_back() {
         assert!(panel.contains(text), "no {text}:\n{panel}");
     }
     viewer.key(KeyCode::Enter);
-    let sub = viewer.shows("Two callers found");
-    assert!(sub.contains("Thread t1 › Look for callers") && sub.contains("takes no input here"), "{sub}");
+    viewer.shows("Thread t1 › Look for callers");
+    viewer.shows("Two callers found");
+    viewer.shows("takes no input here");
     viewer.key(KeyCode::Backspace);
     viewer.shows("waiting for approval");
     assert_eq!(viewer.composer(), "> half");
@@ -500,7 +501,10 @@ fn wide_text_a_large_paste_and_resizes_while_it_streams_draw_as_if_drawn_afresh(
     }
     viewer.terminal.backend_mut().resize(47, 21);
     let mut fresh = Viewer::open(&served, 47, 21);
-    let afresh = fresh.until("the end of it", |shown| shown.contains("piece 1999") && shown.contains("idle"));
+    // Each hears the title apart from the conversation.
+    let all = |shown: &str| ["Thread t1", "piece 1999", "idle"].iter().all(|text| shown.contains(text));
+    let afresh = fresh.until("the end of it", all);
+    viewer.until("the end of it", all);
     assert_eq!(unbarred(&viewer.draw()), unbarred(&afresh));
     assert!(afresh.contains("piece 1999 漢字"), "{afresh}");
 }
