@@ -83,6 +83,7 @@ impl FrontDoorPublisher {
             let own = instance.owner();
             if turn.own != own {
                 turn.own = own;
+                self.members.tell_instance(turn.own.as_ref());
                 self.report_unlisted(turn.own.as_ref()).await;
             }
         }

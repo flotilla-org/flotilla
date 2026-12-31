@@ -194,6 +194,14 @@ entry_point(CmdLine *cmdline)
     tree = rd_panel_tree_from_arrangement(arena, test_owner, arrangement);
     Check(tree.root->first->tab_edge == RD_TabEdge_Bottom && tree.root->last->tab_edge == RD_TabEdge_Top);
     Check(tree.focused->address.id == test_focused);
+    // A split that has the focus, as when a layout splits the panel that had
+    // it, gives it to its first panel with a View.
+    test_focused = nested->parent->id;
+    tree = rd_panel_tree_from_arrangement(arena, test_owner, arrangement);
+    Check(tree.focused->address.id == nested->id && tree.focused->first == &rd_nil_panel_node);
+    test_focused = arrangement->root->id;
+    tree = rd_panel_tree_from_arrangement(arena, test_owner, arrangement);
+    Check(tree.focused->first == &rd_nil_panel_node && !rd_view_address_is_nil(tree.focused->selected_tab));
     test_focused = test_tabs_on_bottom = 0;
   }
 

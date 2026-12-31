@@ -204,7 +204,7 @@ async fn change_request_bound_after_claims_instantiates_and_settles() {
         id: "1391".into(),
     };
     let landing = home.view(&launch);
-    home.engine().link(&landing.launch, &pr, SubjectDiscoverySource::Operator, "operator").await.expect("bind CR after claims");
+    home.engine().link(&landing.launch, &pr, SubjectDiscoverySource::Operator).await.expect("bind CR after claims");
 
     let controller = convoy_controller(&home, &table, Some(cadence.stale_after));
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -305,19 +305,16 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
                     },
                 },
             ),
-            (
-                Actor::Operator { principal: "operator".into() },
-                PromiseOperation::Retract { id: "mistaken-pr".into(), reason: "incorrect PR number".into() },
-            ),
+            (Actor::Operator, PromiseOperation::Retract { id: "mistaken-pr".into(), reason: "incorrect PR number".into() }),
         ];
         for (actor, operation) in &operations {
             let convoy = home.view(mistaken);
             home.engine().promise(&convoy.launch, "work", "coder", operation, actor.clone()).await.expect("the coder's promise");
         }
         let convoy = home.view(mistaken);
-        home.engine().link(&convoy.launch, &subject, SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims the PR");
+        home.engine().link(&convoy.launch, &subject, SubjectDiscoverySource::Claim).await.expect("the crew claims the PR");
         let convoy = home.view(mistaken);
-        home.engine().unlink(&convoy.launch, &subject, "operator").await.expect("the operator unlinks it");
+        home.engine().unlink(&convoy.launch, &subject).await.expect("the operator unlinks it");
         // The coder owes nothing else: the operator rules its other promises kept.
         home.keep(mistaken, "work", "coder").await;
         let restored = home.view(mistaken);
@@ -338,10 +335,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("single-agent".into()).build();
             let other = standard_landing(&home, "other-holder", spec).await;
             let convoy = home.view(&other);
-            home.engine()
-                .link(&convoy.launch, &subject, SubjectDiscoverySource::Operator, "operator")
-                .await
-                .expect("the other holder's PR");
+            home.engine().link(&convoy.launch, &subject, SubjectDiscoverySource::Operator).await.expect("the other holder's PR");
         }
         let name = cr_name("github.com", "flotilla-org/rigging", 70);
         let requests = surface.listed::<ChangeRequest>();

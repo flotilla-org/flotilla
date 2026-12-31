@@ -387,9 +387,6 @@ pub(crate) fn heading(name: &str) -> String {
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
-/// The property marking a required column that reads as absent where a row lacks it.
-pub(crate) const MAY_LACK: &str = "may_lack";
-
 #[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct ColumnDef {
     pub name: String,
@@ -415,12 +412,6 @@ impl ColumnDef {
             return None;
         }
         self.properties.get("default").and_then(serde_json::Value::as_i64)
-    }
-
-    /// Whether a row may hold nothing here: a nullable column, or a required one of a
-    /// [`MayLack`](crate::MayLack) field, which a later build no longer writes.
-    pub fn may_lack(&self) -> bool {
-        self.nullable || self.properties.contains_key(MAY_LACK)
     }
 
     pub fn new(name: impl Into<String>, ty: ColumnType, nullable: bool) -> Self {

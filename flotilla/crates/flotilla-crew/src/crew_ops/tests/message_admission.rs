@@ -1,4 +1,5 @@
 use crate::crew_ops::MessageAttribution;
+use flotilla_protocol::By;
 use flotilla_resources::ResumeIntent;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -136,13 +137,12 @@ async fn read_by_follow_ups(count: usize) -> (u64, u64) {
         let receiver = flotilla_resources::crew_role_address("flotilla", &launch, "work", "coder");
         let name = format!("follow-up-{index}");
         // The operator sends as the operator role of the crew's project.
-        let mut intent = Intent::new(
+        let intent = Intent::new(
             flotilla_engine_messages_testkit::party("project:flotilla/role:operator"),
             flotilla_resources::convoy::engine::role_inbox(&receiver).expect("the coder's inbox"),
             MessageRelation::Supervisor,
             format!("continue {index}"),
         );
-        intent.principal = Some("operator".into());
         primitives.admit(&name, &intent).await.expect("admit the follow-up");
         held.messages().deliver_turn(&receiver, &name, "session").await;
         let follow_up = ResourceRef::new("flotilla.work/v1", "Message", "flotilla", &name);
@@ -316,7 +316,7 @@ async fn resume_and_withdraw_wait_for_follow_up_replication() {
                 &held.launch,
                 "replacement",
                 (None, None),
-                MessageAttribution::operator(None),
+                MessageAttribution::operator(&By::NotKnown),
                 ResumeIntent::Reopen,
             )
             .await
@@ -365,7 +365,7 @@ async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
 #[tokio::test(start_paused = true)]
 async fn a_repeated_resume_notes_the_follow_up_its_first_send_left() {
     let (crew, _surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
-    let attribution = MessageAttribution { invocation: Some("invocation-1".into()), ..MessageAttribution::operator(None) };
+    let attribution = MessageAttribution { invocation: Some("invocation-1".into()), ..MessageAttribution::operator(&By::NotKnown) };
     let selected = crew.resume_selection(&held.launch, (None, None)).await.expect("one crew member");
     let intent = crew.supervisor_intent("flotilla", &selected, &held.launch, attribution.clone(), "continue").await.expect("intent");
     let message = super::super::intent_record_name(&intent, &attribution.resume_key());
@@ -386,7 +386,7 @@ async fn a_late_repeated_resume_leaves_the_follow_ups_after_it() {
     for delivered in [true, false] {
         let (crew, _surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
         let coder = || async { held.convoy().crew["work"]["coder"].clone() };
-        let first = MessageAttribution { invocation: Some("invocation-a".into()), ..MessageAttribution::operator(None) };
+        let first = MessageAttribution { invocation: Some("invocation-a".into()), ..MessageAttribution::operator(&By::NotKnown) };
         let selected = crew.resume_selection(&held.launch, (None, None)).await.expect("one crew member");
         let intent = crew.supervisor_intent("flotilla", &selected, &held.launch, first.clone(), "first").await.expect("intent");
         let message = super::super::intent_record_name(&intent, &first.resume_key());
@@ -399,7 +399,7 @@ async fn a_late_repeated_resume_leaves_the_follow_ups_after_it() {
             let other = MessageAttribution {
                 sender: "fleet:turn-rules".into(),
                 party: crate::leaf_engine::Party::fleet("turn-rules"),
-                ..MessageAttribution::operator(None)
+                ..MessageAttribution::operator(&By::NotKnown)
             };
             crew.convoy_resume_with_sender_internal("flotilla", &held.launch, "second", (None, None), other, ResumeIntent::Reopen)
                 .await

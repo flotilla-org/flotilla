@@ -296,7 +296,7 @@ async fn a_keyed_read_carries_the_logged_submission_rejection_and_retraction() {
         verdict: SubmissionVerdict { accepted: false, who: "forge".into(), at: fixed_now(), why: "PR closed without merging".into() },
     };
     fixture.engine.promise(&convoy, "work", "coder", &closed, Actor::Observer).await.expect("rejected");
-    fixture.engine.verdict(&convoy, "template/coder/pr", false, "alice", "closed unmerged; retraction accepted").await.expect("retracted");
+    fixture.engine.verdict(&convoy, "template/coder/pr", false, "closed unmerged; retraction accepted").await.expect("retracted");
     let stored = reread(&fixture, "c").await;
     let recorded = fixture.engine.recorded_promises(&stored).expect("read").expect("held");
     let promise = recorded["work"]["coder"].iter().find(|promise| promise.id == "template/pr").expect("promise");
@@ -415,11 +415,11 @@ async fn operator_verdicts_keep_and_retract() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("a", vec![crew("coder", true)]), ("b", vec![crew("coder", true)])])).await;
     let scope = VerdictScope { vessel: "a".into(), role: Some("coder".into()) };
-    let kept = fixture.engine.keep_by_verdict(&convoy, &scope, "alice", "merged by hand").await.expect("kept");
+    let kept = fixture.engine.keep_by_verdict(&convoy, &scope, "merged by hand").await.expect("kept");
     assert_eq!(kept, vec!["template/coder~a/pr".to_owned()]);
-    let refused = fixture.engine.verdict(&convoy, "template/coder~b/pr", false, "alice", "").await.expect_err("no reason");
+    let refused = fixture.engine.verdict(&convoy, "template/coder~b/pr", false, "").await.expect_err("no reason");
     assert!(refused.contains("Unauthorised"), "{refused}");
-    fixture.engine.verdict(&convoy, "template/coder~b/pr", false, "alice", "dropped").await.expect("retracted");
+    fixture.engine.verdict(&convoy, "template/coder~b/pr", false, "dropped").await.expect("retracted");
     let convoy = reread(&fixture, "c").await;
     assert_eq!(old_promise(&convoy, "a", "coder", "template/pr").state, PromiseState::Kept);
     assert_eq!(old_promise(&convoy, "b", "coder", "template/pr").state, PromiseState::Retracted);
@@ -443,10 +443,10 @@ async fn admission_refuses_no_obligations() {
 async fn abandonment_ends_the_engine_convoy() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
-    fixture.engine.abandon(&convoy, "alice", "superseded").await.expect("abandoned");
+    fixture.engine.abandon(&convoy, "superseded").await.expect("abandoned");
     let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     assert_eq!(engine.state().reason(), Some("superseded"));
-    let refused = fixture.engine.abandon(&convoy, "alice", "again").await.expect_err("already ended");
+    let refused = fixture.engine.abandon(&convoy, "again").await.expect_err("already ended");
     assert!(refused.contains("already ended (abandoned: superseded)"), "{refused}");
     assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").state().reason(), Some("superseded"));
 }
@@ -464,7 +464,7 @@ async fn a_delete_retires_a_convoy_nothing_holds() {
     assert_eq!(records.at("home-a").expect("listing").records.len(), 1);
     let launch = fixture.convoys.get("c").expect("the log reads").expect("held").name().to_owned();
 
-    fixture.engine.delete(&convoy, "alice").await.expect("deleted");
+    fixture.engine.delete(&convoy).await.expect("deleted");
     assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Retired);
     views.caught_up().await;
     assert_eq!(records.at("home-a").expect("listing").records.len(), 0, "a deleted convoy is not listed");
@@ -473,7 +473,7 @@ async fn a_delete_retires_a_convoy_nothing_holds() {
         ended.ended.and_then(|ending| ending.held().map(|(end, _)| end.clone())),
         Some(ConvoyEnd::Abandoned { reason: "deleted".into() })
     );
-    fixture.engine.delete(&convoy, "alice").await.expect("deleting a retired convoy again");
+    fixture.engine.delete(&convoy).await.expect("deleting a retired convoy again");
 }
 
 // Behaviour (#3108 C3'): a supervisor's or operator's Fail ruling is the engine's FailSeat on the
@@ -482,8 +482,8 @@ async fn a_delete_retires_a_convoy_nothing_holds() {
 async fn a_fail_ruling_fails_the_seat_once() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
-    fixture.engine.fail_seat(&convoy, "work", "coder", "alice", "cannot reach the forge").await.expect("failed");
-    fixture.engine.fail_seat(&convoy, "work", "coder", "bob", "again").await.expect("already failed");
+    fixture.engine.fail_seat(&convoy, "work", "coder", "cannot reach the forge").await.expect("failed");
+    fixture.engine.fail_seat(&convoy, "work", "coder", "again").await.expect("already failed");
     let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     let (_, seat) = engine.spec().seat(&SeatName::new("coder", "")).expect("seat");
     assert_eq!(seat.failed.as_deref(), Some("cannot reach the forge"));
@@ -501,18 +501,14 @@ async fn subjects_link_and_unlink_on_the_engine() {
         id: "5".into(),
     };
     let linked = |fixture: &Fixture| fixture.convoys.get("c").expect("the log reads").expect("held").spec().linked().len();
-    fixture.engine.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.expect("linked");
-    fixture.engine.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Relay, "relay").await.expect("linked now");
+    fixture.engine.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Operator).await.expect("linked");
+    fixture.engine.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Relay).await.expect("linked now");
     assert_eq!(linked(&fixture), 1);
-    fixture.engine.unlink(&convoy, &subject, "alice").await.expect("unlinked");
-    fixture.engine.unlink(&convoy, &subject, "alice").await.expect("not linked now");
+    fixture.engine.unlink(&convoy, &subject).await.expect("unlinked");
+    fixture.engine.unlink(&convoy, &subject).await.expect("not linked now");
     assert_eq!(linked(&fixture), 0);
     // A change request found on the convoy's branch is linked as the branch found it.
-    fixture
-        .engine
-        .link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Branch, "convoy-controller")
-        .await
-        .expect("branch link");
+    fixture.engine.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Branch).await.expect("branch link");
     assert_eq!(linked(&fixture), 1);
 }
 
@@ -628,7 +624,7 @@ async fn an_operator_decides_with_its_own_authority() {
     let retract = PromiseOperation::Retract { id: "template/pr".into(), reason: "superseded".into() };
     let refused = fixture.engine.promise(&convoy, "work", "coder", &retract, Actor::Crew).await.expect_err("the crew may not");
     assert!(refused.contains("Unauthorised"), "{refused}");
-    let operator = Actor::Operator { principal: "alice".into() };
+    let operator = Actor::Operator;
     fixture.engine.promise(&convoy, "work", "coder", &retract, operator).await.expect("the operator may");
     assert_eq!(old_promise(&reread(&fixture, "c").await, "work", "coder", "template/pr").state, PromiseState::Retracted);
 }
@@ -639,9 +635,9 @@ async fn an_operator_decides_with_its_own_authority() {
 async fn an_ambiguous_verdict_is_refused_with_the_labels() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("a", vec![crew("coder", true)]), ("b", vec![crew("coder", true)])])).await;
-    let refused = fixture.engine.verdict(&convoy, "template/pr", true, "alice", "merged").await.expect_err("ambiguous");
+    let refused = fixture.engine.verdict(&convoy, "template/pr", true, "merged").await.expect_err("ambiguous");
     assert!(refused.contains("`template/coder~a/pr`") && refused.contains("`template/coder~b/pr`"), "{refused}");
-    fixture.engine.verdict(&convoy, "template/coder~b/pr", true, "alice", "merged").await.expect("exact");
+    fixture.engine.verdict(&convoy, "template/coder~b/pr", true, "merged").await.expect("exact");
     let convoy = reread(&fixture, "c").await;
     assert_eq!(old_promise(&convoy, "a", "coder", "template/pr").state, PromiseState::Open);
     assert_eq!(old_promise(&convoy, "b", "coder", "template/pr").state, PromiseState::Kept);
@@ -798,12 +794,12 @@ async fn standing_admission_uses_the_role_identity() {
     assert_eq!(held.name(), first.name);
     assert_eq!(held.name(), format!("{name}#{}", held.spec().launch), "a launch of the role's name");
 
-    fixture.engine.abandon(&first, "operator", "replace generation").await.expect("end engine generation");
+    fixture.engine.abandon(&first, "replace generation").await.expect("end engine generation");
     let second = admit(&fixture, &standing).await.expect("next generation");
     assert_ne!(second.name, first.name, "the next generation is a launch of its own");
     assert!(fixture.engine.holds(&second));
     let ended = fixture.convoys.launch(&first.name).expect("the log reads").expect("first generation");
-    fixture.engine.abandon(&second, "operator", "end newer generation").await.expect("end newer engine generation");
+    fixture.engine.abandon(&second, "end newer generation").await.expect("end newer engine generation");
     assert_eq!(fixture.convoys.launch(&first.name).expect("the log reads").expect("first generation").version(), ended.version());
     assert_ne!(fixture.convoys.get(name).expect("the log reads").expect("newest").label(), ConvoyLabel::Open);
 }

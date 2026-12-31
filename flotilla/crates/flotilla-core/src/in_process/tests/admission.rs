@@ -180,7 +180,7 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
     assert_eq!(claim.len(), 1);
     // A crew's claim links the change request it produced.
     convoy_engine(&daemon)
-        .link(&convoy.launch, &claim[0], flotilla_resources::SubjectDiscoverySource::Claim, "coder")
+        .link(&convoy.launch, &claim[0], flotilla_resources::SubjectDiscoverySource::Claim)
         .await
         .expect("claim discovery");
     let with_followup = held(&lifecycles, &multi_repo);
@@ -508,6 +508,7 @@ fn placement_tiebreak_reserves_scarce_platforms_for_named_needs() {
                 allocation: None,
             },
             free_slots: Some(1),
+            crew_pool_missing: false,
             vessel_cap: None,
             single_tenant: false,
             host_ready: true,

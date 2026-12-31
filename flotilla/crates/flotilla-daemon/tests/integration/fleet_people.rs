@@ -12,7 +12,7 @@ use flotilla_daemon_testkit::{daemon::TestDaemon, daemon::NAMESPACE, tender::Tes
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{
     result_set::{front_door, front_door_publication_name},
-    Command, CommandAction, CommandValue, PrincipalRef,
+    By, Command, CommandAction, CommandValue,
 };
 use flotilla_resources::{
     FleetDesignation, FleetDesignationSpec, FleetPerson, Host, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
@@ -173,12 +173,9 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         client
     };
     let started = first.wait_convoy("james's convoy", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
-    assert_eq!(
-        started.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        Some(PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() })
-    );
+    assert_eq!(started.launch.made_by, By::person("james"));
     // The connection's spans and the command's record name the person and the instance.
-    logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=james via studio"]).await;
+    logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=person:james via studio"]).await;
     second.wait_convoy("the person's convoy followed", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
     second.apply::<WorkflowTemplate>("written-at-second", CrewMix::Coder.workflow(0)).await;
     first

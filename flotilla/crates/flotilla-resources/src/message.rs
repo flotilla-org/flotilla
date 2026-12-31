@@ -309,7 +309,7 @@ impl MessageSpec {
 
     /// A person or supervising role speaking, never flotilla's own turn rules.
     pub fn is_operator_or_supervisor(&self) -> bool {
-        !self.is_system_turn() && (self.relation == MessageRelation::Supervisor || self.sender.starts_with("principal:"))
+        !self.is_system_turn() && (self.relation == MessageRelation::Supervisor || crate::person_name(&self.sender).is_some())
     }
 }
 

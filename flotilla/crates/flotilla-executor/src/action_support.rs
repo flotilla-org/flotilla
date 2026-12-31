@@ -23,7 +23,6 @@ pub(crate) async fn request_manifest_resolution(
     kind: &str,
     name: &str,
     action: flotilla_protocol::ManifestResolution,
-    requested_by: &str,
 ) -> Result<ResourceJsonResponse, String> {
     let object = reads.get(namespace, kind, name).await.map_err(|error| error.to_string())?;
     let annotations = object
@@ -71,7 +70,7 @@ pub(crate) async fn request_manifest_resolution(
         flotilla_protocol::ManifestResolution::Sync => ResolutionAction::Sync,
         flotilla_protocol::ManifestResolution::Adopt => ResolutionAction::Adopt,
     };
-    roots.request_resolution(namespace, &found.name, &key, action, requested_by).await?;
+    roots.request_resolution(namespace, &found.name, &key, action).await?;
     let updated = roots.root(namespace, &found.name).await?.ok_or_else(|| format!("ManifestRoot {} vanished", found.name))?;
     Ok(ResourceJsonResponse {
         kind: "ManifestRoot".to_string(),

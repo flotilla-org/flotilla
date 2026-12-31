@@ -529,6 +529,7 @@ mod tests {
                     change_requests: resources.listed(),
                     convoys: Arc::clone(home.convoys.reads()),
                     ownership: ownership.clone(),
+                    crews: Arc::default(),
                 },
                 node_id.to_string(),
                 Arc::new(GhChangeRequestObservationSource::new(Arc::clone(&runner))),
@@ -1338,7 +1339,7 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        fixture.convoy_engine.fail(&fixture.home.convoy(&launch).launch, "operator", "failed").await.expect("end the launch");
+        fixture.convoy_engine.fail(&fixture.home.convoy(&launch).launch, "failed").await.expect("end the launch");
         let response = fixture.projections().explain_convoy("flotilla", &launch).await.expect("explanation");
         assert_eq!(response.convoy, launch);
         assert_eq!(response.phase, "Failed");
@@ -1367,8 +1368,8 @@ mod tests {
                 .await;
             let (engine, launch) = (&fixture.convoy_engine, fixture.home.convoy(&newest).launch);
             match phase {
-                ConvoyPhase::Abandoned => engine.abandon(&launch, "operator", "abandoned").await,
-                _ => engine.fail(&launch, "operator", "failed").await,
+                ConvoyPhase::Abandoned => engine.abandon(&launch, "abandoned").await,
+                _ => engine.fail(&launch, "failed").await,
             }
             .expect("end the launch");
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
@@ -1810,7 +1811,7 @@ mod tests {
                         .display_name("Flotilla".into())
                         .role_definitions(BTreeMap::from([(
                             "target".into(),
-                            flotilla_resources::RoleDefinition { principal: Some("principal:target".into()), ..Default::default() },
+                            flotilla_resources::RoleDefinition { principal: Some("person:target".into()), ..Default::default() },
                         )]))
                         .build(),
                 )

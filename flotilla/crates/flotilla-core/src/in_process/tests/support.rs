@@ -592,7 +592,7 @@ pub(in crate::in_process) async fn admit_standing(
 pub(in crate::in_process) async fn complete_work(daemon: &InProcessDaemon, convoy: &str, work: &str) {
     let launch = held(&daemon.lifecycle_reads(), convoy).launch;
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: work.to_string(), role: None };
-    convoy_engine(daemon).keep_by_verdict(&launch, &scope, "operator", "work done").await.expect("work complete");
+    convoy_engine(daemon).keep_by_verdict(&launch, &scope, "work done").await.expect("work complete");
 }
 
 /// `name`, a ready host-direct environment of `host_ref` on the engine.

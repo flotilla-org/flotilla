@@ -7,7 +7,7 @@
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_protocol::{
     result_set::{self as wire, ConvoyPhase, SurfaceState, WorkPhase},
-    HostName, PlacementDecision, PrincipalRef, RepoKey, ResourceRef,
+    HostName, PlacementDecision, RepoKey, ResourceRef,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -104,7 +104,7 @@ pub struct ConvoySummary {
     pub generation: u64,
     pub origin_host: Option<HostName>,
     pub workflow_ref: String,
-    pub dispatching_principal_ref: Option<PrincipalRef>,
+    pub made_by: Option<String>,
     /// `None` exactly when the launch is `unreadable`.
     pub phase: Option<ConvoyPhase>,
     /// Why this launch's record could not be read.
@@ -138,7 +138,7 @@ impl From<&wire::ConvoyRow> for ConvoySummary {
             generation: row.generation,
             origin_host: row.resource.host.clone(),
             workflow_ref: row.workflow_ref.clone(),
-            dispatching_principal_ref: row.dispatching_principal_ref.clone(),
+            made_by: row.made_by.clone(),
             phase: row.phase,
             unreadable: row.unreadable.clone(),
             placement_decision: row.placement_decision.clone(),

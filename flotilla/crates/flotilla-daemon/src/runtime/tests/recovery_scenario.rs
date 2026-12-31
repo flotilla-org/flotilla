@@ -570,7 +570,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
                 &CrewCommandContext { crew_id: Some(reviewer_id), ..Default::default() },
                 Some("changes accepted".into()),
                 None,
-                Some(flotilla_protocol::PrincipalRef::implicit_for_namespace(NAMESPACE)),
+                true,
             )
             .await
             .unwrap(),

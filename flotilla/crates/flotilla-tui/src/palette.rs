@@ -687,7 +687,7 @@ mod tests {
             name: name.into(),
             origin_host: None,
             workflow_ref: "wf".into(),
-            dispatching_principal_ref: Default::default(),
+            made_by: None,
             phase: Some(ConvoyPhase::Active),
             unreadable: None,
             message: None,

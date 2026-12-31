@@ -188,7 +188,7 @@ pub fn supervises(
             SupervisionTarget::ProjectCrew { convoy_role, vessel, role } => {
                 project_crew(project, (&convoy_role, &vessel, &role), available_convoys, None).1
             }
-            SupervisionTarget::Address { address } if !address.starts_with("principal:") => {
+            SupervisionTarget::Address { address } if flotilla_resources::person_name(&address).is_none() => {
                 receivers.resolve(&address).map_err(|error| error.to_string())?.and_then(|holder| {
                     Some(StallSupervisor {
                         convoy: holder.convoy()?.to_owned(),
@@ -257,7 +257,7 @@ impl super::LeafSubscriptionTable {
         // of the convoys that can hold a rung.
         let mut addresses = flotilla_messaging::supervision_addresses(&declarations, project).map_err(|error| error.to_string())?;
         addresses.extend(declared.iter().filter_map(|target| match target {
-            SupervisionTarget::Address { address } if !address.starts_with("principal:") => Some(address.clone()),
+            SupervisionTarget::Address { address } if flotilla_resources::person_name(address).is_none() => Some(address.clone()),
             _ => None,
         }));
         for candidate in std::iter::once(convoy).chain(&convoys) {
@@ -283,7 +283,7 @@ impl super::LeafSubscriptionTable {
         let messages = self.message_primitives();
         let project = convoy.launch.project.as_str();
         let seat = super::Party::Seat { project: project.to_owned(), convoy: convoy.name().to_owned(), role: role.to_owned() };
-        let person = super::Party::operator(convoy.launch.dispatcher_name());
+        let person = super::Party::dispatcher(&convoy.launch);
         let mut senders = BTreeSet::new();
         for party in [seat, person] {
             senders.insert(party.inbox(messages.as_ref(), namespace, project).await?);
@@ -462,7 +462,7 @@ impl super::LeafSubscriptionTable {
 fn target_rung(target: &SupervisionTarget) -> StallRung {
     match target {
         SupervisionTarget::ConvoyCrew { .. } => StallRung::Bosun,
-        SupervisionTarget::Address { address } if address.starts_with("principal:") => StallRung::Operator,
+        SupervisionTarget::Address { address } if flotilla_resources::person_name(address).is_some() => StallRung::Operator,
         SupervisionTarget::ProjectCrew { .. } | SupervisionTarget::Address { .. } => StallRung::Governor,
         SupervisionTarget::Operator => StallRung::Operator,
     }

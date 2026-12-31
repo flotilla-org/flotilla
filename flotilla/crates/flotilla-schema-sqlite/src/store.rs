@@ -21,7 +21,7 @@ use flotilla_schema::{
         Written,
     },
     reads::{self, ReadShape},
-    whole_log_topic, Cause, Cell, Change, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Edge, Effect, Encoder, Event, Hash,
+    whole_log_topic, By, Cause, Cell, Change, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Edge, Effect, Encoder, Event, Hash,
     Identity, IndexQuery, Kind, KindCode, KindRegistry, NewChange, RecordName as Named, Rows, Timestamp, Value,
 };
 
@@ -651,9 +651,9 @@ impl<'a> View<'a> {
         let Some(identity) = self.state.identity(id) else { return Ok(None) };
         match self.state.find(identity) {
             Found::Held(placed) => match placed.flat.why() {
-                Some(Why { writer, at, items }) => {
+                Some(Why { writer, at, items, by }) => {
                     let seq = self.cause_seq(identity, placed)?;
-                    Ok(Some(ChangeHeader { home: identity.home.to_owned(), seq, writer, at, items }))
+                    Ok(Some(ChangeHeader { home: identity.home.to_owned(), seq, writer, at, items, by }))
                 }
                 None => Ok(None),
             },
@@ -722,6 +722,7 @@ impl<'a> View<'a> {
             rows: self.rows(placed)?,
             cause: None,
             created_at: None,
+            made_by: By::Nobody,
             entries: Vec::new(),
             receipts: Vec::new(),
             unread,
@@ -737,6 +738,7 @@ impl<'a> View<'a> {
         snapshot.tables = self.sql(snapshot.kind)?.headers();
         snapshot.cause = self.last_change(id)?;
         snapshot.created_at = placed.created;
+        snapshot.made_by = placed.flat.made_by();
         let (edges, needed) = {
             let carried = self.core.carriers.read().unwrap_or_else(PoisonError::into_inner);
             (carried.edges.get(&snapshot.kind).cloned(), carried.receipts.get(&snapshot.kind).cloned())
@@ -1235,8 +1237,14 @@ impl Write<'_> {
 
     fn open(&mut self, change: &NewChange) -> Result<ChangeId, StoreError> {
         let seq = self.draft.state.through(&self.core.home) + 1;
-        let header =
-            ChangeHeader { home: self.core.home.clone(), seq, writer: change.writer.clone(), at: change.at, items: change.items.clone() };
+        let header = ChangeHeader {
+            home: self.core.home.clone(),
+            seq,
+            writer: change.writer.clone(),
+            at: change.at,
+            items: change.items.clone(),
+            by: change.by.clone(),
+        };
         self.append(Entry::Change(header.clone()), None)?;
         self.draft.state.note_change(Arc::new(header));
         Ok(ChangeId(seq))
@@ -1744,6 +1752,7 @@ impl Write<'_> {
             n: snapshot.name.clone(),
             s: snapshot.version,
             c: snapshot.created_at,
+            m: snapshot.made_by.clone(),
             w: snapshot.cause.as_ref().map(Why::from),
             r: snapshot
                 .rows

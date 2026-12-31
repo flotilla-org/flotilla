@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::CharterSource;
-use flotilla_schema::{Described, Edge, EdgeError, KindRegistry, MayLack, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Described, Edge, EdgeError, KindCode, KindRegistry, RegistryError, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     edges, states, Admission, EdgeDef, Ended, Handle, Machine, MachineDef, RecordWrite, Resource, StoredWrite, WrongState,
 };
@@ -70,9 +70,6 @@ impl Outcome {
 pub struct ResolutionRecord {
     pub act: Act,
     pub token: Text,
-    /// Who asked. Shim `resolution-by`: absent where a later build wrote the request, whose change
-    /// says who asked (#5696).
-    pub by: MayLack<Text>,
     pub outcome: Outcome,
 }
 
@@ -185,9 +182,6 @@ pub struct RequestResolution {
     pub document: String,
     pub act: Act,
     pub token: String,
-    /// Shim `resolution-by`: absent as [`ResolutionRecord::by`] is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
 }
 
 /// The reconciler's claim (`Started`) or settlement of a request.
@@ -562,12 +556,8 @@ impl Machine for ManifestRoot {
                         }
                     })
                     .effect(|h, state, requested| {
-                        let record = ResolutionRecord {
-                            act: requested.act,
-                            token: requested.token.as_str().into(),
-                            by: MayLack(requested.by.as_deref().map(Text::from)),
-                            outcome: Outcome::Requested,
-                        };
+                        let record =
+                            ResolutionRecord { act: requested.act, token: requested.token.as_str().into(), outcome: Outcome::Requested };
                         set_resolution(h, &requested.document, record);
                         state
                     }),
@@ -688,7 +678,11 @@ pub fn phase(spec: &RootSpec, document: &DocumentName, live: Option<&str>, desir
 
 /// Registers ManifestRoot into `registry` under code `mr`.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
-    registry.register::<Resource<ManifestRoot>>()
+    registry.register::<Resource<ManifestRoot>>()?;
+    // Shim `retire-resolution-by`: an older store still holds the retired column; opening rebuilds
+    // the table without it. Retires when no store holds it.
+    registry.retire_columns(KindCode::new("mr"), "manifest_root_resolutions", &["by"]);
+    Ok(())
 }
 
 /// ManifestRoot alone, for its DDL snapshot.

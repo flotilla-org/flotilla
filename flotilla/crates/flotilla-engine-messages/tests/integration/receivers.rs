@@ -70,7 +70,7 @@ impl Holders {
         let name = standing_name(project, role).expect("a standing name");
         if let Some(earlier) = self.0.convoys.convoys().get(&name).expect("the log reads") {
             let earlier = self.0.convoy(earlier.name()).launch;
-            self.0.convoys.path().abandon(&earlier, "operator", "replaced").await.expect("end the generation before");
+            self.0.convoys.path().abandon(&earlier, "replaced").await.expect("end the generation before");
         }
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).role(role.into()).build();
         let mut draft = convoy(&name, spec, single_agent(role));

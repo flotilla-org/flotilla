@@ -35,8 +35,8 @@ session: its calls run, and are recorded, as the user.
 Claude Code says its `--continue`, and `--resume` without an id, may give the server a new id: such a
 conversation is a new session.
 
-What the agent does is recorded as its session: a convoy it starts has it in `started_by_session`,
-with the thread that made the call in `started_by_thread`, and a message it sends is from its
+What the agent does is recorded as its session, in `made_by`: the session's own record says which
+harness and thread it is, and in `on_behalf_of` whom it works for. A message it sends is from its
 address. It may do what this machine's user may do. What its convoys come to, and what is sent to
 it, reach it through [`session_wait`](#hearing-from-flotilla).
 

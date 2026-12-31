@@ -3,7 +3,7 @@ use rigging_alloc::held::HeapBytes;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use flotilla_protocol::{IssueRef, IssueState, Leaf, LeafAddress, LeafOperator, PlacementDecision, PrincipalRef, Relationship, Subject};
+use flotilla_protocol::{IssueRef, IssueState, Leaf, LeafAddress, LeafOperator, PlacementDecision, Relationship, Subject};
 pub use flotilla_protocol::{StallProposedDisposition, StallReason, StallRung, TurnDeliveryRung};
 use serde::{Deserialize, Serialize};
 
@@ -78,9 +78,6 @@ pub struct ConvoySpec {
     pub generation: u64,
     #[builder(default)]
     #[serde(default)]
-    pub dispatching_principal_ref: PrincipalRef,
-    #[builder(default)]
-    #[serde(default)]
     pub inputs: BTreeMap<String, InputValue>,
     /// A FulfilmentKind's name.
     #[serde(default)]
@@ -115,10 +112,6 @@ pub struct ConvoySpec {
     /// The name and address never change; readers show the name when it is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The session and thread that started the convoy (#4959): absent when a person or an
-    /// ensure started it. Fixed at admission.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_by: Option<flotilla_protocol::StartedBy>,
 }
 
 impl ConvoySpec {
@@ -1214,7 +1207,6 @@ pub enum WorkCompletionAuthority {
     CrewRollup,
     HumanOverride,
     Promises,
-    Principal(PrincipalRef),
     Unattributed,
 }
 

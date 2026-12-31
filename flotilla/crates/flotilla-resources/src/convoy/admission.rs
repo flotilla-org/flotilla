@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_protocol::{CanonicalHostId, ConvoyNaming, PlacementDecision, PrincipalRef};
+use flotilla_protocol::{CanonicalHostId, ConvoyNaming, PlacementDecision};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -38,10 +38,10 @@ pub struct AdmissionDocument {
     /// How the convoy's name was chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub naming: Option<ConvoyNaming>,
-    /// Who asked for it. Shim `admission-dispatching-principal`: absent where a later build admitted
-    /// it, whose record says who made it (#5696).
+    /// The person who asked for a launch an earlier build admitted. Shim
+    /// `admission-dispatching-principal`: read and never written, as a record says who made it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatching_principal_ref: Option<PrincipalRef>,
+    pub dispatching_principal_ref: Option<EarlierDispatcher>,
     /// The repository continued at admission; the others start fresh branches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<RepositoryKey>,
@@ -82,6 +82,13 @@ pub struct AdmissionDocument {
     // dropped on decode, which accepts documents that carry it; nothing to remove one roll on.
 }
 
+/// A person as an earlier build's document names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierDispatcher {
+    pub namespace: String,
+    pub name: String,
+}
+
 impl AdmissionDocument {
     /// The document of launch `name`, asked for as `spec`, over the `workflow` frozen for it. What
     /// admission decides or writes for the launch beside those is absent. A convoy asked for with
@@ -94,7 +101,7 @@ impl AdmissionDocument {
             role: if spec.role.is_empty() { name.to_owned() } else { spec.role.clone() },
             standing: None,
             naming: None,
-            dispatching_principal_ref: Some(spec.dispatching_principal_ref.clone()),
+            dispatching_principal_ref: None,
             continuation: spec.continuation.clone(),
             inputs: spec.inputs.clone(),
             repositories: spec.repositories.clone(),
@@ -255,9 +262,9 @@ impl AdmissionDocument {
 mod tests {
     use std::collections::BTreeMap;
 
-    use flotilla_protocol::{IssueSource, PrincipalRef, Relationship, Subject, SubjectKind};
+    use flotilla_protocol::{IssueSource, Relationship, Subject, SubjectKind};
 
-    use super::{AdmissionDocument, AdmissionDocumentError};
+    use super::{AdmissionDocument, AdmissionDocumentError, EarlierDispatcher};
     use crate::{
         convoy::{ConvoyRepositorySpec, DeclaredSubject, InputValue, WorkflowSnapshot},
         workflow_template::single_agent_workflow_spec,
@@ -287,7 +294,7 @@ mod tests {
             role: String::new(),
             standing: None,
             naming: None,
-            dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
+            dispatching_principal_ref: Some(EarlierDispatcher { namespace: "flotilla".into(), name: "robert".into() }),
             continuation: Some(repo.clone()),
             inputs: BTreeMap::from([("goal".into(), InputValue::String("fix it".into()))]),
             repositories: vec![ConvoyRepositorySpec {

@@ -31,7 +31,7 @@ const NAMESPACE: &str = "flotilla";
 const BUSY: &str = "flotilla/coder";
 const QUIET: &str = "flotilla/reviewer";
 /// A person's role in no project's context: the fleet's operator.
-const PERSON: &str = "fleet:lab/role:operator";
+const PEOPLE: &str = "fleet:lab/role:operator";
 /// Settled messages held beside the open ones. Every cost below is an exact count, so a read that
 /// loads more than it answers with fails at any size; the by-name reads name `settled-17`, so
 /// there are at least 18.
@@ -95,7 +95,7 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
         let name = format!("quiet-{n}");
         primitives.admit(&name, &intent(QUIET, &name)).await.expect("admit");
     }
-    let to_person = Intent { sender: party("system:stall-judge"), ..intent(PERSON, "stalled") };
+    let to_person = Intent { sender: party("system:stall-judge"), ..intent(PEOPLE, "stalled") };
     primitives.admit("for-a-person", &to_person).await.expect("admit");
     let total = SETTLED + 2 + 3 + 2 + 1;
 

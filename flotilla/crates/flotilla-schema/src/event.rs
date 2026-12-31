@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    by::By,
     code::Code,
     inline::{Cbor, INLINE_LIMITS},
     time::{CreatedAt, Timestamp},
@@ -96,6 +97,9 @@ pub struct ChangeHeader {
     pub at: Timestamp,
     #[serde(rename = "i", default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ChangeItem>,
+    /// Who asked for it, where `writer` is what of flotilla wrote it.
+    #[serde(rename = "b", default, skip_serializing_if = "By::is_nobody")]
+    pub by: By,
 }
 
 /// One input of a change: a record it was made from, at a revision when the record has one (a
@@ -121,6 +125,7 @@ pub struct NewChange {
     pub writer: String,
     pub at: Timestamp,
     pub items: Vec<ChangeItem>,
+    pub by: By,
     /// The creation time of each record a write naming this change as new creates, when it is not
     /// `at` widened: an import's, the old record's to the nanosecond. Each create entry carries
     /// it; the change does not.
@@ -128,8 +133,9 @@ pub struct NewChange {
 }
 
 impl NewChange {
+    /// A change by `writer` at `at`, asked for by whoever asked for the work running here.
     pub fn new(writer: impl Into<String>, at: Timestamp) -> NewChange {
-        NewChange { writer: writer.into(), at, items: Vec::new(), created: None }
+        NewChange { writer: writer.into(), at, items: Vec::new(), by: By::current(), created: None }
     }
 
     /// `self` creating its records at `created`.
@@ -297,6 +303,19 @@ impl Event {
         Identity { kind: self.kind, name: self.name.clone(), home: self.home.clone() }
     }
 
+    /// Who made the record this creates, `change` its change. Shim `started-by-session`: an earlier
+    /// build's change does not say who asked, and its convoys and sessions say which session did.
+    pub fn made_by(&self, change: &ChangeHeader) -> By {
+        if !change.by.is_nobody() {
+            return change.by.clone();
+        }
+        let mut roots = self.effect.changes.iter().filter_map(|written| match written {
+            Change::Set { row, values, .. } if row.is_empty() => values.get(STARTED_BY_SESSION),
+            _ => None,
+        });
+        roots.next_back().map(started_by).unwrap_or_default()
+    }
+
     /// An edge's arguments as its writer encoded them.
     pub fn arguments<P: Cbor>(&self) -> Option<Result<P, EventError>> {
         self.arguments.as_ref().map(|bytes| Ok(flotilla_cbor::from_slice(bytes, &INLINE_LIMITS)?))
@@ -308,6 +327,17 @@ impl Event {
 
     pub fn decode(bytes: &[u8]) -> Result<Event, EventError> {
         Ok(flotilla_cbor::from_slice(bytes, &LOG_LIMITS)?)
+    }
+}
+
+/// The column an earlier build kept the starting session's address in ([`Event::made_by`]).
+pub const STARTED_BY_SESSION: &str = "started_by_session";
+
+/// Who a value of [`STARTED_BY_SESSION`] says asked.
+pub fn started_by(value: &Value) -> By {
+    match value {
+        Value::Text(session) | Value::Str(session) => By::Known(session.as_str().into()),
+        _ => By::Nobody,
     }
 }
 

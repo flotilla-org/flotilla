@@ -1112,7 +1112,7 @@ async fn review_rounds_fixture(phase: CrewWorkPhase, custom: Option<&str>) -> Ro
         id: "3557".into(),
     };
     let convoy = home.view(&launch);
-    home.engine().link(&convoy.launch, &pr, SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
+    home.engine().link(&convoy.launch, &pr, SubjectDiscoverySource::Claim).await.expect("the crew claims its PR");
     home.seat(&launch, (&vessel, "work"), ("coder", "rounds-coder"), phase).await;
     let updated = home.view(&launch);
     let name = cr_name("github.com", "flotilla-org/flotilla", 3557);

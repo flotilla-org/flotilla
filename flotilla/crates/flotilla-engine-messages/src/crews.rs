@@ -23,7 +23,7 @@ use flotilla_resources::convoy::engine::{convoy_records, seat_address, standing_
 use flotilla_schema::{
     read::{EngineRead, HeldRecord, Record, RefIn},
     reads::carry,
-    CreatedAt, ReadError, Timestamp,
+    By, CreatedAt, ReadError, Timestamp,
 };
 use flotilla_state_machines::{
     machines::{
@@ -54,6 +54,8 @@ pub struct Waiting {
     /// It, at the home that stores it.
     pub message: MessageRef,
     pub resource: Resource<Message>,
+    /// Who sent it.
+    pub made_by: By,
 }
 
 /// A message that an earlier turn to a crew may have carried: one that waits still, or one that waited
@@ -227,8 +229,10 @@ fn unreceived(read: &ViewRead, service: &Service, receipts: &StoreLog, pending: 
         if !receivers(service, receipts, &message)?.is_empty() {
             continue;
         }
-        match read.get::<Resource<Message>>(&message.name, &message.home) {
-            Ok(Some(held)) => waiting.push((at, Waiting { message, resource: Arc::unwrap_or_clone(held) })),
+        match read.found::<Resource<Message>>(&message.name, &message.home) {
+            Ok(Some(held)) => {
+                waiting.push((at, Waiting { message, resource: Arc::unwrap_or_clone(held.value), made_by: held.made_by }));
+            }
             Ok(None) | Err(StoreError::Unreadable { .. }) => {}
             Err(error) => return Err(error.to_string()),
         }
@@ -400,8 +404,8 @@ impl MessagePrimitives {
                 carriable.push(Carriable { message: waiting.clone(), sent, until: None, waits: true });
                 continue;
             }
-            let resource = match read.get::<Resource<Message>>(&message.name, &message.home) {
-                Ok(Some(held)) => Arc::unwrap_or_clone(held),
+            let (resource, made_by) = match read.found::<Resource<Message>>(&message.name, &message.home) {
+                Ok(Some(held)) => (Arc::unwrap_or_clone(held.value), held.made_by),
                 Ok(None) | Err(StoreError::Unreadable { .. }) => continue,
                 Err(error) => return Err(error.to_string()),
             };
@@ -410,7 +414,7 @@ impl MessagePrimitives {
                 continue;
             }
             let until = ended.and_then(|ended| ended.to_datetime());
-            carriable.push(Carriable { message: Waiting { message, resource }, sent, until, waits: false });
+            carriable.push(Carriable { message: Waiting { message, resource, made_by }, sent, until, waits: false });
         }
         Ok(carriable)
     }

@@ -2518,13 +2518,11 @@ mod tests {
             },
         };
         let mut spec = ConvoySpec {
-            started_by: None,
             title: None,
             continuation: None,
             workflow_ref: "workflow".to_string(),
             role: "work".to_string(),
             generation: 1,
-            dispatching_principal_ref: Default::default(),
             inputs: BTreeMap::new(),
             placement_policy: None,
             repositories: vec![ConvoyRepositorySpec {

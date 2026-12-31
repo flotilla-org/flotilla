@@ -624,7 +624,7 @@ async fn admission_counts_the_slots_held_without_reading_ended_vessels() {
     let end = |convoy: String| {
         let convoys = super::support::convoy_engine(&daemon);
         let convoy = held(&daemon.lifecycle_reads(), &convoy).launch;
-        async move { convoys.delete(&convoy, "operator").await.expect("ended") }
+        async move { convoys.delete(&convoy).await.expect("ended") }
     };
     assert_eq!(free_slots(&daemon).await.0, Some(10));
 

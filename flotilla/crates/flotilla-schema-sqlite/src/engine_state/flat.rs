@@ -18,8 +18,8 @@
 use std::{collections::BTreeSet, iter};
 
 use flotilla_schema::{
-    engine::Why, read::RowCells, Cell, ChangeItem, Code, ColumnType, Hash, KindCode, RecordName as Named, Row, Rows, TableSet, Timestamp,
-    Value,
+    engine::Why, read::RowCells, By, Cell, ChangeItem, Code, ColumnType, Hash, KindCode, RecordName as Named, Row, Rows, TableSet,
+    Timestamp, Value,
 };
 
 const HEADER: usize = 8;
@@ -30,8 +30,10 @@ const CELL: usize = 8;
 const WHY: usize = 0;
 /// The records that change was made from: each one, and its revision.
 const ITEMS: usize = 1;
+/// Who asked for the change that created it, where someone did.
+const MADE: usize = 2;
 /// The kind's own first table.
-const OWN: usize = 2;
+const OWN: usize = 3;
 
 /// How a cell is packed: a tag byte, eight bytes, and the bytes beside them it needs.
 pub(crate) trait PackedCell {
@@ -116,11 +118,12 @@ pub(crate) struct Reason<'a> {
     pub writer: &'a str,
     pub at: Timestamp,
     pub items: &'a [ChangeItem],
+    pub by: &'a By,
 }
 
 impl<'a> From<&'a Why> for Reason<'a> {
     fn from(why: &'a Why) -> Reason<'a> {
-        Reason { writer: &why.writer, at: why.at, items: &why.items }
+        Reason { writer: &why.writer, at: why.at, items: &why.items, by: &why.by }
     }
 }
 
@@ -163,19 +166,42 @@ struct Run {
     first: usize,
 }
 
+/// `by` as it is packed: no cell for nobody.
+fn by_cell(by: &By) -> Option<Cell<'_>> {
+    match by {
+        By::Nobody => None,
+        By::NotKnown => Some(Cell::Null),
+        By::Known(address) => Some(Cell::Text(address)),
+    }
+}
+
+fn by_of(cell: Option<Cell<'_>>) -> By {
+    match cell {
+        None => By::Nobody,
+        Some(Cell::Text(address)) => By::Known(address.into()),
+        Some(_) => By::NotKnown,
+    }
+}
+
 /// Hands `each` every row to pack, in order: its shape, and its cells.
 fn each_row<'v>(
     why: Option<Reason<'v>>,
+    made: &'v By,
     rows: &'v Rows,
     codes: &CodeColumns,
     each: &mut dyn FnMut(Shape, &mut dyn Iterator<Item = Cell<'v>>),
 ) {
     if let Some(why) = why {
-        each(Shape { table: WHY, key: 0, values: 2 }, &mut [Cell::Text(why.writer), Cell::Int(why.at.micros())].into_iter());
+        let by = by_cell(why.by);
+        let head = [Cell::Text(why.writer), Cell::Int(why.at.micros())].into_iter().chain(by);
+        each(Shape { table: WHY, key: 0, values: 2 + usize::from(by.is_some()) }, &mut { head });
         for item in why.items {
             let revision = item.revision.as_deref().map_or(Cell::Null, Cell::Text);
             each(Shape { table: ITEMS, key: 0, values: 2 }, &mut [Cell::Ref((&item.record).into()), revision].into_iter());
         }
+    }
+    if let Some(made) = by_cell(made) {
+        each(Shape { table: MADE, key: 0, values: 1 }, &mut [made].into_iter());
     }
     for (table, rows) in rows.tables.iter().enumerate() {
         for Row { key, values } in rows {
@@ -191,10 +217,10 @@ pub(crate) struct Flat(Box<[u8]>);
 
 impl Flat {
     /// `rows`, whose documents are left out and whose `codes` are its kind's, and `why`.
-    pub(crate) fn pack(why: Option<Reason<'_>>, rows: &Rows, codes: &CodeColumns) -> Flat {
+    pub(crate) fn pack(why: Option<Reason<'_>>, made: &By, rows: &Rows, codes: &CodeColumns) -> Flat {
         let mut runs: Vec<(Shape, usize)> = Vec::new();
         let (mut cells, mut bytes) = (0, 0);
-        each_row(why, rows, codes, &mut |shape, row| {
+        each_row(why, made, rows, codes, &mut |shape, row| {
             match runs.last_mut().filter(|(last, _)| *last == shape) {
                 Some((_, rows)) => *rows += 1,
                 None => runs.push((shape, 1)),
@@ -217,7 +243,7 @@ impl Flat {
         let start = eights + cells * CELL;
         packed.resize(start, 0);
         let mut at = 0;
-        each_row(why, rows, codes, &mut |_, row| {
+        each_row(why, made, rows, codes, &mut |_, row| {
             for cell in row {
                 packed[tags + at] = cell.tag();
                 let eight = match cell {
@@ -241,7 +267,7 @@ impl Flat {
 
     /// `why` alone.
     pub(crate) fn reason(why: Reason<'_>) -> Flat {
-        Flat::pack(Some(why), &Rows::default(), &CodeColumns::default())
+        Flat::pack(Some(why), &By::Nobody, &Rows::default(), &CodeColumns::default())
     }
 
     fn runs(&self) -> impl Iterator<Item = Run> + '_ {
@@ -334,7 +360,12 @@ impl Flat {
             };
             Some(ChangeItem { record: record.identity(), revision })
         });
-        Some(Why { writer: writer.to_owned(), at: Timestamp(at), items: items.collect() })
+        Some(Why { writer: writer.to_owned(), at: Timestamp(at), items: items.collect(), by: by_of(head.value(2)) })
+    }
+
+    /// Who asked for the change that created the record.
+    pub(crate) fn made_by(&self) -> By {
+        by_of(self.rows_of(MADE).next().and_then(|row| row.value(0)))
     }
 
     /// The records the change that last wrote it was made from.
@@ -347,7 +378,7 @@ impl Flat {
 
     /// Why the record is as it is, without its rows.
     pub(crate) fn reason_alone(&self) -> Flat {
-        Flat::pack(self.why().as_ref().map(Reason::from), &Rows::default(), &CodeColumns::default())
+        Flat::pack(self.why().as_ref().map(Reason::from), &By::Nobody, &Rows::default(), &CodeColumns::default())
     }
 }
 

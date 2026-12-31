@@ -7,7 +7,9 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use flotilla_schema::{ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Event, Identity, Kind, KindCode, NewChange, Rows, Timestamp};
+use flotilla_schema::{
+    By, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Event, Identity, Kind, KindCode, NewChange, Rows, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
@@ -89,6 +91,9 @@ pub struct Snapshot {
     /// from a snapshot reads the home's creation time, not the time it was installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<CreatedAt>,
+    /// Who asked for the change that created it.
+    #[serde(default, skip_serializing_if = "By::is_nobody")]
+    pub made_by: By,
     /// Earlier entries of the resource its readers need and its rows do not hold, as the kind's
     /// [`CarriedEdges`] names them (a retired convoy's end), each with its change. A restore
     /// records each as an entry of the resource, so a replica reads it as the home does.

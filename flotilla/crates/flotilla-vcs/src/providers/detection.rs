@@ -19,6 +19,11 @@ pub fn git_binary_detector() -> impl HostDetector {
     CommandDetector::new("git", &["--version"], parse_first_dotted_version)
 }
 
+/// Why Git cannot be run on `host`, where it is not installed.
+pub async fn missing_git(host: &dyn CommandRunner) -> Option<String> {
+    flotilla_provider_runtime::missing_program(host, "git").await
+}
+
 /// Bootstrap probes used before checkout-scoped provider construction.
 pub async fn reference_clone_available(runner: &dyn CommandRunner) -> bool {
     run!(runner, "git", &["--git-dir", "/ref/repo", "rev-parse", "--git-dir"], Path::new("/")).is_ok()

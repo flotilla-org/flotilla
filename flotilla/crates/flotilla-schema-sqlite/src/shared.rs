@@ -304,7 +304,7 @@ pub(crate) fn dictionary_predates_domains(conn: &Connection) -> rusqlite::Result
 /// or a NOT NULL column declaring a previous-generation default. A NOT NULL column without one
 /// has no value to give those rows, so its table is refused.
 fn reads_when_absent(column: &ColumnDef) -> bool {
-    column.may_lack() || column.default().is_some()
+    column.nullable || column.default().is_some()
 }
 
 /// Refuses a kind table lacking a column its kind declares: the backend's own columns (`id` and

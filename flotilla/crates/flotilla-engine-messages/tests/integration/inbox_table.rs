@@ -201,7 +201,7 @@ async fn kept_up_by_change_it_answers_as_one_opened_anew() {
     let stopped = key(stopped);
 
     let convoy = watched.home.convoy(&watched.convoy).launch;
-    watched.home.convoys.path().rename(&convoy, "Fix the parser", "operator").await.expect("renamed");
+    watched.home.convoys.path().rename(&convoy, "Fix the parser").await.expect("renamed");
     let rows = watched.check("its convoy is renamed").await;
     let about = rows.iter().filter(|row| text(row, "convoy").is_some());
     assert!(about.clone().count() > 5);
@@ -231,7 +231,7 @@ async fn kept_up_by_change_it_answers_as_one_opened_anew() {
     assert_eq!(watched.check("it is expunged").await.len(), held - 1);
 
     let convoy = watched.home.convoy(&watched.convoy).launch;
-    watched.home.convoys.path().abandon(&convoy, "operator", "abandoned").await.expect("abandoned");
+    watched.home.convoys.path().abandon(&convoy, "abandoned").await.expect("abandoned");
     watched.check("the convoy ends").await;
 }
 

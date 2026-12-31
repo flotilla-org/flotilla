@@ -81,7 +81,7 @@ class HostGuardTests(unittest.TestCase):
 
     # A daemon that answers with only its charter refused runs: the probe passes. Any other failure does not.
     def test_refused_charter_is_a_running_daemon(self):
-        for status, healthy in ((0, True), (validation.CHARTER_REFUSED, True), (1, False), (2, False), (101, False)):
+        for status, healthy in ((0, True), (validation.NOT_THE_BUILD, True), (1, False), (2, False), (101, False)):
             with patch.object(validation.subprocess, "run", return_value=Mock(returncode=status)):
                 self.assertEqual(validation.daemon_health("cli", "socket", 5), healthy)
 

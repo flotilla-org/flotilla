@@ -175,7 +175,14 @@ impl LaterBuild {
             })
             .collect();
         let objects = log.documents(&named).expect("the documents");
-        let change = ChangeHeader { home: record.home.clone(), seq: next, writer: "a later build".into(), at, items: Vec::new() };
+        let change = ChangeHeader {
+            home: record.home.clone(),
+            seq: next,
+            writer: "a later build".into(),
+            at,
+            items: Vec::new(),
+            by: flotilla_schema::By::Nobody,
+        };
         let event = Event {
             topic: whole_log_topic(),
             kind: record.kind,

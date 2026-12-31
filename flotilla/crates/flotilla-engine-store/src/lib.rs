@@ -66,6 +66,7 @@ pub fn machine_registry() -> Result<MachineRegistry, RegistryError> {
     register!(AwaitingReply);
     // Read here, and written by none of this build's commands (#5904).
     register!(flotilla_state_machines::machines::promise::Promise);
+    flotilla_state_machines::retire_started_by(&mut kinds);
     Ok(MachineRegistry { kinds, diagrams })
 }
 pub fn registry() -> Result<KindRegistry, RegistryError> {

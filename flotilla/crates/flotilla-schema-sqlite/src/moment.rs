@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_schema::{engine::DocumentSource, Cell, ChangeHeader, CreatedAt, Hash, Identity, IndexQuery, KindCode, RecordName, Rows};
+use flotilla_schema::{engine::DocumentSource, By, Cell, ChangeHeader, CreatedAt, Hash, Identity, IndexQuery, KindCode, RecordName, Rows};
 
 use crate::{
     engine_state::{Found, MemoryReading, MemoryState, OrdMap, Placed},
@@ -39,6 +39,11 @@ impl Packed {
     /// The position of its last write in its home's log.
     pub fn version(&self) -> u64 {
         self.placed.position
+    }
+
+    /// Who asked for the change that created it.
+    pub fn made_by(&self) -> By {
+        self.placed.flat.made_by()
     }
 
     pub fn created(&self) -> Option<CreatedAt> {

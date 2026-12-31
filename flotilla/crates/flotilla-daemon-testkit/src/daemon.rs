@@ -1620,8 +1620,8 @@ impl<'a, T: 'a> std::future::IntoFuture for Wait<'a, T> {
 pub const OPERATOR: &str = "test operator";
 
 /// The operator's connection: a framed client session served by the
-/// daemon's request dispatcher, as its socket serves one, with the principal
-/// the socket resolves for an operator's process.
+/// daemon's request dispatcher, as its socket serves one a
+/// process of the operator's.
 struct Operator {
     client: Arc<SocketDaemon>,
     resources: ResourceClient,

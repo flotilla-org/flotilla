@@ -80,7 +80,7 @@ impl Engine {
     /// written.
     async fn clear_as_acknowledged(&self, fact: &Fact) {
         let primitives = self.home.messages.primitives();
-        let person = primitives.register_person(flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())).await;
+        let person = primitives.register_person(None, flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())).await;
         let person = person.expect("the person");
         let open = self.open_about(fact).await;
         for message in &open {
@@ -329,7 +329,7 @@ async fn a_stall_of_a_convoy_that_ended_is_never_sent() {
     let stall = Attention::new(stall, "stopped", episode_start().await);
     let launch = engine.home.convoy(&engine.demo).launch;
     let before = engine.stored().await;
-    engine.home.convoys.path().abandon(&launch, "operator", "abandoned").await.expect("abandoned");
+    engine.home.convoys.path().abandon(&launch, "abandoned").await.expect("abandoned");
     engine.attentions().raise(NAMESPACE, &stall).await.expect("nothing to tell is no error");
     assert_eq!(engine.stored().await, before, "no message is stored");
 }
@@ -405,7 +405,9 @@ async fn another_homes_attentions_signal_their_readers_when_they_arrive() {
     let mut cursor = None;
     follow(a_store, "home-a", b_store, &mut cursor);
     let mut signal = b.changes().expect("the engine signals its readers");
-    a.register_person(flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())).await.expect("a person at home a");
+    a.register_person(None, flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()))
+        .await
+        .expect("a person at home a");
     follow(a_store, "home-a", b_store, &mut cursor);
     let hold = attention(&demo, 0, "held", episode_start().await);
     let (sender, subject) = (hold.fact.sender(), hold.fact.subject());

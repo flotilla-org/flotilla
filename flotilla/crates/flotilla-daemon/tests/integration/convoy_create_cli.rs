@@ -9,7 +9,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon::runtime::{DaemonRuntime, RuntimeOptions};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_testkit::fake_discovery_with_host_directories;
-use flotilla_protocol::{Command, CommandAction, CommandValue, DaemonEvent, HostName, PrincipalRef};
+use flotilla_protocol::{Command, CommandAction, CommandValue, DaemonEvent, HostName};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     single_agent_workflow_spec, ConvoyPhase, CrewSource, FulfilmentKind, FulfilmentRealisation, WorkflowTemplate, MANAGED_BY_LABEL,
@@ -188,10 +188,7 @@ async fn convoy_create_command_creates_convoy_resource() {
 
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launch).expect("convoy should exist");
     assert_eq!(convoy.launch.workflow_ref.as_deref(), Some("scratch"));
-    assert_eq!(
-        convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        Some(PrincipalRef::implicit_for_namespace("flotilla"))
-    );
+    assert_eq!(convoy.launch.made_by, flotilla_protocol::By::Nobody);
     assert_eq!(convoy.launch.admission.as_ref().expect("started").inputs.len(), 1);
     assert!(convoy.launch.repositories().is_empty());
     assert!(

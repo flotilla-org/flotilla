@@ -131,14 +131,21 @@ each start of flotillad, publishes them again, and everyone's open terminals and
 reconnect.
 
 On the main socket a home is a host caller, and a person's instance is that person. Their
-commands run with the full control of the fleet every listed person has, and a convoy they
-start records them as its starter. The connection's spans and each command's record show
+commands run with the full control of the fleet every listed person has, and each change they
+ask for records them: tables show `person:james` as `made_by` on what they made, and as `by` in
+a record's `.log` table. The connection's spans and each command's record show
 `james via <instance>`, the instance as the Trusted Group names it. Any other Tender caller is
-refused, naming its fingerprint. Messages to `principal:operator` wait in the fleet's person
+refused, naming its fingerprint. Messages to the fleet's `role:operator` wait in its person
 inbox: any connected person lists them with `flotilla message inbox`, and the first to
 acknowledge one takes it.
 
-An instance is listed once, as one home or one person's, and a person once; each instance is 64
+A home's own instance may be listed as a person's too. A local call at that home, from the account
+flotilla runs under, is then that person's. A local call at a home listed for nobody, or from any
+other account, is recorded as `not known`, and is refused nothing for it. An agent that runs the
+`flotilla` command, where its harness names its session (Claude Code, Codex), is recorded as that
+session, which works for the person whose account it calls from.
+
+An instance is listed once as a home and once as a person's, and a person once; each instance is 64
 lowercase hex digits. `flotilla manifest apply` refuses a designation that breaks either rule, and
 one that names no fleet or no homes, as a charter's is refused.
 
@@ -1266,6 +1273,7 @@ stops them at the next read. Removing the grant returns the project to the host
 login. `flotillad` closes, merges and edits change requests only as the host login,
 so those commands are refused for a granted project; its crews do them with their
 own tokens. The host needs the `gh` command, but not a login, for a granted project.
+`flotilla fleet check` names `gh` where it is not installed.
 
 ## Where links open
 

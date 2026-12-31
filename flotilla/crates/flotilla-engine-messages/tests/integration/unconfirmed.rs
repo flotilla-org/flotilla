@@ -12,7 +12,7 @@ use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
 use flotilla_engine_messages::{
     inbox_view::{waiting_on, InboxView},
     unconfirmed::{Typed as TypedInto, Unconfirmable},
-    MessagePrimitives, PERSON,
+    MessagePrimitives, PEOPLE,
 };
 use flotilla_engine_messages_testkit::{acknowledge, designate_fleet, intent, message_kinds, person_messages, record_ports, sweep};
 use flotilla_resources::{
@@ -54,13 +54,12 @@ impl Crew {
             ProjectSpec::builder().display_name("flotilla".into()).default_workflow_ref("w".into()).repositories(Vec::new()).build();
         project.role_definitions.insert("owner".into(), RoleDefinition { principal: Some("principal:alice".into()), ..Default::default() });
         home.keyed::<Project>().apply(NAMESPACE, ApplyMeta::named(NAMESPACE), project).await.expect("project");
-        let mut spec = ConvoySpec::builder().workflow_ref("w".into()).project_ref(NAMESPACE.into()).build();
-        spec.dispatching_principal_ref.name = dispatcher.into();
-        let convoy = home.admit("demo", spec, single_agent("coder")).await;
+        let spec = ConvoySpec::builder().workflow_ref("w".into()).project_ref(NAMESPACE.into()).build();
+        let admitted = home.admit("demo", spec, single_agent("coder"));
+        let convoy = flotilla_schema::by::asking(flotilla_schema::By::person(dispatcher), admitted).await;
         let primitives = Arc::clone(home.messages.primitives());
         for session in SESSIONS {
-            let request =
-                AgentSessionRequest { started_by: None, convoy: Ref::new(convoy.as_str(), "home-a"), role: "coder".into(), vessel: None };
+            let request = AgentSessionRequest { convoy: Ref::new(convoy.as_str(), "home-a"), role: "coder".into(), vessel: None };
             primitives.sessions().ensure(session, request, Timestamp(0)).expect("session");
         }
         let receiver = flotilla_resources::crew_role_address(NAMESPACE, &convoy, "work", "coder");
@@ -357,14 +356,14 @@ async fn a_notice_is_the_dispatchers_until_its_convoy_ends() {
     let told: Vec<_> = open.iter().map(|notice| (notice.person.as_str(), notice.names.as_slice())).collect();
     assert_eq!(told, [(OWNER, [lost].as_slice())]);
     let table = InboxView::new(Arc::clone(&crew.primitives), NAMESPACE.to_owned(), Vec::new());
-    let rows = waiting_on(table.as_ref(), PERSON).await.expect("rows");
+    let rows = waiting_on(table.as_ref(), PEOPLE).await.expect("rows");
     assert_eq!(rows.iter().map(|row| row["kind"].as_str()).collect::<Vec<_>>(), [Some("fault")]);
 
     let mut messages = Default::default();
     sweep(&crew.primitives, NAMESPACE, &mut messages).await.expect("sweep");
     assert_eq!(crew.notices().await.0, open, "it waits while the convoy runs");
     let convoy = crew.home.convoy(&crew.convoy).launch;
-    crew.home.convoys.path().abandon(&convoy, "operator", "abandoned").await.expect("abandon");
+    crew.home.convoys.path().abandon(&convoy, "abandoned").await.expect("abandon");
     sweep(&crew.primitives, NAMESPACE, &mut messages).await.expect("sweep");
     assert_eq!(crew.notices().await.0, []);
 }

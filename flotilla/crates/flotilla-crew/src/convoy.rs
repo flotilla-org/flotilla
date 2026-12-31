@@ -32,8 +32,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-/// The principal this controller acts as on the engine.
-const CONVOY_CONTROLLER: &str = "convoy-controller";
 
 #[derive(Clone)]
 pub struct ConvoyReconciler {
@@ -562,7 +560,7 @@ impl ConvoyReconciler {
                 // It reads Failed from a failed work; the launch has not ended yet.
                 let reason = failed_work_reason(convoy);
                 self.tell_vessel_failed(convoy, &reason).await;
-                engine.fail(&convoy.launch, CONVOY_CONTROLLER, &reason).await.map_err(ResourceError::other)?;
+                engine.fail(&convoy.launch, &reason).await.map_err(ResourceError::other)?;
                 return Ok(ConvoyPass::default());
             }
             self.tear_down(engine.as_ref(), convoy).await?;
@@ -639,7 +637,7 @@ impl ConvoyReconciler {
             if convoy.launch.unlinked.contains(&subject) || convoy.produces_any(|held| *held == subject) {
                 continue;
             }
-            if let Err(error) = engine.link(&convoy.launch, &subject, SubjectDiscoverySource::Branch, CONVOY_CONTROLLER).await {
+            if let Err(error) = engine.link(&convoy.launch, &subject, SubjectDiscoverySource::Branch).await {
                 tracing::debug!(convoy = %convoy.name(), ?subject, %error, "the engine did not link a branch's change request");
             }
         }
