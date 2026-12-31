@@ -9,8 +9,8 @@ use std::sync::Arc;
 use flotilla_protocol::{AgentOverride, ConvoyStartIntent};
 use flotilla_resources::{
     dispatch_weights::FLEET_WEIGHTS, CredentialConsumer, CrewSource, CrewSpec, DispatchSurface, DispatchWeights, DispatchWeightsSpec,
-    FamilyNames, FeatureRow, FeatureSource, HarnessWeights, InputMeta, Project, ProjectRepositorySpec, ProjectSpec,
-    Repository, RepositorySpec, ResolvedSetting, Selector, VesselRequirement, Weight, WorkflowTemplate, WorkflowTemplateSpec,
+    FamilyNames, FeatureRow, FeatureSource, HarnessWeights, InputMeta, Project, ProjectRepositorySpec, ProjectSpec, Repository,
+    RepositorySpec, ResolvedSetting, Selector, VesselRequirement, Weight, WorkflowTemplate, WorkflowTemplateSpec,
 };
 
 use crate::convoy_admission::{handler_contract_fixture, register_host_direct_kind_with, HandlerContractFixture, PreparedConvoyAdmission};
