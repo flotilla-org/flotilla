@@ -70,6 +70,11 @@ pub async fn request_lines(daemon: &DaemonEndpoint, method: Method, path: &str, 
 #[cfg(unix)]
 pub async fn post_json(daemon: &DaemonEndpoint, path: &str, body: &Json, what: &str) -> Result<Json, Failed> {
     let mut request = to(Method::POST, path)?;
+    if let Some(agent) = super::connection::running_agent() {
+        let agent = serde_json::to_vec(&agent).map_err(|error| format!("the agent this runs in: {error}"))?;
+        let agent = HeaderValue::from_bytes(&agent).map_err(|error| format!("the agent this runs in: {error}"))?;
+        request.headers_mut().insert(flotilla_protocol::AGENT_HEADER, agent);
+    }
     request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     *request.body_mut() = Some(body.to_string().into());
     Ok(json(&send(daemon, request, what).await?, what)?)

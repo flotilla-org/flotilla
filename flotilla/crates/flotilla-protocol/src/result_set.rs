@@ -24,7 +24,7 @@ use crate::{
     query::FleetHostRow,
     resource_ref::ResourceRef,
     snapshot::RepoKey,
-    IssueRef, IssueSource, IssueState, LifecycleAuthority, PrincipalRef, RepositoryKey,
+    IssueRef, IssueSource, IssueState, LifecycleAuthority, RepositoryKey,
 };
 
 pub type Timestamp = DateTime<Utc>;
@@ -1195,9 +1195,10 @@ pub struct ConvoyRow {
     #[serde(default)]
     pub generation: u64,
     pub workflow_ref: String,
-    /// Human principal that dispatched the convoy, where its record says.
+    /// Who started the convoy: a person, or the session of the agent that did. Nothing where its
+    /// record does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatching_principal_ref: Option<PrincipalRef>,
+    pub made_by: Option<String>,
     /// `None` exactly when the launch is `unreadable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<ConvoyPhase>,

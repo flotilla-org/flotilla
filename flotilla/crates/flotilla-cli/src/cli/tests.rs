@@ -190,6 +190,8 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     let explanation = ConvoyExplanation {
         wanted: None,
         changes: Vec::new(),
+        made_by: None,
+        made_for: None,
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: Vec::new(),
@@ -402,7 +404,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         current_receiver: Some("flotilla/ledger/work/coder".into()),
         receiver_error: None,
         name: "resume".into(),
-        sender: "principal:operator".into(),
+        sender: "person:alice".into(),
         receiver: "flotilla/ledger/work/coder".into(),
         relation: "supervisor".into(),
         phase: "deliverable".into(),
@@ -486,6 +488,8 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     let explanation = ConvoyExplanation {
         wanted: None,
         changes: Vec::new(),
+        made_by: None,
+        made_for: None,
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: vec!["issue flotilla#3397: skipped label `needs:multi-host`: invalid namespaced capability `multi-host`".into()],

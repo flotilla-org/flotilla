@@ -1187,7 +1187,7 @@ mod tests {
     fn operator_turns_supersede_only_held_system_turns(tc: hegel::TestCase) {
         use flotilla_resources::{MessageRelation, MessageSpec};
         use hegel::generators as gs;
-        let senders = ["system:turn-rules", "system:stall-judge", "principal:operator", "flotilla/convoy/work/bosun"];
+        let senders = ["system:turn-rules", "system:stall-judge", "person:operator", "flotilla/convoy/work/bosun"];
         let relations = [MessageRelation::System, MessageRelation::Supervisor, MessageRelation::Peer];
         let draw = |prefix: &str| {
             let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
@@ -1208,7 +1208,7 @@ mod tests {
         let due = draw("due");
         let held = draw("held");
         let successor = due.iter().find(|(_, spec)| {
-            !spec.sender.starts_with("system:") && (spec.relation == MessageRelation::Supervisor || spec.sender.starts_with("principal:"))
+            !spec.sender.starts_with("system:") && (spec.relation == MessageRelation::Supervisor || spec.sender.starts_with("person:"))
         });
         let system: Vec<_> = held.iter().filter(|(_, spec)| spec.sender.starts_with("system:")).map(|(name, _)| name.as_str()).collect();
         match held_turns_superseded(&due, &held) {

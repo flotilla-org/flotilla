@@ -35,7 +35,6 @@ async fn a_message_to_a_crew_is_typed_confirmed_and_received_without_a_timer() {
             "inbox": inbox.to_string(),
             "relation": "supervisor",
             "body": "Carry on.",
-            "principal": "alice",
         },
     });
     let admitted = tokio::time::Instant::now();
@@ -72,7 +71,6 @@ pub(crate) fn operator_message(name: &str, inbox: &str) -> serde_json::Value {
             "inbox": inbox,
             "relation": "supervisor",
             "body": "Carry on.",
-            "principal": "alice",
         },
     })
 }

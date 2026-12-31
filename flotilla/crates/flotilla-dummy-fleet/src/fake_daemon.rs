@@ -96,7 +96,7 @@ impl FakeDaemon {
             display_name,
             session_id: uuid::Uuid::new_v4(),
             connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-            surface: None,
+            agent: None,
             crew_claims: BTreeMap::new(),
         };
         if session.write(hello).await.is_err() {

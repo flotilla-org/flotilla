@@ -20,7 +20,6 @@ use flotilla_schema::{
     CreatedAt, IndexQuery, ReadError,
 };
 use flotilla_state_machines::machines::{
-    agent_session::StartedBy,
     awaiting_reply::AwaitingReplySpec,
     convoy::{AbandonCause, AdmissionBytes, ConvoyLabel, ConvoySpec, ConvoyState, Seat},
     lifecycle::{Ending, LifecycleLabel, LifecycleState},
@@ -288,7 +287,7 @@ fn listed_record(convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<
             open: convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open,
             project: project.as_ref().and_then(|project| project.get(AddressKind::Project)).unwrap_or_default().to_owned(),
             title: convoy.get(ConvoySpec::TITLE)?.map(str::to_owned),
-            started_by: convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?.map(|session| session.as_str().to_owned()),
+            made_by: convoy.made_by()?,
         })
     };
     match read() {

@@ -853,7 +853,7 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     assert_eq!(backings().await.len(), 1, "drydock made the environment before its handle was refused");
 
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &stand_in.convoy).expect("convoy");
-    daemon.convoy_engine_path().abandon(&convoy.launch, "operator", "abandoned").await.expect("abandoned");
+    daemon.convoy_engine_path().abandon(&convoy.launch, "abandoned").await.expect("abandoned");
     let requests = VesselRequests::new(
         Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads(), Default::default())),
         daemon.lifecycle_reads(),

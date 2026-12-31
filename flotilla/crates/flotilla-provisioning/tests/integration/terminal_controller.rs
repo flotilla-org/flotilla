@@ -367,12 +367,7 @@ async fn a_session_waits_untried_while_its_convoy_does_not_read() {
     };
     let mut later = LaterBuild::over(&path, registry());
     let convoy = later.record("convoy", &unread);
-    let started_by = [
-        ("started_by_harness", Cell::Text("claude-code")),
-        ("started_by_thread", Cell::Text("t1")),
-        ("started_by_session", Cell::Text("berth:later/session:s1")),
-    ];
-    later.write("convoy", &convoy, &started_by);
+    later.write("convoy", &convoy, &[("priority", Cell::Int(-1))]);
     drop(later);
 
     let world = World::over(directory, RecordingProvider::default(), true, &host_direct());

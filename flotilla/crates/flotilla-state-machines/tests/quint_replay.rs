@@ -779,7 +779,7 @@ fn delivered() -> convoy::Deliver {
 
 /// The scenario abandons by an operator's decision.
 fn abandon(reason: &str) -> convoy::Abandon {
-    convoy::Abandon { by: Some(by()), cause: convoy::AbandonCause::Operator, reason: reason.into(), authority: owner() }
+    convoy::Abandon { cause: convoy::AbandonCause::Operator, reason: reason.into(), authority: owner() }
 }
 
 fn admit(home: &mut Home<Convoy>, step: &Step, id: i64, tally: &mut Tally) {

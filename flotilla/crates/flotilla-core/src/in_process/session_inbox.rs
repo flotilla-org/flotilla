@@ -101,7 +101,6 @@ impl InProcessDaemon {
             return Err("a session sends itself no message".into());
         }
         let mut intent = Intent::new(sender, session.clone(), relation, send.text.clone());
-        intent.principal = attribution.party.principal();
         if send.expects_reply {
             intent.expectation = IntentExpectation::Reply;
         }

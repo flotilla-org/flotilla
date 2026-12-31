@@ -30,13 +30,13 @@ pub struct RoleDefinition {
     /// An adoptable holder is supplied by the session adoption controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adoptable: Option<bool>,
-    /// A principal-backed role terminates the automated supervision chain.
+    /// A role a person holds terminates the automated supervision chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<Text>,
 }
 
 impl RoleDefinition {
-    /// The person declared to hold the role, as `principal:<name>`.
+    /// The person declared to hold the role, as `person:<name>`.
     pub fn holder(&self) -> Option<Cow<'_, str>> {
         self.principal.as_deref().map(crate::charter_person)
     }
@@ -69,8 +69,8 @@ pub fn validate_role_definitions(roles: &BTreeMap<String, RoleDefinition>) -> Re
         }
         if let Some(principal) = definition.holder() {
             crate::validate_message_address(&principal)?;
-            if !principal.starts_with("principal:") {
-                return Err(ResourceError::invalid("principal-backed role requires a principal address"));
+            if crate::person_name(&principal).is_none() {
+                return Err(ResourceError::invalid("a role's `principal` is a person, `person:<name>`"));
             }
         }
         for value in [&definition.agent, &definition.model, &definition.shape, &definition.workflow, &definition.brief_template]
@@ -389,7 +389,7 @@ mod holder_tests {
         for spelled in ["person:alice", "principal:alice"] {
             let roles = BTreeMap::from([("owner".to_owned(), role(spelled))]);
             validate_role_definitions(&roles).expect("valid");
-            assert_eq!(roles["owner"].holder().as_deref(), Some("principal:alice"));
+            assert_eq!(roles["owner"].holder().as_deref(), Some("person:alice"));
             assert_eq!(serde_json::to_value(&roles["owner"]).expect("encodes")["principal"], spelled);
         }
         for refused in ["person:", "person:a/b", "person:a b", "people:alice", "flotilla/owner"] {

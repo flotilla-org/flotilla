@@ -43,7 +43,7 @@ pub struct Args {
     #[arg(long)]
     pub context: Option<String>,
     /// The person this agent works for, by the name the fleet's designation lists: recorded on the
-    /// agent's session as its claim, and granting nothing (default: unknown)
+    /// agent's session as its claim, and granting nothing (default: the person whose account it runs as)
     #[arg(long = "for", value_name = "PERSON")]
     pub works_for: Option<String>,
 }

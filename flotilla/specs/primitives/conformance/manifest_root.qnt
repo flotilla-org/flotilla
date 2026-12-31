@@ -27,7 +27,7 @@ module manifest_root_conformance {
   pure def events: Set[M::Event] = passes
     .union(Set("", "unreachable").map(error => M::SourceFailed({ error: error })))
     .union(docs.map(d => Set(M::Suspend({ document: d }), M::Unsuspend({ document: d }))).flatten())
-    .union(Set("", "t", "u").map(token => M::RequestResolution({ document: "a", act: M::Sync, token: token, by: "op" })))
+    .union(Set("", "t", "u").map(token => M::RequestResolution({ document: "a", act: M::Sync, token: token })))
     .union(tokens.map(token => outcomes.map(outcome => M::Resolve({ document: "a", token: token, outcome: outcome }))).flatten())
     .union(Set("", "repo").map(binding => M::Rebind({ binding: binding })))
     .union(Set(M::Retire))

@@ -15,7 +15,7 @@ use flotilla_resources::{convoy::engine::seat_address, unreadable::UnreadableRec
 use flotilla_schema::{
     engine::What,
     held_code,
-    read::{EngineRead, RowCells},
+    read::{EngineRead, HeldRecord, RowCells},
     reads::{self, caller, within, ReadShape},
     Cell, ColumnDef, ColumnType, Described, EqCells, KindCode, KindRegistry, Layout, Part, RecordName, TableSet, Value as Stored,
 };
@@ -258,6 +258,8 @@ enum Column {
     /// Column `.1` of the record join `.0` finds.
     Joined(usize, usize, As),
     Computed(&'static [Part]),
+    /// Who made the record.
+    MadeBy,
     /// The address of the subject the row is about.
     Address,
     /// One that cannot be read, and why.
@@ -342,6 +344,7 @@ impl Plan {
         for name in names.iter().skip(2) {
             let column = match stored(source, name) {
                 Some((at, column)) => Column::Stored(at, As::of(column)),
+                None if table == 0 && *name == super::MADE_BY => Column::MadeBy,
                 None => match marked(kinds, set, source, name, &place, &mut joins) {
                     Some(column) => column,
                     None if *name == super::ADDRESS && subject.is_some() => Column::Address,
@@ -1256,6 +1259,10 @@ impl Cells for HeldRow<'_> {
                     Some(root) => how.read(At::Value(*column).cell(root), &self.state.kept.in_place())?,
                     None => Field::Null,
                 }
+            }
+            Column::MadeBy => {
+                let by = self.held.made_by().map_err(|error| error.to_string())?;
+                by.shown().map_or(Field::Null, |by| Field::Text(by.to_owned().into()))
             }
             Column::Computed(parts) => self.computed(parts)?.map_or(Field::Null, |text| Field::Text(text.into())),
             Column::Address => {

@@ -1813,6 +1813,9 @@ impl ReadProjections<'_> {
         let explanation = ConvoyExplanation {
             wanted,
             changes: convoy.launch.changes(),
+            made_by: convoy.launch.made_by.shown().map(str::to_owned),
+            // The session an agent acts in says it: what serves this looks it up.
+            made_for: None,
             warnings,
             degraded_checkouts: selected_vessels
                 .values()

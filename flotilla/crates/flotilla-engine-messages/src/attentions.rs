@@ -250,51 +250,52 @@ impl MessagePrimitives {
         Ok(held.into_iter().filter(|held| held.sender == sender && &held.subject == subject).collect())
     }
 
-    /// `principal`'s role in `project`, on the project's declaration read by its name.
+    /// `person`'s role in `project`, on the project's declaration read by its name.
     pub(crate) async fn person_inbox(
         &self,
         namespace: &str,
         roles: &FleetRoles,
-        principal: &str,
+        person: Option<&str>,
         project: Option<&str>,
     ) -> Result<Address, String> {
         let declared: Option<ResourceObject<Project>> = match project {
             Some(project) => self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?,
             None => None,
         };
-        // The roles the project's own charter declares the principal holds.
+        // The roles the project's own charter declares the person holds.
         let held = declared
             .into_iter()
             .flat_map(|declared| declared.spec.role_definitions)
-            .filter(|(_, definition)| definition.holder().as_deref() == Some(principal))
+            .filter(|(_, definition)| {
+                person.is_some() && definition.holder().as_deref().and_then(flotilla_resources::person_name) == person
+            })
             .map(|(role, _)| role)
             .collect();
-        roles.principal_role(principal, project, held)
+        roles.person_role(person, project, held)
     }
 
     /// The engine's cause and person inbox for a fact, read from the records it names.
     async fn cause(&self, namespace: &str, roles: &FleetRoles, attention: &attentions::Attention) -> Result<(Cause, Address), String> {
         let fact = &attention.fact;
         let Some(name) = fact.convoy() else {
-            // The fact is of many convoys: the principal admission would have stamped hears it.
-            let principal = format!("principal:{}", flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace).name);
+            // The fact is of many convoys: the operator hears it.
             return match fact {
                 // A host's crews are of any project: under the fleet. A host has no record every
                 // home versions alike, so it is read as of when this episode began.
                 Fact::ConversationsUnsaved { host } => {
                     let address = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
                     let host = Read { address, revision: attention.began_at.timestamp_micros().to_string() };
-                    Ok((Cause::ConversationsUnsaved { host }, self.person_inbox(namespace, roles, &principal, None).await?))
+                    Ok((Cause::ConversationsUnsaved { host }, self.person_inbox(namespace, roles, None, None).await?))
                 }
                 _ => unreachable!("every other fact names its convoy"),
             };
         };
         let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
-        let principal = match fact {
-            Fact::Stalled { person: Some(person), .. } => person.clone(),
-            _ => format!("principal:{}", convoy.convoy.launch.dispatcher_name()),
+        let person = match fact {
+            Fact::Stalled { person: Some(person), .. } => flotilla_resources::person_name(person).map(str::to_owned),
+            _ => convoy.convoy.launch.dispatcher(),
         };
-        let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.convoy.launch.project)).await?;
+        let inbox = self.person_inbox(namespace, roles, person.as_deref(), Some(&convoy.convoy.launch.project)).await?;
         let cause = match fact {
             Fact::Hold { .. } => Cause::Hold { convoy: held },
             // What could not be removed is read at the convoy's revision that finished it, as a

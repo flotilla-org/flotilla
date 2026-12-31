@@ -1,4 +1,5 @@
 use crate::crew_ops::MessageAttribution;
+use flotilla_protocol::By;
 use flotilla_resources::ResumeIntent;
 use std::sync::atomic::Ordering;
 
@@ -16,7 +17,7 @@ async fn resume_restores_work_until_credentials_are_staged() {
             &held.launch,
             "continue",
             (None, None),
-            MessageAttribution::operator(None),
+            MessageAttribution::operator(&By::NotKnown),
             ResumeIntent::Reopen,
         )
         .await
@@ -33,7 +34,7 @@ async fn resume_restores_work_until_credentials_are_staged() {
             &held.launch,
             "continue",
             (None, None),
-            MessageAttribution::operator(None),
+            MessageAttribution::operator(&By::NotKnown),
             ResumeIntent::Reopen
         )
         .await

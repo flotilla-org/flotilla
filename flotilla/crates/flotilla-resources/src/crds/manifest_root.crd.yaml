@@ -61,8 +61,6 @@ spec:
                         enum: [sync, adopt]
                       token:
                         type: string
-                      requested_by:
-                        type: string
             status:
               type: object
               x-kubernetes-preserve-unknown-fields: true

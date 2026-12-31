@@ -4,9 +4,7 @@
 //! still sends for one ([`CrewOperations::run_command`]) calls the same operation.
 use std::{collections::HashMap, sync::Arc};
 
-use flotilla_protocol::{
-    CommandAction, CommandCaller, CommandValue, CrewCommandContext, CrewSupervisionAction, PrincipalRef, ReferenceContext,
-};
+use flotilla_protocol::{By, CommandAction, CommandCaller, CommandValue, CrewCommandContext, CrewSupervisionAction, ReferenceContext};
 use flotilla_resources::{
     convoy::engine::{deciding, EngineConvoyPath, VerdictScope},
     convoy_reads::{self, ConvoyRead},
@@ -69,7 +67,7 @@ impl ConvoySubjects {
         }
         flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator")
+            .link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Operator)
             .await
     }
 
@@ -82,17 +80,17 @@ impl ConvoySubjects {
         }
         flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .unlink(&convoy.launch, &subject, "operator")
+            .unlink(&convoy.launch, &subject)
             .await
     }
 
-    /// Renames convoy `convoy_name` in place, on behalf of `principal` (#4959): an empty `title`
+    /// Renames convoy `convoy_name` in place (#4959): an empty `title`
     /// removes its title. Renaming to the title it has changes nothing.
-    pub async fn rename(&self, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
+    pub async fn rename(&self, convoy_name: &str, title: &str) -> Result<(), String> {
         let convoy = convoy_reads::held(self.reads.as_ref(), convoy_name)?;
         flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .rename(&convoy.launch, title, principal)
+            .rename(&convoy.launch, title)
             .await
     }
 }
@@ -137,9 +135,9 @@ pub struct Ruling {
     pub actor_crew_id: Option<String>,
 }
 
-/// Whom an operation `caller` asks for is recorded as.
-fn principal(caller: Option<&CommandCaller>) -> Option<PrincipalRef> {
-    caller.map(CommandCaller::recorded)
+/// Who asks for an operation, or nobody where it has no caller.
+fn by(caller: Option<&CommandCaller>) -> By {
+    caller.map(|caller| caller.by.clone()).unwrap_or_default()
 }
 
 impl CrewOperations {
@@ -169,14 +167,14 @@ impl CrewOperations {
     pub async fn resume(&self, resume: Resume, caller: Option<&CommandCaller>) -> Result<CommandValue, String> {
         let Resume { namespace, convoy, prompt, vessel, role, reopen, invocation } = resume;
         let (intent, mutation) = if reopen { (ResumeIntent::Reopen, "reopened") } else { (ResumeIntent::Reminder, "convoy_resume") };
-        // A crew sends as its own seat (#4967); anyone else as the principal dispatching.
+        // A crew sends as its own seat (#4967); anyone else as the operator they are.
         let sender = match caller.and_then(|caller| caller.crew.as_ref()) {
             Some(crew) => {
                 let own = convoy_reads::get(self.reads.as_ref(), &crew.convoy)?;
                 let own = own.ok_or_else(|| format!("the sending crew's convoy `{}` is not read here", crew.convoy))?;
                 MessageAttribution::seat(&own.launch.project, &crew.convoy, &crew.role)
             }
-            None => MessageAttribution::operator(principal(caller).as_ref()),
+            None => MessageAttribution::operator(&by(caller)),
         };
         let (namespace, record) = self.record(namespace.as_deref(), &convoy).await?;
         let sent = Box::pin(self.crew.convoy_resume_with_sender_internal(
@@ -217,7 +215,7 @@ impl CrewOperations {
         caller: Option<&CommandCaller>,
     ) -> Result<CommandValue, String> {
         let routing = Box::pin(self.crew.resolve_crew_routing_context(context)).await.ok();
-        let value = self.crew.complete(context, message, disposition, principal(caller)).await?;
+        let value = self.crew.complete(context, message, disposition, caller.is_some()).await?;
         if let Some(resolved) = routing {
             let namespace = resolved.command_context.namespace.as_deref().unwrap_or("flotilla");
             self.crew.record_lifecycle_mutation(namespace, &resolved.convoy, "crew_complete", caller);
@@ -234,13 +232,12 @@ impl CrewOperations {
         caller: Option<&CommandCaller>,
     ) -> Result<(), String> {
         let operator = caller.filter(|caller| caller.crew.is_none() && context.crew_id.is_none());
-        self.crew.fail(context, message, force, principal(operator).as_ref()).await
+        self.crew.fail(context, message, force, operator.is_some()).await
     }
 
     /// Rules on a stalled crew member; an escalation with no one above it answers so.
     pub async fn resolve_stall(&self, ruling: &Ruling, caller: Option<&CommandCaller>) -> Result<CommandValue, String> {
         let (namespace, record) = self.record(ruling.namespace.as_deref(), &ruling.convoy).await?;
-        let principal = principal(caller);
         let request = CrewSupervisionRequest::builder()
             .namespace(&namespace)
             .convoy_name(&record)
@@ -249,7 +246,7 @@ impl CrewOperations {
             .operation(ruling.operation)
             .message(&ruling.message)
             .maybe_actor_crew_id(ruling.actor_crew_id.as_deref())
-            .maybe_principal(principal.as_ref())
+            .maybe_operator(caller.map(|caller| &caller.by))
             .build();
         let value = self.crew.supervise(request, &self.catalog).await?;
         if !matches!(value, CommandValue::CrewEscalationRefused { .. }) {
@@ -260,15 +257,14 @@ impl CrewOperations {
 
     /// Renames a convoy in place (#4959). Renaming to the title it has answers as a rename that
     /// changed it does.
-    pub async fn rename(&self, namespace: Option<&str>, convoy: &str, title: &str, caller: Option<&CommandCaller>) -> Result<(), String> {
+    pub async fn rename(&self, namespace: Option<&str>, convoy: &str, title: &str) -> Result<(), String> {
         let (_, record) = self.record(namespace, convoy).await?;
-        let principal = caller.map_or_else(|| "operator".to_owned(), ToString::to_string);
-        self.subjects.rename(&record, title, &principal).await
+        self.subjects.rename(&record, title).await
     }
 
     pub async fn abandon(&self, namespace: Option<&str>, convoy: &str, reason: &str, caller: Option<&CommandCaller>) -> Result<(), String> {
         let (namespace, record) = self.record(namespace, convoy).await?;
-        self.crew.abandon(&record, reason, principal(caller).as_ref()).await?;
+        self.crew.abandon(&record, reason).await?;
         self.crew.record_lifecycle_mutation(&namespace, &record, "convoy_abandon", caller);
         Ok(())
     }
@@ -293,7 +289,7 @@ impl CrewOperations {
 
     /// Forcing work complete is an operator's attributed verdict on its crews' open promises
     /// (#3574 decision 8): the work completes as its promises do.
-    async fn force_work(&self, convoy: &str, work: &str, message: Option<&str>, caller: Option<&CommandCaller>) -> Result<(), String> {
+    async fn force_work(&self, convoy: &str, work: &str, message: Option<&str>) -> Result<(), String> {
         let (_, record) = self.record(None, convoy).await?;
         let current = convoy_reads::held(self.reads.as_ref(), &record)?;
         match current.work.get(work) {
@@ -304,13 +300,12 @@ impl CrewOperations {
             Some(_) => {}
         }
         let engine = deciding(&self.crew.convoy_engine, &current).ok_or_else(|| format!("convoy `{convoy}` is not held at this home"))?;
-        let principal = principal(caller).map_or_else(|| "unattributed".to_owned(), |principal| principal.name);
         let scope = VerdictScope { vessel: work.to_owned(), role: None };
-        engine.keep_by_verdict(&current.launch, &scope, &principal, message.unwrap_or("operator forced work completion")).await.map(drop)
+        engine.keep_by_verdict(&current.launch, &scope, message.unwrap_or("operator forced work completion")).await.map(drop)
     }
 
     /// An operator settles one promise (#3587 layer 6): the engine's
-    /// attributed `Keep` or `Retract`. It needs an operator principal and a
+    /// attributed `Keep` or `Retract`. It needs a caller and a
     /// convoy the engine holds.
     pub async fn settle_promise(
         &self,
@@ -320,7 +315,9 @@ impl CrewOperations {
         reason: &str,
         caller: Option<&CommandCaller>,
     ) -> Result<(), String> {
-        let principal = principal(caller).ok_or("settling a promise requires an operator principal")?;
+        if caller.is_none() {
+            return Err("settling a promise requires an operator".to_string());
+        }
         if reason.trim().is_empty() {
             return Err("settling a promise requires a non-empty reason".to_string());
         }
@@ -328,7 +325,7 @@ impl CrewOperations {
         let current = convoy_reads::held(self.reads.as_ref(), &record)?;
         let engine =
             deciding(&self.crew.convoy_engine, &current).ok_or_else(|| format!("convoy `{convoy}` is not decided by the engine here"))?;
-        engine.verdict(&current.launch, promise, keep, &principal.name, reason).await
+        engine.verdict(&current.launch, promise, keep, reason).await
     }
 
     /// The address book of the crew member `context` names, as text and as data.
@@ -393,14 +390,14 @@ impl CrewOperations {
                 let (namespace, record) = self.record(namespace.as_deref(), name).await?;
                 self.subjects.unlink(&namespace, &record, reference).await?;
             }
-            A::ConvoyRename { namespace, name, title } => self.rename(namespace.as_deref(), name, title, caller).await?,
+            A::ConvoyRename { namespace, name, title } => self.rename(namespace.as_deref(), name, title).await?,
             A::ConvoyAbandon { namespace, name, reason } => {
                 self.abandon(namespace.as_deref(), name, reason, caller).await?;
                 return Ok(CommandValue::ConvoyAbandoned { name: name.clone() });
             }
             A::ConvoyEnd { namespace, name, reason } => self.end(namespace.as_deref(), name, reason.as_deref(), caller).await?,
             A::ConvoyWorkForceComplete { convoy, work, message } => {
-                self.force_work(convoy, work, message.as_deref(), caller).await?;
+                self.force_work(convoy, work, message.as_deref()).await?;
             }
             A::ConvoyPromiseVerdict { convoy, promise, keep, reason } => {
                 self.settle_promise(convoy, promise, *keep, reason, caller).await?;
@@ -425,6 +422,5 @@ fn convoy_ender(
             return ConvoyEnder::Crew { vessel: crew.vessel.clone(), role: crew.role.clone() };
         }
     }
-    let principal = caller.map_or_else(|| "operator".to_owned(), |caller| caller.recorded().name);
-    ConvoyEnder::Operator { principal }
+    ConvoyEnder::Operator
 }

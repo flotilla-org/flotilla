@@ -14,12 +14,12 @@ use std::{
 use flotilla_schema::{
     engine::{snapshot::PartSink, DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
     read::{EngineRead, HeldRecord, RowCells},
-    ChangeHeader, CreatedAt, EqCells, Hash, Identity, KindCode, KindRegistry, ReadError, RecordName, Rows,
+    By, ChangeHeader, CreatedAt, EqCells, Hash, Identity, KindCode, KindRegistry, ReadError, RecordName, Rows,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{
-    codec::{part_refused, row_documents, Codec, Extras, Held},
+    codec::{part_refused, row_documents, Asked, Codec, Extras, Held},
     flat::{CodeColumns, Flat},
 };
 use crate::{
@@ -40,7 +40,6 @@ const STATE_DDL: &str = "CREATE TABLE IF NOT EXISTS engine_state (
 const STATE_GET: &str = "SELECT position, extras FROM engine_state WHERE log = ?1";
 const STATE_PUT: &str = "INSERT INTO engine_state (log, position, extras) VALUES (?1, ?2, ?3) \
      ON CONFLICT (log) DO UPDATE SET position = excluded.position, extras = excluded.extras";
-const STATE_POSITION: &str = "UPDATE engine_state SET position = ?2 WHERE log = ?1";
 const STATE_LOGS: &str = "SELECT log FROM engine_state ORDER BY log";
 
 /// The engine's state in today's kind tables.
@@ -118,6 +117,12 @@ impl HeldRecord for SqliteHeld<'_, '_> {
         self.reading.read.borrow_mut().created(self.id).map_err(ReadError::storage)
     }
 
+    fn made_by(&self) -> Result<By, ReadError> {
+        let read = self.reading.read.borrow();
+        let state = read_state(read.transaction(), &self.identity.home).map_err(ReadError::storage)?;
+        Ok(state.map(|(_, extras)| extras.asked_of(self.identity.kind, &self.identity.name).made).unwrap_or_default())
+    }
+
     fn version(&self) -> Result<u64, ReadError> {
         Ok(self.version)
     }
@@ -131,7 +136,7 @@ impl HeldRecord for SqliteHeld<'_, '_> {
                 let mut rows = Rows::with_tables(self.tables.len());
                 rows.tables[table] = self.reading.read.borrow_mut().table_rows(kind, self.id, table).map_err(ReadError::storage)?;
                 let none = CodeColumns::default();
-                let flat = Flat::pack(None, &rows, self.reading.plans.code_columns(kind).unwrap_or(&none));
+                let flat = Flat::pack(None, &By::Nobody, &rows, self.reading.plans.code_columns(kind).unwrap_or(&none));
                 held.get_or_init(|| flat)
             }
         };
@@ -263,10 +268,12 @@ impl SqliteState {
     fn held(read: &mut Read<'_>, kind: KindCode, id: crate::ResourceId, extras: &Extras) -> Result<Option<Held>, StoreError> {
         let Some(snapshot) = read.load_snapshot(id)? else { return Ok(None) };
         let created = read.created(id)?;
-        let why = read.last_change(id)?.as_ref().map(Why::from);
+        let Asked { made: made_by, last } = extras.asked_of(kind, &snapshot.name);
+        let why = read.last_change(id)?.as_ref().map(|change| Why { by: last, ..Why::from(change) });
         let mut rows = snapshot.rows;
         rows.objects.clear();
-        let record = StateRecord { kind, name: snapshot.name.clone(), position: snapshot.version, created, why, rows, unread: false };
+        let record =
+            StateRecord { kind, name: snapshot.name.clone(), position: snapshot.version, created, made_by, why, rows, unread: false };
         Ok(Some(Held { record, marked: snapshot.unread, extras: extras.of(kind, &snapshot.name) }))
     }
 
@@ -299,11 +306,13 @@ impl SqliteState {
     }
 
     fn apply_in(write: &mut Write<'_>, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StoreError> {
+        // The tables hold no asker: the extras keep it, and a change is compared as they hold it.
+        let mut record = |change: &ChangeHeader| write.record_change(&ChangeHeader { by: By::Nobody, ..change.clone() });
         match entry {
-            Entry::Change(change) => write.record_change(change),
+            Entry::Change(change) => record(change),
             Entry::Event(event) => {
                 if let Some(change) = change {
-                    write.record_change(change)?;
+                    record(change)?;
                 }
                 write.apply(event).map(|_| ())
             }
@@ -336,15 +345,16 @@ impl EngineState for SqliteState {
             return Err(refuse(format!("the state already holds the log through {held}")));
         }
         SqliteState::apply_in(&mut write, entry, change).map_err(|error| refuse(error.to_string()))?;
-        match current {
-            Some(_) => write.transaction().prepare_cached(STATE_POSITION).map_err(storage)?.execute(params![log, position_sql(position)?]),
-            None => write.transaction().prepare_cached(STATE_PUT).map_err(storage)?.execute(params![
-                log,
-                position_sql(position)?,
-                None::<Vec<u8>>
-            ]),
+        let mut extras = current.map(|(_, extras)| extras).unwrap_or_default();
+        if let (Entry::Event(event), Some(change)) = (entry, change) {
+            extras.ask(event, change);
         }
-        .map_err(storage)?;
+        write
+            .transaction()
+            .prepare_cached(STATE_PUT)
+            .map_err(storage)?
+            .execute(params![log, position_sql(position)?, encode_extras(&extras)?])
+            .map_err(storage)?;
         let written = match entry {
             Entry::Event(event) => {
                 let record = event.identity();
@@ -459,12 +469,15 @@ impl EngineState for SqliteState {
                     hashes
                 };
                 rows.objects = hashes.into_iter().filter_map(|hash| held_documents.get(&hash).map(|bytes| (hash, bytes.clone()))).collect();
+                let last = held.record.why.as_ref().map(|why| why.by.clone()).unwrap_or_default();
+                extras.set_asked(kind, &name, Asked { made: held.record.made_by, last });
                 let cause = held.record.why.map(|why| ChangeHeader {
                     home: log.to_owned(),
                     seq: held.record.position,
                     writer: why.writer,
                     at: why.at,
                     items: why.items,
+                    by: By::Nobody,
                 });
                 let snapshot = Snapshot {
                     kind,
@@ -474,6 +487,7 @@ impl EngineState for SqliteState {
                     rows,
                     cause,
                     created_at: held.record.created,
+                    made_by: By::Nobody,
                     entries: Vec::new(),
                     receipts: Vec::new(),
                     unread: held.marked,

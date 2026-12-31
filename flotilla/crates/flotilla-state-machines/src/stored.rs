@@ -51,7 +51,17 @@ pub fn kinds() -> Result<KindRegistry, RegistryError> {
     registry.register::<Resource<Person>>()?;
     registry.register::<Resource<Service>>()?;
     registry.register::<Resource<Promise>>()?;
+    retire_started_by(&mut registry);
     Ok(registry)
+}
+
+/// Shim `retire-started-by`: an older store still holds the columns that said which session started
+/// a convoy or a session, which its record's maker says now; opening rebuilds each table without
+/// them. Retires when no store holds them.
+pub fn retire_started_by(registry: &mut KindRegistry) {
+    const COLUMNS: &[&str] = &["started_by_harness", "started_by_thread", "started_by_call", "started_by_session"];
+    registry.retire_columns(Resource::<Convoy>::CODE, "convoy", COLUMNS);
+    registry.retire_columns(Resource::<AgentSession>::CODE, "agent_session", COLUMNS);
 }
 
 /// The tables of a kind stored through a holder: the spec's row, then its state as the field

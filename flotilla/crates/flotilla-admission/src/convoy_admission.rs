@@ -33,7 +33,7 @@ use flotilla_protocol::NodeId;
 use flotilla_protocol::{
     AgentOverride, CanonicalHostId, CommandValue, ConvoyNaming, ConvoyStartIntent, EnvironmentId, FulfilmentAllocation,
     FulfilmentAllocationCandidate, LifecycleReading, PlacementDecision, PlacementRefusal, PlacementTargetHost, PlacementViableCandidate,
-    PrincipalRef, SourceKind, ViewAddress,
+    SourceKind, ViewAddress,
 };
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
 use flotilla_resources::account_access::PendingBinding;
@@ -139,7 +139,6 @@ pub struct ConvoyCreateAdmission<'a> {
     adopted_checkout_refs: BTreeMap<RepositoryKey, String>,
     /// The checkout the convoy adopts, recorded on it for its vessel to request (#3108).
     adopted_checkout: Option<flotilla_resources::ObservedCheckoutSpec>,
-    dispatching_principal_ref: Option<PrincipalRef>,
     /// Per-vessel composed-image pins when vessels resolve to different images.
     #[builder(default)]
     vessel_placements: BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>,
@@ -703,9 +702,8 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
     ) -> Result<PreparedConvoyAdmission, String> {
-        self.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await
+        self.prepare_convoy_admission_with_preferences(namespace, intent, None).await
     }
 
     /// The harness adapters the project's default workflow's agent roles
@@ -792,11 +790,10 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
         repositories: Option<&[RepositoryKey]>,
     ) -> Result<PreparedConvoyAdmission, String> {
         let reads = AdmissionReadContext::load(self, namespace, intent, repositories, false).await?;
-        reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, repositories).await
+        reads.prepare_convoy_admission_with_preferences(namespace, intent, repositories).await
     }
 
     /// What a start of `intent` would use now, where each value comes from, and what it would
@@ -807,7 +804,6 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
     ) -> flotilla_protocol::ConvoyPreview {
         let projects = flotilla_store::read_definition_catalog(&*self.kinds.projects, namespace).await.unwrap_or_default();
         let mut project_source = SourceKind::Request;
@@ -820,24 +816,24 @@ impl ConvoyAdmission {
             }
         }
         let intent = &named;
-        let (log, notes, prepared) = self.resolve_preview(namespace, intent, dispatching_principal_ref, None).await;
+        let (log, notes, prepared) = self.resolve_preview(namespace, intent, None).await;
         let mut accounts = None;
         let mut open = Vec::new();
         match &prepared {
             Ok(admission) => {
                 accounts = Some(self.preview_accounts(namespace, intent, admission).await);
-                open = self.judge_open_harnesses(namespace, intent, dispatching_principal_ref, &log, admission).await;
+                open = self.judge_open_harnesses(namespace, intent, &log, admission).await;
             }
             // Resolved without its account pins, a start they refuse still shows the accounts there are.
             Err(_) if !intent.account_pins.is_empty() => {
                 let unpinned = ConvoyStartIntent { account_pins: Vec::new(), ..intent.clone() };
-                if let (_, _, Ok(admission)) = self.resolve_preview(namespace, &unpinned, dispatching_principal_ref, None).await {
+                if let (_, _, Ok(admission)) = self.resolve_preview(namespace, &unpinned, None).await {
                     accounts = Some(self.preview_accounts(namespace, intent, &admission).await);
                 }
             }
             Err(_) => {}
         }
-        let clashes = self.judge_machine_choices(namespace, intent, dispatching_principal_ref, &log).await;
+        let clashes = self.judge_machine_choices(namespace, intent, &log).await;
         crate::preview::document(crate::preview::Resolved {
             intent,
             project_source,
@@ -860,7 +856,6 @@ impl ConvoyAdmission {
         &'a self,
         namespace: &'a str,
         intent: &'a ConvoyStartIntent,
-        dispatching_principal_ref: &'a PrincipalRef,
         supposed: Option<(&'a str, &'a str)>,
     ) -> futures::future::BoxFuture<'a, (PreviewLog, Vec<String>, Result<PreparedConvoyAdmission, String>)> {
         // Boxed: a preview resolves its start several times over, and each is a deep future.
@@ -875,7 +870,7 @@ impl ConvoyAdmission {
                     log.suppose(role, harness);
                 }
             });
-            let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await;
+            let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, None).await;
             let notes = reads.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let log = reads.preview.expect("a preview's resolution keeps its log");
             (log.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()), notes, prepared)
@@ -885,13 +880,7 @@ impl ConvoyAdmission {
     /// Which machines and agents do not go together, among what the request chose: each machine
     /// the chosen agents rule out, and each harness the chosen machine rules out, told by the same
     /// resolution made without the choice, or with the other one.
-    async fn judge_machine_choices(
-        &self,
-        namespace: &str,
-        intent: &ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
-        log: &PreviewLog,
-    ) -> MachineClashes {
+    async fn judge_machine_choices(&self, namespace: &str, intent: &ConvoyStartIntent, log: &PreviewLog) -> MachineClashes {
         let mut clashes = MachineClashes::default();
         let unplaced = ConvoyStartIntent { placement_policy: None, escalation_reason: None, ..intent.clone() };
         let machines = log.all_machines();
@@ -922,7 +911,7 @@ impl ConvoyAdmission {
                 }
             }
             without.agent_overrides.retain(|choice| choice.model.is_some());
-            let (freed_log, _, _) = self.resolve_preview(namespace, &without, dispatching_principal_ref, None).await;
+            let (freed_log, _, _) = self.resolve_preview(namespace, &without, None).await;
             let freed_machines = freed_log.all_machines();
             for (kind, reason) in &refused {
                 if freed_machines.get(*kind).is_some_and(|machine| machine.refused.is_none()) && !clashes.machines.contains_key(*kind) {
@@ -946,7 +935,7 @@ impl ConvoyAdmission {
                         shape: None,
                     }),
                 }
-                let (with_log, _, _) = self.resolve_preview(namespace, &with, dispatching_principal_ref, None).await;
+                let (with_log, _, _) = self.resolve_preview(namespace, &with, None).await;
                 if let Some(reason) = with_log.all_machines().remove(pinned).and_then(|machine| machine.refused) {
                     clashes.harnesses.insert((capability, harness), reason);
                 }
@@ -961,7 +950,6 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
         log: &crate::preview::PreviewLog,
         admission: &PreparedConvoyAdmission,
     ) -> Vec<crate::preview::OpenHarness> {
@@ -975,7 +963,7 @@ impl ConvoyAdmission {
         let mut open = log.open_harnesses(&admission.workflow);
         for harness in &mut open {
             let supposed = Some((&*harness.role, &*harness.harness));
-            let (_, _, other) = self.resolve_preview(namespace, intent, dispatching_principal_ref, supposed).await;
+            let (_, _, other) = self.resolve_preview(namespace, intent, supposed).await;
             harness.outcome = other.map(|other| Some(placed(&other)).filter(|other| *other != placed(admission)).flatten());
         }
         open
@@ -985,7 +973,6 @@ impl ConvoyAdmission {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
     ) -> Result<(String, String, Option<ConvoyNaming>, Vec<String>), String> {
         // A start keyed by an invocation reserves under a name the invocation fixes, and a repeat
         // answers with the launch the first admitted, admitting nothing (#4968).
@@ -1002,7 +989,7 @@ impl ConvoyAdmission {
                 return Ok((existing.name, address, None, Vec::new()));
             }
         }
-        let mut admission = self.prepare_convoy_admission(namespace, intent, dispatching_principal_ref).await?;
+        let mut admission = self.prepare_convoy_admission(namespace, intent).await?;
         let launch_of = keyed.as_ref().map_or_else(convoy_record_name, |(_, launch_of)| launch_of.clone());
         admission.name = self.reserve_launch(&launch_of).await?;
         let bindings = self
@@ -1569,7 +1556,6 @@ impl ConvoyAdmission {
             project_ref,
             adopted_checkout_refs,
             adopted_checkout,
-            dispatching_principal_ref,
             vessel_placements,
             image_builds,
         } = request;
@@ -1586,13 +1572,11 @@ impl ConvoyAdmission {
             Err(message) => return CommandValue::Error { message },
         };
         let spec = ConvoySpec {
-            started_by: None,
             title: None,
             continuation: None,
             workflow_ref: workflow_ref.to_string(),
             role: role.to_string(),
             generation: 0,
-            dispatching_principal_ref: dispatching_principal_ref.unwrap_or_else(|| PrincipalRef::implicit_for_namespace(namespace)),
             inputs,
             placement_policy: placement.selected.as_ref().map(|placement| placement.metadata.name.clone()),
             repositories,
@@ -3785,7 +3769,6 @@ impl AdmissionReadContext<'_> {
         &self,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
         repositories: Option<&[RepositoryKey]>,
     ) -> Result<PreparedConvoyAdmission, String> {
         let project_ref = required_admission_value(&intent.project_ref, "project")?;
@@ -4062,12 +4045,10 @@ impl AdmissionReadContext<'_> {
         let mut spec = ConvoySpec {
             title: (intent.title.clone().filter(|title| !title.trim().is_empty()))
                 .or_else(|| crate::convoy_title::default_title(&issues, intent.instruction.as_deref())),
-            started_by: intent.started_by.clone(),
             continuation,
             workflow_ref,
             role,
             generation: 0,
-            dispatching_principal_ref: dispatching_principal_ref.clone(),
             inputs,
             placement_policy,
             repositories: repositories_snapshot,
@@ -4100,7 +4081,6 @@ impl AdmissionReadContext<'_> {
 pub struct ConvoyStartTask {
     pub command_id: u64,
     pub intent: flotilla_protocol::ConvoyStartIntent,
-    pub dispatching_principal_ref: PrincipalRef,
 }
 
 #[derive(bon::Builder)]
@@ -6580,18 +6560,14 @@ mod tests {
             .name("public-work".into())
             .branch("public-work".into())
             .build();
-        let result = fixture.owner.prepare_convoy_admission("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await;
+        let result = fixture.owner.prepare_convoy_admission("flotilla", &intent).await;
         let error = result.err().expect("missing controller credential must refuse admission");
         assert!(error.contains("GitHub observation credential"), "{error}");
         assert!(error.contains("https://github.com"), "{error}");
         assert!(!error.contains("secret diagnostic"), "subprocess diagnostics must not leak");
         assert!(fixture.engine.convoys.listed().is_empty());
         tokio::time::advance(std::time::Duration::from_secs(31)).await;
-        assert!(fixture
-            .owner
-            .prepare_convoy_admission("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla"))
-            .await
-            .is_ok());
+        assert!(fixture.owner.prepare_convoy_admission("flotilla", &intent).await.is_ok());
         assert!(fixture.owner.discovery.observation_credentials.failures().is_empty());
     }
 
@@ -6674,12 +6650,7 @@ mod tests {
                 .branch("bounded".into())
                 .build();
             let listings = fixture.engine.convoys.convoy_listings();
-            let (prepared, reads, decoded) = engine_reads(fixture.owner.prepare_convoy_admission(
-                "flotilla",
-                &intent,
-                &PrincipalRef::implicit_for_namespace("flotilla"),
-            ))
-            .await;
+            let (prepared, reads, decoded) = engine_reads(fixture.owner.prepare_convoy_admission("flotilla", &intent)).await;
             let prepared = prepared.expect("prepare");
             assert_eq!(prepared.workflow.vessels.len(), 2);
             for (kind, count) in &reads {
@@ -7513,14 +7484,7 @@ impl ConvoyAdmission {
             .agent_overrides(configuration.agent_overrides.clone())
             .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
             .build();
-        let mut admission = self
-            .prepare_convoy_admission_with_preferences(
-                namespace,
-                &intent,
-                &PrincipalRef::implicit_for_namespace(namespace),
-                Some(&configuration.repositories),
-            )
-            .await?;
+        let mut admission = self.prepare_convoy_admission_with_preferences(namespace, &intent, Some(&configuration.repositories)).await?;
         match admission.workflow.exit {
             Some(flotilla_resources::ExitDeclaration::Table(_)) => {
                 return Err(format!(

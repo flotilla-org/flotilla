@@ -14,7 +14,7 @@ use flotilla_resources::account_access::{AccessName, AccountProvisionSpec, Bindi
 use flotilla_resources::attentions::{OpenAttention, Sender, Subject};
 use flotilla_resources::dispatch_weights::FLEET_WEIGHTS;
 use flotilla_resources::terminal_records::{TerminalRecords, TerminalRenewal};
-use flotilla_resources::{AtLimit, DispatchWeights, DispatchWeightsSpec, InputMeta, PrincipalRef};
+use flotilla_resources::{AtLimit, DispatchWeights, DispatchWeightsSpec, InputMeta};
 use flotilla_schema::{Ref, Timestamp};
 use flotilla_state_machines::machines::agent_session::{Activity, AgentSessionRequest, ObservedStop};
 
@@ -48,7 +48,7 @@ pub(crate) async fn project(weights: DispatchWeightsSpec) -> HandlerContractFixt
 pub(crate) async fn start(fixture: &HandlerContractFixture, seed: u64, name: &str) -> Result<String, String> {
     fixture.owner.set_account_random(Arc::new(SeededRandom::new(seed)));
     let intent = ConvoyStartIntent::builder().project_ref("project".into()).name(name.into()).branch(name.into()).build();
-    let (launch, ..) = fixture.owner.admit_convoy_start("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await?;
+    let (launch, ..) = fixture.owner.admit_convoy_start("flotilla", &intent).await?;
     Ok(launch)
 }
 
@@ -93,7 +93,7 @@ async fn stop_at_limit(fixture: &HandlerContractFixture, launch: &str, session: 
     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     let sessions = fixture.engine.messages.primitives().sessions();
     let home = fixture.engine.engine.home();
-    let request = AgentSessionRequest { started_by: None, convoy: Ref::new(launch, home), role: "coder".into(), vessel: None };
+    let request = AgentSessionRequest { convoy: Ref::new(launch, home), role: "coder".into(), vessel: None };
     sessions.ensure(session, request, now(fixture)).expect("session");
     let resets_at = Timestamp::from_datetime(&"2031-01-05T18:00:00Z".parse().expect("time"));
     let stop = ObservedStop { notice: NOTICE.into(), resets_at: Some(resets_at) };
@@ -140,7 +140,7 @@ pub(crate) async fn limit_elsewhere(fixture: &HandlerContractFixture, credential
 }
 
 // Behaviour (#5046, `ask`, the default): the pass that records the limit tells a person once, in
-// the convoy's dispatching principal's inbox, from the fleet's capabilities role about the seat:
+// the inbox of whoever started the convoy, from the fleet's capabilities role about the seat:
 // the harness's notice, the account's reset, the other accounts usable now, and the one command
 // that moves it; and no account email. The binding stays as it was. The notice repeated, and the
 // pass run again, tell no more. Taking the action rebinds the crew to a usable account and
@@ -270,8 +270,7 @@ async fn under_move_a_pinned_crew_at_its_limit_asks() {
         .branch("pinned".into())
         .account_pins(vec![("coder".into(), "claude-b".to_owned())])
         .build();
-    let (launch, ..) =
-        fixture.owner.admit_convoy_start("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await.expect("started");
+    let (launch, ..) = fixture.owner.admit_convoy_start("flotilla", &intent).await.expect("started");
     let bound = open_binding(&fixture, &launch).await;
     assert_eq!(bound.spec.credential.0.as_ref(), "claude-b");
     let session = run_harness(&fixture, &launch).await;

@@ -35,7 +35,7 @@ The name of a communication recipient or sender, independent of which
 **AgentSession** currently fills it. Until the #3108 cut-over (see the ADR 0064
 note below, which supersedes these forms), the role forms are `project/role` (a
 Project role, such as `andamento/governor`) and `project/convoy/vessel/role`
-(one crew role in one vessel). The other address forms are `principal:<name>`,
+(one crew role in one vessel). The other address forms are `person:<name>`,
 `system:<subsystem>` and `topic:<project>/<name>` (ADR 0055). The fleet is an
 ordinary Project, so a fleet role is `<fleet project>/role`. A convoy-relative
 address is qualified when the Message is created; the AgentSession named by the
@@ -59,7 +59,7 @@ replacing a vessel never changes an address, and new kinds never change
 existing addresses. Every role is declared with a one-line purpose; a Message
 to an undeclared role is refused at send time with the reason. A role is a
 declared destination that can be bound to any handler. A person's own
-inbox is a declared role, replacing `principal:<name>`. Role names may be
+inbox is a declared role, not an address of the person. Role names may be
 dynamic, such as `coder-pr45`, with the role type as an attribute of the
 **Inbox**. A Message's sender is a declared role too: a person sends as their
 declared role, and each `system:<subsystem>` producer becomes a declared fleet

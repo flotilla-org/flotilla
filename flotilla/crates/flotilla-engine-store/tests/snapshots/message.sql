@@ -134,10 +134,6 @@ CREATE TABLE "agent_session" (
   "convoy" INTEGER REFERENCES "resource_identity" ("id"),
   "vessel" INTEGER REFERENCES "resource_identity" ("id"),
   "role" INTEGER REFERENCES "strings" ("id"),
-  "started_by_harness" INTEGER REFERENCES "strings" ("id"),
-  "started_by_thread" TEXT,
-  "started_by_call" TEXT,
-  "started_by_session" INTEGER REFERENCES "strings" ("id"),
   "on_behalf_of" INTEGER REFERENCES "strings" ("id"),
   "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
@@ -150,13 +146,6 @@ CREATE TABLE "agent_session" (
   "harness" TEXT,
   "thread_id" TEXT,
   "reason" TEXT,
-  CHECK (CASE WHEN "started_by_harness" IS NOT NULL
-      THEN "started_by_thread" IS NOT NULL
-      AND "started_by_session" IS NOT NULL
-      ELSE "started_by_thread" IS NULL
-      AND "started_by_call" IS NULL
-      AND "started_by_session" IS NULL
-      END),
   CHECK (CASE WHEN "state" = 'li'
       THEN "channel" IS NOT NULL
       AND "reason" IS NULL
@@ -200,10 +189,6 @@ CREATE VIEW "agent_session_view" AS SELECT
   "agent_session"."convoy",
   "agent_session"."vessel",
   (SELECT "s" FROM "strings" WHERE "id" = "agent_session"."role") AS "role",
-  (SELECT "s" FROM "strings" WHERE "id" = "agent_session"."started_by_harness") AS "started_by_harness",
-  "agent_session"."started_by_thread",
-  "agent_session"."started_by_call",
-  (SELECT "s" FROM "strings" WHERE "id" = "agent_session"."started_by_session") AS "started_by_session",
   (SELECT "s" FROM "strings" WHERE "id" = "agent_session"."on_behalf_of") AS "on_behalf_of",
   (SELECT "name" FROM "codes" WHERE "kind" = 'as' AND "field" = 'state' AND "code" = "agent_session"."state") AS "state",
   "agent_session"."state_since",
@@ -232,22 +217,11 @@ CREATE TABLE "convoy" (
   "failures" INTEGER NOT NULL DEFAULT 0,
   "last_failure_at" INTEGER,
   "title" TEXT,
-  "started_by_harness" INTEGER REFERENCES "strings" ("id"),
-  "started_by_thread" TEXT,
-  "started_by_call" TEXT,
-  "started_by_session" INTEGER REFERENCES "strings" ("id"),
   "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
   "disposition" TEXT,
   "cause" TEXT,
   "reason" TEXT,
-  CHECK (CASE WHEN "started_by_harness" IS NOT NULL
-      THEN "started_by_thread" IS NOT NULL
-      AND "started_by_session" IS NOT NULL
-      ELSE "started_by_thread" IS NULL
-      AND "started_by_call" IS NULL
-      AND "started_by_session" IS NULL
-      END),
   CHECK (CASE WHEN "state" = 'op'
       THEN "disposition" IS NULL
       AND "cause" IS NULL
@@ -439,10 +413,6 @@ CREATE VIEW "convoy_view" AS SELECT
   "convoy"."failures",
   "convoy"."last_failure_at",
   "convoy"."title",
-  (SELECT "s" FROM "strings" WHERE "id" = "convoy"."started_by_harness") AS "started_by_harness",
-  "convoy"."started_by_thread",
-  "convoy"."started_by_call",
-  (SELECT "s" FROM "strings" WHERE "id" = "convoy"."started_by_session") AS "started_by_session",
   (SELECT "name" FROM "codes" WHERE "kind" = 'cv' AND "field" = 'state' AND "code" = "convoy"."state") AS "state",
   "convoy"."state_since",
   "convoy"."disposition",
