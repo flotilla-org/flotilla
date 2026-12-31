@@ -2412,7 +2412,7 @@ mac_wm_share_text(WM_Window handle, String8 text)
   if(window == 0) { return; }
   Temp scratch = scratch_begin(0, 0);
   NSView *view = [window->ns_window contentView];
-  NSPoint at = [view convertPoint:[window->ns_window mouseLocationOutsideOfEventStream] fromView:nil];
+  NSPoint at = [view convertPoint:[window->ns_window mouseLocationOutsideOfEventStream] fromView:0];
   NSString *shared = mac_wm_ns_string_from_string8(scratch.arena, text);
   // Its menu stays open after this returns.
   local_persist NSSharingServicePicker *picker = 0;
