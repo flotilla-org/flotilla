@@ -37,6 +37,7 @@
 #import <AppKit/NSPanel.h>
 #import <AppKit/NSPasteboard.h>
 #import <AppKit/NSScreen.h>
+#import <AppKit/NSSharingService.h>
 #import <AppKit/NSView.h>
 #import <AppKit/NSVisualEffectView.h>
 #import <AppKit/NSImage.h>
