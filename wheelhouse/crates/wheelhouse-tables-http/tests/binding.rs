@@ -396,7 +396,7 @@ fn no_route_and_not_let_in_are_told_apart() {
     remote.until("not let in", |r| {
         let (standing, says) = r.provider.standing();
         assert_eq!(standing, Standing::NotAdmitted, "{says:?}");
-        says.as_deref() == Some("waiting: its host is reached, and hasn't let this machine in to it")
+        says.is_some_and(|says| says.ends_with("it isn't published there, or doesn't admit this machine"))
     });
     remote.tender.set(available());
     remote.until("the fleet", Remote::following);
