@@ -1,0 +1,8 @@
+# Executable marker contract for codex-cli 0.179.0; see README.md.
+
+[[marker]]
+name = "sign-in"
+state = "blocked"
+role = [
+  { role = "dialog", value = "", kind = "auth", state = "blocked" },
+]

@@ -865,6 +865,11 @@ pub trait AgentAdapter: Send + Sync {
             }
         }
     }
+    /// Whether this harness's screens tell anything: where not, the readings below are all none, and
+    /// no screen is captured for them.
+    fn reads_screens(&self) -> bool {
+        false
+    }
     fn classify_screen_attention(&self, _screen: &str) -> Option<TerminalAttentionState> {
         None
     }
@@ -1171,6 +1176,10 @@ impl AgentAdapter for CliAgentAdapter {
 
     fn posts_claude_code_hooks(&self) -> bool {
         matches!(self.flavor, AdapterFlavor::ClaudeCode { .. })
+    }
+
+    fn reads_screens(&self) -> bool {
+        matches!(self.flavor, AdapterFlavor::Codex { .. })
     }
 
     fn classify_screen_attention(&self, screen: &str) -> Option<TerminalAttentionState> {

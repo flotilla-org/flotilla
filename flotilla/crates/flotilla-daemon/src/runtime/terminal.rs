@@ -161,7 +161,7 @@ async fn read_terminal_screen(
     let mut output_digest = None;
     let mut state = None;
     let mut obstruction = None;
-    if let Some(adapter) = adapter {
+    if let Some(adapter) = adapter.filter(|adapter| adapter.reads_screens()) {
         match pool.capture_screen(session_id).await {
             Ok(Some(screen)) => {
                 output_digest = adapter.screen_output_digest(&screen);
@@ -871,6 +871,9 @@ impl TerminalControllerRuntime {
         }
         let requirement = requirement_of(launch)?;
         let adapter = self.session_adapter(launch, &requirement.adapter).await?;
+        if !adapter.reads_screens() {
+            return Ok(None);
+        }
         let pool = self.pool_for_launch(launch).await?;
         let listing = pools.of(&pool).await?;
         let stable = listing.session(session_id).and_then(|session| session.screen_activity) == Some(ScreenActivity::Stable);

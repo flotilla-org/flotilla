@@ -1,0 +1,11 @@
+# Executable marker contract for codex-cli 0.179.0; see README.md.
+
+[[marker]]
+name = "login-expired"
+contains = ["could not be refreshed"]
+state = "blocked"
+role = [
+  { role = "composer", value = "" },
+  { role = "status", value = "", state = "idle" },
+  { role = "login", value = "expired", kind = "auth", state = "blocked" },
+]
