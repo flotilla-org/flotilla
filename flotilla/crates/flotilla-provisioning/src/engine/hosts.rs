@@ -233,7 +233,6 @@ fn judged(
                         })
                         .collect(),
                     gui_session_logged_in: facts.gui_session_logged_in,
-                    free_vessel_slots: (facts.crew_pool_missing == Some(true)).then_some(0),
                     crew_pool_missing: facts.crew_pool_missing,
                     image: None,
                     image_present: None,

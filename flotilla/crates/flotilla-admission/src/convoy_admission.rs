@@ -2491,7 +2491,7 @@ impl AdmissionReadContext<'_> {
         *self.placed_here.lock().expect("admission placement count lock poisoned").entry(chosen.host.clone()).or_default() += 1;
     }
 
-    async fn vessel_occupancy(&self, host: &str) -> Result<flotilla_resources::HostOccupancy, String> {
+    fn vessel_occupancy(&self, host: &str) -> Result<flotilla_resources::HostOccupancy, String> {
         match self.occupancy.get(host) {
             Some(occupancy) => Ok(occupancy.clone()),
             None => host_occupancy(self.kinds.crews.as_ref(), host),
@@ -3363,14 +3363,13 @@ impl AdmissionReadContext<'_> {
                     continue;
                 }
             }
-            // A capped SSH host's slots are counted afresh: the
-            // published fact trails the admissions just made (#3793).
-            let free_slots = match (vessel_cap, host, purpose) {
-                (Some(cap), Some(host), PlacementPurpose::Admission) => {
-                    Some(self.vessel_occupancy(&host.metadata.name).await?.free_slots(cap).saturating_sub(self.placed_here(&host_ref)))
+            let free_slots = match (vessel_cap, host) {
+                (Some(cap), Some(host)) => {
+                    Some(self.vessel_occupancy(&host.metadata.name)?.free_slots(cap).saturating_sub(self.placed_here(&host_ref)))
                 }
-                _ => facts.and_then(|facts| facts.free_vessel_slots),
+                _ => None,
             };
+            let crew_pool_missing = facts.is_some_and(|facts| facts.crew_pool_missing == Some(true));
             let missing_agents = host
                 .and_then(|host| host.status.as_ref())
                 .filter(|status| status.sleeping_until.is_none_or(|until| until <= self.runtime.clock.now()))
@@ -3412,6 +3411,7 @@ impl AdmissionReadContext<'_> {
                 host_ref,
                 placement: PlacementResolution::selected(selected),
                 free_slots,
+                crew_pool_missing,
                 vessel_cap,
                 single_tenant,
                 host_ready,
@@ -4550,7 +4550,10 @@ pub struct KindCandidate {
     /// The canonical host it places on: its own, or the one driving its drydockd.
     pub host_ref: String,
     pub placement: PlacementResolution,
+    /// Its host's cap less what the host holds, counted for this admission; none without a cap.
     pub free_slots: Option<u32>,
+    /// Its crew terminal pool was found missing on the host, so its crews cannot start.
+    pub crew_pool_missing: bool,
     /// The host's declared vessel cap for this kind's realisation (#3793, #4002).
     pub vessel_cap: Option<u32>,
     /// The host is declared dedicated and single-tenant (#4002).
@@ -4629,6 +4632,7 @@ impl PlacementTieBreak<'_> {
     fn available(&self, candidate: &KindCandidate) -> bool {
         candidate.host_ready
             && candidate.sleeping_until.is_none_or(|until| until <= self.now)
+            && !candidate.crew_pool_missing
             && candidate.free_slots.is_none_or(|slots| slots > 0)
     }
 }
@@ -6931,6 +6935,7 @@ mod tests {
                 kind: kind.clone(),
                 placement: PlacementResolution::selected(kind),
                 free_slots: slots,
+                crew_pool_missing: false,
                 vessel_cap: None,
                 single_tenant: false,
                 host_ready: ready,
@@ -6990,7 +6995,7 @@ mod tests {
         }
         let mut fuller = candidate("a-fuller", FulfilmentCostClass::OwnedIdle, true, None, Some(1));
         let mut emptier = candidate("b-emptier", FulfilmentCostClass::OwnedIdle, true, None, Some(3));
-        assert!(placement_tiebreak.compare(&fuller, &emptier).is_lt(), "uncapped kinds are not spread by published slots");
+        assert!(placement_tiebreak.compare(&fuller, &emptier).is_lt(), "uncapped kinds are not spread by free slots");
         fuller.vessel_cap = Some(4);
         emptier.vessel_cap = Some(4);
         assert!(placement_tiebreak.compare(&fuller, &emptier).is_gt(), "capped hosts spread to the most free slots");
@@ -7015,6 +7020,11 @@ mod tests {
         let uncapped = candidate("c-uncapped", FulfilmentCostClass::OwnedIdle, true, None, Some(2));
         big_host.vessel_cap = Some(20);
         assert!(placement_tiebreak.compare(&uncapped, &big_host).is_lt(), "uncapped ranks fully free, ahead of a partly used capped host");
+        let mut without_pool = candidate("a-no-pool", FulfilmentCostClass::OwnedIdle, true, None, Some(3));
+        without_pool.vessel_cap = Some(4);
+        without_pool.crew_pool_missing = true;
+        assert!(!placement_tiebreak.available(&without_pool), "its crews cannot start, whatever its host has free");
+        assert!(placement_tiebreak.compare(&fuller, &without_pool).is_lt(), "a missing terminal pool ranks last");
     }
 
     // Issue #3645: tracker labels are untrusted hints; malformed needs must
