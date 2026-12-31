@@ -4,7 +4,8 @@ Finish the assignment's checks and review handling, then submit a decision
 ledger from a file the daemon can read. Keep it outside the repository. Head it
 `## Decision ledger`; include numbered decisions with **Brief silence:**,
 **Choice:**, **Alternative:** and **If asking were free:** fields, least-confident
-first. Include at least one decision.
+first. Include at least one decision. Each field takes one line: keep its text on
+that line, with no line but blank ones between fields or entries.
 
 ```sh
 flotilla crew submit --kind pr --reference PR_URL

@@ -1800,6 +1800,10 @@ impl InProcessDaemon {
                     change_requests: resource_reads.queried(),
                     artifacts: resource_reads.queried(),
                     fulfilment_kinds: resource_reads.keyed(),
+                    place: flotilla_crew::seat_place::PlaceReads {
+                        credentials: resource_reads.keyed(),
+                        forges: Arc::clone(&engine.forges),
+                    },
                     attentions: Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>,
                 })
                 .leaf_subscriptions(leaf_subscriptions.clone())

@@ -30,7 +30,10 @@ use async_trait::async_trait;
 use conversation_events::{Event, Page, Role};
 use flotilla_agent::{
     account_access::{CLAUDE_LOGIN_MISSING, CLAUDE_OAUTH_TOKEN_FILE_ENV},
-    adapter::{may_run_unattended, restart_notice, AgentAdapter, AgentAdapterRegistry, CLAUDE_CODE_ACCOUNT_STATE, TRUSTED_IMPLICIT_STANCE},
+    adapter::{
+        may_run_unattended, restart_notice, AgentAdapter, AgentAdapterRegistry, BriefShape, CLAUDE_CODE_ACCOUNT_STATE,
+        TRUSTED_IMPLICIT_STANCE,
+    },
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
 use flotilla_credentials::crew_git_identity_environment;
@@ -776,11 +779,13 @@ impl FearnoughtServers {
             flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
         });
         let mut brief = TerminalBrief { content: brief_body(&self.state, &record.brief).await?, ..record.brief.clone() };
+        let shape = BriefShape::of_seat(&requirement, &role);
         let briefed = BriefedCrew {
             session: launched(&record.name),
             vessel: &vessel,
             seat: CardSeat { role: &role, cwd: &record.cwd, env_ref: &record.environment },
             credential_refs: &requirement.credential_refs,
+            shape,
         };
         let assigned = brief.content.clone();
         complete_brief(&self.state, &briefed, &env, &mut brief.content).await;
@@ -848,7 +853,8 @@ impl FearnoughtServers {
         };
         let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
         let notice = rebuilt.as_ref().and_then(|rebuilt| rebuilt.resume.as_ref()?.notice.clone());
-        let prompt = notice.unwrap_or_else(|| adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief)));
+        let prompt =
+            notice.unwrap_or_else(|| adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief, shape)));
         // A thread takes no run until its feeder declares it, which a feeder loading its
         // harness's SDK does only after a while; the reply waits for that, or for its exit.
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
