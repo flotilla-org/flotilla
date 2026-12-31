@@ -166,27 +166,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 source: guest.layer(),
                 enable: false,
             };
+            let mut draw =
+                |camera: Camera, enable: bool| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+                    layer.enable = enable;
+                    let mut e = d.create_command_encoder(&Default::default());
+                    assert!(scene.compose_layered(
+                        &d,
+                        &q,
+                        &mut e,
+                        &view,
+                        size,
+                        Some((&mesh, sun)),
+                        Composition::Single {
+                            camera,
+                            original: false
+                        },
+                        ViewRole::Primary,
+                        &mut [&mut layer]
+                    ));
+                    let mut pixels = vec![];
+                    capture.write(&d, &q, e, &mut pixels)?;
+                    Ok(pixels)
+                };
             let mut held = vec![];
             for enable in [false, true] {
-                layer.enable = enable;
-                let mut e = d.create_command_encoder(&Default::default());
-                assert!(scene.compose_layered(
-                    &d,
-                    &q,
-                    &mut e,
-                    &view,
-                    size,
-                    Some((&mesh, sun)),
-                    Composition::Single {
-                        camera,
-                        original: false
-                    },
-                    ViewRole::Primary,
-                    &mut [&mut layer]
-                ));
-                let mut pixels = vec![];
-                capture.write(&d, &q, e, &mut pixels)?;
+                let pixels = draw(camera, enable)?;
                 capture.still(&format!("{out}/{label}-{name}-{enable}.png"), &pixels)?;
+                // Move the camera and target together by one projected pixel
+                // at the pivot. Keep the mechanism and illumination fixed.
+                if enable
+                    && label == "forward"
+                    && name == "mirror"
+                    && std::env::args().nth(2).as_deref() == Some("--sweep")
+                {
+                    let depth = (at - camera.eye).dot((camera.target - camera.eye).normalize());
+                    let pitch = 2. * depth * (camera.fov_y * 0.5).tan() / size[1] as f32;
+                    for i in 0..=16 {
+                        let shift = Vec3::X * (pitch * i as f32 / 16.);
+                        let lens = Camera {
+                            eye: camera.eye + shift,
+                            target: camera.target + shift,
+                            ..camera
+                        };
+                        let sample = draw(lens, true)?;
+                        if i == 0 {
+                            assert!(pixels == sample, "sweep must start on the receiver frame");
+                        }
+                        capture.still(&format!("{out}/sweep-{i:02}.png"), &sample)?;
+                    }
+                }
                 if enable {
                     let changes = pixels
                         .as_chunks::<4>()
