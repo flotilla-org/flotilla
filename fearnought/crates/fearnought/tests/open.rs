@@ -112,8 +112,7 @@ fn unbarred(shown: &str) -> Vec<String> {
 }
 
 fn served(feeder: &str) -> Served {
-    let served = Served::start(&[test_feeder(feeder)], &[]);
-    served
+    Served::start(&[test_feeder(feeder)], &[])
 }
 
 fn declared(served: &Served) {

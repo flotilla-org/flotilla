@@ -131,6 +131,7 @@ fn it_reports_its_state_and_leaves_the_terminal_as_it_was() {
 #[test]
 fn told_to_end_it_leaves_the_terminal_as_it_was() {
     let served = Served::start(&[test_feeder("--thread t1")], &[]);
+    served.until("/threads/t1/events?before=9000000000000000", "its status", |v| v.to_string().contains("\"idle\""));
     // As a closed terminal does, too.
     for signal in ["-TERM", "-HUP"] {
         let mut open = InTerminal::run(Command::new(SERVER).args(["open", "--thread", "t1"]).arg(&served.socket));
