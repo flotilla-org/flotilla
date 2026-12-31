@@ -379,7 +379,7 @@ fn an_image_is_drawn_at_this_views_scale() {
 
     // By way of the wire, in pieces.
     let bundle = RenderBundle::live(update, vec![image]);
-    let mut delivery = ImageTransfer::negotiated(3, bundle, &mut Default::default(), true).unwrap();
+    let mut delivery = ImageTransfer::negotiated(3, bundle, &mut Default::default(), true).unwrap().local_files(false);
     let mut bytes = Vec::new();
     while let Some(frame) = delivery.next(3).unwrap() {
         frame.write(&mut bytes).unwrap();
