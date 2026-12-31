@@ -174,8 +174,10 @@ cleat_session *cleat_session_create(cleat_provider *provider, const cleat_sessio
  * request after initiating termination, without waiting for escalation/exit.
  * The recording is kept and the handle stays valid: observe SESSION_CLOSED
  * through cleat_session_connection_state, then call cleat_session_destroy.
- * Serialize this blocking request with other session operations. There is no
- * HTTP response timeout: an unresponsive daemon can block this call indefinitely.
+ * Serialize this blocking request with other session operations. It returns
+ * false when the daemon has not answered within 60 seconds, or the time in the
+ * CLEAT_DEADLINE environment variable (such as 10s). The end was then asked for
+ * and may still happen, and the error says that its outcome is unknown.
  * In-process and mock sessions return false with an unsupported reason.
  */
 bool cleat_session_end(cleat_session *session);

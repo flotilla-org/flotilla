@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{platform::ipc::try_connect_session_stream, runtime::RuntimeLayout};
+use crate::runtime::RuntimeLayout;
 
 /// A process of a previous release, serving its own directory.
 pub(crate) struct NumberedProcess {
@@ -46,7 +46,7 @@ fn directories(layout: &RuntimeLayout) -> Vec<(u64, PathBuf)> {
 pub(crate) fn live(layout: &RuntimeLayout) -> Vec<NumberedProcess> {
     directories(layout)
         .into_iter()
-        .filter(|(_, directory)| try_connect_session_stream(&directory.join("socket")).is_ok())
+        .filter(|(_, directory)| crate::session::listens(&directory.join("socket")))
         .map(|(_, directory)| NumberedProcess { directory })
         .collect()
 }
@@ -105,8 +105,7 @@ pub(crate) fn adopt_root(layout: &RuntimeLayout) -> Result<(), String> {
             {
                 use std::os::unix::fs::FileTypeExt;
                 let socket = path.join("socket");
-                if fs::symlink_metadata(&socket).is_ok_and(|metadata| metadata.file_type().is_socket())
-                    && try_connect_session_stream(&socket).is_ok()
+                if fs::symlink_metadata(&socket).is_ok_and(|metadata| metadata.file_type().is_socket()) && crate::session::listens(&socket)
                 {
                     return Err(format!(
                         "daemon {} is served by a release too old to hand over; end its sessions, then start it again",

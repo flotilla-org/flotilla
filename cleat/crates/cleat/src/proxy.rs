@@ -19,6 +19,7 @@ pub fn run(layout: &RuntimeLayout) -> Result<(), String> {
     let socket = layout.socket_path();
     let stream = crate::session::connect_daemon(layout)
         .map_err(|err| format!("daemon {} is not reachable at {}: {err}", layout.daemon_name(), socket.display()))?;
+    crate::deadline::lift();
     let mut to_daemon = stream.try_clone().map_err(|err| format!("clone daemon socket: {err}"))?;
     let mut from_daemon = stream;
     // Not joined: the process exits once the daemon direction ends, and a
