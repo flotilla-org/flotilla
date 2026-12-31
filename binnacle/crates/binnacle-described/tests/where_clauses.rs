@@ -418,3 +418,43 @@ fn what_a_server_describes_and_refuses_is_asked_for_once_a_stream() {
         assert_eq!(asked(&mut source), full);
     }
 }
+
+#[test]
+fn a_new_scope_replaces_the_rows_in_place() {
+    let mut source = source();
+    let less = Condition::compare(
+        key(&source, "retries"),
+        Comparison::Less(Scalar::Number(6.0)),
+    );
+    source.view(&filtered(vec![less]));
+    let sent = asked(&mut source);
+    for message in convoys() {
+        source.receive(message);
+    }
+    let before = names(&mut source);
+    assert_eq!(before, ["a", "d"]);
+    source.set_scope(Scope::new("flotilla"));
+    assert_eq!(source.poll_request(), None, "the scope it has");
+
+    let scope = Scope::new("flotilla").with_where(r#"phase == "Running""#);
+    source.set_scope(scope.clone());
+    for message in convoys() {
+        source.receive(message);
+    }
+    assert_eq!(names(&mut source), before, "those rows are the old watch's");
+    let Some(HostRequest::OpenWatch(request)) = source.poll_request() else {
+        panic!("no request")
+    };
+    assert_eq!(
+        (request.scope, (request.wheres, request.values)),
+        (scope, sent)
+    );
+    assert_eq!(names(&mut source), before, "its rows stay meanwhile");
+    let [table, _, synced] = convoys().try_into().unwrap();
+    let only = json!({"type": "rows", "cursor": null, "rows": [{"name": "a", "phase": "Running", "retries": 0, "note": "", "state": "open"}]});
+    for message in [table, Message::from_json(&only).unwrap(), synced] {
+        source.receive(message);
+    }
+    assert_eq!(names(&mut source), ["a"]);
+    assert_eq!(source.poll_request(), None);
+}

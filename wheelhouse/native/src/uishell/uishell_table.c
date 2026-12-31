@@ -267,10 +267,11 @@ uishell_table_from_view(RD_ViewAddress view)
   UIShell_TableState *state = (UIShell_TableState *)vs->user_data;
   if(state->table != 0 && state->frame + 1 < rd_state->frame_index)
   {
+    uishell_table_prepare(view, state->table);
     U64 now = now_time_us();
     U64 wake = wheelhouse_table_frame(state->table, state->page_px[Axis2_X], state->page_px[Axis2_Y], now);
     for(BinnacleEffect effect; binnacle_grid_poll_effect(wheelhouse_table_grid(state->table), &effect);) {}
-    uishell_follow_report(view, state->table);
+    uishell_table_report(view, state->table);
     if(wake != WHEELHOUSE_TABLE_NEVER) { rd_request_frame_at(now + wake); }
   }
   return state->table;
@@ -1788,9 +1789,10 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   // The frame: the core answers and fills, then the Grid lays out.
   U64 now = now_time_us();
   if(str8_match(name, uishell_table_subjects, 0)) { wheelhouse_table_sync_subjects(state->table, uishell_table_core()); }
+  uishell_table_prepare(ctx->settings.view, state->table);
   U64 wake = wheelhouse_table_frame(state->table, grid_dim.x, grid_dim.y, now);
   state->frame = rd_state->frame_index;
-  uishell_follow_report(ctx->settings.view, state->table);
+  uishell_table_report(ctx->settings.view, state->table);
   if(clicked_row) { uishell_follow_clicked(ctx->settings.view); }
   WheelhouseText copied = wheelhouse_table_take_copy(state->table);
   if(copied.data != 0) { wm_set_clipboard_text(uishell_table_text(copied)); }

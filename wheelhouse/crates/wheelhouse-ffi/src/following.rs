@@ -2,6 +2,7 @@
 //! (docs/core/sidebar-design/following-panels.md).
 use super::*;
 use wheelhouse_core::following::{FollowState, Selection, Showing};
+use wheelhouse_core::view_kinds::view_kind as view_kind_named;
 
 /// What a View has selected.
 #[repr(C)]
@@ -47,53 +48,70 @@ pub const WHEELHOUSE_SHOWING_FOLLOWER: u32 = 2;
 
 /// Add the user's own slot showing what slot `of` has selected
 /// (WHEELHOUSE_SLOT_SELECTION), keyed as wheelhouse_slot_add_host_document's
-/// is; the key goes to key_out.
+/// is; the key goes to key_out. view_kind is the kind of of's View, refused
+/// where that sets nothing.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_slot_add_selection(
+pub unsafe extern "C" fn wheelhouse_slot_add_following(
     h: *mut WheelhouseCore,
     workspace: WorkspaceIdView,
     of: Text,
+    view_kind: Text,
     at_least: u64,
     key_out: *mut Bytes,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        let key = h.sidebar.add_selection_slot(workspace.into(), of.borrow()?, at_least)?;
+        let key = h.sidebar.add_following_slot(workspace.into(), of.borrow()?, view_kind.borrow()?, at_least)?;
         write_bytes(key_out, key.into_bytes())
     })
     .is_some() as u32
 }
 
-/// Report what slot `of`'s View has selected (NULL: nothing), once each time
-/// that changes. A View that closes reports nothing.
+/// Whether Views of a kind set anything another can follow.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_view_kind_sets(view_kind: Text) -> u32 {
+    view_kind.borrow().ok().and_then(view_kind_named).is_some_and(|kind| !kind.sets.is_empty()) as u32
+}
+
+/// Report what a person chose in slot `of`'s View (NULL: nothing) as its
+/// `output`, once each time that changes. A View that closes reports nothing.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_select(
     h: *mut WheelhouseCore,
     workspace: WorkspaceIdView,
     of: Text,
+    output: Text,
     selection: *const SelectionView,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        let (workspace, of) = (workspace.into(), of.borrow()?);
+        let (workspace, of, output) = (workspace.into(), of.borrow()?, output.borrow()?);
         let Some(selection) = selection.as_ref() else {
-            h.sidebar.select(workspace, of, None);
+            h.sidebar.select(workspace, of, output, None);
             return Ok(());
         };
         let about = slice(selection.about, selection.about_count)?.iter().map(|entity| entity.read()).collect::<Result<Vec<_>, _>>()?;
         let selection =
             Selection { item: selection.item.borrow()?, title: selection.title.borrow()?, about: &about, text: selection.text.borrow()? };
-        h.sidebar.select(workspace, of, Some(&selection));
+        h.sidebar.select(workspace, of, output, Some(&selection));
         Ok(())
     })
     .is_some() as u32
 }
 
-/// Whether slot `of`'s View has reported a selection: a View that outlives
+/// Whether slot `of`'s View has reported its `output`: a View that outlives
 /// the core it told reports to the next. Allocates nothing.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_selection_known(h: *mut WheelhouseCore, workspace: WorkspaceIdView, of: Text) -> u32 {
-    run(h, ptr::null_mut(), |h| Ok(h.sidebar.has_selection(workspace.into(), of.borrow()?))).unwrap_or(false) as u32
+pub unsafe extern "C" fn wheelhouse_selection_known(h: *mut WheelhouseCore, workspace: WorkspaceIdView, of: Text, output: Text) -> u32 {
+    run(h, ptr::null_mut(), |h| Ok(h.sidebar.has_selection(workspace.into(), of.borrow()?, output.borrow()?))).unwrap_or(false) as u32
+}
+
+/// The first slot of a workspace whose View sets a variable: where what it
+/// shows is chosen. The key goes to key_out; 0, writing nothing, without one.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_choosing_slot(h: *mut WheelhouseCore, workspace: WorkspaceIdView, key_out: *mut Bytes) -> u32 {
+    let key = run(h, ptr::null_mut(), |h| Ok(h.sidebar.choosing_slot(workspace.into()))).flatten();
+    key.is_some_and(|key| write_bytes(key_out, key.into_bytes()).is_ok()) as u32
 }
 
 /// What slot `key` shows of the selection it follows: 0, writing nothing,
@@ -102,10 +120,11 @@ pub unsafe extern "C" fn wheelhouse_selection_known(h: *mut WheelhouseCore, work
 pub unsafe extern "C" fn wheelhouse_followed(h: *mut WheelhouseCore, workspace: WorkspaceIdView, key: Text, out: *mut FollowedView) -> u32 {
     let view = run(h, ptr::null_mut(), |h| {
         let workspace = workspace.into();
-        let Some((state, of, selected)) = h.sidebar.followed(workspace, key.borrow()?) else {
+        let key = key.borrow()?;
+        let Some((state, of, selected)) = h.sidebar.followed(workspace, key) else {
             return Ok(None);
         };
-        let opens = h.sidebar.selection_opens(workspace, of);
+        let opens = h.sidebar.followed_opens(workspace, key);
         Ok(Some(FollowedView {
             state: match state {
                 FollowState::Nothing => WHEELHOUSE_FOLLOW_NOTHING,
