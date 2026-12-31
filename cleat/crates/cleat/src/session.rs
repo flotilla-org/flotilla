@@ -3510,11 +3510,9 @@ fn service_hosted_session(
         let mut client_disconnected = false;
         let mut pending = VecDeque::new();
         if let Some(client) = hosted.active_client.as_mut() {
-            match client.drain_input_frames(&mut pending, Duration::ZERO) {
-                Ok(true) => {}
-                Ok(false) => client_disconnected = true,
-                Err(err) => return Err(format!("read client frame: {err}")),
-            }
+            // A read error is the client's, exactly like a clean disconnect: one that closes with
+            // output unread resets the connection. The session goes on without it.
+            client_disconnected = !client.drain_input_frames(&mut pending, Duration::ZERO).unwrap_or(false);
         }
 
         coalesce_resize_bursts(&mut pending);
