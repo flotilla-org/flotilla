@@ -87,6 +87,7 @@ fn help_lists_expected_subcommands() {
             "inspect",
             "signal",
             "record",
+            "recording",
             "mark",
             "send",
             "clear-composer",

@@ -300,6 +300,19 @@ No session recording descriptor is retained for diagnostics.
 
 **Recording and recreation.** CLI-created sessions record by default. Use `--no-record` to opt out, and `cleat record <id>` to enable recording on a running session. Recording is the persistence floor: a daemon crash or host reboot loses the PTY and process state, but a preserved recording can seed scrollback when the session is recreated.
 
+**Pausing and discarding a recording.** `cleat recording` acts on a running session, and never on its program:
+
+| Command | Recording | History |
+|---|---|---|
+| `recording status ID [--json]` | reports `active`, `paused`, `discarded` or `off`, and how much is held | |
+| `recording pause ID` | stops taking input and output | kept, as is its file |
+| `recording resume ID` | goes on, with a snapshot of the screen as it is now | a gap event (`recording-paused` or `recording-discarded`) marks what is missing |
+| `recording discard ID [--restart]` | stops, or with `--restart` begins again at once | deleted, and its disk space freed |
+
+Offsets count on across a discard and are never used twice. `starts_at` in the status is the first one still held. A `transcript`, `replay` or `expect` that names an earlier offset or marker, or is under way during the discard, fails and says that the recording was discarded. Offset 0 always means the start of what is held. After a discard, a cast file's header carries the same number as `cleat.starts_at`, so an offset into the file is a recording offset less that.
+
+Attaching does not resume a paused or discarded recording. A session that was discarded and not resumed leaves no recording when it ends. If its daemon crashes, the session is recreated without the discarded history, and records again unless it is given `--no-record`. Filesystem snapshots may still hold the deleted data. Over HTTP these are `POST /sessions/{id}/record` with `{"enable": true|false}`, and `POST /sessions/{id}/record/discard` with `{"restart": true|false}`.
+
 ## Behavioral Model
 
 Four surfaces cooperate during a session. Knowing which surface is authoritative for which behavior is the main thing to internalize before debugging with cleat.
@@ -333,7 +346,7 @@ This subscription contract starts with packet protocol v4. Version 3 used raw PT
 | `capture` | VT engine | Renders the current screen grid to text; errors on the `passthrough` engine |
 | `transcript`, `expect` | recording | Reads raw bytes from asciicast; no re-rendering |
 | `send`, `send --submit`, `send --paste`, `send-keys`, `interrupt`, `escape` | daemon → PTY | Writes to child stdin via the PTY master; `--submit` sends paste/text then Enter; `--paste` sends paste without Enter |
-| `record`, `mark` | recording | Enables recording or writes a marker |
+| `record`, `recording`, `mark` | recording | Enables, pauses or discards the recording, or writes a marker |
 | `wait --idle-time` | daemon | PTY-output idle timer |
 | `wait --text` | VT engine | Consults the rendered screen grid |
 | `wait --screen-stable` | VT engine | Waits for the rendered screen grid to stop changing |
