@@ -117,7 +117,10 @@ async fn reference_passes(run: Run) {
         storage: vec![],
     };
     let report = conformance::run(&client, "a", &options).await;
-    assert!(report.passed(), "{}", serde_json::to_string_pretty(&report).unwrap());
+    // drydock's client reaches a host over a named pipe there, which cannot close one way only (#6083).
+    let expected: &[&str] = if cfg!(windows) { &["host_stream_upgrades"] } else { &[] };
+    let failed: Vec<_> = report.checks.iter().filter(|check| !check.passed).map(|check| check.name.as_str()).collect();
+    assert_eq!(failed, expected, "{}", serde_json::to_string_pretty(&report).unwrap());
     assert!(host.client.list("a").await.unwrap().is_empty());
     binary.kill().await.unwrap();
 }

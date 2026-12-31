@@ -120,8 +120,11 @@ async fn a_new_version_takes_new_calls_while_an_open_relay_carries_on() {
         assert_ne!(workspace().await, first);
         assert!(host.client.list("a").await.unwrap().is_empty());
         echoes(&mut relay, b"still the first").await;
-        relay.shutdown().await.unwrap();
-        assert_eq!(relay.read(&mut [0; 8]).await.unwrap(), 0);
+        // The client's named pipe cannot close one way only.
+        if cfg!(not(windows)) {
+            relay.shutdown().await.unwrap();
+            assert_eq!(relay.read(&mut [0; 8]).await.unwrap(), 0);
+        }
     }
 }
 #[cfg(not(windows))]
