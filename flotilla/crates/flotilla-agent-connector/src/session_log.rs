@@ -281,6 +281,9 @@ pub struct PromptRecord {
     /// When the line says the prompt was sent: a prompt queued by a line without its text is taken up
     /// by one with the same time. Else when the harness wrote the line, where that says.
     pub at: Option<DateTime<Utc>>,
+    /// The harness's own id of a prompt that is in a turn as one of its prompts, which its hooks name that
+    /// turn by; none for one put into the turn of another, or where the harness names none.
+    pub id: Option<String>,
 }
 
 impl PromptRecord {
@@ -427,8 +430,12 @@ mod tests {
     // no text it has only part of; an empty text, or a prompt whose text is not known, says nothing.
     #[test]
     fn a_prompt_holds_only_a_text_it_has_whole() {
-        let prompt =
-            |text: Option<&str>| PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: text.map(str::to_owned), at: None };
+        let prompt = |text: Option<&str>| PromptRecord {
+            fate: PromptFate::TakenUp { queued: false },
+            text: text.map(str::to_owned),
+            at: None,
+            id: None,
+        };
         let given = prompt(Some("# Brief\r\n\r\nFix the issue.\n\n## Your capabilities\n"));
         assert!(given.holds("# Brief\n\nFix the issue.\n"));
         assert!(!given.holds("# Brief\n\nFix the issue.\nAnd the next one.\n"));

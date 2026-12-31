@@ -804,6 +804,10 @@ async fn agent_hook(
         Some((daemon, crew)) => Some(daemon.crew_progress().hook_turn(crew).await),
         None => None,
     };
+    let ended = event.prompt_id.as_deref().filter(|_| matches!(event.event_type, AgentEventType::Idle | AgentEventType::Interrupted));
+    if let Some(((daemon, crew), prompt)) = daemon.as_ref().zip(crew).zip(ended) {
+        daemon.crew_progress().turn_ended(crew, prompt);
+    }
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).
     if event.event_type == AgentEventType::Idle && event.hook_event.as_deref() == Some("Stop") {
         if let Some(daemon) = daemon.as_ref() {
