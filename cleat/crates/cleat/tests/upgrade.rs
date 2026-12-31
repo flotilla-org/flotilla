@@ -249,34 +249,3 @@ fn finish_an_import_cut_after(delay: u64) {
     assert!(listens(&root.path("default/socket")));
     assert_eq!(std::fs::read_dir(root.path("default/sessions")).unwrap().count(), 16);
 }
-
-// flotilla-org/flotilla#6027: a release from before observations is followed over the same
-// connection, and what it cannot say is not made up. Any release that hosts its sessions in
-// one process does here.
-#[test]
-fn an_observing_client_follows_the_previous_releases_sessions() {
-    let Some(previous) = std::env::var_os("CLEAT_TEST_PREVIOUS_RELEASE") else {
-        eprintln!("skipped: CLEAT_TEST_PREVIOUS_RELEASE names no binary");
-        return;
-    };
-    let root = Root { temp: tempfile::Builder::new().prefix("cleat-up-").tempdir_in("/tmp").unwrap(), previous };
-    root.launch("default", "s1");
-    let (wake, woken) = std::sync::mpsc::channel();
-    let opener = Box::new(cleat_client::transport::Socket(root.path("default/socket")));
-    let wake = std::sync::Arc::new(move || {
-        let _ = wake.send(());
-    });
-    let connection = cleat_client::connection::Connection::open_observing(opener, Vec::new(), wake);
-    let wait = |what: &str, look: &dyn Fn(&cleat_client::client::Client) -> bool| {
-        while !connection.read(look) {
-            woken.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("waited for {what}"));
-        }
-    };
-    wait("s1", &|client| client.observations().sessions.contains_key("s1"));
-    let seen = connection.read(|client| client.observations().sessions["s1"].clone());
-    assert!(!seen.whole);
-    assert_eq!(seen.session.output_changed_at_unix_ms, None);
-    root.send(&root.previous, "default", "s1", "exit 0");
-    wait("its end", &|client| !client.observations().sessions.contains_key("s1"));
-    connection.shutdown();
-}

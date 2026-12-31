@@ -256,7 +256,7 @@ impl Election {
 pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Election, String> {
     let mut held = ownership.elections.0.lock().await;
     // Read before the records, so a change during the election makes the next one anew.
-    let told = ownership.hosts.told()?;
+    let told = ownership.hosts.told()?.get();
     if held.told != told {
         *held = HeldElections { told, of: BTreeMap::new() };
     }
@@ -690,32 +690,6 @@ mod tests {
             .blocks_forge_observation(true)
             .build()];
         hosts.set_status(NS, name, &host.metadata.resource_version, &status).await.expect("the fault written");
-    }
-
-    // Behaviour: an election stands through a Host's writes that change nothing it was decided by,
-    // reading no declaration and no other Host again; a fault that withdraws the owner elects anew.
-    #[tokio::test(start_paused = true)]
-    async fn an_election_stands_until_what_decided_it_changes() {
-        let home = EngineReads::open("here");
-        let ownership = ownership(&home);
-        declare_at(&home, &source()).await;
-        own_host(&home, NS, "here", true).await;
-        let elect = || flotilla_store::load_metrics::measure(async { source_owner(&ownership, NS, &source()).await });
-        assert_eq!(elect().await.0, Ok(Some(NodeId::new("here"))));
-
-        let (owner, reads) = elect().await;
-        assert_eq!(owner, Ok(Some(NodeId::new("here"))));
-        assert!(reads.is_empty(), "nothing was written: {reads:?}");
-
-        set_forge_fault(&home, "here", false).await;
-        let (owner, reads) = elect().await;
-        assert_eq!(owner, Ok(Some(NodeId::new("here"))));
-        assert!(!reads.contains_key("Project") && !reads.contains_key("Forge"), "the election stands: {reads:?}");
-
-        set_forge_fault(&home, "here", true).await;
-        assert!(elect().await.0.is_err(), "its fault withdraws the only observer");
-        set_forge_fault(&home, "here", false).await;
-        assert_eq!(elect().await.0, Ok(Some(NodeId::new("here"))));
     }
 
     /// A forge that answers each call with its current response and counts the calls.

@@ -760,7 +760,7 @@ impl LocalFulfilmentProbe {
             }
         };
         match observe_fulfilment_facts(
-            &FulfilmentReads::of(&daemon.resource_reads()),
+            &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
             namespace,
             &profile.host_id,
             &profile.available_pools,
@@ -868,7 +868,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 }
             };
             match observe_fulfilment_facts(
-                &FulfilmentReads::of(&daemon.resource_reads()),
+                &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
                 &namespace,
                 &ssh.provisioning.host_id,
                 &ssh.provisioning.available_pools,

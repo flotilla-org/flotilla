@@ -210,7 +210,7 @@ pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, 
 pub use host::{
     acting_daemon_ref, canonical_host_id, drydock_driver, remote_condition_type, CachedModelProbe, CapabilityFinding, CredentialExpiry,
     FreeSpace, FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch,
-    ModelFact, ModelFactSource, ModelProbeState, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
+    ModelFact, ModelFactSource, ModelProbeState, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
     CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, CREWS_CLOSED_CONDITION_TYPE, DRYDOCKD_CONDITION_PREFIX,
     ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY,
     OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY,

@@ -184,7 +184,6 @@ async fn remote_change_request_scenario(late_watcher: bool) {
                 change_requests: reads.listed(),
                 convoys: daemon.lifecycle_reads(),
                 ownership: daemon.forge_ownership(),
-                crews: Arc::default(),
             },
             daemon.node_id().to_string(),
             source,

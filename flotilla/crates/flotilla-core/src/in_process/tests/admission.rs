@@ -508,7 +508,6 @@ fn placement_tiebreak_reserves_scarce_platforms_for_named_needs() {
                 allocation: None,
             },
             free_slots: Some(1),
-            crew_pool_missing: false,
             vessel_cap: None,
             single_tenant: false,
             host_ready: true,

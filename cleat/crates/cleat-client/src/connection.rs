@@ -35,10 +35,6 @@ pub type WakeFn = Arc<dyn Fn() + Send + Sync + 'static>;
 /// it may carry input that its sender was told is sent.
 const LAST_WRITE: Duration = Duration::from_secs(1);
 
-/// How long a screen is unchanged before an observing client hears that it is stable: as
-/// long as `cleat list` waits.
-const OBSERVED_STABLE_MS: u64 = 1000;
-
 pub struct Connection {
     opener: Box<dyn Open>,
     subscribe: PacketSubscribeRequest,
@@ -115,25 +111,6 @@ impl Connection {
     /// Open a connection that lists the sessions with every tag in
     /// `selectors`, and keep it open until [`Self::shutdown`].
     pub fn open(opener: Box<dyn Open>, selectors: Vec<String>, wake: WakeFn) -> Arc<Self> {
-        Self::open_with(opener, PacketSubscribeRequest { selectors, virtual_placements: true, views: true, ..Default::default() }, wake)
-    }
-
-    /// As [`Self::open`], and hear what the daemon sees of those sessions, attached or not
-    /// ([`Client::observations`]). An older daemon is asked for what it can say of them.
-    pub fn open_observing(opener: Box<dyn Open>, selectors: Vec<String>, wake: WakeFn) -> Arc<Self> {
-        let subscribe = PacketSubscribeRequest {
-            selectors,
-            virtual_placements: true,
-            views: true,
-            observations: true,
-            program_status: true,
-            recognizer_roles: true,
-            screen_activity_stable_ms: Some(OBSERVED_STABLE_MS),
-        };
-        Self::open_with(opener, subscribe, wake)
-    }
-
-    fn open_with(opener: Box<dyn Open>, subscribe: PacketSubscribeRequest, wake: WakeFn) -> Arc<Self> {
         let connection = Arc::new(Self {
             state: Mutex::new(State {
                 client: Client::new(opener.retry()),
@@ -146,7 +123,7 @@ impl Connection {
                 stream: 0,
             }),
             opener,
-            subscribe,
+            subscribe: PacketSubscribeRequest { selectors, virtual_placements: true, views: true, ..Default::default() },
             started: Instant::now(),
             wake,
             changed: Condvar::new(),

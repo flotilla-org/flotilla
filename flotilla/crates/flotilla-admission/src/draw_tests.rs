@@ -79,6 +79,7 @@ async fn fixture_without_accounts(
             toolchains: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             gui_session_logged_in: false,
+            free_vessel_slots: None,
             crew_pool_missing: None,
             image: None,
             image_present: None,

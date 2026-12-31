@@ -284,10 +284,10 @@ pub struct Finding {
     pub message: Text,
 }
 
-/// What the probe found for one FulfilmentKind here. Its age is a judgement.
+/// What the probe found for one FulfilmentKind here. Its age and free slots are judgements.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct Facts {
-    /// The kind's crew terminal pool is missing here, so its crews cannot start; none when the
+    /// The kind's crew terminal pool is missing here, which keeps the kind full; none when the
     /// probe did not say. Records from before it was optional hold 0 or 1 and read as known.
     pub crew_pool_missing: Option<bool>,
     pub gui_session_logged_in: bool,

@@ -1142,7 +1142,6 @@ impl SessionRuntime {
                     engine.observation_error(error);
                     if let Some(tracker) = self.vt_engine.program_status_tracker() {
                         tracker.publish_recognition(None, Vec::new(), true);
-                        tracker.publish_recognizer(&engine.inspect, None);
                     }
                     return;
                 }
@@ -1159,8 +1158,6 @@ impl SessionRuntime {
         });
         if let Some(tracker) = self.vt_engine.program_status_tracker() {
             tracker.publish_recognition(record, engine.inspect.observation.roles.clone(), engine.inspect.observation.state.is_none());
-            let changed = engine.take_output_changed().then(|| unix_timestamp_millis(SystemTime::now()));
-            tracker.publish_recognizer(&engine.inspect, changed);
         }
     }
 

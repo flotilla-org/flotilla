@@ -8,10 +8,10 @@ use crate::{
     screen_activity::ScreenActivity,
 };
 
-/// Version 17 adds opt-in session observations; 16 adds opt-in views (several views on one attachment); 15 adds recognizer roles; 14 adds opt-in
+/// Version 16 adds opt-in views (several views on one attachment); 15 adds recognizer roles; 14 adds opt-in
 /// program-status activity events; 13 adds virtual-declaration render envelopes. Protocol 12 remains supported with
 /// byte-for-byte unchanged legacy render layouts.
-pub const PROTOCOL_VERSION: u16 = 17;
+pub const PROTOCOL_VERSION: u16 = 16;
 /// The first protocol that carries views. A connection that did not opt in, or
 /// a daemon below it, keeps one implicit view per channel.
 pub const VIEWS_PROTOCOL_VERSION: u16 = 16;
@@ -35,8 +35,6 @@ pub const MSG_CONTROL_OPEN_ATTACHMENT: u8 = 10;
 /// Precedes the `ControlError` that closes a channel whose session's program
 /// exited ([`ChannelExit`]). Clients that do not know it ignore it and see the close.
 pub const MSG_CONTROL_EXIT: u8 = 11;
-/// Observations opt-in only: what the daemon sees of a session ([`ObservationEvent`]).
-pub const MSG_CONTROL_OBSERVATION: u8 = 12;
 
 pub const MSG_SESSION_RENDER: u8 = 16;
 pub const MSG_SESSION_ACK: u8 = 17;
@@ -80,11 +78,6 @@ pub struct PacketSubscribeRequest {
     /// Opt in to several views per attachment (protocol 16).
     #[serde(default)]
     pub views: bool,
-    /// Opt in to [`ObservationEvent`]s (protocol 17). A daemon that has them sends no
-    /// [`ActivityEvent`]s for its own sessions then, so a client may ask for those too,
-    /// for an older daemon and for sessions that an older process still holds.
-    #[serde(default)]
-    pub observations: bool,
     #[serde(default)]
     pub selectors: Vec<String>,
     #[serde(default)]
@@ -240,61 +233,6 @@ pub enum ActivityEvent {
         roles: Vec<crate::recognizer::Role>,
         changed_at_unix_ms: u64,
     },
-}
-
-/// What a client hears of sessions it need not be attached to.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ObservationEvent {
-    /// Everything the daemon sees of one session: sent for each session as the connection
-    /// opens or the session appears, and again when something changed.
-    Observed(SessionObservation),
-    /// The session's program ended. The directory may keep the session for a while.
-    Exited { session_id: String, exit_code: Option<i32> },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionObservation {
-    pub session_id: String,
-    pub tags: Vec<String>,
-    /// Whether the screen changes at all, a spinner included.
-    pub activity: ScreenActivity,
-    /// As [`ActivitySession::stable_since_unix_ms`].
-    pub stable_since_unix_ms: u64,
-    /// When the screen last changed other than by its harness's animation or by typing into
-    /// its composer. `None` before that, and without a recognizer, which is what can tell.
-    /// While output runs on, a newer time is sent every few seconds.
-    pub output_changed_at_unix_ms: Option<u64>,
-    pub program_status: Vec<crate::program_status::ProgramStatusRecord>,
-    /// The program has reported its own status: records inferred from its screen give way.
-    pub program_reported: bool,
-    /// `None` for a session without one.
-    pub recognizer: Option<RecognizerObservation>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecognizerObservation {
-    pub id: String,
-    pub revision: u64,
-    /// Why it could not read the present screen.
-    pub error: Option<String>,
-    pub roles: Vec<ObservedRole>,
-}
-
-/// A [`crate::recognizer::Role`] without its place on the screen, which moves with every
-/// line of output.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedRole {
-    pub role: String,
-    pub value: String,
-    pub state: Option<crate::program_status::ProgramState>,
-    pub kind: Option<crate::recognizer::RoleKind>,
-}
-
-impl From<crate::recognizer::Role> for ObservedRole {
-    fn from(role: crate::recognizer::Role) -> Self {
-        Self { role: role.role, value: role.value, state: role.state, kind: role.kind }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -757,7 +695,7 @@ mod tests {
 
     #[test]
     fn clipboard_effects_require_protocol_version_twelve() {
-        assert_eq!(PROTOCOL_VERSION, 17);
+        assert_eq!(PROTOCOL_VERSION, 16);
         assert!(ControlHello::current().accepts(12));
         assert!(!ControlHello::current().accepts(11));
     }

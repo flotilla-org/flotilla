@@ -319,18 +319,10 @@ pub(crate) fn format_fulfilment_list_human(response: &FulfilmentListResponse) ->
             Cell::new(harnesses),
             Cell::new(kind.toolchains.iter().map(|(name, version)| format!("{name} {version}")).collect::<Vec<_>>().join(", ")),
             Cell::new(kind.gui_session_logged_in.map_or("-", |logged_in| if logged_in { "yes" } else { "no" })),
-            Cell::new(slots_now(kind.free_vessel_slots, kind.max_vessels, kind.crew_pool_missing)),
+            Cell::new(vessel_slots(kind.free_vessel_slots, kind.max_vessels)),
         ]);
     }
     format!("{table}\n")
-}
-
-/// The vessel slots a kind has now: none can be used while its terminal pool is missing.
-fn slots_now(free: Option<u32>, cap: Option<u32>, crew_pool_missing: Option<bool>) -> String {
-    match crew_pool_missing {
-        Some(true) => "no terminal pool".to_string(),
-        Some(false) | None => vessel_slots(free, cap),
-    }
 }
 
 /// Free vessel slots, with the host's declared cap when it has one (#3793).
@@ -876,7 +868,7 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
             slots.kind == placement.kind && slots.host_ref == placement.target_host.reference.as_str()
         };
         if let Some(slots) = explanation.current_slots.iter().find(placed) {
-            let free = slots_now(slots.free_vessel_slots, slots.max_vessels, slots.crew_pool_missing);
+            let free = vessel_slots(slots.free_vessel_slots, slots.max_vessels);
             let _ = writeln!(output, "  Now: {} on {}: free slots {free}", slots.kind, placement.target_host.display_name);
         }
     };

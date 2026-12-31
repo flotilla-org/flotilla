@@ -1,6 +1,7 @@
 //! The vessels a capped host holds, as the free-slot figure placement prefers by (#3793).
 //!
-//! Whoever needs the figure counts it when asked; it is never stored, and gates nothing. The cap itself is decided by the host's home as each lease is placed. A vessel
+//! Admission ranks candidates by it and the host publishes it as `free_vessel_slots`; neither
+//! gates anything. The cap itself is decided by the host's home as each lease is placed. A vessel
 //! counts from its convoy's admission until its launch is released, which its teardown writes last: a
 //! crash mid-teardown keeps it counted. One that was lost or failed counts while its convoy is live,
 //! since its work's next launch takes the slot; once the convoy is over it holds none.

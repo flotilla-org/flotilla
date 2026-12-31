@@ -66,7 +66,7 @@ pub use view_address::ViewAddress;
 /// This names a home: the key for routing commands, replay cursors, and event
 /// attribution. `HostName` remains only for display metadata and
 /// legacy execution/path contexts that are not a home's identity.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct NodeId(String);
 
@@ -148,7 +148,7 @@ impl CommandCaller {
 /// commands carry it: the harness thread that asked (its `StreamKey`'s harness and thread id), the
 /// tool call within it when one asked, and the starter's AgentSession address. The engine stores
 /// the same shape on Convoy and AgentSession.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StartedBy {
     pub harness: String,
     pub thread: String,

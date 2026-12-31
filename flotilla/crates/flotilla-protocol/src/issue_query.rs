@@ -11,7 +11,7 @@ use crate::provider_data::Issue;
 pub const READY_ISSUE_LABEL: &str = "ready";
 
 /// Parameters for an issue query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, HeapBytes)]
 pub struct IssueQuery {
     pub search: Option<String>,
     pub label: Option<String>,
@@ -20,8 +20,7 @@ pub struct IssueQuery {
 }
 
 /// A single page of query results.
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped, HeapBytes)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct IssueResultPage {
     pub items: Vec<Issue>,
     pub total: Option<u32>,

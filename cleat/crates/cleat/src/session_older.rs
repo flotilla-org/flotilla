@@ -21,11 +21,10 @@ use std::{
 
 use cleat_protocol::{
     packet::{
-        ActivityEvent, ActivitySnapshot, ChannelExit, ControlError, DirectoryDelta, DirectoryEntry, DirectorySnapshot, ObservationEvent,
-        OpenAttachment, OpenChannel, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
-        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT,
-        MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OBSERVATION, MSG_CONTROL_OPEN_ATTACHMENT,
-        MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
+        ActivityEvent, ActivitySnapshot, ChannelExit, ControlError, DirectoryDelta, DirectoryEntry, DirectorySnapshot, OpenAttachment,
+        OpenChannel, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT,
+        MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
+        MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_ATTACHMENT, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
     },
     protocol::{InspectResult, TransferResult},
 };
@@ -932,16 +931,6 @@ fn pass_on(
                 ActivityEvent::ActivityChanged { session, .. } | ActivityEvent::MembershipAdded { session, .. } => session.session_id,
                 ActivityEvent::MembershipRemoved { session_id, .. } | ActivityEvent::RolesChanged { session_id, .. } => session_id,
                 ActivityEvent::ProgramStatusChanged { session, .. } => session.session_id,
-                _ => return Ok(true),
-            };
-            if !is_local(&id) && !older.is_moving(&id) {
-                client.enqueue_frame(&frame)?;
-            }
-        }
-        MSG_CONTROL_OBSERVATION => {
-            let id = match frame.decode::<ObservationEvent>().map_err(|err| err.to_string())? {
-                ObservationEvent::Observed(session) => session.session_id,
-                ObservationEvent::Exited { session_id, .. } => session_id,
                 _ => return Ok(true),
             };
             if !is_local(&id) && !older.is_moving(&id) {

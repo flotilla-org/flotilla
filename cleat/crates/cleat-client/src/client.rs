@@ -22,17 +22,14 @@ use cleat_protocol::{
     image_delivery::{Image, RenderBundle},
     message::{ClientMessage, DaemonMessage},
     packet::{
-        ActivityEvent, ChannelRole, CloseChannel, DirectoryDaemon, DirectoryDelta, DirectoryEntry, DirectorySnapshot, ImageFile,
-        ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel, OpenView, RecognizerObservation, RenderPacket, Resize, RoleRequest,
-        RoleState, SessionObservation, CHANNEL_CONTROL, DEFAULT_VIEW, VIEWS_PROTOCOL_VERSION,
+        ChannelRole, CloseChannel, DirectoryDaemon, DirectoryDelta, DirectoryEntry, DirectorySnapshot, ImageFile, ImageFileResult,
+        OpenAttachment, OpenChannel, OpenView, RenderPacket, Resize, RoleRequest, RoleState, DEFAULT_VIEW, VIEWS_PROTOCOL_VERSION,
     },
-    program_status::ProgramStatusSource,
     protocol::{AttachmentIdentity, ChildExit},
     provider::{
         DirtyState, TerminalInputEvent, TerminalMouseEvent, TerminalMouseEventKind, TerminalRenderUpdate, TerminalResizeEvent,
         TerminalScrollbackExtent, TerminalScrollbarState, TerminalViewLink, TerminalViewportKind, ViewState, ViewStatus, ViewportCommand,
     },
-    screen_activity::ScreenActivity,
 };
 use serde::Serialize;
 
@@ -148,97 +145,6 @@ impl Directory {
     }
 }
 
-/// What the daemon last said it sees of a session, on this connection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Observation {
-    pub session: SessionObservation,
-    /// The daemon says all of it. Otherwise it is an older one, pieced together from its
-    /// activity events: `None` in [`SessionObservation::output_changed_at_unix_ms`] means
-    /// that it does not say, and a recognizer has only its id, from the session's tags, and
-    /// its roles.
-    pub whole: bool,
-}
-
-/// The sessions' observations, on a connection opened for them.
-#[derive(Debug, Default)]
-pub struct Observations {
-    /// Empty while the connection is down: what was last seen is not what is.
-    pub sessions: HashMap<String, Observation>,
-    /// Why the daemon stopped observing for this connection.
-    pub refused: Option<String>,
-    exits: Vec<(String, ChildExit)>,
-}
-
-impl Observations {
-    fn observed(&mut self, event: ObservationEvent) {
-        match event {
-            ObservationEvent::Observed(session) => {
-                self.sessions.insert(session.session_id.clone(), Observation { session, whole: true });
-            }
-            ObservationEvent::Exited { session_id, exit_code } => {
-                self.sessions.remove(&session_id);
-                self.exits.push((session_id, exit_code.map_or(ChildExit::Unknown, ChildExit::Code)));
-            }
-            _ => {}
-        }
-    }
-
-    /// An older daemon's event. Once a newer process has the session, the older one's say
-    /// nothing more of it.
-    fn older(&mut self, event: ActivityEvent) {
-        match event {
-            ActivityEvent::ActivityChanged { session, .. } | ActivityEvent::MembershipAdded { session, .. } => {
-                self.edit(session.session_id, session.tags, |known| {
-                    known.activity = session.activity;
-                    known.stable_since_unix_ms = session.stable_since_unix_ms;
-                });
-            }
-            ActivityEvent::MembershipRemoved { session_id, .. } => {
-                if self.sessions.get(&session_id).is_some_and(|known| !known.whole) {
-                    self.sessions.remove(&session_id);
-                }
-            }
-            // An older daemon's records do not say whether the program reported before.
-            ActivityEvent::ProgramStatusChanged { session, .. } => self.edit(session.session_id, session.tags, |known| {
-                known.program_reported |= session.records.iter().any(|record| record.source == ProgramStatusSource::Osc7501);
-                known.program_status = session.records;
-            }),
-            ActivityEvent::RolesChanged { session_id, tags, roles, .. } => self.edit(session_id, tags, |known| {
-                if let Some(recognizer) = &mut known.recognizer {
-                    recognizer.roles = roles.into_iter().map(Into::into).collect();
-                }
-            }),
-            _ => {}
-        }
-    }
-
-    fn edit(&mut self, session_id: String, tags: Vec<String>, edit: impl FnOnce(&mut SessionObservation)) {
-        let known = self.sessions.entry(session_id).or_insert_with_key(|id| Observation {
-            session: SessionObservation {
-                session_id: id.clone(),
-                tags: Vec::new(),
-                activity: ScreenActivity::Stable,
-                stable_since_unix_ms: 0,
-                output_changed_at_unix_ms: None,
-                program_status: Vec::new(),
-                program_reported: false,
-                recognizer: None,
-            },
-            whole: false,
-        });
-        if known.whole {
-            return;
-        }
-        let session = &mut known.session;
-        let id = tags.iter().find_map(|tag| tag.strip_prefix("recognizer:"));
-        if session.recognizer.as_ref().map(|recognizer| recognizer.id.as_str()) != id {
-            session.recognizer = id.map(|id| RecognizerObservation { id: id.into(), revision: 0, error: None, roles: Vec::new() });
-        }
-        session.tags = tags;
-        edit(session);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Waiting {
@@ -283,7 +189,6 @@ pub struct Client {
     next_channel: u32,
     attachments: BTreeMap<u32, Attachment>,
     directory: Directory,
-    observations: Observations,
     /// Channels that a daemon of the previous release is about to close
     /// because their session moved.
     moved: HashSet<u32>,
@@ -304,7 +209,6 @@ impl Client {
             next_channel: 1,
             attachments: BTreeMap::new(),
             directory: Directory::default(),
-            observations: Observations::default(),
             moved: HashSet::new(),
             actions: VecDeque::new(),
             changed: false,
@@ -347,7 +251,6 @@ impl Client {
         self.views = connected.views;
         self.moved.clear();
         self.directory.replace(connected.directory);
-        self.observations.refused = None;
         // A closed channel stays closed: its session is gone, and to open it
         // again would only fail again on every connection.
         let open: Vec<u32> =
@@ -373,7 +276,6 @@ impl Client {
         self.status.connected = false;
         self.status.error = Some("connection closed".into());
         self.actions.clear();
-        self.observations.sessions.clear();
         // The grants, and anything on its way, died with the connection.
         for attachment in self.attachments.values_mut() {
             attachment.clipboard.clear();
@@ -417,16 +319,6 @@ impl Client {
 
     pub fn directory(&self) -> &Directory {
         &self.directory
-    }
-
-    pub fn observations(&self) -> &Observations {
-        &self.observations
-    }
-
-    /// The programs that ended since the last call, in order. A connection opened for
-    /// observations must take them; an older daemon only removes the session.
-    pub fn take_exits(&mut self) -> Vec<(String, ChildExit)> {
-        std::mem::take(&mut self.observations.exits)
     }
 
     fn send(&mut self, message: ClientMessage) -> Result<(), String> {
@@ -765,9 +657,6 @@ impl Client {
                 self.changed = true;
             }
             DaemonMessage::DirectoryChanged(delta) => {
-                for session_id in &delta.removed_session_ids {
-                    self.observations.sessions.remove(session_id);
-                }
                 self.directory.apply(delta);
                 self.changed = true;
             }
@@ -788,25 +677,7 @@ impl Client {
                     attachment.clipboard.clear();
                     attachment.closed = Some(error.message);
                     self.changed = true;
-                } else if error.channel == CHANNEL_CONTROL {
-                    self.observations.sessions.clear();
-                    self.observations.refused = Some(error.message);
-                    self.changed = true;
                 }
-            }
-            DaemonMessage::Observation(event) => {
-                self.observations.observed(event);
-                self.changed = true;
-            }
-            DaemonMessage::ActivitySnapshot(snapshot) => {
-                for session in snapshot.sessions {
-                    self.observations.older(ActivityEvent::MembershipAdded { session, changed_at_unix_ms: 0 });
-                }
-                self.changed = true;
-            }
-            DaemonMessage::Activity(event) => {
-                self.observations.older(event);
-                self.changed = true;
             }
             DaemonMessage::ImageFile { channel, file } => self.image_offered(channel, file),
             DaemonMessage::Image { channel, chunk } => {

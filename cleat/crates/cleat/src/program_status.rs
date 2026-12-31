@@ -59,9 +59,6 @@ struct TrackedProgramStatus {
     store: ProgramStatusStore,
     generation: u64,
     roles: Vec<cleat_protocol::recognizer::Role>,
-    /// The recognizer's id and revision, and why it could not read the screen.
-    recognizer: Option<(String, u64, Option<String>)>,
-    output_changed_at: Option<u64>,
 }
 impl ProgramStatusTracker {
     fn read<T>(&self, f: impl FnOnce(&TrackedProgramStatus) -> T) -> T {
@@ -80,33 +77,6 @@ impl ProgramStatusTracker {
         self.read(|state| {
             (generation != Some(state.generation))
                 .then(|| (state.generation, state.store.records().to_vec(), state.roles.clone(), state.store.reported))
-        })
-    }
-    /// Publish which recognizer evaluated, and when output changed if it now has.
-    pub fn publish_recognizer(&self, inspect: &cleat_protocol::recognizer::Inspect, output_changed_at: Option<u64>) {
-        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let TrackedProgramStatus { recognizer, generation, .. } = &mut *state;
-        if !recognizer
-            .as_ref()
-            .is_some_and(|(id, revision, error)| (id, *revision, error) == (&inspect.id, inspect.revision, &inspect.error))
-        {
-            *recognizer = Some((inspect.id.clone(), inspect.revision, inspect.error.clone()));
-            *generation = generation.wrapping_add(1);
-        }
-        // Without a new generation: it moves with every line of output.
-        state.output_changed_at = output_changed_at.or(state.output_changed_at);
-    }
-    pub fn generation(&self) -> u64 {
-        self.read(|state| state.generation)
-    }
-    pub fn output_changed_at(&self) -> Option<u64> {
-        self.read(|state| state.output_changed_at)
-    }
-    pub fn recognizer(&self) -> Option<cleat_protocol::packet::RecognizerObservation> {
-        self.read(|state| {
-            let (id, revision, error) = state.recognizer.clone()?;
-            let roles = state.roles.iter().cloned().map(Into::into).collect();
-            Some(cleat_protocol::packet::RecognizerObservation { id, revision, error, roles })
         })
     }
     /// Publish the status and roles from one evaluation at one subscription cut point.

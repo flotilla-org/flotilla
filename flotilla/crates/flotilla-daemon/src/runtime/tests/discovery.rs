@@ -167,6 +167,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         accounts: Default::default(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
+        occupancy: Default::default(),
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
     register_ssh_host_resources(
@@ -383,6 +384,7 @@ async fn ssh_host_without_vessel_agents_is_refused_at_placement() {
         accounts: Default::default(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
+        occupancy: Default::default(),
         vessel_agent: reach,
     };
     let now = flotilla_resources::clock::now();

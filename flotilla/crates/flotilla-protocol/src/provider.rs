@@ -59,7 +59,7 @@ pub enum EgressEnforcement {
 /// What a provider reports it chose to reach a vessel's agent: the provider,
 /// the connection mode and where the vessel lives. Flotilla records and shows
 /// it, and never branches on it (#3980 contract 9).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConnectionReport {
     /// The provider instance.
     pub provider: String,

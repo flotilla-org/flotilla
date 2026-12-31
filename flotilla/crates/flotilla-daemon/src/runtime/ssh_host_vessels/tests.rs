@@ -316,6 +316,7 @@ fn host(runner: Arc<dyn CommandRunner>) -> Host {
         host_environment: Default::default(),
         accounts: flotilla_discovery::FactoryRegistry::default_all().account_variables(),
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::<String, FulfilmentFacts>::new())),
+        occupancy: Default::default(),
         vessel_agent: Err("vessel agents are reached directly in this test".into()),
         single_tenant: false,
     };

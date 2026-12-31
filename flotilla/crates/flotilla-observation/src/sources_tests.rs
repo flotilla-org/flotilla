@@ -1,8 +1,7 @@
 use super::*;
 use chrono::TimeZone;
-use flotilla_engine_convoys_testkit::{convoy, workflow};
-use flotilla_protocol::Relationship;
-use flotilla_resources::{convoy_reads::ConvoyRead, ConvoySpec, ObjectMeta, ResourceObject, VesselRequirement};
+use flotilla_engine_convoys_testkit::{convoy, workflow, EngineHome};
+use flotilla_resources::{convoy_records::ConvoyRecord, ConvoySpec, ObjectMeta, ResourceObject, VesselRequirement};
 use flotilla_resources::{ReadResourceList, ReadResourceObject, Resource, ResourceProvenance};
 use flotilla_store::ViewSnapshot;
 
@@ -23,6 +22,11 @@ fn held<T: Resource>(name: &str, spec: T::Spec, status: Option<T::Status>) -> Re
     ReadResourceObject { object: ResourceObject { metadata, spec, status }, provenance: ResourceProvenance::Local }
 }
 
+/// The reads of a home that holds no convoy.
+fn no_convoys() -> Arc<dyn LifecycleReads> {
+    Arc::clone(EngineHome::open("home").lifecycle())
+}
+
 /// An observation's reads of a request snapshot of `namespace` holding `repositories` and `change_requests`.
 fn snapshot_reads(
     namespace: &str,
@@ -32,11 +36,13 @@ fn snapshot_reads(
     let mut snapshot = ViewSnapshot::new(None);
     snapshot.insert(namespace, ReadResourceList { items: repositories }).expect("repositories");
     snapshot.insert(namespace, ReadResourceList { items: change_requests }).expect("change requests");
+    snapshot.insert::<Forge>(namespace, ReadResourceList { items: Vec::new() }).expect("forges");
     snapshot.insert::<CredentialSpec>(namespace, ReadResourceList { items: Vec::new() }).expect("credentials");
     ChangeRequestSourceReads {
         change_requests: snapshot.listed(),
         repositories: snapshot.listed(),
-        crews: Arc::default(),
+        convoys: no_convoys(),
+        forges: snapshot.listed(),
         credentials: snapshot.listed(),
     }
 }
@@ -152,7 +158,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
             CachedObservation::builder()
                 .begun_at(tokio::time::Instant::now())
                 .expires_at(expires_at)
-                .queried([1, 2, 3, 4].into())
+                .queried([1, 2, 3, 4].into_iter().collect())
                 .next_history_start(0)
                 .result(result)
                 .build(),
@@ -269,36 +275,42 @@ fn issue_source_is_the_declared_forge_https_root() {
     assert_eq!(issue_source_for_subject(&github, &forges).expect("github source").service, "https://github.com");
 }
 
-// Behaviour: a change request's crews are those of the live convoys that produce or adopt it, found
-// by its address; a convoy that supersedes it, or is dropped, has none on it.
 #[test]
-fn a_change_requests_crews_are_found_by_its_address() {
-    let request = |scope: &str| {
-        flotilla_resources::address::stored_change_request_address("github.com", scope, 42, &[]).expect("a change request's address")
-    };
+fn bound_change_request_identity_uses_matching_declared_or_discovered_subject() {
+    let requested = ChangeRequestKey::new(
+        "flotilla",
+        flotilla_resources::address::stored_change_request_address("github.com", "team/repo", 42, &[]).expect("address"),
+    )
+    .expect("key");
     let subject = flotilla_protocol::Subject {
         kind: flotilla_protocol::SubjectKind::ChangeRequest,
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "team/repo".into() },
         id: "42".into(),
     };
-    let on_it = |name: &str, credential: &str, relationship| {
-        let spec = ConvoySpec::builder().workflow_ref("review".to_string()).project_ref("flotilla".to_string()).build();
-        let vessel = VesselRequirement::builder()
-            .name("work".to_string())
-            .crew(Vec::new())
-            .credential_refs(BTreeSet::from([credential.to_string()]))
-            .build();
-        let mut launch = convoy(name, spec, workflow(vec![vessel]));
-        launch.subjects = vec![flotilla_resources::DiscoveredSubject { subject: subject.clone(), relationship, sources: Vec::new() }];
-        ConvoyRead::derived(launch, &BTreeMap::new(), &BTreeSet::new(), None, true)
-    };
-    let crews = RequestCrews::default();
-    crews.follow(&on_it("one", "first", Relationship::Produces), &[]);
-    crews.follow(&on_it("two", "second", Relationship::Adopts), &[]);
-    assert_eq!(crews.credentials(&request("team/repo")), BTreeSet::from(["first".into(), "second".into()]));
-    assert_eq!(crews.credentials(&request("team/other")), BTreeSet::new());
-    crews.follow(&on_it("one", "first", Relationship::Supersedes), &[]);
-    assert_eq!(crews.credentials(&request("team/repo")), BTreeSet::from(["second".into()]));
+    let spec = ConvoySpec::builder().workflow_ref("review".to_string()).project_ref("flotilla".to_string()).build();
+    let vessel = VesselRequirement::builder()
+        .name("work".to_string())
+        .crew(Vec::new())
+        .credential_refs(BTreeSet::from(["github-crew-pr".to_string()]))
+        .build();
+    let mut launch = convoy("review-convoy", spec, workflow(vec![vessel]));
+    launch.subjects = vec![flotilla_resources::DiscoveredSubject {
+        subject,
+        relationship: flotilla_protocol::Relationship::Produces,
+        sources: Vec::new(),
+    }];
+    let read = |launch: &ConvoyRecord| ConvoyRead::derived(launch.clone(), &BTreeMap::new(), &BTreeSet::new(), None, true);
+    let bound = convoy_change_request_credential_refs(&read(&launch), &requested, &[]).expect("active PR subjects");
+    assert_eq!(bound.numbers, BTreeSet::from([42]));
+    assert_eq!(bound.credentials_by_number[&42], BTreeSet::from(["github-crew-pr".to_string()]));
+    let unrelated = ChangeRequestKey::new(
+        "flotilla",
+        flotilla_resources::address::stored_change_request_address("github.com", "team/other", 42, &[]).expect("address"),
+    )
+    .expect("key");
+    assert!(convoy_change_request_credential_refs(&read(&launch), &unrelated, &[]).expect("other scope").numbers.is_empty());
+    launch.subjects[0].relationship = flotilla_protocol::Relationship::Supersedes;
+    assert!(convoy_change_request_credential_refs(&read(&launch), &requested, &[]).expect("superseded PR").numbers.is_empty());
 }
 
 #[test]
@@ -374,7 +386,7 @@ impl ChangeRequestTracker for BoundBatchTracker {
             .collect())
     }
 }
-pub(crate) struct BoundBatchReads(pub(crate) Arc<Mutex<Vec<Vec<u64>>>>);
+struct BoundBatchReads(Arc<Mutex<Vec<Vec<u64>>>>);
 #[async_trait]
 impl ChangeRequestQueryPort for BoundBatchReads {
     async fn discover_repository_change_request(&self, _: &str, _: &RepositorySpec) -> Result<Arc<dyn ChangeRequestTracker>, String> {
@@ -421,31 +433,6 @@ async fn merged_record_excluded_from_bound_batch() {
     assert_eq!(*batches.lock().await, vec![vec![42, 43]]);
     assert_eq!(source.observe(&subjects[0]).await.expect("merged record").state.value, Some(ObservedChangeRequestState::Merged));
     assert_eq!(batches.lock().await.len(), 1);
-}
-
-// A change request no longer followed leaves the next batch, though the batch before still stands.
-#[tokio::test(start_paused = true)]
-async fn a_batch_asks_only_for_what_is_followed() {
-    let repository = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository");
-    let reads = snapshot_reads("ops", vec![held(&repository.key().to_string(), repository, None)], Vec::new());
-    let batches = Arc::new(Mutex::new(Vec::new()));
-    let source = ProviderChangeRequestObservationSource::new(reads, Arc::new(BoundBatchReads(batches.clone())));
-    let followed = |numbers: &[u64]| {
-        numbers
-            .iter()
-            .map(|number| {
-                let address = flotilla_resources::address::stored_change_request_address("github.com", "org/repo", *number, &[]);
-                ChangeRequestKey::new("ops", address.expect("address")).expect("subject")
-            })
-            .collect::<Vec<_>>()
-    };
-    let before = followed(&[1, 2]);
-    source.observe_group(&before, &before[0], None).await.expect("both followed");
-    let after = followed(&[1, 3]);
-    source.observe_group(&after, &after[1], None).await.expect("2 is followed no more");
-    // Each batch starts at another number.
-    let asked = batches.lock().await.iter().map(|batch| batch.iter().copied().collect()).collect::<Vec<BTreeSet<u64>>>();
-    assert_eq!(asked, [BTreeSet::from([1, 2]), BTreeSet::from([1, 3])]);
 }
 
 /// A host whose repository tracker is the Forgejo provider on a fake forge, and whose clone

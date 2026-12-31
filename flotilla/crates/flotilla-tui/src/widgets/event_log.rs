@@ -481,11 +481,7 @@ fn render_fleet_health(hosts: &[FleetHostRow], theme: &Theme, frame: &mut Frame,
                     kind.name,
                     kind.grants.join(", "),
                     kind.gui_session_logged_in.map_or("?", |yes| if yes { "yes" } else { "no" }),
-                    match (kind.crew_pool_missing, kind.free_vessel_slots) {
-                        (Some(true), _) => "no terminal pool".to_string(),
-                        (_, Some(slots)) => slots.to_string(),
-                        (_, None) => "unbounded".to_string(),
-                    }
+                    kind.free_vessel_slots.map_or_else(|| "unbounded".to_string(), |slots| slots.to_string())
                 )
             })
             .collect::<Vec<_>>()

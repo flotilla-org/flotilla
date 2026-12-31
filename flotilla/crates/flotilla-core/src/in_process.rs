@@ -1683,12 +1683,12 @@ impl InProcessDaemon {
             lifecycle_reads: lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
             checkout_vcs: checkout_providers.clone() as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>,
         });
-        let crews = Arc::<flotilla_observation::change_request_observer::RequestCrews>::default();
         let observation_source = Arc::new(ProviderChangeRequestObservationSource::new(
             flotilla_observation::sources::ChangeRequestSourceReads {
                 change_requests: resource_reads.listed(),
                 repositories: resource_reads.listed(),
-                crews: Arc::clone(&crews),
+                convoys: lifecycle_reads.clone(),
+                forges: resource_reads.listed(),
                 credentials: resource_reads.listed(),
             },
             Arc::clone(&query_port),
@@ -1699,7 +1699,6 @@ impl InProcessDaemon {
                 change_requests: resource_reads.listed(),
                 convoys: lifecycle_reads.clone(),
                 ownership: ownership.clone(),
-                crews,
             },
             local_node_id.to_string(),
             observation_source.clone(),

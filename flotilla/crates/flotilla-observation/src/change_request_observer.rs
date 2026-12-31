@@ -1,6 +1,6 @@
 use std::{
     collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::{Arc, PoisonError, Weak},
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -13,7 +13,6 @@ use flotilla_change_request::{
 use flotilla_protocol::{IssueSource, ReferenceContext, Relationship, SubjectKind as ConvoySubjectKind};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
-    active_change_request_subjects,
     address::{stored_spelling_names, subject_address},
     checkout_records::{CheckoutHolder, Launches},
     convoy_reads::{self, ConvoyRead},
@@ -120,65 +119,6 @@ pub struct ConvoyDemands {
     elected_until: Option<DateTime<Utc>>,
 }
 
-/// The credentials the crews on each change request act with, by its address: what tells a crew's
-/// comment there from another's. The convoy demand watch keeps it, a convoy's part written as that
-/// convoy changes, so a read looks up its own change request and lists no convoy.
-#[derive(Debug, Default)]
-pub struct RequestCrews(std::sync::Mutex<CrewsHeld>);
-
-#[derive(Debug, Default)]
-struct CrewsHeld {
-    /// Each change request's live convoys, by launch, with their vessels' credentials.
-    on: HashMap<Address, BTreeMap<String, Arc<BTreeSet<String>>>>,
-    /// The change requests each launch is held under.
-    of: HashMap<String, Vec<Address>>,
-}
-
-impl RequestCrews {
-    /// The credentials of the crews on `request`.
-    pub fn credentials(&self, request: &Address) -> BTreeSet<String> {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.on.get(request).into_iter().flat_map(BTreeMap::values).flat_map(|refs| refs.iter().cloned()).collect()
-    }
-
-    /// Takes `convoy` as it is now: over, its crews act on nothing.
-    pub(crate) fn follow(&self, convoy: &ConvoyRead, forges: &[ForgeSpec]) {
-        let credentials: BTreeSet<_> = convoy.workflow().vessels.iter().flat_map(|vessel| &vessel.credential_refs).cloned().collect();
-        let requests = if convoy.is_over() || credentials.is_empty() { Vec::new() } else { active_change_request_subjects(convoy) };
-        let credentials = Arc::new(credentials);
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.forget(convoy.name());
-        // One with no address is not observed, as `change_request_subjects` says of it.
-        let addresses: Vec<_> = requests.iter().filter_map(|request| subject_address(request, forges).ok()).collect();
-        for address in &addresses {
-            held.on.entry(address.clone()).or_default().insert(convoy.name().to_owned(), Arc::clone(&credentials));
-        }
-        if !addresses.is_empty() {
-            held.of.insert(convoy.name().to_owned(), addresses);
-        }
-    }
-
-    /// Drops every convoy, by launch, that `kept` refuses.
-    fn retain(&self, kept: impl Fn(&str) -> bool) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let gone: Vec<_> = held.of.keys().filter(|convoy| !kept(convoy)).cloned().collect();
-        gone.iter().for_each(|convoy| held.forget(convoy));
-    }
-}
-
-impl CrewsHeld {
-    fn forget(&mut self, convoy: &str) {
-        for address in self.of.remove(convoy).unwrap_or_default() {
-            if let Entry::Occupied(mut on) = self.on.entry(address) {
-                on.get_mut().remove(convoy);
-                if on.get().is_empty() {
-                    on.remove();
-                }
-            }
-        }
-    }
-}
-
 /// What one convoy wants observed: its change requests' addresses and the branches whose change
 /// request is to be found.
 #[derive(Debug, Default)]
@@ -250,8 +190,6 @@ pub struct ChangeRequestObserverReads {
     /// Also what resolves the convoys' change requests: a change to any of its kinds reads every
     /// convoy's demand again.
     pub ownership: SourceOwnership,
-    /// Kept by the convoy demand watch for the source that reads the change requests.
-    pub crews: Arc<RequestCrews>,
 }
 
 #[derive(Clone)]
@@ -599,7 +537,6 @@ impl ChangeRequestRefresher {
         for convoy in convoys {
             let wants = self.convoy_wants(demands, &convoy, &forges).await;
             demands.want(convoy.name().to_owned(), wants);
-            self.inner.reads.crews.follow(&convoy, &forges);
             listed.insert(convoy.name().to_owned());
         }
         // What was submitted before the first listing is answered by the read that following a
@@ -611,7 +548,6 @@ impl ChangeRequestRefresher {
         demands.holding.retain(|convoy, _| listed.contains(convoy));
         demands.released.retain(|convoy| listed.contains(convoy));
         demands.wants.retain(|convoy, _| listed.contains(convoy));
-        self.inner.reads.crews.retain(|convoy| listed.contains(convoy));
         self.demand_wanted(namespace, demands).await
     }
 
@@ -629,12 +565,10 @@ impl ChangeRequestRefresher {
                 demands.wants.remove(name);
                 demands.holding.remove(name);
                 demands.released.remove(name);
-                self.inner.reads.crews.retain(|convoy| convoy != name);
                 continue;
             };
             let wants = self.convoy_wants(demands, &convoy, &forges).await;
             demands.want(name.clone(), wants);
-            self.inner.reads.crews.follow(&convoy, &forges);
         }
         self.demand_wanted(namespace, demands).await
     }
@@ -1627,7 +1561,6 @@ mod tests {
             change_requests: home.listed(),
             convoys: Arc::clone(home.convoys.reads()),
             ownership: ownership(&home.engine),
-            crews: Arc::default(),
         };
         ChangeRequestRefresher::new(reads, at.into(), source, cadence)
     }
@@ -1662,50 +1595,6 @@ mod tests {
         .expect("record name")
     }
     use flotilla_change_request::observation::parse_gh_observation;
-
-    // Behaviour: looking at one pull request, its owner judged and its forge read again, reads no
-    // Host record and no convoy, however many there are.
-    #[tokio::test(start_paused = true)]
-    async fn a_change_request_looked_at_reads_no_host_and_lists_no_convoy() {
-        use crate::sources::{tests::BoundBatchReads, ChangeRequestSourceReads, ProviderChangeRequestObservationSource};
-        let home = home("node");
-        own_host(&home.engine, NS, "node", true).await;
-        let repository = flotilla_resources::RepositorySpec::remote("https://github.com/org/repo").expect("a repository");
-        let meta = InputMeta::builder().name(repository.key().to_string()).build();
-        home.keyed::<flotilla_resources::Repository>().create(NS, &meta, repository).await.expect("the repository");
-        for number in 1..=3 {
-            let spec = ConvoySpec { role: format!("coder-{number}"), ..convoy_spec() };
-            let launch = flotilla_engine_convoys_testkit::convoy(&format!("work-{number}"), spec, single_agent("coder"));
-            let launch = home.launch(launch).await;
-            link(&home, &launch, &change_request("repo", number), SubjectDiscoverySource::Claim).await;
-        }
-        let batches = Arc::new(Mutex::new(Vec::new()));
-        let source = Arc::new(ProviderChangeRequestObservationSource::new(
-            ChangeRequestSourceReads {
-                change_requests: home.listed(),
-                repositories: home.listed(),
-                crews: Arc::default(),
-                credentials: home.listed(),
-            },
-            Arc::new(BoundBatchReads(Arc::clone(&batches))),
-        ));
-        let observer = observer(&home, source.clone());
-        let subjects = [1, 2, 3].map(|number| {
-            let address = flotilla_resources::address::stored_change_request_address("github.com", "org/repo", number, &[]);
-            ChangeRequestKey::new(NS, address.expect("an address")).expect("a key")
-        });
-        let look = || async {
-            assert!(observer.owns_record(&subjects[0]).await.expect("its owner is judged"));
-            source.observe_group(&subjects, &subjects[0], None).await.expect("it is read");
-        };
-        look().await;
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let ((), reads) = flotilla_store::load_metrics::measure(look()).await;
-        assert_eq!(*batches.lock().await, [vec![1, 2, 3], vec![2, 3, 1]], "the forge is asked each time");
-        let unread = ["Host", "HostObservation", "Convoy", "Vessel", "Project", "Forge"];
-        assert!(unread.iter().all(|kind| !reads.contains_key(*kind)), "{reads:?}");
-        assert!(reads.contains_key("ChangeRequest"), "its reads are counted: {reads:?}");
-    }
 
     // Behaviour: a restarted observer takes the submissions its convoys already hold for answered.
     // A convoy that appears after that, as a peer's does, brings a submission that is not.

@@ -1103,10 +1103,6 @@ impl SessionActor {
         }
     }
 
-    pub(crate) fn program_status_tracker(&self) -> Option<&crate::program_status::ProgramStatusTracker> {
-        self.program_status.as_ref()
-    }
-
     pub(crate) fn inspect(&self, has_controller: bool, watcher_count: usize) -> Result<InspectResult, String> {
         self.request_result(|reply| SessionCommand::Inspect { has_controller, watcher_count, reply })
     }

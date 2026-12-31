@@ -1046,7 +1046,6 @@ impl SessionService {
                 screen_activity_stable_ms,
                 virtual_placements: false,
                 views: false,
-                observations: false,
             },
             &output_context,
         )
