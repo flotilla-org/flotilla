@@ -228,6 +228,10 @@ pub struct AccountPace {
     /// The tightest window's pace in points; 0 (on pace) with no window that has one.
     #[serde(default)]
     pub pace: f64,
+    /// Whether the account has no current reading, and no open crew given it since its last: it
+    /// comes before every account that has been read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
     /// Each window read, newest reading per window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowJudged>,

@@ -5,9 +5,12 @@
 //! For each window, pace is the share of the window that has passed less the share of the
 //! allowance used, in points: three days into a week with 20% used is 23 points spare. An account
 //! is judged in its own windows, which need not line up with another's, and by its tightest. A
-//! window with no reading, or whose reading's window has since reset, counts as on pace (0), so
-//! with no readings at all every account is on pace and the draw is uniform, as before. An
-//! account is only read while a crew runs on it, so an idle one's last reading still holds. A
+//! window with no reading, or whose reading's window has since reset, counts as on pace (0). An
+//! account is only read while a crew runs on it, so an idle one's last reading still holds until
+//! its window resets. One with no current reading at all, and no open crew given it since its last,
+//! is [`AccountPace::unread`] and takes the next crew, which reads it: otherwise it would lose to
+//! any account with some to spare, and never be read. With no readings and no crews every account
+//! is unread and the draw is uniform. A
 //! reading over [`READING_GOOD_FOR_SECONDS`] old stops counting in its account's favour only while
 //! a crew given the account since it is open: that crew uses the account and nothing reports it, so
 //! an account whose readings stop takes one crew at a time, not every crew. It still counts against
@@ -36,7 +39,11 @@ const READING_GOOD_FOR_SECONDS: i64 = 24 * 60 * 60;
 /// every new crew until it no longer has, which keeps each account on pace with its own window:
 /// with enough work every window ends used up, and with less none runs out while another has
 /// room. Accounts tied for the most share the draw evenly, as all of them do with no readings.
+/// The unread accounts come first, and share the draw while there are any.
 pub fn weights(paces: &[&AccountPace]) -> Vec<f64> {
+    if paces.iter().any(|pace| pace.unread) {
+        return paces.iter().map(|pace| if pace.unread { 1.0 } else { 0.0 }).collect();
+    }
     let most = paces.iter().map(|pace| pace.pace).fold(f64::NEG_INFINITY, f64::max);
     paces.iter().map(|pace| if pace.pace == most { 1.0 } else { 0.0 }).collect()
 }
@@ -120,6 +127,10 @@ pub fn judge(
         });
     }
     judged.pace = tightest.unwrap_or(0.0);
+    let last_read = readings.windows.iter().filter(|reading| reading.credential == credential).map(|reading| reading.observed_at).max();
+    let awaited = newest_crew.is_some_and(|given| last_read.is_none_or(|read| given > read));
+    // Readings that could not be fetched say nothing of whether the account has any.
+    judged.unread = judged.windows.is_empty() && !awaited && readings.unavailable.is_none();
     judged
 }
 
@@ -178,7 +189,8 @@ mod tests {
     // given it in those two days. For each account: its pace is the tightest pace among the newest
     // reading of each window not yet reset, one over a day old counting as 0 at most when the crew
     // was given the account after it, or 0 when none has one; a reading
-    // whose window has reset counts as no reading; under a reserve exactly the accounts with a
+    // whose window has reset counts as no reading, and an account with no other is unread unless
+    // its newest open crew was given it after the last of them; under a reserve exactly the accounts with a
     // current window holding less than the reserve left are under it.
     #[hegel::test]
     fn an_account_is_judged_by_the_newest_current_reading_of_each_window(tc: hegel::TestCase) {
@@ -224,6 +236,9 @@ mod tests {
             let expected = paces.iter().copied().reduce(f64::min).unwrap_or(0.0);
             assert!((judged.pace - expected).abs() < 1e-9, "{credential}: {judged:?} against {expected}");
             assert_eq!(judged.windows.len(), newest.len(), "{credential}: one judged reading per current window");
+            let last = windows.iter().filter(|reading| reading.credential == credential).map(|reading| reading.observed_at).max();
+            let awaited = newest_crew.is_some_and(|given| Some(given) > last);
+            assert_eq!(judged.unread, newest.is_empty() && !awaited, "{credential}: {judged:?}");
             let under = reserve.is_some_and(|reserve| newest.values().any(|reading| 100.0 - reading.used_percent < reserve));
             assert_eq!(judged.under_reserve.is_some(), under, "{credential}: {judged:?}");
         }

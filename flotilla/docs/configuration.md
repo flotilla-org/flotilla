@@ -409,7 +409,10 @@ a week with 20% used is 23 points spare. An account is judged in its own windows
 which need not line up with another's, and by its tightest. Claude Code names
 its windows (`five_hour`, `seven_day`); Codex states each window's length. A
 window with no reading, or whose reading's window has since reset, counts as on
-pace (0), so with no readings every account is on pace.
+pace (0). An account with no current reading at all, and no open crew given it
+since its last, takes the next crew before any other, so that crew reads it: an
+account whose harness never reports usage takes one crew at a time this way.
+With no readings and no crews the draw is even.
 Until the sources are reconciled the newest reading of a window is used, from
 whichever source sent it. An account is read only while a crew runs on it, so an
 idle account's last reading keeps counting until its window resets. A reading

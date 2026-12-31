@@ -128,6 +128,10 @@ fn render_account(out: &mut String, working: &AccountWorking) {
 }
 
 fn render_pace(out: &mut String, credential: &str, pace: &AccountPace) {
+    if pace.unread {
+        let _ = writeln!(out, "      Pace of {credential}: not known, so it takes a crew first, which reads it");
+        return;
+    }
     let _ = writeln!(out, "      Pace of {credential}: {:+.1} points", pace.pace);
     for window in &pace.windows {
         let host = window.host.as_deref().map(|host| format!(" on {host}")).unwrap_or_default();
@@ -193,6 +197,7 @@ mod tests {
         };
         let pace = AccountPace {
             pace: 12.5,
+            unread: false,
             windows: vec![WindowJudged {
                 window: "seven_day".into(),
                 limit: None,
@@ -267,6 +272,16 @@ mod tests {
         let rendered = render(&ExplainedDecisions::Kept { document: Box::new(document) });
         let expected = "read 90000s before, resets 2026-12-24T00:00:00Z; not counted in its favour: over a day old\n";
         assert!(rendered.contains("Pace of claude-a: +0.0 points") && rendered.contains(expected), "{rendered}");
+    }
+
+    // Behaviour: an account with no current reading says it comes first, and why.
+    #[test]
+    fn an_unread_account_says_it_takes_a_crew_first() {
+        let mut document = document();
+        let account = &mut document.roles.get_mut("coder").expect("role").accounts[0];
+        account.paces.insert("claude-c".into(), AccountPace { unread: true, ..AccountPace::default() });
+        let rendered = render(&ExplainedDecisions::Kept { document: Box::new(document) });
+        assert!(rendered.contains("Pace of claude-c: not known, so it takes a crew first, which reads it\n"), "{rendered}");
     }
 
     // Behaviour (#5047): a document that cannot be read is said to be unavailable, with why, and

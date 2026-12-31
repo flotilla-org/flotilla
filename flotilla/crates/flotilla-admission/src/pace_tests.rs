@@ -68,8 +68,8 @@ fn drawn(alternatives: &RequesterAlternatives, judged: &Judged, seeds: std::ops:
 // Behaviour (#5046): with no readings every account is on pace and the draw is uniform, the same
 // index for the same seed. With readings the account furthest behind its pace takes every crew,
 // whatever the seed (claude-a, 50 points spare: 60% of its week passed, 10% used), and it is the
-// draw's only odds. Without it, the two on pace (claude-b by its reading, claude-c with none) share
-// the draw, and claude-d, ahead of its pace with 80% used, gets none.
+// draw's only odds. Without it, the two on pace, claude-b and claude-c, share the draw, and
+// claude-d, ahead of its pace with 80% used, gets none.
 #[tokio::test(start_paused = true)]
 async fn the_account_furthest_behind_its_pace_is_chosen_and_ties_are_drawn_evenly() {
     let mut set = alternatives();
@@ -86,14 +86,14 @@ async fn the_account_furthest_behind_its_pace_is_chosen_and_ties_are_drawn_evenl
 
     // Three of five days' worth of the week passed: 60%, exactly.
     let five_days = |credential, used| WindowReading { window_minutes: Some(5 * 24 * 60), ..week(credential, used, 2, now) };
-    let windows = vec![five_days("claude-a", 10.0), five_days("claude-b", 60.0), five_days("claude-d", 80.0)];
+    let windows = vec![five_days("claude-a", 10.0), five_days("claude-b", 60.0), five_days("claude-c", 60.0), five_days("claude-d", 80.0)];
     let usage = Usage { readings: &Fixed(Readings { windows, ..Readings::default() }), reserve: None };
     let judged = judge_candidates(usage, &BTreeMap::new(), std::slice::from_ref(&set), at).await;
     assert_eq!(drawn(&set, &judged, 0..200), BTreeMap::from([("claude-a".to_owned(), 200)]));
     let selected = select(&set, None, &judged, &SeededRandom::new(1)).expect("drawn");
     assert_eq!(selected.selection, Selection::Draw { index: 0, chance_ppm: Some(1_000_000) });
     assert_eq!(selected.working.odds, BTreeMap::from([("claude-a".to_owned(), 1.0)]));
-    assert_eq!(selected.working.paces.len(), 3, "the paces say why the others had no chance");
+    assert_eq!(selected.working.paces.len(), 4, "the paces say why the others had no chance");
 
     set.exclusions.insert(CredentialName("claude-a".into()), "at its usage limit".into());
     let counts = drawn(&set, &judged, 0..200);
@@ -132,6 +132,29 @@ async fn an_old_reading_counts_until_a_crew_given_the_account_since_is_open() {
     fixture.engine.engine.ports.accounts.end("flotilla", &given, BindingState::Closed, at).await.expect("ended");
     let next = start(&fixture, 4, "old-reading-4").await.expect("started");
     assert_eq!(open_binding(&fixture, &next).await.spec.credential.0.as_ref(), "claude-a");
+}
+
+// Behaviour: an account whose usage is not known takes a crew first, to be read, and one at a time.
+// claude-a's only reading is of a week that has reset, claude-b has 50 points to spare, and the
+// others are ahead. claude-a takes the first start, and while that crew is open and nothing has read it,
+// claude-b takes the next. When the readings could not all be fetched, an account without one may
+// have one, so it does not come first.
+#[tokio::test(start_paused = true)]
+async fn an_account_whose_usage_is_not_known_takes_one_crew_first() {
+    let fixture = project(DispatchWeightsSpec::builtin()).await;
+    let now = flotilla_resources::clock::now();
+    let read = |credential, used| WindowReading { window_minutes: Some(5 * 24 * 60), ..week(credential, used, 2, now) };
+    let reset = WindowReading { resets_at: Some(now - Duration::hours(1)), observed_at: now - Duration::days(1), ..read("claude-a", 90.0) };
+    let windows = vec![reset, read("claude-b", 10.0), read("claude-c", 80.0), read("claude-d", 80.0)];
+    let unfetched = Readings { windows: windows.clone(), unavailable: Some("timed out".into()), ..Readings::default() };
+    fixture.owner.set_usage_readings(Arc::new(Fixed(unfetched)));
+    for (seed, readings, expected) in [(1, None, "claude-b"), (2, Some(windows), "claude-a"), (3, None, "claude-b")] {
+        if let Some(windows) = readings {
+            fixture.owner.set_usage_readings(Arc::new(Fixed(Readings { windows, ..Readings::default() })));
+        }
+        let launch = start(&fixture, seed, &format!("unread-{seed}")).await.expect("started");
+        assert_eq!(open_binding(&fixture, &launch).await.spec.credential.0.as_ref(), expected, "seed {seed}");
+    }
 }
 
 // Behaviour (#5046): choosing the furthest behind keeps every account on pace with its own week.

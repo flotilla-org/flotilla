@@ -117,7 +117,7 @@ impl Judged {
         credentials
             .into_iter()
             .filter_map(|credential| Some((credential.to_owned(), self.paces.get(&CredentialName(credential.to_owned().into()))?.clone())))
-            .filter(|(_, pace)| !pace.windows.is_empty())
+            .filter(|(_, pace)| pace.unread || !pace.windows.is_empty())
             .collect()
     }
 }
