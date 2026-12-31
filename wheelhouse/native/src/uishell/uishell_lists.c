@@ -85,7 +85,7 @@ uishell_flush_theme_use(void)
 {
   uishell_themes_read();
   String8 theme = str8_lit("theme \"Flush\" based-on=\"Default\" {\n"
-                           "    shape ground=false corner=0 gap=0 border=1 rounding=0 row-padding=0 section-padding=0\n"
+                           "    shape ground=false corner=0 gap=0 border=1 rounding=0 row-padding=0 section-padding=0 controls=0\n"
                            "    tabs \"body\"\n"
                            "}\n");
   WheelhouseThemeFile file = {rd_setting_text(str8_lit("flush.kdl")), rd_setting_text(theme)};

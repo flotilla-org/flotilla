@@ -318,19 +318,18 @@ async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
         .expect("a pinned convoy is admitted");
     assert_eq!(placement.selected.expect("pinned placement").metadata.name, "host-direct-ssh-host");
 
+    // A harness delivered to no host must be installed on it.
+    let mut unpinned_harness = flotilla_resources::single_agent_workflow_spec();
+    let flotilla_resources::CrewSource::Agent { selector, .. } = &mut unpinned_harness.vessels[0].crew[0].source else {
+        panic!("an agent")
+    };
+    selector.adapter = Some("installed-only".into());
     let refused = daemon
         .admission
-        .resolve_capability_placement(
-            "flotilla",
-            "project",
-            &[],
-            &flotilla_resources::single_agent_workflow_spec(),
-            &BTreeSet::new(),
-            &pinned,
-        )
+        .resolve_capability_placement("flotilla", "project", &[], &unpinned_harness, &BTreeSet::new(), &pinned)
         .await
         .expect_err("pinning does not let an SSH host run an agent it lacks");
-    assert!(refused.contains("agent adapter `codex`"), "{refused}");
+    assert!(refused.contains("agent adapter `installed-only`"), "{refused}");
 }
 
 // Health uses the event-maintained Aggregator projection, never Convoy bodies.
@@ -620,10 +619,12 @@ async fn admission_counts_the_slots_held_without_reading_ended_vessels() {
         engine.vessels.ready(&vessel, &format!("{vessel}-environment"));
         vessel
     };
-    let abandon = |convoy: String| {
+    // What still holds the ended convoy; one that nothing holds has retired when this answers. An
+    // abandoned one retires some time after, and until then admission reads it.
+    let end = |convoy: String| {
         let convoys = super::support::convoy_engine(&daemon);
         let convoy = held(&daemon.lifecycle_reads(), &convoy).launch;
-        async move { convoys.abandon(&convoy, "operator", "over").await.expect("ended") }
+        async move { convoys.delete(&convoy, "operator").await.expect("ended") }
     };
     assert_eq!(free_slots(&daemon).await.0, Some(10));
 
@@ -638,7 +639,7 @@ async fn admission_counts_the_slots_held_without_reading_ended_vessels() {
     assert_eq!(free_slots(&daemon).await.0, Some(8), "its next launch takes that slot, not another");
     let ending = admit("ending".into()).await;
     launched(&ending);
-    abandon(ending).await;
+    assert!(!end(ending).await.is_empty(), "its vessel holds the convoy");
     assert_eq!(free_slots(&daemon).await.0, Some(7), "an ended convoy's vessel holds its slot until it is released");
 
     let mut reads = Vec::new();
@@ -647,7 +648,7 @@ async fn admission_counts_the_slots_held_without_reading_ended_vessels() {
             let convoy = admit(format!("ended-{ended}-{n}")).await;
             let vessel = launched(&convoy);
             engine.vessels.step(&vessel, if n % 2 == 0 { VesselStep::Released } else { lost() });
-            abandon(convoy).await;
+            assert_eq!(end(convoy).await, BTreeSet::new(), "nothing holds an ended vessel's convoy");
         }
         let (held, read) = free_slots(&daemon).await;
         assert_eq!(held, Some(7), "ended convoys' ended vessels hold nothing");

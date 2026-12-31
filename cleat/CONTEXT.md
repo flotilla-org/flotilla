@@ -251,7 +251,8 @@ hosting).
 
 **Recording**:
 The append-only log of a session's output (asciicast v3), optionally with VT
-snapshots for seek. The basis for recreation.
+snapshots for seek. The basis for recreation. It can be **paused**, which keeps
+its history, or **discarded**, which deletes it; the program runs on either way.
 
 **Recreation**:
 Rebuilding a gone session from its recording — replaying the recorded history as

@@ -335,9 +335,6 @@ pub struct HostObservation {
     /// and read as known.
     /// Moves to an external observation (metrics) after the transition (owner, #3108).
     pub below_free_space_floor: Option<bool>,
-    /// An SSH host's owning daemon keeps a central Codex login; none when the host does not say.
-    /// Records from before it was optional hold 0 or 1 and read as known.
-    pub codex_central_login: Option<bool>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]
     pub conditions: BTreeMap<Text, Condition>,
@@ -388,6 +385,9 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     // Shim `retire-host-observation-protocol-fingerprint`: an older store still holds the retired
     // column; opening rebuilds the table without it. Retires when no store holds it.
     registry.retire_columns(KindCode::new("ob"), "host_observation", &["protocol_fingerprint"]);
+    // Shim `retire-host-observation-codex-central-login`: an older store still holds the retired
+    // column; opening rebuilds the table without it. Retires when no store holds it.
+    registry.retire_columns(KindCode::new("ob"), "host_observation", &["codex_central_login"]);
     Ok(())
 }
 

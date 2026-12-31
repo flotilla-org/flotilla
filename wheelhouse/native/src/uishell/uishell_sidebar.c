@@ -2299,13 +2299,13 @@ uishell_sidebar_tab_grip(void *user, String8 key, String8 description)
 }
 
 // Section and pinned-area headers share one quiet control style (#210): no
-// border, a hover fill, a soft fill while on. A hidden control keeps its box
-// and width (so the title never jumps) but draws nothing and takes no input.
+// border, a hover fill, a soft fill while on. Unless its owner is `pointed`
+// at it is as faint as the theme says; one that is not drawn at all keeps its box
+// and width, so the title never jumps, and takes no input.
 // The tooltip is built outside the control's style scope; inside it, the
 // tooltip inherited the control's background and width. Card caps use it too
 // (#269), so every header control shares one glyph set and minimum hit width.
 enum { UIShell_ControlMinimumPT = 22 };
-internal Vec4F32 uishell_sidebar_selection_fill(B32 exact_action);
 internal F32
 uishell_sidebar_header_button_width(void)
 {
@@ -2313,11 +2313,13 @@ uishell_sidebar_header_button_width(void)
 }
 
 internal UI_Signal
-uishell_sidebar_header_button(String8 glyph, String8 key, B32 on, B32 shown, String8 title, String8 detail)
+uishell_sidebar_header_button(String8 glyph, String8 key, B32 on, B32 pointed, String8 title, String8 detail)
 {
+  F32 transparency = uishell_control_transparency(pointed || on);
+  B32 shown = transparency < 1.f;
   UI_Box *box;
   UI_PrefWidth(ui_px(uishell_sidebar_header_button_width(), 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
-  UI_CornerRadius(3.f) UI_BackgroundColor(uishell_sidebar_selection_fill(0))
+  UI_CornerRadius(uishell_corner_small()) UI_BackgroundColor(uishell_sidebar_selection_fill(0)) UI_Transparency(shown ? transparency : 0)
   {
     // DrawText stays set even when hidden: the box keeps its last string
     // otherwise, and a hidden control would keep showing its glyph.
@@ -3136,27 +3138,6 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   return action;
 }
 
-// Current-workspace state is persistent navigation context, not keyboard focus.
-// Desaturate the theme selection colour toward normal text, then blend it into
-// the sidebar background. Exact actions use a stronger fill than containing rows.
-internal Vec4F32
-uishell_sidebar_selection_fill(B32 exact_action)
-{
-  Vec4F32 tint = mix_4f32(ui_color_from_name(str8_lit("selection")),
-                          ui_color_from_name(str8_lit("text")), 0.65f);
-  Vec4F32 color = mix_4f32(ui_color_from_name(str8_lit("background")), tint,
-                           exact_action ? 0.30f : 0.14f);
-  color.w = 1.f;
-  return color;
-}
-
-// Ended subject text uses the same contrast in rows and inline actions.
-internal Vec4F32
-uishell_sidebar_ended_color(void)
-{
-  return mix_4f32(ui_color_from_name(str8_lit("background")), ui_color_from_name(str8_lit("text")), 0.55f);
-}
-
 // Workspace controls need more contrast than passive container separators.
 internal Vec4F32
 uishell_sidebar_action_border(void)
@@ -3226,12 +3207,11 @@ uishell_sidebar_chip_attention(UIShell_SidebarState *state, UIShell_SidebarNode 
 internal Vec4F32
 uishell_sidebar_subject_color(String8 status)
 {
-  Vec4F32 text = ui_color_from_name(str8_lit("text")), color = text;
   String8 tag = str8_zero();
   if(str8_match(status, str8_lit("ready_to_merge"), 0)) { tag = str8_lit("good"); }
   else if(str8_match(status, str8_lit("ci_failing"), 0) || str8_match(status, str8_lit("conflicting"), 0)) { tag = str8_lit("bad"); }
   else if(str8_match(status, str8_lit("awaiting_review_response"), 0) || str8_match(status, str8_lit("merged_not_landed"), 0)) { tag = str8_lit("neutral"); }
-  if(tag.size) UI_TagF("%S", tag) { color = mix_4f32(ui_color_from_name(str8_lit("text")), text, 0.2f); }
+  Vec4F32 color = tag.size ? uishell_meaning_color(tag) : ui_color_from_name(str8_lit("text"));
   if(str8_match(status, str8_lit("draft"), 0) || str8_match(status, str8_lit("closed"), 0)) { color.w = 0.65f; }
   return color;
 }
@@ -3242,7 +3222,7 @@ uishell_sidebar_subject_color(String8 status)
 internal Vec4F32
 uishell_sidebar_chip_text_color(String8 kind, String8 status)
 {
-  if(str8_match(status, str8_lit("ended"), StringMatchFlag_CaseInsensitive)) { return uishell_sidebar_ended_color(); }
+  if(str8_match(status, str8_lit("ended"), StringMatchFlag_CaseInsensitive)) { return uishell_quiet_color(); }
   if(uishell_sidebar_kind_is_subject(kind)) { return uishell_sidebar_subject_color(status); }
   return ui_color_from_name(str8_lit("text"));
 }
@@ -3381,7 +3361,7 @@ uishell_sidebar_inline_action(UIShell_SidebarState *state, RD_WindowState *ws,
     mix_4f32(ui_color_from_name(str8_lit("background")), border, node.state == WHEELHOUSE_LIVE ? 0.23f : 0.06f);
   UI_Signal sig = {0};
   ui_spacer(ui_px(4.f, 1));
-  UI_CornerRadius(subject ? em*0.7f : 3.f) UI_PrefHeight(ui_px(em*1.6f, 1))
+  UI_CornerRadius(subject ? em*0.8f : uishell_corner_small()) UI_PrefHeight(ui_px(em*1.6f, 1))
   UI_FixedY(Max(0.f, (row_height-4.f-em*1.6f)*0.5f))
   UI_PrefWidth(menu ? ui_pct(1, 0) : ui_px(uishell_sidebar_chip_width(state, node)-4.f, 1))
   UI_BackgroundColor(fill) UI_TextColor(uishell_sidebar_chip_text_color(uishell_sidebar_string(node.entity.kind), status))
@@ -3526,7 +3506,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   UI_BoxFlags flags = (r->selected ? UI_BoxFlag_DrawBackground : 0)|(r->contains_current ? UI_BoxFlag_DrawBorder : 0)|
     (r->clickable ? (r->project ? UI_BoxFlag_Clickable : UI_BoxFlag_MouseClickable)|
       (r->project ? 0 : UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects) : 0);
-  UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_px(r->height-4.f, 1)) UI_CornerRadius(3.f) UI_ChildLayoutAxis(Axis2_X)
+  UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_px(r->height-4.f, 1)) UI_CornerRadius(uishell_corner_small()) UI_ChildLayoutAxis(Axis2_X)
   {
     // A group header's row is its entry (what its label button was before).
     // As it was when its fleet was last reached.
@@ -3543,7 +3523,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     // A group's header (docs/design/sidebar-headers.md): no icon; the title
     // starts where its rows' icons do (r->indent is theirs), and is semibold
     // (or larger, for a Settings font). The collapse indicator follows the
-    // title, shown while hovered, and then a collapsed group's count: before
+    // title, faint until pointed at, and then a collapsed group's count: before
     // the filler, so neither it nor what follows moves as the group collapses
     // (wheelhouse#998). The row takes clicks.
     ui_spacer(ui_px(uishell_sidebar_group_title_lead(r->indent), 1));
@@ -3561,12 +3541,12 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
       }
     }
     B32 hovered = ui_engaged(r->row);
-    if(r->disclosure) UI_Transparency(hovered || r->renaming ? 0.f : 1.f) UI_PrefWidth(ui_em(1.2f, 1))
+    if(r->disclosure) UI_Transparency(uishell_control_transparency(hovered || r->renaming)) UI_PrefWidth(ui_em(1.2f, 1))
     { r->toggle = uishell_sidebar_disclosure(r->expanded, push_str8f(arena, "###toggle_%S", r->key)); }
     if(!r->expanded && r->count)
     {
       String8 count = push_str8f(arena, "%I64u", r->count);
-      UI_PrefWidth(ui_px(uishell_sidebar_group_count_width(count), 1)) UI_TextPadding(0) UI_TextColor(uishell_sidebar_ended_color())
+      UI_PrefWidth(ui_px(uishell_sidebar_group_count_width(count), 1)) UI_TextPadding(0) UI_TextColor(uishell_quiet_color())
       { rd_label_on_baseline(count, uishell_sidebar_group_title_font(), uishell_sidebar_group_title_size()); }
     }
     ui_spacer(ui_pct(1, 0));
@@ -3590,7 +3570,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   {
     // A row shown only because something inside is open is drawn as ended.
     if(!r->present || r->node.revealed || str8_match(r->status, str8_lit("ended"), StringMatchFlag_CaseInsensitive))
-    { ui_set_next_text_color(uishell_sidebar_ended_color()); }
+    { ui_set_next_text_color(uishell_quiet_color()); }
     UI_Box *label = &ui_nil_box;
     if(r->renaming) { r->entry_sig = uishell_sidebar_local_rename_field(state, push_str8f(arena, "###rename_%S", r->key)); }
     else if(r->entry) { r->entry_sig = uishell_sidebar_button(push_str8f(arena, "%S###entry_%S", r->text, r->key)); label = r->entry_sig.box; }
@@ -3655,13 +3635,13 @@ uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r
 
 #define UIShell_SidebarCloseAll "Close all"
 
-#define UIShell_SidebarBadColor v4f32(1.f, 0.4f, 0.35f, 1.f)
-
 // How wide a row's trailing slot is: a change request's badge, how a
 // crew ended or that it failed, and its group's Close all are words; the rest, a mark.
+// A group's header has none.
 internal F32
-uishell_sidebar_status_width(UIShell_SidebarNode node)
+uishell_sidebar_status_width(UIShell_SidebarNode node, B32 header)
 {
+  if(header) { return 0; }
   F32 em = ui_top_font_size();
   String8 kind = uishell_sidebar_string(node.entity.kind);
   String8 words = str8_match(kind, str8_lit(".finished"), 0) ? str8_lit(UIShell_SidebarCloseAll) : uishell_sidebar_string(node.outcome);
@@ -3669,62 +3649,81 @@ uishell_sidebar_status_width(UIShell_SidebarNode node)
   return em*(str8_match(kind, str8_lit("cr"), 0) ? 10.f : 1.2f);
 }
 
+// The room for a menu's ⋯: in a row, the end of its status's; in a group's
+// header, its own.
+internal F32
+uishell_sidebar_row_menu_button_width(void)
+{
+  return floor_f32(ui_top_font_size()*1.2f);
+}
+
+internal UI_Signal
+uishell_sidebar_row_menu_button(UIShell_SidebarRow *r, F32 width)
+{
+  UI_Signal sig = {0};
+  UI_PrefWidth(ui_px(width, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(uishell_corner_small())
+  { sig = uishell_sidebar_button(push_str8f(ui_build_arena(), "⋯###more_%S", r->key)); }
+  sig.box->flags |= UI_BoxFlag_DisableTextTrunc|UI_BoxFlag_DisableTruncatedHover;
+  return sig;
+}
+
 internal void
 uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
 {
   if(r->reference) UI_PrefWidth(ui_em(1.2f, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
   { ui_label(str8_lit("↗")); }
-  // Reserve the same trailing slot at every level. Project-wide status
-  // belongs here once supplied; workspace state stays on the overview action
-  // rather than being duplicated in this slot.
   B32 change_request = str8_match(uishell_sidebar_string(r->node.entity.kind), str8_lit("cr"), 0);
   B32 finished = str8_match(uishell_sidebar_string(r->node.entity.kind), str8_lit(".finished"), 0);
   String8 outcome = uishell_sidebar_string(r->node.outcome);
-  if(finished) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_sidebar_ended_color())
+  if(finished) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_quiet_color())
   { ui_label(push_str8f(ui_build_arena(), "%I64u", r->count)); }
-  F32 slot_width = floor_f32(r->present ? uishell_sidebar_status_width(r->node) : ui_top_font_size()*1.2f);
-  // A row with a menu shows ⋯ in its status slot while hovered, or while
-  // its menu is open; its status otherwise (as the Claude app's sessions do).
-  B32 more = r->menu && r->present &&
-    (r->menu_open || ui_engaged(r->row));
+  F32 slot_width = floor_f32(r->present ? uishell_sidebar_status_width(r->node, r->project) : ui_top_font_size()*1.2f);
+  // A row with a menu shows ⋯ in its status slot while pointed at, or while
+  // its menu is open; its status otherwise. A group's header has no status, so
+  // its ⋯ is a small control like its others.
+  F32 menu_width = uishell_sidebar_row_menu_button_width();
+  B32 pointed = r->menu_open || ui_engaged(r->row);
+  B32 more = r->menu && r->present && !r->project && pointed;
   // A change request's status is a badge, not a mark.
   String8 status = r->status, badge = str8_lit("~ pending");
-  Vec4F32 color = ui_color_from_name(str8_lit("text"));
-  if(str8_match(status, str8_lit("ready_to_merge"), 0)) { badge = str8_lit("+ ready to merge"); color = v4f32(0.4f, 0.85f, 0.55f, 1.f); }
-  else if(str8_match(status, str8_lit("ci_failing"), 0)) { badge = str8_lit("! CI failing"); color = UIShell_SidebarBadColor; }
-  else if(str8_match(status, str8_lit("conflicting"), 0)) { badge = str8_lit("! conflicting"); color = v4f32(1.f, 0.7f, 0.3f, 1.f); }
-  else if(str8_match(status, str8_lit("awaiting_review_response"), 0)) { badge = str8_lit("~ review response"); color = v4f32(0.9f, 0.75f, 0.4f, 1.f); }
-  else if(str8_match(status, str8_lit("draft"), 0)) { badge = str8_lit("o draft"); color.w = 0.65f; }
-  else if(str8_match(status, str8_lit("merged_not_landed"), 0)) { badge = str8_lit("+ merged"); color = v4f32(0.65f, 0.6f, 0.95f, 1.f); }
-  else if(str8_match(status, str8_lit("closed"), 0)) { badge = str8_lit("x closed"); color.w = 0.65f; }
-  UI_PrefWidth(ui_px(slot_width, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
+  Vec4F32 color = uishell_sidebar_subject_color(status);
+  if(str8_match(status, str8_lit("ready_to_merge"), 0)) { badge = str8_lit("+ ready to merge"); }
+  else if(str8_match(status, str8_lit("ci_failing"), 0)) { badge = str8_lit("! CI failing"); }
+  else if(str8_match(status, str8_lit("conflicting"), 0)) { badge = str8_lit("! conflicting"); }
+  else if(str8_match(status, str8_lit("awaiting_review_response"), 0)) { badge = str8_lit("~ review response"); }
+  else if(str8_match(status, str8_lit("draft"), 0)) { badge = str8_lit("o draft"); }
+  else if(str8_match(status, str8_lit("merged_not_landed"), 0)) { badge = str8_lit("+ merged"); }
+  else if(str8_match(status, str8_lit("closed"), 0)) { badge = str8_lit("x closed"); }
+  if(!r->present || !r->project) UI_PrefWidth(ui_px(slot_width, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
   {
     if(!r->present) { ui_label(str8_lit("?")); }
     else if(more)
     {
-      // ⋯ takes the slot's end; a badge keeps the rest, so hovering a
+      // ⋯ takes the slot's end; a badge keeps the rest, so pointing at a
       // change request still shows its state.
-      F32 button = floor_f32(ui_top_font_size()*1.2f);
-      if(slot_width > button)
+      if(slot_width > menu_width)
       {
-        if(change_request) UI_PrefWidth(ui_px(slot_width-button, 1)) UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
-        else { ui_spacer(ui_px(slot_width-button, 1)); }
+        if(change_request) UI_PrefWidth(ui_px(slot_width-menu_width, 1)) UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
+        else { ui_spacer(ui_px(slot_width-menu_width, 1)); }
       }
-      UI_PrefWidth(ui_px(button, 1)) UI_CornerRadius(3.f)
-      { r->more = uishell_sidebar_button(push_str8f(ui_build_arena(), "⋯###more_%S", r->key)); }
-      r->more.box->flags |= UI_BoxFlag_DisableTextTrunc|UI_BoxFlag_DisableTruncatedHover;
+      r->more = uishell_sidebar_row_menu_button(r, menu_width);
     }
     else if(change_request)
     {
       UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
     }
-    else if(r->project) { ui_spacer(ui_em(1.2f, 1)); }
     else if(finished) UI_TagF("weak")
     { r->close_all = uishell_sidebar_button(push_str8f(ui_build_arena(), UIShell_SidebarCloseAll "###close_all_%S", r->key)); }
     // One that failed and can still be run again isn't faded as an ended one is.
-    else if(outcome.size) UI_TextColor(str8_match(status, str8_lit("failed"), StringMatchFlag_CaseInsensitive) ? UIShell_SidebarBadColor : uishell_sidebar_ended_color())
+    else if(outcome.size) UI_TextColor(str8_match(status, str8_lit("failed"), StringMatchFlag_CaseInsensitive) ? uishell_meaning_color(str8_lit("bad")) : uishell_quiet_color())
     UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
     else { ui_label(uishell_sidebar_status_mark(r->node, status)); }
+  }
+  if(r->present && r->project)
+  {
+    F32 transparency = uishell_control_transparency(pointed);
+    if(r->menu && transparency < 1.f) UI_Transparency(transparency) { r->more = uishell_sidebar_row_menu_button(r, menu_width); }
+    else { ui_spacer(ui_px(menu_width, 1)); }
   }
   ui_pop_pref_height();
   ui_pop_parent(); // row
@@ -3765,7 +3764,7 @@ uishell_sidebar_home_claim(UIShell_SidebarState *state, Rng2F32 rect, String8 pr
   Vec4F32 border = rd_accent_color();
   Vec4F32 fill = border;
   fill.w = 0.12f;
-  UI_Parent(ui_state->root) UI_TagF("drop_site") UI_Rect(rect) UI_CornerRadius(5.f)
+  UI_Parent(ui_state->root) UI_TagF("drop_site") UI_Rect(rect) UI_CornerRadius(uishell_corner_group())
   DeferLoop(ui_push_border_color(border), ui_pop_border_color()) UI_BackgroundColor(fill)
   {
     ui_build_box_from_key(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Floating,
@@ -4020,7 +4019,7 @@ uishell_sidebar_row_lift(UIShell_SidebarState *state)
   B32 present = uishell_sidebar_card_find(state, state->row_drag_entity, &node) != WHEELHOUSE_NONE;
   if(!present) { node.entity.kind = state->row_drag_entity.kind; }
   UI_Box *box;
-  UI_Parent(ui_state->root) UI_Rect(lift) UI_CornerRadius(3.f) UI_Transparency(0.25f)
+  UI_Parent(ui_state->root) UI_Rect(lift) UI_CornerRadius(uishell_corner_small()) UI_Transparency(0.25f)
   UI_BackgroundColor(uishell_sidebar_selection_fill(0)) UI_ChildLayoutAxis(Axis2_Y)
   {
     box = ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawDropShadow,
@@ -4067,7 +4066,7 @@ uishell_sidebar_new_workspace_entry(UIShell_ControlledSplit *split, F32 row_heig
     {
       ui_spacer(ui_px(2.f, 1));
       UI_Box *row;
-      UI_PrefHeight(ui_px(row_height-4.f, 1)) UI_CornerRadius(3.f) UI_ChildLayoutAxis(Axis2_X)
+      UI_PrefHeight(ui_px(row_height-4.f, 1)) UI_CornerRadius(uishell_corner_small()) UI_ChildLayoutAxis(Axis2_X)
       {
         row = ui_build_box_from_stringf(UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects,
           "###new_workspace");
@@ -4415,8 +4414,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       UI_Rect(r2f32p(0, y+header_top, dim.x, y+row_height)) UI_ChildLayoutAxis(Axis2_X)
       { header = ui_build_box_from_stringf(states[n]->collapsed && contains_selected[sections[n]] ? UI_BoxFlag_DrawBorder : 0, "###section_header_%S", key); }
       uishell_placement_annotate_section(header, ws, key, title);
-      // Header chrome (#210): the grip and inactive actions appear while the
-      // header is hovered; the section's collapse sits with its × at the
+      // Header chrome (#210): the grip and inactive actions are faint until the
+      // header is pointed at; the section's collapse sits with its × at the
       // right; the count shows only when collapsed.
       B32 engaged = ui_engaged(header);
       // A section you made has a menu (uishell_local_groups.c). Showing one
@@ -4434,7 +4433,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         ui_spacer(ui_em(0.3f, 1));
         if(section_panel) UI_PrefWidth(ui_em(UIShell_GripWidthEM, 1))
         {
-          if(engaged)
+          F32 transparency = uishell_control_transparency(engaged);
+          if(transparency < 1.f) UI_Transparency(transparency)
           {
             // The grip drags the whole section; with one View, that's the
             // View's own drag, so a one-group section's group rules hold.
@@ -4606,7 +4606,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         uishell_sidebar_header_drop(&tabs, header, header_h);
         ui_spacer(ui_pct(1, 0));
         // Display toggles form one segment. It stays visible while any toggle
-        // is on, so active filters are always shown; otherwise only on hover.
+        // is on, so active filters are always plain; otherwise it is faint.
         B32 any_on = 0;
         for(U64 c = 0; c < section_node->control_count; c++)
         {
@@ -4614,9 +4614,10 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           if(((control = uishell_sidebar_node_control(state, *section_node, c)), 1) &&
              uishell_sidebar_control_intent(control).some && control.value_kind == 1 && control.checked) { any_on = 1; }
         }
-        B32 segment_shown = engaged || any_on;
+        F32 segment_transparency = uishell_control_transparency(engaged || any_on);
+        B32 segment_shown = segment_transparency < 1.f;
         UI_Box *segment;
-        UI_PrefWidth(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_X) UI_CornerRadius(4.f)
+        UI_PrefWidth(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_X) UI_CornerRadius(uishell_corner_small()) UI_Transparency(segment_transparency)
         { segment = ui_build_box_from_stringf(segment_shown && section_node->control_count ? UI_BoxFlag_DrawBorder : 0, "###controls_%S", key); }
         // Beside other titles, the controls take the selected title's accent
         // underline: they're its View's.
@@ -4674,10 +4675,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           toggle |= (make_workspace || make_group) && states[n]->collapsed;
         }
         // The section's own controls sit at the right, beside the grip's
-        // opposite end: collapse, then ×. The collapse indicator shows while
-        // the header is hovered; a collapsed header shows its count instead
+        // opposite end: collapse, then ×. A collapsed header shows its count instead
         // (sidebar-headers.md).
-        UI_Transparency(engaged ? 0.f : 1.f)
+        UI_Transparency(uishell_control_transparency(engaged))
         { toggle |= ui_clicked(uishell_sidebar_disclosure(!states[n]->collapsed, push_str8f(scratch.arena, "###section_toggle_%S", key))); }
         if(section_panel)
         {
@@ -5008,7 +5008,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           // A group's rows sit half an icon in from its title.
           if(owner != WHEELHOUSE_NONE && owner != i) { indent += uishell_sidebar_group_row_inset; }
           B32 finished_group = str8_match(kind, str8_lit(".finished"), 0);
-          F32 status_width = uishell_sidebar_status_width(node);
+          F32 status_width = project ? uishell_sidebar_row_menu_button_width() : uishell_sidebar_status_width(node, 0);
           F32 row_width = Max(0.f, dim_2f32(region.viewport).x-8.f-side_margin-(owner != WHEELHOUSE_NONE ? 4.f+card_inset : 0.f));
           // Indentation yields before fixed controls at very narrow widths.
           // Keep the status and disclosure inside the row, with room to scroll
@@ -5016,7 +5016,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           if(!project) { indent = Min(indent, Max(0.f, row_width-status_width-em*2.7f-8.f)/em); }
           // Reserve the icon/title lead, disclosure and status before
           // measuring the label and its chips; in a group's header also the
-          // count and the + it shows only while collapsed or hovered, so
+          // count, which shows only while collapsed, and the +, so
           // neither moves the rest.
           F32 lead = em*(indent+1.5f+1.2f);
           if(project)
@@ -5043,7 +5043,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             Vec4F32 accent = uishell_sidebar_card_accent(node);
             // Keep rounded strokes and their antialiasing inside the viewport clip.
             UI_FixedX(2.f+card_inset) UI_PrefWidth(ui_px(Max(0.f, dim_2f32(region.viewport).x-4.f-side_margin-card_inset), 1))
-            UI_PrefHeight(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(5.f)
+            UI_PrefHeight(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(uishell_corner_group())
             UI_BackgroundColor(mix_4f32(ui_color_from_name(str8_lit("background")), accent, 0.035f))
             {
               project_box = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground, "###project_%S", node_key);
@@ -5227,7 +5227,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
                     }
                   }
                   ui_spacer(ui_px(4.f, 1));
-                  UI_CornerRadius(3.f) UI_FixedY(Max(0.f, (row_height-4.f-em*1.6f)*0.5f))
+                  UI_CornerRadius(uishell_corner_small()) UI_FixedY(Max(0.f, (row_height-4.f-em*1.6f)*0.5f))
                   UI_PrefHeight(ui_px(em*1.6f, 1)) UI_PrefWidth(ui_px(overflow_width-4.f, 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
                   {
                     ui_set_next_border_color(uishell_sidebar_action_border());
@@ -5240,13 +5240,12 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               UI_Parent(chip_area) { ui_spacer(ui_px(chip_clearance, 1)); }
               ui_signal_from_box(chip_area);
             }
-            // A group header's + follows it, shown while hovered (as the
-            // Claude app's groups do), and opens the picker in the group.
+            // A group header's + follows it, and opens the picker in the group.
             B32 local_header = project && str8_match(kind, str8_lit(".group"), 0);
             B32 project_header = project && str8_match(kind, str8_lit("project"), 0);
-            if((local_header || project_header) && ui_engaged(r.row) && !r.renaming)
+            if((local_header || project_header) && !r.renaming)
             {
-              UI_Signal add = uishell_sidebar_header_button(str8_lit("+"), push_str8f(scratch.arena, "header_add_%S", node_key), 0, 1,
+              UI_Signal add = uishell_sidebar_header_button(str8_lit("+"), push_str8f(scratch.arena, "header_add_%S", node_key), 0, ui_engaged(r.row),
                 str8_lit("New…"), project_header ? str8_lit("In this project") : str8_lit("In this group"));
               if(ui_clicked(add))
               {

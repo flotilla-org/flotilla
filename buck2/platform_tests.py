@@ -92,6 +92,8 @@ PLATFORMS = {
             ("//rigging:rigging-process-test-helper", []),
             # drydockd's hosts and what they started, ended with it.
             ("//drydock:drydock-test-hosts", []),
+            # The launchd agent, checked by plutil.
+            "rigging-service",
             # What becomes of an ending thread's counters.
             "rigging-alloc",
             # SQLite's files, locks and permissions.
@@ -127,6 +129,8 @@ PLATFORMS = {
             ("//rigging:rigging-process-test-helper", []),
             # drydockd's hosts and what they started, ended with it.
             ("//drydock:drydock-test-hosts", []),
+            # The logon task, checked by Task Scheduler, which registers nothing.
+            "rigging-service",
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),

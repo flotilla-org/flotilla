@@ -67,7 +67,7 @@ uishell_tool_strip_view_icon(UIShell_StripView *view)
 // One item: a flat button at `rect` (relative to its section), with `text`
 // in the icon font or, for a layout's glyph or a literal icon, the main
 // font. It hovers as the title bar's buttons do. A `marked` item (the chosen
-// layout, the focused View) has a faint wash, one hover step over the strip;
+// layout, the focused View) has the fill of a selected row;
 // a `weak` one (not shown, not open, not found) is dimmed. A `tone`, when
 // given, colours its text.
 internal UI_Signal
@@ -77,11 +77,9 @@ uishell_tool_strip_item(Rng2F32 rect, String8 text, B32 icon_font, B32 marked, B
   if(tone) { ui_set_next_text_color(*tone); }
   if(marked)
   {
-    Vec4F32 wash = ui_color_from_name(str8_lit("hover"));
-    wash.w *= rd_hover_alpha(wash, ui_color_from_name(str8_lit("background")), RD_HoverBrightnessStep);
-    ui_set_next_background_color(wash);
+    ui_set_next_background_color(uishell_sidebar_selection_fill(0));
   }
-  UI_Rect(rect) UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(ui_top_font_size()*0.25f)
+  UI_Rect(rect) UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(uishell_corner_small())
     RD_Font(icon_font ? RD_FontSlot_Icons : RD_FontSlot_Main) UI_TagF("implicit") UI_TagF(weak ? "weak" : "")
   {
     UI_Box *box = ui_build_box_from_key(UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|

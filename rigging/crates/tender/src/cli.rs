@@ -7,6 +7,7 @@ use std::{
     io::{IsTerminal, stdin},
     path::{Path, PathBuf, absolute},
     process::exit,
+    sync::Arc,
 };
 
 use clap::{Args, Parser, Subcommand};
@@ -14,7 +15,8 @@ use clap::{Args, Parser, Subcommand};
 use libc::gethostname;
 use reqwest::{Method, Request, Url, header};
 use rigging_http_client::{HttpClient, ReqwestHttpClient, http_channel_label};
-use rigging_process::{EnvVars, ProcessEnvVars};
+use rigging_process::{EnvVars, ProcessCommandRunner, ProcessEnvVars};
+use rigging_service::{Installed, Manager, Program, Service};
 use rigging_ssh::{DEFAULT_CONNECT_TIMEOUT, OpenSsh, SshSession, Target};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_slice, to_string, to_string_pretty, to_vec};
@@ -79,6 +81,25 @@ enum Command {
         tender: Option<PathBuf>,
     },
     Diagnostics,
+    /// Keep this account's daemon running: a systemd user unit on Linux, a
+    /// LaunchAgent on macOS, a logon task on Windows.
+    #[command(subcommand, name = "service")]
+    Service(ServiceCommand),
+}
+
+#[derive(Subcommand)]
+enum ServiceCommand {
+    /// Set up the service and start it, now and whenever this account logs
+    /// in. One this command did not set up is reported and left alone.
+    Install {
+        /// The `tender` it runs. Default: the one on PATH, else this one.
+        #[arg(long)]
+        tender: Option<PathBuf>,
+    },
+    /// Stop the service and remove it. Tender's own state stays.
+    Uninstall,
+    /// Whether the service is installed and running, and the binary it runs.
+    Status,
 }
 
 #[derive(Args)]
@@ -256,15 +277,13 @@ pub async fn main() -> Result<(), String> {
             })
         }
         Command::AuthorizedKey { key, name, tender } => {
-            let tender = match tender {
-                Some(tender) => absolute(&tender).map_err(|error| format!("{}: {error}", tender.display()))?,
-                None => installed_tender()?,
-            };
+            let tender = chosen_tender(tender)?;
             // sshd's environment has none of this shell's.
             let root = ProcessEnvVars.get("TENDER_ROOT").map(|root| format!("env TENDER_ROOT={} ", word(&root))).unwrap_or_default();
             println!("{}", authorized::line(&key, name.as_deref(), &format!("{root}{} bridge", word(&tender.to_string_lossy())))?);
             Ok(())
         }
+        Command::Service(command) => service(&control, json, command).await,
         Command::Trust(trust) => self::trust(&control, json, trust).await,
         Command::Diagnostics => {
             let diagnostics: Diagnostics = control.get(api::DIAGNOSTICS).await?;
@@ -291,6 +310,51 @@ pub async fn main() -> Result<(), String> {
             })
         }
     }
+}
+
+/// The same label as fleet-install's agent and Tender.app's, so that a Mac
+/// never runs two.
+const SERVICE: Service =
+    Service { unit: "tender", label: "work.flotilla.tender", task: "Tender", description: "Tender daemon", command: "tender service" };
+
+async fn service(control: &Control, json: bool, command: ServiceCommand) -> Result<(), String> {
+    let manager = Manager::for_this_account(Arc::new(ProcessCommandRunner), &ProcessEnvVars)?;
+    match command {
+        ServiceCommand::Install { tender } => {
+            let program = Program { path: chosen_tender(tender)?, args: vec!["serve".into()], environment: environment(&ProcessEnvVars)? };
+            if !program.path.is_file() {
+                return Err(format!("there is no tender at {}", program.path.display()));
+            }
+            let before = manager.status(&SERVICE).await?;
+            // The service's daemon would only fail beside it, again and again.
+            if before.installed != Installed::ByAnother && !before.running && control.get::<Instance>(api::IDENTITY).await.is_ok() {
+                return Err("a Tender that is not this service already runs for this account. Stop it, then install the service".into());
+            }
+            let status = manager.install(&SERVICE, &program).await?;
+            show(json, &status, || status.to_string())
+        }
+        ServiceCommand::Uninstall => {
+            let removed = manager.uninstall(&SERVICE).await?;
+            show(json, &removed, || if removed { "uninstalled" } else { "not installed" }.into())
+        }
+        ServiceCommand::Status => {
+            let status = manager.status(&SERVICE).await?;
+            show(json, &status, || status.to_string())
+        }
+    }
+}
+
+/// What of this shell's environment `tender serve` reads and a service
+/// manager would not give it: where its directories are and, off Windows, the
+/// PATH it finds `ssh` on. A Windows task gets the account's own PATH.
+fn environment(env: &dyn EnvVars) -> Result<Vec<(String, String)>, String> {
+    let mut names = vec!["TENDER_ROOT", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"];
+    if env.host_os() != "windows" {
+        names.push("PATH");
+    }
+    let set = names.into_iter().filter_map(|name| Some((name, env.get_os(name)?)));
+    set.map(|(name, value)| Ok((name.into(), value.into_string().map_err(|value| format!("{name} is not UTF-8: {}", value.display()))?)))
+        .collect()
 }
 
 async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String> {
@@ -437,7 +501,14 @@ fn route(route: &Option<PeerRoute>) -> String {
     }
 }
 
-/// The `tender` a line in `authorized_keys` can keep naming: the one found by
+fn chosen_tender(tender: Option<PathBuf>) -> Result<PathBuf, String> {
+    match tender {
+        Some(tender) => absolute(&tender).map_err(|error| format!("{}: {error}", tender.display())),
+        None => installed_tender(),
+    }
+}
+
+/// The `tender` a service or a line in `authorized_keys` can keep naming: the one found by
 /// name, such as an installer's launcher, rather than the version it runs now.
 fn installed_tender() -> Result<PathBuf, String> {
     let name = format!("tender{EXE_SUFFIX}");
@@ -531,6 +602,24 @@ mod tests {
         assert_eq!(route(&None), "not followed");
         assert_eq!(route(&Some(PeerRoute::local("/run/peer".into()))), "/run/peer");
         assert_eq!(route(&Some(PeerRoute::ssh("me@kiwi".into()))), "ssh me@kiwi");
+    }
+
+    // The service gets the directories this shell's clients look in, and
+    // nothing else of its environment: some of it is secret.
+    #[test]
+    fn a_service_gets_what_the_daemon_reads() {
+        struct Shell(&'static str);
+        impl EnvVars for Shell {
+            fn get(&self, name: &str) -> Option<String> {
+                ["PATH", "TENDER_ROOT", "GITHUB_TOKEN"].contains(&name).then(|| format!("/{name}"))
+            }
+            fn host_os(&self) -> &str {
+                self.0
+            }
+        }
+        let names = |os| environment(&Shell(os)).expect("UTF-8").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(names("linux"), ["TENDER_ROOT", "PATH"]);
+        assert_eq!(names("windows"), ["TENDER_ROOT"]);
     }
 
     // A route's own key goes with the one host key it accepts.

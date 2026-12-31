@@ -84,6 +84,7 @@ async fn admission_freezes_role_selections_and_refuses_missing_imports() {
         .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("work".into()).build()), template)
         .await
         .expect("template");
+    super::tests::support::grant_codex_login(&resources, "example").await;
     let project = ProjectSpec::builder()
         .display_name("Example".into())
         .default_workflow_ref("work".into())

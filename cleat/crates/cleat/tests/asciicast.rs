@@ -10,7 +10,12 @@ fn header_round_trips_with_cleat_metadata() {
         timestamp: Some(1_700_000_000),
         term_type: Some("xterm-256color".to_string()),
         title: Some("My Session".to_string()),
-        cleat: Some(CleatMeta { version: "0.1.0".to_string(), build: Some("abc1234".to_string()), engine: "native".to_string() }),
+        cleat: Some(CleatMeta {
+            version: "0.1.0".to_string(),
+            build: Some("abc1234".to_string()),
+            engine: "native".to_string(),
+            starts_at: 0,
+        }),
     };
 
     let encoded = encode_header(&header);

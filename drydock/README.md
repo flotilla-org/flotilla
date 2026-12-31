@@ -388,20 +388,22 @@ How amounts are held is the instance's to choose:
 module = "docker_engine"
 
 [providers.feta.devices]
-hold = { default = "limit", allow = ["count"] }
-overcommit = false
+hold = "limit"
 ```
 
 | `hold` | |
 |---|---|
 | `limit` | Counted, and a hard limit where the device can have one. |
-| `count` | Counted, and refused when it does not fit. Nothing enforces it. |
+| `count`, or absent | Counted, and refused when it does not fit. Nothing enforces it. |
 | `none` | Never refused for what others hold. Others still count it. |
 
 `hold` is one of these for every request, or a table with the `default` and what a
-request may ask for instead (`allow`). `overcommit` is as for the [machine's
-memory](#machine-memory). The offer states both, as `device_choices`. Where an
-instance sets neither, a request with an amount is refused, naming the missing one.
+request may ask for instead, such as `{ default = "limit", allow = ["count"] }`.
+`overcommit`, beside it, is as for the [machine's memory](#machine-memory): absent, as
+here, asks that are counted never add up past the total. A request that asks for a
+choice the instance does not allow is refused, so an instance that sets nothing allows
+only `count` without overcommit. The offer states the choices in force, set or default,
+as `device_choices`.
 
 ### Destination checks
 

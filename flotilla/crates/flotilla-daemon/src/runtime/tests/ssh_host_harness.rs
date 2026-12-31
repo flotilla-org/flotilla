@@ -242,15 +242,15 @@ impl SshHostLaunch {
 /// `codex` have never been run, through the terminal runtime's real launch
 /// path with the fake host behind the SSH runner.
 async fn launch_on_ssh_host(adapter: &str) -> SshHostLaunch {
-    try_launch_on_ssh_host(adapter, adapter == "claude-code").await.expect("launch SSH host crew")
+    try_launch_on_ssh_host(adapter, true).await.expect("launch SSH host crew")
 }
 
-/// As [`launch_on_ssh_host`], optionally without the Claude credential grant.
-async fn try_launch_on_ssh_host(adapter: &str, grant_claude: bool) -> Result<SshHostLaunch, String> {
+/// As [`launch_on_ssh_host`], optionally without an account binding.
+async fn try_launch_on_ssh_host(adapter: &str, bound: bool) -> Result<SshHostLaunch, String> {
     // The forwarded daemon socket needs a short real directory (SUN_LEN).
     let runtime_dir = flotilla_test_support::TestSocketDir::new();
     let host = Arc::new(FakeHost::with_files(HOST_HARNESS_FILES));
-    let launched = launch_ssh_host(ssh_host(&host, &runtime_dir), adapter, grant_claude).await;
+    let launched = launch_ssh_host(ssh_host(&host, &runtime_dir), adapter, bound).await;
     match launched {
         Ok(session) => Ok(SshHostLaunch {
             host,
@@ -326,7 +326,7 @@ struct LaunchedSession {
 /// The terminal runtime, SSH host and crew session spec a launch runs with.
 struct SshHostRuntime {
     _temp: TempDir,
-    /// The owning daemon's home, holding the central Codex login only its refresher writes.
+    /// The owning daemon's home.
     daemon_home: PathBuf,
     daemon: Arc<InProcessDaemon>,
     /// The convoy's launch the crew serves.
@@ -349,7 +349,6 @@ struct SshHostRuntime {
 async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
     let temp = TempDir::new().expect("tempdir");
     let daemon_home = temp.path().join("daemon-home");
-    write_central_login(&daemon_home, "access-one");
     let config_dir = temp.path().join("config");
     fs::create_dir_all(&config_dir).expect("config directory");
     fs::write(config_dir.join("daemon.toml"), "machine_id = \"ssh-host-harness-test\"\n").expect("daemon config");
@@ -450,7 +449,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         .with_environment_tools(EnvironmentToolProvisioner::new(Vec::new()))
         .with_credential_store(credential_store)
         .with_purser(purser.0.clone())
-        .with_agent_material(Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
+        .with_agent_material(Arc::new(AgentMaterialRegistry::new(Arc::new(TestEnvVars::new([
             ("HOME", daemon_home.display().to_string()),
             (FLOTILLA_SKILLS_DIR_ENV, source.supply.display().to_string()),
         ])))))
@@ -479,33 +478,29 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
     SshHostRuntime { _temp: temp, daemon_home, daemon, convoy, state, pool, agents, vessel, spec, bag, purser }
 }
 
-/// The owning daemon's central Codex login under `home`, as its refresher leaves it.
-pub(super) fn write_central_login(home: &Path, access_token: &str) {
-    let path = flotilla_credentials::codex_central_auth_path(&TestEnvVars::new([("HOME", home.display().to_string())]));
-    fs::create_dir_all(path.parent().expect("central login directory")).expect("central login directory");
-    let login = serde_json::json!({"tokens": {"access_token": access_token, "refresh_token": "central-refresh"}});
-    fs::write(&path, login.to_string()).expect("central login");
-}
-
-/// The crew copy a Codex crew holds at `home`: the owner's central login carrying
-/// `access_token`, and never its refresh token.
-fn assert_holds_central_copy(host: &FakeHost, home: &str, access_token: &str) {
-    let copy = host.json(format!("{home}/auth.json"));
-    assert_eq!(copy["tokens"]["access_token"], access_token, "{copy}");
-    assert_eq!(copy["tokens"]["refresh_token"], "", "a crew copy never carries the central refresh token");
-}
-
 /// Launch one crew of `adapter` on `host` through the terminal runtime's real
 /// launch path, with a fake terminal pool recording what it would start.
-async fn launch_ssh_host(host: SshHost, adapter: &str, grant_claude: bool) -> Result<LaunchedSession, String> {
+async fn launch_ssh_host(host: SshHost, adapter: &str, bound: bool) -> Result<LaunchedSession, String> {
     let runtime = ssh_host_runtime(host, adapter).await;
-    if grant_claude {
-        bind_account(&runtime.daemon, &runtime.convoy, "coder", "claude-max", "crew@example.com").await;
+    match adapter {
+        _ if !bound => {}
+        "codex" => runtime.bind_codex_login().await,
+        _ => bind_account(&runtime.daemon, &runtime.convoy, "coder", "claude-max", "crew@example.com").await,
     }
     runtime.launch().await
 }
 
 impl SshHostRuntime {
+    /// The file on the owning daemon's host that its Codex login is in.
+    fn codex_login(&self) -> PathBuf {
+        self.daemon_home.join("logins/codex-box-a.json")
+    }
+
+    /// Binds the crew to the Codex login `codex-box-a`, `access-one` in [`Self::codex_login`].
+    async fn bind_codex_login(&self) {
+        super::launch_support::bind_codex_login(&self.daemon, &self.convoy, "coder", "codex-box-a", &self.codex_login()).await;
+    }
+
     async fn launch(&self) -> Result<LaunchedSession, String> {
         let SshHostRuntime { state, pool, agents, vessel, spec, .. } = self;
         let before = pool.ensured.lock().await.len();
@@ -645,11 +640,6 @@ async fn ssh_host_claude_crew_starts_in_a_prepared_flotilla_home() {
     assert_host_harness_untouched(&launch);
 }
 
-// Acceptance (#3655, #3964, #4037): a Codex crew on an SSH host starts with
-// `CODEX_HOME` at its own flotilla-owned home under the host's durable state base, its
-// frozen skills staged there, with workspace trust for the checkout in that home's own
-// `config.toml`. The home holds a read-only copy of the owning daemon's central login; the
-// host's own `~/.codex` login and config are never linked or written.
 /// The runtime for a Claude crew on a fresh SSH host, bound and launched once.
 async fn launched_claude_crew() -> (SshHostRuntime, Arc<FakeHost>, flotilla_test_support::TestSocketDir, LaunchedSession) {
     let runtime_dir = flotilla_test_support::TestSocketDir::new();
@@ -774,6 +764,23 @@ async fn a_harness_that_cannot_be_delivered_again_fails_the_launch_by_name() {
     assert_eq!(delivery.retry.as_ref().map(|retry| retry.need.as_str()), Some("harness"), "{delivery:?}");
 }
 
+/// The login the host's Codex crew of `convoy` reads: its home's `auth.json` is a link to the
+/// material, which is off the durable home.
+fn codex_login_on(host: &FakeHost, convoy: &str) -> Option<String> {
+    let link = host.entry(format!("{}/auth.json", requester_home_at(HOST_BASE, convoy, "codex")));
+    let Some(HostEntry::Link(material)) = link else { panic!("no link to the login: {link:?}") };
+    assert!(material.ends_with("auth.json") && !material.starts_with(HOST_BASE), "off the durable home: {material:?}");
+    match host.entry(&material) {
+        Some(HostEntry::File(auth)) => Some(super::launch_support::codex_login_held(&auth)),
+        _ => None,
+    }
+}
+
+// Acceptance (#3655, #3964, #4377): a Codex crew on an SSH host starts with
+// `CODEX_HOME` at its own flotilla-owned home under the host's durable state base, its
+// frozen skills staged there, with workspace trust for the checkout in that home's own
+// `config.toml`. The home links the crew's copy of the login its binding names, without the
+// refresh token; the host's own `~/.codex` login and config are never linked or written.
 #[tokio::test(start_paused = true)]
 async fn ssh_host_codex_crew_starts_in_a_prepared_flotilla_home() {
     let launch = launch_on_ssh_host("codex").await;
@@ -791,21 +798,25 @@ async fn ssh_host_codex_crew_starts_in_a_prepared_flotilla_home() {
         assert_eq!(launch.command.matches(&command).count(), 1, "invocation defines {command} once");
     }
     assert!(launch.command.contains("hooks.state="), "invocation carries hook trust records");
-    assert_holds_central_copy(&launch.host, &home, "access-one");
+    assert_eq!(codex_login_on(&launch.host, &launch.convoy).as_deref(), Some("access-one"));
     assert_staged_into_launched_home(&launch, "CODEX_HOME", "codex");
     assert_image_harness_environment(&launch);
     assert_host_harness_untouched(&launch);
 }
 
-// Review #3659, #3907 contract 8: an SSH host Claude crew has no ambient-login
+// Review #3659, #3907 contract 8: an SSH host crew has no ambient-login
 // fallback. Without an account binding the launch is refused with the reason,
 // and nothing starts or touches the host's configuration.
 #[tokio::test(start_paused = true)]
-async fn ssh_host_claude_crew_without_a_delivered_credential_is_refused_with_the_reason() {
+async fn ssh_host_crew_without_a_delivered_credential_is_refused_with_the_reason() {
     let Err(error) = try_launch_on_ssh_host("claude-code", false).await else {
         panic!("an SSH host Claude crew without a credential must not launch");
     };
     assert_eq!(error, "crew `coder` has no account binding for `claude:subscription`: its harness home is never left to an ambient login");
+    let Err(error) = try_launch_on_ssh_host("codex", false).await else {
+        panic!("an SSH host Codex crew without a credential must not launch");
+    };
+    assert_eq!(error, "crew `coder` has no account binding for `codex:login`: its harness home is never left to an ambient login");
 }
 
 /// Stands in for `ssh` to an SSH host and its sshd: the remote command
@@ -1581,6 +1592,7 @@ async fn a_permanent_refusal_is_recorded_and_never_retried() {
     let runtime_dir = flotilla_test_support::TestSocketDir::new();
     let host = Arc::new(FakeHost::with_files(HOST_HARNESS_FILES));
     let runtime = ssh_host_runtime(ssh_host(&host, &runtime_dir), "codex").await;
+    runtime.bind_codex_login().await;
     let supply = runtime._temp.path().join("generation/skills/.flotilla-sources.json");
     let other =
         serde_json::json!({"schema_version": 5, "sources": [{"name": "other", "repository": "/elsewhere", "revision": "3".repeat(40)}]});
@@ -1607,6 +1619,7 @@ async fn access_status_goes_with_its_convoy() {
     let runtime_dir = flotilla_test_support::TestSocketDir::new();
     let host = Arc::new(FakeHost::with_files(HOST_HARNESS_FILES));
     let runtime = ssh_host_runtime(ssh_host(&host, &runtime_dir), "codex").await;
+    runtime.bind_codex_login().await;
     runtime.launch().await.expect("delivered");
     let _controller = access_delivery_controller(&runtime.state);
     settle().await;
@@ -1700,132 +1713,103 @@ async fn an_unresolvable_convoy_or_place_holds_the_access_and_its_requester_stat
     assert_eq!(requester_files(&host), Vec::<PathBuf>::new(), "its requester state goes with it");
 }
 
-// #4037 contract 2: when the refresher rotates the central login, the next redelivery pass
-// pushes the new copy into the SSH-host crew's home through its vessel agent, and its
-// access records the copy that landed. The host's own login stays untouched.
-#[tokio::test(start_paused = true)]
-async fn a_rotated_central_login_is_pushed_into_the_ssh_host_crew_home() {
+/// Runs what keeps this host's Codex logins and their crews' copies in step, as the daemon does.
+fn codex_controllers(state: &Arc<ControllerRuntimeState>) -> [tokio_util::task::AbortOnDropHandle<()>; 2] {
+    let (logins, provisions) = (Arc::clone(state), Arc::clone(state));
+    [
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            super::super::codex_logins::run(logins).await.expect("the logins are followed");
+        })),
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            super::super::account_access::run_provision_controller(provisions, NAMESPACE.into())
+                .await
+                .expect("the provisions are followed");
+        })),
+    ]
+}
+
+/// Waits, in real time, until the host's Codex crew of `convoy` holds login `access`.
+async fn until_codex_login(host: &FakeHost, convoy: &str, access: &str) {
+    let held = async {
+        while codex_login_on(host, convoy).as_deref() != Some(access) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), held)
+        .await
+        .unwrap_or_else(|_| panic!("login `{access}` never reached the crew, which holds {:?}", codex_login_on(host, convoy)));
+}
+
+// Behaviour (#4377): a login an operator writes to the declared file, and a file the declaration
+// comes to name, each reach the running crew bound to it, whose binding and session stay. A push
+// that fails is made again. Real time: the file is watched by a thread the paused clock would outrun.
+#[tokio::test]
+async fn a_new_codex_login_reaches_the_running_crew_bound_to_it() {
     let runtime_dir = flotilla_test_support::TestSocketDir::new();
     let host = Arc::new(FakeHost::with_files(HOST_HARNESS_FILES));
     let runtime = ssh_host_runtime(ssh_host(&host, &runtime_dir), "codex").await;
+    runtime.bind_codex_login().await;
     runtime.launch().await.expect("delivered");
-    let home = requester_home_at(HOST_BASE, &runtime.convoy, "codex");
-    let landed = |deliveries: Vec<flotilla_protocol::ExplainedAccessDelivery>| {
-        let [delivery] = deliveries.as_slice() else { panic!("one access: {deliveries:?}") };
-        delivery.needs.iter().find(|need| need.need == "login").expect("login need").digest.clone()
-    };
-    let launched = landed(runtime.deliveries().await);
+    let bound = provision_record(&runtime.daemon).await.expect("provision recorded at launch").spec;
+    let _controllers = codex_controllers(&runtime.state);
+    settle().await;
 
-    write_central_login(&runtime.daemon_home, "access-two");
-    let retry = super::super::access_layer::redeliver_central_logins(&runtime.state, true).await.expect("redelivery pass");
+    let material = PathBuf::from(&bound.home).join("auth.json");
+    host.refused.lock().expect("refused").insert(material);
+    super::launch_support::write_codex_login(&runtime.codex_login(), "access-two");
+    settle().await;
+    assert_eq!(codex_login_on(&host, &runtime.convoy).as_deref(), Some("access-one"), "a failed push leaves the copy it had");
+    host.refused.lock().expect("refused").clear();
+    until_codex_login(&host, &runtime.convoy, "access-two").await;
 
-    assert_eq!(retry, None, "nothing left to retry");
-    assert_holds_central_copy(&host, &home, "access-two");
-    let rotated = landed(runtime.deliveries().await);
-    assert_ne!(rotated, launched, "the access records the rotated copy");
-    let writes = host.writes.lock().expect("writes").len();
-    super::super::access_layer::redeliver_central_logins(&runtime.state, false).await.expect("idle pass");
-    assert_eq!(host.writes.lock().expect("writes").len(), writes, "an unchanged copy is not pushed again");
+    let moved = runtime.daemon_home.join("logins/moved.json");
+    super::launch_support::write_codex_login(&moved, "access-three");
+    let credentials = runtime.daemon.resource_reads().keyed::<CredentialSpec>();
+    let declared = credentials.get(NAMESPACE, "codex-box-a").await.expect("declaration");
+    let spec = CredentialSpecSpec { source: CredentialSource::File { path: moved.display().to_string().into() }, ..declared.spec };
+    credentials.update(NAMESPACE, &empty_meta("codex-box-a"), &declared.metadata.resource_version, spec).await.expect("moved");
+    until_codex_login(&host, &runtime.convoy, "access-three").await;
+    super::launch_support::write_codex_login(&moved, "access-four");
+    until_codex_login(&host, &runtime.convoy, "access-four").await;
+
+    let now = provision_record(&runtime.daemon).await.expect("provision").spec;
+    assert_eq!((now.binding, now.home), (bound.binding, bound.home), "the binding stays");
+    assert!(runtime.pool.killed.lock().await.is_empty(), "the session runs on");
     assert_eq!(host.entry(format!("{HOST_HOME}/.codex/auth.json")), Some(HostEntry::File(r#"{"tokens":"host-login"}"#.into())));
 }
 
-// #4037 contract 2: a push that fails leaves the crew on its earlier copy, is shown on its
-// access in `convoy explain` with when it is next attempted, and lands once due. The pass
-// answers that time, which credential delivery takes as its deadline (#3108).
+// Behaviour (#4377): a revoked Codex binding loses its login and its session, and a rebound one
+// starts again on its new credential's login.
 #[tokio::test(start_paused = true)]
-async fn a_failed_login_push_is_explained_and_retried() {
+async fn a_codex_binding_is_revoked_and_rebound_as_claudes_is() {
     let runtime_dir = flotilla_test_support::TestSocketDir::new();
     let host = Arc::new(FakeHost::with_files(HOST_HARNESS_FILES));
     let runtime = ssh_host_runtime(ssh_host(&host, &runtime_dir), "codex").await;
+    runtime.bind_codex_login().await;
+    let launch = request_session(&runtime.daemon, &runtime.spec);
     runtime.launch().await.expect("delivered");
-    let home = requester_home_at(HOST_BASE, &runtime.convoy, "codex");
-    let retry = |deliveries: Vec<flotilla_protocol::ExplainedAccessDelivery>| {
-        let [delivery] = deliveries.as_slice() else { panic!("one access: {deliveries:?}") };
-        delivery.retry.clone()
-    };
-    let redeliver = |rotated| super::super::access_layer::redeliver_central_logins(&runtime.state, rotated);
-    host.refused.lock().expect("refused").insert(PathBuf::from(format!("{home}/auth.json")));
+    let session_id = runtime.pool.ensured.lock().await.last().expect("launched").session_name.clone();
+    engine(&runtime.daemon).terminals.ready(&launch, &session_id, &Default::default());
+    let other = runtime.daemon_home.join("logins/codex-box-b.json");
+    super::launch_support::write_codex_login(&other, "access-other");
+    super::launch_support::declare_codex_login(&runtime.daemon, "codex-box-b", &other).await;
+    let accounts = runtime.daemon.account_records();
+    let access = flotilla_resources::account_access::AccessName(flotilla_agent::account_access::CODEX_LOGIN.into());
+    let now = flotilla_schema::Timestamp::from_datetime(&(flotilla_resources::clock::now() + chrono::Duration::seconds(1)));
+    let reopened = super::launch_support::pending_codex_binding(&runtime.convoy, "coder", "codex-box-b", now);
+    accounts.rebind(NAMESPACE, reopened, None, now).await.expect("rebind");
+    reconcile_place_provisions(&runtime.state, NAMESPACE).await.expect("place pass");
+    assert_eq!(codex_login_on(&host, &runtime.convoy), None, "the old login is taken away");
+    assert_eq!(*runtime.pool.killed.lock().await, ["terminal-demo-work-coder"], "the old session is stopped");
+    runtime.launch().await.expect("relaunch on the new binding");
+    assert_eq!(codex_login_on(&host, &runtime.convoy).as_deref(), Some("access-other"));
 
-    write_central_login(&runtime.daemon_home, "access-two");
-    let next = redeliver(true).await.expect("redelivery pass");
-
-    assert_holds_central_copy(&host, &home, "access-one");
-    let failed = retry(runtime.deliveries().await).expect("the failed push is explained");
-    assert_eq!((failed.need.as_str(), failed.attempts), ("login", 1));
-    assert!(failed.error.contains("No space left on device"), "{}", failed.error);
-    assert!(next.is_some(), "the pass answers when the retry falls due");
-    assert_eq!(redeliver(false).await.expect("redelivery pass"), next, "the retry is still pending");
-    assert_eq!(retry(runtime.deliveries().await), Some(failed), "no attempt before the retry is due");
-
-    // The disk recovers and the recorded retry falls due.
-    host.refused.lock().expect("refused").clear();
-    let records = runtime.daemon.resource_reads().listed::<flotilla_resources::AccessDelivery>();
-    let [record] = records.local(NAMESPACE).await.expect("records").try_into().expect("one record");
-    let mut due = record.spec.clone();
-    due.retry.as_mut().expect("retry").next_at = flotilla_schema::Timestamp::from_datetime(&chrono::DateTime::UNIX_EPOCH);
-    let meta = InputMeta::builder().name(record.metadata.name.clone()).labels(record.metadata.labels.clone()).build();
-    records.update(NAMESPACE, &meta, &record.metadata.resource_version, due).await.expect("retry due");
-    assert_eq!(redeliver(false).await.expect("redelivery pass"), None);
-    assert_holds_central_copy(&host, &home, "access-two");
-    assert_eq!(retry(runtime.deliveries().await), None);
-}
-
-// #3108: a push failing ten times in a row is no longer retried on a deadline; the next
-// rotation tries it once more.
-#[tokio::test(start_paused = true)]
-async fn an_exhausted_login_push_waits_for_the_next_rotation() {
-    let runtime_dir = flotilla_test_support::TestSocketDir::new();
-    let host = Arc::new(FakeHost::with_files(HOST_HARNESS_FILES));
-    let runtime = ssh_host_runtime(ssh_host(&host, &runtime_dir), "codex").await;
-    runtime.launch().await.expect("delivered");
-    let home = requester_home_at(HOST_BASE, &runtime.convoy, "codex");
-    let redeliver = |rotated| super::super::access_layer::redeliver_central_logins(&runtime.state, rotated);
-    let attempts = || async {
-        let [delivery] = runtime.deliveries().await.try_into().expect("one access");
-        delivery.retry.map(|retry| retry.attempts)
-    };
-    host.refused.lock().expect("refused").insert(PathBuf::from(format!("{home}/auth.json")));
-    write_central_login(&runtime.daemon_home, "access-two");
-    redeliver(true).await.expect("redelivery pass");
-
-    // The tenth failure, long due.
-    let records = runtime.daemon.resource_reads().listed::<flotilla_resources::AccessDelivery>();
-    let [record] = records.local(NAMESPACE).await.expect("records").try_into().expect("one record");
-    let mut exhausted = record.spec.clone();
-    let retry = exhausted.retry.as_mut().expect("retry");
-    retry.attempts = 10;
-    retry.next_at = flotilla_schema::Timestamp::from_datetime(&chrono::DateTime::UNIX_EPOCH);
-    let meta = InputMeta::builder().name(record.metadata.name.clone()).labels(record.metadata.labels.clone()).build();
-    records.update(NAMESPACE, &meta, &record.metadata.resource_version, exhausted).await.expect("exhausted");
-
-    assert_eq!(redeliver(false).await.expect("redelivery pass"), None, "nothing to wait for");
-    assert_eq!(attempts().await, Some(10), "no attempt without a rotation");
-    assert_eq!(redeliver(true).await.expect("redelivery pass"), None, "past the limit after another failure");
-    assert_eq!(attempts().await, Some(11), "a rotation tries once more");
-    assert_holds_central_copy(&host, &home, "access-one");
-}
-
-// #3108: the refresher's rotation wakes credential delivery, which pushes the new copy; no
-// timer stands behind it.
-#[tokio::test(start_paused = true)]
-async fn a_rotation_wakes_credential_delivery_to_push_the_new_login() {
-    let runtime_dir = flotilla_test_support::TestSocketDir::new();
-    let host = Arc::new(FakeHost::with_files(HOST_HARNESS_FILES));
-    let runtime = ssh_host_runtime(ssh_host(&host, &runtime_dir), "codex").await;
-    runtime.launch().await.expect("delivered");
-    let home = requester_home_at(HOST_BASE, &runtime.convoy, "codex");
-    let delivery = super::super::credential_delivery::CredentialDelivery::new(Arc::clone(&runtime.state)).expect("a credential store");
-    let _controller = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
-        delivery.run(runtime.state.controller_metrics.for_kind("CredentialDelivery")),
-    ));
-
-    write_central_login(&runtime.daemon_home, "access-two");
-    runtime.state.credential_events.codex_rotated();
-
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while host.json(format!("{home}/auth.json"))["tokens"]["access_token"] != "access-two" {
-        assert!(tokio::time::Instant::now() < deadline, "the rotation was never pushed");
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert_holds_central_copy(&host, &home, "access-two");
+    let bound = accounts.requester_binding(NAMESPACE, &runtime.convoy, "coder", &access).await.expect("read").expect("binding");
+    let reason = "binding revoked: no authorizing grant".to_string();
+    let revoked = flotilla_resources::account_access::BindingState::Revoked { reason, delivered_until: Some(now) };
+    accounts.end(NAMESPACE, &bound, revoked, now).await.expect("revoke");
+    reconcile_place_provisions(&runtime.state, NAMESPACE).await.expect("place pass");
+    assert_eq!(codex_login_on(&host, &runtime.convoy), None);
+    let refused = runtime.launch().await.expect_err("a revoked requester waits");
+    assert!(refused.contains("binding revoked"), "{refused}");
 }

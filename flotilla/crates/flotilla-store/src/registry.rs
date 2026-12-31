@@ -96,6 +96,7 @@ pub const RETIRED_RESOURCE_KINDS: &[RetiredResourceKind] = &[
     RetiredResourceKind { kind: "Checkout", plural: "checkouts", aliases: &[], table: "checkout" },
     RetiredResourceKind { kind: "Clone", plural: "clones", aliases: &[], table: "clone" },
     RetiredResourceKind { kind: "Convoy", plural: "convoys", aliases: &[], table: "convoys" },
+    RetiredResourceKind { kind: "ConvoyEnsure", plural: "convoyensures", aliases: &["convoy_ensure", "convoy-ensure"], table: "convoys" },
     RetiredResourceKind { kind: "Environment", plural: "environments", aliases: &[], table: "environment" },
     RetiredResourceKind { kind: "ImageBuild", plural: "imagebuilds", aliases: &["image-build"], table: "image_build" },
     RetiredResourceKind {
