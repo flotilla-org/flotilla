@@ -21,9 +21,14 @@ impl Unanswered {
         Self { status: None, message: error.to_string() }
     }
 
-    /// Whether the home runs a build from before the exchange, which answers so.
+    /// Whether the home runs a build from before the exchange. It has no such route for a person, and
+    /// tells another home that a route it does not know is not for homes.
     pub fn is_older_build(&self) -> bool {
-        matches!(self.status, Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED))
+        match self.status {
+            Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) => true,
+            Some(StatusCode::FORBIDDEN) => self.message.starts_with("this route is not available to host:"),
+            _ => false,
+        }
     }
 }
 

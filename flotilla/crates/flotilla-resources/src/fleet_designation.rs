@@ -91,24 +91,7 @@ pub struct FleetPerson {
     pub instances: Vec<String>,
 }
 
-/// Who a Tender instance is to the fleet, as its designation lists it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FleetMember<'a> {
-    /// A home of the fleet: another fleet daemon.
-    Home,
-    /// One of the person's instances.
-    Person(&'a str),
-}
-
 impl FleetDesignationSpec {
-    /// What `instance`, a Tender instance fingerprint, is to the fleet; `None` for a stranger.
-    pub fn member(&self, instance: &str) -> Option<FleetMember<'_>> {
-        if self.homes.iter().any(|home| home == instance) {
-            return Some(FleetMember::Home);
-        }
-        self.person_of(instance).map(FleetMember::Person)
-    }
-
     /// The person `instance` acts for. A home's own instance may be a person's too: what is done
     /// from the account that home runs under is then done by them.
     pub fn person_of(&self, instance: &str) -> Option<&str> {
@@ -238,13 +221,13 @@ mod tests {
         let (home, studio, kiwi) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
         let valid = spec(&[&home], &[("james", &[&studio]), ("robert", &[&kiwi])]);
         assert_eq!(validated(&valid), Ok(()));
-        assert_eq!(valid.member(&home), Some(FleetMember::Home));
-        assert_eq!(valid.member(&kiwi), Some(FleetMember::Person("robert")));
-        assert_eq!(valid.member(&"d".repeat(64)), None);
+        assert_eq!(valid.person_of(&home), None);
+        assert_eq!(valid.person_of(&kiwi), Some("robert"));
+        assert_eq!(valid.person_of(&"d".repeat(64)), None);
         assert_eq!(valid.person_of(&home), None);
         let owned = spec(&[&home], &[("james", &[&studio, &home])]);
         assert_eq!(validated(&owned), Ok(()));
-        assert_eq!((owned.member(&home), owned.person_of(&home)), (Some(FleetMember::Home), Some("james")));
+        assert_eq!(owned.person_of(&home), Some("james"));
 
         let refused = match tc.draw(gs::integers::<usize>().max_value(4)) {
             0 => (spec(&[&home], &[("james", &[&home, &home])]), home.clone()),

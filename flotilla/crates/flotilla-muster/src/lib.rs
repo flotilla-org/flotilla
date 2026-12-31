@@ -11,4 +11,4 @@ pub use ask::{ask, Unanswered};
 pub use exchange::{decode, encode, Asker, Exchange, Exchanged, FleetHome, FleetSays, NotKept, BODY_LIMIT, EXCHANGE_PATH};
 pub use muster;
 pub use muster_sqlite::FILE_NAME;
-pub use people::{Caller, Charter, FleetPerson, People, Records, TrustedKeys};
+pub use people::{roster_label, Caller, Charter, FleetPerson, People, Records, TrustedKeys};

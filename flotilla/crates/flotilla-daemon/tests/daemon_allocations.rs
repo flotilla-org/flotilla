@@ -94,6 +94,7 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
                 lifecycles: aggregate_daemon.lifecycle_reads(),
                 agent_sessions: aggregate_daemon.clone(),
                 shown: Arc::new(str::to_owned),
+                names: aggregate_daemon.fleet_people().changes(),
                 clock: aggregate_daemon.clock_for_scenarios(),
             },
             "flotilla",

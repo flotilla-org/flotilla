@@ -2,7 +2,7 @@
 //! thinks the other lacks; the answer says what the other has and gives what the asker lacks. Each
 //! side checks every change it is given, whoever gave it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_cbor::Limits;
 use muster::{ChangeId, FleetId, Have, PersonId, Signed};
@@ -51,6 +51,9 @@ pub struct NotKept {
 pub struct FleetSays {
     #[serde(default)]
     pub name: Option<String>,
+    /// The fleet's homes, by their instances' fingerprints: which fleet of its name it is.
+    #[serde(default)]
+    pub home_instances: BTreeSet<String>,
     /// None before the fleet has moved: its charter still lists its people itself.
     #[serde(default)]
     pub roster: Option<FleetId>,
@@ -80,7 +83,7 @@ pub enum Asker {
     /// A home or a person of the fleet.
     Member,
     /// Someone this home trusts and can't name, as it has lost the fleet's roster. What they give is
-    /// checked as any change is, and they are told nothing.
+    /// checked as any change is, and they are told which roster that is and nothing else.
     GivingBack,
 }
 

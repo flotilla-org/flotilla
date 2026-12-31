@@ -1,13 +1,13 @@
 //! What a home gives and takes of its people, and how it names them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_muster::{
     muster::{
         begin_fleet, begin_person, Author, ChangeId, Device, FleetId, Have, Membership, Offer, PersonId, RecoveryCode, RosterAction,
         SecretKey, Signed, Unsigned,
     },
-    Asker, Caller, Charter, Exchange, People,
+    roster_label, Asker, Caller, Charter, Exchange, FleetSays, People,
 };
 
 const AT: &str = "2026-12-31T12:00:00Z";
@@ -99,7 +99,9 @@ fn a_fleet_is_told_of_its_own_people_alone() {
         assert!(!given.contains(&eve.begin.id()) && !given.contains(&other.0));
         assert!(!told.have.rosters.contains_key(&other) && !told.have.device_lists.contains_key(&eve.id));
         let told = home.exchange(Asker::GivingBack, asked(have, true)).expect("an answer");
-        assert!(told.changes.is_empty() && told.have == Have::default() && told.fleet.roster.is_none());
+        assert!(told.changes.is_empty() && told.have == Have::default());
+        let which = FleetSays { name: Some("lab".into()), roster: Some(lab.clone()), ..FleetSays::default() };
+        assert_eq!(told.fleet, which);
     }
     let told = home.exchange(Asker::Account, asked(Have::default(), true)).expect("an answer");
     assert_eq!(told.changes.len(), 6);
@@ -167,4 +169,61 @@ fn people_are_typed_and_shown_by_name() {
     assert!(home.typed("sam").expect_err("two people").contains("two people"));
     let (one, two) = (home.shown(&sam.id.to_string()), home.shown(&other.id.to_string()));
     assert!(one != two && one.starts_with("sam (") && two.starts_with("sam ("), "{one} {two}");
+}
+
+// Before the move a roster is the fleet's by the home it was started at. Someone in two fleets of
+// one name gives neither the other's people, and a home that holds both tells its members of its own.
+#[test]
+fn two_fleets_of_one_name_are_told_apart() {
+    let (ada, eve) = (Someone::new(1), Someone::new(3));
+    let (here, there) = ("a".repeat(64), "b".repeat(64));
+    let (lab, lab_begin) = ada.starts(&roster_label("lab", &here), "ada");
+    let (other, other_begin) = eve.starts(&roster_label("lab", &there), "eve");
+    let charter = |home: &str| Charter { fleet: Some("lab".into()), homes: [home.to_owned()].into(), ..Charter::default() };
+    let held = People::in_memory();
+    kept(&held, Asker::Account, vec![ada.begin.clone(), eve.begin.clone(), lab_begin.clone(), other_begin.clone()]);
+    for (home, roster, begins) in [(&here, &lab, [&ada.begin, &lab_begin]), (&there, &other, [&eve.begin, &other_begin])] {
+        held.chartered(charter(home));
+        let told = held.exchange(Asker::Member, asked(Have::default(), true)).expect("an answer");
+        let expected: BTreeSet<_> = begins.iter().map(|change| change.id()).collect();
+        assert_eq!(told.changes.iter().map(Signed::id).collect::<BTreeSet<_>>(), expected);
+        let owed = held.owed_to(&told.fleet, &Have::default()).expect("the records");
+        assert_eq!(owed.iter().map(Signed::id).collect::<BTreeSet<_>>(), expected);
+        assert_eq!(held.roster_of(&told.fleet), Ok(Some(roster.clone())));
+    }
+
+    // The home of the one takes nothing of the other's.
+    let home = People::in_memory();
+    home.chartered(charter(&here));
+    let refused = home.take(Asker::Member, vec![eve.begin.clone(), other_begin]).expect("the file");
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    kept(&home, Asker::Member, vec![ada.begin.clone(), lab_begin]);
+}
+
+// Someone who lost every device starts again on the same machine. Once the fleet has removed who they
+// were, the machine is theirs, though the old list still names it.
+#[test]
+fn someone_who_started_again_is_who_they_are_now() {
+    let (sam, before, mut now) = (Someone::new(2), Someone::new(1), Someone::new(3));
+    now.tender = before.tender.clone();
+    let first = Device { label: "kiwi".into(), key: now.device.key(), seen_as: vec![now.tender.key()] };
+    let begin = begin_person(first, &RecoveryCode::from_entropy([3; 16]).secret().key(), AT).expect("a draft");
+    now.begin = begin.sign(&[&now.device, &now.tender]).expect("signed");
+    now.id = PersonId(now.begin.id());
+    let (lab, lab_begin) = sam.starts("lab", "sam");
+    let home = People::in_memory();
+    kept(&home, Asker::Account, vec![sam.begin.clone(), before.begin.clone(), now.begin.clone(), lab_begin]);
+    home.chartered(moved(&lab));
+    sam.adds(&home, &lab, &before, "ada");
+    assert_eq!(now.caller(&home), Caller::Person(before.id.clone()));
+    sam.adds(&home, &lab, &now, "ada-again");
+    assert_eq!(now.caller(&home), Caller::Contested);
+
+    let remove = RosterAction::RemovePerson { person: before.id.clone() };
+    let draft = home.read(|records| records.draft_roster_change(&lab, &sam.author(), remove, AT)).expect("the records").expect("a draft");
+    kept(&home, Asker::Account, vec![draft.sign(&[&sam.device]).expect("signed")]);
+    assert_eq!(now.caller(&home), Caller::Person(now.id.clone()));
+    let keys = home.keys();
+    let tender = now.tender.key().fingerprint().to_string();
+    assert!(keys.wanted.contains_key(&tender) && !keys.gone.contains(&tender));
 }

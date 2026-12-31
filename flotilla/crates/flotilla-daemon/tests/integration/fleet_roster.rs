@@ -151,13 +151,13 @@ async fn a_moved_fleet_admits_at_every_home_whoever_its_roster_has() {
     assert_eq!(writer(&first, "before-the-move").await, person(&"ada", "ada"));
 
     // ada becomes a person and starts the roster, while the charter still decides.
-    let ada = kiwi.machine.begin("kiwi").await.expect("a new person");
+    let ada = kiwi.machine.begin("kiwi", false).await.expect("a new person");
     assert_eq!(ada.words.split_whitespace().count(), 12);
     let link = kiwi.meet(&one).await;
-    kiwi.machine.charter(&link, &[]).err().expect("there is no roster to move to yet");
+    kiwi.machine.charter(&link, &[], &Default::default()).err().expect("there is no roster to move to yet");
     let roster = kiwi.machine.start(&link, "ada").await.expect("the fleet's first roster");
     assert_eq!(kiwi.give(&link).await, 2, "her device list and the roster's first change");
-    let moved = kiwi.machine.charter(&link, &[]).expect("everyone the charter lists is in the roster");
+    let moved = kiwi.machine.charter(&link, &[], &Default::default()).expect("everyone the charter lists is in the roster");
     assert_eq!(moved.names_before["ada"], ada.person);
     let after = FleetDesignationSpec {
         roster: Some(roster.to_string()),
@@ -190,7 +190,7 @@ async fn a_moved_fleet_admits_at_every_home_whoever_its_roster_has() {
 
     // sam offers themselves, and ada adds them at the first home alone.
     let plum = Device::start(dir.path(), "plum").await;
-    let sam = plum.machine.begin("plum").await.expect("another person");
+    let sam = plum.machine.begin("plum", false).await.expect("another person");
     let offer = plum.machine.offer_person(&roster.to_string(), "sam").await.expect("an offer");
     let shown = offered(Packet::read(&offer.packet.text().expect("text")).expect("read")).expect("an offer");
     assert_eq!(shown.check, offer.check);
@@ -257,7 +257,7 @@ async fn a_home_that_lost_its_people_has_them_back_from_a_persons_machine() {
     let kiwi = Device::start(dir.path(), "kiwi").await;
     pair(&home, &kiwi).await;
     home.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, listing(&[&one], &[("ada", &kiwi)])).await;
-    let ada = kiwi.machine.begin("kiwi").await.expect("a new person");
+    let ada = kiwi.machine.begin("kiwi", false).await.expect("a new person");
     let link = kiwi.meet(&one).await;
     let roster = kiwi.machine.start(&link, "ada").await.expect("the fleet's first roster").to_string();
     kiwi.give(&link).await;
@@ -292,19 +292,20 @@ async fn a_moved_fleets_charters_name_people_and_a_name_nobody_has_is_reported()
     let kiwi = Device::start(dir.path(), "kiwi").await;
     pair(&home, &kiwi).await;
     home.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, listing(&[&one], &[("ada", &kiwi)])).await;
-    kiwi.machine.begin("kiwi").await.expect("a new person");
+    kiwi.machine.begin("kiwi", false).await.expect("a new person");
     let link = kiwi.meet(&one).await;
     let roster = kiwi.machine.start(&link, "ada").await.expect("the fleet's first roster").to_string();
     // A home takes no charter that names a roster it doesn't hold, and says so.
+    let unheard = "c".repeat(64);
     let document = serde_json::json!({
         "apiVersion": "flotilla.work/v1",
         "kind": "FleetDesignation",
         "metadata": { "name": FLEET_DESIGNATION_NAME, "namespace": NAMESPACE },
-        "spec": FleetDesignationSpec { roster: Some(roster.clone()), ..designation(&[&one]) },
+        "spec": FleetDesignationSpec { roster: Some(unheard.clone()), ..designation(&[&one]) },
     });
     let early = home.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
     let CommandValue::Error { message } = early else { panic!("the charter was taken before its roster: {early:?}") };
-    assert!(message.contains(&roster), "{message}");
+    assert!(message.contains(&unheard), "{message}");
     kiwi.give(&link).await;
 
     let mut project = home.get::<Project>(catalog::FLEET_PROJECT).await.expect("the fleet's project").spec;

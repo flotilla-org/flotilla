@@ -324,6 +324,7 @@ fn charter(designation: &FleetDesignationSpec) -> Charter {
     let id = |id: &String| id.parse().ok();
     Charter {
         fleet: designation.fleet.clone(),
+        homes: designation.homes.iter().cloned().collect(),
         roster: designation.roster.as_ref().and_then(id).map(FleetId),
         names_before: designation.names_before.iter().filter_map(|(name, person)| Some((name.clone(), PersonId(id(person)?)))).collect(),
         listed: designation.people.iter().map(|person| (person.name.clone(), person.instances.clone())).collect(),

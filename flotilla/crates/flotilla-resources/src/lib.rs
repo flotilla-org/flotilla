@@ -200,9 +200,7 @@ pub use environment::{
 };
 pub use error::{FinalizerWaitReason, ResourceError};
 pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
-pub use fleet_designation::{
-    designation_refusal, FleetDesignation, FleetDesignationSpec, FleetMember, FleetPerson, FLEET_DESIGNATION_NAME,
-};
+pub use fleet_designation::{designation_refusal, FleetDesignation, FleetDesignationSpec, FleetPerson, FLEET_DESIGNATION_NAME};
 pub use flotilla_protocol::{provider::PublicationId, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_least, CapabilityNeed};
