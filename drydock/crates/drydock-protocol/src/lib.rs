@@ -1985,9 +1985,10 @@ impl ProvisionFailure {
             | ProtocolError::RateLimited { .. }
             | ProtocolError::QuotaExhausted { .. }
             | ProtocolError::CredentialRejected { .. } => error.into(),
-            ProtocolError::Unavailable { .. } | ProtocolError::CommandFailed { .. } | ProtocolError::Internal { .. } => {
-                Self::unknown(error)
-            }
+            ProtocolError::StorageFull { .. }
+            | ProtocolError::Unavailable { .. }
+            | ProtocolError::CommandFailed { .. }
+            | ProtocolError::Internal { .. } => Self::unknown(error),
         }
     }
 }
@@ -2031,6 +2032,11 @@ pub enum ProtocolError {
         reason: String,
     },
     Refused {
+        reason: String,
+    },
+    /// The vessel's disk has no room for what the request writes there. The
+    /// same request may succeed once there is.
+    StorageFull {
         reason: String,
     },
     /// A refusal of the image itself, or of how it was to reach the provider.
@@ -2113,6 +2119,7 @@ impl ProtocolError {
         let (Self::NotFound { reason, .. }
         | Self::MethodNotAllowed { reason }
         | Self::Conflict { reason }
+        | Self::StorageFull { reason }
         | Self::Refused { reason }
         | Self::ImageRefused { reason, .. }
         | Self::Unavailable { reason, .. }
@@ -2131,6 +2138,7 @@ impl ProtocolError {
             Self::NotFound { .. } => "not_found",
             Self::MethodNotAllowed { .. } => "method_not_allowed",
             Self::Conflict { .. } => "conflict",
+            Self::StorageFull { .. } => "storage_full",
             Self::Refused { .. } => "refused",
             Self::ImageRefused { .. } => "image_refused",
             Self::Unavailable { .. } => "unavailable",
@@ -2149,6 +2157,7 @@ impl ProtocolError {
             Self::NotFound { .. } => 404,
             Self::MethodNotAllowed { .. } => 405,
             Self::Conflict { .. } => 409,
+            Self::StorageFull { .. } => 507,
             Self::Unavailable { .. } => 503,
             Self::RateLimited { .. } => 429,
             Self::QuotaExhausted { .. } => 402,
@@ -2171,6 +2180,7 @@ impl std::fmt::Display for ProtocolError {
             Self::NotFound { reason, .. }
             | Self::MethodNotAllowed { reason }
             | Self::Conflict { reason }
+            | Self::StorageFull { reason }
             | Self::Refused { reason }
             | Self::ImageRefused { reason, .. }
             | Self::Unavailable { reason, .. }
