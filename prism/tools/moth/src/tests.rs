@@ -293,3 +293,58 @@ fn edits_lift_only_new_controls_and_pick_at_their_visible_size() {
     s.undo();
     assert!(s.layout.is_empty());
 }
+
+#[test]
+fn replay_retracts_without_changing_unrelated_edits_or_refitting_transient_seats() {
+    let mut s = Instrument::new(1);
+    let start = s.layout.clone();
+    let wax = s.wax.clone();
+    for f in 0..180 {
+        let before = s.layout.clone();
+        s.demo(f);
+        if matches!(f,82..=96 | 141..=159) {
+            for &key in s.layout.keys() {
+                assert!(before.contains_key(&key) || start.contains_key(&key));
+                assert!(clearance(&s.wax, 1., key) > 0.14);
+                assert_eq!(s.pick(s.layout[&key].centre), Some(key));
+            }
+        }
+        if matches!(f, 96 | 159) {
+            assert_eq!(s.layout, start);
+            assert!(s.wax.0 == wax.0);
+        }
+    }
+}
+
+#[test]
+fn interrupting_either_return_keeps_visible_geometry_as_one_undoable_stroke() {
+    for frame in [55, 81, 90, 93, 112, 140, 151, 157] {
+        let mut s = Instrument::new(1);
+        let original = s.wax.clone();
+        for f in 0..=frame {
+            s.demo(f);
+        }
+        let partial = s.wax.clone();
+        s.begin(vec2(-5., 1.), 0.47, true);
+        s.undo();
+        assert!(s.wax.0 == partial.0, "interruption at {frame}");
+        s.undo();
+        assert!(s.wax.0 == original.0, "undo at {frame}");
+    }
+}
+
+#[test]
+fn replay_edits_keep_the_played_fader_bound_and_pickable() {
+    let mut s = Instrument::new(1);
+    for f in 0..52 {
+        s.demo(f);
+    }
+    let key = s.routes[0].unwrap();
+    let speed = s.channel(0);
+    for f in 52..180 {
+        s.demo(f);
+        assert_eq!(s.routes[0], Some(key), "frame {f}");
+        assert_eq!(s.channel(0), speed, "frame {f}");
+        assert_eq!(s.pick(s.layout[&key].centre), Some(key), "frame {f}");
+    }
+}
