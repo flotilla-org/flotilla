@@ -89,3 +89,29 @@ These can ship before semantic compaction or durable image/video storage. Recove
 history and deliberately retained archives may need different policies; the limits
 and defaults are not decided by this ADR. [ROADMAP.md](../../ROADMAP.md) records the
 current order and the Jackstay continuity design gate.
+
+## Discarding a live recording — 2026-12-31
+
+`cleat recording discard` ([#228](https://github.com/flotilla-org/cleat/issues/228))
+deletes a running session's recording on the session's actor, in order with the
+recorder's writes.
+
+- A new file, holding only a header, takes the old one's place by rename. The old
+  file is then emptied as well as unlinked, so its space is free although a reader
+  still has it open. That reader finds its file shorter than it was, and stops
+  with an error.
+- **Offsets are positions in the recording, not in the file.** They count on
+  across a discard, and the header's `cleat.starts_at` says where the file
+  begins. Offsets already handed out therefore cannot name newer data. The
+  alternative, a generation number beside each offset, would have changed every
+  command that takes one.
+- The header-only file is also the record of the discarded state. It needs no new
+  field in the transfer manifest, and it keeps a session whose daemon crashes
+  recreatable.
+- On a full disk the old file is emptied before the new one is written, since it
+  may be what filled the disk.
+- Media kept beside a recording ([ADR 0003](0003-recording-multi-track-and-image-capture.md)),
+  once there is any, belongs to the recording that refers to it and is deleted by
+  the same discard.
+- Recreation still replays output events only, not snapshots. A session recreated
+  after a discard shows what was recorded since, on a blank screen.

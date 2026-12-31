@@ -103,7 +103,8 @@ pub struct DaemonInstance {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttachOptions {
-    /// Enable recording before granting the attachment; false preserves its current state.
+    /// Start recording before granting the attachment, unless the session's recording was
+    /// paused or discarded; false preserves its current state.
     pub record: bool,
     pub identity: AttachmentIdentity,
     pub strict: bool,
@@ -739,11 +740,13 @@ impl SessionService {
             StartBound::Marker(name) => self.resolve_marker(id, &name)?,
         };
 
-        let file_size = std::fs::metadata(cast_path).map_err(|e| format!("stat cast file: {e}"))?.len();
+        let held = crate::cast_reader::bounds(cast_path)?;
+        let start_offset = held.held(start_offset)?;
 
         let (end_offset, end_status) = match end {
-            EndBound::EndOfRecording => (file_size, None),
+            EndBound::EndOfRecording => (held.end, None),
             EndBound::Offset(o) => {
+                let o = held.held(o)?;
                 if o < start_offset {
                     return Err(format!("end offset {o} precedes start offset {start_offset}"));
                 }
@@ -762,11 +765,11 @@ impl SessionService {
             }
             EndBound::NextMarker => match self.resolve_next_marker_after(id, start_offset)? {
                 Some(o) => (o, None),
-                None => (file_size, Some(FallbackReason::NoMarkerAfterStart)),
+                None => (held.end, Some(FallbackReason::NoMarkerAfterStart)),
             },
             EndBound::IdleGap(duration) => match crate::cast_reader::find_idle_gap_after(cast_path, start_offset, duration)? {
                 Some(o) => (o, None),
-                None => (file_size, Some(FallbackReason::NoIdleGap(duration))),
+                None => (held.end, Some(FallbackReason::NoIdleGap(duration))),
             },
         };
 
@@ -925,7 +928,8 @@ impl SessionService {
         // Recording is part of setup, before observers can see the foreground
         // grant and act on it (including killing the session).
         if options.record {
-            self.request_record(&info.id, true).map_err(RequestError::since_answered)?;
+            self.request_record(&info.id, http_uds::RecordRequest { enable: true, only_if_off: true })
+                .map_err(RequestError::since_answered)?;
         }
         // Passthrough has no structured render surface, so it remains on the
         // legacy byte stream. Functional interactive terminals use packets.
@@ -1155,14 +1159,25 @@ impl SessionService {
         Ok(response.offset)
     }
 
+    /// Start or resume a session's recording, or pause it and keep its history.
     pub fn record(&self, id: &str, enable: bool) -> Result<(), String> {
-        self.request_record(id, enable).map_err(Into::into)
+        self.request_record(id, http_uds::RecordRequest { enable, only_if_off: false }).map_err(Into::into)
     }
 
-    fn request_record(&self, id: &str, enable: bool) -> Result<(), RequestError> {
+    /// Delete a session's recording and leave its program running. Nothing more is recorded until
+    /// [`Self::record`], unless `restart`. Returns how many bytes were deleted.
+    pub fn discard_recording(&self, id: &str, restart: bool) -> Result<u64, String> {
+        self.require_session(id)?;
+        let path = format!("/sessions/{}/record/discard", crate::session_name::path_segment(id));
+        let response: http_uds::RecordDiscardResponse =
+            self.http_json(id, Method::POST, &path, &http_uds::RecordDiscardRequest { restart })?;
+        Ok(response.discarded_bytes)
+    }
+
+    fn request_record(&self, id: &str, request: http_uds::RecordRequest) -> Result<(), RequestError> {
         self.require_session(id)?;
         let path = format!("/sessions/{}/record", crate::session_name::path_segment(id));
-        no_content(self.http_request(id, Method::POST, &path, &http_uds::RecordRequest { enable })?).map_err(Into::into)
+        no_content(self.http_request(id, Method::POST, &path, &request)?).map_err(Into::into)
     }
 
     pub fn wait(
@@ -1401,11 +1416,13 @@ pub fn resolve_range_for_path(
         }
     };
 
-    let file_size = std::fs::metadata(cast_path).map_err(|e| format!("stat cast file: {e}"))?.len();
+    let held = crate::cast_reader::bounds(cast_path)?;
+    let start_offset = held.held(start_offset)?;
 
     let (end_offset, end_status) = match end {
-        EndBound::EndOfRecording => (file_size, None),
+        EndBound::EndOfRecording => (held.end, None),
         EndBound::Offset(o) => {
+            let o = held.held(o)?;
             if o < start_offset {
                 return Err(format!("end offset {o} precedes start offset {start_offset}"));
             }
@@ -1416,7 +1433,7 @@ pub fn resolve_range_for_path(
         }
         EndBound::IdleGap(duration) => match crate::cast_reader::find_idle_gap_after(cast_path, start_offset, duration)? {
             Some(o) => (o, None),
-            None => (file_size, Some(FallbackReason::NoIdleGap(duration))),
+            None => (held.end, Some(FallbackReason::NoIdleGap(duration))),
         },
     };
 

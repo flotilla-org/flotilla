@@ -8,6 +8,9 @@ pub struct CleatMeta {
     pub version: String,
     pub build: Option<String>,
     pub engine: String,
+    /// The recording offset of this file's first byte. Above 0 when an earlier
+    /// part of the recording was discarded (see [`crate::cast_reader`]).
+    pub starts_at: u64,
 }
 
 /// Asciicast v3 header (first line of the NDJSON file).
@@ -87,6 +90,12 @@ struct CleatMetaJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     build: Option<String>,
     engine: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    starts_at: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +121,7 @@ pub fn encode_header(header: &Header) -> String {
             version: m.version.clone(),
             build: m.build.clone(),
             engine: m.engine.clone(),
+            starts_at: m.starts_at,
         }),
     };
     serde_json::to_string(&hj).expect("header serialization is infallible")
@@ -129,7 +139,7 @@ pub fn decode_header(line: &str) -> Result<Header, String> {
         timestamp: hj.timestamp,
         term_type: hj.term.term_type,
         title: hj.title,
-        cleat: hj.cleat.map(|m| CleatMeta { version: m.version, build: m.build, engine: m.engine }),
+        cleat: hj.cleat.map(|m| CleatMeta { version: m.version, build: m.build, engine: m.engine, starts_at: m.starts_at }),
     })
 }
 

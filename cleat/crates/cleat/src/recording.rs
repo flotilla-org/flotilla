@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -124,9 +124,59 @@ impl CoalesceBuffer {
     }
 }
 
+/// Where a recorder's file comes from, so that tests can fail it.
+pub(crate) trait CastStorage: Send {
+    /// Put a new file that holds `header` at `path`, and return it open for
+    /// writing. A file already there is emptied, so that its space is free
+    /// although a reader may still have it open, and that reader finds it
+    /// shorter than it was. Readers of `path` see either file, whole.
+    fn replace(&self, path: &Path, header: &[u8]) -> io::Result<File>;
+}
+
+struct DiskStorage;
+
+impl CastStorage for DiskStorage {
+    fn replace(&self, path: &Path, header: &[u8]) -> io::Result<File> {
+        let old = match OpenOptions::new().write(true).open(path) {
+            Ok(file) => Some(file),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        let fresh = path.with_extension("cast.new");
+        let write = || -> io::Result<File> {
+            let mut file = File::create(&fresh)?;
+            file.write_all(header)?;
+            Ok(file)
+        };
+        let replaced = match (write(), &old) {
+            // The old recording may be what fills the disk.
+            (Err(err), Some(old)) if matches!(err.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => {
+                old.set_len(0).and_then(|()| write())
+            }
+            (written, _) => written,
+        }
+        .and_then(|file| std::fs::rename(&fresh, path).map(|()| file));
+        if replaced.is_err() {
+            let _ = std::fs::remove_file(&fresh);
+        } else if let Some(Err(err)) = old.map(|old| old.set_len(0)) {
+            eprintln!("free replaced recording {}: {err}", path.display());
+        }
+        replaced
+    }
+}
+
+/// Writes a session's recording.
+///
+/// Offsets into a recording (marks, `--since`) count on across a discard: the
+/// new file's header says at which offset it starts. So an offset from before
+/// the discard is recognised for what it is and never names newer data.
 pub struct SessionRecorder {
     session_dir: PathBuf,
+    storage: Box<dyn CastStorage>,
     cast_file: File,
+    /// The offset of the file's first byte.
+    starts_at: u64,
+    header_len: u64,
     bytes_written: u64,
     prev_time: Duration,
     coalesce: CoalesceBuffer,
@@ -134,46 +184,63 @@ pub struct SessionRecorder {
     paused: bool,
 }
 
+fn header_line(cols: u16, rows: u16, engine: &str, starts_at: u64) -> String {
+    encode_header(&Header {
+        cols,
+        rows,
+        timestamp: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).ok(),
+        term_type: std::env::var("TERM").ok(),
+        title: None,
+        cleat: Some(CleatMeta {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            build: option_env!("CLEAT_BUILD_HASH").map(|s| s.to_string()),
+            engine: engine.to_string(),
+            starts_at,
+        }),
+    }) + "\n"
+}
+
 impl SessionRecorder {
     /// Create a new `SessionRecorder`. Writes the asciicast v3 header to `session.cast`.
     pub fn new(session_dir: &Path, cols: u16, rows: u16, engine: &str) -> Result<Self, String> {
+        Self::start(session_dir, cols, rows, engine, Duration::ZERO)
+    }
+
+    /// [`Self::new`] for a session that has run for `time`: the recording's
+    /// first event does not wait that long.
+    pub fn start(session_dir: &Path, cols: u16, rows: u16, engine: &str, time: Duration) -> Result<Self, String> {
+        Self::start_in(Box::new(DiskStorage), session_dir, cols, rows, engine, time)
+    }
+
+    fn start_in(
+        storage: Box<dyn CastStorage>,
+        session_dir: &Path,
+        cols: u16,
+        rows: u16,
+        engine: &str,
+        time: Duration,
+    ) -> Result<Self, String> {
         let cast_path = session_dir.join(CAST_FILE_NAME);
-        let mut cast_file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&cast_path)
-            .map_err(|err| format!("open cast file {}: {err}", cast_path.display()))?;
+        let header = header_line(cols, rows, engine, 0);
+        let cast_file =
+            storage.replace(&cast_path, header.as_bytes()).map_err(|err| format!("open cast file {}: {err}", cast_path.display()))?;
+        let header_len = header.len() as u64;
+        Ok(Self { storage, header_len, bytes_written: header_len, ..Self::over(session_dir, cast_file, time) })
+    }
 
-        let timestamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).ok();
-        let term_type = std::env::var("TERM").ok();
-
-        let header = Header {
-            cols,
-            rows,
-            timestamp,
-            term_type,
-            title: None,
-            cleat: Some(CleatMeta {
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                build: option_env!("CLEAT_BUILD_HASH").map(|s| s.to_string()),
-                engine: engine.to_string(),
-            }),
-        };
-
-        let header_line = encode_header(&header) + "\n";
-        cast_file.write_all(header_line.as_bytes()).map_err(|err| format!("write cast header: {err}"))?;
-        let bytes_written = header_line.len() as u64;
-
-        Ok(Self {
+    fn over(session_dir: &Path, cast_file: File, time: Duration) -> Self {
+        Self {
             session_dir: session_dir.to_path_buf(),
+            storage: Box::new(DiskStorage),
             cast_file,
-            bytes_written,
-            prev_time: Duration::ZERO,
+            starts_at: 0,
+            header_len: 0,
+            bytes_written: 0,
+            prev_time: time,
             coalesce: CoalesceBuffer::new(),
             output_bytes_since_snapshot: 0,
             paused: false,
-        })
+        }
     }
 
     /// Reopen an existing `session.cast` to append a new activation's events,
@@ -186,23 +253,21 @@ impl SessionRecorder {
     /// docs/adr/0002-recording-on-by-default.md). The boundary marker is also
     /// the natural safe cut point for future front-truncation.
     pub fn reopen_append(session_dir: &Path, time: Duration) -> Result<Self, String> {
+        let mut recorder = Self::reopen_paused(session_dir, time)?;
+        recorder.paused = false;
+        recorder.emit_gap("session-recreated", time);
+        Ok(recorder)
+    }
+
+    /// Hold the recording that `session_dir` already has, writing nothing to it.
+    pub(crate) fn reopen_paused(session_dir: &Path, time: Duration) -> Result<Self, String> {
         let cast_path = session_dir.join(CAST_FILE_NAME);
         let cast_file = OpenOptions::new()
             .append(true)
             .open(&cast_path)
             .map_err(|err| format!("open cast file for append {}: {err}", cast_path.display()))?;
-        let existing_len = cast_file.metadata().map_err(|err| format!("stat cast file {}: {err}", cast_path.display()))?.len();
-
-        let mut recorder = Self {
-            session_dir: session_dir.to_path_buf(),
-            cast_file,
-            bytes_written: existing_len,
-            prev_time: Duration::ZERO,
-            coalesce: CoalesceBuffer::new(),
-            output_bytes_since_snapshot: 0,
-            paused: false,
-        };
-        recorder.emit_gap("session-recreated", time);
+        let mut recorder = Self { paused: true, ..Self::over(session_dir, cast_file, time) };
+        recorder.refresh_offset()?;
         Ok(recorder)
     }
 
@@ -212,15 +277,7 @@ impl SessionRecorder {
     /// wrote the `transferred` marker. Call [`Self::refresh_offset`] before the
     /// first event, since the releasing host may append until it commits.
     pub fn adopt_append(session_dir: &Path, cast_file: File) -> Result<Self, String> {
-        let mut recorder = Self {
-            session_dir: session_dir.to_path_buf(),
-            cast_file,
-            bytes_written: 0,
-            prev_time: Duration::ZERO,
-            coalesce: CoalesceBuffer::new(),
-            output_bytes_since_snapshot: 0,
-            paused: false,
-        };
+        let mut recorder = Self::over(session_dir, cast_file, Duration::ZERO);
         recorder.refresh_offset()?;
         Ok(recorder)
     }
@@ -245,8 +302,13 @@ impl SessionRecorder {
         self.refresh_offset()
     }
 
-    /// Resynchronize the byte offset with the shared cast file.
+    /// Resynchronize the offsets with the shared cast file.
     pub fn refresh_offset(&mut self) -> Result<(), String> {
+        // By path: the descriptor only appends. A transfer may still be
+        // copying the file, and asks again once it is there.
+        if let Ok((starts_at, header_len)) = crate::cast_reader::header_extent(&self.session_dir.join(CAST_FILE_NAME)) {
+            (self.starts_at, self.header_len) = (starts_at, header_len);
+        }
         self.bytes_written = self.cast_file.metadata().map_err(|err| format!("stat transferred cast file: {err}"))?.len();
         Ok(())
     }
@@ -272,7 +334,7 @@ impl SessionRecorder {
     /// Pause recording. Flushes the buffer first. Output/input calls become no-ops.
     pub fn pause(&mut self, time: Duration) {
         if !self.paused {
-            self.flush();
+            self.flush_final();
             self.paused = true;
             // Gap event is emitted on resume, not on pause, so it appears
             // in the stream at the point where data resumes.
@@ -281,16 +343,82 @@ impl SessionRecorder {
     }
 
     /// Resume recording after a pause. Emits a gap event marking the discontinuity.
+    /// A discarded recording starts again with [`Self::restart`] instead.
     pub fn resume(&mut self, time: Duration) {
-        if self.paused {
+        if self.paused && !self.is_discarded() {
             self.paused = false;
             self.emit_gap("recording-paused", time);
         }
     }
 
-    /// Whether recording is currently paused.
+    /// Delete everything recorded so far and stop recording. Leaves a file that
+    /// holds only a header, which says where offsets go on from. Returns how
+    /// many bytes were deleted. On an error the recording goes on as it was,
+    /// unless a full disk made deleting it the only way to free space.
+    pub fn discard(&mut self, cols: u16, rows: u16, engine: &str) -> Result<u64, String> {
+        if self.is_discarded() {
+            return Ok(0);
+        }
+        self.flush_final();
+        let discarded = self.bytes_written;
+        // Past the old end, so that a mark made there is an old one too.
+        let starts_at = self.offset() + 1;
+        let replaced = self.replace(cols, rows, engine, starts_at);
+        if replaced.is_err() {
+            if !self.cast_file.metadata().is_ok_and(|file| file.len() < discarded) {
+                return replaced.map(|()| 0);
+            }
+            (self.starts_at, self.header_len, self.bytes_written) = (starts_at, 0, 0);
+        }
+        self.output_bytes_since_snapshot = 0;
+        self.paused = true;
+        replaced.map(|()| discarded)
+    }
+
+    /// Start recording again after [`Self::discard`], with a header for the
+    /// terminal as it is now. The caller writes a snapshot next.
+    pub fn restart(&mut self, cols: u16, rows: u16, engine: &str, time: Duration) -> Result<(), String> {
+        if self.is_discarded() {
+            self.replace(cols, rows, engine, self.starts_at)?;
+            self.paused = false;
+            self.prev_time = time;
+            self.emit_gap("recording-discarded", time);
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, cols: u16, rows: u16, engine: &str, starts_at: u64) -> Result<(), String> {
+        let cast_path = self.session_dir.join(CAST_FILE_NAME);
+        let header = header_line(cols, rows, engine, starts_at);
+        self.cast_file = self
+            .storage
+            .replace(&cast_path, header.as_bytes())
+            .map_err(|err| format!("replace cast file {}: {err}", cast_path.display()))?;
+        self.starts_at = starts_at;
+        self.header_len = header.len() as u64;
+        self.bytes_written = self.header_len;
+        Ok(())
+    }
+
+    /// Whether recording is currently paused, or stopped by a discard.
     pub fn is_paused(&self) -> bool {
         self.paused
+    }
+
+    /// Whether the recording was discarded and has not started again. The file
+    /// alone says so, which carries it to the next host of the session.
+    pub fn is_discarded(&self) -> bool {
+        self.paused && self.starts_at > 0 && self.bytes_written == self.header_len
+    }
+
+    /// The first offset the recording still holds.
+    pub fn starts_at(&self) -> u64 {
+        self.starts_at
+    }
+
+    /// The offset of the recording's end.
+    pub fn offset(&self) -> u64 {
+        self.starts_at + self.bytes_written
     }
 
     /// Buffer output bytes for coalescing. Flushes on type change or size threshold.
@@ -375,7 +503,7 @@ impl SessionRecorder {
         }
     }
 
-    /// Current byte offset in the .cast file (matches file size).
+    /// Size of the .cast file. Its place in the recording is [`Self::offset`].
     pub fn bytes_written(&self) -> u64 {
         self.bytes_written
     }
@@ -398,7 +526,11 @@ impl SessionRecorder {
 
     /// Write a single event line to the cast file, updating bytes_written and prev_time.
     /// On write failure, prev_time is NOT advanced so subsequent events have correct deltas.
+    /// A discarded recording holds nothing until it starts again.
     fn write_event(&mut self, event: &Event) {
+        if self.is_discarded() {
+            return;
+        }
         let mut candidate_prev = self.prev_time;
         let line = encode_event(event, &mut candidate_prev) + "\n";
         if let Err(err) = self.cast_file.write_all(line.as_bytes()) {
@@ -414,7 +546,158 @@ impl SessionRecorder {
 mod tests {
     use std::time::Duration;
 
-    use super::{CoalesceBuffer, SessionRecorder, CAST_FILE_NAME};
+    use super::{CastStorage, CoalesceBuffer, DiskStorage, SessionRecorder, CAST_FILE_NAME};
+    use crate::{
+        asciicast::{decode_header, EventCode},
+        cast_reader::{bounds, iter_output_between, read_all_events_since, read_output_between, read_output_since, CastError},
+    };
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn text(path: &std::path::Path, since: u64) -> Result<String, CastError> {
+        Ok(read_output_since(path, since)?.into_iter().map(|event| event.data).collect())
+    }
+
+    #[test]
+    fn offsets_from_before_a_discard_are_refused_and_later_ones_count_on() {
+        for paused in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cast = dir.path().join(CAST_FILE_NAME);
+            let mut rec = SessionRecorder::new(dir.path(), 80, 24, "ghostty").expect("recorder");
+            rec.output(b"old ", SECOND);
+            rec.flush();
+            let old_mark = rec.offset();
+            rec.output(b"older", SECOND);
+            rec.flush();
+            let old_end = rec.offset();
+            if paused {
+                rec.pause(SECOND);
+            }
+
+            assert_eq!(rec.discard(80, 24, "ghostty"), Ok(old_end));
+            assert!(rec.is_discarded() && rec.is_paused());
+            assert_eq!(rec.discard(80, 24, "ghostty"), Ok(0), "nothing is left to discard");
+            rec.output(b"unrecorded", 2 * SECOND);
+            rec.event(EventCode::Resize, "100x30", 2 * SECOND);
+            rec.resume(2 * SECOND);
+            assert!(rec.is_discarded(), "only a restart leaves the state, with a header of its own");
+            assert_eq!(std::fs::metadata(&cast).unwrap().len(), rec.bytes_written());
+
+            rec.restart(100, 30, "ghostty", 3600 * SECOND).expect("restart");
+            rec.write_snapshot("screen", "ghostty", 100, 30, 3600 * SECOND);
+            let new_mark = rec.offset();
+            rec.output(b"new", 3601 * SECOND);
+            rec.flush();
+
+            for stale in [1, old_mark, old_end] {
+                assert!(matches!(text(&cast, stale), Err(CastError::Discarded(_))), "offset {stale}");
+                assert!(matches!(iter_output_between(&cast, stale, u64::MAX), Err(CastError::Discarded(_))));
+                assert!(matches!(read_output_between(&cast, 0, stale), Err(CastError::Discarded(_))));
+            }
+            assert_eq!(text(&cast, 0).unwrap(), "new");
+            assert_eq!(text(&cast, new_mark).unwrap(), "new");
+            assert_eq!(bounds(&cast).unwrap().end, rec.offset());
+
+            let raw = std::fs::read_to_string(&cast).unwrap();
+            let header = decode_header(raw.lines().next().unwrap()).expect("header");
+            assert_eq!((header.cols, header.rows), (100, 30), "the terminal as it is now");
+            let events = read_all_events_since(&cast, 0).unwrap();
+            assert!(events[0].data.contains("recording-discarded"), "{events:?}");
+            assert_eq!(events[1].code, EventCode::Custom('S'));
+            assert_eq!(events[0].time, Duration::ZERO, "the session's age is no pause");
+            assert_eq!(events[2].time, SECOND);
+        }
+    }
+
+    #[test]
+    fn a_reader_that_holds_a_discarded_recording_is_told() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cast = dir.path().join(CAST_FILE_NAME);
+        let mut rec = SessionRecorder::new(dir.path(), 80, 24, "ghostty").expect("recorder");
+        for _ in 0..100 {
+            rec.output(&[b'a'; 4096], SECOND);
+        }
+        let mut reader = iter_output_between(&cast, 0, u64::MAX).expect("reader");
+        assert!(reader.next().expect("event").is_ok());
+        let held = std::fs::File::open(&cast).expect("open");
+
+        rec.discard(80, 24, "ghostty").expect("discard");
+        rec.restart(80, 24, "ghostty", SECOND).expect("restart");
+        for _ in 0..200 {
+            rec.output(&[b'b'; 4096], SECOND);
+        }
+
+        assert_eq!(held.metadata().unwrap().len(), 0, "a reader does not keep the space in use");
+        let rest: Vec<_> = reader.collect();
+        assert!(rest.last().unwrap().as_ref().is_err_and(|err| err.contains("discarded")), "{:?}", rest.last());
+        assert!(rest.iter().flatten().all(|event| !event.data.contains('b')), "nothing of the new recording");
+    }
+
+    #[test]
+    fn a_discarded_recording_stays_so_with_the_next_host() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut rec = SessionRecorder::new(dir.path(), 80, 24, "ghostty").expect("recorder");
+        rec.output(b"old", SECOND);
+        rec.discard(80, 24, "ghostty").expect("discard");
+        let mut adopted = SessionRecorder::adopt_append(dir.path(), rec.append_handle().unwrap()).expect("adopt");
+        adopted.pause(Duration::ZERO);
+        assert!(adopted.is_discarded());
+        assert_eq!((adopted.starts_at(), adopted.offset()), (rec.starts_at(), rec.offset()));
+    }
+
+    /// Fails to replace a recording, after emptying the old file or before.
+    struct FailingStorage {
+        emptied: bool,
+        failures: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CastStorage for FailingStorage {
+        fn replace(&self, path: &std::path::Path, header: &[u8]) -> std::io::Result<std::fs::File> {
+            use std::sync::atomic::Ordering;
+            // The first call starts the recording.
+            if self.failures.fetch_add(1, Ordering::Relaxed) != 1 {
+                return DiskStorage.replace(path, header);
+            }
+            if self.emptied {
+                std::fs::File::create(path)?;
+            }
+            Err(std::io::ErrorKind::StorageFull.into())
+        }
+    }
+
+    fn failing_recorder(dir: &std::path::Path, emptied: bool) -> SessionRecorder {
+        let storage = Box::new(FailingStorage { emptied, failures: Default::default() });
+        let mut rec = SessionRecorder::start_in(storage, dir, 80, 24, "ghostty", Duration::ZERO).expect("recorder");
+        rec.output(b"old", SECOND);
+        rec
+    }
+
+    #[test]
+    fn a_discard_that_fails_leaves_the_recording_going() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut rec = failing_recorder(dir.path(), false);
+        assert!(rec.discard(80, 24, "ghostty").is_err());
+        assert!(!rec.is_paused());
+        rec.output(b" and new", SECOND);
+        rec.flush();
+        assert_eq!(text(&dir.path().join(CAST_FILE_NAME), 0).unwrap(), "old and new");
+    }
+
+    #[test]
+    fn a_discard_cut_off_by_a_full_disk_can_still_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cast = dir.path().join(CAST_FILE_NAME);
+        let mut rec = failing_recorder(dir.path(), true);
+        assert!(rec.discard(80, 24, "ghostty").is_err());
+        let old_end = rec.starts_at() - 1;
+        assert!(rec.is_discarded(), "the history is gone all the same");
+        rec.output(b"unrecorded", SECOND);
+        rec.restart(80, 24, "ghostty", SECOND).expect("restart");
+        rec.output(b"new", SECOND);
+        rec.flush();
+        assert_eq!(text(&cast, 0).unwrap(), "new");
+        assert!(matches!(text(&cast, old_end), Err(CastError::Discarded(_))));
+    }
 
     #[test]
     fn reopen_append_preserves_prior_events_and_marks_boundary() {
