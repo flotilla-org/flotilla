@@ -493,7 +493,9 @@ impl Roster {
             if !counts(place) || node.what.settles().is_none_or(|(about, _)| about != person) {
                 continue;
             }
-            let without: Vec<_> = settling.with.iter().filter(|with| !graph.follows(place, *with)).collect();
+            // Made without a change is not enough: only one that shows the device gone, or back, leaves
+            // out what it signed. One that shows it listed all along is in nobody's way.
+            let without: Vec<_> = settling.with.iter().filter(|with| ever_left_out_by(*with).any(|by| by == place)).collect();
             if !without.is_empty() {
                 needed.insert(place);
                 if follows_first(place).next().is_some() {
