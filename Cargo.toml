@@ -443,6 +443,7 @@ rigging-paths = {path = "rigging/crates/rigging-paths"}
 rigging-process = {path = "rigging/crates/rigging-process"}
 rigging-relay-protocol = {path = "rigging/crates/rigging-relay-protocol"}
 rigging-replay-testkit = {path = "rigging/crates/rigging-replay-testkit"}
+rigging-service = {path = "rigging/crates/rigging-service"}
 rigging-sqlite = {path = "rigging/crates/rigging-sqlite"}
 rigging-sqlite-testkit = {path = "rigging/crates/rigging-sqlite-testkit"}
 rigging-ssh = {path = "rigging/crates/rigging-ssh"}
