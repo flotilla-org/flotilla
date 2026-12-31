@@ -561,6 +561,9 @@ struct Vessel {
     local: PathBuf,
     state: tokio::sync::Mutex<State>,
     agent: watch::Sender<Option<Arc<drydock_agent::Client>>>,
+    /// The same once what stands is set up on it. Its events are followed only
+    /// then: followed sooner, connections already waiting would find no endpoint.
+    settled: watch::Sender<Option<Arc<drydock_agent::Client>>>,
     /// The room on its filesystems, as the connected agent last said.
     disk: Mutex<Option<DiskReport>>,
     poke: Notify,
@@ -638,6 +641,7 @@ impl Vessel {
                 egress: EgressState::default(),
             }),
             agent: watch::channel(None).0,
+            settled: watch::channel(None).0,
             disk: Mutex::default(),
             poke: Notify::new(),
             task: Mutex::new(None),
@@ -815,6 +819,7 @@ impl Vessel {
     fn disconnect(&self, state: &mut State) {
         state.connected = None;
         self.agent.send_replace(None);
+        self.settled.send_replace(None);
         *self.disk.lock().unwrap() = None;
     }
 
@@ -838,6 +843,7 @@ impl Vessel {
             Err(_) => return tracing::warn!(provider = %self.provider, id = %self.id, "the vessel's disks were not read in time"),
         };
         reading.watched = Some(boot.clone());
+        reading.low.retain(|path, _| report.filesystems.iter().any(|filesystem| filesystem.path == *path));
         for filesystem in &report.filesystems {
             // One the agent can't read is as it was.
             let Some(low) = filesystem.low else { continue };
@@ -846,7 +852,7 @@ impl Vessel {
             }
         }
         // Not kept for a connection that ended meanwhile.
-        let agent = self.agent.borrow();
+        let agent = self.settled.borrow();
         if agent.as_ref().is_some_and(|current| std::ptr::eq(&**current, client)) {
             *self.disk.lock().unwrap() = Some(report);
         }
@@ -916,7 +922,9 @@ impl Vessel {
         prune(&client, state).await;
         // A fresh connection always brings the hosts file to the record.
         let exposures = self.apply_all(shared, state, &client, keys, true).await;
-        exposures.and(self.capture(shared, state, &client).await)
+        let outcome = exposures.and(self.capture(shared, state, &client).await);
+        self.settled.send_replace(Some(client));
+        outcome
     }
 
     /// Bring the agent's egress capture to the record: applied again to an
@@ -1049,7 +1057,7 @@ async fn supervise(vessel: Weak<Vessel>, shared: Arc<Shared>) {
         // The agent's connection ending is how a new agent process is noticed
         // (its hello brings a new boot ID), so its exposures and capture are
         // put again at once.
-        let mut agent = current.agent.subscribe();
+        let mut agent = current.settled.subscribe();
         let wait = tokio::time::sleep(wait);
         tokio::pin!(wait);
         loop {
@@ -1161,7 +1169,7 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
     client.register_shared_host_endpoint(EGRESS_ID.into(), upstream).map_err(agent_failure)?;
     let reserved = reserved_authorization(client).await.map_err(agent_failure)?;
     // Without the credential, whichever file an earlier drydock wrote.
-    let authorization = match &reserved {
+    let mut authorization = match &reserved {
         Some(path) if secret.is_some() || client.stat(path).await.is_ok() => path,
         _ => &guest.authorization,
     };
@@ -1169,11 +1177,16 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
         // No parents: the directory is the agent's private one, which a
         // directory made here (mode 0755) would not be.
         let options = FileOptions { mode: Some(0o600), ..FileOptions::default() };
-        client
-            .write_bytes(authorization, secret.expose().to_owned(), &options)
-            .await
-            .map_err(agent_failure)
-            .map_err(|e| error(e.code, format!("write the proxy credential: {}", e.reason)))?;
+        let mut written = client.write_bytes(authorization, secret.expose().to_owned(), &options).await;
+        if let Err(error) = &written
+            && authorization != &guest.authorization
+        {
+            tracing::warn!(%error, "the reserved space takes no proxy credential; it goes beside the agent's socket");
+            let _ = remove_if_there(client, authorization).await;
+            authorization = &guest.authorization;
+            written = client.write_bytes(authorization, secret.expose().to_owned(), &options).await;
+        }
+        written.map_err(agent_failure).map_err(|e| error(e.code, format!("write the proxy credential: {}", e.reason)))?;
     }
     let part = drydock_agent::EgressConfiguration {
         egress: Some(drydock_agent::Egress { upstream: EGRESS_ID.into(), authorization: Some(authorization.clone()) }),
@@ -1247,21 +1260,26 @@ async fn sync_hosts(client: &drydock_agent::Client, guest: &GuestLayout, record:
             _ => None,
         })
         .collect();
-    // Writing through the file keeps its inode, as a bind-mounted hosts file needs.
+    // Writing through the file keeps its inode, as a bind-mounted hosts file
+    // needs. The new content is held in the shell: on a full disk a temporary
+    // file would be cut short, and the hosts file replaced with what was left.
     let script = format!(
-        r#"f=$1; shift; t=$(mktemp) || exit 1
-{{ grep -v '{HOSTS_MARKER}$' "$f" 2>/dev/null || true; }} > "$t"
+        r#"f=$1; shift; t=
+if [ -s "$f" ]; then
+  t=$(grep -v '{HOSTS_MARKER}$' "$f"); [ $? -le 1 ] || exit 1
+fi
 for l in "$@"; do
   n=${{l#* }}
   # A name another line already gives would shadow ours: report it instead.
-  if awk -v n="$n" '$1 !~ /^#/ {{ for (i = 2; i <= NF; i++) if ($i == n) found = 1 }} END {{ exit !found }}' "$t"; then
+  if printf '%s\n' "$t" | awk -v n="$n" '$1 !~ /^#/ {{ for (i = 2; i <= NF; i++) if ($i == n) found = 1 }} END {{ exit !found }}'; then
     printf '%s\n' "$n"
   else
-    printf '%s{HOSTS_MARKER}\n' "$l" >> "$t"
+    t="${{t:+$t
+}}$l{HOSTS_MARKER}"
   fi
 done
-if cmp -s "$t" "$f"; then s=0; else cat "$t" > "$f"; s=$?; fi
-rm -f "$t"; exit $s"#
+[ -n "$t" ] || {{ [ ! -s "$f" ] || : > "$f"; exit; }}
+printf '%s\n' "$t" | cmp -s - "$f" || printf '%s\n' "$t" > "$f""#
     );
     let mut args = vec!["-c".to_owned(), script, "sh".into(), guest.hosts.to_string_lossy().into_owned()];
     args.extend(lines);

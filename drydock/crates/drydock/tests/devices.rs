@@ -66,6 +66,10 @@ async fn a_container_is_given_the_device_its_request_names() {
     let made = engine.containers.lock().unwrap().clone();
     assert_eq!((&made[0]["HostConfig"]["DeviceRequests"], &made[0]["Config"]["Env"]), (&Value::Null, &Value::Null));
     assert_eq!(made[1]["HostConfig"]["DeviceRequests"], json!([{"Driver": "cdi", "DeviceIDs": [CARD]}]));
+    // Every container is given the space its agent reports for the system's writes.
+    assert!(
+        made.iter().all(|row| row["HostConfig"]["Tmpfs"][ReservedSpace::PATH].as_str().is_some_and(|options| options.contains("size=8m")))
+    );
     assert_eq!(made[1]["Config"]["Env"], Value::Null);
 
     drydock.stop().await;

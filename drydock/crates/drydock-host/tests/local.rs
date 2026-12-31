@@ -204,6 +204,7 @@ async fn a_vessel_whose_reserved_space_is_no_space_of_its_own_has_none() {
     assert!(configured(settings(Path::new("relative/path"))).await.is_err());
     let p = configured(settings(&reserved)).await.unwrap();
     let id = provision(&*p, "reserved").await.id;
+    assert!(!reserved.join(&id).exists());
     let mut stream = p.relay(&id, &credentials()).await.unwrap();
     stream.write_all(b"GET /disk HTTP/1.1\r\nhost: agent\r\nconnection: close\r\n\r\n").await.unwrap();
     let mut reply = String::new();
@@ -213,7 +214,7 @@ async fn a_vessel_whose_reserved_space_is_no_space_of_its_own_has_none() {
     assert!(report["reserved"]["reason"].as_str().unwrap().contains(reserved.join(&id).to_str().unwrap()), "{report}");
     assert!(report["filesystems"][0]["size_bytes"].as_u64().unwrap() > 0);
     p.destroy(&id, &credentials()).await.unwrap();
-    assert!(!reserved.exists());
+    assert!(!reserved.join(&id).exists());
 }
 
 // The same label is the same environment, even when asked at the same moment.

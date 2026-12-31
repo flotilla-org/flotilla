@@ -51,6 +51,9 @@ pub enum Holding {
     Workspace,
     /// The agent's executable, store, and service logs.
     AgentState,
+    /// Something a later release names.
+    #[serde(other)]
+    Other,
 }
 /// A small filesystem that a vessel's builds do not write to, for what must
 /// be written even when its disks are full: credentials, and the state of the

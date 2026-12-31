@@ -5286,7 +5286,8 @@
         "enum": [
           "root",
           "workspace",
-          "agent_state"
+          "agent_state",
+          "other"
         ]
       },
       "HostAddress": {

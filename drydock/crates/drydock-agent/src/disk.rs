@@ -9,8 +9,8 @@ use std::{
     io,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock, Weak},
-    time::Duration,
+    sync::{Arc, Mutex, RwLock, Weak, mpsc},
+    time::{Duration, Instant},
 };
 
 /// How often the agent reads its filesystems, unless
@@ -55,6 +55,35 @@ fn existing(path: &Path) -> io::Result<&Path> {
     }
     Err(io::ErrorKind::NotFound.into())
 }
+/// How long a reading waits for a filesystem. One whose server is away can
+/// take for ever, and must not keep the others from being read.
+const ANSWER: Duration = Duration::from_secs(1);
+
+/// Readings that have not answered, by path, each on a thread of its own.
+type Waiting = BTreeMap<PathBuf, mpsc::Receiver<io::Result<Space>>>;
+
+/// [`space`] of each path, no two the same; one that does not answer in time is an error, and
+/// is asked again only once it has answered.
+fn spaces(paths: &[&Path], waiting: &mut Waiting) -> Vec<io::Result<Space>> {
+    waiting.retain(|path, _| paths.contains(&path.as_path()));
+    for path in paths {
+        waiting.entry(path.to_path_buf()).or_insert_with(|| {
+            let (answer, answered) = mpsc::channel();
+            let path = path.to_path_buf();
+            std::thread::spawn(move || answer.send(space(&path)));
+            answered
+        });
+    }
+    let deadline = Instant::now() + ANSWER;
+    let mut read = |path: &&Path| match waiting[*path].recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(io::ErrorKind::TimedOut, "the filesystem does not answer")),
+        answered => {
+            waiting.remove(*path);
+            answered.unwrap_or_else(|gone| Err(io::Error::other(gone)))
+        }
+    };
+    paths.iter().map(&mut read).collect()
+}
 /// Bytes available to an unprivileged writer on the filesystem holding `path`.
 pub(crate) fn free_space(path: &Path) -> Option<u64> {
     space(path).ok().map(|space| space.free)
@@ -65,11 +94,13 @@ pub(crate) struct Monitor {
     /// The agent's own state: its executable's directory.
     state: PathBuf,
     /// Readings do not overlap, so crossings are told in order.
-    reading: Mutex<()>,
+    reading: Mutex<Waiting>,
     known: Mutex<Known>,
 }
 struct Known {
     watch: DiskWatch,
+    /// `watch` has changed since the last reading.
+    rewatched: bool,
     reserved: Result<PathBuf, String>,
     report: DiskReport,
     /// Whether each filesystem was low when last read, by path.
@@ -78,7 +109,7 @@ struct Known {
 impl Monitor {
     pub(crate) fn new(events: Arc<Events>, state: PathBuf) -> Self {
         let reserved = Err("none was set up when the agent started".to_owned());
-        let known = Known { watch: DiskWatch::default(), reserved, report: DiskReport::default(), low: BTreeMap::new() };
+        let known = Known { watch: DiskWatch::default(), rewatched: false, reserved, report: DiskReport::default(), low: BTreeMap::new() };
         Self { events, state, reading: Mutex::default(), known: Mutex::new(known) }
     }
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
@@ -88,31 +119,40 @@ impl Monitor {
         self.known().reserved = reserved;
     }
     pub(crate) fn watch(&self, watch: DiskWatch) {
-        self.known().watch = watch;
+        let mut known = self.known();
+        known.rewatched = known.watch != watch;
+        known.watch = watch;
     }
     pub(crate) fn report(&self) -> DiskReport {
         self.known().report.clone()
     }
-    /// Read every filesystem now. This blocks, for as long as a filesystem
-    /// whose server is away does.
+    /// Read every filesystem now. This blocks, for at most about [`ANSWER`].
     pub(crate) fn read(&self) -> DiskReport {
-        let _reading = self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (watch, reserved) = {
-            let known = self.known();
-            (known.watch.clone(), known.reserved.clone())
+        let mut waiting = self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (watch, rewatched, reserved) = {
+            let mut known = self.known();
+            (known.watch.clone(), std::mem::take(&mut known.rewatched), known.reserved.clone())
         };
         let workspace = PathBuf::from(watch.workspace.as_deref().unwrap_or(DiskWatch::WORKSPACE));
-        let held = [(Holding::Root, PathBuf::from("/")), (Holding::Workspace, workspace), (Holding::AgentState, self.state.clone())];
+        let mut held: Vec<(PathBuf, Vec<Holding>)> = Vec::new();
+        for (holding, path) in
+            [(Holding::Root, PathBuf::from("/")), (Holding::Workspace, workspace), (Holding::AgentState, self.state.clone())]
+        {
+            match held.iter_mut().find(|(other, _)| *other == path) {
+                Some((_, holds)) => holds.push(holding),
+                None => held.push((path, vec![holding])),
+            }
+        }
         let mut filesystems: Vec<(Option<u64>, Filesystem)> = Vec::new();
-        for (holding, path) in held {
-            let read = space(&path);
+        let read = spaces(&held.iter().map(|(path, _)| path.as_path()).collect::<Vec<_>>(), &mut waiting);
+        for ((path, holds), read) in held.into_iter().zip(read) {
             if let Ok(space) = &read
                 && let Some((_, shared)) = filesystems.iter_mut().find(|(device, _)| *device == Some(space.device))
             {
-                shared.holds.push(holding);
+                shared.holds.extend(holds);
                 continue;
             }
-            let row = Filesystem { path: path.to_string_lossy().into_owned(), holds: vec![holding], ..Filesystem::default() };
+            let row = Filesystem { path: path.to_string_lossy().into_owned(), holds, ..Filesystem::default() };
             filesystems.push(match read {
                 Ok(space) => {
                     let below = watch.low_below(space.size);
@@ -130,7 +170,9 @@ impl Monitor {
             if let (Some(free), Some(below)) = (filesystem.free_bytes, filesystem.low_below_bytes) {
                 // Once low, it stays so until a tenth more than the threshold
                 // is free: a build at the threshold is one crossing, not many.
-                let below = if was == Some(true) { below.saturating_add(below / 10) } else { below };
+                // Not so for a threshold just changed, which says it anew.
+                let size = filesystem.size_bytes.unwrap_or(u64::MAX);
+                let below = if was == Some(true) && !rewatched { below.saturating_add(below / 10).min(size) } else { below };
                 filesystem.low = Some(free < below);
             }
             // One that can't be read now is as it was, for the next crossing.
@@ -177,9 +219,9 @@ const VESSEL_SOCKET: &str = "/run/drydock/agent.sock";
 
 /// The directory for the system's own writes, on a tmpfs apart from the
 /// vessel's disks, or why this vessel has none. It is `given`, if the provider
-/// gave one; else, in a vessel the agent has to itself, [`ReservedSpace::PATH`], on a
-/// small tmpfs mounted there unless `/run` is one already; else beside the
-/// agent's socket, if that is on a tmpfs.
+/// gave one; else, in a vessel the agent has to itself, [`ReservedSpace::PATH`]: a
+/// tmpfs mounted there, by the provider or now, or a directory on `/run` if
+/// that is one; else beside the agent's socket, if that is on a tmpfs.
 pub fn reserve(given: Option<&Path>, socket: &Path) -> Result<PathBuf, String> {
     if !cfg!(target_os = "linux") {
         return Err("reserved space is built for Linux only".into());
@@ -191,7 +233,10 @@ pub fn reserve(given: Option<&Path>, socket: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "linux")]
     if socket == Path::new(VESSEL_SOCKET) {
         let path = Path::new(ReservedSpace::PATH);
-        match directory_on_tmpfs(path).or_else(|_| mount(path)) {
+        // One of its own is as small as it should be; `/run` is shared.
+        let made =
+            if is_mount(path) { directory_on_tmpfs(path) } else { mount(path).or_else(|why| directory_on_tmpfs(path).map_err(|_| why)) };
+        match made {
             Ok(path) => return Ok(path),
             Err(reason) => reasons.push(reason),
         }
@@ -201,6 +246,11 @@ pub fn reserve(given: Option<&Path>, socket: &Path) -> Result<PathBuf, String> {
         Err(reason) => reasons.push(reason),
     }
     Err(reasons.join("; "))
+}
+#[cfg(target_os = "linux")]
+fn is_mount(path: &Path) -> bool {
+    let device = |path: &Path| std::fs::symlink_metadata(path).map(|metadata| metadata.dev()).ok();
+    device(path).is_some_and(|own| path.parent().and_then(device) != Some(own))
 }
 #[cfg(target_os = "linux")]
 fn mount(path: &Path) -> Result<PathBuf, String> {
@@ -218,6 +268,9 @@ fn mount(path: &Path) -> Result<PathBuf, String> {
 /// `path`, made if it is absent, if it is on a tmpfs that other users can't
 /// fill through a directory above it.
 fn directory_on_tmpfs(path: &Path) -> Result<PathBuf, String> {
+    private_directory_on(path, on_tmpfs)
+}
+fn private_directory_on(path: &Path, on_tmpfs: impl Fn(&Path) -> io::Result<bool>) -> Result<PathBuf, String> {
     let refused = |reason: String| Err(format!("{}: {reason}", path.display()));
     let checked = || -> io::Result<Result<(), String>> {
         // Asked of the parent first, so nothing is made on a disk.
@@ -422,6 +475,55 @@ mod tests {
             assert_eq!(records.len(), told);
             assert!(records.iter().enumerate().all(|(n, told)| *told == (n % 2 == 0)), "{records:?}");
         }
+    }
+    // A new threshold is taken at its word, with no margin from the old one,
+    // and one of the whole disk is passed again once the disk is empty.
+    #[test]
+    fn a_changed_threshold_says_anew_what_is_low() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = StandInDisk::new(dir.path(), 1000);
+        let monitor = Monitor::new(Arc::new(Events::new("test".into())), dir.path().join("agent"));
+        let low = |percent| {
+            monitor.watch(DiskWatch { low_percent: Some(percent), low_bytes: Some(0), workspace: Some("/".into()) });
+            let report = monitor.read();
+            report.filesystems.iter().find(|f| f.holds.contains(&Holding::AgentState)).unwrap().low
+        };
+        disk.fill(895).unwrap();
+        assert_eq!(low(11), Some(true));
+        assert_eq!(low(10), Some(false), "105 free are not below 100");
+        assert_eq!(low(100), Some(true));
+        disk.empty(895);
+        assert_eq!(low(100), Some(false));
+    }
+    // A filesystem that never answers is unknown, and the others are read.
+    #[test]
+    fn a_hung_filesystem_does_not_hide_the_others() {
+        let mut waiting = Waiting::new();
+        let hung = Path::new("/hung");
+        let (_answer, never) = mpsc::channel();
+        waiting.insert(hung.into(), never);
+        let read = spaces(&[hung, Path::new("/")], &mut waiting);
+        assert_eq!(read[0].as_ref().err().unwrap().kind(), io::ErrorKind::TimedOut);
+        assert!(read[1].as_ref().is_ok_and(|space| space.size > 0));
+        assert_eq!(waiting.len(), 1, "it is not asked again while it hangs");
+    }
+    // A directory of the agent's own is made and can be entered by all; a
+    // symlink in its place is not followed, and one others can fill is refused.
+    #[test]
+    fn a_directory_on_a_private_tmpfs_is_reserved_space() {
+        use std::os::unix::fs::PermissionsExt;
+        let above = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).or_else(|_| tempfile::tempdir_in(".")).unwrap();
+        let on = |path: &Path| private_directory_on(path, |_| Ok(true));
+        let path = above.path().join("reserved");
+        for _ in 0..2 {
+            assert_eq!(on(&path), Ok(path.clone()), "it is found again");
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o755);
+        let link = above.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(on(&link).unwrap_err().contains("not a directory of the agent's user"));
+        std::fs::set_permissions(above.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(on(&path).unwrap_err().contains("any user can fill"));
     }
     // The share counts on a large disk and the floor on a small one, of which
     // it takes at most half; both zero turn the warning off.

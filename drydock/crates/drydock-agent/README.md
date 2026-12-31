@@ -548,7 +548,8 @@ vessel's root. That may be tmpfs: an `ssh_host` vessel lives under
 service has a record there, `<name>.json`, holding its body, PID and the
 process's start time. Where the vessel has [reserved space](#reserved-space) the
 record is written there too, and read there first, so a service can be started,
-found and stopped while the disk is full; a copy the disk has no room for is
+found and stopped while the disk is full, without its output if there is no room
+for a log; a copy the disk has no room for is
 removed, not left as it was. The agent finds its services again from these records: a
 record whose PID still names a process started at that time is running; any
 other has exited. So a record left by an earlier boot reads as exited, and a
@@ -635,9 +636,9 @@ service logs). The agent reads them with statvfs(2) every five seconds
 
 A filesystem is there once, with everything it `holds`. `free_bytes` is what a
 user other than root can still write. A size that can't be read is absent, with
-the `error`, and never zero; `low` is then absent too. A filesystem whose
-server is away can hold a reading up, so an old `read_at_ms` says the report is
-stale.
+the `error`, and never zero; `low` is then absent too. So is that of a filesystem
+that does not answer within a second, as one whose server is away; the others
+are read all the same.
 
 A filesystem is low when less is free than `low_percent` of its size or than
 `low_bytes`, whichever is more: 10 and 512 MiB unless `PUT /disk/watch` says
@@ -645,7 +646,7 @@ otherwise, which it does until the agent process ends. `low_bytes` counts for at
 most half of a filesystem, so that a small one is not low when empty; both zero
 turn the warning off. The `workspace` is `/workspace` unless stated, and one not
 made yet is read where it would be. A low filesystem stays so until a tenth more
-than the threshold is free. Becoming low, and no longer being so, is a
+than the threshold is free, unless the threshold itself changes. Becoming low, and no longer being so, is a
 `disk_space` event with the filesystem as above; an agent that starts on a low
 one says so at once. A reading that fails is no crossing.
 
@@ -657,12 +658,13 @@ starts, and the first of these it can use is the one:
 
 1. the directory `--reserved DIR` names, if that is given; then no other is tried.
 2. `/run/drydock-reserved`, for an agent that serves `/run/drydock/agent.sock`
-   and so has its vessel to itself: the tmpfs a provider mounted there, a
-   directory on `/run` where that is a tmpfs, or a tmpfs of 8 MiB that the agent
-   mounts, for which it needs `CAP_SYS_ADMIN`.
+   and so has its vessel to itself: the tmpfs a provider mounted there, or one of
+   8 MiB that the agent mounts, for which it needs `CAP_SYS_ADMIN`, or, where it
+   may not mount, a directory on `/run` if that is a tmpfs. That one it shares
+   with whatever else writes to `/run`.
 3. `reserved` beside its socket, if that is on a tmpfs.
 
-A tmpfs that any user can write to, as `/dev/shm` is, is refused, and so is a
+A directory below one that any user can write to, as `/dev/shm` is, is refused, and so is a
 directory on the filesystem of the root, workspace or agent state. With none,
 `path` is absent and `reason` says why. Only Linux has any.
 
@@ -672,7 +674,9 @@ is private. `agent/` in it (`RESERVED_AGENT_DIRECTORY`) is for the agent's user
 alone: it holds the service records and drydockd's proxy credential. The space is
 memory and is empty after a reboot. It is kept from builds by its size and
 permissions alone: a build that runs as the agent's user can fill it. The store,
-service logs, upgrades and the agent's executable do not fit and stay on disk.
+service logs, upgrades and the agent's executable do not fit and stay on disk. So
+does the trust bundle at `/opt/drydock/ca.pem`, which programs know by that path:
+egress captured for the first time, or with another CA, needs room for it there.
 
 ### Configuration, forwards and restarts
 
@@ -817,7 +821,7 @@ survive lease expiry.
 
 `Egress.authorization` names a file holding the upstream's client credential
 as one `user:secret` line; drydockd puts it at `agent/proxy-authorization` in the
-[reserved space](#reserved-space), or, in a vessel without any, at
+[reserved space](#reserved-space), or, where there is none or it takes no more, at
 `/run/drydock/proxy-authorization` (`AUTHORIZATION_PATH`), in the agent's private
 socket directory, mode 0600. The
 agent reads it for every upstream CONNECT (so a replaced file applies to the

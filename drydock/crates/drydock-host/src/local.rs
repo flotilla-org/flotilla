@@ -183,7 +183,8 @@ impl Machine for Local {
         vessels::check_socket(&dir, "root")?;
         let build = agent_build(self.agent.as_deref()).map_err(|reason| unavailable(format!("no agent build: {reason}")))?;
         let setup = || -> std::io::Result<()> {
-            for path in [self.root.clone(), dir.clone(), dir.join("opt/drydock"), dir.join("run/drydock")] {
+            let vessel = [self.root.clone(), dir.clone(), dir.join("opt/drydock"), dir.join("run/drydock")];
+            for path in vessel.into_iter().chain(self.reserved_root.clone()) {
                 std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
             }
             // The vessel's own copy: an agent upgrade replaces this file, never the installed build.

@@ -207,7 +207,13 @@ async fn a_vessels_disk_is_read_with_it_and_warns_before_it_is_full() {
     assert_eq!(next_disk(&mut events, &vessel).await.low, Some(false), "nothing was told between");
 
     // A drydock that starts anew has no memory of it, and learns it again.
+    disk.fill(50 * MIB).unwrap();
+    assert_eq!(next_disk(&mut events, &vessel).await.low, Some(true));
+    h.gateway.stop();
     h.restart_daemon().await;
+    let mut events = h.events().await;
+    h.gateway.restart().unwrap();
+    assert_eq!(next_disk(&mut events, &vessel).await.low, Some(true));
     eventually(async || stated(&h).await.is_some()).await;
     h.gateway.stop();
     eventually(async || stated(&h).await.is_none()).await;

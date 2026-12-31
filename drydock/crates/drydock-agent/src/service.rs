@@ -63,6 +63,12 @@ impl Services {
     fn lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks.lock().unwrap().entry(name.to_owned()).or_default().clone()
     }
+    /// Whether a service can start all the same: the disk is full, and its
+    /// record has reserved space.
+    fn spared(&self, error: &io::Error) -> bool {
+        self.reserved.is_some()
+            && matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded | io::ErrorKind::NotFound)
+    }
     /// Where a record is kept, the copy to believe first.
     fn records(&self, name: &str) -> Vec<PathBuf> {
         self.reserved.iter().chain([&self.dir]).map(|dir| dir.join(format!("{name}.json"))).collect()
@@ -176,12 +182,18 @@ impl Services {
         {
             return Err(AgentError::new("service.cwd", cwd.display(), ErrorKind::NotADirectory, "working directory is not a directory"));
         }
-        crate::socket::private_directory(&self.dir).map_err(|e| AgentError::io(OP, name, e))?;
+        if let Err(error) = crate::socket::private_directory(&self.dir)
+            && !self.spared(&error)
+        {
+            return Err(AgentError::io(OP, name, error));
+        }
         let (stdout, stderr) = match service.output {
             ServiceOutput::File => {
                 let log = self.log_path(name);
                 // An empty log, as a start that failed to spawn leaves, never
                 // replaces the previous one.
+                // Full, a stand-in disk takes no new file, as a real one may not.
+                let room = crate::disk::Room::at(&log).take(1);
                 let kept = match std::fs::symlink_metadata(&log) {
                     Ok(metadata) if metadata.len() > 0 => std::fs::rename(&log, rotated(&log)),
                     Ok(_) => std::fs::remove_file(&log),
@@ -189,15 +201,20 @@ impl Services {
                     Err(error) => Err(error),
                 };
                 kept.map_err(|e| AgentError::io(OP, log.display(), e))?;
-                let file = std::fs::OpenOptions::new()
-                    .append(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(&log)
-                    .map_err(|e| AgentError::io(OP, log.display(), e))?;
-                let copy = file.try_clone().map_err(|e| AgentError::io(OP, log.display(), e))?;
-                (Stdio::from(file), Stdio::from(copy))
+                let opened = room.and_then(|()| {
+                    std::fs::OpenOptions::new().append(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&log)
+                });
+                match opened {
+                    Ok(file) => {
+                        let copy = file.try_clone().map_err(|e| AgentError::io(OP, log.display(), e))?;
+                        (Stdio::from(file), Stdio::from(copy))
+                    }
+                    Err(error) if self.spared(&error) => {
+                        tracing::warn!(%error, service = name, "no room for a service's log; its output is discarded");
+                        (Stdio::null(), Stdio::null())
+                    }
+                    Err(error) => return Err(AgentError::io(OP, log.display(), error)),
+                }
             }
             ServiceOutput::Discard => (Stdio::null(), Stdio::null()),
         };
@@ -357,6 +374,7 @@ impl Services {
 }
 /// The first readable record at `paths`.
 fn read_record(paths: &[PathBuf], name: &str) -> Result<Option<Record>, AgentError> {
+    let mut failure = None;
     for path in paths {
         match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
@@ -366,10 +384,10 @@ fn read_record(paths: &[PathBuf], name: &str) -> Result<Option<Record>, AgentErr
                 Err(error) => tracing::warn!(%error, service = name, "ignoring an unreadable service record"),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(AgentError::io("service.record", name, error)),
+            Err(error) => failure = Some(AgentError::io("service.record", name, error)),
         }
     }
-    Ok(None)
+    failure.map_or(Ok(None), Err)
 }
 fn full(log: &Path) -> bool {
     std::fs::metadata(log).is_ok_and(|m| m.len() > LOG_LIMIT)

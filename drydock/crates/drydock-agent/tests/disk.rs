@@ -163,6 +163,7 @@ async fn the_reserved_path_takes_writes_while_the_workspace_is_full() {
     assert_eq!(std::fs::read(&credential).unwrap(), b"secret");
     assert!(v.reserved.free() < 8 * MIB);
 
+    // The disk has no room for its log, so its output is lost, not the service.
     let service = Service { program: "/bin/sleep".into(), args: vec!["600".into()], ..Service::default() };
     let started = v.h.client.put_service("sleeper", &service).await.unwrap();
     assert!(reserved.join(RESERVED_AGENT_DIRECTORY).join("services/sleeper.json").exists());

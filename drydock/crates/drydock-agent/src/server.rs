@@ -901,14 +901,9 @@ async fn watch_disk(State(s): State<Arc<Shared>>, Json(watch): Json<crate::DiskW
         return invalid("low_percent", "a percentage is at most 100");
     }
     s.disk.watch(watch);
-    // A filesystem whose server is away can hold a reading up for ever; the
-    // answer is then the last one, with its time.
     let monitor = s.disk.clone();
-    let read = tokio::task::spawn_blocking(move || monitor.read());
-    match tokio::time::timeout(std::time::Duration::from_secs(2), read).await {
-        Ok(Ok(report)) => Ok(Json(report)),
-        _ => Ok(Json(s.disk.report())),
-    }
+    let read = tokio::task::spawn_blocking(move || monitor.read()).await;
+    Ok(Json(read.map_err(|error| AgentError::io(OP, "filesystems", io::Error::other(error)))?))
 }
 /// The latest sample, its roots named by the agent's processes and services.
 /// They are looked up now, not at the sample: a root that exited since and

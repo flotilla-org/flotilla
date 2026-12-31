@@ -620,7 +620,6 @@ impl Daemon {
             limit.seconds = limit.seconds.saturating_add(own);
         }
     }
-    /// What the provider's host declares, or why there is no declaration.
     /// What the agents of `provider`'s vessels are to watch their disks for.
     pub(crate) fn disk_watch(&self, provider: &str) -> DiskWatch {
         let root = self.declared(provider, &self.statuses()).capabilities.workspace_root;
@@ -631,6 +630,7 @@ impl Daemon {
             low_bytes: low.free.and_then(|free| free.bytes().ok()),
         }
     }
+    /// What the provider's host declares, or why there is no declaration.
     fn declared(&self, name: &str, statuses: &[crate::HostStatus]) -> ProviderDeclaration {
         let carrier = self.carrier(name);
         let carriage = carrier.as_ref().and_then(|c| c.carriage.clone());
