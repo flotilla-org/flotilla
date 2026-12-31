@@ -1,11 +1,11 @@
 --- a/machines/convoy.qnt
 +++ b/machines/convoy.qnt
-@@ -317,7 +317,7 @@
-   def delivered(id: int): Outcome =
+@@ -321,7 +321,7 @@
+   def delivered(id: int, uncovered: Ending): Outcome =
      if (not(started(id))) Refused(NotStarted)
      else if (openPromises(id).size() > 0) Refused(PromisesOutstanding(openPromises(id)))
 -    else if (holdingDuties(id).size() > 0) Refused(DutyHolds(holdingDuties(id)))
 +    else if (false) Refused(DutyHolds(holdingDuties(id)))
-     else Accepted
-   def abandoned(a: { authorised: bool, cause: AbandonCause, reason: str }): Outcome =
-     if (not(a.authorised) or a.reason == "") Refused(Unauthorised) else Accepted
+     else match uncovered {
+       | ByHand => Accepted
+       | Landing(messages) => match messages {

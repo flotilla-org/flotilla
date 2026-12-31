@@ -915,11 +915,16 @@ pub struct CountFailures {
     pub last_failure_at: Option<Timestamp>,
 }
 
-/// Nothing is Pending or Submitted and no lifetime duty holds. The
-/// disposition says how the work was delivered, such as `merged`.
+/// Nothing is Pending or Submitted, no lifetime duty holds, and a landing's
+/// claims cover every message to its seats. The disposition says how the work
+/// was delivered, such as `merged`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deliver {
     pub disposition: String,
+    /// The messages a landing's claims do not cover, as its home read them. None where a
+    /// person or its own crew ended it, which waits for no message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncovered: Option<Ref<Uncovered>>,
 }
 
 /// An authorised decision to stop, with its cause and reason. Nothing
@@ -1260,6 +1265,10 @@ pub enum ConvoyRefusal {
     Held(BTreeSet<String>),
     /// Retire without the holds read: absent is not "nothing holds it".
     HoldsUnread,
+    /// Landing while these messages are covered by no claim.
+    WorkUncovered(BTreeSet<String>),
+    /// Landing without them read: absent is not "every message is covered".
+    UncoveredUnread,
     /// The convoy's crew has not started (#5633).
     NotStarted,
     /// Start on a convoy whose crew has started.
@@ -1343,9 +1352,24 @@ impl Kind for Holds {
     type Value = BTreeSet<String>;
 }
 
+/// The messages from people and agents to a convoy's running seats that no completion claim
+/// covers, by name: those not taken up, and those taken up since the claim in a turn still under
+/// way. Empty when the claims cover them all; absent when they were not read.
+pub struct Uncovered;
+impl Kind for Uncovered {
+    const NAME: &'static str = "uncovered";
+    type Value = BTreeSet<String>;
+}
+
 /// What convoy admission and gates read.
-pub trait ConvoyWorld: Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> {}
-impl<T: Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> + ?Sized> ConvoyWorld for T {}
+pub trait ConvoyWorld:
+    Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> + Source<Uncovered>
+{
+}
+impl<T: Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> + Source<Uncovered> + ?Sized>
+    ConvoyWorld for T
+{
+}
 
 /// An in-memory convoy world, for tests, replay and conformance.
 #[derive(Clone, Default)]
@@ -1355,6 +1379,7 @@ pub struct MemoryConvoyWorld {
     pub projects: Table<Project>,
     pub limits: Table<ConvoyLimits>,
     pub holds: Table<Holds>,
+    pub uncovered: Table<Uncovered>,
 }
 
 impl Source<ConvoyLimits> for MemoryConvoyWorld {
@@ -1396,6 +1421,12 @@ impl Source<Durable> for MemoryConvoyWorld {
 impl Source<Holds> for MemoryConvoyWorld {
     fn lookup(&self, reference: &Ref<Holds>) -> Option<(Version, &BTreeSet<String>)> {
         self.holds.lookup(reference)
+    }
+}
+
+impl Source<Uncovered> for MemoryConvoyWorld {
+    fn lookup(&self, reference: &Ref<Uncovered>) -> Option<(Version, &BTreeSet<String>)> {
+        self.uncovered.lookup(reference)
     }
 }
 
@@ -1650,7 +1681,7 @@ impl Machine for Convoy {
                     .from([Open])
                     .to([Delivered])
                     .changes(["disposition"])
-                    .gate("started, nothing open and no lifetime duty holding", gate_deliver)
+                    .gate("started, nothing open, no lifetime duty holding and, landing, no message uncovered", gate_deliver)
                     .effect(deliver),
             )
             .edge(
@@ -1950,7 +1981,7 @@ fn gate_resupervise(h: &mut Handle<'_, Convoy>, change: &Resupervise) -> Result<
     Ok(())
 }
 
-fn gate_deliver(h: &mut Handle<'_, Convoy>, _: &Deliver) -> Result<(), ConvoyRefusal> {
+fn gate_deliver(h: &mut Handle<'_, Convoy>, deliver: &Deliver) -> Result<(), ConvoyRefusal> {
     if !h.spec().started() {
         return Err(ConvoyRefusal::NotStarted);
     }
@@ -1962,7 +1993,12 @@ fn gate_deliver(h: &mut Handle<'_, Convoy>, _: &Deliver) -> Result<(), ConvoyRef
     if !holding.is_empty() {
         return Err(ConvoyRefusal::DutyHolds(holding));
     }
-    Ok(())
+    let Some(uncovered) = &deliver.uncovered else { return Ok(()) };
+    match h.read(uncovered) {
+        None => Err(ConvoyRefusal::UncoveredUnread),
+        Some(uncovered) if !uncovered.is_empty() => Err(ConvoyRefusal::WorkUncovered(uncovered.clone())),
+        Some(_) => Ok(()),
+    }
 }
 
 // Spec: an unauthorised verdict and an empty reason both refuse `Unauthorised`.

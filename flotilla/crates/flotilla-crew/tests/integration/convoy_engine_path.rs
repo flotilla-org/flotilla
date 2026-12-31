@@ -4,7 +4,7 @@
 //! asked; the artifacts and change requests it names are the engine's records at one home.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -81,8 +81,11 @@ impl EngineConvoys for Recording {
         Ok(self.position.clone())
     }
     async fn deliver(&self, _: &ConvoyRecord, _: &str, evidence: &SettlementEvidence) -> Result<Delivery, String> {
-        *self.deliveries.lock().expect("deliveries") += 1;
         self.evidence.lock().expect("evidence").push(evidence.clone());
+        if !evidence.uncovered.is_empty() {
+            return Ok(Delivery::Uncovered(evidence.uncovered.clone()));
+        }
+        *self.deliveries.lock().expect("deliveries") += 1;
         Ok(if self.moved { Delivery::Moved("a turn was admitted".into()) } else { Delivery::Delivered })
     }
     fn delivered(&self, _: &ConvoyRecord) -> Option<String> {
@@ -832,10 +835,10 @@ async fn a_convoy_failing_before_its_first_note_is_woken_by_any_change_request()
     assert_eq!(engine.memory.reading("ChangeRequest", &change_request_name(1)), [LAUNCH]);
 }
 
-/// The engine Message path's one answer the hold reads: until when the crew's
-/// undelivered turn holds delivery. The convoy reconciler asks it nothing else.
+/// The engine Message path's one answer landing reads: the crew's messages no claim covers. The
+/// convoy reconciler asks it nothing else.
 struct Turns {
-    held_until: Option<chrono::DateTime<chrono::Utc>>,
+    uncovered: BTreeSet<String>,
     inbox: Option<flotilla_address::Address>,
 }
 
@@ -942,9 +945,14 @@ impl flotilla_messaging::EngineMessages for Turns {
     async fn end_stalls(&self, _: &str, _: &[String], _: &[String], _: &str) -> Result<Vec<String>, String> {
         unreachable!("the convoy reconciler ends no stalls")
     }
-    async fn delivery_hold(&self, namespace: &str, receiver: &str) -> Result<flotilla_messaging::DeliveryHold, String> {
+    async fn uncovered_work(
+        &self,
+        namespace: &str,
+        receiver: &str,
+        _: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<flotilla_messaging::UncoveredWork, String> {
         assert_eq!((namespace, receiver), (NAMESPACE, "flotilla/c#1/work/coder"));
-        Ok(flotilla_messaging::DeliveryHold { inbox: self.inbox.clone(), until: self.held_until })
+        Ok(flotilla_messaging::UncoveredWork { inbox: self.inbox.clone(), messages: self.uncovered.clone() })
     }
     async fn delivery_wait(&self, _: &str) -> Result<Option<String>, String> {
         Ok(None)
@@ -984,12 +992,11 @@ impl flotilla_messaging::CharterNotices for NoCharterNotices {
     }
 }
 
-// Behaviour (#3894): a landing convoy is delivered only once no turn to a live crew session is
-// undelivered; while one is, delivery holds, noted in its home's memory so a Message change wakes
-// it, with the hold's end as its one deadline. The engine's reading of the session's launch
-// decides whether it is live.
+// Behaviour (#3894, #5986): a landing convoy is delivered only once a claim covers every message to a
+// live crew session; until then it waits for no deadline, noted in its home's memory so a Message change
+// wakes it. The engine's reading of the session's launch decides whether it is live.
 #[tokio::test(start_paused = true)]
-async fn an_undelivered_turn_holds_delivery() {
+async fn a_message_no_claim_covers_holds_delivery() {
     use flotilla_provisioning_testkit::{EngineFixture, TerminalsFixture};
     for (awaiting, live) in [(true, true), (false, true), (true, false)] {
         let store = store();
@@ -1005,22 +1012,15 @@ async fn an_undelivered_turn_holds_delivery() {
         if !live {
             fixture.release(&launch);
         }
-        let held_until = awaiting.then(|| flotilla_resources::clock::now() + chrono::Duration::minutes(5));
-        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { held_until, inbox: None });
+        let uncovered = awaiting.then(|| "turn".to_owned()).into_iter().collect();
+        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { uncovered, inbox: None });
         let engine = Arc::new(Recording { holds: true, ..Default::default() });
         let reconciler = reconciler_messaging(&store, Arc::clone(&engine), fixture.reads.clone(), messages);
         let outcome = reconciler.pass(&convoy).await.expect("prepare");
         let delivered = *engine.deliveries.lock().expect("deliveries") == 1;
         assert_eq!(delivered, !(awaiting && live), "awaiting {awaiting}, live {live}");
-        let noted = engine.memory.get(LAUNCH).delivery_held_until;
-        if awaiting && live {
-            let requeue = outcome.requeue_after().expect("the hold's end");
-            assert!(requeue > std::time::Duration::from_secs(4 * 60) && requeue <= std::time::Duration::from_secs(5 * 60), "{requeue:?}");
-            assert_eq!(noted, held_until, "the hold is noted for a Message change to wake");
-        } else {
-            assert_eq!(outcome.requeue_after(), None);
-            assert_eq!(noted, None);
-        }
+        assert_eq!(outcome.requeue_after(), None);
+        assert_eq!(engine.memory.get(LAUNCH).lands_on_messages, awaiting && live, "noted for a Message change to wake");
     }
 }
 
@@ -1033,7 +1033,7 @@ async fn delivery_is_asked_on_the_evidence_settlement_read() {
     for moved in [false, true] {
         let store = store();
         let convoy = landing_convoy(&store).await;
-        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { held_until: None, inbox: Some(inbox.clone()) });
+        let messages: flotilla_crew::ports::MessagePath = Arc::new(Turns { uncovered: BTreeSet::new(), inbox: Some(inbox.clone()) });
         let position = BTreeMap::from([("home-a".to_owned(), 7)]);
         let engine = Arc::new(Recording { holds: true, position: position.clone(), moved, ..Default::default() });
         let reads = flotilla_provisioning_testkit::EngineFixture::default().reads();

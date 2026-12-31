@@ -254,9 +254,8 @@ pub struct ConvoyNotes {
     pub branch_subject_scan_error: Option<String>,
     /// By work, then role.
     pub crew: BTreeMap<String, BTreeMap<String, CrewNotes>>,
-    /// Until when a crew turn not yet delivered holds the convoy's delivery (#3894); a Message
-    /// change or this deadline wakes it.
-    pub delivery_held_until: Option<DateTime<Utc>>,
+    /// The convoy is ready to land but for its crews' messages, so a Message change wakes it.
+    pub lands_on_messages: bool,
     /// Where a repository landed on a target other than the one it declared, as observed when
     /// the convoy was delivered.
     pub target_mismatches: Vec<crate::TargetMismatch>,
@@ -281,9 +280,9 @@ impl ConvoyNotes {
         self.waiting.get(work).and_then(|roles| roles.get(role)).cloned().or_else(with_person)
     }
 
-    /// The launch's delivery is held on a crew turn not yet delivered.
-    pub fn holds_delivery(&self) -> bool {
-        self.delivery_held_until.is_some()
+    /// The launch lands once its crews' messages let it.
+    pub fn lands_on_messages(&self) -> bool {
+        self.lands_on_messages
     }
 }
 

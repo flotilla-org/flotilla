@@ -2166,6 +2166,7 @@ impl CrewService {
             return Ok(ConvoyResumeOutcome::Repeated);
         }
         if intent == ResumeIntent::Reminder && selected.convoy.crew_claim_is_settled(&selected.vessel, &selected.role) {
+            off_frame(|| self.takes_reminders(name, &selected)).await?;
             return off_frame(|| self.publish_settled_reminder(namespace, name, &selected, prompt, attribution)).await;
         }
         let session = off_frame(|| self.resume_session(name, &selected, &attribution.sender)).await?;
@@ -2265,6 +2266,20 @@ impl CrewService {
             },
         )?;
         Ok(true)
+    }
+
+    /// Refuses, with why, a reminder to a crew member whose claim is settled and whose session no
+    /// longer runs: a reminder starts none, so nothing would take it up before the convoy lands.
+    async fn takes_reminders(&self, name: &str, selected: &ResumeSelection) -> Result<(), String> {
+        let ResumeSelection { vessel, role, .. } = selected;
+        self.ensure_vessel_backing_available(name, vessel).await?;
+        let session = self.resumed_seat(name, vessel, role)?;
+        let gone = match &session {
+            None => "it has no session".to_owned(),
+            Some(session) if matches!(session.state(), CrewState::Starting | CrewState::Running) => return Ok(()),
+            Some(session) => session.not_running().unwrap_or_else(|| "its session ended".to_owned()),
+        };
+        Err(format!("convoy `{name}` can take no more work: crew member `{role}` on vessel `{vessel}` has finished, and {gone}"))
     }
 
     /// A reminder to a crew member whose claim is settled: only the message is published.
