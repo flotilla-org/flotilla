@@ -87,6 +87,8 @@ PLATFORMS = {
             # Reading another process's identity, which the daemon's caller rules
             # use; Linux tests the rules (flotilla-daemon's server::caller).
             ("//rigging:rigging-process-test-running", []),
+            # The launchd agent, checked by plutil.
+            "rigging-service",
             # What becomes of an ending thread's counters.
             "rigging-alloc",
             # SQLite's files, locks and permissions.
@@ -118,6 +120,8 @@ PLATFORMS = {
             # Tender's Local Endpoints on named pipes, and pairing over the sshd
             # rigging/ci/tender/windows.ps1 provisions (TENDER_TEST_SSH).
             "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types", "rigging-alloc",
+            # The logon task, checked by Task Scheduler, which registers nothing.
+            "rigging-service",
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),
