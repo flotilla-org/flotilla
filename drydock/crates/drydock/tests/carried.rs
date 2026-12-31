@@ -345,7 +345,7 @@ async fn destroying_the_parent_environment_takes_the_carried_instance() {
     assert!(matches!(h.api.provider("inner").await, Err(Error::Protocol(ProtocolError::NotFound { .. }))));
 }
 
-// #6042: a service whose record the vessel's full disk does not take answers as the
+// flotilla-org/flotilla#6042: a service whose record the vessel's full disk does not take answers as the
 // agent does, 507, and starts once there is room.
 #[tokio::test]
 async fn a_full_disk_answers_507() {

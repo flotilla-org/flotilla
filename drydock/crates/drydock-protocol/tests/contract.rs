@@ -20,6 +20,7 @@ fn errors_round_trip() {
         let reason = reason.to_owned();
         let mut errors = vec![
             ProtocolError::Refused { reason: reason.clone() },
+            ProtocolError::StorageFull { reason: reason.clone() },
             ProtocolError::QuotaExhausted { reason: reason.clone() },
             ProtocolError::CredentialRejected { reason: reason.clone() },
             ProtocolError::Internal { reason: reason.clone(), provider_error: reason.clone() },
@@ -48,6 +49,7 @@ fn diagnostic_masking_preserves_error_contract() {
                 ProtocolError::not_found(text.clone()),
                 ProtocolError::MethodNotAllowed { reason: text.clone() },
                 ProtocolError::Refused { reason: text.clone() },
+                ProtocolError::StorageFull { reason: text.clone() },
                 ProtocolError::CredentialRejected { reason: text.clone() },
                 ProtocolError::QuotaExhausted { reason: text.clone() },
                 ProtocolError::RateLimited { reason: text.clone(), retry_after: Some(u64::MAX) },

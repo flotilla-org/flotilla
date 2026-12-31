@@ -2069,6 +2069,16 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          },
+          "507": {
+            "description": "The space reserved for the system's writes has no room for the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolError"
+                }
+              }
+            }
           }
         }
       }

@@ -443,8 +443,8 @@ A client that writes into a vessel for the system's own working, a credential
 file say, should write below `disk.reserved.path` when that is stated: a build
 that fills the workspace does not fill it. `docker_engine` mounts a tmpfs for it,
 and a `PUT` of a file there arrives in it; elsewhere the agent mounts one if it may,
-or says why not. Starting a service in a vessel whose disk is full answers 507,
-`storage_full`.
+or says why not. A service whose record, or a file whose bytes, find no room
+in the vessel answer 507, `storage_full`.
 
 `scripts/live-disk-space.py` fills a real vessel and checks all of this.
 

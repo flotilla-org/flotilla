@@ -31,7 +31,8 @@ read -r group || exit 0
 read -r _
 kill -s TERM -- "-$group" 2>/dev/null || exit 0
 while [ "$1" -gt 0 ]; do
-    sleep 0.1
+    # A sleep of whole seconds alone waits out the grace at once.
+    sleep 0.1 2>/dev/null || { sleep "$(($1 / 10))"; set -- 1; }
     kill -s 0 -- "-$group" 2>/dev/null || exit 0
     set -- "$(($1 - 1))"
 done

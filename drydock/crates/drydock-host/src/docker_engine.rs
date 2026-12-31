@@ -52,15 +52,20 @@ const ARCHIVE_HEAD: u64 = 8 << 10;
 const FOLLOWED: [&str; 6] = ["create", "start", "pause", "unpause", "die", "destroy"];
 /// Makes the directory `$1` and says where it is, links followed.
 const DIRECTORY: &str = r#"mkdir -p -- "$1" && cd -- "$1" && pwd -P"#;
-/// Puts the `$3` bytes of its stdin at `$1` with mode `$2`, whole or not at all.
+/// Puts the `$3` bytes of its stdin at `$1` with mode `$2`, whole or not at all. It reads them all
+/// even when it fails: the engine could reset a connection with input unread, and lose the reason.
 const RECEIVE: &str = r#"exec 2>&1
-[ ! -d "$1" ] || { echo "$1 is a directory"; exit 1; }
-part="$1.part.$$"
-trap 'rm -f "$part"' EXIT
 umask 077
-head -c "$3" > "$part" || exit 1
-[ "$(wc -c < "$part")" -eq "$3" ] || { echo "$1 did not arrive whole"; exit 1; }
-chmod "$2" "$part" && mv -f "$part" "$1""#;
+part="$1.part.$$"
+fail() { status=$1; shift; rm -f "$part"; cat > /dev/null; echo "$*"; exit "$status"; }
+head -c "$3" | {
+    [ ! -d "$1" ] || fail 1 "$1 is a directory"
+    cat > "$part" || fail 28 "$1 was not written"
+    [ "$(wc -c < "$part")" -eq "$3" ] || fail 1 "$1 did not arrive whole"
+    chmod "$2" "$part" && mv -f "$part" "$1" || fail 1 "$1 was not put in place"
+}"#;
+/// [`RECEIVE`]'s exit when the file could not be written: ENOSPC.
+const NO_SPACE: i32 = 28;
 /// How many times an exec's exit is asked for once its stream ends.
 const EXIT_POLLS: usize = 10;
 /// The exit code of a process a SIGKILL ended.
@@ -1119,7 +1124,8 @@ impl VendorEvents for DockerEngine {
 impl DockerEngine {
     /// The engine's exec takes an argv, env and user; its output is read until
     /// the process ends or `exec_seconds` pass, then its exit code is read. A
-    /// process given `input` on its stdin says nothing on stderr.
+    /// process given `input` on its stdin is an upload, with `upload_seconds`,
+    /// and its stderr is not read.
     async fn run_as(
         &self,
         id: &str,
@@ -1130,7 +1136,7 @@ impl DockerEngine {
         c: &Credentials,
     ) -> Result<GuestOutput> {
         let exec = self.exec_create(id, argv, env, input.is_some(), user, c).await?;
-        let deadline = Duration::from_secs(self.settings.exec_seconds);
+        let deadline = Duration::from_secs(if input.is_some() { self.settings.upload_seconds } else { self.settings.exec_seconds });
         let mut output = GuestOutput::default();
         let read = async {
             let (from, mut to) = tokio::io::split(self.exec_start(&exec).await?);
@@ -1208,8 +1214,12 @@ impl GuestFiles for DockerEngine {
         if std::path::Path::new(String::from_utf8_lossy(&made).trim_end_matches('\n')).starts_with(ReservedSpace::PATH) {
             let (mode, size) = (format!("{:o}", file.mode), bytes.len().to_string());
             let receive = ["sh", "-c", RECEIVE, "sh", &file.path, &mode, &size].map(str::to_owned);
-            self.run_as(id, &receive, BTreeMap::new(), "0", Some(&bytes), c).await?.success(ENGINE)?;
-            return Ok(());
+            let received = self.run_as(id, &receive, BTreeMap::new(), "0", Some(&bytes), c).await?;
+            if received.exit == Some(NO_SPACE) {
+                let reason = format!("{} does not fit in the space left at {}", file.path, ReservedSpace::PATH);
+                return Err(ProtocolError::StorageFull { reason });
+            }
+            return received.success(ENGINE).map(drop);
         }
         let mut header = tar::Header::new_gnu();
         header.set_size(bytes.len() as u64);
@@ -1264,6 +1274,7 @@ mod tests {
     struct StandIn {
         dir: tempfile::TempDir,
         execs: Mutex<Vec<(serde_json::Value, Option<i32>)>>,
+        full: Mutex<bool>,
     }
     #[cfg(unix)]
     impl StandIn {
@@ -1274,7 +1285,7 @@ mod tests {
             }
             let socket = dir.path().join("engine.sock");
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-            let container = Arc::new(Self { dir, execs: Mutex::default() });
+            let container = Arc::new(Self { dir, execs: Mutex::default(), full: Mutex::default() });
             let answering = container.clone();
             let app = axum::Router::new().fallback(move |request: axum::extract::Request| answering.clone().answer(request));
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1330,6 +1341,9 @@ mod tests {
             let reserved = self.path("reserved").to_str().unwrap().to_owned();
             let argv: Vec<String> =
                 asked["Cmd"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().replace(ReservedSpace::PATH, &reserved)).collect();
+            let full = *self.full.lock().unwrap();
+            let argv: Vec<String> =
+                argv.into_iter().map(|a| if full { a.replace("cat > \"$part\"", "cat > /dev/full") } else { a }).collect();
             let mut process = tokio::process::Command::new(&argv[0])
                 .args(&argv[1..])
                 .stdin(if asked["AttachStdin"] == true { Stdio::piped() } else { Stdio::null() })
@@ -1358,7 +1372,7 @@ mod tests {
         }
     }
 
-    // #6042: a file for the reserved space, also by a link to it, is where the
+    // flotilla-org/flotilla#6042: a file for the reserved space, also by a link to it, is where the
     // container's processes see it, whole and with its mode, replacing one
     // there; one that can't be is refused. Any other goes by the archive call.
     #[cfg(unix)]
@@ -1385,11 +1399,19 @@ mod tests {
         }
         assert_eq!(container.path("reserved/crew").read_dir().unwrap().count(), 1, "nothing is left beside it");
 
-        let refused = put(&format!("{}/crew", ReservedSpace::PATH), 0o600, b"x").await.unwrap_err();
+        let refused = put(&format!("{}/crew", ReservedSpace::PATH), 0o600, &long).await.unwrap_err();
         assert!(
             matches!(&refused, ProtocolError::CommandFailed { output, .. } if output.expose().contains("is a directory")),
             "{refused:?}"
         );
+
+        // /dev/full takes no byte, as a full tmpfs does, and stands in for the file being written.
+        *container.full.lock().unwrap() = cfg!(target_os = "linux");
+        if cfg!(target_os = "linux") {
+            let refused = put(&format!("{}/crew/other", ReservedSpace::PATH), 0o600, &long).await.unwrap_err();
+            assert!(matches!(&refused, ProtocolError::StorageFull { .. }), "{refused:?}");
+            assert_eq!(container.path("reserved/crew").read_dir().unwrap().count(), 1, "nothing is left of it");
+        }
 
         let tool = container.path("opt/tool");
         put(tool.to_str().unwrap(), 0o755, b"tool").await.unwrap();

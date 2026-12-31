@@ -924,7 +924,7 @@ params(("provider" = String, Path, description = "Opaque provider"),("id" = Stri
 ("path" = String, Query, description = "Absolute guest path; parents are made and an existing file replaced"),
 ("mode" = u32, Query, description = "Read, write and execute bits, at most 0o777 (511)")),
 request_body(content = FileBytes, content_type = "application/octet-stream", description = "The file's bytes"),
-responses((status = 204, description = "The file is in place"), ErrorResponses)
+responses((status = 204, description = "The file is in place"), (status = 507, description = "The space reserved for the system's writes has no room for the file", body = ProtocolError), ErrorResponses)
 )]
 async fn put_file(
     Api(api): Api,
