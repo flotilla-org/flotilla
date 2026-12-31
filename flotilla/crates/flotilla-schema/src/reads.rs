@@ -34,7 +34,10 @@ use std::{
 use serde::Serialize;
 use tracing::Span;
 
-use crate::By;
+use crate::{
+    by::{asking, Asking},
+    By,
+};
 
 /// The caller that counts reads made outside every scope.
 pub const UNATTRIBUTED: &str = "unattributed";
@@ -287,9 +290,10 @@ pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
 }
 
 /// [`carry`] for a task to be spawned: `work`, counted for the scope, the measures and the span
-/// current here. For work its spawner's operation starts and ends with; a loop, or work that
+/// current here, and asked for as what is written here is. For work its spawner's operation starts and ends with; a loop, or work that
 /// outlives the operation, takes [`inherit`] or a caller of its own.
-pub fn carry_task<F: Future>(work: F) -> Attributed<F> {
+pub fn carry_task<F: Future>(work: F) -> Attributed<Asking<F>> {
+    let work = asking(By::current(), work);
     let caller = CURRENT.with(|current| current.borrow().clone());
     let waiting = WAITING.with(|waiting| waiting.borrow().clone());
     Attributed { caller, span: Some(Span::current()), waiting: Some(waiting), work: Box::pin(work) }
@@ -646,6 +650,10 @@ mod tests {
         let task = within(&carrier, || carry_task(async { read("Vessel", ReadShape::WholeKind) }));
         std::thread::spawn(move || assert!(poll_once(std::pin::pin!(task)).is_ready())).join().expect("carried task");
         assert_eq!(carrier.snapshot()["Vessel"].whole_kind, 2);
+        // What it writes is asked for as what its spawner writes is.
+        let asker = By::person("ada");
+        let task = crate::by::asked(asker.clone(), || carry_task(async { By::current() }));
+        assert_eq!(std::thread::spawn(move || poll_once(std::pin::pin!(task))).join().expect("asked task"), Poll::Ready(asker));
         let mut unnamed = carry_task(async { inherit_or("a fallback", async { current_name() }).await });
         assert_eq!(poll_once(Pin::new(&mut unnamed)), Poll::Ready(Arc::from("a fallback")));
     }

@@ -2,9 +2,10 @@
 //!
 //! What a call writes is asked for by its caller, whom the way in names once, around the call's
 //! work: [`asking`] around async work, [`asked`] on the current thread. Every change opened inside
-//! it says so ([`crate::NewChange::new`]). [`crate::reads::carry`] takes it onto a blocking thread. A
-//! task spawned inside it does not have it unless it is spawned in an [`asking`] of its own:
-//! flotilla's own loops do what they do unasked, whoever's call started them.
+//! it says so ([`crate::NewChange::new`]). [`crate::reads::carry`] takes it onto a blocking thread,
+//! and [`crate::reads::carry_task`] onto a task that is part of the same work. Any other task spawned
+//! inside it does not have it unless it is spawned in an [`asking`] of its own: flotilla's own
+//! loops do what they do unasked, whoever's call started them.
 
 use std::{
     cell::RefCell,
