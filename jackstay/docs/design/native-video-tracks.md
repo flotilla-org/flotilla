@@ -1,8 +1,10 @@
 # Native video tracks in v3
 
 Status: proposed (31 December 2026). Step 1 of [Order](#order), forms in the
-handshake with only `cpu` served, is built (ABI 0.22, renamed to `js_` in 0.23);
-the rest is not.
+handshake with only `cpu` served, is built (ABI 0.22, renamed to `js_` in 0.23).
+Step 2 is under way: the CPU mirror (`acquisition::mirror`), the doorbell on
+D3D11 setup, and the Windows `VideoPublication` that WGC capture serves both
+forms through are built. The rest is not.
 
 The [v3 track handshake](track-handshake.md) carries video only through the
 [CPU arena](acquisition-cpu-setup.md). Yet Jackstay already shares GPU frames on

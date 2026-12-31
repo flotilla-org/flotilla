@@ -177,6 +177,8 @@ pub struct NativeArenaProducer<B: ArenaNativeBackend> {
     pending_drops: u32,
     pending_frame: Option<FrameDescriptor>,
     successor: Option<FrameDescriptor>,
+    /// The newest committed frame, while its pool is installed.
+    latest: Option<FrameDescriptor>,
     faulted: bool,
     stopped: bool,
 }
@@ -230,6 +232,7 @@ where
             pending_drops: 0,
             pending_frame: None,
             successor: None,
+            latest: None,
             faulted: false,
             stopped: false,
         })
@@ -246,6 +249,16 @@ where
     #[must_use]
     pub fn params(&self) -> &NativeStreamParams {
         &self.params
+    }
+
+    /// The installed pool and the descriptor of the newest frame published
+    /// into it, for a copy of what consumers currently see (the CPU mirror
+    /// priming a new consumer). Reads of its slot submitted on the producer's
+    /// own queue before the next publication see that frame; the slot is
+    /// rewritten only after a later publication claims it.
+    #[must_use]
+    pub fn latest(&self) -> Option<(&B::SurfacePool, &FrameDescriptor)> {
+        Some((self.pool.as_ref()?, self.latest.as_ref()?))
     }
 
     /// Whether a reconfiguration is waiting for capacity.
@@ -334,6 +347,7 @@ where
         })?;
         if let Some(pool) = pool {
             self.pool = Some(pool);
+            self.latest = None;
             self.params = self.pending_params.take().expect("installed native proposal").0;
             self.submitted.fill(0);
             let ReconfigurationStatus::Ready { generation } = status else {
@@ -450,6 +464,9 @@ where
         if result.is_err() {
             self.arena.stop()
         } else {
+            if matches!(result, Ok(PublishOutcome::Published { .. })) {
+                self.latest = Some(frame);
+            }
             self.pending_frame = self.successor.take();
             self.faulted = false;
         }
