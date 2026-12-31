@@ -34,27 +34,35 @@ fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     value[field].as_str().unwrap_or_default()
 }
 
-// Behaviour: with no daemon, every record the daemon held is printed once, and a record named by its
-// kind and name, or with its home, prints alone, its values under the names its kind declares. Its
-// history begins with its creation, moves edge by edge from the state the last one reached, ends at
-// the state the record is in, and says who wrote each entry and when. A name nothing is stored
-// under is refused, saying what was looked for.
+// Behaviour: with no daemon, every record the daemon held as it ended is printed once, and a record
+// named by its kind and name, or with its home, prints alone, its values under the names its kind
+// declares. Its history begins with its creation, moves edge by edge from the state the last one
+// reached, ends at the state the record is in, and says who wrote each entry and when. The history
+// of a removed record ends with its removal. A name nothing is stored under is refused, saying what
+// was looked for.
 #[tokio::test(start_paused = true)]
 async fn a_stopped_daemons_records_and_their_history_print_without_it() {
     let daemon = TestDaemon::builder().start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     daemon.wait_logged("convoy", &convoy, "Retired").await;
     let (dir, home) = (daemon.config_dir(), daemon.home().to_owned());
-    let held: BTreeSet<_> = daemon.records().records.into_keys().collect();
+    let held: BTreeSet<_> = daemon.records().records.into_keys().map(|(home, kind, name)| [home, kind, name]).collect();
     let stopped = daemon.stop().await;
 
     let mut store = inspection(&dir);
     let every = lines(|out| store.show(None, out));
-    let printed: BTreeSet<_> =
-        every.iter().map(|record| ["home", "kind", "name"].map(|field| text(record, field).to_owned()).into()).collect();
+    let printed: BTreeSet<_> = every.iter().map(|record| ["home", "kind", "name"].map(|field| text(record, field).to_owned())).collect();
     assert_eq!(every.len(), printed.len(), "each record prints once");
-    // The daemon may have written more as it stopped, and removes no record by then.
-    assert!(printed.is_superset(&held), "not printed: {:?}", held.difference(&printed).collect::<Vec<_>>());
+    // The daemon works on until it has stopped, so it may have written more, and removed a record
+    // nothing needs any more. The log it left says which: a record lost has no removal there.
+    let lost: Vec<_> = held
+        .difference(&printed)
+        .filter(|[home, kind, name]| {
+            let history = log(&mut store, &format!("{kind}/{name}@{home}"));
+            text(history.last().expect("an entry"), "what") != "delete"
+        })
+        .collect();
+    assert!(lost.is_empty(), "neither printed nor removed: {lost:?}");
 
     let alone = show(&mut store, &format!("convoy/{convoy}"));
     let [record] = &alone[..] else { panic!("one convoy: {alone:?}") };
