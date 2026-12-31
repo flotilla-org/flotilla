@@ -234,12 +234,13 @@ async fn a_later_builds_promises_are_followed_copied_and_kept_across_a_restart()
 
     // A host that joins now takes the same in one copy.
     let joined = service(late.path(), HERE);
-    assert!(follow(&later.service, &joined, None).0);
+    let (copied, joined_cursor) = follow(&later.service, &joined, None);
+    assert!(copied);
     assert_eq!(held(&joined, &later.name).as_ref(), Some(&promise));
 
-    for (dir, host, cursor) in [(dir.path(), here, cursor), (late.path(), joined, None)] {
+    for (dir, host, cursor) in [(dir.path(), here, cursor), (late.path(), joined, joined_cursor)] {
         let before = position(&host);
-        assert_eq!(cursor.unwrap_or(before), before);
+        assert_eq!(cursor, Some(before));
         drop(host);
         let host = service(dir, HERE);
         assert_eq!(position(&host), before, "the home is still held");
