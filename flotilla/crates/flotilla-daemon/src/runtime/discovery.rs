@@ -28,9 +28,9 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, CapabilityFinding, ConditionValue, FreeSpace,
     FulfilmentFacts, FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta,
-    ModelProbeState, Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY,
-    CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY,
-    PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
+    ModelProbeState, Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
+    DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, PLACEMENT_SNAPSHOT_KIND,
+    SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
@@ -387,7 +387,6 @@ pub(super) async fn apply_ssh_host_observation(
             })
             .collect(),
     };
-    let codex_central_login = flotilla_credentials::has_codex_central_login(&*daemon.discovery_runtime().env).await;
     let patch = HostStatusPatch::SshHost {
         capabilities: BTreeMap::from([
             (flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.to_string(), json!(providers)),
@@ -398,8 +397,6 @@ pub(super) async fn apply_ssh_host_observation(
             (TRANSPORT_CAPABILITY.to_string(), json!("ssh")),
             (PLACEMENT_CAPABILITY.to_string(), json!("host_direct_only")),
             (OWNING_DAEMON_CAPABILITY.to_string(), json!(daemon.local_host_id().map(|id| id.to_string()))),
-            // #4037: the host's Codex crews take a copy of the owner's central login.
-            (CODEX_CENTRAL_LOGIN_CAPABILITY.to_string(), json!(codex_central_login)),
         ]),
         probed_facts,
         vessel_slots,

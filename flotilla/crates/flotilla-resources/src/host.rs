@@ -41,9 +41,6 @@ pub const SSH_HOST_CAPABILITY: &str = "ssh_host";
 pub const TRANSPORT_CAPABILITY: &str = "transport";
 pub const PLACEMENT_CAPABILITY: &str = "placement";
 pub const OWNING_DAEMON_CAPABILITY: &str = "owning_daemon";
-/// Whether an SSH host's owning daemon keeps a central Codex login, the one its
-/// Codex crews take a copy of (#4037). Absent reads as none.
-pub const CODEX_CENTRAL_LOGIN_CAPABILITY: &str = "codex_central_login";
 pub const HEARTBEAT_READY_TTL_SECS: i64 = 60;
 pub const SLEEP_INHIBITION_CONDITION_TYPE: &str = "SleepInhibition";
 /// The prefix of a host's condition on whether it reaches a remote Git host:

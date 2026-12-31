@@ -360,9 +360,8 @@ checkout directly under `~/dev/` and those below `~/dev/flotilla-repos`, outside
 directory, and only directories Buck2 or Cargo tagged as caches.
 `FLOTILLA_BUILD_CACHE_RETENTION_DAYS` in the job's environment overrides the 14 days.
 
-Environment teardown archives agent homes, with the crews' conversations, under
-`~/.local/share/flotilla/session-archive/<convoy>/<env>`; unowned environments use `unowned` as the
-convoy directory, and an existing archive gets a timestamp suffix. These may be the only copy, so the
+Earlier builds archived agent homes, with the crews' conversations, under
+`~/.local/share/flotilla/session-archive/<convoy>/<env>`. These may be the only copy, so the
 sweep keeps them unless `FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS` is set in the job's environment; it
 then removes those older than that many days. The log line that starts each sweep says which it does.
 

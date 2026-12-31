@@ -1,12 +1,11 @@
 //! Work-credential delivery as one controller per daemon (#3108).
 //!
 //! The controller keeps each environment's credential files in step with the crews running
-//! there, keeps GitHub App tokens fresh, and pushes the central Codex login into crews' homes
-//! after it rotates. It runs on events, never on a timer: a crew session's phase changing, an
-//! environment's record changing, a project's membership or a credential definition changing,
-//! the central Codex login rotating, or a request from crew operations or a person. Time enters
-//! only through one deadline: the earliest GitHub App refresh or retry, the earliest retry of a
-//! failed environment, or the earliest retry of a Codex login push.
+//! there, and keeps GitHub App tokens fresh. It runs on events, never on a timer: a crew session's
+//! phase changing, an environment's record changing, a project's membership or a credential
+//! definition changing, or a request from crew operations or a person. Time enters only through
+//! one deadline: the earliest GitHub App refresh or retry, or the earliest retry of a failed
+//! environment.
 //!
 //! Each pass also refreshes the capability cards its events touch: those of the environments it
 //! delivered or re-minted for, of a convoy whose account binding changed, and of a convoy whose
@@ -57,8 +56,7 @@ use futures::{stream, StreamExt};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, info_span, warn, Instrument};
 
-use super::access_layer::redeliver_central_logins;
-use super::credentials::{github_app_scope_from_grants, reconcile_credential_refresh_attention_in, redeliver_codex_credentials, Grants};
+use super::credentials::{github_app_scope_from_grants, reconcile_credential_refresh_attention_in, Grants};
 use super::state::ControllerRuntimeState;
 
 /// The kind the loop's metrics are registered under, as the runtime starts it.
@@ -89,8 +87,6 @@ struct Pending {
     projects: BTreeSet<String>,
     /// A credential definition changed: every environment again.
     definitions: bool,
-    /// The central Codex login rotated: every crew's copy follows it.
-    codex_rotated: bool,
     /// Capability cards to refresh besides those of the environments delivered.
     cards: CardScope,
 }
@@ -120,11 +116,6 @@ impl CredentialEvents {
 
     fn take(&self) -> Pending {
         std::mem::take(&mut *self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
-    }
-
-    /// The central Codex login changed on disk; its refresher calls this.
-    pub(super) fn codex_rotated(&self) {
-        self.record(|pending| pending.codex_rotated = true);
     }
 
     /// This daemon has taken running environment `environment` up.
@@ -304,10 +295,6 @@ pub(super) struct CredentialDelivery {
     namespace: String,
     store: Arc<CredentialStore>,
     events: Arc<CredentialEvents>,
-    /// The Docker environments' Codex login copies failing to follow a rotation.
-    codex_failure: Option<Failure>,
-    /// When the earliest failed push of the Codex login into a crew's home is retried.
-    login_retry_at: Option<tokio::time::Instant>,
     /// The refresh failures last told to the attention reconciler.
     told: Vec<(String, Option<String>, bool)>,
     /// What records its events, until it is dropped.
@@ -342,8 +329,6 @@ impl CredentialDelivery {
             events,
             state,
             store,
-            codex_failure: None,
-            login_retry_at: None,
             told: Vec::new(),
             sources: tokio::task::JoinSet::new(),
         })
@@ -423,9 +408,9 @@ impl CredentialDelivery {
                 .map(|(name, _)| name.clone()),
         );
         // The cards of every environment an event named or a retry reached, delivered or still in
-        // backoff; every card when every environment is delivered or the Codex login rotated.
+        // backoff; every card when every environment is delivered.
         let mut cards = std::mem::take(&mut pending.cards);
-        cards.every |= pending.all || pending.definitions || pending.codex_rotated;
+        cards.every |= pending.all || pending.definitions;
         cards.environments.extend(environments.iter().chain(&pending.taken_up).cloned());
         for environment in &pending.taken_up {
             environments.remove(environment);
@@ -456,7 +441,6 @@ impl CredentialDelivery {
         } else {
             Ok(())
         };
-        self.follow_codex_login(pending.codex_rotated, now).instrument(info_span!("credential_delivery.codex_login")).await;
         let wake = GithubAppRefreshWake { projects: pending.projects };
         let refreshed = self.store.refresh_github_app_tokens(&wake).instrument(info_span!("credential_delivery.github_app_refresh")).await;
         for error in &refreshed.errors {
@@ -473,51 +457,14 @@ impl CredentialDelivery {
         adopted.and(result)
     }
 
-    /// Copies a rotated central Codex login into the Docker environments that read it and
-    /// pushes it into crews' homes, or retries the copies and pushes that fell due.
-    async fn follow_codex_login(&mut self, rotated: bool, now: tokio::time::Instant) {
-        let due = |at: Option<tokio::time::Instant>| at.is_some_and(|at| at <= now);
-        if rotated || due(self.codex_failure.as_ref().and_then(|failure| failure.next_at)) {
-            match redeliver_codex_credentials(&self.state).await {
-                Ok(()) => self.codex_failure = None,
-                Err(error) => {
-                    // A rotation starts the count again.
-                    let attempts = if rotated { 0 } else { self.codex_failure.as_ref().map_or(0, |failure| failure.attempts) };
-                    self.codex_failure = Some(Failure::after(attempts + 1, true));
-                    warn!(%error, attempts = attempts + 1, "failed to copy the central Codex credential into environments");
-                }
-            }
-        }
-        if rotated || due(self.login_retry_at) {
-            self.login_retry_at = match redeliver_central_logins(&self.state, rotated).await {
-                Ok(next) => next.and_then(|at| at.to_datetime()).map(|at| {
-                    let wait = (at - self.state.daemon.clock().now()).to_std().unwrap_or_default();
-                    tokio::time::Instant::now() + wait
-                }),
-                Err(error) => {
-                    // The records could not be read: try once more at the first backoff.
-                    warn!(%error, "failed to push the central Codex login into crew homes");
-                    rotated.then(|| tokio::time::Instant::now() + RETRY_INITIAL)
-                }
-            };
-        }
-    }
-
-    /// The earliest of the next GitHub App refresh or retry, the next environment retry and the
-    /// next Codex login retry.
+    /// The earlier of the next GitHub App refresh or retry and the next environment retry.
     async fn next_deadline(&self) -> Option<tokio::time::Instant> {
         let refresh = self.store.next_github_app_refresh_at().await.map(|at| {
             let wait = (at - flotilla_resources::clock::now()).to_std().unwrap_or_default();
             tokio::time::Instant::now() + wait
         });
         // Failing environments only: the failures map holds no other.
-        locked(&self.deliveries.failures)
-            .values()
-            .chain(&self.codex_failure)
-            .filter_map(|failure| failure.next_at)
-            .chain(refresh)
-            .chain(self.login_retry_at)
-            .min()
+        locked(&self.deliveries.failures).values().filter_map(|failure| failure.next_at).chain(refresh).min()
     }
 
     /// Tells the attention reconciler the refresh failures, when they changed.
