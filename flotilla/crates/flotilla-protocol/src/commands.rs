@@ -2203,6 +2203,14 @@ pub struct CheckoutStatus {
     pub change_request_error: Option<String>,
 }
 
+/// Raw persisted automatic turn-delivery hold, independent of settlement verdicts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedTurnDeliveryHold {
+    pub source: String,
+    pub reason: String,
+    pub raised_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -2949,12 +2957,4 @@ mod tests {
         assert_eq!(value["records"][0]["provenance"]["source"], "local");
         assert_json_roundtrip(&envelope);
     }
-}
-
-/// Raw persisted automatic turn-delivery hold, independent of settlement verdicts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExplainedTurnDeliveryHold {
-    pub source: String,
-    pub reason: String,
-    pub raised_at: String,
 }

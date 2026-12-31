@@ -69,7 +69,7 @@ pub struct DrydockEnvironmentProvider {
     module: String,
     publication: Option<(tokio::sync::watch::Receiver<Option<String>>, String)>,
     lab_reach: Option<(String, u16)>,
-    capture: Option<String>,
+    capture: Option<InstanceCapture>,
     guest: GuestLayout,
     agent_timeout: Duration,
     owner: Arc<()>,
@@ -133,9 +133,9 @@ impl DrydockEnvironmentProvider {
         self.publication = publication;
         self
     }
-    /// Runs this instance's vessels captured, through the purser Tender publishes under `scope`.
-    pub fn with_capture(mut self, scope: Option<String>) -> Self {
-        self.capture = scope;
+    /// Runs this instance's vessels captured.
+    pub fn with_capture(mut self, capture: Option<InstanceCapture>) -> Self {
+        self.capture = capture;
         self
     }
     pub fn with_lab_reach(mut self, reach: Option<(String, u16)>) -> Self {
@@ -420,7 +420,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         let scope = scope.borrow().clone()?;
         Some(flotilla_protocol::provider::PublicationId { scope, name: name.clone() })
     }
-    fn capture(&self) -> Option<String> {
+    fn capture(&self) -> Option<InstanceCapture> {
         self.capture.clone()
     }
     fn offered_devices(&self) -> Option<Vec<String>> {

@@ -275,6 +275,11 @@ pub struct AgentHookEvent {
     /// the agent took up, and is never stored. Absent on every other hook, and from an older hook client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The last prompt of the turn the event is of (#6048), by the id the harness's transcript has it
+    /// under: Claude Code's `prompt_id`. Never stored. Absent where the harness names none, and from an
+    /// older hook client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
     /// The usage windows the harness reported with this event (#5045), as it reported them:
     /// Claude Code's status line input carries them. Empty when it reported none, and from an
     /// older hook client.

@@ -17,10 +17,12 @@ use chrono::{DateTime, Utc};
 use flotilla_agent_connector::{PromptFate, PromptRecord, SessionLog, ThreadId};
 use flotilla_messaging::without_endings;
 use flotilla_resources::{
-    agent_activity::{held_in, lines},
+    agent_activity::{held_in, lines, TRANSCRIPT_CAUSE},
+    lifecycle_reads::TerminalsOnly,
     terminal_records::TerminalRecord,
 };
 use flotilla_session_log_shipper::{transcripts, ByteSource, SourceFile, VesselTranscript};
+use flotilla_state_machines::machines::agent_session::Activity;
 use futures::StreamExt;
 use tokio::task::JoinHandle;
 use tracing::{debug, Instrument};
@@ -196,6 +198,22 @@ impl Transcript {
         let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].sent)).collect();
         let sent: Vec<Carriable> = due.iter().map(|index| messages[*index].clone()).collect();
         taken.extend(self.carried(record, &sent).into_iter().flatten().map(|index| due[index]).filter(|index| messages[*index].waits));
+    }
+
+    /// Records that the launch's agent is at work, unless it waits at a permission prompt, which its hooks
+    /// have told of.
+    async fn working(&self) -> Result<(), String> {
+        let terminals = self.state.daemon.lifecycle_reads();
+        let observations = terminals.terminals(TerminalsOnly::HOOKS)?.observations();
+        if observations.get(self.launch.name()).is_some_and(|observed| !observed.asks.is_empty()) {
+            return Ok(());
+        }
+        let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
+        let name = self.agent_session.clone();
+        let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+        let observe = move || sessions.observe(&name, Activity::Working, TRANSCRIPT_CAUSE.to_owned(), now);
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(observe)).await.map_err(|error| error.to_string())??;
+        Ok(())
     }
 
     /// The harness and thread the session's hooks last named.
@@ -415,6 +433,9 @@ struct Judged {
     /// first that can have it, as with Codex. Claude Code's need none where the pool says when it took
     /// the prompt.
     earlier: Vec<Seen>,
+    /// Where the prompt waited and was given a turn of its own that is yet to be recorded: its id, and
+    /// those of the prompts after it, by one of which that turn's end is told.
+    began: Vec<String>,
 }
 
 /// What a transcript has shown so far of one prompt.
@@ -480,6 +501,15 @@ impl Judged {
 
     /// Judges the prompt and the equal ones before it by `record`, which has their text where `this`.
     fn see(&mut self, record: &PromptRecord, this: bool) {
+        let waited = self.prompt.taken.is_none();
+        self.judge(record, this);
+        let begins = waited && self.prompt.taken.is_some() && record.fate == PromptFate::TakenUp { queued: true };
+        if begins || !self.began.is_empty() {
+            self.began.extend(record.id.clone());
+        }
+    }
+
+    fn judge(&mut self, record: &PromptRecord, this: bool) {
         match record.fate {
             PromptFate::Queued if this || record.text.is_none() => {
                 for prompt in self.prompts().filter(|prompt| !prompt.typed_after(record)) {
@@ -678,20 +708,28 @@ impl TypedPrompt {
             let prompt = &prompt.0;
             let Ok(transcript) = &prompt.transcript else { return };
             let mut reading = prompt.reading.lock().await;
-            let live = prompt.catch_up(&mut reading).await;
-            if matches!(live, Ok(true)) {
-                return;
+            let live = prompt.read_on(&mut reading).await;
+            if !matches!(live, Ok(true)) {
+                debug!(session = %transcript.agent_session, ?live, "an ended launch's transcript is not in its vessel; reading its shipped log");
+                let PromptReading { transcript: read, judged } = &mut *reading;
+                if let Err(error) = transcript.shipped(read, &mut |record| prompt.see(&record, judged)).await {
+                    debug!(session = %transcript.agent_session, %error, "an ended launch's shipped log could not be read");
+                }
             }
-            debug!(session = %transcript.agent_session, ?live, "an ended launch's transcript is not in its vessel; reading its shipped log");
-            let PromptReading { transcript: read, judged } = &mut *reading;
-            if let Err(error) = transcript.shipped(read, &mut |record| prompt.see(&record, judged)).await {
-                debug!(session = %transcript.agent_session, %error, "an ended launch's shipped log could not be read");
-            }
+            prompt.tell(&reading.judged);
         }));
         false
     }
 
+    /// Reads on to where the transcript ends now, and tells what it says: whether there is one.
     async fn catch_up(&self, reading: &mut PromptReading) -> Result<bool, String> {
+        let read = self.read_on(reading).await;
+        self.note_turn(reading).await?;
+        self.tell(&reading.judged);
+        read
+    }
+
+    async fn read_on(&self, reading: &mut PromptReading) -> Result<bool, String> {
         let transcript = self.transcript.as_ref().map_err(|why| (*why).to_owned())?;
         let PromptReading { transcript: read, judged } = reading;
         let caught_up = transcript.catch_up(read, &mut |record| self.see(&record, judged)).await;
@@ -705,10 +743,37 @@ impl TypedPrompt {
         self.busy.store(busy, Ordering::SeqCst);
     }
 
-    /// Judges the prompt by `record`, and wakes delivery where that changes its standing.
+    /// Judges the prompt by `record`.
     fn see(&self, record: &PromptRecord, judged: &mut Judged) {
         let this = self.transcript.as_ref().is_ok_and(|transcript| transcript.holds(record, &[&self.text]).is_some());
         judged.see(record, this);
+    }
+
+    /// Records the agent working where the prompt waited until a turn ended and was then given one of its
+    /// own, which no hook reports, unless that turn is heard to have ended. It is recorded before the
+    /// prompt is told taken up, so that nothing sees the prompt received and its turn not under way.
+    async fn note_turn(&self, reading: &mut PromptReading) -> Result<(), String> {
+        let Ok(transcript) = &self.transcript else { return Ok(()) };
+        let progress = transcript.state.daemon.crew_progress();
+        while !reading.judged.began.is_empty() {
+            let ended = progress.last_ended(&transcript.agent_session);
+            // The prompt that end names is written there by now, if it is one after this.
+            self.read_on(reading).await?;
+            let over = ended.as_ref().is_some_and(|ended| reading.judged.began.contains(ended));
+            let _hooks = progress.hook_turn(&transcript.agent_session).await;
+            if progress.last_ended(&transcript.agent_session) != ended {
+                continue;
+            }
+            if !over {
+                transcript.working().await?;
+            }
+            reading.judged.began.clear();
+        }
+        Ok(())
+    }
+
+    /// Tells delivery where the prompt stands, waking it where that has changed.
+    fn tell(&self, judged: &Judged) {
         let standing = judged.prompt.standing();
         let before = std::mem::replace(&mut *self.standing.lock().unwrap_or_else(PoisonError::into_inner), standing);
         if standing != before {
@@ -740,6 +805,8 @@ async fn followed(prompt: &Weak<TypedPrompt>) -> Result<(), String> {
         let PromptReading { transcript: read, judged } = &mut *reading;
         read.take(transcript.launch.log(), &path, at, &bytes, &mut |record| prompt.see(&record, judged));
         prompt.note_busy(read);
+        prompt.note_turn(&mut reading).await?;
+        prompt.tell(&reading.judged);
         at += bytes.len() as u64;
         if prompt.standing() == Standing::TakenUp {
             return Ok(());

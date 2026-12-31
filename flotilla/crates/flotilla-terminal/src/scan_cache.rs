@@ -1,4 +1,7 @@
-use crate::{DraftClear, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSize, TerminalSubmission};
+use crate::{
+    feed::{FindSocket, SessionFeed},
+    DraftClear, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSize, TerminalSubmission,
+};
 use async_trait::async_trait;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::result_set::CleatEndpoint;
@@ -95,8 +98,12 @@ impl TerminalPool for SharedTerminalPool {
         self.inner.cleat_endpoint(session_id).await
     }
 
-    async fn ensure_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
-        self.inner.ensure_recognizer(session, harness).await
+    async fn follow(&self, find: FindSocket) -> Option<SessionFeed> {
+        self.inner.follow(find).await
+    }
+
+    async fn set_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
+        self.inner.set_recognizer(session, harness).await
     }
 
     async fn abandoned_draft(&self, session: &str) -> Result<Option<String>, String> {

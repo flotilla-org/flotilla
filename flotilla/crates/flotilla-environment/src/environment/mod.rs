@@ -585,9 +585,8 @@ pub trait EnvironmentProvider: Send + Sync {
     fn kind(&self) -> ProviderKind;
     /// What the instance declares it can do; `None` until it has declared it.
     fn capabilities(&self) -> Option<ProviderCapabilities>;
-    /// The Tender scope of the purser this instance's vessels' egress is captured to; none for an
-    /// instance whose vessels run open.
-    fn capture(&self) -> Option<String> {
+    /// How this instance's vessels' egress is captured; none for an instance whose vessels run open.
+    fn capture(&self) -> Option<InstanceCapture> {
         None
     }
     /// The devices this instance can give a vessel, by the names a provision asks for them; `None`
@@ -757,6 +756,15 @@ pub trait ProvisionedEnvironment: Send + Sync {
     }
 
     async fn destroy(&self) -> Result<(), String>;
+}
+
+/// How an instance captures its vessels' egress.
+#[derive(Clone, Debug)]
+pub struct InstanceCapture {
+    /// The Tender scope of the purser it goes through.
+    pub purser: String,
+    /// The private `host:port`s the vessels reach beside those of the credentials bound to them.
+    pub private: Vec<String>,
 }
 
 /// Where a captured vessel's egress goes.

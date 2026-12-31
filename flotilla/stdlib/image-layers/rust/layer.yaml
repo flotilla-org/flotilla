@@ -7,9 +7,9 @@
 # Per-architecture artifacts list each URL and sha256 explicitly; the
 # generator supplies the target architecture's entry to the fragment.
 name: rust
-version: 1.99.0
+version: 1.101.0
 tier: shared
-provides: [toolchain:rust, toolchain:rust@1.99.0]
+provides: [toolchain:rust, toolchain:rust@1.101.0]
 requires: []
 pins:
   rustup:
@@ -26,15 +26,15 @@ pins:
   rust:
     # The channel manifest rustup reads for this release. Checking it pins
     # the component hashes rustup then verifies on every download.
-    version: 1.99.0
+    version: 1.101.0
     artifacts:
       any:
-        url: https://static.rust-lang.org/dist/channel-rust-1.99.0.toml
-        sha256: ce6dddc886364f8d786514771212cebe9b731ba82d6b859951c6b0ccc516b6a2
+        url: https://static.rust-lang.org/dist/channel-rust-1.101.0.toml
+        sha256: b750ac42a1da37e4f7cb272b27926dccfd7832a5c502ec5706a4bb9c6e1f441f
         unpack: file
 probe: |
   set -eu
-  test "$(rustc --version | cut -d ' ' -f 2)" = 1.99.0
+  test "$(rustc --version | cut -d ' ' -f 2)" = 1.101.0
   rustup --version >/dev/null
   cargo --version
   cargo clippy --version
@@ -46,9 +46,9 @@ probe: |
   "$work/main"
   # A checkout pinning the baked release and components must resolve offline
   # through the seeded $HOME, without downloading.
-  printf '[toolchain]\nchannel = "1.99.0"\nprofile = "minimal"\ncomponents = ["rustfmt", "clippy", "llvm-tools-preview"]\ntargets = ["wasm32-unknown-unknown"]\n' > "$work/rust-toolchain.toml"
+  printf '[toolchain]\nchannel = "1.101.0"\nprofile = "minimal"\ncomponents = ["rustfmt", "clippy", "llvm-tools-preview"]\ntargets = ["wasm32-unknown-unknown"]\n' > "$work/rust-toolchain.toml"
   printf 'pub fn ready() {}\n' > "$work/lib.rs"
-  (cd "$work" && test "$(rustc --version | cut -d ' ' -f 2)" = 1.99.0 \
+  (cd "$work" && test "$(rustc --version | cut -d ' ' -f 2)" = 1.101.0 \
       && rustc --edition 2021 --crate-type rlib --target wasm32-unknown-unknown -o "$work/libready.rlib" lib.rs)
   rm -rf "$work"
   # What the tree's Buck2 build and tests take from the host.

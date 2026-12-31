@@ -162,6 +162,7 @@ drydock-host.workspace = true
 drydock-protocol.workspace = true
 tender.workspace = true
 purser.workspace = true
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
 
 [lints.rust.unexpected_cfgs]
 level = "warn"
