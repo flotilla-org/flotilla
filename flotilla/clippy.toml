@@ -74,6 +74,7 @@ absolute-paths-allowed-crates = [
     "flotilla_forge_github",
     "flotilla_forgejo_providers",
     "flotilla_github_providers",
+    "flotilla_heap",
     "flotilla_inbox",
     "flotilla_inbox_testkit",
     "flotilla_issue_tracker",

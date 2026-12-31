@@ -53,15 +53,6 @@ fn views(service: &Service) -> Result<Views, String> {
     Views::of(&service.store()).map_err(|error| error.to_string())
 }
 
-/// `op` over the views of `service`'s log.
-async fn viewed<T: Send + 'static>(
-    service: &Arc<Service>,
-    op: impl FnOnce(&Views) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let service = Arc::clone(service);
-    off_runtime(move || op(&views(&service)?)).await?
-}
-
 /// The table of every record held here, of any kind and home, that this build cannot decode
 /// (#5339): no kind's own table shows them.
 pub(super) const UNREADABLE: &str = "unreadable";
@@ -126,35 +117,34 @@ fn owner<'a>(kinds: &'a KindRegistry, name: &str) -> Option<&'a TableSet> {
     kinds.iter().find(|set| set.tables.iter().any(|table| table.name == name) || set.log_projection().name == name)
 }
 
-pub(super) async fn list(service: &Arc<Service>) -> Result<Vec<Value>, String> {
-    viewed(service, |views| {
-        Ok(views
-            .kinds()
-            .iter()
-            .map(|set| {
-                let names: Vec<_> =
-                    set.tables.iter().map(|table| table.name.clone()).chain(std::iter::once(set.log_projection().name)).collect();
-                let facets: Vec<_> = set
-                    .tables
-                    .iter()
-                    .filter(|table| table.described.iter().any(|mark| matches!(mark, Described::Facet { .. })))
-                    .map(|table| &table.name)
-                    .collect();
-                // A table the machine declares a subject table, such as a convoy's subject links.
-                let subjects: Vec<_> = set.tables.iter().filter(|table| table.subject.is_some()).map(|table| &table.name).collect();
-                let mut kind = json!({"kind":set.kind,"root":set.tables[0].name,"tables":names});
-                if !facets.is_empty() {
-                    kind["facets"] = json!(facets);
-                }
-                if !subjects.is_empty() {
-                    kind["subjects"] = json!(subjects);
-                }
-                kind
-            })
-            .chain(std::iter::once(json!({"kind":unreadable_description().kind,"root":UNREADABLE,"tables":[UNREADABLE]})))
-            .collect())
-    })
-    .await
+/// Every kind with its tables. Blocking.
+pub(super) fn list(service: &Service) -> Result<Vec<Value>, String> {
+    let views = views(service)?;
+    Ok(views
+        .kinds()
+        .iter()
+        .map(|set| {
+            let names: Vec<_> =
+                set.tables.iter().map(|table| table.name.clone()).chain(std::iter::once(set.log_projection().name)).collect();
+            let facets: Vec<_> = set
+                .tables
+                .iter()
+                .filter(|table| table.described.iter().any(|mark| matches!(mark, Described::Facet { .. })))
+                .map(|table| &table.name)
+                .collect();
+            // A table the machine declares a subject table, such as a convoy's subject links.
+            let subjects: Vec<_> = set.tables.iter().filter(|table| table.subject.is_some()).map(|table| &table.name).collect();
+            let mut kind = json!({"kind":set.kind,"root":set.tables[0].name,"tables":names});
+            if !facets.is_empty() {
+                kind["facets"] = json!(facets);
+            }
+            if !subjects.is_empty() {
+                kind["subjects"] = json!(subjects);
+            }
+            kind
+        })
+        .chain(std::iter::once(json!({"kind":unreadable_description().kind,"root":UNREADABLE,"tables":[UNREADABLE]})))
+        .collect())
 }
 
 pub(super) fn home(namespace: &str, local: &str) -> String {

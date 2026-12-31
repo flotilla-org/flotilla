@@ -3682,6 +3682,7 @@ dependencies = [
  "flotilla-forge-github",
  "flotilla-forgejo-providers",
  "flotilla-github-providers",
+ "flotilla-heap",
  "flotilla-inbox",
  "flotilla-issue-tracker",
  "flotilla-load-driver",
@@ -4147,6 +4148,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "rand_core 0.9.5",
  "rigging-alloc",
+ "rigging-process",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4431,6 +4433,13 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
+]
+
+[[package]]
+name = "flotilla-heap"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

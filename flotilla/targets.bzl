@@ -127,8 +127,34 @@ def _quint_targets():
         target_compatible_with = _QUINT_PLATFORM,
     )
 
+# The allocator flotilla-heap links on Linux. Cargo builds it in the crate's build.rs, whose
+# compiler flags and files these are: buck2/gen_first_party.py checks that both say the same.
+_GPERFTOOLS = "crates/flotilla-heap/gperftools/"
+
+def _tcmalloc_target():
+    native.cxx_library(
+        name = "tcmalloc-minimal",
+        srcs = native.glob([_GPERFTOOLS + "src/**/*.cc"]),
+        raw_headers = native.glob([_GPERFTOOLS + "**/*.h"]),
+        include_directories = [_GPERFTOOLS + "generic-config", _GPERFTOOLS + "src"],
+        preprocessor_flags = ["-DNDEBUG", "-DNO_TCMALLOC_SAMPLES", "-DENABLE_AGGRESSIVE_DECOMMIT_BY_DEFAULT"],
+        compiler_flags = ["-std=c++17", "-O2", "-w", "-ffunction-sections", "-fdata-sections", "-fno-exceptions", "-fno-rtti"] + [
+            "-fno-builtin-" + function
+            for function in ["malloc", "free", "realloc", "calloc", "cfree", "memalign", "posix_memalign", "valloc", "pvalloc"]
+        ],
+        # The C++ library is linked in too, as a host need not have it. It comes after tcmalloc,
+        # whose `operator new` is the one to take.
+        exported_post_linker_flags = ["-l:libstdc++.a"],
+        preferred_linkage = "static",
+        # As third-party C libraries are (buck2/third_party.bzl).
+        allow_cache_upload = True,
+        target_compatible_with = ["prelude//os:linux"],
+        visibility = [":flotilla-heap", ":flotilla-heap-unittest"],
+    )
+
 def targets():
     _quint_targets()
+    _tcmalloc_target()
 
     # scripts/capture-stored-corpus: masking and one record per shape, on made-up records.
     script_test(
