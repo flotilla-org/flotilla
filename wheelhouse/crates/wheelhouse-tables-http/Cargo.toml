@@ -15,6 +15,11 @@ wheelhouse-tables.workspace = true
 # What opens a publication, and Tender's change feed.
 tender-client.workspace = true
 tender-types.workspace = true
+# Which publications are a fleet's front doors, and the file joins are kept in.
+fleet-doors.workspace = true
+rigging-process.workspace = true
+serde.workspace = true
+serde.features = ["derive"]
 serde_json.workspace = true
 # The listing and Tender's feed, which binnacle's transport doesn't ask for.
 hyper = {workspace = true, features = ["client", "http1"]}
@@ -26,6 +31,8 @@ tempfile = {workspace = true}
 binnacle-testkit = {workspace = true, features = ["fake-tables"]}
 hegeltest = {workspace = true}
 rigging-alloc = {workspace = true}
+# Two Tenders that join each other.
+tender.workspace = true
 # A fake Tender serving its feed and carrying a Binding's connections.
 tokio = {workspace = true, features = ["rt", "net", "io-util", "time", "sync", "macros"]}
 

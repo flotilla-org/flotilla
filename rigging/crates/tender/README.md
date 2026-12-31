@@ -100,6 +100,7 @@ closes or the system shuts down.
   | `POST /v1/trusted` | `TrustedInstance` | adds or replaces a member |
   | `POST /v1/trusted/remove` | `Untrust` | also takes out the `authorized_keys` line that approving its reply added; 404 `not_member` when there is neither; 503 `line_stays` when it is no longer trusted but the line can't be taken out |
   | `POST /v1/invites` | `MakeInvite` | the `Invite`, whose `link` is the message (see [Joining by an invite](#joining-by-an-invite)) |
+  | `POST /v1/invites/read` | `ReadInvite` | what an `Invite` says, to show before deciding; changes nothing, and makes no key |
   | `POST /v1/invites/open` | `OpenInvite` | this machine's `Reply`, with its `link` and `check` number; trusts nobody |
   | `POST /v1/invites/confirm` | `ConfirmInvite` | the inviting `TrustedMember`, now trusted with its route; 409 `check_mismatch` |
   | `POST /v1/replies/read` | `ReadReply` | what a `Reply` to an invite made here says, with the `check` number; changes nothing; 404 `unknown_invite` |

@@ -46,6 +46,7 @@ pub mod following;
 pub mod image;
 /// cbindgen:ignore
 pub mod jackstay;
+pub mod joining;
 pub mod lifecycle;
 pub mod lists;
 pub mod locals;

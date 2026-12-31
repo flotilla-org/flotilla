@@ -13,12 +13,15 @@ use axum::{
 use rigging_http_wire::{Encoding, Wire};
 use serde::Serialize;
 
-use super::{Inner, NotSigned, TrustError, events, joining::JoinError};
+use super::{
+    Inner, NotSigned, TrustError, events,
+    joining::{self, JoinError},
+};
 use crate::{
     Error, PublicationId,
     api::{
-        self, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience, SignDevice,
-        TrustedInstance, Untrust,
+        self, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadInvite, ReadReply, SetAudience,
+        SignDevice, TrustedInstance, Untrust,
     },
 };
 
@@ -35,6 +38,7 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
         .route(api::TRUSTED, get(trusted).post(trust))
         .route(api::UNTRUST, post(untrust))
         .route(api::INVITES, post(make_invite))
+        .route(api::READ_INVITE, post(read_invite))
         .route(api::OPEN_INVITE, post(open_invite))
         .route(api::CONFIRM_INVITE, post(confirm_invite))
         .route(api::READ_REPLY, post(read_reply))
@@ -111,6 +115,10 @@ async fn untrust(State(inner): Daemon, encoding: Encoding, Wire(untrust): Wire<U
 
 async fn make_invite(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<MakeInvite>) -> Response {
     joined(encoding, inner.make_invite(request).await)
+}
+
+async fn read_invite(encoding: Encoding, Wire(request): Wire<ReadInvite>) -> Response {
+    joined(encoding, joining::read_invite(&request.invite))
 }
 
 async fn open_invite(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<OpenInvite>) -> Response {

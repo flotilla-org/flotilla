@@ -141,6 +141,9 @@ async fn an_invite_and_a_reply_join_a_machine_until_it_is_removed() {
     two.home.cli(&["publish", "vessel/1", "cleat/default", "--label", "cleat", "--endpoint", service.to_str().expect("path")]).await;
 
     let invite = two.invite().await;
+    let seen: Invite = two.mac.control.post(api::READ_INVITE, &api::ReadInvite { invite: invite.link.clone() }).await.expect("read");
+    assert_eq!(seen, invite);
+    assert!(!two.mac.root.path().join("state/ssh_key").exists(), "looking at an invite makes no key");
     let opened = two.open(&invite.link).await;
     assert_eq!(opened.invite, invite, "what the new machine's person sees of the invite");
     // Read, not approved: the same things, and the same number.

@@ -590,6 +590,33 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The most pixels wh_image_decode accepts: 2^26, or 256 MiB of RGBA.
 #define WH_IMAGE_MAX_PIXELS (1 << 26)
 
+// Nothing is open.
+#define WHEELHOUSE_OPENED_NOTHING 0
+
+// An invite, to join by or not.
+#define WHEELHOUSE_OPENED_INVITE 1
+
+// A reply to an invite made here, to approve or not.
+#define WHEELHOUSE_OPENED_REPLY 2
+
+// The reply was approved.
+#define WHEELHOUSE_OPENED_APPROVED 3
+
+// The person said the reply's check number isn't the one they were read out.
+#define WHEELHOUSE_OPENED_TURNED_AWAY 4
+
+// The person said the same of the invite they joined by.
+#define WHEELHOUSE_OPENED_NOT_JOINED 5
+
+// The person hasn't said whether the check numbers match: nobody is trusted.
+#define WHEELHOUSE_JOIN_COMPARE 0
+
+// They match, and the other side has yet to let this machine in.
+#define WHEELHOUSE_JOIN_WAITING 1
+
+// The fleet lets this machine in.
+#define WHEELHOUSE_JOIN_IN 2
+
 // A workspace's home: none (a subject workspace), a local group's ID, or a
 // project's.
 #define WHEELHOUSE_HOME_NONE 0
@@ -1712,6 +1739,8 @@ typedef struct WheelhouseDelta WheelhouseDelta;
 // sidebar; releasing it does not complete its requests.
 typedef struct WheelhouseEffects WheelhouseEffects;
 
+typedef struct WheelhouseJoining WheelhouseJoining;
+
 typedef struct WheelhouseList WheelhouseList;
 
 typedef struct WheelhouseNotices WheelhouseNotices;
@@ -2735,6 +2764,54 @@ typedef struct {
   // top to bottom with no padding.
   uint8_t *rgba;
 } WhImage;
+
+// What is open. A sender wrote every name in it: only `check` and
+// `fingerprint` are this machine's own word.
+typedef struct {
+  // WHEELHOUSE_OPENED_*.
+  uint32_t opened;
+  // Tender is being asked something; until it answers, nothing else is.
+  uint32_t busy;
+  // Why the last thing asked for didn't happen, or empty.
+  WheelhouseText trouble;
+  // The invite's or reply's link, which tells one from another.
+  WheelhouseText link;
+  WheelhouseText fleet;
+  WheelhouseText inviter;
+  // Of an invite: what to offer as this person's and this machine's names.
+  // Of a reply: whose it says it is, and what their machine is called.
+  WheelhouseText person;
+  WheelhouseText computer;
+  // Of a reply: whom the invite was made for, or empty.
+  WheelhouseText invited;
+  // The day the invite was made, `2026-12-31`, or empty.
+  WheelhouseText invited_on;
+  // Of a reply: the check number, and the machine it would let in.
+  WheelhouseText check;
+  WheelhouseText fingerprint;
+  // How many wheelhouse_joining_join_at gives.
+  size_t join_count;
+} WheelhouseOpenedView;
+
+// A fleet this machine is joining, or has joined.
+typedef struct {
+  // WHEELHOUSE_JOIN_*.
+  uint32_t stage;
+  // Waiting, and the inviting machine answers this one: it was approved
+  // there, and the fleet has yet to list it.
+  uint32_t reached;
+  WheelhouseText fleet;
+  WheelhouseText inviter;
+  WheelhouseText person;
+  WheelhouseText computer;
+  // The reply's link, which also names the join.
+  WheelhouseText reply;
+  WheelhouseText check;
+  // This machine's, by which a fleet lists its people.
+  WheelhouseText fingerprint;
+  // The publication it is read by, once in.
+  WheelhouseText door;
+} WheelhouseJoinView;
 
 // A workspace's lifecycle part, as the core keeps it.
 typedef struct {
@@ -5707,6 +5784,91 @@ uint32_t wheelhouse_following_shows(WheelhouseCore *h,
 // is allocated for it; one that fails while decoding leaves its allocation
 // unfreed.
 uint32_t wh_image_decode(const uint8_t *data, size_t len, WhImageAllocator alloc, WhImage *out);
+
+// Starts from the joins kept in `file`. `wake` is called from another thread
+// whenever wheelhouse_joining_poll has something. Returns NULL, with why in
+// `error_out`, where there is no Tender runtime directory.
+//
+// # Safety
+// `file` is valid text for the call; `error_out` is NULL or writable.
+WheelhouseJoining *wheelhouse_joining_start(WheelhouseText file,
+                                            void (*wake)(void),
+                                            char **error_out);
+
+// Takes what came since the last call. Returns 1 if anything did. Allocates
+// nothing while nothing came. What it and every call below changes ends what
+// the views borrow.
+//
+// # Safety
+// `joining` is a live handle.
+uint32_t wheelhouse_joining_poll(WheelhouseJoining *joining);
+
+// # Safety
+// `joining` is a live handle and `out` is writable.
+void wheelhouse_joining_opened(const WheelhouseJoining *joining, WheelhouseOpenedView *out);
+
+// The join at `index`. Returns 0 past the last.
+//
+// # Safety
+// `joining` is a live handle and `out` is writable.
+uint32_t wheelhouse_joining_join_at(const WheelhouseJoining *joining,
+                                    size_t index,
+                                    WheelhouseJoinView *out);
+
+// Reads an invite, or a reply to one made here, as pasted. Changes nothing.
+//
+// # Safety
+// `joining` is a live handle and `message` is valid text for the call.
+void wheelhouse_joining_open(WheelhouseJoining *joining, WheelhouseText message);
+
+// Makes this machine's reply to the invite that is open. It trusts nobody.
+//
+// # Safety
+// `joining` is a live handle; the names are valid text for the call.
+void wheelhouse_joining_join(WheelhouseJoining *joining,
+                             WheelhouseText person,
+                             WheelhouseText computer);
+
+// Says whether the check number shown for this machine's own `reply` is the
+// one its person was read out. Only a person may say so. If it isn't, the
+// join is over and nothing was trusted.
+//
+// # Safety
+// `joining` is a live handle and `reply` is valid text for the call.
+void wheelhouse_joining_compared(WheelhouseJoining *joining,
+                                 WheelhouseText reply,
+                                 uint32_t matches);
+
+// Says whether the check number shown for the reply that is open is the one
+// its sender read out, and if so lets them in. Only a person may say so.
+//
+// # Safety
+// `joining` is a live handle.
+void wheelhouse_joining_answer(WheelhouseJoining *joining, uint32_t matches);
+
+// Puts away what is open.
+//
+// # Safety
+// `joining` is a live handle.
+void wheelhouse_joining_close(WheelhouseJoining *joining);
+
+// Forgets the join of `reply`: its person is done with it, or gives up.
+//
+// # Safety
+// `joining` is a live handle and `reply` is valid text for the call.
+void wheelhouse_joining_forget(WheelhouseJoining *joining, WheelhouseText reply);
+
+// Gives each front door that let this machine in, once: the publication to
+// subscribe the Dashboard to, good until the next call. Returns 0 when there
+// is none.
+//
+// # Safety
+// `joining` is a live handle and `out` is writable.
+uint32_t wheelhouse_joining_take_door(WheelhouseJoining *joining, WheelhouseText *out);
+
+// # Safety
+// `joining` is NULL or a live handle, never used again.
+void wheelhouse_joining_stop(WheelhouseJoining *joining);
 
 // A registered workspace's lifecycle part. Free it with
 // wheelhouse_workspace_life_free.

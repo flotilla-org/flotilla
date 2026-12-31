@@ -2405,6 +2405,24 @@ wm_open_in_browser(String8 url)
   return 1;
 }
 
+internal void
+mac_wm_share_text(WM_Window handle, String8 text)
+{
+  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
+  if(window == 0) { return; }
+  Temp scratch = scratch_begin(0, 0);
+  NSView *view = [window->ns_window contentView];
+  NSPoint at = [view convertPoint:[window->ns_window mouseLocationOutsideOfEventStream] fromView:nil];
+  NSString *shared = mac_wm_ns_string_from_string8(scratch.arena, text);
+  // Its menu stays open after this returns.
+  local_persist NSSharingServicePicker *picker = 0;
+  [picker release];
+  picker = [[NSSharingServicePicker alloc] initWithItems:@[shared]];
+  [shared release];
+  [picker showRelativeToRect:NSMakeRect(at.x, at.y, 1, 1) ofView:view preferredEdge:NSRectEdgeMinY];
+  scratch_end(scratch);
+}
+
 internal B32
 wm_quit_finished(void)
 {

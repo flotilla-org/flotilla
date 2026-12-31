@@ -737,6 +737,7 @@ entry_point(CmdLine *cmd_line)
       { fprintf(stderr,"Quit retired reads=%llu\n",(unsigned long long)ended); }
 #endif
       uishell_subscriptions_close();
+      uishell_joining_stop();
       uishell_suite_stop();
       wheelhouse_ingress_stop(uishell_ingress);
       uishell_ingress = 0;

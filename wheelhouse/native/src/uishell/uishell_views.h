@@ -101,8 +101,16 @@ typedef struct UIShell_ConnectViewState UIShell_ConnectViewState;
 struct UIShell_ConnectViewState
 {
   UIShell_PageFocus focus;
-  UIShell_TextBox publication;
-  B32 copied;
+  // An invite or a reply, pasted.
+  UIShell_TextField message;
+  // What this person and this computer are to be called, first filled in for
+  // the invite `names_of`, a hash of its link.
+  UIShell_TextField person;
+  UIShell_TextField computer;
+  U64 names_of;
+  // A hash of what was last copied, and of the screen shown.
+  U64 copied;
+  U64 screen;
 };
 
 // What is open and typed in Settings (uishell_settings_page.c); which page it

@@ -278,6 +278,7 @@ internal void
 uishell_subscriptions_go_live(void)
 {
   uishell_subscriptions.live = 1;
+  uishell_joining_start();
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next) { uishell_subscription_connect(s); }
 }
 

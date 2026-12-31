@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
-// The connecting screen (docs/mac-app.md), headless, over canned standings.
+// The connecting screen (docs/mac-app.md), headless, over canned joins and
+// standings.
 // With --connect_page_screenshots:DIR it writes each state as PPMs, light and
 // dark, at a narrow and a wide pane.
 
@@ -15,16 +16,30 @@ typedef enum UIShell_ConnectShot
   UIShell_ConnectShot_NotAdmitted,
   UIShell_ConnectShot_Misnamed,
   UIShell_ConnectShot_Connected,
+  UIShell_ConnectShot_NotAMessage,
+  UIShell_ConnectShot_Invite,
+  UIShell_ConnectShot_SendReply,
+  UIShell_ConnectShot_Waiting,
+  UIShell_ConnectShot_Reached,
+  UIShell_ConnectShot_In,
+  UIShell_ConnectShot_NotJoined,
+  UIShell_ConnectShot_Approve,
+  UIShell_ConnectShot_Approved,
+  UIShell_ConnectShot_TurnedAway,
   UIShell_ConnectShot_COUNT,
 }
 UIShell_ConnectShot;
 
-global char *uishell_connect_shot_names[] = {"preparing", "approval", "failed", "ready", "no-route", "no-permission", "wrong-name", "connected"};
+global char *uishell_connect_shot_names[] = {"preparing", "approval", "failed", "ready", "no-route", "no-permission", "wrong-name", "connected",
+  "not-a-message", "invite", "send-reply", "waiting", "reached", "in", "not-joined", "approve", "approved", "turned-away"};
 StaticAssert(ArrayCount(uishell_connect_shot_names) == UIShell_ConnectShot_COUNT, uishell_connect_shot_names_check);
 
 #define ConnectDiagKey "5f0c2ab1d9e84776a3b0c1f2e3d4a5b6978897a6b5c4d3e2f10a1b2c3d4e5f60"
 #define ConnectDiagPrint "3103dcb4a6bff3c801478b32bb3133e3ab74bec63facb0e8ccf65ceaa10fca17"
 #define ConnectDiagFleet "tender/9d1e77aa40c25be8130fd6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281:flotilla/http/lab/deef2f57d95974e019692ce4a2ebc857"
+
+#define ConnectDiagCode "4821 0937 5516 2204 7689 1350"
+#define ConnectDiagReply "tender://reply/1/pmZpbnZpdGVYIH2VrR9n3bUu5wXk0c1aTq"
 
 typedef struct UIShell_ConnectDiag UIShell_ConnectDiag;
 struct UIShell_ConnectDiag
@@ -36,6 +51,7 @@ struct UIShell_ConnectDiag
   Arena *arena;
   UIShell_ConnectViewState view;
   UIShell_ConnectFleet fleet;
+  WheelhouseJoinView join;
   UIShell_ConnectShown shown;
   // What the page last asked for.
   UIShell_ConnectAsked asked;
@@ -56,7 +72,7 @@ uishell_connect_diag_event(UIShell_ConnectDiag *d, UI_Event *event)
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
   {
     UIShell_ConnectAsked asked = uishell_connect_page(&d->view, &d->shown, d->dim, scratch.arena);
-    if(asked.act) { d->asked = (UIShell_ConnectAsked){asked.act, push_str8_copy(d->arena, asked.text)}; }
+    if(asked.act) { d->asked = (UIShell_ConnectAsked){asked.act, push_str8_copy(d->arena, asked.text), push_str8_copy(d->arena, asked.computer)}; }
   }
   ui_end_build();
   scratch_end(scratch);
@@ -71,6 +87,7 @@ uishell_connect_diag_frames(UIShell_ConnectDiag *d, U32 count)
 internal void
 uishell_connect_diag_state(UIShell_ConnectDiag *d, UIShell_ConnectShot shot)
 {
+  uishell_connect_release(&d->view);
   MemoryZeroStruct(&d->view);
   MemoryZeroStruct(&d->asked);
   d->mouse = v2f32(-100, -100);
@@ -111,14 +128,38 @@ uishell_connect_diag_state(UIShell_ConnectDiag *d, UIShell_ConnectShot shot)
   }
   d->fleet.connected = shot == UIShell_ConnectShot_Connected;
   d->shown.fleets = &d->fleet;
-  d->shown.fleet_count = shot >= UIShell_ConnectShot_NoRoute;
+  d->shown.fleet_count = shot >= UIShell_ConnectShot_NoRoute && shot <= UIShell_ConnectShot_Connected;
+  WheelhouseText lab = uishell_sidebar_text(str8_lit("lab")), ada = uishell_sidebar_text(str8_lit("ada")), grace = uishell_sidebar_text(str8_lit("grace"));
+  WheelhouseText studio = uishell_sidebar_text(str8_lit("Grace's Studio")), code = uishell_sidebar_text(str8_lit(ConnectDiagCode));
+  WheelhouseOpenedView *opened = &d->shown.opened;
+  if(shot == UIShell_ConnectShot_NotAMessage)
+  { opened->trouble = uishell_sidebar_text(str8_lit("That isn't an invite or a reply. They start with tender://invite/ and tender://reply/: copy the whole of it.")); }
+  if(shot == UIShell_ConnectShot_Invite || shot >= UIShell_ConnectShot_NotJoined)
+  {
+    *opened = (WheelhouseOpenedView){
+      .opened = shot == UIShell_ConnectShot_Invite ? WHEELHOUSE_OPENED_INVITE : shot == UIShell_ConnectShot_NotJoined ? WHEELHOUSE_OPENED_NOT_JOINED :
+                shot == UIShell_ConnectShot_Approve ? WHEELHOUSE_OPENED_REPLY : shot == UIShell_ConnectShot_Approved ? WHEELHOUSE_OPENED_APPROVED : WHEELHOUSE_OPENED_TURNED_AWAY,
+      .link = uishell_sidebar_text(str8_lit("tender://1")), .fleet = lab, .inviter = ada, .person = grace, .computer = studio, .invited = grace,
+      .invited_on = uishell_sidebar_text(str8_lit("2026-12-31")), .fingerprint = uishell_sidebar_text(str8_lit(ConnectDiagPrint)),
+    };
+    if(shot == UIShell_ConnectShot_Approve) { opened->check = code; }
+  }
+  if(shot >= UIShell_ConnectShot_SendReply && shot <= UIShell_ConnectShot_In)
+  {
+    d->join = (WheelhouseJoinView){
+      .stage = shot == UIShell_ConnectShot_SendReply ? WHEELHOUSE_JOIN_COMPARE : shot == UIShell_ConnectShot_In ? WHEELHOUSE_JOIN_IN : WHEELHOUSE_JOIN_WAITING,
+      .reached = shot == UIShell_ConnectShot_Reached, .fleet = lab, .inviter = ada, .person = grace, .computer = studio,
+      .reply = uishell_sidebar_text(str8_lit(ConnectDiagReply)), .check = code, .fingerprint = uishell_sidebar_text(str8_lit(ConnectDiagPrint)),
+    };
+    d->shown.joins = &d->join;
+    d->shown.join_count = 1;
+  }
   uishell_connect_diag_frames(d, 3);
 }
 
 internal B32
-uishell_connect_diag_click(UIShell_ConnectDiag *d, String8 id)
+uishell_connect_diag_click_box(UIShell_ConnectDiag *d, UI_Box *box)
 {
-  UI_Box *box = uishell_parts_diag_box(id);
   if(ui_box_is_nil(box)) { return 0; }
   d->mouse = center_2f32(box->rect);
   uishell_connect_diag_frames(d, 1);
@@ -127,6 +168,12 @@ uishell_connect_diag_click(UIShell_ConnectDiag *d, String8 id)
   d->mouse = v2f32(-100, -100);
   uishell_connect_diag_frames(d, 3);
   return 1;
+}
+
+internal B32
+uishell_connect_diag_click(UIShell_ConnectDiag *d, String8 id)
+{
+  return uishell_connect_diag_click_box(d, uishell_parts_diag_box(id));
 }
 
 // Whether the boxes' text, read down the page, holds `text`: wrapped lines
@@ -147,7 +194,7 @@ uishell_connect_diag_says(String8 text)
 internal void
 uishell_connect_diag_type(UIShell_ConnectDiag *d, String8 text)
 {
-  uishell_connect_diag_click(d, str8_lit("###connect_publication_text_line_0"));
+  uishell_connect_diag_click_box(d, ui_box_from_key(d->view.message.key));
   uishell_connect_diag_event(d, &(UI_Event){.kind = UI_EventKind_Text, .string = text});
   uishell_connect_diag_frames(d, 2);
 }
@@ -177,22 +224,15 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   ConnectCheck(d->asked.act == UIShell_ConnectAct_TryAgain, "Try again tries again");
 
   uishell_connect_diag_state(d, UIShell_ConnectShot_Ready);
-  ConnectCheck(uishell_connect_diag_says(str8_lit(ConnectDiagPrint)) && uishell_connect_diag_says(str8_lit(ConnectDiagKey)), "this machine's identity is shown");
-  {
-    UIShell_EditClipboard clip = {0};
-    WM_ClipboardIO saved_clip = wm_clipboard_io;
-    wm_clipboard_io = (WM_ClipboardIO){&clip, uishell_edit_clip_write, uishell_edit_clip_read};
-    uishell_connect_diag_click(d, str8_lit("###connect_copy_button"));
-    String8 copied = wm_get_clipboard_text(arena);
-    ConnectCheck(str8_match(copied, str8_lit("fingerprint " ConnectDiagPrint "\nkey " ConnectDiagKey "\n"), 0), "Copy copies the fingerprint and the key");
-    wm_clipboard_io = saved_clip;
-  }
-
   uishell_connect_diag_click(d, go);
-  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing, "nothing typed connects to nothing");
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing, "nothing pasted opens nothing");
+  uishell_connect_diag_type(d, str8_lit("tender://invite/1/abc\n"));
+  uishell_connect_diag_click(d, go);
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Open && str8_match(d->asked.text, str8_lit("tender://invite/1/abc"), 0), "an invite pasted is opened");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_Ready);
   uishell_connect_diag_type(d, str8_lit(" " ConnectDiagFleet " "));
   uishell_connect_diag_click(d, go);
-  ConnectCheck(d->asked.act == UIShell_ConnectAct_Connect && str8_match(d->asked.text, str8_lit(ConnectDiagFleet), 0) && d->view.publication.size == 0,
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Connect && str8_match(d->asked.text, str8_lit(ConnectDiagFleet), 0) && uishell_text_field_text(&d->view.message).size == 0,
                "a publication, spaces around it or not, is connected to");
   uishell_connect_diag_state(d, UIShell_ConnectShot_Ready);
   uishell_connect_diag_type(d, str8_lit(ConnectDiagFleet));
@@ -201,10 +241,22 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
 
   uishell_connect_diag_state(d, UIShell_ConnectShot_NoRoute);
   ConnectCheck(uishell_connect_diag_says(str8_lit("No route yet")) && !uishell_connect_diag_says(str8_lit("No permission yet")) &&
-               uishell_connect_diag_says(str8_lit(ConnectDiagPrint)), "without a route it says so, beside the identity to send");
+               uishell_connect_diag_says(str8_lit("invite")), "without a route it says so, and that an invite gives one");
   uishell_connect_diag_state(d, UIShell_ConnectShot_NotAdmitted);
   ConnectCheck(uishell_connect_diag_says(str8_lit("No permission yet")) && !uishell_connect_diag_says(str8_lit("No route yet")) &&
-               uishell_connect_diag_says(str8_lit(ConnectDiagPrint)), "without permission it says that instead");
+               uishell_connect_diag_says(str8_lit(ConnectDiagPrint)), "without permission it says that instead, beside the identity to send");
+  {
+    UIShell_EditClipboard clip = {0};
+    WM_ClipboardIO saved_clip = wm_clipboard_io;
+    wm_clipboard_io = (WM_ClipboardIO){&clip, uishell_edit_clip_write, uishell_edit_clip_read};
+    uishell_connect_diag_click(d, str8_lit("###connect_own_copy_button"));
+    ConnectCheck(str8_match(wm_get_clipboard_text(arena), str8_lit(ConnectDiagPrint), 0), "Copy copies the fingerprint");
+    uishell_connect_diag_state(d, UIShell_ConnectShot_SendReply);
+    uishell_connect_diag_click(d, str8_lit("###connect_join_0_copy_button"));
+    ConnectCheck(str8_match(wm_get_clipboard_text(arena), str8_lit(ConnectDiagReply), 0) && uishell_connect_diag_says(str8_lit("Copied")),
+                 "Copy reply copies the whole reply, and says it has");
+    wm_clipboard_io = saved_clip;
+  }
   uishell_connect_diag_state(d, UIShell_ConnectShot_Misnamed);
   ConnectCheck(uishell_connect_diag_says(str8_lit("Wrong publication")) && !uishell_connect_diag_says(str8_lit("No permission yet")) &&
                uishell_connect_diag_says(str8_lit("does offer")), "a wrong name isn't a missing permission, and the right one is given");
@@ -218,6 +270,64 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   ConnectCheck(uishell_connect_diag_says(str8_lit("Connected.")), "a connected fleet says so");
   uishell_connect_diag_click(d, str8_lit("###connect_fleet_0_remove_button"));
   ConnectCheck(d->asked.act == UIShell_ConnectAct_Remove && str8_match(d->asked.text, str8_lit("fleet-1"), 0), "Remove removes that fleet");
+
+  // Joining.
+  uishell_connect_diag_state(d, UIShell_ConnectShot_Invite);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("Join lab?")) && uishell_connect_diag_says(str8_lit("ada invited you")), "an invite says to which fleet and by whom");
+  uishell_connect_diag_click(d, str8_lit("###connect_join_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Join && str8_match(d->asked.text, str8_lit("grace"), 0) && str8_match(d->asked.computer, str8_lit("Grace's Studio"), 0),
+               "Join joins by the names filled in");
+  uishell_connect_diag_click_box(d, ui_box_from_key(d->view.person.key));
+  uishell_connect_diag_event(d, &(UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("x")});
+  uishell_connect_diag_frames(d, 2);
+  uishell_connect_diag_click(d, str8_lit("###connect_join_button"));
+  ConnectCheck(d->asked.text.size == 6, "a name written over stays, frame after frame");
+  uishell_connect_diag_click(d, str8_lit("###connect_close_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Close, "Not now puts it away");
+  d->shown.opened.busy = 1;
+  MemoryZeroStruct(&d->asked);
+  uishell_connect_diag_frames(d, 1);
+  uishell_connect_diag_click(d, str8_lit("###connect_join_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing, "while Tender is asked, nothing else is");
+
+  uishell_connect_diag_state(d, UIShell_ConnectShot_SendReply);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("4821 0937 5516")) && uishell_connect_diag_says(str8_lit("2204 7689 1350")) && uishell_connect_diag_says(str8_lit("trusts nobody until")),
+               "the whole code is shown with the reply, and nobody is trusted yet");
+  ConnectCheck(!uishell_connect_diag_says(str8_lit("You're in")) && !uishell_connect_diag_says(str8_lit("Waiting to get into")), "it doesn't claim a match nobody confirmed");
+  uishell_connect_diag_click(d, str8_lit("###connect_join_0_matches_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Matches && str8_match(d->asked.text, str8_lit(ConnectDiagReply), 0), "It matches says so of that reply");
+  uishell_connect_diag_click(d, str8_lit("###connect_join_0_differs_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Differs, "It doesn't match says that");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_Waiting);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("has yet to approve you")) && !ui_box_is_nil(uishell_parts_diag_box(str8_lit("###connect_join_0_copy_button"))),
+               "waiting still gives the reply to send");
+  uishell_connect_diag_click(d, str8_lit("###connect_join_0_stop_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Forget, "it can be given up");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_Reached);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("hasn't let it in yet")) && uishell_connect_diag_says(str8_lit(ConnectDiagPrint)), "approved but not listed, it gives what to list");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_In);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("You're in lab")), "in, it says so");
+  uishell_connect_diag_click(d, str8_lit("###connect_join_0_show_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_ShowFleet, "Show the fleet goes to it");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_NotJoined);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("You haven't joined lab")), "another code joins nothing");
+
+  // Approving.
+  uishell_connect_diag_state(d, UIShell_ConnectShot_Approve);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("Let grace into lab?")) && uishell_connect_diag_says(str8_lit("Grace's Studio")) && uishell_connect_diag_says(str8_lit("31 December 2026, by ada")),
+               "a reply says who, which computer, and when and by whom they were invited");
+  ConnectCheck(uishell_connect_diag_says(str8_lit("4821 0937 5516")) && uishell_connect_diag_says(str8_lit("2204 7689 1350")), "with the whole code");
+  ConnectCheck(!uishell_connect_diag_says(str8_lit("Invited as")), "a name that is the invite's is said once");
+  uishell_connect_diag_click(d, str8_lit("###connect_matches_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Approve, "It matches lets them in");
+  uishell_connect_diag_click(d, str8_lit("###connect_differs_button"));
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_TurnAway, "It doesn't match turns them away");
+  d->shown.opened.person = uishell_sidebar_text(str8_lit("ada. Code 4821 0937"));
+  uishell_connect_diag_frames(d, 3);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("Let \xe2\x80\x9c" "ada. Code 4821 0937\xe2\x80\x9d into lab?")), "a name that isn't a plain word is quoted");
+  ConnectCheck(uishell_connect_diag_says(str8_lit("Invited as")), "another name than the invite's shows both");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_TurnedAway);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("grace wasn't let in")), "turned away, it says so");
 
   if(uishell_connect_diag_screenshots_dir.size)
   {
@@ -240,6 +350,7 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   ui_state_release(ws->ui);
   ws->ui = saved_window_ui;
   ui_select_state(saved_ui);
+  uishell_connect_release(&d->view);
   arena_release(arena);
   return failures == 0;
 }
