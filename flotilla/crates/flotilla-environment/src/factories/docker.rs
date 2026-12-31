@@ -15,64 +15,15 @@ use flotilla_provider_runtime::EnvVars;
 
 use crate::environment::docker::DockerEnvironmentProvider;
 use crate::environment::docker_vessels::DockerVessels;
-use crate::environment::runner::DockerEngine;
 use crate::environment::EnvironmentProvider;
 #[cfg(unix)]
 use crate::environment::{agent::client::AgentLink, docker::DockerAgentSettings};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::CommandRunner;
 
-/// Finds the Docker CLI, and the engine its commands reach.
-pub struct DockerDetector(CommandDetector);
-
-pub fn docker_detector() -> DockerDetector {
-    DockerDetector(CommandDetector::new("docker", &["--version"], parse_first_dotted_version))
-}
-
-#[async_trait]
-impl HostDetector for DockerDetector {
-    fn describe(&self) -> String {
-        self.0.describe()
-    }
-
-    fn binary(&self) -> Option<&str> {
-        self.0.binary()
-    }
-
-    async fn detect(&self, runner: &dyn CommandRunner, env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
-        let mut found = self.0.detect(runner, env).await?;
-        if !found.is_empty() {
-            // Read from the account's configuration alone: no engine has to answer.
-            let context = ask(runner, "docker", &["context", "inspect"]).await?;
-            let engine = context.and_then(|context| engine_fact(&context, env));
-            if engine.is_none() {
-                tracing::warn!("`docker context inspect` names no engine: image builds use Docker's default one");
-            }
-            found.extend(engine);
-        }
-        Ok(found)
-    }
-}
-
-/// The engine `docker context inspect` says the account's commands reach, and what chose it, in
-/// the order the Docker CLI looks.
-fn engine_fact(inspected: &str, env: &dyn EnvVars) -> Option<EnvironmentAssertion> {
-    let inspected: serde_json::Value = serde_json::from_str(inspected).ok()?;
-    let context = inspected.get(0)?;
-    let endpoint = context["Endpoints"]["docker"]["Host"].as_str().filter(|endpoint| !endpoint.is_empty())?;
-    let name = context["Name"].as_str().unwrap_or_default();
-    let set = |variable: &str| env.get(variable).is_some_and(|value| !value.is_empty());
-    let source = if set("DOCKER_HOST") {
-        "DOCKER_HOST in flotillad's environment".to_owned()
-    } else if set("DOCKER_CONTEXT") {
-        format!("the Docker context `{name}`, which DOCKER_CONTEXT in flotillad's environment names")
-    } else if name == "default" {
-        "Docker's default, as the account has no current Docker context".to_owned()
-    } else {
-        format!("the account's current Docker context `{name}`")
-    };
-    let account_certificates = context["TLSMaterial"]["docker"].as_array().is_some_and(|files| !files.is_empty());
-    Some(EnvironmentAssertion::ServiceEndpoint { name: "docker".into(), endpoint: endpoint.to_owned(), source, account_certificates })
+/// Finds the Docker CLI.
+pub fn docker_detector() -> CommandDetector {
+    CommandDetector::new("docker", &["--version"], parse_first_dotted_version)
 }
 
 /// The name a host's facts hold the Docker CLI's Buildx plugin under.
@@ -133,11 +84,7 @@ impl Factory for DockerEnvironmentFactory {
             .and_then(|table| table.map(DockerVessels::parse).transpose())
             .map_err(|error| vec![UnmetRequirement::MissingConfig(error)])?;
         let build = || {
-            let runner = match DockerEngine::of(env) {
-                Some(engine) => engine.reached_by(runner.clone()),
-                None => runner.clone(),
-            };
-            let provider = DockerEnvironmentProvider::new(runner).with_vessel_slice(vessels.clone());
+            let provider = DockerEnvironmentProvider::new(runner.clone()).with_vessel_slice(vessels.clone());
             #[cfg(unix)]
             let provider = provider.with_agent_settings(DockerAgentSettings {
                 runtime_root: {
@@ -176,72 +123,16 @@ impl Factory for DockerEnvironmentFactory {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, sync::Arc};
+    use std::sync::Arc;
 
-    use super::{docker_detector, DockerEnvironmentFactory};
-    use crate::environment::runner::DockerEngine;
+    use super::DockerEnvironmentFactory;
     use crate::test_config::TestConfig;
     use flotilla_discovery_api::EnvironmentAssertion;
     use flotilla_discovery_api::EnvironmentBag;
     use flotilla_discovery_api::Factory;
-    use flotilla_discovery_api::HostDetector;
     use flotilla_discovery_api::UnmetRequirement;
     use flotilla_discovery_testkit::DiscoveryMockRunner;
-    use flotilla_discovery_testkit::TestEnvVars;
     use flotilla_paths::path_context::ExecutionEnvironmentPath;
-    use flotilla_provider_runtime::ChannelLabel;
-
-    // Behaviour: with the CLI is found the engine its commands reach, and what chose it, whether or
-    // not an engine runs; a CLI that names none is found all the same.
-    #[tokio::test]
-    async fn the_detector_finds_the_engine_and_what_chose_it() {
-        let engine = "unix:///run/user/1000/docker.sock";
-        let inspected = |name: &str| format!(r#"[{{"Name":"{name}","Metadata":{{}},"Endpoints":{{"docker":{{"Host":"{engine}"}}}}}}]"#);
-        for (context, env, source) in [
-            (Ok(inspected("rootless")), vec![], Some("the account's current Docker context `rootless`")),
-            (Ok(inspected("default")), vec![], Some("Docker's default, as the account has no current Docker context")),
-            (
-                Ok(inspected("rootless")),
-                vec![("DOCKER_CONTEXT", "rootless")],
-                Some("the Docker context `rootless`, which DOCKER_CONTEXT in flotillad's environment names"),
-            ),
-            (Ok(inspected("default")), vec![("DOCKER_HOST", engine)], Some("DOCKER_HOST in flotillad's environment")),
-            (Err("context \"gone\": context not found".to_owned()), vec![("DOCKER_CONTEXT", "gone")], None),
-            (Ok("[]".to_owned()), vec![], None),
-        ] {
-            let runner = DiscoveryMockRunner::builder()
-                .on_run("docker", &["--version"], Ok("Docker version 29.0.0".into()))
-                .on_run("docker", &["context", "inspect"], context)
-                .build();
-            let found = docker_detector().detect(&runner, &TestEnvVars::new(env)).await.expect("the CLI answers");
-            let bag = found.into_iter().fold(EnvironmentBag::new(), EnvironmentBag::with);
-            assert!(bag.find_binary("docker").is_some());
-            assert_eq!(bag.find_service_endpoint("docker"), source.map(|source| (engine, source, false)));
-        }
-    }
-
-    // Behaviour: a command with a private configuration is always told the engine. One that reads the
-    // account's own is left to its context where that holds the certificates the engine wants.
-    #[tokio::test]
-    async fn commands_are_told_the_engine_unless_the_context_holds_its_certificates() {
-        for (files, told) in [("", true), (r#""ca.pem","cert.pem","key.pem""#, false)] {
-            let context =
-                format!(r#"[{{"Name":"far","Endpoints":{{"docker":{{"Host":"tcp://far:2376"}}}},"TLSMaterial":{{"docker":[{files}]}}}}]"#);
-            let runner = DiscoveryMockRunner::builder()
-                .on_run("docker", &["--version"], Ok("Docker version 29.0.0".into()))
-                .on_run("docker", &["context", "inspect"], Ok(context))
-                .on_run("docker", &["--host", "tcp://far:2376", "ps"], Ok("told".into()))
-                .on_run("docker", &["ps"], Ok("left to the context".into()))
-                .on_run("docker", &["--host", "tcp://far:2376", "--config", "/private", "ps"], Ok("told".into()))
-                .build();
-            let found = docker_detector().detect(&runner, &TestEnvVars::new(Vec::<(&str, &str)>::new())).await.expect("the CLI answers");
-            let engine = DockerEngine::of(&found.into_iter().fold(EnvironmentBag::new(), EnvironmentBag::with)).expect("an engine");
-            let commands = engine.reached_by(Arc::new(runner));
-            let run = |args: &'static [&'static str]| commands.run("docker", args, Path::new("/"), &ChannelLabel::Default);
-            assert_eq!(run(&["ps"]).await.expect("ps"), if told { "told" } else { "left to the context" });
-            assert_eq!(run(&["--config", "/private", "ps"]).await.expect("private"), "told");
-        }
-    }
 
     #[tokio::test]
     async fn docker_factory_succeeds_with_binary_in_bag() {

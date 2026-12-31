@@ -439,8 +439,7 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
         .expect("host after restart")
         .status
         .expect("host status after restart");
-    assert!(status.ready && status.is_degraded(), "capability regression should degrade the host");
-    assert!(status.missing_agents(&FulfilmentRealisation::HostDirect).is_some(), "and close it to crews run directly on it");
+    assert!(!status.ready, "capability regression should degrade the host");
     assert_eq!(status.conditions.len(), 1);
     assert_eq!(status.conditions[0].condition_type, "CapabilityRegression");
     assert_eq!(status.conditions[0].reason, "AgentAdaptersMissing");
@@ -491,10 +490,7 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
         .expect("host after repeated restart")
         .status
         .expect("host status after repeated restart");
-    assert!(
-        third_status.missing_agents(&FulfilmentRealisation::HostDirect).is_some(),
-        "a repeated restart must not absorb the capability regression into its baseline"
-    );
+    assert!(!third_status.ready, "a repeated restart must not absorb the capability regression into its baseline");
     assert_eq!(third_status.conditions.len(), 1);
     assert_eq!(third_status.conditions[0].reason, "AgentAdaptersMissing");
     assert!(third_status.conditions[0].message.contains("claude-code"));

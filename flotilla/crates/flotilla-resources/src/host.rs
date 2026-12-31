@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     checkout::ConditionValue, resource::define_resource, retention::ResourceStoreDiagnostics, status_patch::StatusPatch,
-    vessel_records::LeaseRealisation, EventHistory, FulfilmentRealisation, ReplicationClass,
+    vessel_records::LeaseRealisation, EventHistory, ReplicationClass,
 };
 
 // Host status is a latest-value heartbeat observation (WORKLOAD.md
@@ -447,15 +447,6 @@ impl HostStatus {
         self.conditions.iter().find(closed).map(|condition| condition.message.as_str())
     }
 
-    /// The condition that closes this host to placements by `realisation`, though it is ready: an
-    /// agent of its own is missing, which only a crew that runs directly on it would use.
-    pub fn missing_agents(&self, realisation: &FulfilmentRealisation) -> Option<&HostCondition> {
-        self.conditions
-            .iter()
-            .find(|condition| condition.condition_type == CAPABILITY_REGRESSION_CONDITION_TYPE && condition.value == ConditionValue::False)
-            .filter(|_| *realisation == FulfilmentRealisation::HostDirect)
-    }
-
     pub fn readiness_blocked(&self) -> bool {
         self.conditions.iter().any(HostCondition::blocks_readiness)
     }
@@ -631,10 +622,6 @@ pub struct HostCondition {
 /// The condition of a host whose `daemon.toml` closes it to crews. It is chosen, not a fault: `True`
 /// says the host is closed, and a host open to crews has no such condition.
 pub const CREWS_CLOSED_CONDITION_TYPE: &str = "Placement/CrewsClosed";
-
-/// The condition of a host that lacks an agent adapter it is expected to have. It does not block
-/// readiness: only [`HostStatus::missing_agents`]' placements are closed by it.
-pub const CAPABILITY_REGRESSION_CONDITION_TYPE: &str = "CapabilityRegression";
 
 impl HostCondition {
     pub fn blocks_forge_observation(&self) -> bool {

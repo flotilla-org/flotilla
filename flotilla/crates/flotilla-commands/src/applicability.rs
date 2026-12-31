@@ -44,8 +44,6 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         // A check's report is a CLI wait loop with no TUI effect.
         | CommandAction::ImageCheck { .. }
         | CommandAction::ImageBuildRetry { .. }
-        // What it drops is told by the CLI.
-        | CommandAction::HostAcceptAdapters {}
         | CommandAction::QueryFleetList { .. }
         | CommandAction::QueryCrewStalls { .. }
         | CommandAction::QueryBlob { .. }

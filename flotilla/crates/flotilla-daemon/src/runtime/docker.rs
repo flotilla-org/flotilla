@@ -132,7 +132,17 @@ pub(super) async fn composed_image_pull_auth(
     let Some((repository, _)) = image.split_once('@') else {
         return Err(format!("the image composed by {build} is not resolved to its digest (`{image}`), so its pull credential is unknown"));
     };
-    let cache = fleet_image_cache(daemon, namespace).await?.ok_or_else(|| format!("composed image {image} needs the fleet image cache"))?;
+    let fleet = match daemon
+        .resource_reads()
+        .keyed::<flotilla_resources::FleetDesignation>()
+        .get(namespace, flotilla_resources::FLEET_DESIGNATION_NAME)
+        .await
+    {
+        Ok(fleet) => fleet,
+        Err(ResourceError::NotFound { .. }) => return Err(format!("composed image {image} needs the fleet image cache")),
+        Err(error) => return Err(error.to_string()),
+    };
+    let cache = fleet.spec.image_cache.ok_or_else(|| format!("composed image {image} needs the fleet image cache"))?;
     if repository != cache.repository {
         return Err(format!("composed image {image} is not in the fleet image cache {}", cache.repository));
     }
@@ -141,49 +151,6 @@ pub(super) async fn composed_image_pull_auth(
         .await
         .map(Some)
         .map_err(|error| format!("pull credential `{}` for composed image: {error}", cache.pull_credential))
-}
-
-/// The registry the fleet's composed images are kept in, if it designates one.
-async fn fleet_image_cache(
-    daemon: &flotilla_core::in_process::InProcessDaemon,
-    namespace: &str,
-) -> Result<Option<flotilla_resources::ImageCacheBinding>, String> {
-    match daemon
-        .resource_reads()
-        .keyed::<flotilla_resources::FleetDesignation>()
-        .get(namespace, flotilla_resources::FLEET_DESIGNATION_NAME)
-        .await
-    {
-        Ok(fleet) => Ok(fleet.spec.image_cache),
-        Err(ResourceError::NotFound { .. }) => Ok(None),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-/// The pull credential of a drydock vessel's image. One a kind names itself is pulled as a
-/// composed one is when it is in the fleet image cache; from any other registry it is pulled
-/// without a credential.
-pub(super) async fn drydock_image_pull_auth(
-    daemon: &flotilla_core::in_process::InProcessDaemon,
-    namespace: &str,
-    host: &str,
-    store: Option<&CredentialStore>,
-    cloud: &flotilla_resources::CloudSandboxEnvironmentSpec,
-) -> Result<Option<flotilla_environment::environment::RegistryAuth>, String> {
-    let image = cloud.image.as_str();
-    if let Some(build) = cloud.image_build_ref.as_deref() {
-        let store = store.ok_or_else(|| format!("composed image {image} needs a credential store for its pull credential"))?;
-        return composed_image_pull_auth(daemon, namespace, host, store, image, Some(build)).await;
-    }
-    let (Some(store), Some((repository, _))) = (store, image.split_once('@')) else { return Ok(None) };
-    let Some(cache) = fleet_image_cache(daemon, namespace).await?.filter(|cache| cache.repository == repository) else {
-        return Ok(None);
-    };
-    store
-        .registry_auth(host, flotilla_resources::HostImageAction::ImagePull, &cache.pull_credential, repository)
-        .await
-        .map(Some)
-        .map_err(|error| format!("pull credential `{}` for image {image}: {error}", cache.pull_credential))
 }
 
 pub(super) struct DockerToolContext;

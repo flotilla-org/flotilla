@@ -231,13 +231,7 @@ impl ConvoyReconciler {
         let (mut realisation, mut units) = (None, BTreeMap::new());
         if let Some((kinds, declared)) = &self.lease_terms {
             realisation = match kinds.get_read(&self.namespace, &work.kind()).await {
-                Ok(read) => {
-                    if let Some(missing) = status.missing_agents(&read.object.spec.realisation) {
-                        let host = &work.decision.target_host.display_name;
-                        return Ok(Some(format!("host `{host}` takes no crews directly: {}", missing.message)));
-                    }
-                    LeaseRealisation::of(&read.object.spec.realisation)
-                }
+                Ok(read) => LeaseRealisation::of(&read.object.spec.realisation),
                 Err(ResourceError::NotFound { .. }) => None,
                 Err(error) => return Err(error),
             };

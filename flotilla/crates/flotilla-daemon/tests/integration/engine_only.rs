@@ -38,6 +38,7 @@ async fn an_applied_account_provision_wakes_its_controller_on_the_engine() {
     let spec = flotilla_resources::AccountProvisionSpec {
         binding: flotilla_schema::Ref::new("absent-binding".to_owned(), "elsewhere".to_owned()),
         place: "no-such-environment".into(),
+        environment_kind: "docker".into(),
         plan: ProvisionPlan {
             implementation: "claude-direct".into(),
             effective_access: "account".into(),

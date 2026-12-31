@@ -77,8 +77,8 @@ use crate::preview::{Machine, MachineClashes, PreviewLog};
 use crate::project_ops::{self, RepositoriesNotReady};
 use crate::support::{
     authoritative_placement_host, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, home_copy_wins_by_name,
-    host_generation, is_ssh_host, missing_agents_refusal, named_placement_host, placement_host_not_ready_reason, placement_target_host,
-    prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
+    host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name,
+    resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
 };
 use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_resources::{capabilities::CapabilityDeclarations, vessel_records::UNITS_UNLESS_SAID};
@@ -3182,9 +3182,8 @@ impl AdmissionReadContext<'_> {
             if purpose == PlacementPurpose::Admission { self.refused_clones(repositories, workflow).await? } else { BTreeMap::new() };
         let mut candidates = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
+        let declarations = self.runtime.discovery.account_declarations();
         let declared = self.runtime.discovery.capabilities.as_ref();
-        // An agent no kind could run is the workflow's fault, never each kind's.
-        crate::account_access::requesters(&self.runtime.discovery.account_declarations(), workflow)?;
         for mut kind in kinds {
             // A drydock kind places on the host driving its drydockd; one no host drives is unmet.
             let host_ref = match &kind.spec.realisation {
@@ -3214,6 +3213,13 @@ impl AdmissionReadContext<'_> {
             };
             let kind_name = kind.metadata.name.clone();
             let refusal = |reason: String| PlacementRefusal { kind: kind_name.clone(), target_host: target_host.clone(), reason };
+            // #3907: a kind where some requester's access has no plan drops out.
+            let environment_kind =
+                flotilla_agent::account_access::EnvironmentKind::of_realisation(&kind.spec.realisation, host.is_some_and(is_ssh_host));
+            if let Some(reason) = crate::account_access::plan_refusal(&declarations, workflow, environment_kind)? {
+                rejected.push(refusal(reason));
+                continue;
+            }
             let canonical_kind_host = match canonical_kind_host {
                 Ok(host) => host,
                 Err(error) => {
@@ -3374,17 +3380,13 @@ impl AdmissionReadContext<'_> {
                 }
                 _ => facts.and_then(|facts| facts.free_vessel_slots),
             };
-            let missing_agents = host
-                .and_then(|host| host.status.as_ref())
-                .filter(|status| status.sleeping_until.is_none_or(|until| until <= self.runtime.clock.now()))
-                .and_then(|status| missing_agents_refusal(&kind, &host_ref, status));
             let host_ready = host.and_then(|host| host.status.as_ref()).is_some_and(|status| {
                 let mut status = status.clone();
                 status.apply_heartbeat_readiness(self.runtime.clock.now());
-                status.ready && missing_agents.is_none()
+                status.ready
             });
             let sleeping_until = host.and_then(|host| host.status.as_ref()).and_then(|status| status.sleeping_until);
-            // A sleeping host may queue work for its wake-up time, when its agents are judged. A host
+            // A sleeping host may queue work for its wake-up time. A host
             // that is simply not ready cannot be admitted, even when it
             // is the only fulfilment that covers the requested needs.
             if purpose == PlacementPurpose::Admission {
@@ -3393,9 +3395,7 @@ impl AdmissionReadContext<'_> {
                     &host_ref,
                     host.and_then(|host| host.status.as_ref()),
                     self.runtime.clock.now(),
-                )
-                .or(missing_agents)
-                {
+                ) {
                     rejected.push(refusal(reason));
                     continue;
                 }
@@ -5060,9 +5060,6 @@ pub async fn validate_workflow_credentials_for_admission(
     if !status.ready && !allow_unready {
         return Err(placement_host_not_ready_reason(&placement.metadata.name, &host_label, &generation, &status));
     }
-    if let Some(refusal) = missing_agents_refusal(placement, &host_label, &status).filter(|_| !allow_unready) {
-        return Err(refusal);
-    }
     let held = status.held_credentials().map_err(|error| {
         format!(
             "placement `{}` host `{host_label}` generation `{generation}` has invalid held-credential capability: {error}",
@@ -5528,9 +5525,6 @@ pub async fn placement_agent_adapters(
         status.apply_heartbeat_readiness(flotilla_resources::clock::now());
         if !status.ready && !allow_unready {
             return Err(placement_host_not_ready_reason(&placement.metadata.name, &host_label, &generation, &status));
-        }
-        if let Some(refusal) = missing_agents_refusal(placement, &host_label, &status).filter(|_| !allow_unready) {
-            return Err(refusal);
         }
         let mut available_adapters = status.agent_adapters().map_err(|error| {
             format!(
@@ -6228,13 +6222,9 @@ mod tests {
             },
         }];
         let status = flotilla_resources::HostStatus {
-            capabilities: [
-                (flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers)),
-                (flotilla_resources::AGENT_ADAPTERS_CAPABILITY.into(), serde_json::json!(["opencode"])),
-                (flotilla_resources::HELD_CREDENTIALS_CAPABILITY.into(), serde_json::json!(["go-key"])),
-            ]
-            .into_iter()
-            .collect(),
+            capabilities: [(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers))]
+                .into_iter()
+                .collect(),
             heartbeat_at: Some(flotilla_resources::clock::now()),
             ready: true,
             disk_free_bytes: Some(u64::MAX),
@@ -6293,51 +6283,6 @@ mod tests {
             }
         );
         assert!(!selected.metadata.labels.contains_key(flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL));
-    }
-
-    // Behaviour (#5945): an OpenCode crew is placed on a drydock kind, and a granted Go key is usable
-    // there.
-    #[tokio::test(start_paused = true)]
-    async fn an_opencode_crew_is_admitted_on_a_drydock_kind() {
-        let fixture = handler_contract_fixture().await;
-        register_drydock_host(&fixture.engine.engine, "host", "host").await;
-        let reads = fixture.engine.reads();
-        let kinds = reads.listed::<FulfilmentKind>();
-        kinds
-            .create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker"))
-            .await
-            .expect("kind");
-        let key = serde_json::json!({
-            "consumer": { "adapter": "agent-service-key", "service": "opencode-go", "account": "ops@example.invalid" },
-            "lifecycle": "static",
-            "source": { "kind": "env", "name": "GO_KEY" },
-        });
-        reads
-            .keyed::<flotilla_resources::CredentialSpec>()
-            .create("flotilla", &InputMeta::builder().name("go-key".into()).build(), serde_json::from_value(key).expect("credential"))
-            .await
-            .expect("credential");
-        let grant = serde_json::json!({ "credentials": ["go-key"], "selector": { "projects": ["project"] } });
-        reads
-            .keyed::<flotilla_resources::CredentialGrant>()
-            .create("flotilla", &InputMeta::builder().name("go-key".into()).build(), serde_json::from_value(grant).expect("grant"))
-            .await
-            .expect("grant");
-        let selector =
-            flotilla_resources::Selector { capability: "code".into(), adapter: Some("opencode".into()), model: None, shape: None };
-        let mut workflow = tool_workflow();
-        workflow.vessels[0].crew[0].source = CrewSource::Agent { selector, prompt: Some("work".into()), brief_template: None };
-
-        let placement = fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, None).await.expect("placed");
-        let selected = placement.selected.expect("the drydock kind");
-        assert_eq!(selected.metadata.name, "drydock");
-        let accounts = fixture.owner.kinds.account_access(fixture.owner.discovery.account_declarations());
-        let usable =
-            crate::account_access::validate_account_access(&accounts, "flotilla", Some("project"), &[], &workflow, Some(&selected))
-                .await
-                .expect("a usable account");
-        let [coder] = usable.as_slice() else { panic!("one requester: {usable:?}") };
-        assert_eq!(coder.usable().iter().map(|name| &*name.0).collect::<Vec<_>>(), ["go-key"]);
     }
 
     /// Fails every clone with one error.

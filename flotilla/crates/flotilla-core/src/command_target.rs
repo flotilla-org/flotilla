@@ -168,7 +168,6 @@ impl InProcessDaemon {
             | A::TrackRepoPath { .. }
             | A::UntrackRepo { .. }
             | A::Refresh { .. }
-            | A::HostAcceptAdapters {}
             | A::EnvironmentShell { .. } => TargetReason::LocalMutation,
         };
 

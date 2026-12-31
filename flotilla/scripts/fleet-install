@@ -2031,11 +2031,7 @@ run_generation_canary() {
   local generation="$1"
   local probe="$RELEASES_DIR/$generation/fleet-canary.py"
   [[ -f "$probe" ]] || die "generation has no fleet canary: $probe"
-  local result=0
-  python3 "$probe" "$RELEASES_DIR/$generation" || result=$?
-  # A canary a signal ended reached no result, which the follower tells from a failure by its status.
-  ! was_stopped "$result" || exit "$result"
-  ((result == 0)) \
+  python3 "$probe" "$RELEASES_DIR/$generation" \
     || die "canary failed for $generation; inspect the canary log location above; no generation switched"
 }
 

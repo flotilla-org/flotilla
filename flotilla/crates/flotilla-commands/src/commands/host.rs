@@ -33,8 +33,6 @@ pub enum HostVerbPartial {
     Providers,
     /// Detect the host's tools again and re-read its repositories
     Refresh { repo: Option<String> },
-    /// Take the agent adapters the host has now as those it should have, dropping any it lacks
-    AcceptAdapters,
     /// Route a command to a host (captures remaining args)
     #[command(external_subcommand)]
     Route(Vec<OsString>),
@@ -56,7 +54,6 @@ pub enum HostVerb {
     Status,
     Providers,
     Refresh { repo: Option<String> },
-    AcceptAdapters,
     Route(Box<NounCommand>),
 }
 
@@ -70,7 +67,6 @@ impl HostNounPartial {
             Some(HostVerbPartial::Status) => HostVerb::Status,
             Some(HostVerbPartial::Providers) => HostVerb::Providers,
             Some(HostVerbPartial::Refresh { repo }) => HostVerb::Refresh { repo },
-            Some(HostVerbPartial::AcceptAdapters) => HostVerb::AcceptAdapters,
             Some(HostVerbPartial::Route(tokens)) => {
                 // Parse the raw tokens through NounCommand.
                 // NounCommand derives Subcommand, so we need a wrapper Command to parse.
@@ -118,19 +114,6 @@ impl HostNoun {
                         provisioning_target: Some(flotilla_protocol::ProvisioningTarget::Host { host: host.clone() }),
                         context_repo: None,
                         action: CommandAction::Refresh { repo: resolved_repo },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Explicit(host),
-                })
-            }
-            HostVerb::AcceptAdapters => {
-                let host = HostName::new(self.subject.ok_or("accept-adapters requires a host name")?);
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: Some(flotilla_protocol::ProvisioningTarget::Host { host: host.clone() }),
-                        context_repo: None,
-                        action: CommandAction::HostAcceptAdapters {},
                     },
                     repo: RepoContext::None,
                     host: HostResolution::Explicit(host),
@@ -223,14 +206,6 @@ mod tests {
         let Resolved::NeedsContext { command, host, .. } = resolved else { panic!("expected context command") };
         assert_eq!(command.action, CommandAction::Refresh { repo: Some(RepoSelector::Query("my-repo".into())) });
         assert_eq!(command.provisioning_target, Some(ProvisioningTarget::Host { host: HostName::new("alpha") }));
-        assert_eq!(host, HostResolution::Explicit(HostName::new("alpha")));
-    }
-
-    #[test]
-    fn host_accept_adapters_runs_at_the_named_host() {
-        let resolved = parse_and_resolve(&["host", "alpha", "accept-adapters"]);
-        let Resolved::NeedsContext { command, host, .. } = resolved else { panic!("expected context command") };
-        assert_eq!(command.action, CommandAction::HostAcceptAdapters {});
         assert_eq!(host, HostResolution::Explicit(HostName::new("alpha")));
     }
 

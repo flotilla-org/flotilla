@@ -508,40 +508,6 @@ mod timeout_tests {
         }
     }
 
-    /// Finds Docker and its engine, or gives no answer.
-    struct DockerAnswer(bool);
-
-    #[async_trait::async_trait]
-    impl HostDetector for DockerAnswer {
-        fn binary(&self) -> Option<&str> {
-            Some("docker")
-        }
-
-        async fn detect(&self, _: &dyn CommandRunner, _: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
-            let engine = EnvironmentAssertion::ServiceEndpoint {
-                name: "docker".into(),
-                endpoint: "unix:///run/user/1000/docker.sock".into(),
-                source: "a context".into(),
-                account_certificates: false,
-            };
-            let found = vec![EnvironmentAssertion::binary("docker", "/usr/bin/docker"), engine];
-            self.0.then_some(found).ok_or_else(|| NoAnswer("the host is loaded".into()))
-        }
-    }
-
-    // Behaviour: a probe with no answer, asked again, takes away neither the program it found before
-    // nor the engine the program reaches.
-    #[tokio::test]
-    async fn a_program_that_does_not_answer_again_keeps_its_engine() {
-        use crate::testing::{DiscoveryMockRunner, TestEnvVars};
-        let (runner, env) = (DiscoveryMockRunner::builder().build(), TestEnvVars::new(Vec::<(&str, &str)>::new()));
-        let found = run_host_detectors(&[Box::new(DockerAnswer(true))], &runner, &env).await;
-        let again = rerun_host_detectors(&[Box::new(DockerAnswer(false))], &runner, &env, &found).await;
-        assert!(again.find_binary("docker").is_some());
-        assert_eq!(again.find_service_endpoint("docker"), found.find_service_endpoint("docker"));
-        assert!(again.find_service_endpoint("docker").is_some());
-    }
-
     #[tokio::test(start_paused = true)]
     async fn detector_timeout_preserves_other_capabilities() {
         let detectors: Vec<Box<dyn HostDetector>> =
@@ -573,8 +539,7 @@ pub async fn run_host_detectors(detectors: &[Box<dyn HostDetector>], runner: &dy
 }
 
 /// Detect again what `before` holds. A probe with no answer now takes nothing away from it: the
-/// binary it found then is still held, with where it reaches its server, and the probe is held as
-/// unanswered.
+/// binary it found then is still held, and the probe is held as unanswered.
 pub async fn rerun_host_detectors(
     detectors: &[Box<dyn HostDetector>],
     runner: &dyn CommandRunner,
@@ -584,15 +549,10 @@ pub async fn rerun_host_detectors(
     let mut bag = run_host_detectors(detectors, runner, env).await;
     let unanswered = bag.unanswered().clone();
     for binary in detectors.iter().filter(|detector| unanswered.contains(&detector.describe())).filter_map(|detector| detector.binary()) {
-        if before.find_binary(binary).is_none() {
-            continue;
+        let found = |fact: &&EnvironmentAssertion| matches!(fact, EnvironmentAssertion::BinaryAvailable { name, .. } if name == binary);
+        if let Some(found) = before.assertions().iter().find(found) {
+            bag = bag.replace(&[EnvironmentAssertion::BinaryUnanswered { name: binary.to_owned() }], vec![found.clone()]);
         }
-        let found = |fact: &&EnvironmentAssertion| match fact {
-            EnvironmentAssertion::BinaryAvailable { name, .. } | EnvironmentAssertion::ServiceEndpoint { name, .. } => name == binary,
-            _ => false,
-        };
-        let held = before.assertions().iter().filter(found).cloned().collect();
-        bag = bag.replace(&[EnvironmentAssertion::BinaryUnanswered { name: binary.to_owned() }], held);
     }
     bag
 }

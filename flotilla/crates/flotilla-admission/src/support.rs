@@ -216,15 +216,6 @@ pub fn placement_host_not_ready_reason(placement_name: &str, host_label: &str, g
     format!("placement `{placement_name}` host `{host_label}` generation `{generation}` is not ready{detail}")
 }
 
-/// Why the host of `placement` takes no crew of it, though the host may be ready for others.
-pub fn missing_agents_refusal(placement: &ResourceObject<FulfilmentKind>, host_label: &str, status: &ResourceHostStatus) -> Option<String> {
-    let missing = status.missing_agents(&placement.spec.realisation)?;
-    Some(format!(
-        "placement `{}` host `{host_label}` takes no crews directly: {}: {}",
-        placement.metadata.name, missing.reason, missing.message
-    ))
-}
-
 pub fn unready_placement_refusal(
     placement_name: &str,
     host_label: &str,

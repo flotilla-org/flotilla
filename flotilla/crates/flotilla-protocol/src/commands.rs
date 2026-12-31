@@ -1,5 +1,5 @@
 use rigging_alloc::held::HeapBytes;
-use std::{collections::BTreeSet, path::PathBuf};
+use std::path::PathBuf;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
@@ -697,8 +697,6 @@ pub struct ExplainedDeliveryRetry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedAccountProvision {
     pub place: String,
-    /// Shim `explained-provision-environment-kind`: sent empty for clients that require it; nothing
-    /// shows it.
     pub environment_kind: String,
     pub implementation: String,
     pub effective_access: String,
@@ -1381,10 +1379,6 @@ pub enum CommandAction {
         environment: String,
     },
 
-    /// Take the agent adapters the target host has now as those it is expected to have
-    /// (`flotilla host <name> accept-adapters`).
-    HostAcceptAdapters {},
-
     TrackRepoPath {
         path: PathBuf,
     },
@@ -1719,7 +1713,6 @@ impl Command {
             CommandAction::QueryImageBuild { .. } => "query image build",
             CommandAction::ImageCheck { .. } => "Checking composed image...",
             CommandAction::ImageBuildRetry { .. } => "Retrying image build...",
-            CommandAction::HostAcceptAdapters {} => "Accepting the host's agent adapters...",
             CommandAction::EnvironmentShell { .. } => "Starting environment shell...",
             CommandAction::QueryFleetList { .. } => "query fleet list",
             CommandAction::QueryCrewStalls { .. } => "query crew stalls",
@@ -1954,12 +1947,6 @@ pub enum CommandValue {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         operational_entries: Vec<String>,
     },
-    /// The agent adapters `host` is expected to have from now on, and those no longer expected.
-    HostAdaptersAccepted {
-        host: String,
-        dropped: BTreeSet<String>,
-        expected: BTreeSet<String>,
-    },
     /// `record`'s home `host` is known unreachable, for `reason`: the command about it was not sent.
     Unreached {
         record: String,
@@ -2095,7 +2082,6 @@ mod tests {
                 .node_id(NodeId::new("feta"))
                 .build(),
             Command::builder().action(CommandAction::TrackRepoPath { path: PathBuf::from("/repo") }).build(),
-            Command::builder().action(CommandAction::HostAcceptAdapters {}).build(),
             Command::builder().action(CommandAction::UntrackRepo { repo: RepoSelector::Query("owner/repo".into()) }).build(),
             Command::builder()
                 .action(CommandAction::Checkout {
@@ -2335,11 +2321,6 @@ mod tests {
                 path: QualifiedPath::host(HostId::new("host-a"), "/repos/project/wt-1"),
             },
             CommandValue::CheckoutRemoved { branch: "feat-old".into() },
-            CommandValue::HostAdaptersAccepted {
-                host: "desktop".into(),
-                dropped: ["codex".to_string()].into(),
-                expected: ["claude-code".to_string()].into(),
-            },
             CommandValue::BranchNameGenerated { name: "feat/cool-thing".into(), issue_ids: vec![("gh".into(), "1".into())] },
             CommandValue::CheckoutStatus(Box::new(CheckoutStatus {
                 branch: "old".into(),
@@ -2668,7 +2649,6 @@ mod tests {
             Command::builder().action(CommandAction::TrackRepoPath { path: PathBuf::from("/tmp") }).build(),
             Command::builder().action(CommandAction::UntrackRepo { repo: RepoSelector::Path(PathBuf::from("/tmp")) }).build(),
             Command::builder().action(CommandAction::Refresh { repo: None }).build(),
-            Command::builder().action(CommandAction::HostAcceptAdapters {}).build(),
             Command::builder().action(CommandAction::QueryResolveRepository { repo: RepoSelector::Query("widgets".into()) }).build(),
             Command::builder().action(CommandAction::QueryRepoProviders { repo: RepoSelector::Path(PathBuf::from("/tmp")) }).build(),
             Command::builder().action(CommandAction::QueryHostList {}).build(),

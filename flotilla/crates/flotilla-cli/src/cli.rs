@@ -920,8 +920,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         for provision in &binding.provisions {
             let _ = writeln!(
                 output,
-                "  Provisioned at {}: {} {} into {}, update {}{}",
+                "  Provisioned at {} ({}): {} {} into {}, update {}{}",
                 provision.place,
+                provision.environment_kind,
                 provision.implementation,
                 provision.mechanism,
                 provision.home,
@@ -1431,13 +1432,6 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
                 output.push_str(&format!("\nrepository identity changed: {} → {}", change.previous_display, change.current_display));
             }
             output
-        }
-        CommandValue::HostAdaptersAccepted { host, dropped, expected } => {
-            let named = |adapters: &BTreeSet<String>| match adapters.is_empty() {
-                true => "none".to_owned(),
-                false => adapters.iter().map(String::as_str).collect::<Vec<_>>().join(", "),
-            };
-            format!("host {host}: agent adapters dropped: {}; expected from now on: {}", named(dropped), named(expected))
         }
         CommandValue::CheckoutCreated { branch, .. } => format!("checkout created: {branch}"),
         CommandValue::CheckoutRemoved { branch } => format!("checkout removed: {branch}"),

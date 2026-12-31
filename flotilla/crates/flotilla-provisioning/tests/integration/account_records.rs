@@ -55,6 +55,7 @@ fn provision(binding: &str, home: &str, delivered: Option<&str>) -> AccountProvi
     AccountProvisionSpec {
         binding: Ref::new(binding, home),
         place: "env-1".into(),
+        environment_kind: "docker".into(),
         plan: ProvisionPlan {
             implementation: "claude-direct".into(),
             effective_access: "account".into(),

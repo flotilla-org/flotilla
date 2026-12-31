@@ -161,7 +161,7 @@ def targets():
     # The fleet installer, its canary and follow runners, and the bootstrap
     # helpers in ci/fleet-candidates: each of scripts/fleet-install-tests'
     # parts as a test of its own, side by side (#5156). The canary's
-    # real-daemon contract runs the daemons and programs Buck builds.
+    # real-daemon contract runs the CLI and daemon Buck builds.
     fleet_install_tests = []
     for script in native.glob(["scripts/fleet-install-tests/*.sh"], exclude = ["scripts/fleet-install-tests/fixtures.sh"]):
         part = script.removeprefix("scripts/fleet-install-tests/").removesuffix(".sh")
@@ -174,13 +174,7 @@ def targets():
                 "FLEET_CANARY_FLOTILLA": "$(location :flotilla-bin-flotilla)",
                 "FLEET_CANARY_FLOTILLAD": "$(location :flotillad-bin-flotillad)",
                 "FLEET_CANARY_FLOTILLA_TABLE": "$(location :flotilla-table-bin-flotilla-table)",
-                "FLEET_CANARY_FLOTILLA_MCP": "$(location :flotilla-mcp-bin-flotilla-mcp)",
                 "FLEET_CANARY_DUMMY_CATALOG": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
-                "FLEET_CANARY_FLOTILLA_VESSEL": "$(location :flotilla-cli-bin-flotilla-vessel)",
-                "FLEET_CANARY_DRYDOCKD": "$(location //drydock:drydock-bin-drydockd)",
-                "FLEET_CANARY_DRYDOCK_HOST": "$(location //drydock:drydock-host-bin-drydock-host)",
-                "FLEET_CANARY_DRYDOCK_AGENT": "$(location //drydock:drydock-agent-bin-drydock-agent)",
-                "FLEET_CANARY_CLEAT": "$(location //cleat:cleat-bin-cleat)",
             } if part == "canary" else {},
             target_compatible_with = ["prelude//os:linux"],
         )

@@ -7,16 +7,13 @@ use std::{
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use flotilla_discovery_api::EnvironmentBag;
 use flotilla_provider_runtime::atomic_write_script;
 use flotilla_provider_runtime::helper_exec_script;
 use flotilla_provider_runtime::install_managed_helper_script;
 use flotilla_provider_runtime::rename_command_timeout;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
-use flotilla_provider_runtime::CommandRewrite;
 use flotilla_provider_runtime::CommandRunner;
-use flotilla_provider_runtime::RefusableCall;
 use flotilla_provider_runtime::FLOTILLA_HELPER_NAME;
 use flotilla_provider_runtime::FLOTILLA_HELPER_SCRIPT;
 
@@ -86,63 +83,6 @@ pub async fn home_base(runner: &dyn CommandRunner) -> Result<PathBuf, String> {
         return Err(format!("find the durable state directory: `{}` is not absolute", base.display()));
     }
     Ok(base)
-}
-
-/// The Docker engine a host's commands reach, as its detector found it. Commands are given it
-/// explicitly, since one run with a private `--config` does not see the account's context.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DockerEngine {
-    pub endpoint: String,
-    /// What chose the endpoint, in words an operator can look up.
-    pub source: String,
-    /// It is reached with certificates of the account's own Docker configuration, which a command
-    /// told the endpoint does not read.
-    pub account_certificates: bool,
-}
-
-impl DockerEngine {
-    pub fn of(facts: &EnvironmentBag) -> Option<Self> {
-        let (endpoint, source, account_certificates) = facts.find_service_endpoint("docker")?;
-        Some(Self { endpoint: endpoint.to_owned(), source: source.to_owned(), account_certificates })
-    }
-
-    /// `inner`, with each Docker command it runs sent to this engine.
-    pub fn reached_by(&self, inner: Arc<dyn CommandRunner>) -> Arc<dyn CommandRunner> {
-        Arc::new(DockerEngineRunner { engine: self.clone(), inner })
-    }
-
-    /// `error`, saying first which engine did not answer and what chose it, where that is why.
-    pub fn explain(&self, error: String) -> String {
-        let said = error.to_ascii_lowercase();
-        if !NO_ENGINE.iter().any(|signal| said.contains(signal)) {
-            return error;
-        }
-        format!("no Docker engine answers at {}, from {}: {error}", self.endpoint, self.source)
-    }
-}
-
-/// How the Docker CLI and Buildx say that nothing answered at the endpoint.
-const NO_ENGINE: [&str; 3] = ["cannot connect to the docker daemon", "failed to connect to the docker api", "error during connect"];
-
-struct DockerEngineRunner {
-    engine: DockerEngine,
-    inner: Arc<dyn CommandRunner>,
-}
-
-#[async_trait]
-impl CommandRewrite for DockerEngineRunner {
-    const REFUSED: &'static [RefusableCall] = &[];
-
-    fn inner(&self) -> &dyn CommandRunner {
-        self.inner.as_ref()
-    }
-
-    async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
-        // A command that reads the account's configuration finds the engine, and its certificates, itself.
-        let by_context = self.engine.account_certificates && args.first() != Some(&"--config");
-        let engine = if cmd == "docker" && !by_context { vec!["--host", &self.engine.endpoint] } else { Vec::new() };
-        Ok((cmd.to_owned(), engine.iter().chain(args).map(|arg| (*arg).to_owned()).collect()))
-    }
 }
 
 /// A `CommandRunner` decorator that executes all commands inside a Docker container

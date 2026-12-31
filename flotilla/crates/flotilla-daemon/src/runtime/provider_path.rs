@@ -27,7 +27,7 @@ use flotilla_resources::{environment_records::EnvironmentRecord, EnvironmentSpec
 use sha2::Digest;
 use tracing::warn;
 
-use super::docker::{discard_failed_environment, drydock_image_pull_auth, lacking, probe_provisioned_environment};
+use super::docker::{composed_image_pull_auth, discard_failed_environment, lacking, probe_provisioned_environment};
 use super::environments::register_running_environment;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, EnvironmentToolProviderKind, DOCKER_PROVIDER_KIND, SSH_HOST_PROVIDER_KIND};
@@ -52,12 +52,23 @@ pub(super) async fn provision(
     spec: &EnvironmentSpec,
 ) -> Result<EnvironmentProvisioning, EnvironmentProvisionError> {
     let provider = state.provider_for_environment(name).await?;
-    let prepared_auth = match &spec.cloud_sandbox {
-        Some(cloud) => {
-            drydock_image_pull_auth(&state.daemon, &state.namespace, &state.local_host_ref, state.credential_store.as_deref(), cloud)
-                .await?
+    // A cloud vessel's composed image is read from the fleet image cache with its pull credential.
+    let prepared_auth = match (&spec.cloud_sandbox, state.credential_store.as_deref()) {
+        (Some(cloud), Some(store)) => {
+            composed_image_pull_auth(
+                &state.daemon,
+                &state.namespace,
+                &state.local_host_ref,
+                store,
+                &cloud.image,
+                cloud.image_build_ref.as_deref(),
+            )
+            .await?
         }
-        None => None,
+        (Some(cloud), None) if cloud.image_build_ref.is_some() => {
+            return Err(format!("composed image {} needs a credential store for its pull credential", cloud.image).into())
+        }
+        _ => None,
     };
     let prepared = provider.prepare(spec, &PrepareOpts { prepared_auth, ..Default::default() }).await?;
     let id = EnvironmentId::new(name);

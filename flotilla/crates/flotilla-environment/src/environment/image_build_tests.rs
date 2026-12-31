@@ -17,7 +17,6 @@ use super::{
     image::{FailedImageBuild, ImageBuildRequest, ImageBuildService, ImageDeliveryTarget, OwnedBuilderSettings, SecretFile},
     image_dockerfile::generate_build,
     registry_auth::{RegistryAuthMaterial, RegistryConfig},
-    runner::DockerEngine,
     RegistryAuth,
 };
 
@@ -761,113 +760,6 @@ async fn owned_builder_is_bootstrapped_when_absent() {
     assert_eq!(failed.failure.class, ImageBuildFailureClass::Infrastructure);
     assert!(failed.failure.reason.contains("owned builder `owned-buildkit`"), "{}", failed.failure.reason);
     assert!(failing.calls().iter().all(|call| call[3] != "build"), "no build runs without a builder");
-}
-
-/// Buildx's side of an owned builder: it starts on `builder`'s engine, and its removal answers
-/// `removed`. Each command must name the engine under test and the private configuration.
-struct EngineStandIn {
-    builder: Mutex<Option<&'static str>>,
-    removed: Result<(), &'static str>,
-    calls: Mutex<Vec<Vec<String>>>,
-    /// What a `buildx build` fails with.
-    build: &'static str,
-}
-
-const ENGINE: &str = "unix:///run/user/1000/docker.sock";
-
-#[async_trait]
-impl CommandRunner for EngineStandIn {
-    async fn run(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
-        panic!("the build service preserves exit status through run_output")
-    }
-    async fn exists(&self, _: &str, _: &[&str]) -> bool {
-        panic!("the build service does not discover endpoints")
-    }
-    async fn run_output(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
-        assert_eq!((cmd, &args[..3], args[4]), ("docker", &["--host", ENGINE, "--config"][..], "buildx"));
-        let answer = |result: Result<String, &str>| {
-            Ok(CommandOutput {
-                exit_code: Some(if result.is_ok() { 0 } else { 1 }),
-                stderr: result.as_ref().err().map(|error| (*error).to_owned()).unwrap_or_default(),
-                stdout: result.unwrap_or_default(),
-            })
-        };
-        self.calls.lock().expect("calls").push(args[5..].iter().map(|arg| (*arg).to_owned()).collect());
-        let mut builder = self.builder.lock().expect("builder");
-        match args[5] {
-            "inspect" => {
-                let node = |endpoint: &str| format!("Name: owned-buildkit\n\nNodes:\nName:      owned-buildkit0\nEndpoint:  {endpoint}\n");
-                answer(builder.map(node).ok_or("ERROR: no builder found"))
-            }
-            // As Buildx does, it forgets the builder though its engine is gone.
-            "rm" => {
-                *builder = None;
-                answer(self.removed.map(|()| String::new()))
-            }
-            "create" => {
-                *builder = Some(ENGINE);
-                answer(Ok(String::new()))
-            }
-            "build" => answer(Err(self.build)),
-            other => panic!("unexpected Buildx command {other}"),
-        }
-    }
-}
-
-// The owned builder is used as it is on the engine it was made on. One made on another is
-// removed and made again on this one, once, whether or not its own engine still answers. A build
-// that no engine answers names the endpoint and what chose it; one that failed for another reason
-// does not.
-#[tokio::test]
-async fn an_owned_builder_on_another_engine_is_made_again() {
-    let layers = layers();
-    let identity = image_identity(&layers);
-    let create = ["create", "--name", "owned-buildkit", "--driver", "docker-container", "--bootstrap", ENGINE].join(" ");
-    let elsewhere = Some("unix:///var/run/docker.sock");
-    let inspected = "inspect owned-buildkit";
-    let remade = [inspected, "rm owned-buildkit", create.as_str()];
-    let silent = "ERROR: Cannot connect to the Docker daemon at unix:///run/user/1000/docker.sock.";
-    for (made_on, removed, first) in [
-        (Some(ENGINE), Ok(()), &remade[..1]),
-        (elsewhere, Ok(()), &remade[..]),
-        (elsewhere, Err("Cannot connect to the Docker daemon at unix:///var/run/docker.sock."), &remade[..]),
-        (None, Ok(()), &[inspected, create.as_str()][..]),
-    ] {
-        for (build, unanswered) in [(silent, true), ("ERROR: no space left on device", false)] {
-            let directory = tempfile::tempdir().expect("directory");
-            let runner = Arc::new(EngineStandIn { builder: Mutex::new(made_on), removed, calls: Mutex::default(), build });
-            let settings = OwnedBuilderSettings {
-                builder: "owned-buildkit".into(),
-                state_directory: directory.path().join("state"),
-                scratch: directory.path().join("scratch"),
-            };
-            let engine = DockerEngine {
-                endpoint: ENGINE.into(),
-                source: "the account's current Docker context `rootless`".into(),
-                account_certificates: false,
-            };
-            let service = OwnedBuildKitService::on(engine, runner.clone(), settings);
-            let mut log = String::new();
-            for _ in 0..2 {
-                let request = ImageBuildRequest::builder()
-                    .identity(&identity)
-                    .architecture("amd64")
-                    .layers(&layers)
-                    .delivery(ImageDeliveryTarget::Load)
-                    .probe_wrapper(WRAPPER)
-                    .probe_cpus(2)
-                    .build();
-                let failure = service.build(request, &mut log).await.expect_err("the build fails").failure;
-                let named =
-                    "no Docker engine answers at unix:///run/user/1000/docker.sock, from the account's current Docker context `rootless`";
-                assert_eq!(failure.reason.contains(named), unanswered, "{failure:?}");
-            }
-            let calls: Vec<String> = runner.calls.lock().expect("calls").iter().map(|call| call.join(" ")).collect();
-            let before_builds: Vec<&str> = calls.iter().map(String::as_str).filter(|call| !call.starts_with("build ")).collect();
-            assert_eq!(before_builds, [first, &[inspected]].concat(), "{log}");
-            assert_eq!(log.contains("was made on unix:///var/run/docker.sock"), made_on == elsewhere, "{log}");
-        }
-    }
 }
 
 // A failed build step is attributed to the layer that owns its stage: the

@@ -2207,7 +2207,7 @@ pub async fn account_binding_evidence(
                 let provision = &provision.spec;
                 flotilla_protocol::ExplainedAccountProvision {
                     place: provision.place.clone(),
-                    environment_kind: String::new(),
+                    environment_kind: provision.environment_kind.clone(),
                     implementation: provision.plan.implementation.to_string(),
                     effective_access: provision.plan.effective_access.to_string(),
                     mechanism: provision.plan.mechanism.to_string(),
