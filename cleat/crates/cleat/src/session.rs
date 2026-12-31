@@ -60,7 +60,12 @@ const PACKET_OUTPUT_WRITE_BUDGET: usize = 256 * 1024;
 const PACKET_OUTPUT_TIME_BUDGET: Duration = Duration::from_millis(1);
 const SESSION_DAEMON_SERVICING_TICK: Duration = Duration::from_millis(10);
 const SESSION_DAEMON_IDLE_LINGER: Duration = Duration::from_secs(120);
-const SESSION_HTTP_HANDSHAKE_DEADLINE: Duration = Duration::from_millis(250);
+/// How long a connection may stay open without a whole request, so that peers
+/// that say nothing do not use up the descriptors. One costs the servicing loop
+/// a read that does not block, so this need not be short; and a peer on a busy
+/// host may be held up for a while between connecting and writing.
+const SESSION_HTTP_HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
+/// Short: a response is written by the servicing loop, which waits for it.
 const SESSION_HTTP_RESPONSE_WRITE_DEADLINE: Duration = Duration::from_millis(250);
 const TERMINATE_SIGNAL: i32 = 15;
 const SESSION_DAEMON_REGISTRATION_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -2665,7 +2670,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
 
         let mut handshake_index = 0;
         while handshake_index < pending_http_handshakes.len() {
-            match pending_http_handshakes[handshake_index].poll() {
+            match pending_http_handshakes[handshake_index].poll(Instant::now()) {
                 Ok(HttpHandshakePoll::Pending(handshake_did_work)) => {
                     did_work |= handshake_did_work;
                     handshake_index += 1;
@@ -3985,11 +3990,7 @@ impl PendingHttpHandshake {
         })
     }
 
-    fn poll(&mut self) -> io::Result<HttpHandshakePoll> {
-        if Instant::now() >= self.deadline {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP request handshake deadline exceeded"));
-        }
-
+    fn poll(&mut self, now: Instant) -> io::Result<HttpHandshakePoll> {
         let mut did_work = false;
         loop {
             if self.buffer.len() >= 5 && !http_uds::looks_like_http_prefix(&self.buffer[..5]) {
@@ -4000,6 +4001,11 @@ impl PendingHttpHandshake {
             }
 
             let Some(chunk) = self.read_available()? else {
+                // Only now: this process may have been the one held up, with
+                // the request waiting all the while.
+                if now >= self.deadline {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "HTTP request handshake deadline exceeded"));
+                }
                 return Ok(HttpHandshakePoll::Pending(did_work));
             };
             if chunk.is_empty() {
@@ -7244,6 +7250,26 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 410") && response.contains("discarded"), "{response}");
     }
 
+    // flotilla-org/flotilla#6052: the limit is on what a peer does not say, not
+    // on how late this process comes to read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_that_waited_for_a_daemon_that_was_held_up_is_answered() {
+        use std::io::Write;
+        let late = Instant::now() + super::SESSION_HTTP_HANDSHAKE_DEADLINE * 2;
+        let (stream, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut handshake = super::PendingHttpHandshake::new(stream).unwrap();
+        peer.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        assert!(matches!(handshake.poll(Instant::now()), Ok(super::HttpHandshakePoll::Pending(true))));
+        peer.write_all(b"Host: cleat\r\n\r\n").unwrap();
+        assert!(matches!(handshake.poll(late), Ok(super::HttpHandshakePoll::Ready(_))));
+
+        let (stream, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut handshake = super::PendingHttpHandshake::new(stream).unwrap();
+        peer.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        assert_eq!(handshake.poll(late).err().unwrap().kind(), std::io::ErrorKind::TimedOut, "it has not said all");
+    }
+
     // Once a registered selector's provider fails, reply immediately with a
     // structured error and remove it; unrelated waits remain pending.
     #[cfg(unix)]
@@ -8940,7 +8966,7 @@ mod transfer_host;
 
 #[path = "session_older.rs"]
 mod older_processes;
-pub(crate) use older_processes::update_allowance;
+pub(crate) use older_processes::UPDATE_LIMIT;
 
 #[cfg(all(test, unix))]
 #[path = "session_packet_output_tests.rs"]
