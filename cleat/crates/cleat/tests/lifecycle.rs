@@ -3235,7 +3235,7 @@ fn attach_strict_rejects_second_driver_while_exclusive_holder_is_active() {
         .map(|_| ())
         .expect_err("second strict attach should fail");
 
-    assert!(err.contains("first (principal)"));
+    assert!(err.to_string().contains("first (principal)"));
 }
 
 #[cfg(feature = "ghostty-vt")]
@@ -3260,7 +3260,7 @@ fn lifecycle_attach_init_with_capabilities_is_accepted_with_strict_seat_policy()
         )
         .map(|_| ())
         .expect_err("second attach should fail");
-    assert!(err.contains("controller seat is held by unknown (principal)"));
+    assert!(err.to_string().contains("controller seat is held by unknown (principal)"));
 }
 
 #[test]

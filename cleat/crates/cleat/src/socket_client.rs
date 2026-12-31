@@ -30,7 +30,15 @@ pub fn attach(
     crate::session::attach_packet_stream(
         Box::new(move || connect(&socket)),
         id,
-        PacketAttachOptions { identity, role, strict, take, connect_only: true },
+        PacketAttachOptions {
+            identity,
+            role,
+            strict,
+            take,
+            connect_only: true,
+            verb: crate::session::attach_verb(role),
+            limit: crate::deadline::limit(),
+        },
     )
 }
 
