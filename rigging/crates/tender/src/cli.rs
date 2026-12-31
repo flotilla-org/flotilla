@@ -363,22 +363,23 @@ pub async fn main() -> Result<(), String> {
                         OpenInvite { invite: invite.unwrap_or_default(), name: name.unwrap_or_else(hostname), parts: parts.collect() };
                     let reply: Reply = control.post(api::OPEN_INVITE, &request).await?;
                     let Invite { name, address, fingerprint, parts, .. } = &reply.invite;
+                    let name = quoted(name);
                     if json {
                         return show(json, &reply, String::new);
                     }
-                    eprintln!("An invite from {name}, at {address}, instance {}{}", fingerprint.0, own(parts));
+                    eprintln!("The invite says it is from {name}, at {address}, instance {}{}", fingerprint.0, own(parts));
                     eprintln!("Send this reply to the person who invited you:\n");
                     println!("{}", reply.link);
-                    eprintln!("\nCheck number  {}\n", reply.check);
-                    eprintln!("{name} shows a number too when your reply is opened there. {COMPARE}");
+                    eprintln!("\nThe inviting machine shows a check number too when your reply is opened there. {COMPARE}");
+                    eprintln!("\nThe check number here is  {}\n", reply.check);
                     if !stdin().is_terminal() {
-                        eprintln!("Once you have compared them, run `tender join --check` with the number {name} shows.");
+                        eprintln!("Once you have compared them, run `tender join --check` with the number shown there.");
                         return Ok(());
                     }
                     if !ask("Is it the same number there?")? {
                         return Err(format!(
                             "nothing here trusts {name}. If the numbers differ, start again with a new invite. If you haven't compared them \
-                             yet, run `tender join --check` with the number {name} shows once you have"
+                             yet, run `tender join --check` with the number shown there once you have"
                         ));
                     }
                     reply.check
@@ -395,9 +396,9 @@ pub async fn main() -> Result<(), String> {
                 Some(check) => check,
                 None if json => return show(json, &read, String::new),
                 None => {
-                    eprintln!("A reply that says it is from {}, instance {}{}", read.name, read.fingerprint.0, own(&read.parts));
-                    eprintln!("\nCheck number  {}\n", read.check);
-                    eprintln!("That machine shows a number too. {COMPARE}");
+                    eprintln!("The reply says it is from {}, instance {}{}", quoted(&read.name), read.fingerprint.0, own(&read.parts));
+                    eprintln!("\nThat machine shows a check number too. {COMPARE}");
+                    eprintln!("\nThe check number here is  {}\n", read.check);
                     if !stdin().is_terminal() {
                         return Err("nobody to compare the check number: pass --check".into());
                     }
@@ -449,10 +450,16 @@ impl OwnParts {
     }
 }
 
-/// The callers' parts of a message, as lines after the rest of it. They may
-/// hold anything, so nothing in them reaches the terminal as it is.
+/// Which programs have a part of a message. What they say is theirs to show:
+/// here it could pass for something Tender says, such as a check number.
 fn own(parts: &Parts) -> String {
-    parts.iter().map(|(name, text)| format!("\n  for {}: {}", name.escape_debug(), text.escape_debug())).collect()
+    let names: Vec<_> = parts.keys().map(String::as_str).collect();
+    if names.is_empty() { String::new() } else { format!(", with a part for {}", names.join(", ")) }
+}
+
+/// A name as its sender's words, not Tender's.
+fn quoted(name: &str) -> String {
+    format!("“{name}”")
 }
 
 /// The same label as fleet-install's agent and Tender.app's, so that a Mac

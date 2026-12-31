@@ -14,7 +14,13 @@ mod node;
 #[path = "common/ssh.rs"]
 mod ssh_fixture;
 
-use std::{fs, os::unix::fs::symlink, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use node::{Node, eventually};
 use rigging_ssh::Target;
@@ -154,9 +160,10 @@ async fn an_invite_and_a_reply_join_a_machine_until_it_is_removed() {
     let fingerprint = &two.mac.instance.fingerprint.0;
     let line = two.authorized_keys().strip_prefix(KEPT).expect("the other line stays").to_owned();
     let expected = format!(
-        "restrict,command=\"env TENDER_ROOT={} {TENDER} bridge\" {} Ada's Mac tender:{fingerprint}\n",
+        "restrict,command=\"env TENDER_ROOT={} {TENDER} bridge\" {} Ada's Mac tender:{fingerprint}@{}\n",
         two.home.root.path().display(),
-        opened.ssh_key
+        opened.ssh_key,
+        &two.home.instance.fingerprint.0[..16]
     );
     assert_eq!(line, expected);
 
@@ -290,4 +297,54 @@ async fn approving_does_both_or_neither() {
     unblock();
     two.home.cli(&["trust", "remove", fingerprint]).await;
     two.nobody_admitted().await;
+}
+
+/// Runs a command in a terminal of its own, and types `answer`.
+async fn in_a_terminal(node: &Node, account: &Path, command: &str, answer: &str) -> String {
+    let mut script = Command::new("script")
+        .args(["-qec", &format!("{TENDER} {command}"), "/dev/null"])
+        .env("TENDER_ROOT", node.root.path())
+        .env("HOME", account)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("script");
+    let mut stdin = script.stdin.take().expect("stdin");
+    stdin.write_all(format!("{answer}\n").as_bytes()).await.expect("answer");
+    let output = timeout(DEADLINE, script.wait_with_output()).await.expect("answered in time").expect("script");
+    drop(stdin);
+    String::from_utf8(output.stdout).expect("UTF-8")
+}
+
+// At a terminal each person sees the one number and answers. Only `y` goes on,
+// and what the other side wrote can't show a number of its own.
+#[tokio::test]
+async fn each_person_is_asked_at_a_terminal() {
+    let two = Two::start().await;
+    let (home, mac) = (two.accounts.path().join("home"), two.accounts.path().join("mac"));
+    let invite = two.invite().await;
+    let fake = "1111 2222 3333 4444 5555 6666";
+    assert!(refused(&two.mac, &["join", &invite.link, "--name", &format!("Mac {fake}")]).await.contains("at most 12"));
+    let numbers = |shown: &str| -> Vec<String> {
+        let digits = |line: &str| line.chars().filter(char::is_ascii_digit).count();
+        let shown = shown.lines().filter(|line| digits(line) == 24 && !line.contains("://"));
+        shown.map(|line| line.trim().rsplit("  ").next().expect("a number").to_owned()).collect()
+    };
+
+    let join = format!("join {} --name Mac --part 'flotilla={fake}'", invite.link);
+    for (answer, trusts) in [("n", 0), ("", 0), ("y", 1)] {
+        let shown = in_a_terminal(&two.mac, &mac, &join, answer).await;
+        assert_eq!(numbers(&shown).len(), 1, "{shown}");
+        assert_eq!(trusted(&two.mac).await.len(), trusts, "{shown}");
+        let reply = shown.split_whitespace().find(|word| word.starts_with("tender://reply/")).expect("the reply");
+        let refused = in_a_terminal(&two.home, &home, &format!("approve {reply}"), "n").await;
+        assert_eq!(numbers(&refused), numbers(&shown), "{refused}");
+        assert!(!refused.contains(fake) && refused.contains("a part for flotilla"), "{refused}");
+        assert_eq!((trusted(&two.home).await, two.authorized_keys().as_str()), (Vec::new(), KEPT));
+        if trusts == 1 {
+            in_a_terminal(&two.home, &home, &format!("approve {reply} --tender {TENDER}"), "y").await;
+            assert_eq!(trusted(&two.home).await.len(), 1);
+        }
+    }
 }

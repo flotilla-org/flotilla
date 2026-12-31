@@ -99,7 +99,6 @@ closes or the system shuts down.
   | `POST /v1/trusted` | `TrustedInstance` | adds or replaces a member |
   | `POST /v1/trusted/remove` | `Untrust` | also takes out the `authorized_keys` line that approving its reply added; 404 `not_member` when there is neither; 503 `line_stays` when it is no longer trusted but the line can't be taken out |
   | `POST /v1/invites` | `MakeInvite` | the `Invite`, whose `link` is the message (see [Joining by an invite](#joining-by-an-invite)) |
-  | `POST /v1/invites/read` | `ReadInvite` | what an `Invite` says; changes nothing |
   | `POST /v1/invites/open` | `OpenInvite` | this machine's `Reply`, with its `link` and `check` number; trusts nobody |
   | `POST /v1/invites/confirm` | `ConfirmInvite` | the inviting `TrustedMember`, now trusted with its route; 409 `check_mismatch` |
   | `POST /v1/replies/read` | `ReadReply` | what a `Reply` to an invite made here says, with the `check` number; changes nothing; 404 `unknown_invite` |
@@ -404,7 +403,7 @@ its route. It keeps dialing, so it connects whichever answers first.
 `tender approve --check NUMBER` approves without asking.
 
 **What the messages hold.** Each is a link over one CBOR map in base64url, some
-300 characters long. A chat may wrap it.
+300 characters long. If a chat wrapped it, put it in quotes.
 
 | | Invite | Reply |
 |---|---|---|
@@ -440,17 +439,23 @@ If the machine stops between the two, the line alone lets its key reach a Tender
 that refuses it, and approving again finishes.
 
 **Removing.** `tender trust remove <fingerprint>` undoes both and closes what
-the machine has open. The line ends in `tender:<fingerprint>`, which is how it is
-found. Lines without that are left alone.
+the machine has open. The line ends in `tender:<fingerprint>@<start of this
+instance's own>`, which is how it is found. Lines without that are left alone.
 
 **A caller's own part.** `--part NAME=TEXT`, or `parts` in the API, carries what a
-program built on Tender needs, such as which fleet the invite is for. Tender
-shows it and covers it with the check number, but never reads it. A whole
-message is at most 8 KiB.
+program built on Tender needs, such as which fleet the invite is for: printable
+text, under a name of `a-z` and `-`. Tender covers it with the check number but
+never reads it, and only says that it is there. A program that shows it must keep
+it apart from the check number, as its sender could write another one in it. For
+the same reason a machine's name has at most 12 digits. A whole message is at most
+8 KiB.
+
+**Already trusted.** Confirming an invite gives the inviting machine the invite's
+route in place of one it had. Approving a reply keeps the route the new machine had.
 
 The daemon finds `authorized_keys` through `HOME`, and by default names this
-account and the host key in `/etc/ssh`. `state/joining.json` keeps the last 64
-messages of each kind, and `state/ssh_key` is the key a machine joins with. The
+account and the host key in `/etc/ssh`. `state/joining.json` keeps the
+messages, and `state/ssh_key` is the key a machine joins with. The
 new machine needs `ssh-keygen`. Windows can join, but not yet invite.
 
 ### Over SSH

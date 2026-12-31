@@ -4,7 +4,6 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use rigging_process::{
@@ -19,18 +18,15 @@ use super::{Inner, TrustError};
 use crate::{
     Fingerprint,
     api::{self, ApproveReply, ConfirmInvite, MakeInvite, OpenInvite, PeerRoute, PinnedSsh, TrustedInstance, TrustedMember},
-    authorized,
+    authorized::{self, Tag},
     invite::{Invite, Message, Reply, Says, same_check},
 };
 
-/// Messages kept of each kind, the newest. None is a secret, and an old one
-/// admits nobody.
-const KEPT: usize = 64;
-const KEYGEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Where `authorized_keys` is unless sshd is told otherwise.
 const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
 
-/// `state/joining.json`, as links.
+/// `state/joining.json`, as links. None is a secret, and an old one admits
+/// nobody.
 #[derive(Serialize, Deserialize, Default)]
 struct Joining {
     /// Invites this instance made, which it approves replies to.
@@ -71,12 +67,6 @@ fn read<T: Says>(link: &str) -> Result<Message<T>, JoinError> {
     Message::read(link).map_err(JoinError::Invalid)
 }
 
-fn keep<T>(kept: &mut Vec<T>, new: T) {
-    kept.push(new);
-    let over = kept.len().saturating_sub(KEPT);
-    kept.drain(..over);
-}
-
 impl Joining {
     fn load(path: &Path) -> Result<Self, JoinError> {
         match fs::read(path) {
@@ -90,11 +80,6 @@ impl Joining {
         let bytes = to_vec_pretty(self).map_err(|error| storage(error.into()))?;
         write_atomic(path, &bytes, Some(0o600), Durability::FileAndDirectory).map_err(storage)
     }
-}
-
-/// What a link says, on any machine. Changes nothing.
-pub(super) fn read_invite(link: &str) -> Result<api::Invite, JoinError> {
-    Ok(read::<Invite>(link)?.describe())
 }
 
 impl Inner {
@@ -123,7 +108,7 @@ impl Inner {
         let _joining = self.joining.lock().await;
         let mut kept = Joining::load(&self.joining_file())?;
         kept.made.retain(|link| *link != invite.link());
-        keep(&mut kept.made, invite.link());
+        kept.made.push(invite.link());
         kept.save(&self.joining_file())?;
         Ok(invite.describe())
     }
@@ -140,7 +125,7 @@ impl Inner {
         let reply =
             Message::reply(&invite, request.name, &self.identity.key_bytes(), ssh_key, request.parts).map_err(JoinError::Invalid)?;
         let mut kept = Joining::load(&self.joining_file())?;
-        keep(&mut kept.opened, Opened { invite: invite.link(), reply: reply.link() });
+        kept.opened.push(Opened { invite: invite.link(), reply: reply.link() });
         kept.save(&self.joining_file())?;
         Ok(reply.describe(&invite))
     }
@@ -153,7 +138,8 @@ impl Inner {
             Joining::load(&self.joining_file())?.opened
         };
         for Opened { invite, reply } in opened.iter().rev() {
-            let (invite, reply) = (read::<Invite>(invite)?, read::<Reply>(reply)?);
+            // One that another build of Tender kept may not read here.
+            let (Ok(invite), Ok(reply)) = (read::<Invite>(invite), read::<Reply>(reply)) else { continue };
             if !same_check(&request.check, &reply.describe(&invite).check) {
                 continue;
             }
@@ -172,8 +158,7 @@ impl Inner {
             let _joining = self.joining.lock().await;
             Joining::load(&self.joining_file())?.made
         };
-        for made in &made {
-            let invite = read::<Invite>(made)?;
+        for invite in made.iter().filter_map(|made| read::<Invite>(made).ok()) {
             if reply.answers(&invite) {
                 return Ok(reply.describe(&invite));
             }
@@ -193,20 +178,21 @@ impl Inner {
         if tender.is_relative() {
             return Err(JoinError::Invalid("the tender that sshd runs must be an absolute path".into()));
         }
-        let line = authorized::line_for(&reply.fingerprint, &reply.ssh_key, &reply.name, &authorized::command(&tender, account))
-            .map_err(JoinError::Invalid)?;
+        let tag = Tag::new(&reply.fingerprint, self.fingerprint());
+        let line = tag.line(&reply.ssh_key, &reply.name, &authorized::command(&tender, account)).map_err(JoinError::Invalid)?;
         let file = authorized_keys(account).ok_or_else(|| JoinError::Ssh("this account has no home directory (HOME)".into()))?;
 
         let mut state = self.state.lock().await;
-        let replaced = authorized::replace(&file, &reply.fingerprint, &[line])
+        let replaced = authorized::replace(&file, &tag, &[line])
             .map_err(|error| JoinError::Ssh(format!("nothing was changed: {} can't be written: {error}", file.display())))?;
         // An instance paired some other way before keeps its route.
         let route = state.trusted.iter().find(|member| member.key == reply.key).and_then(|member| member.route.clone());
         let trusted = self.trust_locked(&mut state, TrustedInstance { key: reply.key, name: reply.name, route });
         if trusted.is_err()
-            && let Err(error) = authorized::replace(&file, &reply.fingerprint, &replaced)
+            && let Err(error) = authorized::replace(&file, &tag, &replaced)
         {
-            return Err(TrustError::LineStays(file, error).into());
+            let file = file.display();
+            return Err(JoinError::Ssh(format!("it was not approved, but the line for its key stays in {file}: {error}")));
         }
         Ok(trusted?)
     }
@@ -220,7 +206,7 @@ impl Inner {
             return untrusted;
         }
         let Some(file) = self.account.as_deref().and_then(authorized_keys) else { return untrusted };
-        match authorized::replace(&file, fingerprint, &[]) {
+        match authorized::replace(&file, &Tag::new(fingerprint, self.fingerprint()), &[]) {
             Ok(lines) if lines.is_empty() => untrusted,
             Ok(_) => Ok(()),
             Err(error) => Err(TrustError::LineStays(file, error)),
@@ -240,7 +226,8 @@ impl Inner {
             let making = Builder::new().prefix("ssh-key-").tempdir_in(&self.paths.state).map_err(storage)?;
             let made = making.path().join("key");
             self.keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", utf8(&made)?]).await?;
-            fs::rename(&made, &file).map_err(storage)?;
+            let synced = fs::OpenOptions::new().write(true).open(&made).and_then(|key| key.sync_all());
+            synced.and_then(|()| fs::rename(&made, &file)).map_err(storage)?;
         }
         let public = self.keygen(&["-y", "-P", "", "-f", utf8(&file)?]).await?;
         Ok(public.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
@@ -248,7 +235,7 @@ impl Inner {
 
     async fn keygen(&self, args: &[&str]) -> Result<String, JoinError> {
         ProcessCommandRunner
-            .run_with_timeout("ssh-keygen", args, &self.paths.state, &ChannelLabel::Default, KEYGEN_TIMEOUT)
+            .run("ssh-keygen", args, &self.paths.state, &ChannelLabel::Default)
             .await
             .map_err(|error| JoinError::Ssh(format!("ssh-keygen: {}", error.trim())))
     }

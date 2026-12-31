@@ -68,26 +68,30 @@ pub(crate) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-/// The end of a line that approving a reply added, which is how removing the
-/// instance finds it. A line written by hand has none and is left alone.
-fn tag(fingerprint: &Fingerprint) -> String {
-    format!(" tender:{}", fingerprint.0)
+/// Whose a line is, which ends it: the instance it lets in, and enough of the
+/// one it lets it into to tell two Tenders of one account apart. A line written
+/// by hand has none and is left alone.
+pub struct Tag(String);
+
+impl Tag {
+    pub fn new(fingerprint: &Fingerprint, own: &Fingerprint) -> Self {
+        Self(format!(" tender:{}@{}", fingerprint.0, own.0.get(..16).unwrap_or(&own.0)))
+    }
+
+    /// [`line`], with this tag.
+    pub fn line(&self, key: &str, name: &str, command: &str) -> Result<String, String> {
+        Ok(format!("{}{}", line(key, Some(name), command)?, self.0))
+    }
 }
 
-/// [`line`], marked as this instance's.
-pub fn line_for(fingerprint: &Fingerprint, key: &str, name: &str, command: &str) -> Result<String, String> {
-    Ok(format!("{}{}", line(key, Some(name), command)?, tag(fingerprint)))
-}
-
-/// Make `lines` the instance's lines in the file, whole or not at all, and
-/// give back the ones they replace. Every other line stays as it is.
-pub fn replace(file: &Path, fingerprint: &Fingerprint, lines: &[String]) -> io::Result<Vec<String>> {
+/// Make `lines` the ones with this tag in the file, and give back those they
+/// replace. Every other line stays as it is. An error means nothing changed.
+pub fn replace(file: &Path, tag: &Tag, lines: &[String]) -> io::Result<Vec<String>> {
     // A file kept elsewhere, and linked here, is replaced there.
     let file = &fs::canonicalize(file).or_else(|error| if missing(&error) { Ok(file.to_owned()) } else { Err(error) })?;
     let before = fs::read(file).or_else(|error| if missing(&error) { Ok(Vec::new()) } else { Err(error) })?;
-    let tag = tag(fingerprint);
     // Bytes, as a comment of someone else's may be in any encoding.
-    let ours = |line: &&[u8]| line.starts_with(b"restrict,command=\"") && line.trim_ascii_end().ends_with(tag.as_bytes());
+    let ours = |line: &&[u8]| line.starts_with(b"restrict,command=\"") && line.trim_ascii_end().ends_with(tag.0.as_bytes());
     let (replaced, mut after): (Vec<&[u8]>, Vec<&[u8]>) = before.split_inclusive(|&byte| byte == b'\n').partition(ours);
     let replaced: Vec<_> = replaced.iter().map(|line| String::from_utf8_lossy(line).trim_end().to_owned()).collect();
     if replaced == lines {
@@ -109,7 +113,9 @@ pub fn replace(file: &Path, fingerprint: &Fingerprint, lines: &[String]) -> io::
     let mode = metadata(file).map_or(0o600, |metadata| metadata.permissions().mode() & 0o7777);
     #[cfg(not(unix))]
     let mode = 0o600;
-    write_atomic(file, &after.concat(), Some(mode), Durability::FileAndDirectory)?;
+    // The directory is not synced: that can fail with the file already replaced.
+    // Losing the change to a power cut leaves one half, which admits nobody.
+    write_atomic(file, &after.concat(), Some(mode), Durability::File)?;
     Ok(replaced)
 }
 
@@ -172,15 +178,16 @@ mod tests {
         let kept = directory.path().join("kept");
         let file = directory.path().join("authorized_keys");
         std::os::unix::fs::symlink(&kept, &file).expect("link");
-        let (ada, bob) = (Fingerprint("aa".into()), Fingerprint("bb".into()));
-        let line_of = |who: &Fingerprint, name| line_for(who, KEY, name, "tender bridge").expect("line");
-        let other = [b"# caf\xe9\n".as_slice(), KEY.as_bytes(), b" login tender:aa"].concat();
+        let tag = |who: &str, own: &str| Tag::new(&Fingerprint(who.into()), &Fingerprint(own.into()));
+        let (ada, bob, elsewhere) = (tag("aa", "cc"), tag("bb", "cc"), tag("aa", "dd"));
+        let line_of = |who: &Tag, name| who.line(KEY, name, "tender bridge").expect("line");
+        let other = [b"# caf\xe9\n".as_slice(), KEY.as_bytes(), b" login tender:aa@cc\n", line_of(&elsewhere, "Ada").as_bytes()].concat();
         fs::write(&kept, &other).expect("file");
         fs::set_permissions(&kept, PermissionsExt::from_mode(0o640)).expect("mode");
 
         assert_eq!(replace(&file, &bob, &[]).expect("nothing to remove"), Vec::<String>::new());
         assert_eq!(fs::read(&kept).expect("file"), other, "untouched");
-        for (who, name) in [(&ada, "Ada tender:bb"), (&bob, "Bob"), (&ada, "Ada's Mac")] {
+        for (who, name) in [(&ada, "Ada tender:bb@cc"), (&bob, "Bob"), (&ada, "Ada's Mac")] {
             replace(&file, who, &[line_of(who, name)]).expect("added");
         }
         let expected = [&other, format!("\n{}\n{}\n", line_of(&bob, "Bob"), line_of(&ada, "Ada's Mac")).as_bytes()].concat();

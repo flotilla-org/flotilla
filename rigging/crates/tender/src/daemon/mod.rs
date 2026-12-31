@@ -622,6 +622,10 @@ impl Inner {
             if let Err(error) = self.apply_trust(state) {
                 tracing::warn!(%error, "restoring the previous Trusted Group failed");
             }
+            // A save can fail with the new file already in place.
+            if let Err(error) = (TrustedFile { instances: state.trusted.clone() }.save(&self.paths.trusted_file())) {
+                tracing::warn!(%error, "saving the previous Trusted Group again failed");
+            }
         }
         applied
     }

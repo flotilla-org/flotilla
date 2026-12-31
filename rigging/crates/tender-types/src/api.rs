@@ -18,7 +18,6 @@ pub const AUDIENCE: &str = "/v1/audience";
 pub const TRUSTED: &str = "/v1/trusted";
 pub const UNTRUST: &str = "/v1/trusted/remove";
 pub const INVITES: &str = "/v1/invites";
-pub const READ_INVITE: &str = "/v1/invites/read";
 pub const OPEN_INVITE: &str = "/v1/invites/open";
 pub const CONFIRM_INVITE: &str = "/v1/invites/confirm";
 pub const READ_REPLY: &str = "/v1/replies/read";
@@ -176,9 +175,12 @@ pub struct Untrust {
     pub fingerprint: Fingerprint,
 }
 
-/// What a program built on Tender adds to an invite or a reply: text of its own
-/// under its own name. Tender carries it, and the check number covers it, but
-/// nothing here reads it.
+/// What a program built on Tender adds to an invite or a reply: printable text
+/// of its own, under a name of `a-z` and `-`. Tender carries it, and the check
+/// number covers it, but nothing here reads it.
+///
+/// Whoever sent the message wrote it. A program that shows it beside a check
+/// number must keep the two apart, or it can pass for another number.
 pub type Parts = BTreeMap<String, String>;
 
 /// `POST /v1/invites`: make an [`Invite`] to this instance.
@@ -211,12 +213,6 @@ pub struct Invite {
     pub fingerprint: Fingerprint,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: Parts,
-}
-
-/// `POST /v1/invites/read`: the [`Invite`] a link holds. Changes nothing.
-#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
-pub struct ReadInvite {
-    pub invite: String,
 }
 
 /// `POST /v1/invites/open`: make this machine's [`Reply`] to an invite, and

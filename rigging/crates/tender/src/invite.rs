@@ -77,6 +77,7 @@ impl Says for Invite {
         name(&self.name)?;
         address(&self.address)?;
         host_key(&self.host_key)?;
+        parts(&self.parts)?;
         key(&self.key).map(|_| ())
     }
 }
@@ -88,6 +89,7 @@ impl Says for Reply {
     fn validate(&self) -> Result<(), String> {
         name(&self.name)?;
         ssh_key(&self.ssh_key)?;
+        parts(&self.parts)?;
         key(&self.key)?;
         if self.invite.0.len() == 32 && self.nonce.0.len() == 16 { Ok(()) } else { Err("it is damaged".into()) }
     }
@@ -111,10 +113,12 @@ impl<T: Says> Message<T> {
             });
         };
         let encoded = rest.strip_prefix(VERSION).ok_or_else(|| format!("{} from another version of Tender", T::CALLED))?;
-        let damaged = |error: String| format!("{} that is damaged or was cut short: {error}", T::CALLED);
-        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|error| damaged(error.to_string()))?;
-        let says: T = from_slice(&bytes, &LIMITS).map_err(|error| damaged(error.to_string()))?;
-        says.validate().map_err(damaged)?;
+        // Without the decoder's own words, which quote the message, and so
+        // whatever its sender put there, to a terminal.
+        let damaged = || format!("{} that is damaged or was cut short", T::CALLED);
+        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| damaged())?;
+        let says: T = from_slice(&bytes, &LIMITS).map_err(|_| damaged())?;
+        says.validate().map_err(|error| format!("{}: {error}", damaged()))?;
         Ok(Self { says, bytes })
     }
 
@@ -184,9 +188,9 @@ pub fn check(invite: &Message<Invite>, reply: &Message<Reply>) -> String {
     digits.as_bytes().chunks(4).map(String::from_utf8_lossy).collect::<Vec<_>>().join(" ")
 }
 
-/// Whether a person's typing of a check number is `check`.
+/// Whether the digits a person gives are those of `check`.
 pub fn same_check(typed: &str, check: &str) -> bool {
-    let digits = |text: &str| text.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>();
+    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
     digits(typed) == digits(check)
 }
 
@@ -195,16 +199,36 @@ fn key(bytes: &Bytes) -> Result<PublicKey, String> {
     Ok(PublicKey::from_bytes(bytes))
 }
 
-/// A name is shown beside a decision to trust, so it can't move the cursor,
-/// hide or reorder text.
+/// Text that can't move the cursor, hide or reorder what is around it.
+fn visible(text: &str) -> bool {
+    // What `escape_debug` changes, besides these three, is what does not
+    // print. It passes letters and signs that are drawn as nothing.
+    let blank = |c: char| matches!(c, '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}');
+    text.split(['\'', '"', '\\']).all(|part| part.escape_debug().eq(part.chars())) && !text.contains(blank)
+}
+
+/// A name is shown beside a check number, so it is too short of digits to pass
+/// for one.
 fn name(name: &str) -> Result<(), String> {
-    // What `escape_debug` changes, besides these three, is what does not print.
-    let shown = |text: &str| text.split(['\'', '"', '\\']).all(|part| part.escape_debug().eq(part.chars()));
-    if (1..=64).contains(&name.chars().count()) && !name.trim().is_empty() && shown(name) {
+    let digits = name.chars().filter(|c| c.is_numeric()).count();
+    if (1..=64).contains(&name.chars().count()) && !name.trim().is_empty() && visible(name) && digits <= 12 {
         Ok(())
     } else {
-        Err("a machine's name is 1 to 64 characters, all of them visible".into())
+        Err("a machine's name is 1 to 64 characters, all of them visible and at most 12 of them digits".into())
     }
+}
+
+fn parts(parts: &Parts) -> Result<(), String> {
+    let plain = |c: char| c.is_ascii_lowercase() || c == '-';
+    for (name, text) in parts {
+        if !(1..=32).contains(&name.len()) || !name.chars().all(plain) {
+            return Err("a caller's part is named by 1 to 32 of a-z and -".into());
+        }
+        if !visible(text) {
+            return Err(format!("the part for {name} holds characters that don't print"));
+        }
+    }
+    Ok(())
 }
 
 /// The address goes to `ssh`, so it is held to what a name or an IP address,
@@ -288,9 +312,18 @@ mod tests {
         for good in ["Ada's Mac", "\"é\" 雪", "a\\b"] {
             assert_eq!(name(good), Ok(()), "{good:?}");
         }
-        for bad in ["", "  ", "a\nb", "a\u{1b}[2Jb", "a\u{202e}b", "a\u{200b}b", &"x".repeat(65)] {
+        for bad in ["", "  ", "a\nb", "a\u{1b}[2Jb", "a\u{202e}b", "a\u{200b}b", "\u{3164}", &"x".repeat(65), "Mac 6721 3392 7946 1"] {
             assert!(name(bad).is_err(), "{bad:?}");
         }
+        let part = |name: &str, text: &str| parts(&Parts::from([(name.into(), text.into())]));
+        assert_eq!(part("flotilla", "{\"fleet\":\"lab 123456789012345678901234\"}"), Ok(()));
+        for (name, text) in [("", "x"), ("a b", "x"), ("n1", "x"), ("n", "a\nb"), ("n", "\u{9b}2J"), ("n", "\u{202e}")] {
+            assert!(part(name, text).is_err(), "{name:?} {text:?}");
+        }
+        // A decoder's error would quote this field's name.
+        let hostile = to_vec(&Parts::from([("\u{1b}[2J".into(), String::new())]), &LIMITS).expect("CBOR");
+        let hostile = format!("{INVITE}{VERSION}{}", URL_SAFE_NO_PAD.encode(hostile));
+        assert_eq!(Message::<Invite>::read(&hostile), Err("an invite that is damaged or was cut short".into()));
         for good in ["f@home.example", "f@home.example:2222", "f@[::1]:22", "f@10.0.0.1"] {
             assert_eq!(address(good), Ok(()), "{good:?}");
         }
