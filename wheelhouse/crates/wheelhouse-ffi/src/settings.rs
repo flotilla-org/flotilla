@@ -1,7 +1,7 @@
 //! Settings (wheelhouse-core's settings.rs) as typed values.
 use super::*;
 use wheelhouse_core::settings::shortcuts::{Chord, Platform};
-use wheelhouse_core::settings::{is_path, part_of, Level, Old, Part, Query, Settings, Value, Want, Written, LEVELS};
+use wheelhouse_core::settings::{is_path, part_of, Level, Old, Part, Query, Settings, ThemeName, Value, Want, Written, LEVELS};
 
 /// Where a setting's value comes from, most specific first: the first level
 /// with one wins.
@@ -30,8 +30,6 @@ pub struct WheelhouseSettingQuery {
     pub name: Text,
     /// The View's kind.
     pub kind: Text,
-    /// This device's own `look`, if it has one.
-    pub look: Text,
     /// By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
     pub saved: [Text; WHEELHOUSE_SETTING_LEVELS],
     /// The levels that take part, a bit each (1 << WHEELHOUSE_SETTING_VIEW).
@@ -89,7 +87,7 @@ pub(crate) unsafe fn query_from<'a>(query: &WheelhouseSettingQuery) -> Query<'a>
         name: text(query.name),
         want: Want::Text,
         kind: text(query.kind),
-        look: text(query.look),
+        shape: None,
         levels,
         own: query.own != 0,
         declared: query.declared.as_ref().copied(),
@@ -100,7 +98,7 @@ impl WheelhouseSettingQuery {
     pub(crate) fn named(name: Text) -> Self {
         let none = Text::borrowed("");
         let saved = [none; WHEELHOUSE_SETTING_LEVELS];
-        Self { name, kind: none, look: none, saved, levels: 0, own: 0, declared: std::ptr::null() }
+        Self { name, kind: none, saved, levels: 0, own: 0, declared: std::ptr::null() }
     }
 }
 
@@ -300,10 +298,10 @@ pub struct WheelhouseOldSetting {
     pub value: Text,
 }
 
-/// A theme color an older file has: its tags, and its value as 0xrrggbbaa.
+/// A theme color someone changed: its tags, and its value as 0xrrggbbaa.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct WheelhouseOldColor {
+pub struct WheelhouseThemeColor {
     pub tags: Text,
     pub value: u32,
 }
@@ -315,7 +313,7 @@ pub unsafe extern "C" fn wheelhouse_you_import(
     h: *mut WheelhouseSettings,
     settings: *const WheelhouseOldSetting,
     setting_count: usize,
-    colors: *const WheelhouseOldColor,
+    colors: *const WheelhouseThemeColor,
     color_count: usize,
     shortcuts: *const WheelhouseShortcut,
     shortcut_count: usize,
@@ -323,9 +321,125 @@ pub unsafe extern "C" fn wheelhouse_you_import(
     let h = &mut *h;
     let pairs = slice(settings, setting_count).unwrap_or_default().iter();
     let pairs: Vec<_> = pairs.filter_map(|of| Some((of.name.borrow().ok()?, of.value.borrow().ok()?))).collect();
-    let colors = slice(colors, color_count).unwrap_or_default().iter();
-    let colors: Vec<_> = colors.filter_map(|of| Some((of.tags.borrow().ok()?, of.value))).collect();
+    let colors = theme_colors(colors, color_count);
     let shortcuts = slice(shortcuts, shortcut_count).unwrap_or_default().iter();
     let shortcuts: Vec<_> = shortcuts.filter_map(|of| Some((of.command.borrow().ok()?, chord(h, of)?))).collect();
     h.settings.import(&Old { settings: &pairs, colors: &colors, shortcuts: &shortcuts });
+}
+
+unsafe fn theme_colors<'a>(colors: *const WheelhouseThemeColor, count: usize) -> Vec<(&'a str, u32)> {
+    let colors = slice(colors, count).unwrap_or_default().iter();
+    colors.filter_map(|of| Some((of.tags.borrow().ok()?, of.value))).collect()
+}
+
+/// A theme's side, as lists and saved files name it.
+#[repr(C)]
+pub struct WheelhouseThemeName {
+    /// What a person sees, such as `Solarized (Light)`, and settings save.
+    pub label: Text,
+    /// What a workspace's mood holds, such as `solarized_light`.
+    pub code: Text,
+    /// Every device has it.
+    pub built_in: u32,
+}
+
+/// The theme at `index` of the list of them. Returns 0 past the last. Its
+/// texts live until wheelhouse_theme_files.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_name(h: *const WheelhouseSettings, index: usize, out: *mut WheelhouseThemeName) -> u32 {
+    name_out((*h).settings.themes().names().get(index), out)
+}
+
+/// The theme `name` is for: its label, or its code. Returns 0 for none.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_named(h: *const WheelhouseSettings, name: Text, out: *mut WheelhouseThemeName) -> u32 {
+    name_out(name.borrow().ok().and_then(|name| (*h).settings.themes().named(name)), out)
+}
+
+unsafe fn name_out(name: Option<&ThemeName>, out: *mut WheelhouseThemeName) -> u32 {
+    let Some(name) = name else { return 0 };
+    *out = WheelhouseThemeName { label: Text::borrowed(&name.label), code: Text::borrowed(&name.code), built_in: name.built_in as u32 };
+    1
+}
+
+/// One of the person's theme files: its name, and what it holds.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseThemeFile {
+    pub name: Text,
+    pub text: Text,
+}
+
+/// Reads the person's theme files in place of those there were. Returns what
+/// is wrong in them, a line each; empty for nothing, and where they are the
+/// same ones. It lives until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_files(h: *mut WheelhouseSettings, files: *const WheelhouseThemeFile, count: usize) -> Text {
+    let h = &mut *h;
+    let files = slice(files, count).unwrap_or_default().iter();
+    // Bytes that aren't text are read, as a mistake.
+    let files: Vec<_> = files.filter_map(|file| Some((file.name.borrow().ok()?, file.text.borrow().unwrap_or("\u{fffd}")))).collect();
+    h.report = h.settings.themes_mut().set_files(&files).unwrap_or_default();
+    Text::borrowed(&h.report)
+}
+
+/// The window is drawn in the theme `name`, whose shape settings take their
+/// defaults from. Returns what to tell the user the first time there is no
+/// such theme, or empty; it lives until the next read of a setting.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_follow(h: *mut WheelhouseSettings, name: Text) -> Text {
+    let settings = &mut (*h).settings;
+    let name = name.borrow().unwrap_or("\u{fffd}");
+    settings.themes_mut().follow(name);
+    let missing = !name.is_empty() && settings.themes().named(name).is_none();
+    Text::borrowed(missing.then(|| settings.report_no_theme(name)).flatten().unwrap_or(""))
+}
+
+/// A theme to draw from.
+#[repr(C)]
+pub struct WheelhouseTheme {
+    /// The same for the same theme and colors, until a theme file changes.
+    pub key: u64,
+    /// How floating surfaces are drawn; empty for the host's own choice.
+    pub glass: Text,
+    pub color_count: usize,
+}
+
+/// The theme `name`, with a person's own `colors` over it. Where there is
+/// none, returns 0, or with `instead` the default on the same side. Its texts,
+/// and wheelhouse_theme_drawn's, live until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme(
+    h: *mut WheelhouseSettings,
+    name: Text,
+    colors: *const WheelhouseThemeColor,
+    color_count: usize,
+    instead: u32,
+    out: *mut WheelhouseTheme,
+) -> u32 {
+    let themes = (*h).settings.themes_mut();
+    let colors = theme_colors(colors, color_count);
+    let name = name.borrow().unwrap_or("");
+    let other = (instead != 0 && themes.named(name).is_none()).then(|| themes.instead_of(name));
+    let Some(finished) = themes.finished(other.as_deref().unwrap_or(name), &colors) else { return 0 };
+    let theme = &finished.theme;
+    *out = WheelhouseTheme { key: finished.key, glass: Text::borrowed(&theme.glass), color_count: theme.colors.len() };
+    1
+}
+
+/// A color as it is drawn: linear light, and the tags of what it is for, with
+/// a space between them. Of two with as many tags in common with a thing, the
+/// first is its.
+#[repr(C)]
+pub struct WheelhouseDrawnColor {
+    pub tags: Text,
+    pub linear: [f32; 4],
+}
+
+/// A color of the theme last asked for. Returns 0 past the last.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_drawn(h: *const WheelhouseSettings, index: usize, out: *mut WheelhouseDrawnColor) -> u32 {
+    let Some(color) = (*h).settings.themes().latest().and_then(|latest| latest.theme.colors.get(index)) else { return 0 };
+    *out = WheelhouseDrawnColor { tags: Text::borrowed(&color.tags), linear: color.linear };
+    1
 }

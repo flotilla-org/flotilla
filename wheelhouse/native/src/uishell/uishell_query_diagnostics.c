@@ -165,9 +165,7 @@ uishell_setting_typing_diagnostics(void)
   uishell_list_release(&list);
   fprintf(stderr, "%s a theme applies while typed only once it names one, and a finished edit saves a listed one\n", ok ? "PASS" : "FAIL");
   // A name that isn't a theme still draws with the fallback's colours.
-  Access *access = access_open();
-  UI_Theme *unknown = rd_theme_from_name_and_colors(scratch.arena, access, str8_prefix(preset, 3), (RD_ThemeColorArray){0}, 1);
-  access_close(access);
+  UI_Theme *unknown = rd_theme_from_name_and_colors(str8_prefix(preset, 3), (RD_ThemeColorArray){0}, 1);
   B32 drawn = unknown != 0 && unknown->patterns_count > 0;
   fprintf(stderr, "%s an unknown theme name falls back\n", drawn ? "PASS" : "FAIL");
   scratch_end(scratch);

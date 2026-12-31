@@ -69,6 +69,8 @@ internal CFG_Node *uishell_list_first_cfg(String8 sources, String8 query);
 
 internal String8Array uishell_theme_names(Arena *arena);
 internal String8 uishell_theme_code_from_name(Arena *arena, String8 name);
-internal String8 uishell_theme_name_from_code(String8 code);
+internal String8 uishell_theme_name_from_code(Arena *arena, String8 code);
+internal void uishell_themes_frame(void);
+internal void uishell_theme_follow(String8 name);
 
 #endif // UISHELL_LISTS_H

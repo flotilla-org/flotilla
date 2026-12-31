@@ -2,7 +2,7 @@ use super::shortcuts::{Chord, DefaultShortcut, DEFAULTS, KEYS, SHIFT, SUPER};
 use super::*;
 
 fn query<'a>(name: &'a str, want: Want) -> Query<'a> {
-    Query { name, want, kind: "text", look: "", levels: [Some(""); LEVELS.len()], own: false, declared: None }
+    Query { name, want, kind: "text", shape: None, levels: [Some(""); LEVELS.len()], own: false, declared: None }
 }
 
 fn at<'a>(mut query: Query<'a>, level: Level, text: &'a str) -> Query<'a> {
@@ -44,16 +44,72 @@ fn a_default_is_the_first_taking_part_levels_that_has_one() {
 }
 
 #[test]
-fn the_look_is_the_default_of_what_it_shapes() {
-    let mut q = query("panel_gap", Want::Amount);
-    assert_eq!(read(q), Value::Amount(0.75));
-    q.look = "Cards";
-    assert_eq!(read(q), Value::Amount(0.75));
-    q.look = "classic";
-    assert_eq!(read(q), Value::Amount(0.0));
-    q.look = "cards";
-    assert_eq!(read(at(q, Level::Device, "0.2")), Value::Amount(0.2));
-    assert_eq!(read(query("tab_gap", Want::Amount)), Value::Amount(0.4));
+fn the_themes_shape_is_the_default_of_what_it_shapes() {
+    let mut settings = Settings::default();
+    let gap = query("panel_gap", Want::Amount);
+    let value = |settings: &mut Settings, q: Query| match settings.read(&q).unwrap().value {
+        Value::Text(text) => text.to_owned(),
+        value => value_text(&value),
+    };
+    assert_eq!(value(&mut settings, gap), "0.75");
+    assert_eq!(settings.themes_mut().set_files(&[("flush.kdl", FLUSH)]).as_deref(), Some(""));
+    settings.themes_mut().follow("Flush (Light)");
+    assert_eq!(value(&mut settings, gap), "0");
+    assert_eq!(value(&mut settings, query("panel_ground", Want::Switch)), "0");
+    assert_eq!(value(&mut settings, query("panel_border_px", Want::Amount)), "1");
+    assert_eq!(value(&mut settings, query("tab_style", Want::Text)), "body");
+    assert_eq!(value(&mut settings, at(gap, Level::Device, "0.2")), "0.2");
+    assert_eq!(value(&mut settings, query("tab_gap", Want::Amount)), "0.4");
+    // What is the theme's anyway isn't a change.
+    settings.write("panel_gap", "0", false);
+    assert_eq!(yours(&settings, "panel_gap"), None);
+    settings.themes_mut().follow("Default (Dark)");
+    assert_eq!(value(&mut settings, gap), "0.75");
+    // A theme file's changes show at once, and one that has gone is the default.
+    settings.themes_mut().follow("Flush (Dark)");
+    settings.themes_mut().set_files(&[("flush.kdl", &FLUSH.replace("gap=0", "gap=0.5"))]);
+    assert_eq!(value(&mut settings, gap), "0.5");
+    settings.themes_mut().set_files(&[]);
+    assert_eq!(value(&mut settings, gap), "0.75");
+}
+
+const FLUSH: &str =
+    "theme \"Flush\" based-on=\"Default\" {\n    shape ground=false corner=0 gap=0 border=1 rounding=0\n    tabs \"body\"\n}\n";
+
+#[test]
+fn a_finished_theme_is_kept_until_its_colors_or_a_file_change() {
+    let mut settings = Settings::default();
+    let key =
+        |settings: &mut Settings, name: &str, colors: &[(&str, u32)]| settings.themes_mut().finished(name, colors).map(|theme| theme.key);
+    let dark = key(&mut settings, "Default (Dark)", &[]);
+    assert!(dark.is_some() && dark == key(&mut settings, "Default (Dark)", &[]));
+    assert_ne!(dark, key(&mut settings, "Default (Dark)", &[("text", 0xffffffff)]));
+    assert_ne!(dark, key(&mut settings, "Solarized (Dark)", &[]));
+    settings.themes_mut().set_files(&[("flush.kdl", FLUSH)]);
+    assert_ne!(dark, key(&mut settings, "Default (Dark)", &[]));
+    assert_eq!(key(&mut settings, "Grove", &[]), None);
+    // More themes than are kept, and each still what was asked for.
+    for round in 0..3u32 {
+        for n in 0..20u32 {
+            let text = settings.themes_mut().finished("Default (Dark)", &[("text", n << 24 | 0xff)]).unwrap();
+            assert_eq!(text.theme.colors[0].linear, rigging_theme::linear(n << 24 | 0xff), "{round}");
+        }
+    }
+}
+
+#[test]
+fn a_theme_that_is_not_there_is_reported_once() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.report_no_theme("VS (Light)"), Some("There is no theme \"VS (Light)\". Using Default (Light)."));
+    assert_eq!(settings.report_no_theme("VS (Light)"), None);
+    assert!(settings.report_no_theme("Grove").is_some());
+}
+
+#[test]
+fn a_theme_files_mistakes_name_the_file_and_line() {
+    let mut settings = Settings::default();
+    let report = settings.themes_mut().set_files(&[("mine.kdl", "theme \"Mine\" {\n    tabs \"fancy\"\n}\n")]);
+    assert_eq!(report.as_deref(), Some("mine.kdl, line 2: \"fancy\" is no way to draw tabs: use one of body, line, segmented, pill.\n"));
 }
 
 #[test]
@@ -153,14 +209,10 @@ fn the_table_is_consistent() {
             }
         }
     }
-    for (_, name, text) in table::LOOKS {
-        let want = match find("user", name).unwrap().kind {
-            Kind::Switch { .. } => Want::Switch,
-            Kind::Amount { .. } => Want::Amount,
-            _ => Want::Text,
-        };
-        assert!(parse(want, text).is_some(), "{name}");
-    }
+    let shape = ThemeSet::default().shape;
+    let shaped = |setting: &&Setting| themes::default_from(&shape, setting.name, you::want_of(setting)).is_some();
+    let user = SCOPES.iter().find(|scope| scope.name == "user").unwrap();
+    assert_eq!(user.settings.iter().filter(shaped).count(), 8, "a theme shapes settings of the types it gives");
 }
 
 #[test]
@@ -306,10 +358,11 @@ fn a_device_that_differs_wins_and_is_the_one_that_changes() {
 #[test]
 fn a_theme_from_a_file_stays_on_the_device() {
     let mut settings = loaded(FILE);
-    assert_eq!(settings.write("theme", "mine.wheelhouse_theme", false), Written::Device);
-    assert_eq!(settings.write("theme", "Grove", false), Written::You);
+    settings.themes_mut().set_files(&[("flush.kdl", FLUSH)]);
+    assert_eq!(settings.write("theme", "Flush (Dark)", false), Written::Device);
+    assert_eq!(settings.write("theme", "Far Manager", false), Written::You);
     settings.import(&Old { settings: &[("theme", "mine.wheelhouse_theme")], ..Old::default() });
-    assert_eq!(yours(&settings, "theme").as_deref(), Some("Grove"));
+    assert_eq!(yours(&settings, "theme").as_deref(), Some("Far Manager"));
 }
 
 static ONE_MORE: &[DefaultShortcut] = &[
@@ -373,11 +426,11 @@ fn unknown_settings_and_comments_are_kept() {
     let mut settings = loaded(text);
     assert_eq!(settings.you().problems(), []);
     settings.write("animations", "", false);
-    settings.write("look", "classic", false);
+    settings.write("sidebar_tab_style", "body", false);
     settings.you_mut().change_shortcut("open", chord("ctrl+o"), None);
     let expected = text
         .replace("animations false // tired\n", "")
-        .replace("shortcuts {", "look \"classic\"\nshortcuts {")
+        .replace("shortcuts {", "sidebar_tab_style \"body\"\nshortcuts {")
         .replace("hold=true\n", "hold=true\n    open remove=\"main+o\"\n");
     assert_eq!(written(&mut settings), expected);
 }
@@ -453,7 +506,6 @@ fn old_settings_come_over_as_what_differs_from_the_defaults() {
         settings: &[
             ("panel_gap", "0.75"),
             ("panel_ground", "0"),
-            ("look", "classic"),
             ("animations", "1"),
             ("tab_width", "0x4"),
             ("row_padding", "wide"),
@@ -466,7 +518,7 @@ fn old_settings_come_over_as_what_differs_from_the_defaults() {
     });
     let expected = concat!(
         "// What you've changed in Wheelhouse. Anything not here has its default.\n",
-        "look \"classic\"\npanel_gap 0.75\ntab_width 4\ncrt_curvature 0.25\ntheme_color \"text\" \"#e5e5e5ff\"\n\n",
+        "panel_ground false\ntab_width 4\ncrt_curvature 0.25\ntheme_color \"text\" \"#e5e5e5ff\"\n\n",
         "shortcuts {\n    goto_line add=\"main+l\"\n}\n"
     );
     assert_eq!(written(&mut settings), expected);

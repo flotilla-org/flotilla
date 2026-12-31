@@ -2,6 +2,7 @@
 //! text of a KDL file that holds only what they changed. The host stores the
 //! text and never reads it. docs/design/settings.md, "You".
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
+use rigging_theme::Shape;
 
 use super::number::read_amount;
 use super::shortcuts::{Chord, DefaultShortcut, Platform, DEFAULTS};
@@ -205,10 +206,8 @@ impl You {
 
     /// What differs from the defaults in the old settings. A default shortcut
     /// they lack comes back: they can't say whether it was removed or is newer.
-    pub(super) fn import(&mut self, old: &Old, is_default: impl Fn(&You, &str, &str) -> bool) {
-        // The look is what other settings' defaults follow.
-        let (look, rest): (Vec<_>, Vec<_>) = old.settings.iter().partition(|(name, _)| *name == "look");
-        for (name, value) in look.into_iter().chain(rest) {
+    pub(super) fn import(&mut self, old: &Old, is_default: impl Fn(&str, &str) -> bool) {
+        for (name, value) in old.settings {
             let value = match find("user", name) {
                 Some(setting) if setting.part == Part::You => canonical(setting, value),
                 Some(_) => None,
@@ -216,7 +215,7 @@ impl You {
                 None => read_amount(value).map(|amount| amount.to_string()),
             };
             let Some(value) = value else { continue };
-            if !is_default(self, name, &value) {
+            if !is_default(name, &value) {
                 self.set(name, Some(&value));
             }
         }
@@ -468,10 +467,10 @@ pub(super) fn canonical(setting: &Setting, text: &str) -> Option<String> {
     parse(want_of(setting), text).filter(|_| !text.is_empty()).map(|value| value_text(&value))
 }
 
-/// Whether `text` is what the setting has anyway, a look's default included.
-pub(super) fn is_default(setting: &Setting, text: &str, look: &str) -> bool {
+/// Whether `text` is what the setting has anyway, in a theme of `shape`.
+pub(super) fn is_default(setting: &Setting, text: &str, shape: &Shape) -> bool {
     let want = want_of(setting);
-    let default = super::look_default(setting.name, want, look).or_else(|| own_default(want, setting).ok().flatten());
+    let default = super::themes::default_from(shape, setting.name, want).or_else(|| own_default(want, setting).ok().flatten());
     match (parse(want, text), default) {
         (Some(value), Some(default)) => value == default,
         (Some(Value::Text(text)), None) => text.is_empty(),

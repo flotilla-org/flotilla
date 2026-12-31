@@ -1636,7 +1636,7 @@ uishell_tab_edge_diagnostics(RD_WindowState *ws)
 }
 
 internal U32
-uishell_panel_diagnostics_in_look(RD_WindowState *ws)
+uishell_panel_diagnostics_in_theme(RD_WindowState *ws)
 {
   Temp scratch = scratch_begin(0, 0);
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
@@ -1922,19 +1922,31 @@ uishell_panel_diagnostics_in_look(RD_WindowState *ws)
   return failures;
 }
 
-// --panel_look: the look to check the panels in, else the user's.
-global String8 uishell_panel_look;
+// Draws this device in a theme whose panels meet, square, with a line between
+// them, as none of the built-in ones' do.
+internal void
+uishell_flush_theme_use(void)
+{
+  uishell_themes_read();
+  String8 theme = str8_lit("theme \"Flush\" based-on=\"Default\" {\n"
+                           "    shape ground=false corner=0 gap=0 border=1 rounding=0 row-padding=0 section-padding=0\n"
+                           "    tabs \"body\"\n"
+                           "}\n");
+  WheelhouseThemeFile file = {rd_setting_text(str8_lit("flush.kdl")), rd_setting_text(theme)};
+  wheelhouse_theme_files(rd_state->settings, &file, 1);
+  rd_device_setting_write(rd_user_cfg(), str8_lit("theme"), str8_lit("Flush (Dark)"));
+  uishell_theme_follow(str8_lit("Flush (Dark)"));
+}
+
+// --panel_flush: check the panels in that theme, else the user's.
+global B32 uishell_panel_flush;
 
 internal B32
 uishell_panel_diagnostics(RD_WindowState *ws)
 {
-  if(uishell_panel_look.size)
-  {
-    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    rd_device_setting_write(user, str8_lit("look"), uishell_panel_look);
-  }
+  if(uishell_panel_flush) { uishell_flush_theme_use(); }
   U32 failures = 0;
-  UIShell_RegsScope(.window = ws->cfg_id) { failures = uishell_panel_diagnostics_in_look(ws); }
+  UIShell_RegsScope(.window = ws->cfg_id) { failures = uishell_panel_diagnostics_in_theme(ws); }
   fprintf(stderr, "Panel diagnostics: %u failures\n", failures);
   return failures == 0;
 }
