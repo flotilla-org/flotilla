@@ -1,18 +1,22 @@
 # Codex UI evidence adapter: bold marker, faint placeholder, visible cursor.
 # Working and approval cues follow flotilla's agent_adapter classifier and
 # herdrdev/herdr src/detect/manifests/codex.toml (Apache-2.0); see fixtures/codex/README.md.
+# The adapter adds `codex-input` (the composer), `codex-footer` (the last row with text,
+# below the composer) and `codex-notice` (the block of rows just above the composer).
 id = "codex"
-revision = 1
+revision = 2
 min_engine = "0.1.0"
-verified = ["codex =0.160.0", "codex =0.162.1"]
+verified = ["codex =0.160.0", "codex =0.162.1", "codex =0.179.0"]
 
 [[rule]]
 select = 'codex-input:matches(/(?s)^(?P<draft>.*)$/)'
 role = "composer"
 value = "{draft}"
 
+# Scrolled back, the view shows neither the Working line nor the interrupt hint, so
+# whether a turn runs cannot be read from it: no status is given.
 [[rule]]
-select = 'screen:not(:has(row:matches(/Working \(.*esc to interrupt/))) > codex-input'
+select = 'screen:not(:has(row:matches(/Working \(.*esc to interrupt/))):not(:has(codex-footer:matches(/(^|· )esc (twice )?to interrupt/))):not(:has(row:matches(/^\s*(New activity · )?↓ Back to bottom · esc\s*$/))) > codex-input'
 role = "status"
 value = ""
 state = "idle"
@@ -23,9 +27,81 @@ role = "status"
 value = ""
 state = "working"
 
+# While a reply streams there is no Working line; the footer names the interrupt key.
 [[rule]]
-select = 'screen:not(:has(cursor)):has-text("Would you like to run the following command?")'
+select = 'screen:not(:has(row:matches(/Working \(.*esc to interrupt/))):has(codex-input) > codex-footer:matches(/(^|· )esc (twice )?to interrupt/)'
+role = "status"
+value = ""
+state = "working"
+
+[[rule]]
+select = 'row:matches(/^\s*(New activity · )?↓ Back to bottom · esc\s*$/):last-match'
+role = "scrolled-back"
+value = ""
+
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/^\s*Would you like to (run the following command|make the following edits|send input to .*)\?/)):has(codex-footer:matches(/to confirm or esc to cancel$/))'
 role = "dialog"
 value = ""
 state = "blocked"
 kind = "approval"
+
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/^\s*(Would you like to grant these permissions\?|Do you want to approve network access to )/)):has(codex-footer:matches(/to confirm or esc to cancel$/))'
+role = "dialog"
+value = ""
+state = "blocked"
+kind = "permission"
+
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/^\s*Trust this folder\?/)):has(codex-footer:matches(/^enter continue · /))'
+role = "dialog"
+value = ""
+state = "blocked"
+kind = "permission"
+
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/^\s*Codex cannot display this form from /)):has(codex-footer:matches(/to confirm or esc to cancel$/))'
+role = "dialog"
+value = ""
+state = "blocked"
+kind = "question"
+
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/^\s*Question \d+\/\d+/)):has(row:matches(/ to submit (answer|all)/))'
+role = "dialog"
+value = ""
+state = "blocked"
+kind = "question"
+
+# Hook review: the question at startup, then the browser's two levels. Codex 0.179.0
+# reports itself idle over OSC 7501 while the browser is open.
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/^\s*Hooks need review\s*$/)):has(row:matches(/Trust all and continue/))'
+role = "dialog"
+value = "hooks"
+state = "blocked"
+kind = "permission"
+
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/^\s*(Hooks|\S+ hooks)\s*$/)):has(codex-footer:matches(/(enter review · esc close|esc back)$/))'
+role = "dialog"
+value = "hooks"
+state = "blocked"
+kind = "permission"
+
+[[rule]]
+select = 'screen:not(:has(codex-input)):has(row:matches(/Sign in with ChatGPT/)):has(codex-footer:matches(/^Press enter to continue/))'
+role = "dialog"
+value = ""
+state = "blocked"
+kind = "auth"
+
+# The login ran out under a running session. Only the message just above the composer
+# counts: after signing in again, the next turn moves it up.
+[[rule]]
+select = 'codex-notice:matches(/^■ Your access token could not be refreshed/)'
+role = "login"
+value = "expired"
+state = "blocked"
+kind = "auth"

@@ -50,8 +50,10 @@ terminal's cursor shown (`CLAUDE_CODE_NATIVE_CURSOR=1`) and hidden. With it hidd
 no box has a `composer` role, empty or not, so every guarded send is refused.
 Select it explicitly with `--recognizer claude-code`.
 
-`codex` is verified against the recorded 0.160.0 and 0.162.1 harnesses;
-see its fixture README for evidence and limits.
+`codex` is verified against the recorded 0.160.0, 0.162.1 and 0.179.0 harnesses;
+see its fixture README for evidence and limits. Beside `composer`, `status` and
+`dialog` (value `hooks` for its hook review) it gives `scrolled-back`, with which
+there is no `status` as the view does not show one, and `login` with value `expired`.
 
 An existing add-on overrides the bundled file with the same id. Malformed or
 unreadable overrides, including broken symlinks, fail loading; they do not fall back to bundled rules.

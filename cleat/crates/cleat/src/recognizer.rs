@@ -931,13 +931,14 @@ mod tests {
     #[test]
     fn codex_recorded_casts() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recognizers");
-        for prefix in ["codex", "auth"] {
+        let prefixes = ["codex", "auth", "v0179-startup", "v0179-trust", "v0179-signin", "v0179-login", "v0179-prompts", "v0179-turn"];
+        for prefix in prefixes {
             assert_eq!(
                 std::fs::read(root.join(format!("fixtures/codex/{prefix}-80x24.toml"))).unwrap(),
                 std::fs::read(root.join(format!("fixtures/codex/{prefix}-120x40.toml"))).unwrap()
             );
         }
-        for name in ["codex-80x24", "codex-120x40", "auth-80x24", "auth-120x40"] {
+        for name in prefixes.iter().flat_map(|prefix| ["80x24", "120x40"].map(|size| format!("{prefix}-{size}"))) {
             let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(80, 24);
             check_fixture(
                 &root.join(format!("fixtures/codex/{name}.cast")),

@@ -224,10 +224,51 @@ marker coverage and dimensions, replays every marker through an independent
 terminal emulator to inspect text and cursor visibility, and checks raw SGR
 for placeholder intensity. The recordings are consumed by the Codex recognizer tests below.
 
+## Prompts, streaming and scrolling (flotilla#6027, Codex 0.179.0)
+
+Recorded 2026-12-31 on Linux with **`codex-cli 0.179.0`**, the version flotilla's
+`harness-codex` layer pins, each at 120×40 and 80×24, in a private Cleat daemon with
+an empty `CODEX_HOME`. The model was a stand-in Responses server on 127.0.0.1 that
+answers each prompt with a fixed reply or tool call. No account was used, and
+nothing here came from a real session.
+
+| Cast | Markers |
+| --- | --- |
+| `v0179-startup` | `hooks-startup`, `hooks-events` and `hooks-handler` (the hook review's question and its browser's two levels), `empty` |
+| `v0179-trust` | `trust` (the folder has a `.codex/config.toml`) |
+| `v0179-signin` | `sign-in` (no usable login at startup) |
+| `v0179-login` | `login-expired`: the login ran out between two turns |
+| `v0179-prompts` | `command`, `edit`, `permissions`, `question`, `questions` |
+| `v0179-turn` | `empty`, `stray-reply`, `draft`, `done`, `scrolled-back`, `scrolled-back-draft`, `streaming`, `streaming-draft`, `streaming-scrolled`, `interrupted`, `working`, `model-picker` |
+
+`permissions` needs `features.request_permissions_tool`, the questions
+`features.default_mode_request_user_input`. For `login-expired`,
+`chatgpt_base_url` and `openai_base_url` name a TLS stand-in trusted through
+`CODEX_CA_CERTIFICATE`, `auth.json` holds made-up tokens, and the stand-in begins to
+answer 401 after the first turn. The casts stop at their last marker and are
+otherwise as recorded; none holds a token, account, host or user name.
+
+What they show:
+
+- A streaming reply has no `Working (…)` line. The footer's last row ends in
+  `esc to interrupt`, in 0.179.0 after `← for agents ·`.
+- Scrolled back, the view shows neither, so its markers expect no `status`:
+  `scrolled-back` is idle and `streaming-scrolled` is not, and they look alike.
+- Codex 0.179.0 reports itself over OSC 7501, and markers with `agree_osc` compare
+  the two. It reports `idle` while the hook browser or the model picker is open, and
+  `error` for the expired login.
+
+`codex-3460` and `codex-3724` are flotilla's saved plain-text screens, unchanged; its
+[READMEs](https://github.com/flotilla-org/flotilla/tree/169ab0091d/flotilla/crates/flotilla-agent/src/fixtures)
+say which are captures, upstream snapshots and reconstructions. `upstream-0179` holds
+the text of three snapshots from Codex `rust-v0.179.0` (Apache-2.0), for prompts that
+could not be raised here: `write_stdin_approval_modal`, `network_exec_prompt` and
+`unsupported_required_form`.
+
 ## Executable recognizer contract (#352)
 
 The adjacent TOML files now use `recognizer::check_fixture`'s `[[marker]]`
-schema. Every marker in all four casts is required. Both sizes share identical
+schema. Every marker in every cast is required. Both sizes share identical
 contracts (the corpus test checks equality). Idle markers include an idle
 `status`; working markers include a working `status`; approval markers include
 only `dialog[kind=approval][state=blocked]`. Completed markers also require the
