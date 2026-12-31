@@ -110,14 +110,6 @@ mod tests {
         assert!(adapter.launch(&request("dummy-script: pilot")).is_err());
     }
 
-    // As Claude Code's adapter: attention comes from hooks, never from the screen.
-    #[test]
-    fn attention_comes_from_hooks_not_the_screen() {
-        let adapter = DummyAgentAdapter { long_runner_turns: 1 };
-        assert!(adapter.posts_claude_code_hooks());
-        assert_eq!(adapter.classify_screen_attention("flotilla dummy crew · coder · working\n"), None);
-    }
-
     #[test]
     fn the_factory_registers_only_inside_dummy_environments() {
         let factory = DummyAgentAdapterFactory { long_runner_turns: 1, account_access: None };

@@ -322,6 +322,12 @@ mod real_launch_environment_contract {
     async fn new_launch_named_session_goes_through_real_cleat() {
         launch_named_session_contract().await;
     }
+
+    #[tokio::test]
+    #[ignore = "//flotilla:cleat-launch-contracts runs it"]
+    async fn new_cleats_sessions_are_followed_through_its_daemons_end() {
+        followed_session_contract().await;
+    }
 }
 
 // An engine launch's session name carries `#`. Through the real cleat, the pool launches, finds,
@@ -356,6 +362,72 @@ async fn launch_named_session_contract() {
     pool.capture_screen(NAME).await.expect("capture");
     pool.kill_session(NAME).await.expect("kill");
     assert!(matches!(pool.session_liveness(NAME).await.expect("liveness"), TerminalSessionLiveness::Absent));
+    let pids = harness.daemon_pids.lock().expect("daemon PIDs").clone();
+    drop(harness);
+    assert_daemons_stopped(&pids).await;
+}
+
+// Behaviour (#6027): what a program in a session of a real daemon does is told as it does it, and its
+// end; a daemon that is killed takes what was seen with it, and the next is followed without asking.
+async fn followed_session_contract() {
+    use crate::feed::{AgentSight, PoolSight, SessionFeed};
+
+    async fn shows(feed: &mut SessionFeed, what: &str, wanted: impl Fn(&PoolSight) -> bool) {
+        let told = tokio::time::timeout(std::time::Duration::from_secs(30), feed.wait_for(wanted)).await.is_ok();
+        assert!(told, "{what}: {:?}", *feed.borrow());
+    }
+    fn only<'a>(session: &'a str, agent: AgentSight) -> impl Fn(&PoolSight) -> bool + 'a {
+        move |sight| matches!(sight, PoolSight::Seen(seen) if seen.iter().map(|(id, sight)| (id.as_str(), sight.agent)).eq([(session, agent)]))
+    }
+
+    let harness = Harness::new(Scenario::HostBaseline, true).await;
+    let root = harness.root.path();
+    let bag = EnvironmentBag::new()
+        .with(EnvironmentAssertion::env_var("CLEAT_RUNTIME_DIR", root.display().to_string()))
+        .with(EnvironmentAssertion::env_var("CLEAT_DAEMON", "contract"));
+    let pool = CleatTerminalPool::new(harness.runner.clone(), &harness.binary, &bag);
+    let declared = [("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/sh")].map(|(name, value)| (name.to_owned(), value.to_owned())).to_vec();
+    // It works until told to ask, and asks until told to end.
+    let program = |session: &str| {
+        let until = |file: &str| format!("while ! test -e {}/{session}-{file}; do sleep 0.05; done", root.display());
+        let says = |state: &str| format!("printf '\\033]7501;state={state}:app=contract\\033\\\\'");
+        [says("working"), until("ask"), says("blocked"), until("end"), "exit 3".into()].join("; ")
+    };
+    let launch = async |session: &str| {
+        pool.ensure_declared_session(session, &program(session), &ExecutionEnvironmentPath::new("/"), &declared, &[], None)
+            .await
+            .expect("launch");
+    };
+    let tell = |session: &str, what: &str| std::fs::write(root.join(format!("{session}-{what}")), "").expect("tell the program");
+    let daemon_pid = || {
+        let pid =
+            std::fs::read_to_string(root.join("contract/daemon.pid")).expect("the daemon's PID").trim().parse::<i32>().expect("a PID");
+        harness.daemon_pids.lock().expect("daemon PIDs").push(pid);
+        pid
+    };
+
+    launch("first").await;
+    let first = daemon_pid();
+    let socket = root.join("contract/socket");
+    let find: crate::feed::FindSocket = Arc::new(move || {
+        let socket = socket.clone();
+        Box::pin(async move { Ok(socket) })
+    });
+    let mut feed = pool.follow(find).await.expect("a feed");
+    shows(&mut feed, "at work", only("first", AgentSight::Working)).await;
+    tell("first", "ask");
+    shows(&mut feed, "a prompt", only("first", AgentSight::NeedsInput)).await;
+
+    // SAFETY: the PID is of the private daemon started above, which nothing else reaps or replaces.
+    assert_eq!(unsafe { libc::kill(first, libc::SIGKILL) }, 0);
+    shows(&mut feed, "the daemon killed", |sight| matches!(sight, PoolSight::Unseen(_))).await;
+    launch("second").await;
+    assert_ne!(daemon_pid(), first);
+    shows(&mut feed, "the next daemon", only("second", AgentSight::Working)).await;
+    tell("second", "end");
+    tell("second", "ask");
+    shows(&mut feed, "the program's end", |sight| matches!(sight, PoolSight::Seen(seen) if seen.is_empty())).await;
+
     let pids = harness.daemon_pids.lock().expect("daemon PIDs").clone();
     drop(harness);
     assert_daemons_stopped(&pids).await;
