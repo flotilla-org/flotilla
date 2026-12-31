@@ -67,6 +67,7 @@ PLATFORMS = {
             # Objective-C, sockets, file watching and Core Text's shaping.
             "wheelhouse-accesskit", "wheelhouse-arrangement-oracle", "wheelhouse-glyph-cache",
             "wheelhouse-git-watcher", "wheelhouse-ingress",
+            "wheelhouse-window",
             ("//wheelhouse:wheelhouse-ffi-unittest", []),
             ("//wheelhouse:wheelhouse-ffi-test-agent_publication", []),
             ("//wheelhouse:wheelhouse-tables-unittest", []),

@@ -127,6 +127,15 @@ def native_checks(build):
         }),
     )
 
+    # The same over rigging-window's window manager, until it is the Mac's only one.
+    _run(
+        "ui-diagnostics-rigging",
+        ["{python}", "ci/run-ui-diagnostics.py", "--os", "macos", "--binary", APP],
+        MACOS,
+        srcs = ui_srcs,
+        env = {"WHEELHOUSE_CLEAT_BIN": "$(location //cleat:cleat-bin-cleat)", "WHEELHOUSE_WINDOW_MANAGER": "rigging"},
+    )
+
     # --- the core's C ABI from Python (ctypes), and the app over ingress --------
     _run(
         "native-sidebar",
@@ -352,7 +361,7 @@ def native_checks(build):
         oses = MACOS,
     )
 
-    # The window manager's key, text input, scroll and touch event translation; they need a
+    # Both window managers' key, text input, scroll and touch event translation; they need a
     # graphical login, which GitHub's macOS runners have.
     for name, source in [("mac-key-events", "key_events"), ("mac-text-input", "text_input"), ("mac-scroll-events", "scroll_events"), ("mac-touch-events", "touch_events")]:
         _harness(
@@ -361,7 +370,9 @@ def native_checks(build):
             srcs = ["native/src/mac/window_manager/tests/%s.c" % source],
             compiler_flags = build.c_flags + ["-O0"],
             oses = MACOS,
+            deps = [":rust-c", ":system-libs"],
         )
+        _run(name + "-rigging", ["$(location :%s-harness)" % name], MACOS, env = {"WHEELHOUSE_WINDOW_MANAGER": "rigging"})
 
     # Wheelhouse.app packaged with Tender.app and signed ad hoc, then opened
     # as a Mac without a checkout opens it.
@@ -397,9 +408,9 @@ def native_checks(build):
         srcs = ["tools/test-windows-terminal-input.py"],
     )
 
-def _harness(build, name, srcs, compiler_flags, oses, deps = []):
-    """A C harness built from native/src's tree, and a test that runs it in
-    the project directory."""
+def _harness(build, name, srcs, compiler_flags, oses, deps = [], cmd = None, test_srcs = []):
+    """A C harness built from native/src's tree, and a test that runs it, or
+    `cmd`, in the project directory."""
     native.cxx_binary(
         name = name + "-harness",
         srcs = srcs,
@@ -416,4 +427,4 @@ def _harness(build, name, srcs, compiler_flags, oses, deps = []):
         deps = deps,
         **_on(oses)
     )
-    _run(name, ["$(location :%s-harness)" % name], oses, srcs = srcs)
+    _run(name, cmd or ["$(location :%s-harness)" % name], oses, srcs = srcs + test_srcs)

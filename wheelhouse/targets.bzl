@@ -368,6 +368,7 @@ def targets():
                 "accesskit.h": "crates/wheelhouse-accesskit/include/accesskit.h",
                 "ingress.h": "crates/wheelhouse-ingress/include/ingress.h",
                 "wheelhouse.h": "crates/wheelhouse-ffi/include/wheelhouse.h",
+                "window.h": "crates/wheelhouse-window/include/window.h",
             },
             header_namespace = "",
             exported_deps = [
@@ -379,7 +380,7 @@ def targets():
                 "//cleat:cleat-c",
                 "//jackstay:jackstay-c",
                 "//binnacle:binnacle-c",
-            ],
+            ] + select({"DEFAULT": [], "prelude//os:macos": [":wheelhouse-window"]}),
             target_compatible_with = [] if ffi == ":wheelhouse-ffi" else ["prelude//os:macos"],
         )
 

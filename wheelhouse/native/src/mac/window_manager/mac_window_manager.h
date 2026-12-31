@@ -282,7 +282,6 @@ internal Vec2F32 mac_wm_client_pos_from_event(MAC_WM_Window *window, NSEvent *ev
 // coordinates); where it doesn't, it ignores mouse events.
 internal B32 mac_wm_popup_takes_pointer_at(MAC_WM_Window *popup, NSPoint screen_point);
 internal void mac_wm_popup_follow_pointer(MAC_WM_Window *popup, NSPoint screen_point);
-internal NSString *mac_wm_ns_string_from_string8(Arena *arena, String8 string);
 internal WM_Modifiers mac_wm_modifiers_from_ns_flags(NSEventModifierFlags flags);
 internal WM_Key mac_wm_key_from_key_code(unsigned short key_code, B32 *right_sided_out);
 internal B32 mac_wm_event_type_should_send_to_nsapp_after_translation(NSEventType type);

@@ -64,7 +64,7 @@ entry_point(CmdLine *cmdline)
   @autoreleasepool
   {
     WM_Window window = wm_window_open(r2f32p(0, 0, 320, 200), 0, str8_lit("Key event tests"));
-    NSWindow *ns_window = mac_wm_window_from_handle(window)->ns_window;
+    NSWindow *ns_window = mac_wm_test_ns_window(window);
     struct
     {
       char *name;
@@ -152,7 +152,7 @@ entry_point(CmdLine *cmdline)
       }
       good &= presses == 1 && releases == 1;
       good &= texts == (cases[idx].expected_character != 0);
-      good &= !mac_wm_state->key_is_down[cases[idx].key];
+      good &= !wm_key_is_down(cases[idx].key);
       fprintf(stderr, "%s: %s (press=%llu release=%llu text=%llu)\n",
               good ? "PASS" : "FAIL", cases[idx].name, presses, releases, texts);
       failures += !good;
@@ -186,14 +186,14 @@ entry_point(CmdLine *cmdline)
     for(U64 target = 0; target < 2; target++)
     {
       WM_Window target_window = target ? second : window;
-      MAC_WM_Window *target_mac_window = mac_wm_window_from_handle(target_window);
-      [target_mac_window->ns_window makeKeyAndOrderFront:0];
-      mac_wm_set_focused_window(target_mac_window);
+      NSWindow *target_ns_window = mac_wm_test_ns_window(target_window);
+      [target_ns_window makeKeyAndOrderFront:0];
+      mac_wm_test_focus(target_window);
       Temp scratch = scratch_begin(0, 0);
       wm_get_events(scratch.arena, 0);
       NSEvent *key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
                                modifierFlags:NSEventModifierFlagCommand|NSEventModifierFlagShift
-                                   timestamp:0 windowNumber:[target_mac_window->ns_window windowNumber]
+                                   timestamp:0 windowNumber:[target_ns_window windowNumber]
                                      context:0 characters:@"p" charactersIgnoringModifiers:@"P"
                                    isARepeat:NO keyCode:35];
       // Closed menu: physical press only, no native command or shortcut text.
@@ -211,12 +211,12 @@ entry_point(CmdLine *cmdline)
       // that NSApplication has already dequeued for the closed-menu gesture.
       key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
                        modifierFlags:NSEventModifierFlagCommand|NSEventModifierFlagShift
-                           timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target_mac_window->ns_window windowNumber]
+                           timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target_ns_window windowNumber]
                              context:0 characters:@"p" charactersIgnoringModifiers:@"P"
                            isARepeat:NO keyCode:35];
       // Tracking: AppKit matches the equivalent, producing exactly one command.
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
-      [mac_wm_state->menu_target menuWillOpen:native_menu];
+      mac_wm_test_menu_will_open(native_menu);
       WM_EventList tracked = {0};
       if(target == 0)
       {
@@ -253,7 +253,7 @@ entry_point(CmdLine *cmdline)
       MacMenuCheck(opens == 1 && commands == 1 && presses == 0 && texts == 0);
       // Clicking the same entry reaches the same target/command.
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
-      [mac_wm_state->menu_target menuWillOpen:native_menu];
+      mac_wm_test_menu_will_open(native_menu);
       [native_menu performActionForItemAtIndex:0];
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidEndTrackingNotification object:[NSApp mainMenu]];
       tracked = wm_get_events(scratch.arena, 0);
@@ -274,9 +274,8 @@ entry_point(CmdLine *cmdline)
     items[0].shortcut_key = WM_Key_L;
     items[0].shortcut_modifiers = WM_Modifier_Ctrl;
     wm_set_main_menu(menus);
-    MacMenuCheck([NSApp mainMenu] == installed && mac_wm_state->pending_main_menu != 0);
+    MacMenuCheck([NSApp mainMenu] == installed);
     [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidEndTrackingNotification object:installed];
-    MacMenuCheck(!mac_wm_state->menu_tracking && mac_wm_state->pending_main_menu == 0);
     palette = [[[[NSApp mainMenu] itemAtIndex:1] submenu] itemAtIndex:0];
     MacMenuCheck([[palette keyEquivalent] isEqualToString:@"l"] && [palette keyEquivalentModifierMask] == NSEventModifierFlagControl);
     // Deactivation must restore ownership even without a close/end callback.
@@ -285,7 +284,6 @@ entry_point(CmdLine *cmdline)
     items[0].shortcut_modifiers = 0;
     wm_set_main_menu(menus);
     [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationDidResignActiveNotification object:NSApp];
-    MacMenuCheck(!mac_wm_state->menu_tracking && mac_wm_state->pending_main_menu == 0);
     palette = [[[[NSApp mainMenu] itemAtIndex:1] submenu] itemAtIndex:0];
     MacMenuCheck([[palette keyEquivalent] length] == 0);
     wm_set_preferred_native_menu_bar(0);

@@ -5,9 +5,10 @@
 #ifndef WINDOW_MANAGER_INC_H
 #define WINDOW_MANAGER_INC_H
 
-// Linux builds X11 and Wayland in and chooses one per run (ADR 0015); every
-// other build has one window manager and calls it directly.
-#if OS_LINUX && !WM_STUB
+// Linux builds X11 and Wayland in, and macOS its own layer and rigging-window's,
+// and each run chooses one (ADR 0015); every other build has one window
+// manager and calls it directly.
+#if (OS_LINUX || OS_MAC) && !WM_STUB
 # define WM_BACKEND_MULTI 1
 #else
 # define WM_BACKEND_MULTI 0
@@ -26,6 +27,8 @@
 # include "linux/window_manager/wayland/linux_wayland_window_manager.h"
 #elif OS_MAC
 # include "mac/window_manager/mac_window_manager.h"
+# include "mac/window_manager/mac_wm_shared.h"
+# include "mac/window_manager/rigging_window_manager.h"
 # include "mac/window_manager/mac_wm_test.h"
 #else
 # error Window manager layer not implemented for this operating system.

@@ -698,14 +698,6 @@ mac_wm_client_pos_from_event(MAC_WM_Window *window, NSEvent *event)
   return mac_wm_client_pos_from_ns_point(window, point);
 }
 
-internal NSString *
-mac_wm_ns_string_from_string8(Arena *arena, String8 string)
-{
-  String8 copy = push_str8_copy(arena, string);
-  NSString *result = [[NSString alloc] initWithBytes:copy.str length:copy.size encoding:NSUTF8StringEncoding];
-  return result;
-}
-
 internal WM_Modifiers
 mac_wm_modifiers_from_ns_flags(NSEventModifierFlags flags)
 {
@@ -1347,6 +1339,10 @@ internal void
 wm_window_presented(WM_Window handle)
 {
 }
+
+// The Metal renderer's display links say when a frame may come.
+internal B32 wm_window_frame_ready(WM_Window handle) { return 1; }
+internal B32 wm_window_frame_pending(WM_Window handle) { return 0; }
 
 // Masks the popup's blur view to its blurred shape, in the popup's own
 // coordinates (AppKit's run up from the bottom).
@@ -2320,90 +2316,34 @@ wm_set_cursor(WM_Cursor cursor)
 internal void
 wm_graphical_message(B32 error, String8 title, String8 message)
 {
-  Temp scratch = scratch_begin(0, 0);
-  NSAlert *alert = [NSAlert new];
-  [alert setMessageText:mac_wm_ns_string_from_string8(scratch.arena, title)];
-  [alert setInformativeText:mac_wm_ns_string_from_string8(scratch.arena, message)];
-  [alert runModal];
+  mac_graphical_message(title, message);
   mac_wm_read_facts();
-  scratch_end(scratch);
 }
 
-// A sheet, so its window takes no input until it is answered. A window holds
-// one at a time; without a window there is nothing to hang it from.
 internal NSWindow *
-mac_wm_sheet_parent(WM_Window handle)
+mac_wm_ns_window(WM_Window handle)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  NSWindow *result = window != 0 ? window->ns_window : 0;
-  return [result attachedSheet] == 0 ? result : 0;
+  return window != 0 ? window->ns_window : 0;
 }
 
 internal U64
 wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
 {
-  NSWindow *parent = mac_wm_sheet_parent(window);
-  if(parent == 0) { return 0; }
-  U64 id = wm_request_begin();
-  Temp scratch = scratch_begin(0, 0);
-  NSAlert *alert = [[NSAlert new] autorelease];
-  [alert setMessageText:mac_wm_ns_string_from_string8(scratch.arena, title)];
-  [alert setInformativeText:mac_wm_ns_string_from_string8(scratch.arena, message)];
-  [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response)
-  { wm_request_end(id, 1, str8_zero()); }];
-  scratch_end(scratch);
-  return id;
+  return mac_request_message(mac_wm_ns_window(window), title, message);
 }
 
 internal U64
 wm_request_file(WM_Window window, String8 initial_path)
 {
-  NSWindow *parent = mac_wm_sheet_parent(window);
-  if(parent == 0) { return 0; }
-  U64 id = wm_request_begin();
-  Temp scratch = scratch_begin(0, 0);
-  NSOpenPanel *panel = [NSOpenPanel openPanel];
-  [panel setCanChooseFiles:YES];
-  [panel setCanChooseDirectories:NO];
-  [panel setAllowsMultipleSelection:NO];
-  if(initial_path.size != 0)
-  {
-    NSString *ns_path = mac_wm_ns_string_from_string8(scratch.arena, initial_path);
-    [panel setDirectoryURL:[NSURL fileURLWithPath:ns_path]];
-  }
-  [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response)
-  {
-    char const *utf8 = response == NSModalResponseOK ? [[[panel URL] path] UTF8String] : 0;
-    wm_request_end(id, utf8 != 0, utf8 != 0 ? str8_cstring((char *)utf8) : str8_zero());
-  }];
-  scratch_end(scratch);
-  return id;
+  return mac_request_file(mac_wm_ns_window(window), initial_path);
 }
 
 ////////////////////////////////
 //~ @os_hooks Shell Operations
 
-internal B32
-wm_show_in_filesystem_ui(String8 path)
-{
-  Temp scratch = scratch_begin(0, 0);
-  NSString *ns_path = mac_wm_ns_string_from_string8(scratch.arena, path);
-  NSURL *url = [NSURL fileURLWithPath:ns_path];
-  [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
-  scratch_end(scratch);
-  return 1;
-}
-
-internal B32
-wm_open_in_browser(String8 url)
-{
-  Temp scratch = scratch_begin(0, 0);
-  NSString *ns_url = mac_wm_ns_string_from_string8(scratch.arena, url);
-  NSURL *destination = [NSURL URLWithString:ns_url];
-  if(destination != 0) { [[NSWorkspace sharedWorkspace] openURL:destination]; }
-  scratch_end(scratch);
-  return 1;
-}
+internal B32 wm_show_in_filesystem_ui(String8 path) { return mac_show_in_filesystem_ui(path); }
+internal B32 wm_open_in_browser(String8 url) { return mac_open_in_browser(url); }
 
 internal B32
 wm_quit_finished(void)

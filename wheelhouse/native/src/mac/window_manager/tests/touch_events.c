@@ -42,7 +42,7 @@ global U32 failures;
 }
 @end
 
-global MAC_WM_Window *test_window;
+global NSWindow *test_window;
 
 // Client coordinates, from the top.
 internal TestTouch *
@@ -50,13 +50,27 @@ finger(NSString *name, NSTouchPhase phase, F32 x, F32 y)
 {
   TestTouch *touch = [[[TestTouch alloc] init] autorelease];
   touch->test_phase = phase;
-  touch->test_point = NSMakePoint(x, [[test_window->ns_window contentView] bounds].size.height - y);
+  touch->test_point = NSMakePoint(x, [[test_window contentView] bounds].size.height - y);
   touch->name = name;
   return touch;
 }
 
 internal WM_EventList
-sent(Arena *arena, MAC_WM_TouchRecognizer *recognizer, NSTouchPhase phase, NSArray *touches)
+told(Arena *arena)
+{
+  WM_EventList all = wm_get_events(arena, 0), result = {0};
+  for(WM_Event *e = all.first; e != 0; e = e->next)
+  {
+    if(e->kind != WM_EventKind_Touch) { continue; }
+    WM_Event *copy = wm_event_list_push_new(arena, &result, e->kind);
+    copy->window = e->window; copy->pos = e->pos; copy->touch_phase = e->touch_phase;
+    copy->finger = e->finger; copy->timestamp_us = e->timestamp_us;
+  }
+  return result;
+}
+
+internal WM_EventList
+sent(Arena *arena, NSGestureRecognizer *recognizer, NSTouchPhase phase, NSArray *touches)
 {
   TestEvent *event = [[[TestEvent alloc] init] autorelease];
   event->test_touches = [NSSet setWithArray:touches];
@@ -68,15 +82,7 @@ sent(Arena *arena, MAC_WM_TouchRecognizer *recognizer, NSTouchPhase phase, NSArr
     case NSTouchPhaseEnded:     { [recognizer touchesEndedWithEvent:event]; }break;
     case NSTouchPhaseCancelled: { [recognizer touchesCancelledWithEvent:event]; }break;
   }
-  WM_EventList all = wm_get_events(arena, 0), result = {0};
-  for(WM_Event *e = all.first; e != 0; e = e->next)
-  {
-    if(e->kind != WM_EventKind_Touch) { continue; }
-    WM_Event *copy = wm_event_list_push_new(arena, &result, e->kind);
-    copy->window = e->window; copy->pos = e->pos; copy->touch_phase = e->touch_phase;
-    copy->finger = e->finger; copy->timestamp_us = e->timestamp_us;
-  }
-  return result;
+  return told(arena);
 }
 
 internal B32
@@ -93,11 +99,10 @@ entry_point(CmdLine *cmdline)
   @autoreleasepool
   {
     WM_Window handle = wm_window_open(r2f32p(100, 100, 700, 500), WM_WindowFlag_CustomBorder, str8_lit("touch"));
-    test_window = mac_wm_window_from_handle(handle);
-    NSWindow *ns_window = test_window->ns_window;
-    MAC_WM_TouchRecognizer *recognizer = 0;
+    NSWindow *ns_window = test_window = mac_wm_test_ns_window(handle);
+    NSGestureRecognizer<NSGestureRecognizerDelegate> *recognizer = 0;
     for(NSGestureRecognizer *r in [[[ns_window contentView] superview] gestureRecognizers])
-    { if([r isKindOfClass:[MAC_WM_TouchRecognizer class]]) { recognizer = (MAC_WM_TouchRecognizer *)r; } }
+    { if([r delegate] == (id)r) { recognizer = (NSGestureRecognizer<NSGestureRecognizerDelegate> *)r; } }
     Check(recognizer != 0 && [recognizer allowedTouchTypes] == NSTouchTypeMaskDirect, "a window takes direct touches");
     Check(recognizer != 0 && ![recognizer gestureRecognizer:recognizer shouldAttemptToRecognizeWithEvent:0], "and leaves the mouse and trackpad alone");
     if(recognizer != 0)
@@ -122,7 +127,7 @@ entry_point(CmdLine *cmdline)
       e = sent(arena, recognizer, NSTouchPhaseCancelled, @[finger(@"b", NSTouchPhaseCancelled, 310, 260)]);
       Check(e.count == 1 && e.first->touch_phase == WM_TouchPhase_Cancel, "a cancelled touch says so");
       [recognizer reset];
-      Check(wm_get_events(arena, 0).count == 0, "nothing is left to tell after the last");
+      Check(told(arena).count == 0, "nothing is left to tell after the last");
 
       //- AppKit ends it with a finger down
       sent(arena, recognizer, NSTouchPhaseBegan, @[finger(@"c", NSTouchPhaseBegan, 200, 150)]);
@@ -136,6 +141,8 @@ entry_point(CmdLine *cmdline)
       wm_window_clear_custom_border_data(handle);
       wm_window_push_custom_title_bar(handle, 30);
       wm_window_push_custom_title_bar_client_area(handle, r2f32p(300, 0, 400, 30));
+      // A frame's title bar counts from the next events on.
+      wm_get_events(arena, 0);
       NSPoint before = [ns_window frame].origin;
       e = sent(arena, recognizer, NSTouchPhaseBegan, @[finger(@"d", NSTouchPhaseBegan, 200, 10)]);
       U64 told = e.count;

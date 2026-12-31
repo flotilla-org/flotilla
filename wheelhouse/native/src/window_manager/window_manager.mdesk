@@ -155,7 +155,7 @@ WM_KeyTable:
 
 // The functions each window-manager backend implements. A build with one
 // backend calls its functions directly. With several (Linux: X11 and
-// Wayland), each backend's functions are renamed to wm_<backend>_<name> as
+// Wayland; macOS: its own and rigging-window's), each backend's functions are renamed to wm_<backend>_<name> as
 // it is compiled, and wm_<name> calls the one wm_init chose (ADR 0015).
 // wm_init itself is not listed: it chooses the backend.
 @table(name, ret, params, args)

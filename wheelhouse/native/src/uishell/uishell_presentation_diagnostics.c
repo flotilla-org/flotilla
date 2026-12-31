@@ -61,14 +61,14 @@ uishell_live_resize_diagnostics(void)
     mac_wm_test_set_content_size(ws->os,700+step%180,500+step%100);
   }];
   [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
-  [(MAC_WM_WindowDelegate *)window.delegate windowWillStartLiveResize:0];
+  [window.delegate windowWillStartLiveResize:[NSNotification notificationWithName:NSWindowWillStartLiveResizeNotification object:window]];
   // Long enough for many geometry changes, and for the display to offer frames.
   U64 begin=now_time_us();
   while(now_time_us()-begin<750000 || (r_mtl_state->presentation_log_serial-first<3 && now_time_us()-begin<UISHELL_DISPLAY_WAIT_US))
     [[NSRunLoop mainRunLoop] runMode:NSEventTrackingRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
   U64 during=r_mtl_state->presentation_log_serial-first;
   [timer invalidate];
-  [(MAC_WM_WindowDelegate *)window.delegate macLiveResizeStopDisplayLink];
+  [window.delegate windowDidEndLiveResize:[NSNotification notificationWithName:NSWindowDidEndLiveResizeNotification object:window]];
   [window setContentSize:original];
   fprintf(stderr,"live resize: %llu submissions during %u geometry changes: %s\n",during,step,during>=3?"passed":"FAILED");
   return during>=3;
