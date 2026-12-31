@@ -108,8 +108,7 @@ impl CommandRewrite for CloneCredentialRunner {
     // A clone runs its Git for output or with input. The other ways of running
     // a command stay refused, so none of them reaches Git with the delivered
     // credentials until a clone needs it to.
-    const REFUSED: &'static [RefusableCall] =
-        &[RefusableCall::SpawnLongLived, RefusableCall::StreamLines, RefusableCall::RunToFile, RefusableCall::RunFromFile];
+    const REFUSED: &'static [RefusableCall] = &[RefusableCall::StreamLines, RefusableCall::RunToFile, RefusableCall::RunFromFile];
 
     fn inner(&self) -> &dyn CommandRunner {
         &*self.inner

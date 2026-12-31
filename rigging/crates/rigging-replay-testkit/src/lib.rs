@@ -832,19 +832,6 @@ impl<E: ExtraChannel> CommandRunner for RecordingRunner<E> {
         result
     }
 
-    async fn spawn_long_lived(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-    ) -> Result<Box<dyn rigging_process::CommandProcess>, String> {
-        // Lifecycle recording needs distinct spawn/kill/wait interactions.
-        // Until that fixture shape is introduced, preserve the shared runner
-        // boundary by delegating rather than bypassing the wrapped runner.
-        self.inner.spawn_long_lived(cmd, args, cwd, label).await
-    }
-
     async fn stream_lines(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
         let request = ChannelRequest::Command { cmd, args };
         let default = DefaultLabeler.label_for(&request);

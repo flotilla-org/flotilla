@@ -4,6 +4,8 @@ mod common;
 
 #[cfg(unix)]
 use std::future::pending;
+use std::io::{ErrorKind, Read};
+use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -163,7 +165,7 @@ fn a_listed_feeder_is_read_once_it_has_declared() {
 
 // A feeder slow to start is listed starting with no thread; asked to wait,
 // the reply lists the thread it declared, which then takes a run at once.
-// One that exits first is listed exited.
+// One that exits first is listed exited, with what it said last.
 #[test]
 fn a_feeder_added_until_declared_is_answered_once_its_thread_is() {
     let served = Served::start(&[], &[]);
@@ -179,10 +181,12 @@ fn a_feeder_added_until_declared_is_answered_once_its_thread_is() {
     let mut watcher = Watcher::open(&endpoint, "late");
     assert_eq!(prompt(&endpoint, "late", "hello"), PostStatus::Accepted);
     watcher.until_event("its echo", is_text("echo: hello"));
-    let (status, exited) = served.post("/feeders", json!({"argv": ["sh", "-c", "exit 4"], "until": "declared"}));
+    let (status, exited) = served.post("/feeders", json!({"argv": ["sh", "-c", "echo not signed in >&2; exit 4"], "until": "declared"}));
     assert_eq!(status, 201, "{exited}");
     assert_eq!(exited["state"], "exited");
-    assert!(exited["why"].as_str().unwrap().contains('4'), "{exited}");
+    // The status alone, by which Flotilla knows it; what it said is told beside it.
+    assert!(exited["why"].as_str().unwrap().ends_with(": 4"), "{exited}");
+    assert_eq!(exited["output"], "not signed in");
     // Not left asleep where a feeder doesn't die with its server.
     assert_eq!(served.delete("/feeders/1").0, 200);
 }
@@ -233,6 +237,33 @@ fn a_stopped_feeder_ends_its_open_run_and_its_threads_stay_readable() {
     assert_eq!(served.get("/feeders").1[1]["state"], "running");
     assert_eq!(served.delete("/feeders/9").0, 404);
     assert_eq!(served.delete("/feeders/1").0, 200);
+}
+
+// Behaviour (#5924): a feeder and what it started end when it is stopped, and when its server is
+// killed outright, which leaves the server nothing to do about it.
+#[test]
+fn a_feeder_and_its_child_end_with_a_stop_and_with_their_server() {
+    let test = TcpListener::bind("127.0.0.1:0").unwrap();
+    let feeder = test_feeder(&format!("--with-child {}", test.local_addr().unwrap()));
+    for stopped in [true, false] {
+        let served = Served::start(std::slice::from_ref(&feeder), &[]);
+        let connections = [(); 2].map(|()| test.accept().unwrap().0);
+        if stopped {
+            assert_eq!(served.delete("/feeders/1").1["why"], "it was stopped");
+        } else {
+            // Its drop kills it.
+            drop(served);
+        }
+        for mut connection in connections {
+            connection.set_read_timeout(Some(WITHIN)).unwrap();
+            // Windows resets the connection of a process it ends.
+            let ended = match connection.read(&mut [0]) {
+                Ok(read) => read == 0,
+                Err(error) => error.kind() == ErrorKind::ConnectionReset,
+            };
+            assert!(ended, "a process outlived its {}", if stopped { "stop" } else { "server" });
+        }
+    }
 }
 
 #[cfg(unix)]

@@ -36,7 +36,7 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::EnvironmentId;
 use flotilla_provider_runtime::{
     execution_context::{BaseLayer, BoundLayer},
-    ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner,
+    ChannelLabel, CommandLines, CommandOutput, CommandRunner,
 };
 use flotilla_resources::{crew_sessions, lifecycle_reads::LifecycleReads, unreadable};
 use serde::{Deserialize, Serialize};
@@ -322,15 +322,6 @@ impl CommandRunner for VesselRunner {
         grace: Duration,
     ) -> Result<CommandOutput, String> {
         self.current().run_output_with_grace(cmd, args, cwd, label, grace).await
-    }
-    async fn spawn_long_lived(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-    ) -> Result<Box<dyn CommandProcess>, String> {
-        self.current().spawn_long_lived(cmd, args, cwd, label).await
     }
     async fn stream_lines(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
         self.current().stream_lines(cmd, args, cwd, label).await
