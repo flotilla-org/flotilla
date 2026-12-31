@@ -8,7 +8,6 @@ use flotilla_config::ConfigStore;
 use flotilla_protocol::Command;
 use flotilla_protocol::CommandAction;
 use flotilla_protocol::CommandValue;
-use flotilla_protocol::CrewStallsResponse;
 use flotilla_protocol::DaemonEvent;
 use flotilla_protocol::NodeId;
 use flotilla_protocol::ResourceCursor;
@@ -122,8 +121,8 @@ impl ProjectionsActions<'_> {
         Ok(serde_json::json!({ "namespace": self.namespace, "project": name, "cascade": cascade }))
     }
 
-    /// The fleet's stalled crew work.
-    pub async fn crew_stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
+    /// The fleet's stalled crew work as this host reads it, no other home asked.
+    pub async fn crew_stalls(&self, full: bool) -> Result<read_projections::StallListing, String> {
         read_projections::ReadProjections::crew_stalls(
             &self.read.reads,
             self.read.lifecycles,
@@ -159,7 +158,7 @@ impl ProjectionsActions<'_> {
                 }
             }
             CommandAction::QueryCrewStalls { full } => match self.crew_stalls(*full).await {
-                Ok(value) => Ok(CommandValue::CrewStalls(Box::new(value))),
+                Ok(listing) => Ok(CommandValue::CrewStalls(Box::new(listing.response()))),
                 Err(message) => Ok(CommandValue::Error { message }),
             },
             CommandAction::QueryDaemonLogs { query } => {

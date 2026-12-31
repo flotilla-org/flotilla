@@ -2135,6 +2135,7 @@ fn codex_crew_facts() -> flotilla_resources::terminal_records::TerminalLaunchFac
 }
 
 mod ssh_host_forward;
+mod stalls;
 mod stopping;
 mod tender_callers;
 
