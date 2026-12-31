@@ -651,6 +651,27 @@ credential = { kind = "file", path = "/token" }
             with self.assertRaisesRegex(OSError, 'original setup failure'):
                 real.main()
 
+    # A command that takes too long tells what the daemon was doing, each thing once, and nothing from before.
+    def test_a_timed_out_command_tells_what_the_daemon_said(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / 'state/log/flotillad.jsonl'
+            log.parent.mkdir(parents=True)
+            line = '{"fields":{"message":"%s"},"level":"DEBUG"}\n'
+            log.write_text(line % 'daemon started')
+            (root / 'bin').mkdir()
+            cli = root / 'bin/flotilla'
+            waits, alive = line % 'a convoy waits for its default branches', line % 'reconciler alive'
+            cli.write_text(f"#!/bin/sh\ncat >> {log} <<'EOF'\n{waits}{alive}{alive}EOF\nexec sleep 60\n")
+            cli.chmod(0o755)
+            gate = canary.Canary(root, root, canary.Commands({}, io.StringIO()))
+            self.addCleanup(setattr, canary.BUDGET, 'ends', None)
+            canary.BUDGET.start(1)
+            with self.assertRaises(canary.CanaryFailure) as error:
+                gate.cli('convoy', 'start')
+            self.assertRegex(str(error.exception), 'command timed out: .* convoy start; flotillad meanwhile: '
+                                                   'a convoy waits for its default branches; reconciler alive$')
+
     # A missing executable must be named before anything else runs, this suite included.
     def test_missing_executable_names_binary(self):
         script = Path(__file__).with_name('test-fleet-canary.sh')

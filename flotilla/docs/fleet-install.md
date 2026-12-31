@@ -744,14 +744,14 @@ in its instance's settings.
 **Time.** The canary has five minutes in all, and two more to clean up, which begins
 by stopping its `flotillad`. No step waits longer than `--timeout` (180 seconds).
 
-**The repository.** The crew's scratch repository needs no forge. `git daemon`
-serves it on a loopback port while the canary runs. A vessel that cannot mount the
-host's worktree, as on a rootless engine, clones it through drydock, at the lab
-service name flotilla exposes in a vessel (`lab_reach`, pointed at that port). The
-canary prints which the crew got: `on a worktree`, or `on a clone` and why. A clone
-fails the canary where the crew was to have the worktree: the host's instance has a
-`storage_host`, and its engine mounts this machine's files without mapping users to
-others.
+**The repository.** The crew's scratch repository needs no forge, and none is asked
+for it. `git daemon` serves it on a loopback port while the canary runs. A vessel
+that cannot mount the host's worktree, as on a rootless engine, clones it through
+drydock, at the lab service name flotilla exposes in a vessel (`lab_reach`, pointed
+at that port). The canary prints which the crew got: `on a worktree`, or `on a
+clone` and why. A clone fails the canary where the crew was to have the worktree:
+the host's instance has a `storage_host`, and its engine mounts this machine's files
+without mapping users to others.
 
 **The crew.** The `fleet-canary` adapter is available only when
 `FLOTILLA_FLEET_CANARY=1` is discovered. It uses normal agent provisioning and skill

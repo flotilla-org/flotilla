@@ -135,7 +135,12 @@ def stage(root, binaries):
          'name': 'consistency-review', 'path': 'skills/consistency-review'}]))
     (skills / '.flotilla-sources.json').write_text(json.dumps({'schema_version': 5, 'sources': [
         {'name': 'rjw-skills', 'repository': SKILLS, 'revision': revision}]}))
-    (release / 'gitconfig').write_text(f'[url "{source.as_uri()}"]\n\tinsteadOf = {SKILLS}\n')
+    # Whatever Git would ask of a git:// service, the lab's among them, is noted, and not answered.
+    asked = release / 'git-proxy'
+    asked.write_text(f'#!/bin/sh\necho "$@" >> {root}/git-asked\n')
+    asked.chmod(0o755)
+    (release / 'gitconfig').write_text(
+        f'[url "{source.as_uri()}"]\n\tinsteadOf = {SKILLS}\n[core]\n\tgitproxy = {asked}\n')
     return release
 
 
@@ -225,6 +230,9 @@ def run(root, release, engine, *, made, expect=None, image=IMAGE):
         raise AssertionError(f'expected {expect}, and the canary said {failure}')
     assert engine.held == {'fleet-crew': f'{canary.OWNER_LABEL}=b3-docker'}, engine.held
     ended(probe)
+    # The lab's Forgejo is out of reach of many a machine, and a start would wait for what it asked there.
+    asked = root / 'git-asked'
+    assert not asked.exists(), f'the canary asked another machine for its repository: {asked.read_text()}'
     assert not list((root / 'vessels').glob('local-*')), 'drydockd kept a vessel'
     return probe
 

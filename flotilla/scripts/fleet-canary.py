@@ -37,6 +37,10 @@ class Refused(CanaryFailure):
     """The probe reached an end it cannot recover from; waiting longer changes nothing."""
 
 
+class TimedOut(CanaryFailure):
+    """A command did not end in its time."""
+
+
 class Answered(CanaryFailure):
     """A Unix socket's HTTP API answered that it did not do what it was asked."""
 
@@ -112,7 +116,7 @@ class Commands:
             result = subprocess.run(args, cwd=cwd, env=self.environment, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=BUDGET.left(30))
         except subprocess.TimeoutExpired as error:
-            raise CanaryFailure(f"command timed out: {' '.join(map(str, args))}") from error
+            raise TimedOut(f"command timed out: {' '.join(map(str, args))}") from error
         if result.returncode:
             raise CanaryFailure(f"command failed: {' '.join(map(str, args))}\n"
                                 f"stdout: {result.stdout.strip()}\nstderr: {result.stderr.strip()}")
@@ -239,6 +243,16 @@ def last_words(log):
                 said.append(line.strip())
             return ' '.join(filter(None, said))
     return lines[-1] if lines else 'it said nothing'
+
+
+def messages_since(log, before):
+    """What the daemon's structured log says after its first `before` bytes, each message once."""
+    if not log.is_file():
+        return 'it logged nothing'
+    with log.open('rb') as lines:
+        lines.seek(before)
+        said = [json.loads(line)['fields'].get('message') for line in lines if line.endswith(b'\n')]
+    return '; '.join(dict.fromkeys(filter(None, said))) or 'it logged nothing'
 
 
 def verify_baseline(report):
@@ -523,7 +537,13 @@ class Canary:
         return None
 
     def cli(self, *args):
-        return self.commands.run([str(self.release / 'bin/flotilla'), '--socket', str(self.socket), '--json', *args])
+        log = self.root / 'state/log/flotillad.jsonl'
+        before = log.stat().st_size if log.is_file() else 0
+        try:
+            return self.commands.run([str(self.release / 'bin/flotilla'), '--socket', str(self.socket), '--json', *args])
+        except TimedOut as error:
+            # What it waited for is in the daemon's log, which says each thing as it begins it.
+            raise TimedOut(f'{error}; flotillad meanwhile: {messages_since(log, before)}') from error
 
     def rows(self, table):
         return self.commands.rows(self.socket, table)
@@ -688,7 +708,16 @@ class Canary:
         self.commands.run([*git, 'add', '.'])
         self.commands.run([*git, '-c', 'user.name=Canary', '-c', 'user.email=canary@localhost', 'commit', '-m', 'canary probe'])
         self.commands.run(['git', 'clone', '--bare', str(repo), str(self.root / 'served/upstream')])
-        self.commands.run([*git, 'remote', 'add', 'origin', f'{VESSEL_REPOSITORIES}/upstream'])
+        remote = f'{VESSEL_REPOSITORIES}/upstream'
+        self.commands.run([*git, 'remote', 'add', 'origin', remote])
+        # The probe daemon looks the repository's default branch up as soon as it knows of it, and a start
+        # waits for that. In place before it starts, this has Git on this machine, in the canary's own HOME,
+        # read the repository itself, and never the service of that name.
+        (self.root / 'home/.gitconfig').write_text(
+            f'[url "{(self.root / "served").as_uri()}/"]\n\tinsteadOf = {VESSEL_REPOSITORIES}/\n')
+        # Only `project add` still reads the remote by its name there, by this longer match: it would else
+        # record a path that no vessel reaches.
+        self.commands.run([*git, 'config', f'url.{remote}.insteadOf', remote])
         # A local upstream preserves ordinary pushed/clean teardown checks
         # without a remote server or credentials. The probe makes no commits.
         self.commands.run([*git, 'config', 'branch.fleet-canary.remote', '.'])
@@ -710,11 +739,9 @@ class Canary:
         host = hosts[0]['resource.name']
         if host != self.host_id:
             raise CanaryFailure(f'the probe daemon took the host id {host}, not {self.host_id}, the one it was given')
-        self.cli('project', 'add', str(self.root / 'repository'), '--name', 'fleet-canary')
-        # From here Git on this machine, in the canary's own HOME, reads the repository itself. Before
-        # it, `project add` would record that path as the remote, which no vessel reaches.
-        (self.root / 'home/.gitconfig').write_text(
-            f'[url "{(self.root / "served").as_uri()}/"]\n\tinsteadOf = {VESSEL_REPOSITORIES}/\n')
+        repository = self.root / 'repository'
+        self.cli('project', 'add', str(repository), '--name', 'fleet-canary')
+        self.commands.run(['git', '-C', str(repository), 'config', '--unset', f'url.{VESSEL_REPOSITORIES}/upstream.insteadOf'])
         self.declare_fleet(host)
         self.apply('FulfilmentKind', 'fleet-canary', {
             'host_ref': '', 'pool': 'cleat', 'cost_class': 'owned_idle', 'grants': ['platform:linux', 'network:open'],
