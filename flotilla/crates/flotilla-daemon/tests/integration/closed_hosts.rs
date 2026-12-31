@@ -46,7 +46,7 @@ async fn listed(daemon: &TestDaemon) -> Vec<String> {
 }
 
 /// `verb` for a small task in the fleet's project, pinned to `placement` when there is one.
-async fn ask(daemon: &TestDaemon, verb: &str, placement: Option<&str>) -> Value {
+pub(crate) async fn ask(daemon: &TestDaemon, verb: &str, placement: Option<&str>) -> Value {
     let directory = tempfile::Builder::new().prefix("fv-").tempdir_in("/tmp").expect("socket directory");
     let socket = directory.path().join("flotilla.sock");
     let _serving = daemon.serve_socket(&socket);
@@ -57,7 +57,7 @@ async fn ask(daemon: &TestDaemon, verb: &str, placement: Option<&str>) -> Value 
     answer["outcomes"][0].clone()
 }
 
-async fn preview(daemon: &TestDaemon, placement: Option<&str>) -> ConvoyPreview {
+pub(crate) async fn preview(daemon: &TestDaemon, placement: Option<&str>) -> ConvoyPreview {
     let outcome = ask(daemon, "convoy.preview", placement).await;
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
     serde_json::from_value(outcome["result"].clone()).expect("a preview")

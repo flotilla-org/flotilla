@@ -496,7 +496,7 @@ pub fn provision_spec(old: &AccountProvisionSpec) -> ProvisionSpec {
     ProvisionSpec {
         binding: Ref::new(old.binding.name.clone(), old.binding.home.clone()),
         place: old.place.as_str().into(),
-        environment_kind: old.environment_kind.as_str().into(),
+        environment_kind: "".into(),
         plan: old.plan.clone(),
         home: old.home.as_str().into(),
         delivered: old.delivered.clone(),
@@ -512,7 +512,6 @@ fn provision_record(provision: &Provision) -> ProvisionRecord {
         spec: AccountProvisionSpec {
             binding: Ref::new(spec.binding.name.clone(), spec.binding.home.clone()),
             place: spec.place.to_string(),
-            environment_kind: spec.environment_kind.to_string(),
             plan: spec.plan.clone(),
             home: spec.home.to_string(),
             delivered: spec.delivered.clone(),

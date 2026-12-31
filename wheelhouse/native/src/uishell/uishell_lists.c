@@ -1,48 +1,125 @@
 ////////////////////////////////
 //~ Themes
 
-// The presets, then the theme folder's files.
+// A file whose saved changes are looked for each frame.
+typedef struct UIShell_ThemeFile UIShell_ThemeFile;
+struct UIShell_ThemeFile
+{
+  String8 path;
+  U128 hash;
+};
+
+typedef struct UIShell_ThemeFiles UIShell_ThemeFiles;
+struct UIShell_ThemeFiles
+{
+  Arena *arena;
+  UIShell_ThemeFile *v;
+  U64 count;
+};
+global UIShell_ThemeFiles uishell_theme_files;
+
+internal U128
+uishell_theme_file_hash(String8 path)
+{
+  return fs_hash_from_path_range(path, r1u64(0, max_U64), 0);
+}
+
+// The person's own themes: every .kdl file in the theme folder.
+internal void
+uishell_themes_read(void)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_ThemeFiles *files = &uishell_theme_files;
+  if(files->arena == 0) { files->arena = arena_alloc(); }
+  arena_clear(files->arena);
+  String8 folder = push_str8f(scratch.arena, "%S/themes", rd_app_data_folder(scratch.arena));
+  String8List names = {0};
+  FileIter *it = file_iter_begin(scratch.arena, folder, FileIterFlag_SkipFolders);
+  for(FileInfo info = {0}; file_iter_next(scratch.arena, it, &info);)
+  { if(str8_match(str8_skip_last_dot(info.name), str8_lit("kdl"), StringMatchFlag_CaseInsensitive)) { str8_list_push(scratch.arena, &names, push_str8_copy(scratch.arena, info.name)); } }
+  file_iter_end(it);
+  files->v = push_array(files->arena, UIShell_ThemeFile, names.node_count);
+  files->count = 0;
+  WheelhouseThemeFile *read = push_array(scratch.arena, WheelhouseThemeFile, names.node_count + 1);
+  for(String8Node *n = names.first; n != 0; n = n->next, files->count += 1)
+  {
+    UIShell_ThemeFile *file = &files->v[files->count];
+    file->path = push_str8f(files->arena, "%S/%S", folder, n->string);
+    file->hash = uishell_theme_file_hash(file->path);
+    read[files->count] = (WheelhouseThemeFile){rd_setting_text(n->string), rd_setting_text(data_from_file_path(scratch.arena, file->path))};
+  }
+  WheelhouseText wrong = wheelhouse_theme_files(rd_state->settings, read, files->count);
+  if(wrong.len != 0) { UIShell_NoticesFrom(str8_lit("Themes"), folder) { log_user_error(str8((U8 *)wrong.data, wrong.len)); } }
+  scratch_end(scratch);
+}
+
+// Before anything is drawn: the theme files as they are saved now.
+internal void
+uishell_themes_frame(void)
+{
+  UIShell_ThemeFiles *files = &uishell_theme_files;
+  B32 changed = files->arena == 0;
+  for(U64 i = 0; i < files->count && !changed; i += 1) { changed = !u128_match(uishell_theme_file_hash(files->v[i].path), files->v[i].hash); }
+  if(changed) { uishell_themes_read(); }
+}
+
+// Before anything reads a setting for a window: those without a value have
+// its theme's shape.
+internal void
+uishell_theme_follow(String8 name)
+{
+  WheelhouseText missing = wheelhouse_theme_follow(rd_state->settings, rd_setting_text(name));
+  if(missing.len != 0) { UIShell_NoticesFrom(str8_lit("Settings"), str8_zero()) { log_user_error(str8((U8 *)missing.data, missing.len)); } }
+}
+
+// For checks: draws this device in a theme whose panels meet, square, with a line between
+// them, as none of the built-in ones' do.
+internal void
+uishell_flush_theme_use(void)
+{
+  uishell_themes_read();
+  String8 theme = str8_lit("theme \"Flush\" based-on=\"Default\" {\n"
+                           "    shape ground=false corner=0 gap=0 border=1 rounding=0 row-padding=0 section-padding=0\n"
+                           "    tabs \"body\"\n"
+                           "}\n");
+  WheelhouseThemeFile file = {rd_setting_text(str8_lit("flush.kdl")), rd_setting_text(theme)};
+  wheelhouse_theme_files(rd_state->settings, &file, 1);
+  rd_device_setting_write(rd_user_cfg(), str8_lit("theme"), str8_lit("Flush (Dark)"));
+  uishell_theme_follow(str8_lit("Flush (Dark)"));
+}
+
 internal String8Array
 uishell_theme_names(Arena *arena)
 {
   Temp scratch = scratch_begin(&arena, 1);
+  uishell_themes_read();
   String8List names = {0};
-  for EachEnumVal(RD_ThemePreset, p) { str8_list_push(scratch.arena, &names, rd_theme_preset_display_string_table[p]); }
-  FileIter *it = file_iter_begin(scratch.arena, push_str8f(scratch.arena, "%S/themes", rd_app_data_folder(scratch.arena)), FileIterFlag_SkipFolders);
-  for(FileInfo info = {0}; file_iter_next(scratch.arena, it, &info);) { str8_list_push(scratch.arena, &names, push_str8_copy(arena, info.name)); }
-  file_iter_end(it);
+  WheelhouseThemeName theme = {0};
+  for(U64 i = 0; wheelhouse_theme_name(rd_state->settings, i, &theme); i += 1)
+  { str8_list_push(scratch.arena, &names, push_str8_copy(arena, str8((U8 *)theme.label.data, theme.label.len))); }
   String8Array result = str8_array_from_list(arena, &names);
   scratch_end(scratch);
   return result;
 }
 
-// A theme's code name, which a workspace's mood holds: a preset's code
-// (`solarized_dark`) for its display or code name, or a theme file's name.
-// Empty for a name that is no theme.
+// A theme's code name, which a workspace's mood holds (`solarized_dark`), for
+// its display or code name. Empty for a name that is no theme.
 internal String8
 uishell_theme_code_from_name(Arena *arena, String8 name)
 {
-  for EachEnumVal(RD_ThemePreset, p)
-  {
-    if(str8_match(name, rd_theme_preset_display_string_table[p], 0) || str8_match(name, rd_theme_preset_code_string_table[p], 0))
-    { return rd_theme_preset_code_string_table[p]; }
-  }
-  String8 code = {0};
-  Temp scratch = scratch_begin(&arena, 1);
-  String8Array names = uishell_theme_names(scratch.arena);
-  for(U64 i = 0; i < names.count && !code.size; i++) { if(str8_match(names.v[i], name, 0)) { code = push_str8_copy(arena, name); } }
-  scratch_end(scratch);
-  return code;
+  WheelhouseThemeName theme = {0};
+  wheelhouse_theme_named(rd_state->settings, rd_setting_text(name), &theme);
+  return push_str8_copy(arena, str8((U8 *)theme.code.data, theme.code.len));
 }
 
-// The name settings and the picker show for a theme's code name: a
-// preset's display name, else the code itself (a theme file's name).
+// The name settings and the picker show for a theme's code name, or the code
+// itself where there is no such theme.
 internal String8
-uishell_theme_name_from_code(String8 code)
+uishell_theme_name_from_code(Arena *arena, String8 code)
 {
-  for EachEnumVal(RD_ThemePreset, p)
-  { if(str8_match(code, rd_theme_preset_code_string_table[p], 0)) { return rd_theme_preset_display_string_table[p]; } }
-  return code;
+  WheelhouseThemeName theme = {0};
+  if(!wheelhouse_theme_named(rd_state->settings, rd_setting_text(code), &theme)) { return code; }
+  return push_str8_copy(arena, str8((U8 *)theme.label.data, theme.label.len));
 }
 
 ////////////////////////////////

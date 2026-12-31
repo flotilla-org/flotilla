@@ -17,7 +17,7 @@ Scope { name: "user", inherits: None, settings: &[
     text("code_font", Some("")).on_device().label("Code Font").about("Path to the font used when displaying code and terminal cells. Empty uses the embedded default."),
     switch("deny_application_clipboard_writes", false).on_device().label("Deny Application Clipboard Writes").about("Discards clipboard writes and clears from focused local or remote terminal applications. Writes are allowed by default. Operator Copy remains available."),
     text("terminal_fallback_fonts", Some("")).on_device().label("Terminal Fallback Fonts").about("Comma, semicolon, or newline separated font paths used as terminal glyph fallbacks before embedded terminal fallback fonts."),
-    text("theme", Some("Default (Dark)")).label("User Theme").about("The user's theme, which describes all colors used throughout the UI."),
+    text("theme", Some("Default (Dark)")).label("User Theme").about("The colors used throughout Wheelhouse, and the shape of the window: what Panel Ground, Panel Corner Radius, Panel Gap, Panel Border, Rounded Corner Amount, Tab Style, Row Padding and Section Padding are when they aren't set."),
     colors("theme_colors").label("User Theme"),
     switch("cursor_scope_lines", true).label("Cursor Scope Lines").about("Controls whether or not scopes containing the cursor in text views are drawn."),
     switch("cursor_scope_end_annotations", true).label("Cursor Scope End Annotations").about("Controls whether or not ending annotations for scopes containing the cursor are drawn."),
@@ -49,7 +49,6 @@ Scope { name: "user", inherits: None, settings: &[
     text("automation_terminal_text", Some("off")).on_device().label("Automation Terminal Text").about("Whether automation clients may read a terminal's visible text: off or screen. Never its scrollback."),
     switch("hover_cards_outside_sidebar", false).label("Hover Cards Outside Sidebar").about("Anchors hover cards beyond the sidebar edge instead of near the hovered row or chip."),
     switch("overlay_scrollbars", true).label("Overlay Scroll Bars").about("Draws thin scroll bars that float over content and fade out when idle, instead of the classic gutter scroll bars."),
-    text("look", Some("cards")).label("Look").about("The shape of the window, apart from the theme's colors: cards, rounded panels with gaps on a ground of their own; classic, flush panels with lines between them. It sets what Panel Ground, Panel Corner Radius, Panel Gap, Panel Border, Rounded Corner Amount, Tab Style, Row Padding and Section Padding are when they aren't set."),
     switch("panel_ground", false).label("Panel Ground").about("Draws the window behind the panels, the sidebar and the title bar in the theme's ground color, with no line between them. A panel alone in its workspace fills it, with no gap or rounded corners."),
     text("welcome_background", Some("off")).label("Welcome Background").about("Mac Welcome and empty panels. Choose off, garden, eddy, spool, vesper or copper. Prefix a name with still: to pause motion."),
     amount("panel_corner_radius", 0.0, 0.0, 2.0).label("Panel Corner Radius").about("How far panels' corners are rounded, in ems of their text."),
@@ -91,7 +90,7 @@ Scope { name: "window", inherits: None, settings: &[
 ] },
 Scope { name: "workspace", inherits: None, settings: &[
     text("label", None).label("Workspace Name"),
-    text("theme", None).label("Workspace Theme").about("Theme preset or theme file used when rendering this workspace. Empty inherits the window/default theme."),
+    text("theme", None).label("Workspace Theme").about("The theme this workspace is drawn in. Empty is the window's."),
 ] },
 Scope { name: "tab", inherits: None, settings: &[
     count("font_size", None, 6, 72).label("Tab Font Size").about("Controls the tab's font size.").inherited(),
@@ -171,33 +170,4 @@ Scope { name: "agent_output", inherits: Some("tab"), settings: &[
     text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or tender for a Tender publication."),
     text("agent_host", None).label("Agent Host").about("The host of an agent endpoint saved over ssh, which is not read any more."),
 ] },
-];
-
-/// What each look makes the user's default of the settings that shape the
-/// window. A setting a look doesn't name keeps its own default.
-pub static LOOKS: &[(&str, &str, &str)] = &[
-    ("cards", "panel_ground", "1"),
-    ("cards", "panel_corner_radius", "0.7"),
-    ("cards", "panel_gap", "0.75"),
-    ("cards", "panel_border_px", "0"),
-    ("cards", "rounded_corner_amount", "1"),
-    ("cards", "tab_style", "pill"),
-    ("cards", "row_padding", "0.3"),
-    ("cards", "section_padding", "0.5"),
-];
-
-/// The themes that are built in. Any other is a file, which another device
-/// may not have.
-pub static THEMES: &[&str] = &[
-    "Default (Dark)",
-    "Default (Light)",
-    "VS (Dark)",
-    "VS (Light)",
-    "Solarized (Dark)",
-    "Solarized (Light)",
-    "Handmade Hero",
-    "Naysayer",
-    "4coder",
-    "Grove",
-    "Far Manager",
 ];
