@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::settings::{Level, Settings, LEVELS};
+use crate::settings::{Change, Level, Settings, LEVELS};
 
 const THEMES: [&str; 3] = ["Default (Dark)", "Solarized (Dark)", "Solarized (Light)"];
 
@@ -77,40 +77,45 @@ fn a_command_matches_by_any_one_of_its_texts() {
 
 #[test]
 fn a_setting_shows_its_value_and_what_it_was_saved_as_when_that_cannot_be_read() {
-    let list = settings(
-        "",
-        &[("tab_width", "14"), ("panel_gap", "0.1+0.1"), ("scrolling_animations", "0"), ("theme", "Mine"), ("row_padding", ".3")],
-    );
+    let list =
+        settings("", &[("font_size", "14"), ("panel_gap", "0.1+0.1"), ("animations", "0"), ("theme", "Mine"), ("row_padding", ".3")]);
     let shown = |id: &str| {
         let row = row(&list, id);
         (list.text(&row.value), list.text(&row.typed), row.reverts)
     };
-    assert_eq!(shown("tab_width"), ("14", "14", false));
+    assert_eq!(shown("font_size"), ("14", "14", false));
     assert_eq!(shown("panel_gap"), ("0.1+0.1 (0.75)", "0.1+0.1", false));
-    assert_eq!(shown("animation_speed"), ("1.0", "1.0", false));
+    assert_eq!(shown("tab_height"), ("3.0", "3.0", false));
     assert_eq!(shown("row_padding"), ("0.3", ".3", false));
-    assert_eq!(shown("scrolling_animations"), ("false", "false", false));
+    assert_eq!(shown("animations"), ("false", "false", false));
     assert_eq!(shown("theme"), ("Mine", "Mine", false));
 }
 
 #[test]
-fn a_setting_is_listed_only_while_the_switch_it_depends_on_is_set() {
-    let ids = |on: &str| settings("", &[("animations", on)]).rows().len();
-    let hidden = settings::listed("user").filter(|setting| setting.shown_when == Some(("animations", true))).count();
-    assert!(hidden > 0);
-    assert_eq!(ids("1") - ids("0"), hidden);
+fn a_setting_is_listed_only_while_the_switch_it_depends_on_is_off() {
+    let listed = |auto: &'static str| {
+        let mut list = List::default();
+        list.begin("");
+        list.settings("binary", 1, |name| {
+            let mut levels = [None; LEVELS.len()];
+            levels[Level::View as usize] = Some(if name == "auto_columns" { auto } else { "" });
+            let name = settings::listed("binary").find(|setting| setting.name == name).unwrap().name;
+            Query { name, want: Want::Text, kind: "binary", shape: None, levels, own: true, declared: None }
+        });
+        list.rows().iter().any(|row| list.text(&row.id) == "num_columns")
+    };
+    assert_eq!([listed("0"), listed("1")], [true, false]);
 }
 
 #[test]
 fn a_moved_control_writes_a_value_in_its_range() {
     let mut list = settings("", &[]);
     let at = |list: &List, id: &str| list.rows().iter().position(|row| list.text(&row.id) == id).unwrap();
-    let (switch, count, amount, text) =
-        (at(&list, "scrolling_animations"), at(&list, "tab_width"), at(&list, "animation_speed"), at(&list, "theme"));
+    let (switch, count, amount, text) = (at(&list, "animations"), at(&list, "font_size"), at(&list, "tab_height"), at(&list, "theme"));
     assert_eq!(list.moved(switch, 0.0), Some("0"));
-    assert_eq!(list.moved(count, 0.0), Some("1"));
-    assert_eq!(list.moved(count, 7.0), Some("32"));
-    assert_eq!(list.moved(amount, 1.0), Some("3.000000"));
+    assert_eq!(list.moved(count, 0.0), Some("6"));
+    assert_eq!(list.moved(count, 7.0), Some("72"));
+    assert_eq!(list.moved(amount, 1.0), Some("5.000000"));
     assert_eq!(list.moved(text, 0.5), None);
 }
 
@@ -124,6 +129,15 @@ fn a_theme_is_saved_only_as_the_name_of_one() {
     assert_eq!(typed("sol", true), Some("Solarized (Dark)"));
     assert_eq!(typed("nothing", true), None);
     assert_eq!(typed("", true), None);
+}
+
+#[test]
+fn one_of_a_few_values_is_saved_only_as_one_of_them() {
+    let list = settings("tab_style", &[]);
+    let at = list.rows().iter().position(|row| list.text(&row.id) == "tab_style").unwrap();
+    let typed = |text, finished| list.typed(at, text, finished, THEMES.into_iter());
+    assert_eq!([typed("li", false), typed("line", false), typed("Raised", false)], [None, Some("line"), Some("segmented")]);
+    assert_eq!([typed("soft", true), typed("wavy", true), typed("", true)], [Some("pill"), None, Some("")]);
 }
 
 #[test]
@@ -175,8 +189,8 @@ fn a_folder_opens_by_its_path() {
 #[test]
 fn a_setting_says_where_its_value_comes_from_and_whether_this_device_differs() {
     let mut you = settings::Settings::default();
-    you.write("tab_style", "line", false);
-    you.write("panel_gap", "0.5", false);
+    you.change("tab_style", Change::To("line"), "").unwrap();
+    you.change("panel_gap", Change::To("0.5"), "").unwrap();
     let own = [("panel_gap", "0.25"), ("code_font", "mono.ttf")];
     let mut list = List::default();
     list.begin("");
@@ -185,14 +199,14 @@ fn a_setting_says_where_its_value_comes_from_and_whether_this_device_differs() {
         let row = row(&list, id);
         (list.text(&row.value), row.from, row.here, row.reverts)
     };
-    assert_eq!(shown("panel_gap"), ("0.25", "This device", Here::Differs, false));
+    assert_eq!(shown("panel_gap"), ("0.25", "Only on this device", Here::Differs, false));
     assert_eq!(shown("tab_style"), ("line", "You", Here::CanDiffer, true));
     assert_eq!(shown("tab_gap"), ("0.4", "Default", Here::CanDiffer, false));
-    assert_eq!(shown("code_font"), ("mono.ttf", "This device", Here::Nothing, true));
+    assert_eq!(shown("code_font"), ("mono.ttf", "Only on this device", Here::Nothing, true));
     // A window without a size of its own says whose it has.
     let mut levels = [None; LEVELS.len()];
     (levels[Level::Window as usize], levels[Level::Device as usize], levels[Level::You as usize]) = (Some(""), Some(""), Some(""));
-    you.write("font_size", "13", false);
+    you.change("font_size", Change::To("13"), "").unwrap();
     list.begin("");
     list.settings("window", 1, |name| {
         let name = settings::listed("window").find(|setting| setting.name == name).unwrap().name;

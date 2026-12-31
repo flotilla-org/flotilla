@@ -1140,14 +1140,29 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_SETTING_TEXT 3
 
+// Changes to a setting: to a value, where an empty one is what it has
+// without; the same, as part of the change before it (a drag, or typing);
+// taking the last one back; and having a value of its own on this device,
+// or the same as everywhere.
+#define WHEELHOUSE_CHANGE_TO 0
+
+#define WHEELHOUSE_CHANGE_ALONG 1
+
+#define WHEELHOUSE_CHANGE_UNDO 2
+
+#define WHEELHOUSE_CHANGE_ONLY_HERE 3
+
+#define WHEELHOUSE_CHANGE_EVERYWHERE 4
+
 // Nothing changed: the value isn't of the setting's type.
-#define WHEELHOUSE_WRITTEN_NOWHERE 0
+#define WHEELHOUSE_KEPT_NOWHERE 0
 
 // The person's settings have it.
-#define WHEELHOUSE_WRITTEN_YOU 1
+#define WHEELHOUSE_KEPT_YOU 1
 
-// It is this device's, for the host to save.
-#define WHEELHOUSE_WRITTEN_DEVICE 2
+// The host is to save `keep` as this device's own value, or the project's;
+// empty for none.
+#define WHEELHOUSE_KEPT_HOST 2
 
 // The modifiers held with a shortcut's key.
 #define WHEELHOUSE_MODIFIER_CTRL 1
@@ -1157,6 +1172,32 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_MODIFIER_ALT 4
 
 #define WHEELHOUSE_MODIFIER_SUPER 8
+
+// How a row is answered, and so what its value is: `true` or `false`; an
+// amount, `along` its range; one of its choices; text; a color; text that is
+// changed elsewhere; and what its button says.
+#define WHEELHOUSE_ASK_SWITCH 0
+
+#define WHEELHOUSE_ASK_AMOUNT 1
+
+#define WHEELHOUSE_ASK_ONE 2
+
+#define WHEELHOUSE_ASK_TEXT 3
+
+#define WHEELHOUSE_ASK_COLOR 4
+
+#define WHEELHOUSE_ASK_SHOWN 5
+
+#define WHEELHOUSE_ASK_ACTION 6
+
+// What a row's ⋯ menu offers.
+#define WHEELHOUSE_MORE_ONLY_HERE 0
+
+#define WHEELHOUSE_MORE_EVERYWHERE 1
+
+#define WHEELHOUSE_MORE_DEFAULT 2
+
+#define WHEELHOUSE_MORE_COPY_NAME 3
 
 // A View Spec's content: a local command (argv when argc is nonzero, else
 // the shell line in command; optional cwd).
@@ -1617,6 +1658,9 @@ typedef struct WheelhouseRichText WheelhouseRichText;
 typedef struct WheelhouseRowMenu WheelhouseRowMenu;
 
 typedef struct WheelhouseSettings WheelhouseSettings;
+
+// Which page of Settings is open, and what is looked for.
+typedef struct WheelhouseSettingsPage WheelhouseSettingsPage;
 
 typedef struct WheelhouseSnapshot WheelhouseSnapshot;
 
@@ -2678,7 +2722,7 @@ typedef struct {
   // What an editor of the value starts with.
   WheelhouseText typed;
   WheelhouseText host;
-  // Where its value comes from: "This device", "You", "Default".
+  // Where its value comes from: "Only on this device", "You", "From the theme", "Default".
   WheelhouseText from;
   // WHEELHOUSE_LIST_HERE_NOTHING to _DIFFERS.
   uint32_t here;
@@ -3510,6 +3554,86 @@ typedef struct {
   WheelhouseText tags;
   float linear[4];
 } WheelhouseDrawnColor;
+
+// What the host holds for the setting `key`: this device's own value, or the
+// project's. It must live as long as the call that asked.
+typedef WheelhouseText (*WheelhouseSettingsHeld)(void *host, WheelhouseText key);
+
+typedef struct {
+  // What wheelhouse_settings_page_open takes.
+  WheelhouseText name;
+  WheelhouseText label;
+  uint32_t open;
+  // Whose the pages from here on are; empty for the same as the last.
+  WheelhouseText whose;
+} WheelhouseSettingsTab;
+
+typedef struct {
+  WheelhouseText value;
+  WheelhouseText label;
+  uint32_t selected;
+} WheelhouseSettingsChoice;
+
+typedef struct {
+  // WHEELHOUSE_MORE_*.
+  uint32_t act;
+  WheelhouseText label;
+} WheelhouseSettingsMore;
+
+// A question, whose `key` wheelhouse_setting_change takes.
+typedef struct {
+  WheelhouseText key;
+  WheelhouseText label;
+  WheelhouseText help;
+  // WHEELHOUSE_ASK_*.
+  uint32_t kind;
+  WheelhouseText value;
+  // The value as a person reads it.
+  WheelhouseText shown;
+  WheelhouseText source;
+  uint32_t own;
+  // There is a change to undo, which goes back to `back_to`.
+  uint32_t undoes;
+  WheelhouseText back_to;
+  float along;
+  // A color's value, as 0xrrggbbaa.
+  uint32_t color;
+  // The command its button runs; empty where the page does it.
+  WheelhouseText command;
+  const WheelhouseSettingsChoice *choices;
+  size_t choice_count;
+  const WheelhouseSettingsMore *more;
+  size_t more_count;
+  // The first of a group, which is called this; NULL within one.
+  const WheelhouseText *group;
+} WheelhouseSettingsRow;
+
+// A theme as a small picture: its colors in linear light, and its shape in
+// ems.
+typedef struct {
+  float ground[4];
+  float panel[4];
+  float text[4];
+  float weak[4];
+  float accent[4];
+  float corner;
+  float gap;
+} WheelhouseThemePicture;
+
+// What Settings shows. Borrowed until the next call for its page.
+typedef struct {
+  const WheelhouseSettingsTab *tabs;
+  size_t tab_count;
+  WheelhouseText title;
+  WheelhouseText about;
+  const WheelhouseSettingsRow *rows;
+  size_t row_count;
+  // By the choices of the row `theme`.
+  const WheelhouseThemePicture *pictures;
+  size_t picture_count;
+  // Moves whenever what is here did.
+  uint64_t generation;
+} WheelhouseSettingsView;
 
 // One named field of a portable Target Resolution.
 typedef struct {
@@ -6455,13 +6579,33 @@ uint32_t wheelhouse_setting_is_devices(WheelhouseText name);
 // What the person changed `name` to, or empty. It lives until it changes.
 WheelhouseText wheelhouse_setting_yours(const WheelhouseSettings *h, WheelhouseText name);
 
-// Gives the user's setting `name` a value; an empty one goes back to what it
-// has without. `differs`: this device already has its own. Returns where it
-// went, a WHEELHOUSE_WRITTEN_NOWHERE to _DEVICE.
-uint32_t wheelhouse_setting_write(WheelhouseSettings *h,
-                                  WheelhouseText name,
-                                  WheelhouseText value,
-                                  uint32_t differs);
+// Changes a setting: the user's by its name, the project's as
+// `project.<name>`, or a theme color as `theme_color <tags>`. `host` is what
+// the host holds for it now. Returns a WHEELHOUSE_KEPT_NOWHERE to _HOST;
+// `keep` lives until the next change.
+uint32_t wheelhouse_setting_change(WheelhouseSettings *h,
+                                   WheelhouseText key,
+                                   uint32_t change,
+                                   WheelhouseText value,
+                                   WheelhouseText host,
+                                   WheelhouseText *keep);
+
+// The setting that keeps the commands at the sidebar's foot.
+WheelhouseText wheelhouse_footer_setting(void);
+
+// The command at `index` of those a footer can hold. Returns 0 past the last.
+uint32_t wheelhouse_footer_offers(size_t index, WheelhouseText *out);
+
+// The command at `index` of those a footer `saved` as this shows. Returns 0
+// past the last.
+uint32_t wheelhouse_footer_command(WheelhouseText saved, size_t index, WheelhouseText *out);
+
+// `saved` with `command` at `to` of those shown, at the end where that is
+// past them, or with -1 without it. It lives until the next call.
+WheelhouseText wheelhouse_footer_put(WheelhouseSettings *h,
+                                     WheelhouseText saved,
+                                     WheelhouseText command,
+                                     int64_t to);
 
 // Moves whenever what the person changed does.
 uint64_t wheelhouse_you_generation(const WheelhouseSettings *h);
@@ -6552,6 +6696,48 @@ uint32_t wheelhouse_theme(WheelhouseSettings *h,
 uint32_t wheelhouse_theme_drawn(const WheelhouseSettings *h,
                                 size_t index,
                                 WheelhouseDrawnColor *out);
+
+// Settings, with its first page open. Free it with
+// wheelhouse_settings_page_free.
+WheelhouseSettingsPage *wheelhouse_settings_page_new(void);
+
+void wheelhouse_settings_page_free(WheelhouseSettingsPage *h);
+
+// Opens the page called `name`, which ends a search. Returns 0 for no page.
+uint32_t wheelhouse_settings_page_open(WheelhouseSettingsPage *h, WheelhouseText name);
+
+// Finds settings on every page; an empty text shows the page again.
+void wheelhouse_settings_page_search(WheelhouseSettingsPage *h, WheelhouseText text);
+
+// Shows every color, or the few again.
+void wheelhouse_settings_page_toggle_colors(WheelhouseSettingsPage *h);
+
+// What it shows. `held` is asked, with `host`, only when the page, `stamp`
+// or the settings moved: `stamp` moves whenever what the host holds did.
+// `project` is what the open project is called, or empty for none. Asked
+// each frame: one with nothing new allocates nothing.
+void wheelhouse_settings_page_show(WheelhouseSettingsPage *h,
+                                   const WheelhouseSettings *settings,
+                                   WheelhouseSettingsHeld held,
+                                   void *host,
+                                   uint64_t stamp,
+                                   WheelhouseText project,
+                                   WheelhouseSettingsView *out);
+
+// The value `along` the range of the row `index`, from 0 to 1; empty for a
+// row without one. It lives until the next call for the page.
+WheelhouseText wheelhouse_settings_page_at(WheelhouseSettingsPage *h, size_t index, float along);
+
+// The theme in use as a file called `file`, with the person's colors and the
+// shape they see, to be called `name`. Returns 0 with why not in `text`.
+// Both live until the next call for the page.
+uint32_t wheelhouse_settings_page_save_theme(WheelhouseSettingsPage *h,
+                                             const WheelhouseSettings *settings,
+                                             WheelhouseSettingsHeld held,
+                                             void *host,
+                                             WheelhouseText name,
+                                             WheelhouseText *file,
+                                             WheelhouseText *text);
 
 // A registered workspace's slots. Free them with wheelhouse_slots_free.
 WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,

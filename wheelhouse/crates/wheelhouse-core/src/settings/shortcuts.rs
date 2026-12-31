@@ -132,6 +132,7 @@ const fn not_on_mac(command: &'static str, chord: &'static str) -> DefaultShortc
 /// Never written to a person's file, so one added here reaches everyone.
 pub static DEFAULTS: &[DefaultShortcut] = &[
     everywhere("open", "main+o"),
+    everywhere("user_settings", "main+alt+s"),
     everywhere("new_project", "main+shift+n"),
     everywhere("open_project", "main+shift+o"),
     everywhere("save_project", "main+shift+s"),

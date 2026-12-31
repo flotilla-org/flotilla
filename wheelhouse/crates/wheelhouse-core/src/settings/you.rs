@@ -2,10 +2,11 @@
 //! text of a KDL file that holds only what they changed. The host stores the
 //! text and never reads it. docs/design/settings.md, "You".
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
-use rigging_theme::Shape;
+use rigging_theme::{same_tags, Shape};
 
 use super::number::read_amount;
 use super::shortcuts::{Chord, DefaultShortcut, Platform, DEFAULTS};
+use super::table::REMOVED;
 use super::{find, own_default, parse, value_text, Kind, Part, Setting, Value, Want};
 use crate::FastHashMap;
 
@@ -36,7 +37,7 @@ pub struct Shortcut {
 #[derive(Clone, Debug)]
 enum Change {
     Set { name: String, value: Option<String> },
-    Color { tags: String, value: u32 },
+    Color { tags: String, value: Option<u32> },
     Shortcut { command: String, was: Option<Chord>, now: Option<Chord> },
     ResetShortcuts,
 }
@@ -169,6 +170,19 @@ impl You {
         self.change(Change::Set { name: name.to_owned(), value: value.map(str::to_owned) });
     }
 
+    /// Changes a theme color to 0xrrggbbaa, or with None back to the theme's.
+    pub(super) fn set_color(&mut self, tags: &str, value: Option<u32>) {
+        if self.color(tags) == value {
+            return;
+        }
+        self.changes.retain(|change| !matches!(change, Change::Color { tags: of, .. } if same_tags(of, tags)));
+        self.change(Change::Color { tags: tags.to_owned(), value });
+    }
+
+    pub(super) fn color(&self, tags: &str) -> Option<u32> {
+        self.colors.iter().find(|(own, _)| same_tags(own, tags)).map(|(_, value)| *value)
+    }
+
     /// Changes one of a command's shortcuts: `was` None adds one, `now` None
     /// removes one, and a removed default given again is put back.
     pub fn change_shortcut(&mut self, command: &str, was: Option<Chord>, now: Option<Chord>) {
@@ -189,10 +203,25 @@ impl You {
         match change {
             Change::Set { name, value } => set(&mut self.doc, name, value.as_deref()),
             Change::Color { tags, value } => {
-                let mut node = KdlNode::new(THEME_COLOR);
-                node.push(KdlEntry::new(tags.as_str()));
-                node.push(KdlEntry::new(format!("#{value:08x}")));
-                insert(&mut self.doc, node);
+                let is =
+                    |node: &KdlNode| node.name().value() == THEME_COLOR && color_from(node).is_some_and(|(own, _)| same_tags(&own, tags));
+                let Some(value) = value else {
+                    while let Some(at) = self.doc.nodes().iter().position(is) {
+                        remove(&mut self.doc, at);
+                    }
+                    return;
+                };
+                let color = format!("#{value:08x}");
+                // The first of two is the one drawn.
+                match self.doc.nodes_mut().iter_mut().find(|node| is(node)) {
+                    Some(node) => node.entries_mut()[1].set_value(color),
+                    None => {
+                        let mut node = KdlNode::new(THEME_COLOR);
+                        node.push(KdlEntry::new(tags.as_str()));
+                        node.push(KdlEntry::new(color));
+                        insert(&mut self.doc, node);
+                    }
+                }
             }
             Change::Shortcut { command, was, now } => self.edit_shortcut(command, *was, *now),
             Change::ResetShortcuts => self.edit_shortcuts(|children| {
@@ -211,6 +240,7 @@ impl You {
             let value = match find("user", name) {
                 Some(setting) if setting.part == Part::You => canonical(setting, value),
                 Some(_) => None,
+                None if REMOVED.contains(name) => None,
                 // An amount declared in code, which the table doesn't list.
                 None => read_amount(value).map(|amount| amount.to_string()),
             };
@@ -220,7 +250,7 @@ impl You {
             }
         }
         for (tags, value) in old.colors {
-            self.change(Change::Color { tags: (*tags).to_owned(), value: *value });
+            self.change(Change::Color { tags: (*tags).to_owned(), value: Some(*value) });
         }
         let on = |chord: &Chord| chord.on(self.platform);
         let kept: Vec<_> = old

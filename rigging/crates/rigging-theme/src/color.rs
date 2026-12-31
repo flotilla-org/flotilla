@@ -9,7 +9,7 @@ pub type Linear = [f32; 4];
 const BLACK: Linear = [0.0, 0.0, 0.0, 1.0];
 
 /// `#rrggbb` or `#rrggbbaa`.
-pub(crate) fn parse(text: &str) -> Option<Rgba> {
+pub fn parse(text: &str) -> Option<Rgba> {
     let digits = text.strip_prefix('#')?;
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
@@ -31,6 +31,15 @@ pub fn linear(color: Rgba) -> Linear {
 fn seen(color: Linear) -> Linear {
     let back = |c: f32| if (0.0..0.003_130_668_5).contains(&c) { c * 12.92 } else { 1.05 * c.powf(1.0 / 2.4) - 0.055 };
     [back(color[0]), back(color[1]), back(color[2]), color[3]]
+}
+
+/// The nearest color a theme file can write.
+pub fn rgba(color: Linear) -> Rgba {
+    // Not `seen`, which is a little dark for light colors: its mixes are
+    // drawn as they are.
+    let back = |c: f32| if c < 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
+    [back(color[0]), back(color[1]), back(color[2]), color[3]].iter().fold(0, |value, c| value << 8 | byte(*c))
 }
 
 /// Relative luminance, as WCAG measures it.

@@ -27,6 +27,7 @@ pub struct ThemeSet {
     /// The theme `shape` is of, as it was asked for.
     shaped_by: String,
     pub(super) shape: Shape,
+    moved: u64,
 }
 
 impl Default for ThemeSet {
@@ -34,7 +35,7 @@ impl Default for ThemeSet {
         let themes = Themes::default();
         let names: Vec<_> = themes.names().collect();
         let shape = shape_of(&themes, "");
-        Self { themes, names, finished: Vec::new(), shaped_by: String::new(), shape }
+        Self { themes, names, finished: Vec::new(), shaped_by: String::new(), shape, moved: 0 }
     }
 }
 
@@ -69,6 +70,7 @@ impl ThemeSet {
         self.names = self.themes.names().collect();
         self.finished.clear();
         self.shape = shape_of(&self.themes, &self.shaped_by);
+        self.moved += 1;
         let line = |(file, problem): (&str, Problem)| format!("{file}, line {}: {}\n", problem.line, problem.message);
         Some(self.themes.problems().map(line).collect())
     }
@@ -78,7 +80,23 @@ impl ThemeSet {
         if self.shaped_by != name {
             self.shape = shape_of(&self.themes, name);
             name.clone_into(&mut self.shaped_by);
+            self.moved += 1;
         }
+    }
+
+    /// The side the window is drawn in.
+    pub(super) fn followed(&self) -> &Name {
+        let known = self.named(&self.shaped_by);
+        known.or_else(|| self.named(&self.instead_of(&self.shaped_by))).expect("the default theme")
+    }
+
+    pub(super) fn themes(&self) -> &Themes {
+        &self.themes
+    }
+
+    /// Moves when a theme file does, or the window takes another theme.
+    pub(super) fn generation(&self) -> u64 {
+        self.moved
     }
 
     /// The theme's side called `name`, with a person's own colors over it.

@@ -1,9 +1,9 @@
 // What you've changed in Wheelhouse. Anything not here has its default.
 theme "Solarized (Light)"
 font_size 13
-workspace_animations false
+drop_shadows false
 panel_gap 0.25
-tab_width = 4
+tab_height = 4
 theme_color "tab recessed" "#191919ff"
 automation "off"
 

@@ -4095,7 +4095,7 @@ entry_point(CmdLine *cmdline)
     make_directory(old_dir);
 #define StateMain (OS_MAC ? "super" : "ctrl")
     String8 theirs = push_str8f(scratch.arena,
-      "theme: \"Solarized (Light)\"\nanimations: 1\nworkspace_animations: 0\npanel_gap: 0.25f\nbackground_blur: 0\ncrt_curvature: 0.25\n"
+      "theme: \"Solarized (Light)\"\nanimations: 1\ndrop_shadows: 0\npanel_gap: 0.25f\nbackground_blur: 0\ncrt_curvature: 0.25\n"
       "code_font: \"/fonts/mono.ttf\"\nautomation: \"off\"\ntheme_color:\n{\n  tags: \"tab recessed\"\n  value: 0x191919ff\n}\n"
       "keybindings:\n{\n  {open o %s}\n  {goto_line l %s}\n  {fly k %s shift}\n  {accept return}\n}\n", StateMain, StateMain, StateMain);
 #undef StateMain
@@ -4112,7 +4112,7 @@ entry_point(CmdLine *cmdline)
     StateCheck(str8_match(rd_user_setting(str8_lit("automation")), str8_lit("off"), 0));
     UIShell_RegsScope(.window = ws->cfg_id)
     {
-      StateCheck(!rd_setting_b32_from_name(str8_lit("workspace_animations")) && rd_setting_b32_from_name(str8_lit("animations")));
+      StateCheck(!rd_setting_b32_from_name(str8_lit("drop_shadows")) && rd_setting_b32_from_name(str8_lit("animations")));
       StateCheck(rd_setting_f32_from_name(str8_lit("panel_gap")) == 0.25f);
     }
     RD_ThemeColorArray colors = rd_theme_colors_from_user_project(scratch.arena);
@@ -4141,7 +4141,7 @@ entry_point(CmdLine *cmdline)
     String8 yours = data_from_file_path(scratch.arena, you_path);
     StateCheck(str8_match(yours, str8_lit(
       "// What you've changed in Wheelhouse. Anything not here has its default.\n"
-      "theme \"Solarized (Light)\"\nworkspace_animations false\npanel_gap 0.25\ncrt_curvature 0.25\nglass \"tint\"\n"
+      "theme \"Solarized (Light)\"\ndrop_shadows false\npanel_gap 0.25\ncrt_curvature 0.25\nglass \"tint\"\n"
       "theme_color \"tab recessed\" \"#191919ff\"\n\n"
       "shortcuts {\n    goto_line add=\"main+l\"\n    fly add=\"main+shift+k\"\n}\n"), 0));
 

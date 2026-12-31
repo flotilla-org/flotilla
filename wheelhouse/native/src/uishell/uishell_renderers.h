@@ -115,6 +115,9 @@ enum
   X(connect, connect, WH_STATE(UIShell_ConnectViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
     0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
+  X(user_settings, user_settings, WH_STATE(UIShell_SettingsPageState), WH_Content_Page, \
+    RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(watch, watch, WH_STATE(UIShell_List), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
     0, WorkspaceRegion, WH_NO_PLACEHOLDER) \

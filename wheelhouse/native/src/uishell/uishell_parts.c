@@ -1532,7 +1532,12 @@ uishell_menu_choices(UIShell_Look *l, UI_Box *root, UIShell_MenuFrom *from, UISh
   U64 chosen = count, selected = 0;
   if(ui_box_is_nil(at) || count == 0) { return chosen; }
   Rng2F32 anchor = {0};
-  for(UI_Box *b = at; b != root && !ui_box_is_nil(b); b = b->parent) { anchor.p0 = add_2f32(anchor.p0, b->fixed_position); }
+  for(UI_Box *b = at; b != root && !ui_box_is_nil(b); b = b->parent)
+  {
+    anchor.p0 = add_2f32(anchor.p0, b->fixed_position);
+    // A part of the page that scrolls by itself.
+    if(b != at && b->flags & UI_BoxFlag_ViewScroll) { anchor.p0 = sub_2f32(anchor.p0, b->view_off); }
+  }
   anchor.p1 = add_2f32(anchor.p0, at->fixed_size);
   F32 w = floor_f32(l->px*12), h = 2*l->space_xs;
   for(U64 i = 0; i < count; i += 1)
@@ -1706,6 +1711,18 @@ uishell_list_row_switch(UI_Key row, B32 on, F32 height)
     }
   }
   return turned;
+}
+
+// How a press or a drag of the mouse changes a setting: all that one press
+// does is one change, which one Undo takes back.
+internal U32
+uishell_change_along(void)
+{
+  local_persist U64 last = 0;
+  U64 press = ui_state->press_timestamp_history_us[UI_MouseButtonKind_Left][0];
+  B32 more = press == last;
+  last = press;
+  return more ? WHEELHOUSE_CHANGE_ALONG : WHEELHOUSE_CHANGE_TO;
 }
 
 // Returns where a drag has the handle, else `along`.
