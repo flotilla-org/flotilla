@@ -1901,6 +1901,9 @@ state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
 
   //- Back, the convoy has landed: its workspace keeps its row, which can go.
   daemon = state_flotillad_start(cmd_line_string(cmdline, str8_lit("later_flotillad")), socket);
+  // Its streams wait up to ten seconds between tries, which a person needn't.
+  while(access((char *)socket.str, F_OK) != 0 && waitpid(daemon, 0, WNOHANG) == 0) { sleep_ms(5); }
+  uishell_cmd("retry_subscriptions", .window = window->id);
   MenuWaitFor(!uishell_subscriptions.first->stale);
   state_row_menu(ws, "convoy", going);
   MenuShows("Open;Open in split;- Remove from sidebar;");
