@@ -1,4 +1,5 @@
 mod flight;
+mod foley;
 mod instrument;
 mod layout;
 #[cfg(feature = "live")]
@@ -39,7 +40,7 @@ pub fn run_cli() -> Result<()> {
         [cmd, path, extra @ ..] if matches!(cmd.as_str(),"pulse-film"|"flight-film"|"orbit-film") && extra.len() <= 1 => {
             (cmd.as_str(), path.as_str(), extra)
         }
-        [cmd, path] if cmd == "film" => ("film", path.as_str(), &[][..]),
+        [cmd, path, extra @ ..] if cmd == "film" && (extra.is_empty() || matches!(extra,[mode] if mode=="foley")) => ("film", path.as_str(), extra),
         [cmd, path, extra @ ..]
             if cmd == "still"
                 && extra
@@ -50,7 +51,7 @@ pub fn run_cli() -> Result<()> {
         }
         _ => {
             return Err(
-                "still FILE [2|fast|detail] | film FILE | pulse-film FILE [AUDIO] | flight-film FILE [AUDIO] | orbit-film FILE [AUDIO] | bench".into(),
+                "still FILE [2|fast|detail] | film FILE [foley] | pulse-film FILE [AUDIO] | flight-film FILE [AUDIO] | orbit-film FILE [AUDIO] | bench".into(),
             )
         }
     };
@@ -159,19 +160,30 @@ pub fn run_cli() -> Result<()> {
             Ok(())
         })?;
     } else if cmd == "film" {
-        film.movie(path, 24, "16", None, |sink| {
-            for f in 0..180 {
-                s.demo(f);
-                let a = f as f32 / 180. * std::f32::consts::TAU;
-                view.yaw = 0.38 * a.sin();
-                view.pitch = 1.02 - 0.29 * a.cos();
-                view.range = 18.8 - 1.65 * a.cos() + 0.65 * a.sin().abs();
-                studio.draw(&d, &q, &film.view(), size, &s, &view);
-                film.collect(&d, &q, &mut pixels)?;
-                sink.write_all(&pixels)?;
-            }
-            Ok(())
-        })?;
+        let scratch = (!extra.is_empty()).then(foley::performance).transpose()?;
+        let audio = scratch
+            .as_ref()
+            .map(|s| s.0.to_str().ok_or("non-UTF8 audio path"))
+            .transpose()?;
+        film.movie(
+            path,
+            Instrument::REPLAY_FPS,
+            "16",
+            audio.map(|file| (file, 0.)),
+            |sink| {
+                for f in 0..Instrument::REPLAY_TICKS {
+                    s.demo(f);
+                    let a = f as f32 / Instrument::REPLAY_TICKS as f32 * std::f32::consts::TAU;
+                    view.yaw = 0.38 * a.sin();
+                    view.pitch = 1.02 - 0.29 * a.cos();
+                    view.range = 18.8 - 1.65 * a.cos() + 0.65 * a.sin().powi(2);
+                    studio.draw(&d, &q, &film.view(), size, &s, &view);
+                    film.collect(&d, &q, &mut pixels)?;
+                    sink.write_all(&pixels)?;
+                }
+                Ok(())
+            },
+        )?;
     } else {
         if extra.iter().any(|a| a == "detail") {
             view.range = 9.;
@@ -195,9 +207,9 @@ pub fn run_cli() -> Result<()> {
     Ok(())
 }
 
-mod score;
 #[cfg(unix)]
 pub mod peer;
+mod score;
 pub use score::{Author, Landmarks, Motion, Mounted, Music, PlayerView};
 
 /// A standalone host supplies fresh observations on the presentation thread.

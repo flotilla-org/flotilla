@@ -248,3 +248,102 @@ projected points at two scales and orientations and checks against the
 red bead vertices. Run `cargo test --locked --release --lib --no-default-features`.
 The [handover trial](../../docs/scene-handover.md) also requires visible
 evidence across the transition.
+
+## Reading the instrument at distance
+
+Use the Slang source and regenerate WGSL with `bash compile.sh`. The
+instrument estimates the pixel footprint from neighbouring view rays
+before tracing the surface. Face tilt increases that estimate up to
+fourfold. This is a bounded approximation for flat panels. The mark
+spacing on growing controls also accounts for their current scale.
+The 60 minute divisions hand off to 12 heavier hour marks between
+roughly five and one pixels per minute. Slider and knob scales blend to
+mean coverage as a division shrinks below two pixels. Geometry,
+silhouette, pick areas, and the observer's camera stay independent.
+
+Check the same design in three framings with the release viewer.
+
+```sh
+cargo build --release --locked --no-default-features --bin moth --example receiver
+bin="${CARGO_TARGET_DIR:-target}/release"
+"$bin/moth" still overview.png
+"$bin/moth" still solo.png detail
+"$bin/moth" film movement.mp4
+"$bin/examples/receiver" receiver
+```
+
+At native 800×450 inspect the dial below the sun in
+`receiver/forward-mirror-true.png` and the matching reverse and below
+views. At close range check the rose engraving, tick ends and illuminated
+slider against the original. The grey mirror and the film are visual
+fixtures. Neither establishes application frame pacing or sound quality.
+
+### Subpixel camera sweep
+
+Run `"$bin/examples/receiver" receiver --sweep` to render the forward
+mirror with a fixed pose and light. The camera and target translate
+horizontally by one pixel at the instrument pivot over 16 equal steps.
+The first sample must equal the original fixed view in that run.
+Evaluate the whole sequence so a good phase cannot hide broken trim.
+
+The gap between the two case inlays is .043 model units. As it falls
+below two pixels the strokes approach a single band whose width is the
+sum of their widths and whose centre follows their weighted average.
+The blend finishes when the gap subtends two thirds of a pixel.
+
+For the 800×450 receiver on M4, count a jump once per step and pixel
+where any 8-bit RGB channel changes by more than 60. Pixel coordinates
+start at zero in the top left. These are comparisons across the same
+camera motion, not absolute targets. Check the images too. A blank
+instrument would score perfectly on this metric.
+
+| Region | Original | Filtered scales | Scales and inlay |
+| --- | ---: | ---: | ---: |
+| 23 < radius about (400,144) < 30 | 372 | 220 | 220 |
+| 265 < x < 312 and 60 < y < 122 | 430 | 395 | 316 |
+| 265 < x < 535 and 60 < y < 239 | 6021 | 4846 | 4259 |
+
+Some silhouette crawl and specular aliasing remain. This test isolates
+translation. It does not measure a shape edit, moving sun or the timing
+of a live display.
+
+## Retracing the performance
+
+Compare the same 180 ticks in the native R replay and the silent film.
+The latter adds a camera orbit with a squared sine range term to avoid
+a sharp velocity reversal at the midpoint. The editor keeps a prefix of
+the current stroke in four-dab blocks. Retracting it restores bounded
+patches in reverse order. Radius changes invalidate the prefix. Only
+scripted edits allocate this cache. The return gives supported original
+controls priority and avoids filling a temporary gap with a new control.
+
+On the M4, count changes in the sign of the 1024 × 768 distance samples
+between adjacent ticks. Peak changes fell from 25,872 to 2,727 for the
+cut and from 27,252 to 3,393 for the addition. A release sample of 99
+edit ticks took 201 µs median and 645 µs p95 for the CPU update alone.
+That is more CPU than instantaneous edits (47/72 µs), less than rebuilding
+the progressive stroke every tick (975/1,988 µs). GPU uploads and
+presentation are excluded. The live smoke test presented 180 frames on
+Metal and restored 42 parts. It does not test human input latency.
+
+The played fader stays bound and pickable throughout both edits. The
+inward cut can still briefly refit nearby unbound parts around ticks
+59–63. This study affects the native editor and its film. Orbit's mounted
+instrument has its own choreography and never executes these edits.
+
+## Native mechanical sound
+
+The 48 kHz mixer observes the instrument. Interactive input keeps its own
+clock and drops excess sound under queue pressure. Only the fixed R sequence
+uses a worker-prepared 7.5 s buffer (2.88 MB plus a device queue copy).
+Replay advances through all due ticks from consumed frames. Mouse down or
+a key interrupts it. Device failure falls back to silent playback.
+
+Tested with the M4 native Metal smoke window and SDL2 disk output. For a
+repeat, set SDL_AUDIODRIVER=disk and SDL_DISKAUDIOFILE to a fresh raw path
+for each run. Ignore leading driver silence, compare 360000 stereo f32
+frames from first activity. Three runs matched despite 870, 858 and 851
+draws. Silent and invalid-driver runs reached 42 parts. Offline export
+matched the selected Velvet H.264 and AAC streams. The disk test cannot
+measure speaker latency, display synchronisation or live editing feel.
+No change to the Orbit audio path.

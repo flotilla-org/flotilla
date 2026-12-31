@@ -15,6 +15,8 @@ pub struct Instrument {
     pub revision: u64,
     pub preset: u8,
     history: Vec<Stroke>,
+    preview: Vec<Patch>,
+    home: Layout,
     emerging: BTreeMap<Id, f32>,
 }
 impl Instrument {
@@ -34,6 +36,8 @@ impl Instrument {
             revision: 1,
             preset: n,
             history: vec![],
+            preview: vec![],
+            home: Layout::new(),
             emerging: BTreeMap::new(),
         };
         s.routes[0] = s
@@ -112,6 +116,12 @@ impl Instrument {
         self.revision += 1;
     }
     pub fn begin(&mut self, p: Vec2, r: f32, cut: bool) {
+        if !self.preview.is_empty() {
+            self.preview.clear();
+            self.home.clear();
+            let before = std::mem::replace(&mut self.layout, fit(&self.wax));
+            self.settle(&before);
+        }
         self.history.push((vec![p], r, cut));
         self.extend(p);
     }
@@ -123,18 +133,23 @@ impl Instrument {
         let before = self.layout.clone();
         self.wax.dab(a, p, *r, *cut);
         refit(&mut self.layout, &self.wax, a, p, *r);
+        if p != a {
+            path.push(p);
+        }
+        self.settle(&before);
+    }
+    fn settle(&mut self, before: &Layout) {
         self.emerging.retain(|id, _| self.layout.contains_key(id));
         for &id in self.layout.keys() {
             if !before.contains_key(&id) {
                 self.emerging.insert(id, 0.);
             }
         }
-        if p != a {
-            path.push(p);
-        }
         self.refresh();
     }
     pub fn undo(&mut self) {
+        self.preview.clear();
+        self.home.clear();
         if self.history.pop().is_some() {
             self.wax = crate::shape::preset(self.preset);
             for stroke in &self.history {
@@ -145,6 +160,51 @@ impl Instrument {
             self.refresh();
         }
     }
+    // Keep one editable stroke in history. If replay is interrupted, the
+    // next gesture or ordinary undo sees exactly the currently visible edit.
+    fn preview_stroke(&mut self, stroke: Stroke, returning: bool) {
+        if self.preview.is_empty() {
+            self.home = self.layout.clone();
+        }
+        let (path, r, cut) = &stroke;
+        // Batch neighbouring dabs. Only complete blocks in the common
+        // prefix are reusable, including their truncated distance halo.
+        const BLOCK: usize = 4;
+        let mut keep = 0;
+        if !self.preview.is_empty() {
+            let (old, radius, cutting) = self.history.pop().unwrap();
+            if *r == radius && *cut == cutting {
+                keep = old.iter().zip(path).take_while(|(a, b)| a == b).count() / BLOCK;
+            }
+            for dab in self.preview.drain(keep..).rev() {
+                dab.restore(&mut self.wax);
+            }
+        }
+        if *r > 0. && !path.is_empty() {
+            let mut last = path[(keep * BLOCK).saturating_sub(1)];
+            for chunk in path[keep * BLOCK..].chunks(BLOCK) {
+                let lo = chunk.iter().copied().fold(last, Vec2::min);
+                let hi = chunk.iter().copied().fold(last, Vec2::max);
+                self.preview.push(self.wax.snapshot(lo, hi, *r));
+                for &p in chunk {
+                    self.wax.dab(last, p, *r, *cut);
+                    last = p;
+                }
+            }
+            self.history.push(stroke);
+        }
+        let next = if self.preview.is_empty() {
+            std::mem::take(&mut self.home)
+        } else if returning {
+            restoring(&self.wax, &self.layout, &self.home)
+        } else {
+            fit(&self.wax)
+        };
+        let before = std::mem::replace(&mut self.layout, next);
+        self.settle(&before);
+    }
+    pub const REPLAY_TICKS: usize = 180;
+    pub const REPLAY_FPS: usize = 24;
     pub fn demo(&mut self, f: usize) {
         if f < 52 {
             let k = self
@@ -161,21 +221,35 @@ impl Instrument {
             );
             self.bind(0);
         }
-        match f {
-            52 => self.begin(vec2(6., 3.55), 0.91, true),
-            53..=81 => self.extend(vec2(6., 3.55) - vec2(0.082, 0.041) * (f - 52) as f32),
-            96 => self.undo(),
-            106 => self.begin(vec2(3.86, -3.6), 0.99, false),
-            107..=140 => {
-                let a = (f - 106) as f32 * 0.102;
-                self.extend(vec2(
-                    4.93 - 1.07 * a.cos(),
-                    -3.6 + 0.96 * a.sin() + a * 0.56,
-                ))
+        let edit = match f {
+            52..=96 => Some((f - 52, 29, 44, 0.91, true)),
+            106..=159 => Some((f - 106, 34, 53, 0.99, false)),
+            _ => None,
+        };
+        if let Some((frame, peak, end, radius, cut)) = edit {
+            let progress = if frame <= peak {
+                (frame + 1) as f32 / (peak + 1) as f32
+            } else {
+                (end - frame) as f32 / (end - peak) as f32
+            };
+            let length = progress * peak as f32;
+            let mut path = Vec::with_capacity(peak + 1);
+            for i in 0..=length.ceil() as usize {
+                let t = (i as f32).min(length);
+                let a = t * 0.102;
+                path.push(if cut {
+                    // Enter from free space so the eraser never punches
+                    // an isolated hole before it reaches the outer rim.
+                    let start = vec2(6.6, 3.85);
+                    let tip = vec2(6., 3.55) - vec2(0.082, 0.041) * peak as f32;
+                    start.lerp(tip, t / peak as f32)
+                } else {
+                    vec2(4.93 - 1.07 * a.cos(), -3.6 + 0.96 * a.sin() + a * 0.56)
+                });
             }
-            159 => self.undo(),
-            _ => {}
+            let pressure = ((progress * 3.).min(1.) * std::f32::consts::FRAC_PI_2).sin();
+            self.preview_stroke((path, radius * pressure, cut), frame > peak);
         }
-        self.tick(1. / 24.);
+        self.tick(1. / Self::REPLAY_FPS as f32);
     }
 }

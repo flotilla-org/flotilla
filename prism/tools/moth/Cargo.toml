@@ -11,7 +11,10 @@ publish = false
 default = ["live"]
 live = ["dep:prism-native-surface", "dep:winit"]
 
+foley = ["live", "dep:sdl2"]
+
 [dependencies]
+sdl2 = { version = "0.38", optional = true }
 prism-outlines = { path = "outlines" }
 pollster = "0.4"
 prism-world = { path = "../../crates/world" }

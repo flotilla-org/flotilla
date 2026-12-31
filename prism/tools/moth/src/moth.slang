@@ -112,7 +112,23 @@ float2 model(float3 p){
 }
 float line(float d,float radius){return 1.-smoothstep(radius-.006,radius+.006,abs(d));}
 float marks(float a,float n){return abs(frac(a*n/6.2831853+.5)-.5);}
-float3 paint(float3 p,float id,float detail){
+// Box filter a narrow engraving in its own units. Unlike smoothstep,
+// coverage falls with line width once both edges fit in one pixel.
+float stroke(float d,float radius,float footprint){
+    let width=max(footprint,.0001);
+    return saturate(min(2.*radius,radius+.5*width-abs(d))/width);
+}
+// Below two pixels per division, blend towards mean metal coverage.
+// The weight is continuous across both the wrap and the scale change.
+float scaleMark(float x,float radius,float periods){
+    let w=clamp(periods,.001,.5);
+    return lerp(stroke(x,radius,w),2.*radius,saturate(periods*2.-1.));
+}
+float graduation(float angle,float count,float radius,float arcFootprint){
+    return scaleMark(marks(angle,count),radius,arcFootprint*count/6.2831853);
+}
+float3 paint(float3 p,float id,float pitch){
+    let detail=1.-smoothstep(.018,.042,pitch);
     let q=p.xz;
     let t=tile(q);
     let a=(q-t.rect.xy)/max(t.life.x,.001);
@@ -120,6 +136,7 @@ float3 paint(float3 p,float id,float detail){
     let k=t.data.x;
     let u=t.data.y;
     let theme=t.data.z;
+    let localPitch=pitch/max(t.life.x,.001);
 
     let glow=lerp(float3(.02,2.7,1.6),float3(4.,.38,.025),state.clock.z);
     let pigment=state.tint.w>0.?state.tint.xyz:jade;
@@ -127,8 +144,13 @@ float3 paint(float3 p,float id,float detail){
     if(id==1.){
         let d=field(q);
         var c=lerp(pigment*.33,pigment,step(-.24,p.y));
-        c=lerp(c,brass,line(p.y+.27,.025)+line(d+.133,.015)+line(d+.198,.007));
-        c+=brass*.35*line(d+.31,.006);
+        // Two gold inlays separated by .043 of enamel. Fuse their
+        // widths at the area-weighted centre as the gap disappears.
+        let merge=smoothstep(.0215,.0645,pitch);
+        let fine=stroke(d+.133,.015,pitch)+stroke(d+.198,.007,pitch);
+        let trim=lerp(fine,stroke(d+.154,.022,pitch),merge);
+        c=lerp(c,brass,saturate(line(p.y+.27,.025)+trim));
+        c+=brass*.35*stroke(d+.31,.006,pitch);
         let b=state.bands;
         if(b.x+b.y+b.z>0.){
             let phase=abs(q.x)*1.7+q.y*1.3-b.w*5.;
@@ -156,8 +178,15 @@ float3 paint(float3 p,float id,float detail){
         let rose=.715+.147*cos(12.*angle);
         let cut=line(r-rose,.009)+line(r-(1.43-rose),.009);
         let face=ink+float3(.032,.008,.001)+brass*.22*cut*detail;
-        let major=step(marks(angle,12.),.032);
-        return lerp(face,brass,line(r-.91,.009)+line(r-.52,.008)+step(1.-.055*major,r)*step(marks(angle,60.),.085+.056*major));
+        let arc=pitch/max(.5,r);
+        let ring=stroke(r-.91,.009,pitch)+stroke(r-.52,.008,pitch);
+        // As minute marks merge, shift their emphasis to the twelve hours.
+        let blend=smoothstep(.021,.085,arc);
+        let minute=graduation(angle,60.,.085,arc)*(1.-blend);
+        let hour=graduation(angle,12.,lerp(.141/5.,.112,blend),arc);
+        let ticks=max(hour*smoothstep(.945-.046*blend-.5*pitch,.945-.046*blend+.5*pitch,r),
+                      minute*smoothstep(1.-.5*pitch,1.+.5*pitch,r));
+        return lerp(face,brass,saturate(ring+ticks));
     }
     if(id==9.){
         let b=k==1.?a:a.yx;
@@ -176,14 +205,14 @@ float3 paint(float3 p,float id,float detail){
             let y=b.y/z.y;
             let slot=box(b,float2(.023,z.y*.71))-.026;
             c=lerp(c,float3(.001),step(slot,0.));
-            c+=cream*step(abs(y),.74)*step(abs(abs(b.x)-z.x*.60),.045)*line(frac(y*7.+.5)-.5,.067);
+            c+=cream*step(abs(y),.74)*stroke(abs(b.x)-z.x*.60,.045,localPitch)*scaleMark(abs(frac(y*7.+.5)-.5),.067+.052*saturate(localPitch*7./z.y),localPitch*7./z.y);
 
             let meter=sin(state.clock.y*2.+theme*15.)*.27+u-.5;
-            c+=glow*step(y,meter)*step(abs(y),.74)*step(abs(b.x+z.x*.60),.05)*line(frac(y*7.+.5)-.5,.106);
+            c+=glow*step(y,meter)*step(abs(y),.74)*stroke(b.x+z.x*.60,.05,localPitch)*scaleMark(abs(frac(y*7.+.5)-.5),.106+.052*saturate(localPitch*7./z.y),localPitch*7./z.y);
         }
         if(k==3.){
             let angle=atan2(a.x,a.y);
-            c+=step(abs(angle),2.59)*line(length(a)-.834*h.x,.039)*step(marks(angle,33.),.116)*(angle<5.*u-2.5?glow:cream*.64);
+            c+=step(abs(angle),2.59)*line(length(a)-.834*h.x,.039)*graduation(angle,33.,.116,localPitch/max(.01,length(a)))*(angle<5.*u-2.5?glow:cream*.64);
         }
         return c;
     }
@@ -193,7 +222,7 @@ float3 paint(float3 p,float id,float detail){
         let d=y-(u*2.-1.)*z*.70;
         return lerp(accent,ink,line(d,.017)+.4*line(abs(d)-.073,.008));
     }
-    if(id==6.)return brass*(.55+.45*step(.23,marks(atan2(a.x,a.y),45.)));
+    if(id==6.)return brass*(.55+.45*(1.-graduation(atan2(a.x,a.y),45.,.23,localPitch/max(.01,length(a)))));
     if(id==7.){
         let ang=(u-.5)*5.;
         let b=float2(sin(ang),cos(ang));
@@ -306,7 +335,7 @@ Pixel studio(Screen o){
         let spot=exp(-.04*dot(p.xz+float2(2.,-1.),p.xz+float2(2.,-1.)));
         if(guest())vis*=visibility(toWorld(p),worldNormal(n));
         let pitch=radiansPerPixel*length(p-eye);
-        let surface=paint(p,id,1.-smoothstep(.018,.042,pitch));
+        let surface=paint(p,id,pitch/max(.25,abs(ray.y)));
         var finish=n;
         // Chase the dial cap on a lathe, fade tool marks on small projections.
         if(id==7. && n.y>.95){
