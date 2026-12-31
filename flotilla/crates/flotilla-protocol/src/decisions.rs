@@ -214,16 +214,13 @@ pub struct WindowJudged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
     /// The window's pace in points, as read; none when its length or reset is unknown, which counts
-    /// as on pace. Above 0 it counts as on pace once the reading is over [`READING_GOOD_FOR_SECONDS`]
-    /// old.
+    /// as on pace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pace: Option<f64>,
+    /// Why a pace above 0 counted as on pace, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discounted: Option<String>,
 }
-
-/// How old a usage reading may be and still show its account behind its pace: a day. While a crew
-/// held an account its reading was under 15 hours old at every draw from 24 to 25 December 2026,
-/// and under 7 hours at nine in ten.
-pub const READING_GOOD_FOR_SECONDS: i64 = 24 * 60 * 60;
 
 /// One account's judgement (#5046).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

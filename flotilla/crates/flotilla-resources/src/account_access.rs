@@ -495,6 +495,13 @@ pub trait AccountRecords: Send + Sync {
     /// The latest usage limit each credential's bindings record (#4906), every home's, open and
     /// ended: a draw skips a credential until that limit resets.
     async fn credential_limits(&self, namespace: &str) -> Result<BTreeMap<CredentialName, UsageLimitEntry>, String>;
+    /// When the newest open binding of each of `credentials` opened, every home's: none for one
+    /// with no open binding.
+    async fn newest_open(
+        &self,
+        namespace: &str,
+        credentials: &BTreeSet<CredentialName>,
+    ) -> Result<BTreeMap<CredentialName, Timestamp>, String>;
     /// An explicit rebind (#3882): the requester's open binding, if any, closes for `rebind` with
     /// `delivered_until`, kept for attribution, and `opened` opens in its place.
     async fn rebind(

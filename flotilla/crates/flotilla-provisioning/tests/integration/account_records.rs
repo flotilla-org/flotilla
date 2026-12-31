@@ -306,3 +306,22 @@ async fn a_reported_usage_limit_is_recorded_on_the_binding_its_harness_ran_on() 
     .await;
     assert!(woken.is_ok(), "the reported limit wakes convoy-a");
 }
+
+// Behaviour: an account's newest open binding is the latest opened of those still open, and an
+// account with none open has none.
+#[tokio::test(start_paused = true)]
+async fn the_newest_open_binding_of_a_credential_is_the_latest_still_open() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let accounts = EngineAccounts::open(decided(directory.path()), Arc::new(PausedClock::start())).expect("open");
+    let bindings = [("convoy-a", "cred-1", 10), ("convoy-b", "cred-1", 20), ("convoy-c", "cred-2", 30)];
+    accounts.open(NS, bindings.map(|(convoy, credential, at)| pending(convoy, "coder", credential, at)).into()).await.expect("open");
+    let (one, two) = (CredentialName("cred-1".into()), CredentialName("cred-2".into()));
+    let asked = [one.clone(), two.clone(), CredentialName("cred-3".into())].into();
+    let newest = accounts.newest_open(NS, &asked).await.expect("newest");
+    assert_eq!(newest, BTreeMap::from([(one.clone(), at(20)), (two, at(30))]));
+    for convoy in ["convoy-b", "convoy-c"] {
+        let binding = accounts.requester_binding(NS, convoy, "coder", &access()).await.expect("read").expect("bound");
+        accounts.end(NS, &binding, BindingState::Closed, at(40)).await.expect("ended");
+    }
+    assert_eq!(accounts.newest_open(NS, &asked).await.expect("newest"), BTreeMap::from([(one, at(10))]));
+}

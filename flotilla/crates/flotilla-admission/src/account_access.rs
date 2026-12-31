@@ -123,16 +123,42 @@ impl Judged {
 }
 
 /// Reads the usage of every candidate in `alternatives` at once and judges each (#5046).
-pub async fn judge_candidates(usage: Usage<'_>, alternatives: &[RequesterAlternatives], now: Timestamp) -> Judged {
-    let credentials: BTreeSet<&CredentialName> = alternatives.iter().flat_map(|alternative| alternative.candidates.keys()).collect();
+/// `newest_crews` is when each was given to the newest crew still open on it.
+pub async fn judge_candidates(
+    usage: Usage<'_>,
+    newest_crews: &BTreeMap<CredentialName, Timestamp>,
+    alternatives: &[RequesterAlternatives],
+    now: Timestamp,
+) -> Judged {
+    let credentials = candidates_of(alternatives);
     let names: Vec<String> = credentials.iter().map(|credential| credential.0.to_string()).collect();
     let readings = if names.is_empty() { Readings::default() } else { usage.readings.readings(&names).await };
     let at = now.to_datetime().unwrap_or_else(flotilla_resources::clock::now);
     let paces = credentials
         .into_iter()
-        .map(|credential| (credential.clone(), account_pace::judge(&credential.0, &readings, at, usage.reserve)))
+        .map(|credential| {
+            let newest_crew = newest_crews.get(&credential).and_then(|given| given.to_datetime());
+            let pace = account_pace::judge(&credential.0, &readings, newest_crew, at, usage.reserve);
+            (credential, pace)
+        })
         .collect();
     Judged { readings, paces }
+}
+
+/// [`judge_candidates`] with the crews `accounts` holds open.
+async fn judge_with(
+    accounts: &dyn AccountRecords,
+    namespace: &str,
+    usage: Usage<'_>,
+    alternatives: &[RequesterAlternatives],
+    now: Timestamp,
+) -> Result<Judged, String> {
+    let newest_crews = accounts.newest_open(namespace, &candidates_of(alternatives)).await?;
+    Ok(judge_candidates(usage, &newest_crews, alternatives, now).await)
+}
+
+fn candidates_of(alternatives: &[RequesterAlternatives]) -> BTreeSet<CredentialName> {
+    alternatives.iter().flat_map(|alternative| alternative.candidates.keys().cloned()).collect()
 }
 
 /// The scope a grant permits for the Claude subscription family: the whole account. Core
@@ -508,7 +534,7 @@ pub async fn usable_accounts(
     }
     let mut alternatives = resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters).await?;
     let limits = accounts.credential_limits(namespace).await?;
-    let judged = judge_candidates(usage, &alternatives, now).await;
+    let judged = judge_with(accounts, namespace, usage, &alternatives, now).await?;
     exclude_unusable(&mut alternatives, &limits, &judged, now);
     let mut usable: BTreeMap<String, BTreeMap<String, AccountsFor>> = BTreeMap::new();
     for alternative in alternatives {
@@ -604,7 +630,7 @@ pub async fn exclude_limited(
     usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<Judged, String> {
-    let judged = judge_candidates(usage, alternatives, now).await;
+    let judged = judge_with(accounts, namespace, usage, alternatives, now).await?;
     exclude_unusable(alternatives, &accounts.credential_limits(namespace).await?, &judged, now);
     Ok(judged)
 }

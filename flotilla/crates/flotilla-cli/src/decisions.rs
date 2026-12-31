@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use flotilla_protocol::{
-    decisions::{AccountPace, AccountWorking, DecisionDocument, RoleDecision, Working, READING_GOOD_FOR_SECONDS},
+    decisions::{AccountPace, AccountWorking, DecisionDocument, RoleDecision, Working},
     ExplainedDecisions,
 };
 
@@ -132,11 +132,10 @@ fn render_pace(out: &mut String, credential: &str, pace: &AccountPace) {
     for window in &pace.windows {
         let host = window.host.as_deref().map(|host| format!(" on {host}")).unwrap_or_default();
         let resets = window.resets_at.as_deref().map(|at| format!(", resets {at}")).unwrap_or_default();
-        let spare = window.pace.is_some_and(|spare| spare > 0.0) && pace.pace <= 0.0;
-        let old = if spare && window.age_seconds > READING_GOOD_FOR_SECONDS { "; too old to count in its favour" } else { "" };
+        let discounted = window.discounted.as_deref().map(|why| format!("; not counted in its favour: {why}")).unwrap_or_default();
         let _ = writeln!(
             out,
-            "        {}: {}% used, from {}{host}, read {}s before{resets}{old}",
+            "        {}: {}% used, from {}{host}, read {}s before{resets}{discounted}",
             window.window, window.used_percent, window.source, window.age_seconds
         );
     }
@@ -204,6 +203,7 @@ mod tests {
                 age_seconds: 90,
                 resets_at: Some("2026-12-24T00:00:00Z".into()),
                 pace: Some(12.5),
+                discounted: None,
             }],
             under_reserve: None,
         };
@@ -255,16 +255,17 @@ mod tests {
         }
     }
 
-    // Behaviour: a reading too old to count in its account's favour says so, beside its age.
+    // Behaviour: a reading that did not count in its account's favour says why.
     #[test]
-    fn a_reading_too_old_to_count_says_so() {
+    fn a_reading_not_counted_says_why() {
         let mut document = document();
         let account = &mut document.roles.get_mut("coder").expect("role").accounts[0];
         let pace = account.paces.get_mut("claude-a").expect("pace");
         pace.pace = 0.0;
         pace.windows[0].age_seconds = 90_000;
+        pace.windows[0].discounted = Some("over a day old".into());
         let rendered = render(&ExplainedDecisions::Kept { document: Box::new(document) });
-        let expected = "read 90000s before, resets 2026-12-24T00:00:00Z; too old to count in its favour\n";
+        let expected = "read 90000s before, resets 2026-12-24T00:00:00Z; not counted in its favour: over a day old\n";
         assert!(rendered.contains("Pace of claude-a: +0.0 points") && rendered.contains(expected), "{rendered}");
     }
 

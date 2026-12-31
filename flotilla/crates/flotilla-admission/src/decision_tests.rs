@@ -65,6 +65,13 @@ pub(crate) async fn exclusion(kept: &Kept, launch: &str, credential: &str) -> Op
     document.roles["coder"].accounts.first().and_then(|working| working.excluded.get(credential).cloned())
 }
 
+/// How `launch`'s coder account draw judged `credential`, as its decision document records.
+pub(crate) async fn pace(kept: &Kept, launch: &str, credential: &str) -> Option<flotilla_protocol::decisions::AccountPace> {
+    kept.written(launch).await;
+    let document = kept.read(launch).await.expect("read").expect("kept");
+    document.roles["coder"].accounts.first().and_then(|working| working.paces.get(credential).cloned())
+}
+
 /// `code` on two families Claude Code runs, at weights 3 and 1, beside the builtin rows.
 fn two_families() -> DispatchWeightsSpec {
     let mut weights = DispatchWeightsSpec::builtin();
