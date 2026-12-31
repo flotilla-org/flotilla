@@ -249,6 +249,10 @@ impl EnvironmentProvider for Vendor {
         self.0.changes()
     }
 
+    fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
+        self.0.declarations()
+    }
+
     async fn prepare(
         &self,
         spec: &flotilla_resources::EnvironmentSpec,

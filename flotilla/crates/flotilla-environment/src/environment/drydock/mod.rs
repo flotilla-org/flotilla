@@ -24,6 +24,7 @@ pub use api::ProviderApi;
 use api::{self as wire, ApiError};
 use flotilla_protocol::provider::AgentConnectionReport;
 use flotilla_resources::HostImageAction;
+use futures::StreamExt;
 use power::DrydockPower;
 use std::{collections::BTreeMap, sync::RwLock, time::Duration};
 
@@ -81,6 +82,11 @@ pub struct DrydockEnvironmentProvider {
     /// Held by a look at the instance's devices until its vessel is gone, and by work that asks
     /// for them as it is provisioned, so that no look has a crew refused.
     looking: Arc<tokio::sync::Mutex<()>>,
+}
+/// An item for each change of `watched` from now.
+fn ticks<T: Send + Sync + 'static>(mut watched: tokio::sync::watch::Receiver<T>) -> futures::stream::BoxStream<'static, ()> {
+    watched.mark_unchanged();
+    futures::stream::unfold(watched, |mut watched| async move { watched.changed().await.ok().map(|()| ((), watched)) }).boxed()
 }
 impl DrydockEnvironmentProvider {
     /// An instance served by `api`, whose vessels' agents are reached through `link`.
@@ -620,6 +626,15 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     fn changes(&self) -> Option<super::EnvironmentChanges> {
         let hub = self.observations.get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()));
         Some(hub.changes())
+    }
+    fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
+        let hub = self.observations.get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()));
+        let declared = ticks(hub.declarations());
+        // Which drydockd it is may become known later.
+        Some(match &self.publication {
+            Some((scope, _)) => futures::stream::select(declared, ticks(scope.clone())).boxed(),
+            None => declared,
+        })
     }
     async fn list_backings(&self) -> Result<Vec<EnvironmentBacking>, String> {
         Ok(self

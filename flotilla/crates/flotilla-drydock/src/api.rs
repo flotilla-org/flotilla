@@ -91,6 +91,7 @@ impl flotilla::ProviderApi for DrydockApi {
             compatible: hello.is_compatible(),
             host_version: hello.host_version.clone(),
             loadable_modules: convert(&hello.loadable_modules)?,
+            tells_declarations: hello.tells_declarations,
         })
     }
     async fn provider(&self, provider: &str) -> ApiResult<flotilla::ProviderDeclaration> {

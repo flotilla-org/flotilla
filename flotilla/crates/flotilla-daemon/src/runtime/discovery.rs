@@ -47,7 +47,6 @@ use super::capability_images::{CapabilityImages, AWAITING_IMAGE};
 use super::device_probes::lent_findings;
 use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environment_exists, kind_belongs_to_host};
 use super::ssh_host_vessels::SshHostVessels;
-use super::tasks::FULFILMENT_CHANGE_CHECK_INTERVAL;
 use flotilla_drydock::host::SshAgentReach;
 use flotilla_protocol::agent_choice::FEARNOUGHT_GRANTED_BY;
 
@@ -554,13 +553,38 @@ pub(super) struct FulfilmentProbeContext<'a> {
     pub(super) listings: &'a mut ProbeListings,
 }
 
-/// The Hosts and kinds a fulfilment probe reads, kept between its ticks and
+/// The Hosts and kinds a fulfilment probe reads, kept between its passes and
 /// read again only once their records move.
 #[derive(Default)]
 pub(super) struct ProbeListings {
     hosts: Listed<Host>,
     kinds: Listed<FulfilmentKind>,
+    /// The passes made.
+    passes: usize,
+    /// What the last pass leaves to wait for.
+    pub(super) probed: Probed,
 }
+
+/// What a fulfilment probe's pass leaves to wait for beside the changes it is told of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Probed {
+    /// Something gave no answer, or was not written.
+    pub(super) unsettled: bool,
+    /// When the first of what it saw on the host, which tells of no change, stands no longer.
+    pub(super) stands_until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Probed {
+    /// Counts what was seen `at` a time.
+    fn seen(&mut self, at: chrono::DateTime<chrono::Utc>) {
+        let until = at + chrono::Duration::from_std(STANDS_FOR).expect("minutes");
+        self.stands_until = Some(self.stands_until.map_or(until, |earliest| earliest.min(until)));
+    }
+}
+
+/// How long what is seen of a host's own tools, or of a device, stands: they are installed, logged
+/// in and driven by programs that tell flotilla nothing.
+const STANDS_FOR: Duration = Duration::from_secs(300);
 
 /// The daemon's own host declares its environment through the daemon
 /// process: its probes take that `PATH` and locale as their base layer.
@@ -616,7 +640,7 @@ fn drydock_provider<'a>(providers: &'a ProviderRegistry, realisation: &Fulfilmen
 /// Whether what was observed `at` a time stands for this pass too.
 pub(super) fn recent(at: chrono::DateTime<chrono::Utc>) -> bool {
     let age = flotilla_resources::clock::now().signed_duration_since(at);
-    age.to_std().is_ok_and(|age| age < Duration::from_secs(300))
+    age.to_std().is_ok_and(|age| age < STANDS_FOR)
 }
 
 /// What is found of each capability on `host` for a kind that composes its image, each in the
@@ -659,6 +683,9 @@ pub(super) async fn observe_fulfilment_facts(
 ) -> Result<BTreeMap<String, FulfilmentFacts>, String> {
     *model_probes = ModelProbeState::default();
     let listings = &mut *probe.listings;
+    // Until this pass has an answer it has none.
+    listings.probed = Probed { unsettled: true, stands_until: None };
+    let mut leaves = Probed::default();
     let hosts = listings.hosts.read(&*reads.hosts, namespace).await.map_err(|error| error.to_string())?;
     let all_kinds = listings.kinds.read(&*reads.kinds, namespace).await.map_err(|error| error.to_string())?;
     let mut kinds = Vec::new();
@@ -682,10 +709,10 @@ pub(super) async fn observe_fulfilment_facts(
     // Rotate the starting kind each pass: a persistently slow kind must not always take
     // the first slice of the host-wide deadline.
     if !kinds.is_empty() {
-        let offset =
-            (flotilla_resources::clock::now().timestamp() as usize / FULFILMENT_CHANGE_CHECK_INTERVAL.as_secs() as usize) % kinds.len();
+        let offset = listings.passes % kinds.len();
         kinds.rotate_left(offset);
     }
+    listings.passes += 1;
     for kind in kinds {
         let provider_of = |input| probe.providers.environment_providers.for_legacy_input(input).map(|(_, provider)| provider);
         let provider = match kind.spec.realisation {
@@ -732,6 +759,9 @@ pub(super) async fn observe_fulfilment_facts(
                     }
                     _ => (flotilla_resources::clock::now(), BTreeMap::new()),
                 };
+                if !capabilities.is_empty() {
+                    leaves.seen(observed_at);
+                }
                 facts.insert(
                     kind.metadata.name.clone(),
                     FulfilmentFacts { observed_at, crew_pool_missing: Some(!pool_available), capabilities, ..Default::default() },
@@ -804,38 +834,45 @@ pub(super) async fn observe_fulfilment_facts(
                 }
             },
         };
+        match &observed {
+            Some(observed) => leaves.seen(observed.observed_at),
+            None => leaves.unsettled = true,
+        }
         if let Some(mut observed) = observed.or_else(|| previous.get(&name).cloned()) {
             for harness in observed.harnesses.values_mut() {
                 harness.models.clear();
             }
-            observe_grants(&*reads.kinds, namespace, kind, &observed).await;
+            leaves.unsettled |= !observe_grants(&*reads.kinds, namespace, kind, &observed).await;
             facts.insert(name, observed);
         } else {
             // A probe that failed with nothing earlier still answers, so a request waiting for this
             // kind's first facts (#4899) ends its wait on the pass, not on a timer; the answer is
-            // dated at the epoch so the next pass's reuse check (300 s) probes again rather than
+            // dated at the epoch so the next pass's reuse check probes again rather than
             // keeping it as a fresh observation.
             facts.insert(name, unknown_facts(chrono::DateTime::UNIX_EPOCH));
         }
     }
+    probe.listings.probed = leaves;
     Ok(facts)
 }
 
 /// Grants come from observation (#4002): a host-direct kind holds a GUI
 /// session grant exactly while its host's facts report one. A failed write
-/// is retried on the next pass.
+/// is retried on the next pass; `false` says it failed.
 async fn observe_grants(
     kinds: &dyn KindKeyed<FulfilmentKind>,
     namespace: &str,
     kind: &ResourceObject<FulfilmentKind>,
     facts: &FulfilmentFacts,
-) {
+) -> bool {
     let mut spec = kind.spec.clone();
     if spec.observe_grants(facts) {
         if let Err(error) = kinds.update(namespace, &InputMeta::from(&kind.metadata), &kind.metadata.resource_version, spec).await {
             warn!(kind = %kind.metadata.name, %error, "failed to bring fulfilment grants in line with observation");
+            return false;
         }
     }
+    true
 }
 
 pub(super) const DEFAULT_DOCKER_IMAGE: &str = "ubuntu:24.04";

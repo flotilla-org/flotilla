@@ -68,16 +68,10 @@ pub(super) struct RuntimeHealth {
 /// share. Host status is "latest value only" (WORKLOAD.md).
 #[derive(Clone, Default)]
 pub(super) struct HostObservations {
-    provider_advertisements: Arc<tokio::sync::RwLock<Option<ProviderObservation>>>,
+    provider_advertisements: Arc<tokio::sync::RwLock<Option<Vec<flotilla_protocol::provider::ProviderAdvertisement>>>>,
     fulfilment_facts: Arc<tokio::sync::RwLock<Option<BTreeMap<String, FulfilmentFacts>>>>,
     /// Resolves captured instances' purser scopes as each advertisement is read.
     purser: Arc<std::sync::OnceLock<Arc<super::purser::Purser>>>,
-}
-
-#[derive(Clone)]
-struct ProviderObservation {
-    at: tokio::time::Instant,
-    providers: Vec<flotilla_protocol::provider::ProviderAdvertisement>,
 }
 
 impl std::fmt::Debug for HostObservations {
@@ -88,7 +82,7 @@ impl std::fmt::Debug for HostObservations {
 
 impl HostObservations {
     pub(super) async fn record_provider_advertisements(&self, providers: Vec<flotilla_protocol::provider::ProviderAdvertisement>) {
-        *self.provider_advertisements.write().await = Some(ProviderObservation { at: tokio::time::Instant::now(), providers });
+        *self.provider_advertisements.write().await = Some(providers);
     }
 
     pub(super) fn set_purser(&self, purser: Arc<super::purser::Purser>) {
@@ -98,15 +92,7 @@ impl HostObservations {
     async fn provider_advertisements(&self) -> Option<Vec<flotilla_protocol::provider::ProviderAdvertisement>> {
         let mut providers = {
             let observed = self.provider_advertisements.read().await;
-            let observation = observed.as_ref()?;
-            let mut providers = observation.providers.clone();
-            if observation.at.elapsed() >= Duration::from_secs(flotilla_resources::HEARTBEAT_READY_TTL_SECS as u64) {
-                for provider in &mut providers {
-                    provider.readiness =
-                        flotilla_protocol::provider::ProviderReadiness::Unknown { reason: "provider readiness observation expired".into() };
-                }
-            }
-            providers
+            observed.as_ref()?.clone()
         };
         // A scope that does not resolve now is the instance's unmet fact, which placement refuses on.
         for capture in providers.iter_mut().filter_map(|provider| provider.capture.as_mut()).filter(|capture| capture.unmet.is_none()) {
@@ -822,29 +808,4 @@ pub(super) async fn resolve_daemon_forgejo_credential_condition(
         // An unresolved mapping is source-specific; providers report their own credential errors.
         .blocks_forge_observation(false)
         .build()))
-}
-
-#[cfg(test)]
-mod provider_readiness_tests {
-    use super::*;
-    use flotilla_protocol::provider::{ProviderAdvertisement, ProviderReadiness};
-
-    // Re-observation publishes credential loss, and an expired sample never
-    // keeps a cloud instance ready. Generate both sides of the freshness boundary.
-    #[hegel::test]
-    fn refreshed_and_expired_provider_readiness_fails_closed(tc: hegel::TestCase) {
-        let age = tc.draw(hegel::generators::integers::<u64>().min_value(59).max_value(61));
-        tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap().block_on(async {
-            let observations = HostObservations::default();
-            let mut provider =
-                ProviderAdvertisement { instance: "cloud".into(), readiness: ProviderReadiness::Ready, ..Default::default() };
-            observations.record_provider_advertisements(vec![provider.clone()]).await;
-            tokio::time::advance(Duration::from_secs(age)).await;
-            let current = observations.provider_advertisements().await.unwrap();
-            assert_eq!(current[0].readiness == ProviderReadiness::Ready, age < 60);
-            provider.readiness = ProviderReadiness::MissingCredential { reason: "account token removed".into() };
-            observations.record_provider_advertisements(vec![provider.clone()]).await;
-            assert_eq!(observations.provider_advertisements().await.unwrap()[0].readiness, provider.readiness);
-        });
-    }
 }

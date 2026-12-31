@@ -1,7 +1,8 @@
 use super::*;
+use crate::runtime::discovery::Probed;
 use crate::runtime::health::{HeartbeatPublish, HostStatusPublish};
 use crate::runtime::local_host::LocalHost;
-use crate::runtime::tasks::LocalFulfilmentProbe;
+use crate::runtime::tasks::{probe_on_changes, LocalFulfilmentProbe};
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::FulfilmentGrant;
@@ -106,7 +107,7 @@ async fn a_heartbeat_asks_no_provider_about_the_running_vessels() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
+async fn a_running_fulfilment_probe_publishes_the_facts_of_each_kind_as_it_is_made() {
     let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"probe-task-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
@@ -115,21 +116,11 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", &HostLimits::default())
         .await
         .expect("host registration");
-    let kind_name = "host-direct-probe-task";
-    daemon
-        .resource_reads()
-        .keyed::<FulfilmentKind>()
-        .create(
-            NAMESPACE,
-            &empty_meta(kind_name),
-            FulfilmentKindSpec::builder()
-                .host_ref(host_id.clone())
-                .pool("fake-terminals".to_string())
-                .realisation(FulfilmentRealisation::HostDirect)
-                .build(),
-        )
-        .await
-        .expect("fulfilment kind");
+    let make = async |kind_name: &str| {
+        let kinds = daemon.resource_reads().keyed::<FulfilmentKind>();
+        kinds.create(NAMESPACE, &empty_meta(kind_name), host_direct_kind_spec(&host_id, "linux")).await.expect("fulfilment kind");
+    };
+    make("host-direct-probe-task").await;
     let runtime_health = RuntimeHealth::default();
     apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &profile, None, &test_health_identity(), &runtime_health)
         .await
@@ -144,21 +135,26 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
         None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
-        FULFILMENT_CHANGE_CHECK_INTERVAL,
     );
-    wait_until_with_timeout(Duration::from_secs(5), || {
-        let hosts = hosts.clone();
-        let host_id = host_id.clone();
-        async move {
-            hosts
-                .get(NAMESPACE, &host_id)
-                .await
-                .ok()
-                .and_then(|host| host.status)
-                .is_some_and(|status| status.fulfilment_facts.contains_key(kind_name))
-        }
-    })
-    .await;
+    let known = async |kind_name: &'static str| {
+        wait_until_with_timeout(Duration::from_secs(1), || {
+            let hosts = hosts.clone();
+            let host_id = host_id.clone();
+            async move {
+                hosts
+                    .get(NAMESPACE, &host_id)
+                    .await
+                    .ok()
+                    .and_then(|host| host.status)
+                    .is_some_and(|status| status.fulfilment_facts.contains_key(kind_name))
+            }
+        })
+        .await;
+    };
+    known("host-direct-probe-task").await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    make("host-direct-made-later").await;
+    known("host-direct-made-later").await;
     task.abort();
     let _ = task.await;
     assert!(temp.path().join("probe-cwd").is_dir(), "image probes run in the probe directory, which the task creates");
@@ -1192,14 +1188,52 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
     );
-    let ((), _, written) = host_tick_cost(&daemon, probe.tick()).await;
+    let (_, _, written) = host_tick_cost(&daemon, probe.tick()).await;
     assert!(written > 0, "the first probe publishes the kind's facts");
     let status = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
     assert!(status.fulfilment_facts.contains_key("host-direct-idle-probe"), "{:?}", status.fulfilment_facts);
 
-    let ((), reads, written) = host_tick_cost(&daemon, probe.tick()).await;
+    let (_, reads, written) = host_tick_cost(&daemon, probe.tick()).await;
     assert!(reads.once(), "an idle probe read the Hosts more than once: {reads:?}");
     assert_eq!(written, 0, "an idle probe wrote");
+}
+
+// Behaviour: a fulfilment probe looks again as it is told of a change, on a backoff while something
+// gave no answer, and once what it saw of the host stands no longer; and at no other time.
+#[tokio::test(start_paused = true)]
+async fn a_fulfilment_probe_looks_again_only_for_a_reason() {
+    let (change, changes) = tokio::sync::mpsc::unbounded_channel();
+    let changes = futures::stream::unfold(changes, |mut changes| async move { changes.recv().await.map(|()| ((), changes)) }).boxed();
+    let (passed, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let leaves = Arc::new(std::sync::Mutex::new(Probed::default()));
+    let leaving = Arc::clone(&leaves);
+    let task = tokio::spawn(async move {
+        probe_on_changes("a probe", changes, || {
+            passed.send(()).expect("read");
+            std::future::ready(leaving.lock().expect("probed").clone())
+        })
+        .await;
+    });
+    let mut within = async |seconds| {
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        std::iter::from_fn(|| passes.try_recv().ok()).count()
+    };
+    let leave = |unsettled, stands: Option<i64>| {
+        let stands_until = stands.map(|seconds| flotilla_resources::clock::now() + chrono::Duration::seconds(seconds));
+        *leaves.lock().expect("probed") = Probed { unsettled, stands_until };
+        change.send(()).expect("followed");
+    };
+    assert_eq!(within(24 * 3600).await, 1, "nothing changed");
+    leave(false, Some(300));
+    assert_eq!(within(299).await, 1);
+    *leaves.lock().expect("probed") = Probed::default();
+    assert_eq!((within(2).await, within(24 * 3600).await), (1, 0), "what it saw stood for 300 s");
+    leave(true, None);
+    let (soon, later) = (within(60).await, within(3600).await);
+    assert!((3..=6).contains(&soon), "{soon}");
+    assert!((10..=16).contains(&later), "the backoff grows to five minutes: {later}");
+    drop(change);
+    task.await.expect("it ends with its changes");
 }
 
 /// A Docker that answers nothing, and what it was asked.
@@ -1240,7 +1274,7 @@ async fn a_fulfilment_probe_first_clears_what_this_hosts_earlier_runs_left() {
     );
     let its_own = format!("label=flotilla.observation.owner={host_id}");
     for passes in 1..=2 {
-        probe.tick().await;
+        assert!(probe.tick().await.unsettled, "Docker gave no answer");
         let asked = docker.0.lock().expect("asked").clone();
         assert!(asked[0].contains(&its_own), "{asked:?}");
         assert_eq!(asked.iter().filter(|args| args.contains(&its_own)).count(), passes, "{asked:?}");

@@ -635,6 +635,11 @@ pub trait EnvironmentProvider: Send + Sync {
     fn changes(&self) -> Option<EnvironmentChanges> {
         None
     }
+    /// An item each time what this instance declares, or whether it is ready, may have changed,
+    /// from now; `None` for an instance whose answers stand for the daemon's life.
+    fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
+        None
+    }
     async fn prepare(
         &self,
         spec: &flotilla_resources::EnvironmentSpec,

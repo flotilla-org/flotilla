@@ -11,7 +11,6 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use flotilla_admission::project_ops::ProjectOperations;
@@ -2882,6 +2881,8 @@ mod tests {
 
 #[cfg(test)]
 mod registered_charter_tests {
+    use std::time::Duration;
+
     use flotilla_config::ConfigStore;
     use flotilla_core::in_process::InProcessDaemon;
     use flotilla_discovery_testkit::fake_discovery;

@@ -20,12 +20,49 @@ use flotilla_environment::environment::{LocalImageCache, RegistryAuth};
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{is_image_digest, CapabilityFinding, ImageRequest};
 use flotilla_schema::reads::carry;
+use tokio::sync::{oneshot, Notify};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{device_probes::DeviceProbes, docker::composed_image_pull_auth};
 use crate::fulfilment_probe::not_observed;
 
-/// The reason of a finding that waits for its image. It is looked at again at the next pass.
+/// Work that outlives the pass that began it, and wakes the next one as it ends.
+pub(super) struct Underway<T> {
+    answer: oneshot::Receiver<T>,
+    _work: AbortOnDropHandle<()>,
+}
+
+impl<T: Send + 'static> Underway<T> {
+    pub(super) fn begin(work: impl Future<Output = T> + Send + 'static, ended: &Arc<Notify>) -> Self {
+        struct Tell(Arc<Notify>);
+        impl Drop for Tell {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+        let (answered, answer) = oneshot::channel();
+        let told = Tell(Arc::clone(ended));
+        let work = tokio::spawn(flotilla_schema::reads::inherit(async move {
+            // Dropped in reverse: the answer is there, or known to be lost, before anyone is told.
+            let _told = told;
+            let answered = answered;
+            let _ = answered.send(work.await);
+        }));
+        Self { answer, _work: AbortOnDropHandle::new(work) }
+    }
+
+    /// Its answer, once it has ended; why there is none, where it broke off.
+    pub(super) fn ended(&mut self) -> Option<Result<T, String>> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(Ok(answer)),
+            Err(oneshot::error::TryRecvError::Empty) => None,
+            Err(oneshot::error::TryRecvError::Closed) => Some(Err("it broke off".into())),
+        }
+    }
+}
+
+/// The reason of a finding that waits for its image. It is looked at again at the next pass, which
+/// the end of its build or fetch wakes.
 pub(super) const AWAITING_IMAGE: &str = "AwaitingImage";
 
 pub(super) struct CapabilityImages {
@@ -42,7 +79,9 @@ pub(super) struct CapabilityImages {
 /// pass ends before a large image arrives.
 pub(super) struct ImageFetches {
     images: Arc<dyn LocalImageCache>,
-    fetching: Mutex<BTreeMap<String, AbortOnDropHandle<Result<(), String>>>>,
+    fetching: Mutex<BTreeMap<String, Underway<Result<(), String>>>>,
+    /// Told as each fetch ends.
+    ended: Arc<Notify>,
 }
 
 impl CapabilityImages {
@@ -116,8 +155,8 @@ impl CapabilityImages {
 }
 
 impl ImageFetches {
-    pub(super) fn new(images: Arc<dyn LocalImageCache>) -> Self {
-        Self { images, fetching: Mutex::default() }
+    pub(super) fn new(images: Arc<dyn LocalImageCache>, ended: Arc<Notify>) -> Self {
+        Self { images, fetching: Mutex::default(), ended }
     }
 
     /// Done once this host holds `image`, else the finding that stands meanwhile. `auth` is asked
@@ -131,13 +170,17 @@ impl ImageFetches {
         let awaited = || not_observed(AWAITING_IMAGE, "the image to look for it in is being fetched");
         let ended = {
             let mut fetching = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
-            if fetching.get(image).is_some_and(|fetch| !fetch.is_finished()) {
-                return Err(awaited());
+            match fetching.get_mut(image).map(Underway::ended) {
+                Some(None) => return Err(awaited()),
+                Some(ended) => {
+                    fetching.remove(image);
+                    ended
+                }
+                None => None,
             }
-            fetching.remove(image)
         };
         if let Some(ended) = ended {
-            return ended.await.map_err(|error| error.to_string()).and_then(|fetched| fetched).map_err(unknown);
+            return ended.and_then(|fetched| fetched).map_err(unknown);
         }
         if self.images.has(image).await.map_err(unknown)? {
             return Ok(());
@@ -147,8 +190,8 @@ impl ImageFetches {
         }
         let auth = auth.await.map_err(unknown)?;
         let (images, reference) = (Arc::clone(&self.images), image.to_owned());
-        let fetch = tokio::spawn(flotilla_schema::reads::inherit(async move { images.pull(&reference, auth.as_ref()).await }));
-        self.fetching.lock().unwrap_or_else(PoisonError::into_inner).insert(image.to_owned(), AbortOnDropHandle::new(fetch));
+        let fetch = Underway::begin(async move { images.pull(&reference, auth.as_ref()).await }, &self.ended);
+        self.fetching.lock().unwrap_or_else(PoisonError::into_inner).insert(image.to_owned(), fetch);
         Err(awaited())
     }
 }
@@ -198,7 +241,8 @@ mod tests {
         let image = format!("registry.invalid/images@sha256:{}", "a".repeat(64));
         for answer in [Ok(()), Err("denied".to_owned())] {
             let registry = Arc::new(Registry { pulls: AtomicUsize::new(0), ends: Semaphore::new(0), answer: answer.clone() });
-            let fetches = ImageFetches::new(registry.clone());
+            let ended = Arc::new(Notify::new());
+            let fetches = ImageFetches::new(registry.clone(), Arc::clone(&ended));
             let look = async || fetches.fetched(&image, async { Ok(None) }).await;
             for _ in 0..3 {
                 assert_eq!(look().await.expect_err("not here yet").reason, AWAITING_IMAGE);
@@ -207,7 +251,8 @@ mod tests {
             }
             assert_eq!(registry.pulls.load(SeqCst), 1);
             registry.ends.add_permits(1);
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            // Its answer is there by the time its end is told.
+            ended.notified().await;
             match (look().await, answer) {
                 (Ok(()), Ok(())) => {}
                 (Err(finding), Err(why)) => {

@@ -15,9 +15,10 @@ use std::{
 use chrono::Utc;
 use flotilla_admission::reconcilers::standing::StandingSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
-use flotilla_protocol::{EnvironmentId, LifecycleReading};
+use flotilla_protocol::{provider::ProviderReadiness, EnvironmentId, LifecycleReading};
 use flotilla_provisioning::engine::controller::Runner;
 use flotilla_provisioning::environment_orphans::EnvironmentOrphanSweep;
+use flotilla_resources::engine_records::Happened;
 use flotilla_resources::environment_records::EnvironmentRecords;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::lifecycle_reads::RecordChange;
@@ -47,13 +48,14 @@ use futures::stream::{BoxStream, SelectAll};
 use futures::FutureExt;
 use futures::StreamExt;
 use tokio::{
-    sync::{broadcast, oneshot, watch, Mutex},
+    sync::{broadcast, oneshot, watch, Mutex, Notify},
     task::JoinHandle,
 };
 use tracing::{debug, error, info, warn, Instrument};
 
 use super::capability_images::{CapabilityImages, ImageFetches};
-use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings};
+use super::device_probes::DeviceProbes;
+use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings, Probed};
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{look_at_environments, sample_vessel_resources, Looked};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
@@ -656,7 +658,77 @@ pub(super) fn spawn_sleep_inhibitor_task(
     })
 }
 
-pub(super) const FULFILMENT_CHANGE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// Makes a fulfilment probe's `pass` now, after each of `changes` until they end, again on
+/// [`LOCAL_RETRY_BACKOFF`] while one leaves something unsettled, and once what one saw of the host
+/// stands no longer.
+pub(super) async fn probe_on_changes<Pass: Future<Output = Probed>>(
+    name: &'static str,
+    mut changes: BoxStream<'static, ()>,
+    mut pass: impl FnMut() -> Pass,
+) {
+    let mut failures = 0;
+    loop {
+        let Probed { unsettled, stands_until } = pass().instrument(tracing::info_span!("periodic", task = name)).await;
+        let wait = if unsettled {
+            failures += 1;
+            Some(LOCAL_RETRY_BACKOFF.delay(failures))
+        } else {
+            failures = 0;
+            stands_until.map(|until| until.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default())
+        };
+        tokio::select! {
+            change = changes.next() => {
+                if change.is_none() {
+                    return;
+                }
+                failures = 0;
+            }
+            () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
+        }
+    }
+}
+
+/// One item for each batch of changes to the records every fulfilment probe reads: the kinds, and
+/// which Hosts there are. A Host's own beats are none.
+async fn probed_records(daemon: &InProcessDaemon, namespace: &str) -> SelectAll<BoxStream<'static, ()>> {
+    let reads = daemon.resource_reads();
+    let mut changes = SelectAll::new();
+    match reads.keyed::<FulfilmentKind>().changes().await {
+        Ok(kinds) => changes.push(kinds.ready_chunks(64).map(drop).boxed()),
+        Err(error) => error!(%error, "watch fulfilment kinds failed; a changed one is probed late until the daemon restarts"),
+    }
+    match reads.listed::<Host>().record_changes(namespace).await {
+        Ok(hosts) => {
+            let come_or_gone = hosts.filter(|change| {
+                let beat = matches!(change, Ok(change) if matches!(change.what, Happened::Changed | Happened::Joined));
+                std::future::ready(!beat)
+            });
+            changes.push(come_or_gone.map(drop).boxed());
+        }
+        Err(error) => error!(%error, "watch hosts failed; a new one's kinds are probed late until the daemon restarts"),
+    }
+    changes
+}
+
+/// One item each time what an environment provider of this host declares may have changed, or the
+/// host's providers, pools or tools have.
+fn declarations(host: LocalHostReads) -> BoxStream<'static, ()> {
+    let of = |host: &LocalHost| -> SelectAll<_> {
+        host.registry.environment_providers.iter().filter_map(|(_, provider)| provider.declarations()).collect()
+    };
+    let declared = of(&host.borrow());
+    futures::stream::unfold((host, declared), move |(mut host, mut declared)| async move {
+        tokio::select! {
+            changed = host.changed() => {
+                changed.ok()?;
+                declared = of(&host.borrow_and_update());
+            }
+            Some(()) = declared.next() => {}
+        }
+        Some(((), (host, declared)))
+    })
+    .boxed()
+}
 
 /// Probe local fulfilment facts. Changed facts are published at once; a probe
 /// that only refreshes `observed_at` is kept in `observations` and writes nothing.
@@ -668,13 +740,13 @@ pub(super) fn spawn_local_fulfilment_probe_task(
     credentials: Option<Arc<CredentialStore>>,
     scratch: PathBuf,
     observations: HostObservations,
-    interval: Duration,
 ) -> JoinHandle<()> {
-    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, credentials, scratch, observations));
-    spawn_periodic_task("local fulfilment probe", interval, PeriodicTaskStart::Immediate, move || {
-        let probe = Arc::clone(&probe);
-        async move { probe.tick().await }
-    })
+    const NAME: &str = "local fulfilment probe";
+    tokio::spawn(attributed(caller(NAME), async move {
+        let probe = LocalFulfilmentProbe::new(daemon, namespace, host, credentials, scratch, observations);
+        let changes = probe.changes().await;
+        probe_on_changes(NAME, changes, || probe.tick()).await;
+    }))
 }
 
 /// One local fulfilment probe, and what its ticks keep between them.
@@ -691,6 +763,8 @@ pub(super) struct LocalFulfilmentProbe {
     listings: Mutex<ProbeListings>,
     /// Why what earlier runs' detections left was not cleared, as last logged.
     uncleared: StdMutex<Option<String>>,
+    /// Told as an image's fetch or a look at a device ends.
+    ended: Arc<Notify>,
 }
 
 impl LocalFulfilmentProbe {
@@ -713,12 +787,32 @@ impl LocalFulfilmentProbe {
             local_observation: StdMutex::default(),
             listings: Mutex::default(),
             uncleared: StdMutex::default(),
+            ended: Arc::default(),
         }
     }
 
+    /// Each change someone tells of to what a pass reads.
+    async fn changes(&self) -> BoxStream<'static, ()> {
+        let mut changes = probed_records(&self.daemon, &self.namespace).await;
+        changes.push(declarations(self.host.clone()));
+        changes.push(
+            futures::stream::unfold(Arc::clone(&self.ended), |ended| async move {
+                ended.notified().await;
+                Some(((), ended))
+            })
+            .boxed(),
+        );
+        // An image a kind's capabilities are looked for in is built or gives up.
+        match self.daemon.lifecycle_reads().image_builds() {
+            Ok(builds) => changes.push(told(builds.changes(), |_| true)),
+            Err(error) => error!(%error, "watch image builds failed; the fulfilment probe finds a built image late"),
+        }
+        changes.boxed()
+    }
+
     /// Has each provider take its detections as this host's and clear those of earlier runs. One
-    /// that cannot yet is asked again on the next tick.
-    async fn clear_earlier_runs(&self, host: &LocalHost) {
+    /// that cannot yet is asked again on the next pass; `false` says there is one.
+    async fn clear_earlier_runs(&self, host: &LocalHost) -> bool {
         let mut failures = Vec::new();
         for (_, provider) in host.registry.environment_providers.iter() {
             let Some(detection) = provider.detection() else { continue };
@@ -733,25 +827,30 @@ impl LocalFulfilmentProbe {
             warn!(%error, "failed to clear what an earlier run's detections left; will retry");
         }
         *last = failure;
+        last.is_none()
     }
 
-    pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings, .. } = self;
+    pub(super) async fn tick(&self) -> Probed {
+        let Self {
+            daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings, ended, ..
+        } = self;
         let host = Arc::clone(&host.borrow());
         // Before the first detection, which must carry this host's name.
-        self.clear_earlier_runs(&host).await;
+        let mut answered = self.clear_earlier_runs(&host).await;
         let (profile, providers) = (&host.profile, &host.registry);
         let capability_images = capability_images.get_or_init(|| CapabilityImages {
             daemon: Arc::clone(daemon),
             namespace: namespace.clone(),
             images: OnceLock::new(),
-            probes: Default::default(),
+            probes: DeviceProbes::new(Arc::clone(ended)),
             credentials: credentials.clone(),
         });
         if let Some(images) = &host.images {
-            capability_images.images.get_or_init(|| ImageFetches::new(Arc::clone(&images.cache)));
+            capability_images.images.get_or_init(|| ImageFetches::new(Arc::clone(&images.cache), Arc::clone(ended)));
         }
-        observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
+        let advertisements = super::discovery::observe_provider_advertisements(providers).await;
+        answered &= !advertisements.iter().any(|provider| matches!(provider.readiness, ProviderReadiness::Unknown { .. }));
+        observations.record_provider_advertisements(advertisements).await;
         // Image probes run with the scratch directory as their working directory.
         if let Err(error) = tokio::fs::create_dir_all(scratch).await {
             warn!(%error, scratch = %scratch.display(), "cannot create the fulfilment probe directory");
@@ -769,9 +868,10 @@ impl LocalFulfilmentProbe {
             Ok(observation) => observation,
             Err(error) => {
                 warn!(%error, "local host is not ready for fulfilment probes");
-                return;
+                return Probed { unsettled: true, stands_until: None };
             }
         };
+        let listings = &mut *listings.lock().await;
         match observe_fulfilment_facts(
             &FulfilmentReads::of(&daemon.resource_reads()),
             namespace,
@@ -789,7 +889,7 @@ impl LocalFulfilmentProbe {
                 harnesses: &harnesses,
                 pinned_harnesses: &Default::default(),
                 capabilities: &discovery.capabilities,
-                listings: &mut *listings.lock().await,
+                listings,
             },
             &mut model_probes,
         )
@@ -817,6 +917,7 @@ impl LocalFulfilmentProbe {
                         }
                         Err(error) => {
                             warn!(%error, "failed to publish observed fulfilment facts");
+                            answered = false;
                             false
                         }
                     }
@@ -827,6 +928,9 @@ impl LocalFulfilmentProbe {
             }
             Err(error) => warn!(%error, "failed to observe local fulfilment facts"),
         }
+        let mut probed = listings.probed.clone();
+        probed.unsettled |= !answered;
+        probed
     }
 }
 
@@ -840,7 +944,17 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
     // provider instance across observation passes.
     let providers = Arc::new(OnceLock::new());
     let listings = Arc::new(Mutex::new(ProbeListings::default()));
-    spawn_periodic_task("ssh fulfilment probe", FULFILMENT_CHANGE_CHECK_INTERVAL, PeriodicTaskStart::Immediate, move || {
+    const NAME: &str = "ssh fulfilment probe";
+    const UNANSWERED: Probed = Probed { unsettled: true, stands_until: None };
+    let changes = {
+        let (daemon, namespace, hosts) = (Arc::clone(&daemon), namespace.clone(), Arc::clone(&hosts));
+        async move {
+            let mut changes = probed_records(&daemon, &namespace).await;
+            changes.push(hosts.changes());
+            changes.boxed()
+        }
+    };
+    let pass = move || {
         let daemon = Arc::clone(&daemon);
         let namespace = namespace.clone();
         let ssh = environment.registered().and_then(|id| hosts.get(id.as_str()));
@@ -848,7 +962,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
         let listings = Arc::clone(&listings);
         async move {
             // Its heartbeat takes it up once it answers.
-            let Some(ssh) = ssh else { return };
+            let Some(ssh) = ssh else { return Probed::default() };
             let providers = providers.get_or_init(|| command_provider_registry(&[EnvironmentInput::HostDirect], Arc::clone(&ssh.runner)));
             let hosts = daemon.resource_reads().keyed::<Host>();
             // As for the local host, probe ages come from this process's latest observation.
@@ -858,7 +972,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 Ok(base) => base.join("probe-cwd"),
                 Err(error) => {
                     warn!(%error, "cannot select SSH probe directory");
-                    return;
+                    return UNANSWERED;
                 }
             };
             if let Err(error) = ssh
@@ -877,9 +991,11 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 Err(error) => {
                     let error = error.for_environment(ssh.environment_id.as_str());
                     warn!(%error, "SSH host cannot be probed");
-                    return;
+                    return UNANSWERED;
                 }
             };
+            let listings = &mut *listings.lock().await;
+            let mut published = true;
             match observe_fulfilment_facts(
                 &FulfilmentReads::of(&daemon.resource_reads()),
                 &namespace,
@@ -898,7 +1014,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                     harnesses: &harnesses,
                     pinned_harnesses,
                     capabilities: &daemon.discovery_runtime().capabilities,
-                    listings: &mut *listings.lock().await,
+                    listings,
                 },
                 &mut model_probes,
             )
@@ -907,7 +1023,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 Ok(facts) => {
                     // As for the local host: facts published before write nothing, and facts are
                     // remembered only once the store holds them.
-                    let published = if !previous.is_empty() && FulfilmentFacts::same_observations(&facts, &previous) {
+                    published = if !previous.is_empty() && FulfilmentFacts::same_observations(&facts, &previous) {
                         true
                     } else {
                         match flotilla_store::observe_status(
@@ -931,8 +1047,12 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 }
                 Err(error) => warn!(host = %ssh.provisioning.host_id, %error, "failed to observe SSH fulfilment facts"),
             }
+            let mut probed = listings.probed.clone();
+            probed.unsettled |= !published;
+            probed
         }
-    })
+    };
+    tokio::spawn(attributed(caller(NAME), async move { probe_on_changes(NAME, changes.await, pass).await }))
 }
 
 pub(super) fn spawn_heartbeat_task_with_credentials(

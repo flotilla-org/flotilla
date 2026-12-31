@@ -108,6 +108,7 @@ impl ProviderApi for MemoryApi {
             compatible: true,
             host_version: "memory-1".into(),
             loadable_modules: vec![LoadableModule { name: module, version: "module-1".into() }],
+            tells_declarations: true,
         })
     }
     async fn provider(&self, provider: &str) -> ApiResult<ProviderDeclaration> {
