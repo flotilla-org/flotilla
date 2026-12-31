@@ -6,6 +6,7 @@ use cleat_protocol::provider::TerminalImageResource;
 use cleat_protocol::{
     image_backing::{ImageBacking, RetainedImage},
     image_delivery::{Image, ImageReceiver},
+    packet::MSG_CONTROL_DIRECTORY_DELTA,
 };
 
 fn image() -> Image {
@@ -83,14 +84,14 @@ fn benchmark_image_fallback() {
     let mut clients = Vec::new();
     let mut readers = Vec::new();
     for index in 0..connections {
-        let (client, mut peer) = client(index as u64, channels, &source);
+        let (mut client, mut peer) = client(index as u64, channels, &source);
         if scenario == "roomy" {
             use std::os::fd::AsRawFd;
             let size: libc::c_int = 256 * 1024;
             assert_eq!(
                 unsafe {
                     libc::setsockopt(
-                        client.stream.as_raw_fd(),
+                        client.stream_line().stream.as_raw_fd(),
                         libc::SOL_SOCKET,
                         libc::SO_SNDBUF,
                         (&size as *const libc::c_int).cast(),
@@ -167,9 +168,9 @@ fn benchmark_image_fallback() {
             }
         }
         flush_packet_clients(&mut clients);
-        for client in &clients {
+        for client in &mut clients {
             assert!(!client.dead);
-            max_queue = max_queue.max(client.pending_output.len());
+            max_queue = max_queue.max(client.stream_line().pending_output.len());
         }
         max_service_us = max_service_us.max(service.elapsed().as_micros());
         passes += 1;
@@ -191,9 +192,9 @@ fn image_prefetch_is_bounded_and_rotates_across_service_passes() {
     let mut counts = HashMap::<u32, usize>::new();
     for _ in 0..10 {
         client.queue_image_frames(|| Duration::ZERO).unwrap();
-        assert!(client.pending_output.len() <= IMAGE_OUTPUT_HIGH_WATER + cleat_protocol::image_delivery::IMAGE_CHUNK_BYTES + 64);
-        let mut bytes = client.pending_output.as_slice().to_vec();
-        client.pending_output = PendingOutput::new();
+        assert!(client.stream_line().pending_output.len() <= IMAGE_OUTPUT_HIGH_WATER + cleat_protocol::image_delivery::IMAGE_CHUNK_BYTES + 64);
+        let mut bytes = client.stream_line().pending_output.as_slice().to_vec();
+        client.stream_line().pending_output = PendingOutput::new();
         while let Some(frame) = PacketFrame::read_from_buffer(&mut bytes).unwrap() {
             assert_eq!(frame.msg_type, cleat_protocol::packet::MSG_SESSION_IMAGE);
             *counts.entry(frame.channel).or_default() += 1;
@@ -204,11 +205,11 @@ fn image_prefetch_is_bounded_and_rotates_across_service_passes() {
     }
     assert_eq!(counts.len(), 12);
     // A blocked socket must stop allocating chunks; room remains for control.
-    client.pending_output = PendingOutput::from(vec![0; IMAGE_OUTPUT_HIGH_WATER]);
-    let cursor = client.image_output_cursor;
+    client.stream_line().pending_output = PendingOutput::from(vec![0; IMAGE_OUTPUT_HIGH_WATER]);
+    let cursor = client.stream_line().image_output_cursor;
     client.queue_image_frames(|| Duration::ZERO).unwrap();
-    assert_eq!(client.pending_output.len(), IMAGE_OUTPUT_HIGH_WATER);
-    assert_eq!(client.image_output_cursor, cursor);
+    assert_eq!(client.stream_line().pending_output.len(), IMAGE_OUTPUT_HIGH_WATER);
+    assert_eq!(client.stream_line().image_output_cursor, cursor);
     client
         .enqueue_control(MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta { daemon: None, upserted: vec![], removed_session_ids: vec![] })
         .unwrap();
@@ -220,12 +221,12 @@ fn image_time_budget_yields_without_losing_the_next_channel() {
     let (mut client, _peer) = client(1, 2, &image());
     // Even an already exhausted soft budget must make one frame of progress.
     client.queue_image_frames(|| PACKET_OUTPUT_TIME_BUDGET).unwrap();
-    let mut bytes = client.pending_output.as_slice().to_vec();
+    let mut bytes = client.stream_line().pending_output.as_slice().to_vec();
     let first = PacketFrame::read_from_buffer(&mut bytes).unwrap().unwrap();
     assert!(bytes.is_empty(), "budget permits only one frame");
-    client.pending_output = PendingOutput::new();
+    client.stream_line().pending_output = PendingOutput::new();
     client.queue_image_frames(|| PACKET_OUTPUT_TIME_BUDGET).unwrap();
-    let mut bytes = client.pending_output.as_slice().to_vec();
+    let mut bytes = client.stream_line().pending_output.as_slice().to_vec();
     let second = PacketFrame::read_from_buffer(&mut bytes).unwrap().unwrap();
     assert!(bytes.is_empty(), "budget permits only one frame");
     assert_ne!(first.channel, second.channel);
@@ -234,7 +235,7 @@ fn image_time_budget_yields_without_losing_the_next_channel() {
 #[test]
 fn ready_assets_remain_writable_work_but_file_ack_waits_do_not() {
     let (mut client, _peer) = client(1, 1, &image());
-    assert!(client.pending_output.is_empty());
+    assert!(client.stream_line().pending_output.is_empty());
     assert!(client.has_pending_output());
     let image = RetainedImage::from_owned(cleat_protocol::provider::TerminalImageBytes { image_id: 1, generation: 1, bytes: vec![1; 4] });
     let mut ch = channel(1, image);
@@ -242,10 +243,10 @@ fn ready_assets_remain_writable_work_but_file_ack_waits_do_not() {
     client.channels.insert(1, ch);
     client.queue_image_frames(|| Duration::ZERO).unwrap();
     assert_eq!(
-        PacketFrame::read(&mut std::io::Cursor::new(client.pending_output.as_slice())).unwrap().msg_type,
+        PacketFrame::read(&mut std::io::Cursor::new(client.stream_line().pending_output.as_slice())).unwrap().msg_type,
         cleat_protocol::packet::MSG_SESSION_IMAGE_FILE
     );
-    client.pending_output = PendingOutput::new();
+    client.stream_line().pending_output = PendingOutput::new();
     assert!(!client.has_pending_output());
     client
         .channels
@@ -258,8 +259,8 @@ fn ready_assets_remain_writable_work_but_file_ack_waits_do_not() {
         .unwrap();
     assert!(client.has_pending_output());
     client.queue_image_frames(|| Duration::ZERO).unwrap();
-    assert_eq!(PacketFrame::read(&mut std::io::Cursor::new(client.pending_output.as_slice())).unwrap().msg_type, MSG_SESSION_RENDER);
-    client.pending_output = PendingOutput::new();
+    assert_eq!(PacketFrame::read(&mut std::io::Cursor::new(client.stream_line().pending_output.as_slice())).unwrap().msg_type, MSG_SESSION_RENDER);
+    client.stream_line().pending_output = PendingOutput::new();
     assert!(!client.has_pending_output());
 }
 

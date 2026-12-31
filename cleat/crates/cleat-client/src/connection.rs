@@ -1,12 +1,16 @@
-//! Run a [`Client`] over blocking streams: a thread opens them and reads, and
-//! any thread may use the client and so write.
+//! Run a [`Client`] over blocking streams, or joined to a host in this process.
+//! Any thread may use the client.
 //!
-//! One lock guards the client. Messages are encoded under it, in the client's
+//! One lock guards the client. A joined host is handed messages under it, as
+//! they are, and delivers its own from its own thread.
+//!
+//! For a stream, a thread opens it and reads. Messages are encoded under it, in the client's
 //! order, and written with it released, by one thread at a time. That thread
 //! also writes what others add meanwhile, so a slow daemon holds up one thread,
 //! which may be the reader, and no other.
 
 use std::{
+    any::Any,
     collections::VecDeque,
     io::{Read, Write},
     sync::{Arc, Condvar, Mutex, MutexGuard},
@@ -16,14 +20,15 @@ use std::{
 
 use cleat_protocol::{
     image_backing::ImageBacking,
-    packet::{ImageFile, PacketSubscribeRequest},
+    message::{ClientMessage, DaemonMessage},
+    packet::{DirectorySnapshot, ImageFile, PacketSubscribeRequest},
 };
 
 use crate::{
     blocking::SUPERSEDED_RETRIES,
     client::{Action, Client, Retry},
-    handshake::HandshakeError,
-    transport::{ByteStream, Ended, Link, Open},
+    handshake::{Connected, HandshakeError},
+    transport::{ByteStream, Ended, Host, Link, Open},
     wire::{self, Received, Wire},
 };
 
@@ -35,14 +40,19 @@ pub type WakeFn = Arc<dyn Fn() + Send + Sync + 'static>;
 /// it may carry input that its sender was told is sent.
 const LAST_WRITE: Duration = Duration::from_secs(1);
 
+/// What is at the other end, and how messages get there.
+enum Peer {
+    Stream(Box<dyn Open>),
+    Joined(Arc<dyn Host>),
+}
+
 pub struct Connection {
-    opener: Box<dyn Open>,
+    peer: Peer,
     subscribe: PacketSubscribeRequest,
     started: Instant,
     wake: WakeFn,
     state: Mutex<State>,
-    /// Told when the reader has something to do besides reading, and when a
-    /// write ends.
+    /// Told when the client may have changed, and when a write ends.
     changed: Condvar,
     reader: Mutex<Option<JoinHandle<()>>>,
 }
@@ -65,8 +75,16 @@ struct State {
 impl State {
     /// Do what the client wants. The first message that could not be encoded
     /// is the error.
-    fn pump(&mut self) -> Result<(), String> {
+    fn pump(&mut self, peer: &Peer) -> Result<(), String> {
         let mut result = Ok(());
+        let mut send = |message: ClientMessage, views, outgoing: &mut VecDeque<Vec<u8>>| match peer {
+            Peer::Joined(host) => host.send(message),
+            Peer::Stream(_) => match wire::encode(&message, views) {
+                Ok(bytes) => outgoing.push_back(bytes),
+                Err(err) if result.is_ok() => result = Err(err),
+                Err(_) => {}
+            },
+        };
         while let Some(action) = self.client.next_action() {
             match action {
                 Action::Connect => self.connect = true,
@@ -75,10 +93,7 @@ impl State {
                         link.close();
                     }
                 }
-                Action::Send(message) => match wire::encode(&message, self.client.views()) {
-                    Ok(bytes) => self.outgoing.push_back(bytes),
-                    Err(err) => result = result.and(Err(err)),
-                },
+                Action::Send(message) => send(message, self.client.views(), &mut self.outgoing),
                 Action::OpenImage { channel, file } => {
                     let opened = open_image(&file);
                     self.client.image_opened(channel, &file, opened);
@@ -111,24 +126,7 @@ impl Connection {
     /// Open a connection that lists the sessions with every tag in
     /// `selectors`, and keep it open until [`Self::shutdown`].
     pub fn open(opener: Box<dyn Open>, selectors: Vec<String>, wake: WakeFn) -> Arc<Self> {
-        let connection = Arc::new(Self {
-            state: Mutex::new(State {
-                client: Client::new(opener.retry()),
-                stop: false,
-                connect: false,
-                link: None,
-                writer: None,
-                outgoing: VecDeque::new(),
-                writing: false,
-                stream: 0,
-            }),
-            opener,
-            subscribe: PacketSubscribeRequest { selectors, virtual_placements: true, views: true, ..Default::default() },
-            started: Instant::now(),
-            wake,
-            changed: Condvar::new(),
-            reader: Mutex::new(None),
-        });
+        let connection = Arc::new(Self::new(Client::new(opener.retry()), Peer::Stream(opener), selectors, wake));
         let reading = Arc::clone(&connection);
         let reader = std::thread::Builder::new()
             .name("cleat-daemon-io".into())
@@ -138,8 +136,91 @@ impl Connection {
         connection
     }
 
-    pub fn opener(&self) -> &dyn Open {
-        &*self.opener
+    /// Join a client to a host in this process. It is connected from the start,
+    /// has views, and stays connected until [`Self::shutdown`].
+    pub fn join(host: Arc<dyn Host>, directory: DirectorySnapshot, wake: WakeFn) -> Arc<Self> {
+        let mut client = Client::new(Retry::UntilFailure);
+        client.connected(Duration::ZERO, Connected { directory, warning: None, views: true });
+        client.take_changed();
+        Arc::new(Self::new(client, Peer::Joined(host), Vec::new(), wake))
+    }
+
+    fn new(client: Client, peer: Peer, selectors: Vec<String>, wake: WakeFn) -> Self {
+        Self {
+            state: Mutex::new(State {
+                client,
+                stop: false,
+                connect: false,
+                link: None,
+                writer: None,
+                outgoing: VecDeque::new(),
+                writing: false,
+                stream: 0,
+            }),
+            peer,
+            subscribe: PacketSubscribeRequest { selectors, virtual_placements: true, views: true, ..Default::default() },
+            started: Instant::now(),
+            wake,
+            changed: Condvar::new(),
+            reader: Mutex::new(None),
+        }
+    }
+
+    /// A short name for the way to the host, to show.
+    pub fn kind(&self) -> &'static str {
+        match &self.peer {
+            Peer::Stream(opener) => opener.kind(),
+            Peer::Joined(host) => host.kind(),
+        }
+    }
+
+    /// What opens the stream, if it is an `O`.
+    pub fn opener<O: Open>(&self) -> Option<&O> {
+        match &self.peer {
+            Peer::Stream(opener) => (&**opener as &dyn Any).downcast_ref(),
+            Peer::Joined(_) => None,
+        }
+    }
+
+    /// The host this is joined to, if it is an `H`.
+    pub fn joined<H: Host>(&self) -> Option<&H> {
+        match &self.peer {
+            Peer::Stream(_) => None,
+            Peer::Joined(host) => (&**host as &dyn Any).downcast_ref(),
+        }
+    }
+
+    /// Take what a joined host says, in one step: whoever looks sees all of it.
+    pub fn deliver(&self, messages: impl IntoIterator<Item = DaemonMessage>) {
+        let mut state = self.lock();
+        for message in messages {
+            state.client.received(message);
+        }
+        let _ = state.pump(&self.peer);
+        let _ = self.finish(state);
+    }
+
+    /// The joined host has ended, and takes no more messages.
+    pub fn lost(&self, reason: &str) {
+        let now = self.now();
+        self.update(|client| {
+            client.disconnected(now);
+            client.ended(false, reason.into());
+        });
+    }
+
+    /// Wait until the client is as `done` wants it. False when it is not in time.
+    pub fn wait(&self, limit: Duration, mut done: impl FnMut(&Client) -> bool) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut state = self.lock();
+        while !done(&state.client) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self.changed.wait_timeout(state, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+        true
     }
 
     /// Look at the client.
@@ -153,7 +234,7 @@ impl Connection {
     pub fn act<R>(&self, act: impl FnOnce(&mut Client) -> Result<R, String>) -> Result<R, String> {
         let mut state = self.lock();
         let result = act(&mut state.client);
-        let sent = state.pump().and(self.finish(state));
+        let sent = state.pump(&self.peer).and(self.finish(state));
         result.and_then(|result| sent.map(|()| result))
     }
 
@@ -162,13 +243,17 @@ impl Connection {
     pub fn update<R>(&self, update: impl FnOnce(&mut Client) -> R) -> R {
         let mut state = self.lock();
         let result = update(&mut state.client);
-        let _ = state.pump();
+        let _ = state.pump(&self.peer);
         let _ = self.finish(state);
         result
     }
 
     /// End the connection and its thread. What was sent before is written.
     pub fn shutdown(&self) {
+        if let Peer::Joined(host) = &self.peer {
+            host.close();
+            return self.lost("the session host has stopped");
+        }
         let link = {
             let mut state = self.lock();
             state.stop = true;
@@ -259,7 +344,7 @@ impl Connection {
             if let Some(reason) = failed {
                 let mut state = self.lock();
                 state.client.connect_failed(self.now(), reason);
-                let _ = state.pump();
+                let _ = state.pump(&self.peer);
                 let _ = self.finish(state);
             }
         }
@@ -274,7 +359,7 @@ impl Connection {
                 return false;
             }
             state.client.tick(self.now());
-            let _ = state.pump();
+            let _ = state.pump(&self.peer);
             if std::mem::take(&mut state.connect) {
                 return true;
             }
@@ -291,8 +376,9 @@ impl Connection {
     /// Open a stream and read it until it ends. An error is why it did not
     /// become a connection.
     fn serve(&self) -> Result<(), HandshakeError> {
-        let context = self.opener.output_context().map_err(HandshakeError::Failed)?;
-        let ByteStream { mut reader, mut writer, link } = self.opener.open().map_err(HandshakeError::Failed)?;
+        let Peer::Stream(opener) = &self.peer else { return Ok(()) };
+        let context = opener.output_context().map_err(HandshakeError::Failed)?;
+        let ByteStream { mut reader, mut writer, link } = opener.open().map_err(HandshakeError::Failed)?;
         let link: Arc<dyn Link> = Arc::from(link);
         {
             // So that a shutdown can end the handshake too.
@@ -307,21 +393,21 @@ impl Connection {
             .write_all(&request)
             .and_then(|()| writer.flush())
             .map_err(|err| HandshakeError::Failed(format!("write packet upgrade request: {err}")));
-        let result = opened.and_then(|()| self.read_stream(&mut *reader, writer, wire));
+        let result = opened.and_then(|()| self.read_stream(&**opener, &mut *reader, writer, wire));
         self.lock().close_stream();
         let served = match result {
             Ok(()) => {
                 let now = self.now();
                 let mut state = self.lock();
                 state.client.disconnected(now);
-                let _ = state.pump();
+                let _ = state.pump(&self.peer);
                 let _ = self.finish(state);
-                if self.opener.retry() == Retry::UntilFailure && !self.lock().stop {
+                if opener.retry() == Retry::UntilFailure && !self.lock().stop {
                     let Ended { reason, clean } =
                         link.ended().unwrap_or(Ended { reason: "transport closed the stream".into(), clean: false });
                     let mut state = self.lock();
                     state.client.ended(clean, reason);
-                    let _ = state.pump();
+                    let _ = state.pump(&self.peer);
                     let _ = self.finish(state);
                 }
                 Ok(())
@@ -339,7 +425,7 @@ impl Connection {
         served
     }
 
-    fn read_stream(&self, reader: &mut dyn Read, writer: Box<dyn Write + Send>, mut wire: Wire) -> Result<(), HandshakeError> {
+    fn read_stream(&self, opener: &dyn Open, reader: &mut dyn Read, writer: Box<dyn Write + Send>, mut wire: Wire) -> Result<(), HandshakeError> {
         let mut writer = Some(writer);
         let mut buffer = vec![0; 64 * 1024];
         loop {
@@ -363,7 +449,7 @@ impl Connection {
                 match received {
                     Received::Connected(connected) => {
                         if let Some(warning) = &connected.warning {
-                            self.opener.warned(warning);
+                            opener.warned(warning);
                         }
                         state.writer = writer.take();
                         state.client.connected(self.now(), connected);
@@ -371,7 +457,7 @@ impl Connection {
                     Received::Message(message) => state.client.received(message),
                     Received::InvalidImage(invalid) => state.client.received_invalid_image(invalid),
                 }
-                let _ = state.pump();
+                let _ = state.pump(&self.peer);
                 let _ = self.finish(state);
             }
         }

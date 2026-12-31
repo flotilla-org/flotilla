@@ -83,7 +83,45 @@ impl CaptureImages {
     }
 }
 
-/// One render delivery: its images, then the render. A channel writes its
+/// What a client is missing of a render: the render as this client is to have
+/// it, and the images it does not hold yet. `resident` then says what it holds.
+/// Without `virtual_placements` the render keeps only images that are placed.
+pub fn missing(
+    mut bundle: RenderBundle,
+    resident: &mut HashSet<ImageKey>,
+    virtual_placements: bool,
+) -> Result<(RenderPacket, VecDeque<Image>), String> {
+    if !virtual_placements {
+        bundle.packet.update.image_resources.retain(|resource| {
+            !bundle
+                .packet
+                .update
+                .virtual_placements
+                .iter()
+                .any(|p| p.image_id == resource.image_id && p.generation == resource.generation)
+                || bundle
+                    .packet
+                    .update
+                    .image_placements
+                    .iter()
+                    .any(|p| p.image_id == resource.image_id && p.generation == resource.generation)
+        });
+    }
+    let wanted: HashSet<_> = bundle.packet.update.image_resources.iter().map(resource_key).collect();
+    let available: HashSet<_> = bundle.images.iter().map(|image| key(image)).collect();
+    if !wanted.is_subset(&available) {
+        return Err("render references unavailable image generation".into());
+    }
+    let total = bundle.images.iter().try_fold(0usize, |n, image| n.checked_add(image.bytes().len())).ok_or("image size overflow")?;
+    if total > MAX_VIEW_IMAGE_BYTES {
+        return Err("view exceeds 320 MiB image budget".into());
+    }
+    let images = bundle.images.into_iter().filter(|image| wanted.contains(&key(image)) && !resident.contains(&key(image))).collect();
+    *resident = wanted;
+    Ok((bundle.packet, images))
+}
+
+/// One render delivery over a connection: its images, then the render. A channel writes its
 /// deliveries in order. Chunks are encoded on demand, not queued as a second
 /// whole-image copy behind a blocked socket.
 pub struct ImageTransfer {
@@ -101,38 +139,12 @@ impl ImageTransfer {
     }
     pub fn negotiated(
         channel: u32,
-        mut bundle: RenderBundle,
+        bundle: RenderBundle,
         resident: &mut HashSet<ImageKey>,
         virtual_placements: bool,
     ) -> Result<Self, String> {
-        if !virtual_placements {
-            bundle.packet.update.image_resources.retain(|resource| {
-                !bundle
-                    .packet
-                    .update
-                    .virtual_placements
-                    .iter()
-                    .any(|p| p.image_id == resource.image_id && p.generation == resource.generation)
-                    || bundle
-                        .packet
-                        .update
-                        .image_placements
-                        .iter()
-                        .any(|p| p.image_id == resource.image_id && p.generation == resource.generation)
-            });
-        }
-        let wanted: HashSet<_> = bundle.packet.update.image_resources.iter().map(resource_key).collect();
-        let available: HashSet<_> = bundle.images.iter().map(|image| key(image)).collect();
-        if !wanted.is_subset(&available) {
-            return Err("render references unavailable image generation".into());
-        }
-        let total = bundle.images.iter().try_fold(0usize, |n, image| n.checked_add(image.bytes().len())).ok_or("image size overflow")?;
-        if total > MAX_VIEW_IMAGE_BYTES {
-            return Err("view exceeds 320 MiB image budget".into());
-        }
-        let render = bundle.packet.frame(channel, virtual_placements).map_err(|e| e.to_string())?;
-        let images = bundle.images.into_iter().filter(|image| wanted.contains(&key(image)) && !resident.contains(&key(image))).collect();
-        *resident = wanted;
+        let (packet, images) = missing(bundle, resident, virtual_placements)?;
+        let render = packet.frame(channel, virtual_placements).map_err(|e| e.to_string())?;
         Ok(Self { images, offset: 0, render: Some(render), offered: false, waiting: false, local: true })
     }
     /// Address the render, sent after its images, to one view of the attachment.
@@ -242,6 +254,16 @@ impl ImageReceiver {
         let image = RetainedImage { image_id: file.image_id, generation: file.generation, backing };
         self.incoming.insert((file.image_id, file.generation), Arc::new(image));
         true
+    }
+    /// Take an image that the host shares.
+    pub fn shared(&mut self, image: Image) -> Result<(), String> {
+        let id = key(&image);
+        if self.partial.is_some() || self.incoming.contains_key(&id) || self.resident.contains_key(&id) {
+            return Err("unexpected shared image".into());
+        }
+        self.incoming_bytes = self.incoming_bytes.checked_add(image.bytes().len()).ok_or("image size overflow")?;
+        self.incoming.insert(id, image);
+        Ok(())
     }
     /// Open an offered file and take it, or say that the daemon must send bytes.
     #[cfg(feature = "local-images")]

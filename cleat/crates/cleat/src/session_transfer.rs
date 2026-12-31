@@ -23,7 +23,8 @@ use super::{
     inspect_hosted_session, sync_packet_geometry, HostedSession, PacketClient, PendingHttpRequest,
 };
 use cleat_protocol::{
-    packet::{ChannelRole, ControlError, DirectoryEntry, MSG_CONTROL_ERROR},
+    message::DaemonMessage,
+    packet::{ChannelRole, ControlError, DirectoryEntry},
     protocol::{InspectResult, TransferResult},
 };
 
@@ -858,7 +859,7 @@ fn release_transferred_session(
         let channels: Vec<u32> =
             client.channels.iter().filter(|(_, channel)| channel.session_id == *id).map(|(channel, _)| *channel).collect();
         for channel in channels {
-            let _ = client.enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel, message: message.clone() });
+            let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: message.clone() }));
             client.channels.remove(&channel);
             if same_daemon {
                 client.disconnect();

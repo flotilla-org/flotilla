@@ -39,7 +39,7 @@ use super::{
     },
 };
 #[cfg(unix)]
-use crate::platform::pty::PtyChild;
+use crate::host::source::ByteSource;
 use cleat_protocol::{
     protocol::{ChildExit, InspectResult},
     provider::{
@@ -393,16 +393,6 @@ pub(crate) enum SessionCommand {
     SetClipboardTarget {
         target: Option<u128>,
         reply: mpsc::Sender<Result<(), String>>,
-    },
-    DrainClipboard {
-        target: u128,
-        reply: mpsc::Sender<Result<Vec<cleat_protocol::clipboard::ClipboardEvent>, String>>,
-    },
-    ClipboardSupported {
-        reply: mpsc::Sender<Result<bool, String>>,
-    },
-    ClipboardLoss {
-        reply: mpsc::Sender<Result<u64, String>>,
     },
     RetainInputSources {
         sources: Vec<u128>,
@@ -787,18 +777,18 @@ struct ActorReadiness {
 #[cfg(unix)]
 /// Wait for PTY output or a command, or until `timeout` (the presentation
 /// recovery deadline) elapses with neither.
-fn wait_actor_ready(pty_child: &PtyChild, command_fd: RawFd, timeout: Option<Duration>) -> Result<ActorReadiness, String> {
+fn wait_actor_ready(source: &dyn ByteSource, command_fd: RawFd, timeout: Option<Duration>) -> Result<ActorReadiness, String> {
     #[cfg(target_os = "macos")]
     {
-        wait_actor_ready_kqueue(pty_child.master_fd(), command_fd, timeout)
+        wait_actor_ready_kqueue(source.readable_fd(), command_fd, timeout)
     }
     #[cfg(target_os = "linux")]
     {
-        wait_actor_ready_epoll(pty_child.master_fd(), command_fd, timeout)
+        wait_actor_ready_epoll(source.readable_fd(), command_fd, timeout)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        wait_actor_ready_poll(pty_child.master_fd(), command_fd, timeout)
+        wait_actor_ready_poll(source.readable_fd(), command_fd, timeout)
     }
 }
 
@@ -1045,15 +1035,6 @@ impl SessionActor {
 
     pub(crate) fn set_clipboard_target(&self, target: Option<u128>) -> Result<(), String> {
         self.request_result(|reply| SessionCommand::SetClipboardTarget { target, reply })
-    }
-    pub(crate) fn drain_clipboard(&self, target: u128) -> Result<Vec<cleat_protocol::clipboard::ClipboardEvent>, String> {
-        self.request_result(|reply| SessionCommand::DrainClipboard { target, reply })
-    }
-    pub(crate) fn clipboard_supported(&self) -> Result<bool, String> {
-        self.request_result(|reply| SessionCommand::ClipboardSupported { reply })
-    }
-    pub(crate) fn clipboard_loss(&self) -> Result<u64, String> {
-        self.request_result(|reply| SessionCommand::ClipboardLoss { reply })
     }
     pub(crate) fn subscribe_raw_output(&self) -> Result<RawOutputTap, String> {
         let (reply, recv) = mpsc::channel();
@@ -1492,7 +1473,7 @@ fn session_actor_loop(
                 .chain(runtime.recognition_deadline())
                 .min();
             let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            let readiness = match wait_actor_ready(runtime.pty_child(), command_wake.raw_fd(), timeout) {
+            let readiness = match wait_actor_ready(runtime.source(), command_wake.raw_fd(), timeout) {
                 Ok(readiness) => readiness,
                 Err(_) => {
                     let _ = runtime.dispatch_signal(POSIX_SIGTERM, SignalTarget::Leader);
@@ -1569,15 +1550,6 @@ fn session_actor_handle_command(
             state.clipboard.lock().set_target(target);
             let _ = reply.send(Ok(()));
         }
-        SessionCommand::DrainClipboard { target, reply } => {
-            let _ = reply.send(Ok(state.clipboard.lock().drain(target)));
-        }
-        SessionCommand::ClipboardSupported { reply } => {
-            let _ = reply.send(Ok(runtime.clipboard_supported()));
-        }
-        SessionCommand::ClipboardLoss { reply } => {
-            let _ = reply.send(Ok(state.clipboard.lock().queue.dropped));
-        }
         SessionCommand::Resize { cols, rows, reply } => {
             // Nothing redraws an exited program's screen, and the alternate
             // screen does not reflow: keep its last frame, clipped by smaller
@@ -1594,6 +1566,10 @@ fn session_actor_handle_command(
             let _ = reply.send(result);
         }
         SessionCommand::SetCellSize { cell_width_px, cell_height_px, reply } => {
+            if state.exited {
+                let _ = reply.send(Ok(()));
+                return false;
+            }
             let result = runtime.set_cell_size(cell_width_px, cell_height_px).map(|_| {
                 let rows = runtime.inspect(false, 0).terminal.rows;
                 mark_full_and_wake(&mut state.observation, rows, wake);

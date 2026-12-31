@@ -4,6 +4,7 @@ use std::{ffi::c_void, ptr};
 
 use cleat_protocol::{
     provider::{
+        RowCells,
         DirtyState, TerminalCellWidth, TerminalCursor, TerminalCursorStyle, TerminalGeometry, TerminalImagePlacement,
         TerminalImageResource, TerminalRenderUpdate, TerminalRenderUpdateOpKind, TerminalRgb, TerminalScrollbackExtent,
         TerminalScrollbarState, TerminalStyleColor, TerminalStyleColorTag, TerminalViewportKind, TerminalVirtualPlacement, ViewportCommand,
@@ -12,7 +13,7 @@ use cleat_protocol::{
     vt::{MouseReportFormat, MouseTrackingMode, TerminalModeState},
 };
 
-pub const CLEAT_PROVIDER_ABI_VERSION: u32 = 13;
+pub const CLEAT_PROVIDER_ABI_VERSION: u32 = 14;
 pub const CLEAT_TRANSPORT_UNIX_SOCKET: u32 = 1;
 pub const CLEAT_TRANSPORT_COMMAND: u32 = 2;
 pub const CLEAT_SESSION_CONNECTING: u32 = 0;
@@ -570,14 +571,13 @@ pub(super) struct OwnedRenderUpdate {
     image_resources: Vec<CleatImageResource>,
     image_placements: Vec<CleatImagePlacement>,
     pub(super) virtual_placements: Vec<CleatVirtualPlacement>,
-    _hyperlinks: Vec<Vec<u8>>,
-    _graphemes: Vec<Vec<u32>>,
+    /// What the cells' text and hyperlinks point into.
+    _text: Vec<RowCells>,
 }
 
 impl OwnedRenderUpdate {
     pub(super) fn from_update(update: TerminalRenderUpdate) -> Box<Self> {
-        let mut graphemes = Vec::new();
-        let mut hyperlinks = Vec::new();
+        let mut text = Vec::new();
         let mut cells = Vec::new();
         let mut rows = Vec::new();
         let mut ops = Vec::new();
@@ -586,13 +586,12 @@ impl OwnedRenderUpdate {
             let first_cell = cells.len();
             for row in op.rows {
                 let row_first_cell = cells.len();
-                for cell in row.cells {
-                    graphemes.push(cell.graphemes);
-                    hyperlinks.push(cell.style.hyperlink_uri);
+                for cell in &row.cells {
+                    let uri = &cell.style.hyperlink_uri;
                     cells.push(CleatRenderCell {
                         size: std::mem::size_of::<CleatRenderCell>(),
-                        graphemes: ptr::null(),
-                        grapheme_count: 0,
+                        graphemes: if cell.graphemes.is_empty() { ptr::null() } else { cell.graphemes.as_ptr() },
+                        grapheme_count: cell.graphemes.len(),
                         style: CleatRenderStyle {
                             size: std::mem::size_of::<CleatRenderStyle>(),
                             flags: cell.style.flags.bits(),
@@ -607,7 +606,7 @@ impl OwnedRenderUpdate {
                             has_hyperlink: cell.style.has_hyperlink,
                             semantic: cell.style.semantic,
                             hyperlink_id: cell.style.hyperlink_id,
-                            hyperlink_uri: CleatStr { ptr: ptr::null(), len: 0 },
+                            hyperlink_uri: CleatStr { ptr: uri.as_ptr(), len: uri.len() },
                             content_tag: cell.style.content_tag,
                             has_text: cell.style.has_text,
                             has_styling: cell.style.has_styling,
@@ -630,6 +629,7 @@ impl OwnedRenderUpdate {
                     has_kitty_virtual_placeholder: row.has_kitty_virtual_placeholder,
                     dirty: row.dirty,
                 });
+                text.push(row.cells);
             }
             let cell_count = cells.len() - first_cell;
             ops.push(CleatRenderUpdateOp {
@@ -675,16 +675,8 @@ impl OwnedRenderUpdate {
             image_resources,
             image_placements,
             virtual_placements: update.virtual_placements.iter().map(virtual_placement_to_ffi).collect(),
-            _hyperlinks: hyperlinks,
-            _graphemes: graphemes,
+            _text: text,
         });
-        for (cell, uri) in owned.cells.iter_mut().zip(owned._hyperlinks.iter()) {
-            cell.style.hyperlink_uri = CleatStr { ptr: uri.as_ptr(), len: uri.len() };
-        }
-        for (cell, graphemes) in owned.cells.iter_mut().zip(owned._graphemes.iter()) {
-            cell.graphemes = if graphemes.is_empty() { ptr::null() } else { graphemes.as_ptr() };
-            cell.grapheme_count = graphemes.len();
-        }
         let mut first_cell = 0usize;
         for row in &mut owned.rows {
             row.cells = if row.cell_count == 0 { ptr::null() } else { owned.cells[first_cell..].as_ptr() };
@@ -971,7 +963,7 @@ mod tests {
                             has_styling: true,
                             style_id: 9,
                         },
-                    }],
+                    }].into(),
                     wrap: true,
                     has_graphemes: true,
                     has_styling: true,

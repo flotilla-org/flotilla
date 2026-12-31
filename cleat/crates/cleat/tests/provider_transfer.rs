@@ -82,7 +82,6 @@ impl Fixture {
                     }
                 }
             }
-            cleat_session_mark_observed(self.session, update.render_generation);
             cleat_session_release_render_update(self.session, &mut update);
             text.contains(expected)
         });
@@ -377,7 +376,6 @@ fn image_bytes_and_placement_survive_both_hosting_changes() {
                     }
                 }
             }
-            cleat_session_mark_observed(session, update.render_generation);
             cleat_session_release_render_update(session, &mut update);
             found
         }

@@ -123,7 +123,6 @@ mod measure {
                         found |= cells.windows(text.len()).any(|run| run.iter().zip(text.bytes()).all(|(cell, byte)| holds(cell, byte)));
                     }
                 }
-                cleat_session_mark_observed(self.session, update.render_generation);
                 cleat_session_release_render_update(self.session, &mut update);
                 found
             }

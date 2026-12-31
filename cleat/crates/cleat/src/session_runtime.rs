@@ -20,6 +20,7 @@ use cleat_protocol::{
 use crate::{
     conpty_startup::{ConptyStartup, StartupStep},
     da::DeviceAttributeTracker,
+    host::source::{system_pty, ByteSource, StartSource},
     platform::pty::PtyChild,
     protocol::SignalTarget,
     recording::SessionRecorder,
@@ -49,7 +50,7 @@ pub(crate) struct SessionRuntime {
     session_dir: PathBuf,
     hosting_epoch: u64,
     pub(crate) controller_input_history: crate::protocol::ControllerInputHistory,
-    pty_child: PtyChild,
+    source: Box<dyn ByteSource>,
     vt_engine: Box<dyn VtEngine>,
     recognizer: Option<crate::recognizer::Engine>,
     recognition_tree: Option<terminal_screen::ScreenTree>,
@@ -131,7 +132,7 @@ pub(crate) struct PtyOutput {
 
 impl SessionRuntime {
     pub(crate) fn spawn(session_dir: PathBuf, session: &SessionMetadata, vt_engine: Box<dyn VtEngine>) -> Result<Self, String> {
-        Self::spawn_inner(session_dir, session, vt_engine, None)
+        Self::spawn_from(session_dir, session, vt_engine, system_pty(None))
     }
 
     pub(crate) fn spawn_in_daemon(
@@ -140,14 +141,16 @@ impl SessionRuntime {
         vt_engine: Box<dyn VtEngine>,
         coordinates: &AmbientSessionCoordinates,
     ) -> Result<Self, String> {
-        Self::spawn_inner(session_dir, session, vt_engine, Some(coordinates))
+        Self::spawn_from(session_dir, session, vt_engine, system_pty(Some(coordinates.clone())))
     }
 
-    fn spawn_inner(
+    /// `start` starts the program: on a system PTY, or wherever else its bytes
+    /// come from.
+    pub(crate) fn spawn_from(
         session_dir: PathBuf,
         session: &SessionMetadata,
         mut vt_engine: Box<dyn VtEngine>,
-        coordinates: Option<&AmbientSessionCoordinates>,
+        start: StartSource,
     ) -> Result<Self, String> {
         // Recreation from recording (ADR 0001): if the session dir already holds
         // a recording from a prior activation, replay it into the fresh engine so
@@ -177,9 +180,8 @@ impl SessionRuntime {
 
         let recognizer =
             crate::recognizer::load_selected(&session.tags)?.map(|rules| crate::recognizer::Engine::new(rules.into_recognizer()));
-        let pty_child = PtyChild::spawn_with_ambient(session, coordinates)?;
-        pty_child.set_nonblocking()?;
-        let conpty_startup = pty_child.sends_startup_queries().then(ConptyStartup::new);
+        let source = start(session)?;
+        let conpty_startup = source.pty().is_some_and(PtyChild::sends_startup_queries).then(ConptyStartup::new);
         let detached_da = match session.vt_engine {
             // The DA tracker is the only DA source for the passthrough engine.
             // The ghostty engine answers DA itself via its DeviceAttributes callback,
@@ -214,7 +216,7 @@ impl SessionRuntime {
             controller_input_history: Default::default(),
             session: session.clone(),
             session_dir,
-            pty_child,
+            source,
             conpty_startup,
             vt_engine,
             detached_da,
@@ -285,7 +287,7 @@ impl SessionRuntime {
             controller_input_history: adopted.controller_input_history,
             session: adopted.session,
             session_dir: adopted.session_dir,
-            pty_child: adopted.pty_child,
+            source: Box::new(adopted.pty_child),
             conpty_startup: None,
             vt_engine,
             detached_da,
@@ -319,7 +321,9 @@ impl SessionRuntime {
         if let Some(recorder) = &mut self.recorder {
             recorder.rebind_to_session_dir()?;
         }
-        self.pty_child.arm();
+        if let Some(pty) = self.source.pty_mut() {
+            pty.arm();
+        }
         Ok(())
     }
 
@@ -330,7 +334,7 @@ impl SessionRuntime {
         if self.transfer_tail.is_some() {
             return Err(format!("session {} is already transferring", self.session.id));
         }
-        if self.pty_child.is_released() {
+        if self.is_released() {
             return Err(format!("session {} was already transferred", self.session.id));
         }
         if !self.vt_engine.supports_replay() {
@@ -343,14 +347,15 @@ impl SessionRuntime {
         // No payload means nothing has been drawn yet: the empty screen.
         let payload = self.vt_engine.transfer_payload()?.unwrap_or_default();
         let (cols, rows) = self.vt_engine.size();
-        let pty_master = self.pty_child.duplicate_master()?;
+        let pty = self.pty()?;
+        let (pty_master, child_pid) = (pty.duplicate_master()?, pty.leader_pid());
         let recording = self.recorder.as_ref().map(SessionRecorder::append_handle).transpose()?;
         self.transfer_tail = Some(TransferTail::default());
         Ok(TransferSource {
             session: self.session.clone(),
             size: crate::runtime::TerminalSize { cols, rows },
             cell_pixel_size: (clamp_u16(self.cell_width_px), clamp_u16(self.cell_height_px)),
-            child_pid: self.pty_child.leader_pid(),
+            child_pid,
             hosting_epoch: self.hosting_epoch,
             replay_snapshot: crate::recording::ReplaySnapshot {
                 engine: self.session.vt_engine.as_str().to_string(),
@@ -400,22 +405,29 @@ impl SessionRuntime {
             recorder.flush();
         }
         self.hosting_epoch = epoch;
-        self.pty_child.release()
+        if let Some(pty) = self.source.pty_mut() {
+            pty.release();
+        }
     }
 
     #[cfg(unix)]
     pub(crate) fn is_released(&self) -> bool {
-        self.pty_child.is_released()
+        self.source.pty().is_some_and(PtyChild::is_released)
     }
 
     fn pty_pixel_size(&self, cols: u16, rows: u16) -> (u32, u32) {
         ((cols as u32).saturating_mul(self.cell_width_px), (rows as u32).saturating_mul(self.cell_height_px))
     }
 
-    /// The Unix actor waits on the PTY master; elsewhere only tests inspect it.
-    #[cfg(any(unix, test))]
-    pub(crate) fn pty_child(&self) -> &PtyChild {
-        &self.pty_child
+    /// The Unix actor waits on it.
+    #[cfg(unix)]
+    pub(crate) fn source(&self) -> &dyn ByteSource {
+        &*self.source
+    }
+
+    /// The system PTY, for what a session without one cannot do.
+    fn pty(&self) -> Result<&PtyChild, String> {
+        self.source.pty().ok_or_else(|| format!("session {} runs a program without a system PTY", self.session.id))
     }
 
     pub(crate) fn last_pty_output_at(&self) -> Option<Instant> {
@@ -480,7 +492,7 @@ impl SessionRuntime {
         capabilities: &vt::ClientCapabilities,
     ) -> Result<Option<Vec<u8>>, String> {
         let (width_px, height_px) = self.pty_pixel_size(cols, rows);
-        self.pty_child.resize(cols, rows, width_px, height_px)?;
+        self.source.resize(cols, rows, width_px, height_px)?;
         self.vt_engine.resize(cols, rows)?;
         if self.vt_engine.supports_replay() {
             self.vt_engine.replay_payload(capabilities)
@@ -657,7 +669,7 @@ impl SessionRuntime {
         if let Some(ref mut recorder) = self.recorder {
             recorder.input(bytes, self.epoch.elapsed());
         }
-        self.pty_child.write_all(bytes)
+        self.source.write_all(bytes)
     }
 
     pub(crate) fn write_input_with_mark(&mut self, bytes: &[u8], marker_name: String) -> Result<u64, String> {
@@ -668,7 +680,7 @@ impl SessionRuntime {
         let offset = recorder.offset();
         recorder.input(bytes, elapsed);
         self.markers.insert(marker_name, offset);
-        self.pty_child.write_all(bytes)?;
+        self.source.write_all(bytes)?;
         Ok(offset)
     }
 
@@ -677,7 +689,7 @@ impl SessionRuntime {
             recorder.event(crate::asciicast::EventCode::Resize, &format!("{}x{}", cols, rows), self.epoch.elapsed());
         }
         let (width_px, height_px) = self.pty_pixel_size(cols, rows);
-        self.pty_child.resize(cols, rows, width_px, height_px)?;
+        self.source.resize(cols, rows, width_px, height_px)?;
         self.vt_engine.resize(cols, rows)?;
         self.recognition_generation = self.recognition_generation.wrapping_add(1);
         self.recognition_tree = None;
@@ -692,7 +704,7 @@ impl SessionRuntime {
         // read TIOCGWINSZ pick up the new cell size even if cols/rows are unchanged.
         let (cols, rows) = self.vt_engine.size();
         let (width_px, height_px) = self.pty_pixel_size(cols, rows);
-        self.pty_child.resize(cols, rows, width_px, height_px)
+        self.source.resize(cols, rows, width_px, height_px)
     }
 
     pub(crate) fn replay_payload(&mut self, capabilities: &vt::ClientCapabilities) -> Result<Option<Vec<u8>>, String> {
@@ -705,7 +717,7 @@ impl SessionRuntime {
 
     pub(crate) fn inspect(&self, has_controller: bool, watcher_count: usize) -> InspectResult {
         let (cols, rows) = self.vt_engine.size();
-        let foreground_pgid = self.pty_child.foreground_pgid();
+        let pty = self.source.pty();
         let mut attachments = Vec::new();
         if has_controller {
             attachments.push(cleat_protocol::protocol::AttachmentInspect {
@@ -737,14 +749,14 @@ impl SessionRuntime {
                 cmd: self.session.cmd.clone(),
                 argv: self.session.argv.clone(),
                 tags: self.session.tags.clone(),
-                conpty: self.pty_child.conpty().cloned(),
+                conpty: pty.and_then(PtyChild::conpty).cloned(),
             },
             terminal: cleat_protocol::protocol::TerminalInspect { rows, cols },
             process: cleat_protocol::protocol::ProcessInspect {
-                leader_pid: self.pty_child.leader_pid(),
-                foreground_pgid,
-                leader_cwd: self.pty_child.leader_cwd(),
-                foreground_cwd: self.pty_child.foreground_cwd(),
+                leader_pid: pty.map_or(0, PtyChild::leader_pid),
+                foreground_pgid: pty.and_then(PtyChild::foreground_pgid),
+                leader_cwd: pty.and_then(PtyChild::leader_cwd),
+                foreground_cwd: pty.and_then(PtyChild::foreground_cwd),
             },
             attachments,
             recording: self.recording(),
@@ -759,7 +771,7 @@ impl SessionRuntime {
 
     #[cfg(unix)]
     pub(crate) fn terminate_tree(&mut self) -> Result<crate::platform::signals::TreeTermination, String> {
-        let termination = self.pty_child.terminate_tree()?;
+        let termination = self.pty()?.terminate_tree()?;
         if termination.delivery.is_ok() {
             self.record_custom_event('s', &serde_json::json!({"signal": libc::SIGTERM, "target": "tree"}).to_string());
         }
@@ -767,7 +779,7 @@ impl SessionRuntime {
     }
 
     pub(crate) fn dispatch_signal(&mut self, signal: i32, target: SignalTarget) -> Result<(), String> {
-        self.pty_child.dispatch_signal(signal, target)?;
+        self.pty()?.dispatch_signal(signal, target)?;
         let target_str = match target {
             SignalTarget::Foreground => "foreground",
             SignalTarget::Leader => "leader",
@@ -909,16 +921,7 @@ impl SessionRuntime {
     }
 
     pub(crate) fn child_exit_if_exited(&self) -> Result<Option<ChildExit>, String> {
-        #[cfg(unix)]
-        {
-            self.pty_child.exit_state()
-        }
-        #[cfg(not(unix))]
-        {
-            self.pty_child
-                .exited()
-                .map(|status| status.as_ref().map(|status| ChildExit::Code(crate::platform::pty::exit_code_from_wait_status(status))))
-        }
+        self.source.exit_state()
     }
 
     pub(crate) fn program_status_tracker(&self) -> Option<crate::program_status::ProgramStatusTracker> {
@@ -990,7 +993,7 @@ impl SessionRuntime {
             // Cap the final read to the remaining budget so the slice bound
             // is hard, not "budget plus one buffer".
             let want = if after_exit { buf.len() } else { buf.len().min(budget) };
-            match self.pty_child.read_output(&mut buf[..want]) {
+            match self.source.read_output(&mut buf[..want]) {
                 Ok(0) => break,
                 Ok(n) => {
                     budget = budget.saturating_sub(n);
@@ -1031,7 +1034,7 @@ impl SessionRuntime {
                     // state, so the engine must answer regardless of their driving roles.
                     let session_reply = self.vt_engine.drain_session_replies();
                     if !session_reply.is_empty() {
-                        self.pty_child.write_all(&session_reply)?;
+                        self.source.write_all(&session_reply)?;
                     }
                     let engine_reply = self.vt_engine.drain_replies();
                     if !queries_forwarded_to_client {
@@ -1173,17 +1176,17 @@ impl SessionRuntime {
         self.vt_engine.feed(crate::conpty_startup::DA1_QUERY)?;
         let reply = self.vt_engine.drain_replies();
         let reply = if reply.is_empty() { crate::da::DA1_RESPONSE.to_vec() } else { reply };
-        self.pty_child.write_all(&reply)
+        self.source.write_all(&reply)
     }
 
     fn write_detached_replies(&mut self, pty_output: &[u8], engine_reply: &[u8]) -> Result<(), String> {
         if let Some(ref mut tracker) = self.detached_da {
             for reply in tracker.push(pty_output) {
-                self.pty_child.write_all(&reply)?;
+                self.source.write_all(&reply)?;
             }
         }
         if !engine_reply.is_empty() {
-            self.pty_child.write_all(engine_reply)?;
+            self.source.write_all(engine_reply)?;
         }
         Ok(())
     }
@@ -1712,7 +1715,7 @@ mod tests {
         let cmd = format!("{} --exact {test_path}::conpty_graphics_emitter --nocapture --test-threads=1", exe.display());
         let (fed, _, rt) = run_detached_until(cmd, vec![(CONPTY_EMITTER_ENV.to_string(), "1".to_string())], b"<END>");
 
-        let conpty = rt.pty_child().conpty().expect("Windows sessions report their ConPTY").clone();
+        let conpty = rt.pty().expect("a PTY session").conpty().expect("Windows sessions report their ConPTY").clone();
         let text = String::from_utf8_lossy(&fed);
         assert!(
             contains(&fed, KITTY_APC) && contains(&fed, SIXEL_DCS),
@@ -1733,7 +1736,7 @@ mod tests {
     #[test]
     fn detached_conpty_session_starts_without_startup_query_delay() {
         let (_, elapsed, rt) = run_detached_until("echo cleat-startup-ready".to_string(), Vec::new(), b"cleat-startup-ready");
-        let conpty = rt.pty_child().conpty().expect("Windows sessions report their ConPTY").summary();
+        let conpty = rt.pty().expect("a PTY session").conpty().expect("Windows sessions report their ConPTY").summary();
         assert!(elapsed < Duration::from_millis(2000), "detached {conpty} session took {elapsed:?} to produce output");
     }
 }

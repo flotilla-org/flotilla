@@ -1,12 +1,12 @@
-//! Messages to packet frames and back: the client's half of the packet
-//! protocol. Only a connection that carries bytes needs it.
+//! Messages to packet frames and back. Only a connection that carries bytes
+//! needs it.
 
 use std::io::{Error, ErrorKind, Result};
 
 use crate::{
     message::{ClientMessage, DaemonMessage},
     packet::{
-        Ack, CloseView, Input, PacketFrame, RenderPacket, ViewFrame, Viewport, CHANNEL_CONTROL, DEFAULT_VIEW, MSG_CONTROL_CLOSE_CHANNEL,
+        Ack, CloseView, Input, PacketFrame, RenderPacket, RoleRequest, ViewFrame, Viewport, CHANNEL_CONTROL, DEFAULT_VIEW, MSG_CONTROL_CLOSE_CHANNEL,
         MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_OPEN_ATTACHMENT,
         MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT, MSG_SESSION_ACK, MSG_SESSION_CLIPBOARD, MSG_SESSION_CLIPBOARD_LOSS,
         MSG_SESSION_CLOSE_VIEW, MSG_SESSION_IMAGE, MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE_FILE_RESULT, MSG_SESSION_INPUT,
@@ -111,6 +111,73 @@ pub fn encode(message: &ClientMessage, views: bool) -> Result<PacketFrame> {
     }
 }
 
+/// The message in a client's frame: what [`encode`] made. `None` for one this
+/// daemon does not know, and for one that names its view when `views` says the
+/// client did not agree to them. An error means that the frame is not what it
+/// says it is.
+pub fn decode_client(frame: &PacketFrame, views: bool) -> Result<Option<ClientMessage>> {
+    let channel = frame.channel;
+    Ok(Some(match (channel, frame.msg_type) {
+        (CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL) => ClientMessage::OpenChannel(frame.decode()?),
+        (CHANNEL_CONTROL, MSG_CONTROL_OPEN_ATTACHMENT) => ClientMessage::OpenAttachment(frame.decode()?),
+        (CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL) => ClientMessage::CloseChannel(frame.decode()?),
+        (CHANNEL_CONTROL, _) => return Ok(None),
+        (_, MSG_SESSION_ACK) => ClientMessage::Ack { channel, generation: frame.decode::<Ack>()?.generation },
+        (_, MSG_SESSION_SIZE_POLICY) => ClientMessage::SizePolicy { channel, fixed: frame.decode()? },
+        (_, MSG_SESSION_OPEN_VIEW) => ClientMessage::OpenView { channel, open: frame.decode()? },
+        (_, MSG_SESSION_CLOSE_VIEW) => ClientMessage::CloseView { channel, view: frame.decode::<CloseView>()?.view },
+        (_, MSG_SESSION_IMAGE_FILE_RESULT) => ClientMessage::ImageFile { channel, result: frame.decode()? },
+        (_, MSG_SESSION_VIEW) if views => {
+            let (view, frame) = frame.decode::<ViewFrame>()?.unwrap(channel);
+            if frame.msg_type == MSG_SESSION_ACK {
+                ClientMessage::ViewAck { channel, view, generation: frame.decode::<Ack>()?.generation }
+            } else {
+                return decode_client_view(view, &frame);
+            }
+        }
+        _ => return decode_client_view(DEFAULT_VIEW, frame),
+    }))
+}
+
+fn decode_client_view(view: u32, frame: &PacketFrame) -> Result<Option<ClientMessage>> {
+    let channel = frame.channel;
+    Ok(Some(match frame.msg_type {
+        MSG_SESSION_INPUT => ClientMessage::Input { channel, view, event: frame.decode::<Input>()?.event },
+        MSG_SESSION_RESIZE => ClientMessage::Resize { channel, view, size: frame.decode()? },
+        MSG_SESSION_VIEWPORT => ClientMessage::Viewport { channel, view, command: frame.decode::<Viewport>()?.command },
+        MSG_SESSION_ROLE => ClientMessage::Role { channel, view, request: frame.decode::<RoleRequest>()? },
+        _ => return Ok(None),
+    }))
+}
+
+/// The frame for a daemon's message, which [`decode`] reads. `views` says that
+/// the client agreed to views, as for [`encode`]. Renders and images have no
+/// frame here: a connection sends them with
+/// [`crate::image_delivery::ImageTransfer`].
+pub fn encode_daemon(message: &DaemonMessage, views: bool) -> Result<PacketFrame> {
+    let for_view = |view: u32, frame: PacketFrame| if views { ViewFrame::wrap(view, &frame) } else { Ok(frame) };
+    match message {
+        DaemonMessage::Directory(directory) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_SNAPSHOT, directory),
+        DaemonMessage::DirectoryChanged(delta) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_DELTA, delta),
+        DaemonMessage::Exited(exit) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_EXIT, exit),
+        DaemonMessage::ChannelError(error) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, error),
+        DaemonMessage::ViewState { channel, view, state } => {
+            for_view(*view, PacketFrame::new(*channel, MSG_SESSION_VIEW_STATE, state)?)
+        }
+        DaemonMessage::Role { channel, view, state } => for_view(*view, PacketFrame::new(*channel, MSG_SESSION_ROLE, state)?),
+        // It names its view itself.
+        DaemonMessage::ViewRefused { channel, view } => PacketFrame::new(*channel, MSG_SESSION_CLOSE_VIEW, &CloseView { view: *view }),
+        DaemonMessage::Clipboard { channel, event } => PacketFrame::new(*channel, MSG_SESSION_CLIPBOARD, event),
+        DaemonMessage::ClipboardLoss { channel, loss } => PacketFrame::new(*channel, MSG_SESSION_CLIPBOARD_LOSS, loss),
+        DaemonMessage::Moved { .. }
+        | DaemonMessage::ImageFile { .. }
+        | DaemonMessage::Image { .. }
+        | DaemonMessage::SharedImage { .. }
+        | DaemonMessage::Render { .. }
+        | DaemonMessage::ViewRender { .. } => Err(Error::new(ErrorKind::InvalidInput, "not sent as one message")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +205,71 @@ mod tests {
         assert_eq!(encode(&ClientMessage::OpenView { channel: 3, open }, true).unwrap().msg_type, MSG_SESSION_OPEN_VIEW);
         assert_eq!(encode(&ClientMessage::Ack { channel: 3, generation: 5 }, true).unwrap().msg_type, MSG_SESSION_ACK);
         assert_eq!(encode(&ClientMessage::ViewAck { channel: 3, view: 2, generation: 5 }, true).unwrap().msg_type, MSG_SESSION_VIEW);
+    }
+
+    /// Both ends read what the other wrote, with views and without.
+    #[test]
+    fn each_side_reads_the_other() {
+        use crate::packet::{ChannelExit, CloseChannel, ControlError, ImageFileResult, OpenAttachment, OpenChannel};
+
+        let size = Resize { cols: 9, rows: 4 };
+        let request = RoleRequest { role: ChannelRole::Controller, take: true };
+        let identity = crate::protocol::AttachmentIdentity::default();
+        let mut sent = vec![
+            ClientMessage::OpenChannel(OpenChannel {
+                channel: 3,
+                session_id: "a".into(),
+                role: ChannelRole::Watcher,
+                take: false,
+                identity: identity.clone(),
+            }),
+            ClientMessage::OpenAttachment(OpenAttachment { channel: 3, session_id: "a".into(), identity }),
+            ClientMessage::CloseChannel(CloseChannel { channel: 3, reason: None }),
+            ClientMessage::OpenView { channel: 3, open: OpenView { view: 2, role: ChannelRole::Watcher, take: false } },
+            ClientMessage::CloseView { channel: 3, view: 2 },
+            ClientMessage::SizePolicy { channel: 3, fixed: Some(size) },
+            ClientMessage::Ack { channel: 3, generation: 5 },
+            ClientMessage::ImageFile { channel: 3, result: ImageFileResult { image_id: 1, generation: 2, acquired: true } },
+        ];
+        let for_view = |view| {
+            let channel = 3;
+            [
+                ClientMessage::Role { channel, view, request },
+                ClientMessage::Input { channel, view, event: TerminalInputEvent::RawBytes(b"ls".to_vec()) },
+                ClientMessage::Resize { channel, view, size },
+                ClientMessage::Viewport { channel, view, command: crate::provider::ViewportCommand::Top },
+            ]
+        };
+        sent.extend(for_view(DEFAULT_VIEW));
+        for views in [false, true] {
+            if views {
+                sent.extend(for_view(2));
+                sent.push(ClientMessage::ViewAck { channel: 3, view: 2, generation: 5 });
+            }
+            for message in &sent {
+                assert_eq!(decode_client(&encode(message, views).unwrap(), views).unwrap().as_ref(), Some(message));
+            }
+        }
+        let wrapped = encode(&sent[sent.len() - 1], true).unwrap();
+        assert_eq!(decode_client(&wrapped, false).unwrap(), None, "a client without views named one");
+        let cut = PacketFrame { channel: 3, msg_type: MSG_SESSION_RESIZE, payload: Vec::new() };
+        assert!(decode_client(&cut, true).is_err());
+
+        let state = ViewState { status: ViewStatus::Stale, notice: Some("late".into()) };
+        for (view, views) in [(DEFAULT_VIEW, false), (DEFAULT_VIEW, true), (2, true)] {
+            let frame = encode_daemon(&DaemonMessage::ViewState { channel: 4, view, state: state.clone() }, views).unwrap();
+            assert!(
+                matches!(decode(frame), Ok(Some(DaemonMessage::ViewState { channel: 4, view: named, state: read })) if named == view && read == state)
+            );
+        }
+        let exit = encode_daemon(&DaemonMessage::Exited(ChannelExit { channel: 4, exit_code: Some(7) }), true).unwrap();
+        assert!(matches!(decode(exit), Ok(Some(DaemonMessage::Exited(ChannelExit { channel: 4, exit_code: Some(7) })))));
+        let error = ControlError { channel: 4, message: "gone".into() };
+        let error = encode_daemon(&DaemonMessage::ChannelError(error), true).unwrap();
+        assert!(matches!(decode(error), Ok(Some(DaemonMessage::ChannelError(read))) if read.message == "gone"));
+        let refused = encode_daemon(&DaemonMessage::ViewRefused { channel: 4, view: 9 }, true).unwrap();
+        assert!(matches!(decode(refused), Ok(Some(DaemonMessage::ViewRefused { channel: 4, view: 9 }))));
+        assert!(encode_daemon(&DaemonMessage::Render { channel: 4, packet: render(7) }, true).is_err());
     }
 
     #[test]
