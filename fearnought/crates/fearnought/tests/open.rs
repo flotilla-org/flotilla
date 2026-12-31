@@ -378,7 +378,7 @@ fn lost_and_back(at_start: bool) {
 
 #[test]
 fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
-    let mut served = Served::start(&[test_feeder("--thread t1 --prompt uneven")], &[]);
+    let mut served = Served::start(&[test_feeder("--thread t1 --prompt uneven --start-after 1000")], &[]);
     let mut viewer = Viewer::open(&served, 60, 20);
     viewer.shows("idle");
     viewer.shows("xxxx");
@@ -390,6 +390,8 @@ fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
     served.kill();
     viewer.shows("lost its server");
     served.restart();
+    // Refused until its feeder is up, so it is read anew, not resumed.
+    viewer.shows("can't read it");
     assert_eq!(body(&viewer.shows("idle")), body(&before));
 }
 
@@ -438,7 +440,7 @@ fn a_form_taller_than_the_screen_shows_the_input_with_the_keyboard() {
 
 #[test]
 fn a_server_lost_and_back_leaves_what_was_opened_and_half_answered() {
-    let mut served = Served::start(&[test_feeder("--thread t1 --prompt show --prompt form")], &[]);
+    let mut served = Served::start(&[test_feeder("--thread t1 --prompt show --prompt form --start-after 1000")], &[]);
     let mut viewer = Viewer::open(&served, 80, 60);
     viewer.shows("What shall it be?");
     viewer.key(KeyCode::BackTab);
@@ -456,6 +458,7 @@ fn a_server_lost_and_back_leaves_what_was_opened_and_half_answered() {
     served.kill();
     viewer.shows("lost its server");
     served.restart();
+    viewer.shows("can't read it");
     let after = viewer.until("it all again", |shown| shown.contains("waiting for an answer") && shown.contains("(•) blue"));
     assert!(after.contains("start + len;"), "{after}");
 }
