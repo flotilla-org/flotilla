@@ -283,3 +283,15 @@ fn the_viewport_takes_what_the_rows_need_up_to_half_the_terminal() {
     );
     assert_eq!(inline_height(u64::MAX, 40, Some(12)), 12);
 }
+
+#[test]
+fn the_theme_flag_wins_then_no_color_then_mocha() {
+    use binnacle_ratatui::cli::theme;
+    let name = |flag, no_color| theme(flag, no_color).map(|t| t.name);
+    assert_eq!(name(None, None), Ok("catppuccin_mocha"));
+    assert_eq!(name(None, Some("1")), Ok("mono"));
+    assert_eq!(name(None, Some("")), Ok("catppuccin_mocha"));
+    assert_eq!(name(Some("classic"), Some("1")), Ok("classic"));
+    assert_eq!(name(Some("catppuccin-mocha"), None), Ok("catppuccin_mocha"));
+    assert!(theme(Some("solarized"), None).is_err());
+}

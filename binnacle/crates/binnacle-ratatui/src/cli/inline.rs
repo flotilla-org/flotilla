@@ -31,11 +31,12 @@ use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::fitted::Fitted;
 use super::viewport::{aligned, columns, headless, title_aligns};
 use super::{CliTable, Exit, Selection, notify, partial_status, thousands};
 use crate::{
-    CellRenderer, Chooser, ColumnFilter, Content, Control, Controls, FindBar, FindStatus,
-    HeaderMenu, Keymap, Mouse, PendingMarks, Preset, QuickFilter, RenderContext, Theme,
+    CellRenderer, Chooser, ColorSupport, ColumnFilter, Content, Control, Controls, FindBar,
+    FindStatus, HeaderMenu, Keymap, Mouse, PendingMarks, Preset, QuickFilter, RenderContext, Theme,
     ValueRenderer, begin_frame, render_row_confirm, render_row_form, render_row_menu, render_with,
     row_band_fit, row_menu_key, wheel,
 };
@@ -88,6 +89,10 @@ pub struct InlineOptions<'a, T> {
     /// Asked each frame; what it gives leads the status line.
     pub note: Option<Note<'a>>,
     pub theme: Theme,
+    /// The colours the terminal shows ([`ColorSupport::from_colorterm`]).
+    pub colors: ColorSupport,
+    /// This machine's home directory, which paths under it draw as `~`.
+    pub home: Option<String>,
     /// How long to wait for input before the next frame.
     pub tick: Duration,
     /// Where relative times count from; now by default.
@@ -102,6 +107,8 @@ impl<T> Default for InlineOptions<'_, T> {
             live: None,
             note: None,
             theme: Theme::classic(),
+            colors: ColorSupport::default(),
+            home: None,
             tick: Duration::from_millis(100),
             origin: None,
         }
@@ -256,6 +263,8 @@ fn run<T: CliTable, B: Backend>(
         Timestamp::from_unix_nanos(now.map_or(0, |d| d.as_nanos() as i128))
     });
     let mut session = Session::new(source, layout, options.theme.clone(), origin);
+    session.colors = options.colors;
+    session.home = options.home.take();
     let mut mouse = Mouse::default();
     let mut presentation = Presentation::Inline;
     let mut full = FullScreen::default();
@@ -756,10 +765,17 @@ struct View<'a, T> {
     source: &'a T,
     origin: Timestamp,
     aligns: HashMap<Key, Align>,
+    home: Option<&'a str>,
 }
 
 impl<T: CliTable> View<'_, T> {
-    fn renderer(&self, col: Key) -> ValueRenderer<impl Fn(Key, Key) -> Value + '_> {
+    fn renderer(&self, col: Key) -> impl CellRenderer + '_ {
+        self.values(col)
+            .level(|row, col| self.source.level(row, col))
+            .home(self.home.map(String::from))
+    }
+
+    fn values(&self, col: Key) -> ValueRenderer<impl Fn(Key, Key) -> Value + '_> {
         let renderer = ValueRenderer::new(self.origin, move |row, col| self.source.value(row, col))
             .role(self.source.role(col));
         match self.source.unit(col) {
@@ -771,7 +787,7 @@ impl<T: CliTable> View<'_, T> {
 
 impl<T: CliTable> Content for View<'_, T> {
     fn cell(&self, row: Key, col: Key) -> String {
-        self.renderer(col).text(row, col)
+        self.values(col).text(row, col)
     }
 
     fn column_header(&self, col: Key) -> String {
@@ -834,7 +850,11 @@ pub(super) struct Session {
     /// Whether the row Header Band fits the labels the rows show: until the
     /// user sets its thickness, and again on an auto-size.
     fit_rows: bool,
+    /// What each column opened with.
+    fitted: Fitted,
     pub(super) theme: Theme,
+    colors: ColorSupport,
+    home: Option<String>,
     origin: Timestamp,
     start: Instant,
     keymap: Keymap,
@@ -887,7 +907,10 @@ impl Session {
             // A Layout that sets the bands keeps its thickness, until an
             // auto-size.
             fit_rows: layout.bands.is_none(),
+            fitted: Fitted::default(),
             theme,
+            colors: ColorSupport::default(),
+            home: None,
             origin,
             start: Instant::now(),
             keymap: Keymap::preset(Preset::Chords),
@@ -997,7 +1020,9 @@ impl Session {
             height: full.height.saturating_sub(lines),
             ..full
         };
-        let ctx = RenderContext::new(theme).at(self.start.elapsed());
+        let ctx = RenderContext::new(theme)
+            .colors(self.colors)
+            .at(self.start.elapsed());
         let reveal = std::mem::take(&mut self.reveal);
         let mut fit = self.fit_rows;
         self.bars = lay_out(
@@ -1016,6 +1041,7 @@ impl Session {
                 source: &*source,
                 origin: self.origin,
                 aligns: HashMap::new(),
+                home: self.home.as_deref(),
             };
             let width = row_band_fit(&snapshot, &plain)
                 .filter(|_| !matches!(snapshot.mode(), Mode::ResizingBand { .. }))
@@ -1034,6 +1060,24 @@ impl Session {
             }
         }
         self.fit_rows = fit;
+        let shown = columns(source, &self.grid);
+        let plain = View {
+            source: &*source,
+            origin: self.origin,
+            aligns: HashMap::new(),
+            home: self.home.as_deref(),
+        };
+        if self.fitted.settle(&mut self.grid, &plain, &shown) {
+            self.bars = lay_out(
+                &mut self.grid,
+                source,
+                &ctx,
+                area,
+                reveal,
+                &mut self.fit_rows,
+                &mut self.effects,
+            );
+        }
         let snapshot = self.grid.snapshot();
         self.marks.seen(&snapshot, ctx.now);
         let ctx = ctx.marks(&self.marks);
@@ -1053,6 +1097,7 @@ impl Session {
             source: &*source,
             origin: self.origin,
             aligns: cols.into_iter().zip(aligns).collect(),
+            home: self.home.as_deref(),
         };
         render_with(&snapshot, &view, &ctx, area, buf);
         let mut y = area.bottom();

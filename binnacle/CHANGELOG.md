@@ -21,6 +21,12 @@
 
 ### Added
 
+- **ratatui/cli:** the inline and full-screen tables open each column as wide as its header and the values in view, up to 40 cells, and share the room left over among the columns that cuts ([flotilla#6081](https://github.com/flotilla-org/flotilla/issues/6081)). Rows that come or change later move no column, and a size from the Layout or the user is kept.
+- **format/described/ratatui/C API:** a cell draws at the level its field's category gives it (`categories[].level`: `ok`, `warn`, `critical`, `neutral`) ([flotilla#6081](https://github.com/flotilla-org/flotilla/issues/6081)). `Style` gains `OK`, `WARN`, `CRITICAL` and `NEUTRAL`, `Theme` a style for each, `DescribedSource::level` and `CliTable::level` give a cell's, and `BinnacleCell.style` carries it as `BINNACLE_STYLE_OK` and the rest; `BINNACLE_ABI_VERSION` is 33.
+- **described:** columns with the role `identity` (an ID or version only programs read) are hidden by `default_layout`, and under a default view unless its order names them (`DescribedSource::under_view`).
+- **format/ratatui:** the role `path`: a path too wide for its cell loses its middle, and one under `InlineOptions::home` draws as `~`.
+- **ratatui/cli:** `--theme` in the shared flags, and `cli::theme`, which picks it, else the plain theme under `NO_COLOR`, else Catppuccin Mocha; `InlineOptions::colors` takes the terminal's `ColorSupport`.
+
 - **surface/described:** a dropped connection goes on from the `position` the server last gave, so a table that moved while it was away sends only what changed ([flotilla#5913](https://github.com/flotilla-org/flotilla/issues/5913)). `Message::Values` gains `whole`: the list takes the place of the one held.
 
 - **group:** `GroupBy::OrderedField` lets a categorical level declare its value order for key sorting and first-value selection. Rust callers exhaustively matching `GroupBy` must handle this new variant.

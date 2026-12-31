@@ -21,7 +21,8 @@ fn every_role_reads_back_from_its_name_and_an_unknown_one_is_none() {
             "sequence",
             "transition-from",
             "transition-to",
-            "color"
+            "color",
+            "path"
         ]
     );
     assert_eq!(Role::from_name("weather"), Role::None);

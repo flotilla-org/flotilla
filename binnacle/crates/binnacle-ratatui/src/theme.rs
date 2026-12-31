@@ -1,7 +1,10 @@
 //! Themes: the palette [`render_with`](crate::render_with) draws in, and the
 //! colour capability it degrades RGB colours for.
 
+use binnacle_format::palette::Level;
 use ratatui::style::{Color, Modifier, Style};
+
+use crate::chart::ansi;
 
 /// The styles the table is drawn in. Most are patched over another: the
 /// selected and the hovered header over the header (or row number), the
@@ -67,6 +70,12 @@ pub struct Theme {
     /// Patched over a value the formatter hints a warning: an invalid one,
     /// which also starts with a `!`.
     pub warning: Style,
+    /// Patched over a value its schema puts at a level: a state that is
+    /// good, wants a look, is bad, or is neither.
+    pub level_ok: Style,
+    pub level_warn: Style,
+    pub level_critical: Style,
+    pub level_neutral: Style,
     /// Patched over a Group Item's row, band and body.
     pub group_item: Style,
     /// Patched over a Subtotal's row.
@@ -123,6 +132,10 @@ impl Theme {
             error: none.fg(Color::LightRed).add_modifier(Modifier::BOLD),
             dim: none.fg(Color::DarkGray),
             warning: none.fg(Color::Yellow),
+            level_ok: none.fg(Color::Green),
+            level_warn: none.fg(Color::Yellow),
+            level_critical: none.fg(Color::LightRed),
+            level_neutral: none.fg(Color::DarkGray),
             group_item: none
                 .fg(Color::White)
                 .bg(Color::Rgb(38, 48, 64))
@@ -174,6 +187,10 @@ impl Theme {
             error: none.fg(mocha::RED).add_modifier(Modifier::BOLD),
             dim: none.fg(mocha::OVERLAY0),
             warning: none.fg(mocha::YELLOW),
+            level_ok: none.fg(mocha::GREEN),
+            level_warn: none.fg(mocha::YELLOW),
+            level_critical: none.fg(mocha::RED),
+            level_neutral: none.fg(mocha::OVERLAY2),
             group_item: none
                 .fg(mocha::TEXT)
                 .bg(mocha::SURFACE0)
@@ -222,6 +239,10 @@ impl Theme {
             error: none.add_modifier(Modifier::BOLD | Modifier::ITALIC),
             dim: none.add_modifier(Modifier::DIM),
             warning: none.add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            level_ok: none,
+            level_warn: none.add_modifier(Modifier::ITALIC),
+            level_critical: none.add_modifier(Modifier::BOLD),
+            level_neutral: none.add_modifier(Modifier::DIM),
             // Undimmed, so a summary's label in the dim row band reads as bold.
             group_item: none
                 .add_modifier(Modifier::BOLD)
@@ -242,6 +263,12 @@ impl Theme {
         [Theme::classic(), Theme::catppuccin_mocha(), Theme::mono()]
     }
 
+    /// The preset called `name`, its words joined by `-` or `_`.
+    pub fn named(name: &str) -> Option<Theme> {
+        let name = name.replace('-', "_");
+        Theme::presets().into_iter().find(|t| t.name == name)
+    }
+
     /// This Theme with its RGB colours replaced by what `colors` can show.
     pub(crate) fn for_colors(&self, colors: ColorSupport) -> Theme {
         if colors == ColorSupport::TrueColor {
@@ -252,6 +279,14 @@ impl Theme {
             bg: style.bg.map(nearest_ansi),
             underline_color: style.underline_color.map(nearest_ansi),
             ..style
+        };
+        // Chosen by hand: the nearest match would merge pastels into grey.
+        let level = |style: Style, level: Level| Style {
+            fg: (style.fg).map(|color| match color {
+                Color::Rgb(..) => ansi(level.swatch().ansi),
+                other => other,
+            }),
+            ..s(style)
         };
         Theme {
             header: s(self.header),
@@ -281,6 +316,10 @@ impl Theme {
             error: s(self.error),
             dim: s(self.dim),
             warning: s(self.warning),
+            level_ok: level(self.level_ok, Level::Ok),
+            level_warn: level(self.level_warn, Level::Warn),
+            level_critical: level(self.level_critical, Level::Critical),
+            level_neutral: level(self.level_neutral, Level::Neutral),
             group_item: s(self.group_item),
             subtotal: s(self.subtotal),
             grand_total: s(self.grand_total),
@@ -358,10 +397,12 @@ mod mocha {
     pub const SURFACE1: Color = Color::Rgb(69, 71, 90);
     pub const SURFACE2: Color = Color::Rgb(88, 91, 112);
     pub const OVERLAY0: Color = Color::Rgb(108, 112, 134);
+    pub const OVERLAY2: Color = Color::Rgb(147, 153, 178);
     pub const TEXT: Color = Color::Rgb(205, 214, 244);
     pub const MAUVE: Color = Color::Rgb(203, 166, 247);
     pub const PEACH: Color = Color::Rgb(250, 179, 135);
     pub const RED: Color = Color::Rgb(243, 139, 168);
+    pub const GREEN: Color = Color::Rgb(166, 227, 161);
     pub const YELLOW: Color = Color::Rgb(249, 226, 175);
     pub const SAPPHIRE: Color = Color::Rgb(116, 199, 236);
     pub const BLUE: Color = Color::Rgb(137, 180, 250);
