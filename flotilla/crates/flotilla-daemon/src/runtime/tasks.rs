@@ -1226,12 +1226,15 @@ where
     }
 }
 
-/// What `changes` name, and none for each gap in them.
-fn named<T: Clone + Send + 'static>(changes: broadcast::Receiver<Option<T>>) -> BoxStream<'static, Option<T>> {
-    futures::stream::unfold(changes, |mut changes| async move {
+/// What `changes` name, as `name` takes it from each, and none for each gap in them.
+fn named<T: Clone + Send + 'static, U: Send + 'static>(
+    changes: broadcast::Receiver<T>,
+    name: impl Fn(T) -> Option<U> + Send + 'static,
+) -> BoxStream<'static, Option<U>> {
+    futures::stream::unfold((changes, name), |(mut changes, name)| async move {
         match changes.recv().await {
-            Ok(change) => Some((change, changes)),
-            Err(broadcast::error::RecvError::Lagged(_)) => Some((None, changes)),
+            Ok(change) => Some((name(change), (changes, name))),
+            Err(broadcast::error::RecvError::Lagged(_)) => Some((None, (changes, name))),
             Err(broadcast::error::RecvError::Closed) => None,
         }
     })
@@ -1242,17 +1245,7 @@ fn named<T: Clone + Send + 'static>(changes: broadcast::Receiver<Option<T>>) -> 
 pub(super) fn environments_named(
     messages: impl IntoIterator<Item = broadcast::Receiver<EnvironmentId>>,
 ) -> BoxStream<'static, Option<String>> {
-    let named = messages.into_iter().map(|messages| {
-        futures::stream::unfold(messages, |mut messages| async move {
-            match messages.recv().await {
-                Ok(environment) => Some((Some(environment.to_string()), messages)),
-                Err(broadcast::error::RecvError::Lagged(_)) => Some((None, messages)),
-                Err(broadcast::error::RecvError::Closed) => None,
-            }
-        })
-        .boxed()
-    });
-    futures::stream::select_all(named).boxed()
+    futures::stream::select_all(messages.into_iter().map(|messages| named(messages, |environment| Some(environment.to_string())))).boxed()
 }
 
 /// Projects the host descriptions on each change of a Host record, or of the environments this host
@@ -1487,7 +1480,7 @@ impl EnvironmentSignals {
             }
             self.providers.push(Arc::clone(provider));
             if let Some(changes) = provider.changes() {
-                self.told.push(named(changes));
+                self.told.push(named(changes, |environment| environment));
             }
         }
     }
@@ -1670,9 +1663,9 @@ pub(super) fn spawn_agent_link_attentions(state: Arc<ControllerRuntimeState>, na
 }
 
 /// Reclaims what this host's providers run for no live environment: looked for at the start and as a
-/// provider is found, soon after environments here change and once more a grace later, for what was
-/// made late, and as a found one's grace ends. However many change, one soon look covers them. A
-/// failed look is tried again on [`LOCAL_RETRY_BACKOFF`].
+/// provider is found, as an environment ends otherwise than by its release, which tears its backing
+/// down, a grace after any ends, for what was made late, and as a found one's grace ends. A failed
+/// look is tried again on [`LOCAL_RETRY_BACKOFF`].
 pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
     // Called only after StartupRestoration has completed. A retry of restoration
     // creates new sweeps, so neither startup nor daemon restarts inherit grace.
@@ -1689,26 +1682,42 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
         let mut providers = state.host_changes();
         let mut changes = environments.changes();
         let mut sweeps = OrphanSweeps::default();
-        let (mut failures, mut owed) = (0, OwedLooks::default());
+        let (mut failures, mut late) = (0, LateLook::default());
         loop {
             sweeps.hear(&state);
-            owed.looked(tokio::time::Instant::now());
+            late.looked(tokio::time::Instant::now());
             let swept = sweeps.pass(&state, environments).instrument(tracing::info_span!("periodic", task = "environment orphan sweep"));
             failures = if swept.await { 0 } else { failures + 1 };
             let retry = (failures > 0).then(|| tokio::time::Instant::now() + LOCAL_RETRY_BACKOFF.delay(failures));
             loop {
-                let due = retry.or_else(|| sweeps.due()).into_iter().chain(owed.due()).min();
+                let due = retry.or_else(|| sweeps.due()).into_iter().chain(late.due).min();
                 tokio::select! {
                     Some(()) = providers.next() => break,
                     change = changes.recv() => {
-                        let now = tokio::time::Instant::now();
-                        let look = match change {
-                            Ok(RecordChange::Changed { home, .. }) if home != here => continue,
-                            Ok(RecordChange::Changed { name, .. }) => sweeps.waits_on(&name),
-                            Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => true,
-                            Err(broadcast::error::RecvError::Closed) => return,
-                        };
-                        owed.changed(now);
+                        let (mut change, mut look) = (change, false);
+                        // One look covers every change that is already here.
+                        loop {
+                            look |= match change {
+                                Ok(RecordChange::Changed { home, .. }) if home != here => false,
+                                Ok(RecordChange::Changed { name, .. }) => match environments.ended(&name) {
+                                    Ok(false) => sweeps.waits_on(&name),
+                                    ended => {
+                                        late.ended(tokio::time::Instant::now());
+                                        ended.is_err() || sweeps.waits_on(&name) || !released(environments, &name)
+                                    }
+                                },
+                                Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                                    late.ended(tokio::time::Instant::now());
+                                    true
+                                }
+                                Err(broadcast::error::RecvError::Closed) => return,
+                            };
+                            change = match changes.try_recv() {
+                                Ok(change) => Ok(change),
+                                Err(broadcast::error::TryRecvError::Lagged(missed)) => Err(broadcast::error::RecvError::Lagged(missed)),
+                                Err(_) => break,
+                            };
+                        }
                         if look {
                             break;
                         }
@@ -1722,32 +1731,30 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
     }))
 }
 
-/// How long the first of a run of changed environments waits for the others, to be looked for with
-/// them. Most have taken their backing with them by then.
-const CHANGED_TOGETHER: Duration = Duration::from_secs(60);
-
-/// The looks owed for environments that changed: one soon, over all that changed by then, and one a
-/// grace after the last, for what was made late.
-#[derive(Default)]
-pub(super) struct OwedLooks {
-    soon: Option<tokio::time::Instant>,
-    late: Option<tokio::time::Instant>,
+/// Whether environment `name` was released: its backing was torn down first.
+fn released(environments: &dyn EnvironmentRecords, name: &str) -> bool {
+    environments.standing(name).is_ok_and(|held| held.is_some_and(|(reading, _)| reading == LifecycleReading::Released))
 }
 
-impl OwedLooks {
-    pub(super) fn changed(&mut self, now: tokio::time::Instant) {
-        self.soon.get_or_insert(now + CHANGED_TOGETHER);
-        self.late = Some(now + ORPHAN_GRACE);
-    }
+/// The look owed for what ended environments made late: due a grace after the first end it covers,
+/// and followed by another where one ended since, for which it may have come too early.
+#[derive(Default)]
+pub(super) struct LateLook {
+    pub(super) due: Option<tokio::time::Instant>,
+    last_end: Option<tokio::time::Instant>,
+}
 
-    pub(super) fn due(&self) -> Option<tokio::time::Instant> {
-        self.soon.into_iter().chain(self.late).min()
+impl LateLook {
+    pub(super) fn ended(&mut self, now: tokio::time::Instant) {
+        self.last_end = Some(now);
+        self.due.get_or_insert(now + ORPHAN_GRACE);
     }
 
     /// Everything is looked at `now`.
     pub(super) fn looked(&mut self, now: tokio::time::Instant) {
-        self.soon = None;
-        self.late = self.late.filter(|late| *late > now);
+        if self.due.is_some_and(|due| due <= now) {
+            self.due = self.last_end.map(|last| last + ORPHAN_GRACE).filter(|due| *due > now);
+        }
     }
 }
 

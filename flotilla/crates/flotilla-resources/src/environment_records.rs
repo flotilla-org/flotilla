@@ -66,6 +66,11 @@ pub trait EnvironmentRecords: Send + Sync {
     fn ready(&self, name: &str, home: &str) -> Result<bool, String> {
         Ok(self.get(name, Some(home))?.is_some_and(|environment| environment.reading.is_ready()))
     }
+    /// Whether `name` is held at this home and has ended, however it did. The default reads the whole
+    /// record.
+    fn ended(&self, name: &str) -> Result<bool, String> {
+        Ok(self.get(name, None)?.is_some_and(|environment| environment.reading.ended()))
+    }
     /// Whether this home held `name` and archived it: its record is gone, and the archive left its
     /// tombstone. One this home never held was not. It reads the store's log, not only its views.
     fn archived(&self, name: &str) -> Result<bool, String>;

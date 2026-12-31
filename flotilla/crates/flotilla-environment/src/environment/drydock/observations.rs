@@ -72,10 +72,12 @@ impl Hub {
                 if let Ok(mut records) = api.observe(cursor.as_deref()).await {
                     declaring.send_replace(());
                     let tells = api.hello().await.is_ok_and(|hello| hello.tells_declarations);
+                    // One for the whole stream: no record it yields puts the next asking off.
+                    let mut again = tokio::time::interval_at(tokio::time::Instant::now() + UNTOLD_DECLARATION, UNTOLD_DECLARATION);
                     loop {
                         let record = tokio::select! {
                             record = records.next() => record,
-                            () = tokio::time::sleep(UNTOLD_DECLARATION), if !tells => {
+                            _ = again.tick(), if !tells => {
                                 declaring.send_replace(());
                                 continue;
                             }
