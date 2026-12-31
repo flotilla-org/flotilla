@@ -109,10 +109,8 @@ fn designation(homes: &[&Instance]) -> FleetDesignationSpec {
 }
 
 fn listing(homes: &[&Instance], people: &[(&str, &Device)]) -> FleetDesignationSpec {
-    let person = |(name, device): &(&str, &Device)| FleetPerson {
-        name: (*name).to_owned(),
-        instances: vec![device.instance.fingerprint.0.clone()],
-    };
+    let person =
+        |(name, device): &(&str, &Device)| FleetPerson { name: (*name).to_owned(), instances: vec![device.instance.fingerprint.0.clone()] };
     FleetDesignationSpec { people: people.iter().map(person).collect(), ..designation(homes) }
 }
 
@@ -288,7 +286,8 @@ async fn a_moved_fleets_charters_name_people_and_a_name_nobody_has_is_reported()
     kiwi.give(&link).await;
 
     let mut project = home.get::<Project>(catalog::FLEET_PROJECT).await.expect("the fleet's project").spec;
-    let held_by = |name: &str| flotilla_resources::RoleDefinition { principal: Some(format!("person:{name}").into()), ..Default::default() };
+    let held_by =
+        |name: &str| flotilla_resources::RoleDefinition { principal: Some(format!("person:{name}").into()), ..Default::default() };
     project.role_definitions.insert("owner".into(), held_by("ada"));
     project.role_definitions.insert("gardener".into(), held_by("carol"));
     home.apply::<Project>(catalog::FLEET_PROJECT, project).await;

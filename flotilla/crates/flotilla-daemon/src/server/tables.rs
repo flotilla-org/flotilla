@@ -981,7 +981,11 @@ impl TableSource {
         if let Some(source) = query::Source::open(&name, catalog.queries.as_ref()) {
             return Ok(Self::Query(source));
         }
-        catalog.service.clone().map(|service| Self::Decided { service, people: Arc::clone(&catalog.people), name, subject }).ok_or_else(|| bad("not_found", "unknown table"))
+        catalog
+            .service
+            .clone()
+            .map(|service| Self::Decided { service, people: Arc::clone(&catalog.people), name, subject })
+            .ok_or_else(|| bad("not_found", "unknown table"))
     }
     /// Reads the named query `query` (JSON text of a query id) instead of the table's default.
     pub(crate) fn with_query(self, query: Option<&str>) -> Result<Self, Failure> {
@@ -1116,7 +1120,8 @@ impl TableSource {
             return Ok(one_table(set).shape);
         }
         let service = catalog.service.clone().ok_or_else(|| bad("not_found", "no decided store serves engine tables"))?;
-        let source = Self::Decided { service, people: Arc::clone(&catalog.people), name: subject.table.to_owned(), subject: Some(*subject) };
+        let source =
+            Self::Decided { service, people: Arc::clone(&catalog.people), name: subject.table.to_owned(), subject: Some(*subject) };
         source.describe_stored().map(|description| description.shape)
     }
     pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
@@ -1637,7 +1642,12 @@ mod source_contract_tests {
                 run: "run".into(),
                 subject: None,
             },
-            TableSource::Decided { service: service.clone(), people: Arc::new(People::in_memory()), name: "feed_sample".into(), subject: None },
+            TableSource::Decided {
+                service: service.clone(),
+                people: Arc::new(People::in_memory()),
+                name: "feed_sample".into(),
+                subject: None,
+            },
         ] {
             let description = source.describe().await.unwrap();
             let query = Query::parse(&[("watch".into(), "true".into())], &description.shape).unwrap();
@@ -1724,7 +1734,12 @@ mod source_contract_tests {
                 })
                 .unwrap();
         };
-        let source = TableSource::Decided { service: service.clone(), people: Arc::new(People::in_memory()), name: "projected_sample".into(), subject: None };
+        let source = TableSource::Decided {
+            service: service.clone(),
+            people: Arc::new(People::in_memory()),
+            name: "projected_sample".into(),
+            subject: None,
+        };
         let params = [("watch".to_owned(), "true".to_owned()), ("columns".to_owned(), "served".to_owned())];
         let mut messages = testing::messages(&source, &params).await;
         let (_, read) = testing::synced(&mut messages).await;

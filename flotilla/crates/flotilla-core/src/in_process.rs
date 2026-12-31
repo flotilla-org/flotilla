@@ -6143,7 +6143,8 @@ impl InProcessDaemon {
             let next = waiting.next_attempt.map(|at| format!("; tried again at {}", at.to_rfc3339())).unwrap_or_default();
             explanation.message = Some(format!("{}: {}{next}", ConvoyRecord::NOT_STARTED, waiting.reason));
         }
-        explanation.made_for = self.message_primitives().acts_for(&convoy.launch.made_by)?.map(|person| self.fleet_people.shown_address(person.as_str()));
+        explanation.made_for =
+            self.message_primitives().acts_for(&convoy.launch.made_by)?.map(|person| self.fleet_people.shown_address(person.as_str()));
         explanation.made_by = explanation.made_by.map(|by| self.fleet_people.shown_address(&by));
         let mut failures = self.discovery.observation_credentials.failures();
         if !failures.is_empty() {

@@ -156,13 +156,16 @@ impl TypedNames {
             let (named, spec) = (&project.object.metadata.name, &project.object.spec);
             for (role, definition) in &spec.role_definitions {
                 let holder = definition.holder();
-                typed.extend(holder.as_deref().and_then(person_name).map(|name| (name.to_owned(), format!("project `{named}`'s role `{role}`"))));
+                typed.extend(
+                    holder.as_deref().and_then(person_name).map(|name| (name.to_owned(), format!("project `{named}`'s role `{role}`"))),
+                );
             }
             typed.extend(supervisors(spec.supervision.as_ref()).into_iter().map(|name| (name, format!("project `{named}`'s supervision"))));
         }
         for workflow in self.daemon.resource_reads().listed::<WorkflowTemplate>().resolved(&namespace).await? {
             let (named, spec) = (&workflow.object.metadata.name, &workflow.object.spec);
-            typed.extend(supervisors(spec.supervision.as_ref()).into_iter().map(|name| (name, format!("workflow `{named}`'s supervision"))));
+            typed
+                .extend(supervisors(spec.supervision.as_ref()).into_iter().map(|name| (name, format!("workflow `{named}`'s supervision"))));
         }
         // A person role stands for whoever holds it, and is nobody's name.
         typed.retain(|(name, _)| name != OPERATOR_ROLE);

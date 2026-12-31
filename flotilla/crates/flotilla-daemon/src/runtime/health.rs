@@ -20,8 +20,8 @@ use flotilla_resources::clone_records;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
-    AGENT_ADAPTERS_CAPABILITY, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, FLEET_PEOPLE_CONDITION_TYPE,
-    HELD_CREDENTIALS_CAPABILITY,
+    AGENT_ADAPTERS_CAPABILITY, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE,
+    FLEET_PEOPLE_CONDITION_TYPE, HELD_CREDENTIALS_CAPABILITY,
 };
 use flotilla_store::{kind_ports::KindKeyed, Listed};
 use serde_json::json;

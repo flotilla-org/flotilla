@@ -94,7 +94,10 @@ impl MemoryTable for DevicesTable {
         let mut set = layout(DEVICES, KEY, DEVICE_COLUMNS, &[]).finish();
         set.kind = "FleetDevice".into();
         set.tables[0].described.extend([
-            Described::Titled { title: "Devices", holds: "The devices of this fleet's people, each with the Tender instance it connects as." },
+            Described::Titled {
+                title: "Devices",
+                holds: "The devices of this fleet's people, each with the Tender instance it connects as.",
+            },
             Described::Parent { column: PERSON, table: PEOPLE, key: ID },
             Described::Role { column: LABEL, role: "caption" },
         ]);

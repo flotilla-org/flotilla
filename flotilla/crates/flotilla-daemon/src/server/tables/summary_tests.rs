@@ -517,7 +517,12 @@ pub(super) mod sources {
             for sample in initial {
                 write_sample(&service, &names.fresh(), Some(sample));
             }
-            let source = TableSource::Decided { service: service.clone(), people: Arc::new(flotilla_muster::People::in_memory()), name: "summary_sample".into(), subject: None };
+            let source = TableSource::Decided {
+                service: service.clone(),
+                people: Arc::new(flotilla_muster::People::in_memory()),
+                name: "summary_sample".into(),
+                subject: None,
+            };
             contract(&source, &[], &scope, &wheres, VALUES, writes, |op| {
                 let (service, (name, sample)) = (service.clone(), names.target(op));
                 async move { write_sample(&service, &name, sample) }
