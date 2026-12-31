@@ -31,8 +31,8 @@ use std::collections::BTreeSet;
 
 use flotilla_schema::{
     adapt::{Adapter, AsColumns},
-    Address, AddressKind, ColumnOf, Edge as StoredEdge, EdgeError, Position, RecordRow, Records, RecordsFull, RecordsOf, Stored, Text,
-    Timestamp,
+    Address, AddressKind, ColumnOf, Described, Edge as StoredEdge, EdgeError, Position, RecordRow, Records, RecordsFull, RecordsOf, Stored,
+    Text, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -366,6 +366,10 @@ pub struct Promise;
 
 impl Machine for Promise {
     const NAME: &'static str = "Promise";
+    const DESCRIBED: &'static [Described] = &[Described::Titled {
+        title: "Promises",
+        holds: "What each convoy still owes or has kept, on hosts that record promises on their own.",
+    }];
     type Request = Ask;
     type Spec = PromiseSpec;
     type State = PromiseState;
