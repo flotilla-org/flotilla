@@ -121,7 +121,7 @@ pub(super) struct RuntimeFields {
     pub(super) terminal_deliveries: StdMutex<HashMap<String, PendingTerminalDelivery>>,
     /// A graceful stop asks message delivery to settle its turns through this.
     pub(super) delivery_stop: Arc<super::primitives::DeliveryStop>,
-    /// Composer drafts set aside for machinery turns, held only in memory.
+    /// Composer drafts cleared for machinery turns and typed back after them.
     pub(super) composer_drafts: Arc<flotilla_terminal::drafts::ComposerDrafts>,
     /// The runs given to feeders and not yet read to their end.
     pub(super) feeder_runs: super::feeder_runs::FeederRuns,

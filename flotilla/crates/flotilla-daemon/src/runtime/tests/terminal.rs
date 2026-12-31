@@ -167,6 +167,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
         status: flotilla_protocol::TerminalStatus::Running,
         working_directory: Some(ExecutionEnvironmentPath::new("/repo")),
         screen_activity: None,
+        draft_set_aside: false,
     }])
     .await;
     let runtime = TerminalControllerRuntime { state };
@@ -308,6 +309,7 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
         status: TerminalStatus::Running,
         working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
         screen_activity: Some(ScreenActivity::Stable),
+        draft_set_aside: false,
     }])
     .await;
     pool.set_captured_screen(

@@ -951,6 +951,7 @@ impl FakeTerminalPool {
             status: TerminalStatus::Running,
             working_directory: Some(cwd.clone()),
             screen_activity: None,
+            draft_set_aside: false,
         });
         Ok(())
     }

@@ -21,6 +21,14 @@ pub(crate) enum SendMode {
     Submit,
 }
 
+/// What becomes of a draft cleared from the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DraftKeeping {
+    Drop,
+    /// The session holds it until it is typed back or the program ends.
+    SetAside,
+}
+
 /// Predicates evaluated by the actor before any marker or PTY write.
 #[derive(Default)]
 pub(crate) struct SendPreconditions {
