@@ -15,9 +15,9 @@ use flotilla_protocol::{
         AwarenessGrouping, AwarenessLimit, CheckoutRow, ConvoyPhase, ConvoyRow, IndependentRow, IssueRow, ProjectRepositoriesRow, QueryId,
         QueryScope, ResultDelta, ResultSet, ResultSetState, Rows,
     },
-    HostName, IssueRef, QueryCursor, RepositoryKey, ResourceRef,
+    FleetHostRow, HostName, IssueRef, QueryCursor, RepositoryKey, ResourceRef,
 };
-use tokio::sync::{broadcast, watch, RwLock, RwLockWriteGuard};
+use tokio::sync::{broadcast, watch, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use uuid::Uuid;
 
 use crate::{
@@ -59,9 +59,14 @@ impl<R> Default for QueryProjection<R> {
 }
 
 impl<R: QueryRow> QueryProjection<R> {
+    /// Every row held, in no order: local rows, then every replica's.
+    pub fn rows(&self) -> impl Iterator<Item = &R> {
+        self.local_rows.values().chain(self.replica_rows.values().flat_map(|rows| rows.values()))
+    }
+
     /// Full fleet-merged result set: local rows ∪ every replica's rows.
     pub fn result_set(&self) -> ResultSet {
-        let rows = self.local_rows.values().chain(self.replica_rows.values().flat_map(|rows| rows.values())).cloned().collect();
+        let rows = self.rows().cloned().collect();
         self.to_result_set(rows)
     }
 
@@ -157,6 +162,11 @@ impl AggregatorProjectionState {
 
     pub async fn write(&self) -> RwLockWriteGuard<'_, QueryProjection<ConvoyRow>> {
         self.convoys.write().await
+    }
+
+    /// The convoy rows as they are now, to read in place.
+    pub async fn convoys(&self) -> RwLockReadGuard<'_, QueryProjection<ConvoyRow>> {
+        self.convoys.read().await
     }
 
     pub async fn result_set(&self) -> ResultSet {
@@ -305,6 +315,11 @@ impl AggregatorProjectionState {
         self.demand_backed.replace_issues(query, generation, rows, state)
     }
 
+    /// Replaces the live fleet hosts; none when nothing changed, or no one asks any more.
+    pub fn replace_fleet_hosts(&self, generation: u64, rows: Vec<FleetHostRow>) -> Option<ResultSet> {
+        self.demand_backed.replace_fleet_hosts(generation, rows)
+    }
+
     pub fn apply_issue_changes(
         &self,
         query: &QueryId,
@@ -336,7 +351,7 @@ impl AggregatorProjectionState {
         let result_set = match query {
             QueryId::Convoys { scope } => Some(self.convoy_result_set(scope).await),
             QueryId::Independents { scope } => Some(self.independents_result_set(scope).await),
-            QueryId::Issues { .. } => self.demand_backed.result_set(query),
+            QueryId::Issues { .. } | QueryId::FleetHosts => self.demand_backed.result_set(query),
             QueryId::Checkouts { scope } => Some(self.checkouts.write().await.result_set(scope)),
             QueryId::Awareness { scope, grouping, limit } => Some(self.awareness_result_set(scope, *grouping, *limit).await),
             QueryId::ProjectRepositories { scope } => Some(self.project_repositories.write().await.result_set(scope)),

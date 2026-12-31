@@ -5,10 +5,13 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_discovery::environment_manager::EnvironmentManager;
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_projections::{ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, IssueMaterializationResolver};
-use flotilla_protocol::{EnvironmentInfo, IssueSource, QueryScope, ToolInventory};
+use flotilla_protocol::{EnvironmentId, EnvironmentInfo, EnvironmentStatus, IssueSource, LifecycleReading, QueryScope, ToolInventory};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::crew_sessions::CrewSession;
-use flotilla_resources::{normalize_issue_source, LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
+use flotilla_resources::{
+    lifecycle_reads::LifecycleReads, normalize_issue_source, LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding,
+    VesselPowerState,
+};
 
 use super::InProcessDaemon;
 use flotilla_crew::leaf_engine::LeafSubscriptionTable;
@@ -31,18 +34,43 @@ impl IssueMaterializationResolver for InProcessDaemon {
     }
 }
 
-pub(super) struct ProjectionEnvironmentSummaries<'a>(pub &'a EnvironmentManager);
+/// The environments registered at this host, each as its record here says it is.
+pub(super) struct ProjectionEnvironmentSummaries<'a> {
+    pub manager: &'a EnvironmentManager,
+    pub lifecycles: &'a dyn LifecycleReads,
+}
 
-#[async_trait]
+impl ProjectionEnvironmentSummaries<'_> {
+    fn recorded_status(&self, environment: &EnvironmentId) -> EnvironmentStatus {
+        let standing = self.lifecycles.environments().and_then(|environments| environments.standing(environment.as_str()));
+        let (reading, power) = match standing {
+            Ok(Some(standing)) => standing,
+            Ok(None) => return EnvironmentStatus::unknown("this host holds no record of it"),
+            Err(error) => return EnvironmentStatus::unknown(&error),
+        };
+        match reading {
+            LifecycleReading::Ready { .. } if power.is_some_and(|power| power.state == VesselPowerState::Suspended) => {
+                EnvironmentStatus::Stopped
+            }
+            LifecycleReading::Ready { .. } => EnvironmentStatus::Running,
+            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } => EnvironmentStatus::Starting,
+            LifecycleReading::Released | LifecycleReading::Lost { .. } => EnvironmentStatus::Stopped,
+            LifecycleReading::Failed { reason: cause } | LifecycleReading::Exhausted { cause } | LifecycleReading::GaveUp { cause } => {
+                EnvironmentStatus::Failed(cause)
+            }
+        }
+    }
+}
+
 impl EnvironmentSummaries for ProjectionEnvironmentSummaries<'_> {
     fn local_inventory(&self) -> ToolInventory {
-        crate::convert::inventory_from_bag(&self.0.local_environment_bag())
+        crate::convert::inventory_from_bag(&self.manager.local_environment_bag())
     }
-    async fn host_summary_environments(&self) -> Vec<EnvironmentInfo> {
-        self.0.host_summary_environments().await
+    fn host_summary_environments(&self) -> Vec<EnvironmentInfo> {
+        self.manager.host_summary_environments(&|environment| self.recorded_status(environment))
     }
-    async fn visible_environments(&self) -> Vec<EnvironmentInfo> {
-        self.0.visible_environments().await
+    fn visible_environments(&self) -> Vec<EnvironmentInfo> {
+        self.manager.visible_environments(&|environment| self.recorded_status(environment))
     }
 }
 
@@ -64,16 +92,21 @@ impl LeafSubscriptionRead for LeafSubscriptionDiagnostics {
     }
 }
 
-#[async_trait]
+impl InProcessDaemon {
+    pub(super) fn environment_summaries(&self) -> ProjectionEnvironmentSummaries<'_> {
+        ProjectionEnvironmentSummaries { manager: &self.environment_manager, lifecycles: self.lifecycle_reads.as_ref() }
+    }
+}
+
 impl EnvironmentSummaries for InProcessDaemon {
     fn local_inventory(&self) -> ToolInventory {
-        ProjectionEnvironmentSummaries(&self.environment_manager).local_inventory()
+        self.environment_summaries().local_inventory()
     }
-    async fn host_summary_environments(&self) -> Vec<EnvironmentInfo> {
-        ProjectionEnvironmentSummaries(&self.environment_manager).host_summary_environments().await
+    fn host_summary_environments(&self) -> Vec<EnvironmentInfo> {
+        self.environment_summaries().host_summary_environments()
     }
-    async fn visible_environments(&self) -> Vec<EnvironmentInfo> {
-        ProjectionEnvironmentSummaries(&self.environment_manager).visible_environments().await
+    fn visible_environments(&self) -> Vec<EnvironmentInfo> {
+        self.environment_summaries().visible_environments()
     }
 }
 

@@ -101,7 +101,8 @@ pub struct TuiModel {
     /// All known host environments indexed by canonical environment identity.
     pub hosts: HashMap<EnvironmentId, TuiHostState>,
     /// Shared fleet-health view-model used by the CLI and overview dashboard.
-    pub fleet_health: flotilla_protocol::FleetHealthResponse,
+    /// The fleet's hosts, while the Overview is shown and the daemon serves them.
+    pub fleet_hosts: Vec<flotilla_protocol::FleetHostRow>,
 }
 
 impl TuiModel {
@@ -135,7 +136,7 @@ impl TuiModel {
             repo_order: order,
             status_message: None,
             hosts: HashMap::new(),
-            fleet_health: flotilla_protocol::FleetHealthResponse::default(),
+            fleet_hosts: Vec::new(),
         }
     }
 
@@ -479,6 +480,8 @@ pub struct App {
     /// Set when the open-view set changed and the daemon subscription no
     /// longer matches it. The event loop re-subscribes and clears this.
     pub subscriptions_dirty: bool,
+    /// Whether the Overview was the active View when the subscriptions were last judged.
+    overview_shown: bool,
     /// A terminal to view, waiting for the event loop to leave raw mode, run
     /// `flotilla attach` on it, and then restore the TUI.
     pub pending_attach: Option<PendingAttach>,
@@ -597,6 +600,7 @@ impl App {
             pending_repo_opens: Vec::new(),
             query_seqs: HashMap::new(),
             subscriptions_dirty: true,
+            overview_shown: false,
             pending_attach: None,
             viewer_args: Vec::new(),
             local_attach_effects: LocalAttachEffects::default(),
@@ -637,7 +641,7 @@ impl App {
         self.sync_active_view();
 
         self.model.hosts.clear();
-        self.model.fleet_health = flotilla_protocol::FleetHealthResponse::default();
+        self.model.fleet_hosts.clear();
         self.query_tables = QueryTableCache::default();
         self.namespaces.clear();
         self.query_seqs.clear();
@@ -673,9 +677,13 @@ impl App {
     }
 
     /// The named queries the open Views consume, with re-subscribe cursors —
-    /// the tab set IS the subscription set (ADR 0013).
+    /// the tab set IS the subscription set (ADR 0013). The Overview is always open, so its hosts are
+    /// asked for only while it is the View shown.
     pub fn query_cursors(&self) -> Vec<flotilla_protocol::QueryCursor> {
         let mut queries = Vec::new();
+        if self.shows_overview() {
+            queries.push(flotilla_protocol::QueryId::FleetHosts);
+        }
         for view in self.views.iter() {
             let Some(address) = view.address() else { continue };
             for query in view_kind::queries(address, view.source_search()) {
@@ -812,6 +820,16 @@ impl App {
     /// Re-derive tab-dependent state after any change to the active tab.
     pub fn sync_active_view(&mut self) {
         self.screen.invalidate_page_layout();
+        if self.shows_overview() != self.overview_shown {
+            self.overview_shown = !self.overview_shown;
+            self.subscriptions_dirty = true;
+            // The rows' lifetime at the daemon may end while they are not shown.
+            self.query_seqs.remove(&flotilla_protocol::QueryId::FleetHosts);
+        }
+    }
+
+    fn shows_overview(&self) -> bool {
+        self.views.active().address() == Some(&ViewAddress::Overview)
     }
 
     pub fn dismiss_status_item(&mut self, id: usize) {
@@ -1202,6 +1220,9 @@ impl App {
                     }
                     // Consumed by presentation-manager connectors; the TUI has no role table.
                     flotilla_protocol::Rows::ProjectRepositories { .. } => {}
+                    // Empty until the daemon has first read them: a fleet has at least one host.
+                    flotilla_protocol::Rows::FleetHosts { rows } if rows.is_empty() => {}
+                    flotilla_protocol::Rows::FleetHosts { rows } => self.model.fleet_hosts = rows.clone(),
                 }
             }
             DaemonEvent::ResultDelta(delta) => {

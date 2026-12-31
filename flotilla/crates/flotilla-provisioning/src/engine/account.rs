@@ -30,7 +30,7 @@ use flotilla_resources::account_access::{
     BindingState as OldState, CredentialName, Delivered, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord,
     ProvisionWrite, UsageLimitEntry, ACCOUNT_BINDING_LABEL, ACCOUNT_CREDENTIAL_LABEL,
 };
-use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError as RecordWriteError};
+use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since, Stamps, Ticks, WriteError as RecordWriteError};
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_resources::CONVOY_LABEL;
@@ -1013,6 +1013,10 @@ impl KindRecords<BindingResource> for EngineAccounts {
     /// A binding's labels name its requester's convoy, which a provision's read joins too.
     fn codes(&self) -> Vec<KindCode> {
         vec![BINDING, PROVISION]
+    }
+
+    fn stamps(&self) -> Stamps {
+        Stamps::Dropped
     }
 
     /// From a watch that reads the log after each commit.

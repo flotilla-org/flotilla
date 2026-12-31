@@ -25,7 +25,7 @@ pub use value::{
 pub use watch::{Fed, FedStream};
 
 use flotilla_resources::{
-    engine_records::{Change, KindPort, KindRecords, LogPosition, Since},
+    engine_records::{Change, KindPort, KindRecords, LogPosition, Since, Stamps},
     unreadable::UnreadableRecord,
     ReadResourceObject, Resource, ResourceError, ResourceObject, WatchStart,
 };
@@ -271,6 +271,11 @@ impl ResourceReads {
         self.serving.dynamic(kind)?.changed_since(position).await
     }
 
+    /// Whether `kind`'s records read back the stamps their appliers give them.
+    pub fn stamps(&self, kind: &str) -> Result<Stamps, ResourceError> {
+        Ok(self.serving.dynamic(kind)?.stamps())
+    }
+
     /// Ticks once a record of `kind` may have changed.
     pub async fn ticks(&self, kind: &str) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {
         self.serving.dynamic(kind)?.ticks().await
@@ -480,6 +485,7 @@ impl<R: Resource> KindListed<R> for Late<R> {
 trait DynamicKind: Send + Sync {
     fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode>;
     fn unlogged_changes(&self) -> Option<u64>;
+    fn stamps(&self) -> Stamps;
     async fn holds_any(&self, namespace: &str) -> Result<bool, ResourceError>;
     async fn position(&self) -> Result<String, ResourceError>;
     async fn list(&self, namespace: &str) -> Result<DynamicResourceList, ResourceError>;
@@ -512,6 +518,10 @@ impl<R: Resource> DynamicKind for KindReads<R> {
 
     fn unlogged_changes(&self) -> Option<u64> {
         self.records.unlogged_changes()
+    }
+
+    fn stamps(&self) -> Stamps {
+        self.records.stamps()
     }
 
     async fn holds_any(&self, namespace: &str) -> Result<bool, ResourceError> {

@@ -10,13 +10,13 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_protocol::{ConvoyNaming, PlacementDecision, PrincipalRef};
+use flotilla_protocol::{CanonicalHostId, ConvoyNaming, PlacementDecision, PrincipalRef};
 use serde::{Deserialize, Serialize};
 
 use super::{
     BoundChangeRequest, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, DeclaredSubject, InputValue, VesselPlacementPin, WorkflowSnapshot,
 };
-use crate::{ObservedCheckoutSpec, RepositoryKey, StandingAdmission};
+use crate::{convoy_records::WorkPlacement, ObservedCheckoutSpec, RepositoryKey, StandingAdmission};
 
 /// What admission froze about one convoy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +155,49 @@ pub fn admitted_role(document: &[u8]) -> Option<String> {
     }
     let read: Admitted = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS).ok()?;
     Some(read.ensure_admission.map_or(read.role, |standing| standing.role))
+}
+
+/// Each work of the workflow admission `document` froze and the canonical host it is placed on: its
+/// own pin's, else the convoy's. `None` when it does not decode. Nothing else of the document is
+/// kept.
+pub fn admitted_works(document: &[u8]) -> Option<Vec<WorkPlacement>> {
+    #[derive(Deserialize)]
+    struct Admitted {
+        workflow_snapshot: Works,
+        #[serde(default)]
+        placement_decision: Option<Decision>,
+        #[serde(default)]
+        vessel_placements: BTreeMap<String, Pin>,
+    }
+    #[derive(Deserialize)]
+    struct Works {
+        #[serde(default)]
+        vessels: Vec<Work>,
+    }
+    #[derive(Deserialize)]
+    struct Work {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Pin {
+        decision: Decision,
+    }
+    #[derive(Deserialize)]
+    struct Decision {
+        target_host: Target,
+    }
+    #[derive(Deserialize)]
+    struct Target {
+        #[serde(rename = "ref")]
+        reference: CanonicalHostId,
+    }
+    let mut read: Admitted = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS).ok()?;
+    let convoy = read.placement_decision.map(|decision| decision.target_host.reference);
+    let works = read.workflow_snapshot.vessels.into_iter().map(|work| WorkPlacement {
+        host: read.vessel_placements.remove(&work.name).map(|pin| pin.decision.target_host.reference).or_else(|| convoy.clone()),
+        name: work.name,
+    });
+    Some(works.collect())
 }
 
 impl AdmissionDocument {

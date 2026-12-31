@@ -34,7 +34,7 @@ use flotilla_protocol::{
     EnvironmentId, HostSummary, NodeId, NodeInfo, SystemInfo,
 };
 use flotilla_resources::{
-    engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
+    engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Stamps, Ticks, UnloggedJournal, WriteError},
     host_records::{HostFacts, HostRecords, ObserverHost, ObserverHosts, HOST_CHANGES},
     lifecycle_reads::{RecordChange, Told},
     ownership::Ownership,
@@ -549,6 +549,10 @@ impl flotilla_store::ServesKinds for EngineHosts {
 impl KindRecords<Host> for EngineHosts {
     fn codes(&self) -> Vec<KindCode> {
         vec![HOST, OBSERVATION]
+    }
+
+    fn stamps(&self) -> Stamps {
+        Stamps::Dropped
     }
 
     /// From the shared follower of the log.

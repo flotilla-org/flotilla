@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 pub use endpoint::{DaemonEndpoint, SshEndpoint, TenderEndpoint};
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::versions::{Interface, VersionRange};
+use flotilla_protocol::versions::{Interface, VersionRange, CLIENT_READS_FLEET_HOSTS};
 use flotilla_protocol::{
     Command, ConnectionRole, DaemonEvent, LeafFire, LeafWaitFailure, Message, NodeId, QueryCursor, QueryId, ReplayCursor, RepoInfo,
     Request, Response, ResponseResult, StatusResponse, StreamKey, SurfaceDeclaration,
@@ -75,7 +75,7 @@ type QuerySet = std::sync::RwLock<HashSet<QueryId>>;
 ///
 /// Sends a `Hello` with `ConnectionRole::Client`, a fresh `session_id` and this client's version
 /// range, then waits for the server's Hello reply and agrees the newest version both speak.
-async fn do_client_hello(session: &MessageSession, interface: Interface) -> Result<Option<String>, String> {
+async fn do_client_hello(session: &MessageSession, interface: Interface) -> Result<AgreedDaemon, String> {
     do_client_hello_with_surface(session, interface, None, process_crew_claims()).await
 }
 
@@ -85,12 +85,19 @@ fn process_crew_claims() -> BTreeMap<String, String> {
     flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok())
 }
 
+/// The daemon at the other end, as its Hello left it.
+struct AgreedDaemon {
+    build_id: Option<String>,
+    /// The version of the interface this client and the daemon speak.
+    version: u32,
+}
+
 async fn do_client_hello_with_surface(
     session: &MessageSession,
     interface: Interface,
     surface: Option<SurfaceDeclaration>,
     crew_claims: BTreeMap<String, String>,
-) -> Result<Option<String>, String> {
+) -> Result<AgreedDaemon, String> {
     let range = interface.range();
     session
         .write(Message::Hello {
@@ -114,7 +121,7 @@ async fn do_client_hello_with_surface(
             let version =
                 interface.agree(daemon, &format!("this client (build {})", build_id()), &them).map_err(|refusal| refusal.to_string())?;
             debug!(version, %daemon, "agreed daemon socket version");
-            Ok(daemon_build.map(str::to_owned))
+            Ok(AgreedDaemon { build_id: daemon_build.map(str::to_owned), version })
         }
         Some(Message::Response { response, .. }) => match *response {
             ResponseResult::Err { message, .. } => Err(message),
@@ -190,7 +197,7 @@ pub struct SocketDaemon {
     local_seqs: Arc<SeqMap>,
     subscribed_queries: Arc<QuerySet>,
     initial_sync_complete: Arc<AtomicBool>,
-    daemon_build_id: Option<String>,
+    agreed: AgreedDaemon,
 }
 
 impl SocketDaemon {
@@ -266,14 +273,14 @@ impl SocketDaemon {
     ) -> Result<Arc<Self>, String> {
         let session = connect_unix_message_session(socket_path).await?;
         let hello = do_client_hello_with_surface(&session, interface, None, crew_claims);
-        let daemon_build_id = tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, hello).await.map_err(|_| {
+        let agreed = tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, hello).await.map_err(|_| {
             format!(
                 "daemon at {} accepted the connection but did not complete the Hello handshake within {}s",
                 socket_path.display(),
                 HELLO_HANDSHAKE_TIMEOUT.as_secs()
             )
         })??;
-        Self::from_session_with_build_id(session, daemon_build_id)
+        Self::from_agreed_session(session, agreed)
     }
 
     pub async fn connect_with_surface(socket_path: &Path, surface: SurfaceDeclaration) -> Result<Arc<Self>, String> {
@@ -307,15 +314,15 @@ impl SocketDaemon {
         interface: Interface,
         surface: Option<SurfaceDeclaration>,
     ) -> Result<Arc<Self>, String> {
-        let daemon_build_id = do_client_hello_with_surface(&session, interface, surface, process_crew_claims()).await?;
-        Self::from_session_with_build_id(session, daemon_build_id)
+        let agreed = do_client_hello_with_surface(&session, interface, surface, process_crew_claims()).await?;
+        Self::from_agreed_session(session, agreed)
     }
 
     pub fn from_session(session: MessageSession) -> Result<Arc<Self>, String> {
-        Self::from_session_with_build_id(session, None)
+        Self::from_agreed_session(session, AgreedDaemon { build_id: None, version: Interface::ClientSocket.range().current })
     }
 
-    fn from_session_with_build_id(session: MessageSession, daemon_build_id: Option<String>) -> Result<Arc<Self>, String> {
+    fn from_agreed_session(session: MessageSession, agreed: AgreedDaemon) -> Result<Arc<Self>, String> {
         let session = Arc::new(session);
 
         let (event_tx, _) = broadcast::channel(256);
@@ -402,7 +409,7 @@ impl SocketDaemon {
             local_seqs: Arc::clone(&local_seqs),
             subscribed_queries: Arc::clone(&subscribed_queries),
             initial_sync_complete,
-            daemon_build_id,
+            agreed,
         });
 
         Ok(daemon)
@@ -959,7 +966,7 @@ async fn recover_query_gap(ctx: &EventContext, query: &QueryId) {
 #[async_trait]
 impl DaemonHandle for SocketDaemon {
     fn build_id(&self) -> Option<&str> {
-        self.daemon_build_id.as_deref()
+        self.agreed.build_id.as_deref()
     }
 
     fn subscribe(&self) -> broadcast::Receiver<DaemonEvent> {
@@ -1045,13 +1052,16 @@ impl DaemonHandle for SocketDaemon {
     }
 
     async fn subscribe_queries(&self, _subscriber_id: uuid::Uuid, queries: &[QueryCursor]) -> Result<Vec<DaemonEvent>, String> {
+        // A daemon that cannot read a query's name ends the connection: its views go without.
+        let known = |query: &QueryId| *query != QueryId::FleetHosts || self.agreed.version >= CLIENT_READS_FLEET_HOSTS;
+        let queries: Vec<QueryCursor> = queries.iter().filter(|cursor| known(&cursor.query)).cloned().collect();
         // Record the subscription before sending so a delta racing ahead of
         // the response finds the query known and recovery can re-subscribe.
         {
             let mut subscribed = self.subscribed_queries.write().expect("subscribed queries lock poisoned");
             *subscribed = queries.iter().map(|cursor| cursor.query.clone()).collect();
         }
-        let events = match into_success_response(self.request(Request::SubscribeQueries { queries: queries.to_vec() }).await?)? {
+        let events = match into_success_response(self.request(Request::SubscribeQueries { queries }).await?)? {
             Response::SubscribeQueries(events) => events,
             other => return Err(format!("unexpected response for subscribe_queries: {other:?}")),
         };

@@ -176,10 +176,10 @@ impl InteractiveWidget for EventLogWidget {
             .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
             .split(area);
 
-        let host_height = if ctx.model.fleet_health.hosts.is_empty() {
+        let host_height = if ctx.model.fleet_hosts.is_empty() {
             (ctx.model.hosts.len() as u16 + 2).min(8)
         } else {
-            (ctx.model.fleet_health.hosts.len() as u16 + 3).min(10)
+            (ctx.model.fleet_hosts.len() as u16 + 3).min(10)
         };
         let left_chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -305,8 +305,8 @@ fn render_global_status(model: &TuiModel, theme: &Theme, frame: &mut Frame, area
 }
 
 fn render_hosts_status(model: &TuiModel, theme: &Theme, frame: &mut Frame, area: Rect) {
-    if !model.fleet_health.hosts.is_empty() {
-        render_fleet_health(&model.fleet_health.hosts, theme, frame, area);
+    if !model.fleet_hosts.is_empty() {
+        render_fleet_health(&model.fleet_hosts, theme, frame, area);
         return;
     }
 
@@ -380,6 +380,14 @@ fn format_host_provider_status(provider: &flotilla_protocol::HostProviderStatus)
     }
 }
 
+/// How long ago `host` was last heard from at `at`; a current host's rows leave the time out.
+fn last_heard(host: &FleetHostRow, at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    if at.is_none() && host.staleness == FleetHostStaleness::Current {
+        return "live".to_string();
+    }
+    fleet_age(at, now)
+}
+
 fn fleet_age(at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     at.map_or_else(|| "-".to_string(), |at| format!("{}s", now.signed_duration_since(at).num_seconds().max(0)))
 }
@@ -417,10 +425,10 @@ fn render_fleet_health(hosts: &[FleetHostRow], theme: &Theme, frame: &mut Frame,
             "{} {} {}",
             host.daemon_version.as_deref().unwrap_or("-"),
             short_generation(host.daemon_generation.as_deref()),
-            host.daemon_uptime_seconds.map_or_else(|| "-".to_string(), |seconds| format!("{seconds}s"))
+            fleet_age(host.daemon_started_at, now)
         );
         let link = if host.linked { "linked" } else { "unlinked" };
-        let replica = format!("{} {}", fleet_age(host.replica_last_sync, now), short_generation(host.replica_generation.as_deref()));
+        let replica = format!("{} {}", last_heard(host, host.replica_last_sync, now), short_generation(host.replica_generation.as_deref()));
         let disk =
             host.disk_free_bytes.map_or_else(|| "-".to_string(), |bytes| format!("{:.1}G", bytes as f64 / (1024.0 * 1024.0 * 1024.0)));
         let stale = if degraded {
@@ -484,7 +492,7 @@ fn render_fleet_health(hosts: &[FleetHostRow], theme: &Theme, frame: &mut Frame,
             Cell::from(fulfilments),
             Cell::from(daemon),
             Cell::from(link),
-            Cell::from(fleet_age(host.heartbeat_at, now)),
+            Cell::from(last_heard(host, host.heartbeat_at, now)),
             Cell::from(replica),
             Cell::from(format!("{}/{}", host.crew_count, host.convoy_count)),
             Cell::from(disk),

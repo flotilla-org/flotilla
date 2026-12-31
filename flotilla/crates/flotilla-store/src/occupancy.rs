@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::{
-    convoy_reads::{self, ConvoyReads},
+    convoy_reads,
+    convoy_records::PlacementListing,
     lifecycle_reads::{LifecycleReads, Told},
     vessel_reads, HostOccupancy,
 };
@@ -20,19 +21,20 @@ pub fn host_occupancies(reads: &dyn LifecycleReads, hosts: &BTreeSet<String>) ->
     }
     // Only live convoys hold admissions, and an ended convoy counts only through a vessel it still
     // has, so ended convoys are read by name: the reads grow with live work, not history.
-    let live = convoy_reads::live(reads)?;
+    let live = convoy_reads::placements(reads, None)?;
     let vessels = vessel_reads::holding_launches(reads, &live)?;
-    let ConvoyReads { mut convoys, mut unreadable } = live;
-    let live = convoys.iter().map(|convoy| convoy.name().to_owned()).collect::<BTreeSet<_>>();
+    let PlacementListing { mut placements, mut unreadable } = live;
+    let live = placements.iter().map(|convoy| convoy.name.clone()).collect::<BTreeSet<_>>();
     let ended = vessels.iter().map(|vessel| vessel.convoy.as_str()).filter(|name| !live.contains(*name)).collect::<BTreeSet<_>>();
     for name in ended {
-        let named = convoy_reads::named(reads, name, None)?;
-        convoys.extend(named.convoys);
+        let named = convoy_reads::placements(reads, Some(name))?;
+        placements.extend(named.placements);
         unreadable.extend(named.unreadable);
     }
     // The first launch of a name counts: this home's before another's.
-    convoys.sort_by_key(|convoy| !convoy.here);
-    Ok(hosts.iter().map(|host| (host.clone(), HostOccupancy::count(host, &convoys, &unreadable, &vessels))).collect())
+    let here = reads.convoys()?.home();
+    placements.sort_by_key(|convoy| convoy.home != here);
+    Ok(hosts.iter().map(|host| (host.clone(), HostOccupancy::count(host, &placements, &unreadable, &vessels))).collect())
 }
 
 pub fn host_occupancy(reads: &dyn LifecycleReads, host: &str) -> Result<HostOccupancy, String> {

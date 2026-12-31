@@ -386,6 +386,7 @@ impl DummyFleet {
             devices_given: environments.devices_given,
             environments_destroyed: environments.destroyed,
             environments_vanished: environments.vanished,
+            environments_observed: environments.observed,
             live_environments: environments.live,
             sessions_launched: read(Counter::SessionsLaunched),
             turns_received: read(Counter::TurnsReceived),
@@ -469,6 +470,8 @@ pub struct DummyFleetSnapshot {
     pub environments_destroyed: u64,
     /// Backings a vendor deleted of its own accord.
     pub environments_vanished: u64,
+    /// Times a vendor was asked what became of a backing.
+    pub environments_observed: u64,
     /// Backings the vendors hold now.
     pub live_environments: u64,
 }
@@ -629,6 +632,7 @@ impl DummyVendor {
             destroyed: sum.destroyed + counts.destroyed,
             vanished: sum.vanished + counts.vanished,
             live: sum.live + counts.live,
+            observed: sum.observed + counts.observed,
             devices_given: sum.devices_given + counts.devices_given,
         })
     }
