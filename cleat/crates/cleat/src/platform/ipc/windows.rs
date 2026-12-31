@@ -26,7 +26,16 @@ use windows_sys::Win32::{
     },
 };
 
-pub use cleat_client::{pipe::PipeStream as SessionStream, transport::connect_local as try_connect_session_stream};
+pub use cleat_client::pipe::PipeStream as SessionStream;
+
+use crate::deadline;
+
+/// Connect, within the time of the verb that this thread runs.
+pub fn try_connect_session_stream(socket_path: &Path) -> io::Result<SessionStream> {
+    let Some(left) = deadline::remaining()? else { return cleat_client::pipe::connect(socket_path) };
+    cleat_client::pipe::connect_within(socket_path, left)
+        .map_err(|err| if err.kind() == io::ErrorKind::TimedOut { deadline::expired() } else { err })
+}
 
 pub struct SessionListener {
     pipe_name: Vec<u16>,

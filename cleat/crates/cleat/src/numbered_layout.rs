@@ -46,7 +46,7 @@ fn directories(layout: &RuntimeLayout) -> Vec<(u64, PathBuf)> {
 pub(crate) fn live(layout: &RuntimeLayout) -> Vec<NumberedProcess> {
     directories(layout)
         .into_iter()
-        .filter(|(_, directory)| try_connect_session_stream(&directory.join("socket")).is_ok())
+        .filter(|(_, directory)| crate::session::listens(&directory.join("socket")))
         .map(|(_, directory)| NumberedProcess { directory })
         .collect()
 }

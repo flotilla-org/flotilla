@@ -20,6 +20,7 @@ use super::{managed_layout, Hosting, InProcessSession};
 #[cfg(unix)]
 use crate::{
     daemon_connection::{connect_packet_stream, RuntimeDaemon},
+    deadline,
     runtime::RuntimeLayout,
 };
 
@@ -136,7 +137,7 @@ fn adopt_session(_: &mut CleatSession) -> Result<(), String> {
 
 #[cfg(unix)]
 fn stream(layout: &RuntimeLayout) -> Result<UnixStream, String> {
-    let stream = UnixStream::connect(layout.socket_path()).map_err(|err| format!("daemon unreachable: {err}"))?;
+    let stream = crate::platform::ipc::try_connect_session_stream(&layout.socket_path()).map_err(|err| format!("daemon unreachable: {err}"))?;
     stream.set_read_timeout(Some(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT)).map_err(|err| err.to_string())?;
     stream.set_write_timeout(Some(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT)).map_err(|err| err.to_string())?;
     Ok(stream)
@@ -177,6 +178,7 @@ fn move_to_daemon(
     geometry: TerminalGeometry,
     wake: &Wake,
 ) -> Result<AttachedSession, String> {
+    let _limit = deadline::begin(format!("moving a session to daemon {}", layout.daemon_name()), deadline::limit());
     let mut stream = stream(&layout)?;
     stream.write_all(b"POST /transfer/embedded HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: cleat-transfer/1\r\nContent-Length: 0\r\n\r\n").map_err(|err| err.to_string())?;
     let response = crate::http_uds::read_transfer_response_head(&mut stream).map_err(|err| err.to_string())?;
@@ -184,7 +186,7 @@ fn move_to_daemon(
         return Err(format!("daemon refused embedded transfer: {}", response.status));
     }
     // Admission failures must be discovered before releasing the source.
-    let _ = connect_packet_stream(&layout, &[])?;
+    let _ = connect_packet_stream(&layout, &[]).map_err(|err| err.to_string())?;
     let result = (|| {
         let mut source = embedded.actor.prepare_transfer()?;
         // An initial embedded source starts a new recording at the snapshot.
@@ -262,6 +264,7 @@ fn adopt_session(session: &mut CleatSession) -> Result<(), String> {
     let attached = session.attached().ok_or("session is not daemon-backed")?;
     let layout = managed_layout(attached.connection()).ok_or("sessions cannot be adopted over a remote transport")?.clone();
     let (id, identity) = (attached.id().to_owned(), attached.identity());
+    let _limit = deadline::begin(format!("adopting session {id}"), deadline::limit());
     let mut inspect_stream = stream(&layout)?;
     crate::http_uds::write_request(
         &mut inspect_stream,

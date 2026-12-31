@@ -11,6 +11,7 @@ use cleat_client::{
 use cleat_protocol::packet::{DirectorySnapshot, PacketSubscribeRequest};
 
 use crate::{
+    deadline::{self, Bounded},
     output_admission,
     platform::ipc::{try_connect_session_stream, SessionStream},
     runtime::RuntimeLayout,
@@ -22,6 +23,7 @@ pub(crate) struct RuntimeDaemon(pub(crate) RuntimeLayout);
 
 impl RuntimeDaemon {
     fn connect(&self) -> Result<SessionStream, String> {
+        let _limit = deadline::begin(format!("connecting to daemon {}", self.0.daemon_name()), deadline::limit());
         connect_daemon(&self.0).map_err(|err| format!("connect {}: {err}", self.0.socket_path().display()))
     }
 }
@@ -49,30 +51,37 @@ fn print_warning(warning: &str) {
     eprintln!("cleat: warning: {warning}");
 }
 
-/// Open a packet connection to a layout's daemon, for a command-line client.
-pub(crate) fn connect_packet_stream(layout: &RuntimeLayout, selectors: &[String]) -> Result<(SessionStream, DirectorySnapshot), String> {
+/// Open a packet connection to a layout's daemon, for a command-line client that has heard from it
+/// already: one that no longer answers may be connected later.
+pub(crate) fn connect_packet_stream(layout: &RuntimeLayout, selectors: &[String]) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
+    let _limit = deadline::begin(format!("connecting to daemon {}", layout.daemon_name()), deadline::limit());
     let daemon = RuntimeDaemon(layout.clone());
     let subscribe = PacketSubscribeRequest { selectors: selectors.to_vec(), ..Default::default() };
-    connect_command_line(|| daemon.connect(), &subscribe, &output_admission::client_header()?).map_err(HandshakeError::into_reason)
+    connect_command_line(|| daemon.connect(), &subscribe, &output_admission::client_header()?).map_err(unanswered)
 }
 
 /// Connect without runtime discovery, session metadata, startup, or recovery. What carries the
 /// socket to its daemon may be restarting, so one that does not answer may be connected later.
 pub(crate) fn connect_packet_endpoint(socket_path: &Path) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
     let open = || try_connect_session_stream(socket_path).map_err(|err| format!("connect {}: {err}", socket_path.display()));
-    connect_command_line(open, &PacketSubscribeRequest::default(), REMOTE_OUTPUT_CONTEXT).map_err(|err| match err {
+    connect_command_line(open, &PacketSubscribeRequest::default(), REMOTE_OUTPUT_CONTEXT).map_err(unanswered)
+}
+
+/// A daemon that refused has settled it. One that went away, or is silent, has not.
+fn unanswered(err: HandshakeError) -> AttachError {
+    match err {
         HandshakeError::Failed(reason) => AttachError::Other(reason),
         err @ (HandshakeError::Unreached(_) | HandshakeError::Superseded) => AttachError::Reconnect(err.into_reason()),
-    })
+    }
 }
 
 /// For a command-line client: the admission warning goes to stderr.
 pub(crate) fn connect_command_line(
-    open: impl FnMut() -> Result<SessionStream, String>,
+    mut open: impl FnMut() -> Result<SessionStream, String>,
     subscribe: &PacketSubscribeRequest,
     output_context: &str,
 ) -> Result<(SessionStream, DirectorySnapshot), HandshakeError> {
-    let (stream, Connected { directory, warning, .. }) = connect(open, subscribe, output_context)?;
+    let (Bounded(stream), Connected { directory, warning, .. }) = connect(|| open().map(Bounded), subscribe, output_context)?;
     if let Some(warning) = &warning {
         print_warning(warning);
     }

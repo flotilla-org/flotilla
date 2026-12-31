@@ -542,6 +542,11 @@ impl<S: Read + Write> PacketClient<S> {
         Self { stream, buffer: Vec::new() }
     }
 
+    /// The same client over what `f` makes of its transport.
+    pub fn map_stream<T>(self, f: impl FnOnce(S) -> T) -> PacketClient<T> {
+        PacketClient { stream: f(self.stream), buffer: self.buffer }
+    }
+
     /// The underlying transport, e.g. to set socket timeouts.
     pub fn get_ref(&self) -> &S {
         &self.stream

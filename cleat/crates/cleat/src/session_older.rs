@@ -41,6 +41,12 @@ use crate::{
 /// Sessions on the move at once.
 const CONCURRENT_MOVES: usize = 16;
 const MOVE_TIMEOUT_MS: u64 = 10_000;
+
+/// How long an update that moves this many sessions may take over them.
+pub(crate) fn update_allowance(sessions: usize) -> Duration {
+    let rounds = u32::try_from(sessions.div_ceil(CONCURRENT_MOVES)).unwrap_or(u32::MAX);
+    Duration::from_millis(MOVE_TIMEOUT_MS).saturating_mul(rounds)
+}
 /// A process of the previous release tells its viewers and callers where a
 /// session went. It gets this long to do so after its last session left.
 const NUMBERED_PROCESS_LINGER: Duration = Duration::from_secs(10);

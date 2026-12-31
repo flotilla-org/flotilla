@@ -691,7 +691,7 @@ pub(crate) fn read_response(reader: &mut impl Read) -> std::io::Result<HttpRespo
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes)?;
     let header_end =
-        header_end_index(&bytes).ok_or_else(|| Error::new(ErrorKind::InvalidData, "HTTP response missing header terminator"))?;
+        header_end_index(&bytes).ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "connection closed before HTTP response headers completed"))?;
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut parsed = httparse::Response::new(&mut headers);
     let status = parsed.parse(&bytes[..header_end + 4]).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;

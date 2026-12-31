@@ -32,6 +32,7 @@ use cleat_protocol::{
 use http::StatusCode;
 
 use crate::{
+    deadline::{self, Bounded},
     host::actor::{PointerEvent, RawOutputRecovery, RawOutputReplay, RawOutputTap, SessionActor},
     http_uds,
     platform::{
@@ -84,6 +85,8 @@ struct PacketForegroundAttach {
     images: ImageReceiver,
     initial_role: RoleState,
     identity: AttachmentIdentity,
+    verb: &'static str,
+    limit: Duration,
 }
 
 /// The connection a viewer writes to. The output relay replaces it when the
@@ -166,7 +169,9 @@ impl PacketLink {
 
 /// Ask again while the process that answers says a newer one has replaced it.
 /// The address leads to the newer one before the older one says so.
-pub(crate) fn ask_newest(mut ask: impl FnMut() -> Result<http_uds::HttpResponse, String>) -> Result<http_uds::HttpResponse, String> {
+pub(crate) fn ask_newest(
+    mut ask: impl FnMut() -> Result<http_uds::HttpResponse, RequestError>,
+) -> Result<http_uds::HttpResponse, RequestError> {
     let mut response = ask()?;
     for _ in 0..3 {
         if !http_uds::is_superseded(response.status, &response.body) {
@@ -175,6 +180,75 @@ pub(crate) fn ask_newest(mut ask: impl FnMut() -> Result<http_uds::HttpResponse,
         response = ask()?;
     }
     Ok(response)
+}
+
+/// Why a request to the daemon came to nothing.
+#[derive(Debug)]
+pub(crate) enum RequestError {
+    /// It is wrong, or was answered with an error.
+    Failed(String),
+    /// Nothing serves the daemon's address.
+    Unreached(String),
+    /// The daemon went away before it answered.
+    Broken(String),
+    /// The verb's time ran out.
+    TimedOut(String),
+}
+
+impl RequestError {
+    pub(crate) fn connecting(to: impl std::fmt::Display, err: &io::Error) -> Self {
+        let message = format!("connect {to}: {err}");
+        if err.kind() == io::ErrorKind::TimedOut {
+            Self::TimedOut(message)
+        } else {
+            Self::Unreached(message)
+        }
+    }
+
+    pub(crate) fn asking(doing: impl std::fmt::Display, err: &io::Error) -> Self {
+        let message = format!("{doing}: {err}");
+        match err.kind() {
+            io::ErrorKind::TimedOut => Self::TimedOut(message),
+            io::ErrorKind::InvalidData => Self::Failed(message),
+            _ => Self::Broken(message),
+        }
+    }
+
+    /// For an attachment that the daemon has answered before: one that is not
+    /// there any more went away meanwhile.
+    pub(crate) fn since_answered(self) -> AttachError {
+        match self {
+            Self::Unreached(message) => AttachError::Reconnect(message),
+            err => err.into(),
+        }
+    }
+}
+
+impl From<String> for RequestError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<RequestError> for String {
+    fn from(err: RequestError) -> Self {
+        match err {
+            RequestError::Failed(message)
+            | RequestError::Unreached(message)
+            | RequestError::Broken(message)
+            | RequestError::TimedOut(message) => message,
+        }
+    }
+}
+
+/// As an attachment begins. A daemon that does not run here is no lost one.
+impl From<RequestError> for AttachError {
+    fn from(err: RequestError) -> Self {
+        match err {
+            RequestError::Failed(message) | RequestError::Unreached(message) => Self::Other(message),
+            RequestError::Broken(message) | RequestError::TimedOut(message) => Self::Reconnect(message),
+        }
+    }
 }
 
 /// A foreground channel's opening state: granted role, first render, and
@@ -197,7 +271,7 @@ pub struct SessionStartOptions {
     pub argv: Option<Vec<String>>,
 }
 
-/// An attachment relay failure, distinct from a failure to attach initially.
+/// Why an attachment failed, before it opened or since.
 #[derive(Debug)]
 pub enum AttachError {
     /// The session may still be live; a fresh connection could recover it.
@@ -572,6 +646,7 @@ fn relay_packet_stdio(
     let mut images = packet.images;
     let identity = packet.identity.clone();
     let connect_only = packet.connect_only;
+    let (verb, limit) = (packet.verb, packet.limit);
     let relay_link = Arc::clone(&link);
     let relay_alive = Arc::clone(&alive);
     let relay = move || -> Result<(), AttachError> {
@@ -630,7 +705,7 @@ fn relay_packet_stdio(
                         if last_reconnect.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { quick_reconnects + 1 } else { 0 };
                     last_reconnect = Some(Instant::now());
                     let role = if controller_out.load(Ordering::SeqCst) { ChannelRole::Controller } else { ChannelRole::Watcher };
-                    let options = PacketAttachOptions { identity: identity.clone(), role, strict: false, take: false, connect_only };
+                    let options = PacketAttachOptions { identity: identity.clone(), role, strict: false, take: false, connect_only, verb, limit };
                     let reopened = if quick_reconnects < 5 {
                         open_foreground(&connect, &session_name, &options)
                     } else {
@@ -1568,7 +1643,7 @@ pub fn ensure_session_started(
     cmd: Option<String>,
     options: SessionStartOptions,
 ) -> Result<SessionMetadata, String> {
-    start_session(layout, id, vt_engine, cwd, cmd, options, true)
+    start_session(layout, id, vt_engine, cwd, cmd, options, true).map_err(Into::into)
 }
 
 /// Create a session without starting a daemon for it.
@@ -1580,10 +1655,10 @@ pub(crate) fn start_session_in_running_daemon(
     cmd: Option<String>,
     options: SessionStartOptions,
 ) -> Result<SessionMetadata, String> {
-    start_session(layout, id, vt_engine, cwd, cmd, options, false)
+    start_session(layout, id, vt_engine, cwd, cmd, options, false).map_err(Into::into)
 }
 
-fn start_session(
+pub(crate) fn start_session(
     layout: &RuntimeLayout,
     id: Option<String>,
     vt_engine: Option<VtEngineKind>,
@@ -1591,7 +1666,8 @@ fn start_session(
     cmd: Option<String>,
     options: SessionStartOptions,
     start_daemon: bool,
-) -> Result<SessionMetadata, String> {
+) -> Result<SessionMetadata, RequestError> {
+    let _limit = deadline::begin(format!("creating session {}", id.as_deref().unwrap_or_default()).trim_end(), deadline::limit());
     let vt_engine = vt_engine.unwrap_or_else(vt::default_vt_engine_kind);
     vt::ensure_available(vt_engine)?;
     let id = id.unwrap_or_else(|| format!("session-{}", uuid::Uuid::new_v4()));
@@ -1613,19 +1689,22 @@ fn start_session(
     }
     let body = serde_json::to_vec(&session).map_err(|err| format!("serialize session create request: {err}"))?;
     let response = ask_newest(|| {
-        let mut stream = connect_daemon(layout).map_err(|err| {
-            if start_daemon {
-                format!("connect {}: {err}", layout.socket_path().display())
+        let mut stream = connect_daemon(layout).map(Bounded).map_err(|err| {
+            if start_daemon || err.kind() == io::ErrorKind::TimedOut {
+                RequestError::connecting(layout.socket_path().display(), &err)
             } else {
-                format!("source daemon {} is no longer running: {err}", layout.daemon_name())
+                RequestError::Unreached(format!("source daemon {} is no longer running: {err}", layout.daemon_name()))
             }
         })?;
+        deadline::unsettled(true);
         http_uds::write_request(&mut stream, http::Method::POST, "/sessions", &body)
-            .map_err(|err| format!("write session create request: {err}"))?;
-        http_uds::read_response(&mut stream).map_err(|err| format!("read session create response: {err}"))
+            .map_err(|err| RequestError::asking("write session create request", &err))?;
+        let response = http_uds::read_response(&mut stream).map_err(|err| RequestError::asking("read session create response", &err))?;
+        deadline::unsettled(false);
+        Ok(response)
     })?;
     if response.status != StatusCode::OK {
-        return Err(http_error_message(response));
+        return Err(http_error_message(response).into());
     }
     let response: http_uds::CreateSessionResponse =
         serde_json::from_slice(&response.body).map_err(|err| format!("parse session create response: {err}"))?;
@@ -1638,7 +1717,7 @@ pub fn attach_foreground(
     identity: AttachmentIdentity,
     strict: bool,
     take: bool,
-) -> Result<ForegroundAttach, String> {
+) -> Result<ForegroundAttach, AttachError> {
     connect_foreground_upgrade(layout, id, "attach", identity, strict, take)
 }
 
@@ -1650,6 +1729,9 @@ pub(crate) struct PacketAttachOptions {
     pub strict: bool,
     pub take: bool,
     pub connect_only: bool,
+    pub verb: &'static str,
+    /// How long opening the channel may take, now and when it is opened again.
+    pub limit: Duration,
 }
 
 pub fn attach_packet_foreground(
@@ -1659,11 +1741,20 @@ pub fn attach_packet_foreground(
     role: ChannelRole,
     strict: bool,
     take: bool,
-) -> Result<ForegroundAttach, String> {
+) -> Result<ForegroundAttach, AttachError> {
     let layout = layout.clone();
-    let connect = Box::new(move || Ok(crate::daemon_connection::connect_packet_stream(&layout, &[])?));
-    attach_packet_stream(connect, id, PacketAttachOptions { identity, role, strict, take, connect_only: false })
-        .map_err(|err| err.to_string())
+    let connect = Box::new(move || crate::daemon_connection::connect_packet_stream(&layout, &[]));
+    let options =
+        PacketAttachOptions { identity, role, strict, take, connect_only: false, verb: attach_verb(role), limit: deadline::limit() };
+    attach_packet_stream(connect, id, options)
+}
+
+/// The verb that asks for `role`. It may be given another one later.
+pub(crate) fn attach_verb(role: ChannelRole) -> &'static str {
+    match role {
+        ChannelRole::Watcher => "watch",
+        ChannelRole::Controller => "attach",
+    }
 }
 
 pub(crate) fn attach_packet_stream(
@@ -1692,6 +1783,8 @@ pub(crate) fn attach_packet_stream(
             initial_role: opened.role,
             images: opened.images,
             identity: options.identity,
+            verb: options.verb,
+            limit: options.limit,
         })),
     })
 }
@@ -1703,11 +1796,12 @@ fn open_foreground(
     id: &str,
     options: &PacketAttachOptions,
 ) -> Result<(SessionStream, ForegroundChannel), AttachError> {
+    let _limit = deadline::begin(format!("cleat {} {id}", options.verb), options.limit);
     let (mut stream, directory) = connect()?;
     if !directory.sessions.iter().any(|entry| entry.session_id == id) {
         return Err(format!("session {id} was not present in packet directory").into());
     }
-    let opened = open_foreground_channel(&mut stream, id, options)?;
+    let opened = open_foreground_channel(&mut Bounded(&mut stream), id, options)?;
     Ok((stream, opened))
 }
 
@@ -1723,7 +1817,11 @@ fn channel_broke(doing: &str, err: &std::io::Error) -> AttachError {
 }
 
 /// Open the foreground channel and wait for its role grant and first render.
-fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &PacketAttachOptions) -> Result<ForegroundChannel, AttachError> {
+fn open_foreground_channel(
+    stream: &mut (impl Read + Write),
+    id: &str,
+    options: &PacketAttachOptions,
+) -> Result<ForegroundChannel, AttachError> {
     let (cols, rows) = current_terminal_size();
     PacketFrame::new(
         CHANNEL_CONTROL,
@@ -1763,7 +1861,7 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
                 )
                 .map_err(|e| e.to_string())?
                 .write(stream)
-                .map_err(|e| e.to_string())?;
+                .map_err(|err| channel_broke("answer foreground image offer", &err))?;
             }
             (FOREGROUND_CHANNEL, cleat_protocol::packet::MSG_SESSION_IMAGE) => {
                 images.chunk(frame.decode().map_err(|e| e.to_string())?)?;
@@ -1783,7 +1881,7 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
     Ok(ForegroundChannel { role: initial_role.expect("role checked above"), update: initial_update.expect("render checked above"), images })
 }
 
-pub fn watch_foreground(layout: &RuntimeLayout, id: &str, identity: AttachmentIdentity) -> Result<ForegroundAttach, String> {
+pub fn watch_foreground(layout: &RuntimeLayout, id: &str, identity: AttachmentIdentity) -> Result<ForegroundAttach, AttachError> {
     connect_foreground_upgrade(layout, id, "watch", identity, false, false)
 }
 
@@ -1794,11 +1892,15 @@ fn connect_foreground_upgrade(
     identity: AttachmentIdentity,
     strict: bool,
     take: bool,
-) -> Result<ForegroundAttach, String> {
+) -> Result<ForegroundAttach, AttachError> {
+    let _limit = deadline::begin(format!("{role} {id}"), deadline::limit());
     let deadline = Instant::now() + Duration::from_millis(250);
     let mut asked_again = 0;
     loop {
-        let mut stream = connect_daemon(layout).map_err(|err| format!("connect {}: {err}", layout.socket_path().display()))?;
+        // It has answered for the session just now.
+        let mut stream = connect_daemon(layout)
+            .map(Bounded)
+            .map_err(|err| RequestError::connecting(layout.socket_path().display(), &err).since_answered())?;
         let (cols, rows) = current_terminal_size();
         let body = serde_json::to_vec(&http_uds::AttachRequest {
             cols,
@@ -1810,19 +1912,20 @@ fn connect_foreground_upgrade(
         })
         .map_err(|err| format!("serialize attach request: {err}"))?;
         http_uds::write_attach_upgrade_request(&mut stream, &format!("/sessions/{}/{role}", crate::session_name::path_segment(id)), &body)
-            .map_err(|err| format!("write {role} upgrade request: {err}"))?;
-        let response = http_uds::read_response_head(&mut stream).map_err(|err| format!("read {role} upgrade response: {err}"))?;
+            .map_err(|err| channel_broke(&format!("write {role} upgrade request"), &err))?;
+        let response =
+            http_uds::read_response_head(&mut stream).map_err(|err| channel_broke(&format!("read {role} upgrade response"), &err))?;
         match response.status {
             StatusCode::SWITCHING_PROTOCOLS => {
                 let _ = response.write_output_warning(&mut std::io::stderr());
-                return Ok(ForegroundAttach { transport: ForegroundTransport::Legacy(Arc::new(Mutex::new(stream))) });
+                return Ok(ForegroundAttach { transport: ForegroundTransport::Legacy(Arc::new(Mutex::new(stream.0))) });
             }
             StatusCode::CONFLICT => {
                 let mut body = String::new();
                 let _ = stream.read_to_string(&mut body);
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
                     if let Some(error) = value.get("error").and_then(serde_json::Value::as_str) {
-                        return Err(error.to_string());
+                        return Err(error.into());
                     }
                 }
             }
@@ -1831,10 +1934,10 @@ fn connect_foreground_upgrade(
                 asked_again += 1;
                 continue;
             }
-            other => return Err(http_uds::upgrade_error(&mut stream, other)),
+            other => return Err(http_uds::upgrade_error(&mut stream, other).into()),
         }
         if Instant::now() >= deadline {
-            return Err(format!("session {id} controller seat is held"));
+            return Err(format!("session {id} controller seat is held").into());
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -6774,6 +6877,7 @@ fn wait_for_socket(path: &Path) -> Result<(), String> {
         if try_connect_session_stream(path).is_ok() {
             return Ok(());
         }
+        deadline::remaining().map_err(|err| format!("wait for socket {}: {err}", path.display()))?;
         thread::sleep(Duration::from_millis(20));
     }
     Err(format!("timed out waiting for socket {}", path.display()))
@@ -6785,9 +6889,17 @@ pub(crate) fn is_unavailable(err: &io::Error) -> bool {
     matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
 }
 
+/// Whether something listens at an address, even if it no longer accepts.
+pub(crate) fn listens(socket: &Path) -> bool {
+    match try_connect_session_stream(socket) {
+        Ok(_) => true,
+        Err(err) => err.kind() == io::ErrorKind::TimedOut,
+    }
+}
+
 /// Whether some process still serves the daemon, though not at its address.
 pub(crate) fn has_process(layout: &RuntimeLayout) -> bool {
-    layout.process_ids().into_iter().any(|pid| try_connect_session_stream(&layout.process_socket_path(pid)).is_ok())
+    layout.process_ids().into_iter().any(|pid| listens(&layout.process_socket_path(pid)))
         || !crate::numbered_layout::live(layout).is_empty()
 }
 
@@ -6799,7 +6911,10 @@ pub(crate) fn connect_daemon(layout: &RuntimeLayout) -> io::Result<SessionStream
     let socket = layout.socket_path();
     match try_connect_session_stream(&socket) {
         Err(err) if is_unavailable(&err) && crate::numbered_layout::before_import(layout).is_empty() && has_process(layout) => {
-            ensure_daemon_started(layout).map_err(io::Error::other)?;
+            ensure_daemon_started(layout).map_err(|err| {
+                let kind = if deadline::has_expired() { io::ErrorKind::TimedOut } else { io::ErrorKind::Other };
+                io::Error::new(kind, err)
+            })?;
             try_connect_session_stream(&socket)
         }
         result => result,
@@ -6808,8 +6923,13 @@ pub(crate) fn connect_daemon(layout: &RuntimeLayout) -> io::Result<SessionStream
 
 /// Reach the daemon, starting it if nothing answers at its address.
 pub(crate) fn ensure_daemon_started(layout: &RuntimeLayout) -> Result<(), String> {
-    if try_connect_session_stream(&layout.socket_path()).is_ok() {
-        return Ok(());
+    match try_connect_session_stream(&layout.socket_path()) {
+        Ok(_) => return Ok(()),
+        // One is there, and does not accept: another would not help.
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+            return Err(RequestError::connecting(layout.socket_path().display(), &err).into());
+        }
+        Err(_) => {}
     }
     // Longer than the public socket's path, whatever number the process gets.
     validate_session_socket_path(&layout.process_socket_path(9_999_999))?;
@@ -8523,6 +8643,7 @@ mod transfer_host;
 
 #[path = "session_older.rs"]
 mod older_processes;
+pub(crate) use older_processes::update_allowance;
 
 #[cfg(all(test, unix))]
 #[path = "session_packet_output_tests.rs"]
