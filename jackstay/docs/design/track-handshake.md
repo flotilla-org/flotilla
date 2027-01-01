@@ -80,7 +80,8 @@ A selected form the track does not offer is refused `unavailable`; a form on
 any other kind fails the selection. The host echoes the admitted form, and the
 media stream continues into that form's setup. Only CPU setup continues on
 the stream so far. A host that predates forms ignores the selection's form,
-echoes none and serves `cpu`, so `Connected::video_form` says `cpu` then.
+echoes none and serves `cpu`, so the consumer's admission for the track reads
+`cpu` then.
 Late selections carry no form.
 
 A host offers at most one video, one input and one affordances track.
