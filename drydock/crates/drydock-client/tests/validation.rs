@@ -64,7 +64,7 @@ fn every_route_carries_typed_error_statuses() {
         ProtocolError::Refused { reason: "r".into() },
         ProtocolError::unavailable("r", None),
         ProtocolError::RateLimited { reason: "r".into(), retry_after: Some(2) },
-        ProtocolError::QuotaExhausted { reason: "r".into() },
+        ProtocolError::QuotaExhausted { reason: "r".into(), refusals: vec![] },
         ProtocolError::CredentialRejected { reason: "r".into() },
         ProtocolError::Internal { reason: "r".into(), provider_error: "sensitive".into() },
         ProtocolError::CommandFailed { reason: "r".into(), exit_code: 7, output: Secret::new("sensitive") },

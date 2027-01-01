@@ -47,7 +47,7 @@ pub fn api_error(error: drydock::client::Error) -> ApiError {
                 ProtocolError::Unavailable { reason, .. } | ProtocolError::RateLimited { reason, .. } => {
                     (ProtocolErrorKind::Unavailable, reason.clone())
                 }
-                ProtocolError::QuotaExhausted { reason } => (ProtocolErrorKind::QuotaExhausted, reason.clone()),
+                ProtocolError::QuotaExhausted { reason, .. } => (ProtocolErrorKind::QuotaExhausted, reason.clone()),
                 // Deliberately coarse: the adapter acts only on these kinds. Any
                 // other error is reported by its description, never matched on.
                 _ => (ProtocolErrorKind::Other, String::new()),

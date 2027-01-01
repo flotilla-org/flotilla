@@ -86,7 +86,7 @@ async fn provision_as_told(client: &Client, provider: &str, label: &str, memory_
     match &made {
         Ok(_) => assert_eq!(told.answer, Answer::Yes, "{told:?}"),
         Err(ProvisionError {
-            error: Error::Protocol(ProtocolError::QuotaExhausted { reason } | ProtocolError::Refused { reason }),
+            error: Error::Protocol(ProtocolError::QuotaExhausted { reason, .. } | ProtocolError::Refused { reason }),
             ..
         }) => {
             assert_eq!(told.answer, Answer::No, "{told:?}");
@@ -105,7 +105,7 @@ async fn listed(client: &Client, provider: &str) -> Vec<String> {
 }
 fn reason(error: Error) -> String {
     match error {
-        Error::Protocol(ProtocolError::QuotaExhausted { reason } | ProtocolError::Refused { reason }) => reason,
+        Error::Protocol(ProtocolError::QuotaExhausted { reason, .. } | ProtocolError::Refused { reason }) => reason,
         other => panic!("not a refusal: {other:?}"),
     }
 }
@@ -476,7 +476,11 @@ async fn a_size_the_machine_could_never_hold_is_not_a_quota() {
     assert!(matches!(&never, ProtocolError::Refused { reason } if reason.contains("more than the")), "{never:?}");
     let first = provision(&client, "box", "one", 10 * GIB).await.unwrap().id;
     let full = refused(provision(&client, "box", "two", GIB).await.unwrap_err());
-    assert!(matches!(full, ProtocolError::QuotaExhausted { .. }), "{full:?}");
+    let ProtocolError::QuotaExhausted { refusals, .. } = &full else { panic!("{full:?}") };
+    let [refusal] = refusals.as_slice() else { panic!("{refusals:?}") };
+    assert_eq!((refusal.provider.as_str(), refusal.dimension.as_str()), ("box", "memory"));
+    assert_eq!((refusal.asked, refusal.free), (Some(GIB), Some(0)));
+    assert_eq!(refusal.reason, "memory: 0 GiB free, 1 GiB asked");
     client.destroy("box", &first).await.unwrap();
 }
 

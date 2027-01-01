@@ -308,6 +308,14 @@ machine, for any caller, through any instance:
  "reason": "b3-engine's machine has 4 GiB of memory free and this environment asks for 8 GiB: 3 environments hold 48 GiB of its 52 GiB"}
 ```
 
+`quota_exhausted` also says what there was no room for, dimension by dimension,
+where drydockd counts it (memory and devices), beside `reason`:
+
+```json
+"refusals": [{"provider": "b3-engine", "dimension": "memory", "asked": 8589934592, "free": 4294967296,
+  "reason": "memory: 4 GiB free, 8 GiB asked"}]
+```
+
 - **The machine** is what the `parent` keys lead to: an `ssh_host` instance and the
   engines whose parent it is are one machine. drydockd learns it from nothing
   else, so give an engine on an `ssh_host` machine that parent, even when it could

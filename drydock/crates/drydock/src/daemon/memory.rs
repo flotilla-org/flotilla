@@ -150,13 +150,17 @@ impl Daemon {
         let root = self.root(provider);
         let turn = self.machines.turn(root);
         let _turn = turn.lock().await;
-        let Weighing { refusals, aside } = self.weigh(provider, &request.into()).await?;
-        if let Some(refusal) = refusals.into_iter().next() {
-            // One that no environment's end would change is not a quota to wait on.
+        let Weighing { mut refusals, aside } = self.weigh(provider, &request.into()).await?;
+        if !refusals.is_empty() {
+            let dimensions = refusals.iter().map(|refusal| refusal.told(provider)).collect();
+            let lasting = refusals.iter().position(|refusal| refusal.lasting);
+            let refusal = refusals.swap_remove(lasting.unwrap_or(0));
             return Err(match refusal.error {
-                ProtocolError::QuotaExhausted { reason } if refusal.lasting => {
+                // One that no environment's end would change is not a quota to wait on.
+                ProtocolError::QuotaExhausted { reason, .. } if lasting.is_some() => {
                     ProtocolError::Refused { reason: format!("{reason}; it could never fit, however long it waited") }
                 }
+                ProtocolError::QuotaExhausted { reason, .. } => ProtocolError::QuotaExhausted { reason, refusals: dimensions },
                 error => error,
             }
             .into());
@@ -261,7 +265,7 @@ impl Daemon {
             );
             Some(Refusal {
                 dimension: MEMORY.into(),
-                error: ProtocolError::QuotaExhausted { reason },
+                error: ProtocolError::QuotaExhausted { reason, refusals: vec![] },
                 asked: Some(asked),
                 free: Some(free),
                 lasting: asked.saturating_add(coming) > limit,

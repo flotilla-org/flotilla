@@ -2076,6 +2076,10 @@ pub enum ProtocolError {
     },
     QuotaExhausted {
         reason: String,
+        /// What there was no room for, dimension by dimension, where the
+        /// refuser counts it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refusals: Vec<RefusedDimension>,
     },
     CredentialRejected {
         reason: String,
@@ -2147,7 +2151,7 @@ impl ProtocolError {
         | Self::ImageRefused { reason, .. }
         | Self::Unavailable { reason, .. }
         | Self::RateLimited { reason, .. }
-        | Self::QuotaExhausted { reason }
+        | Self::QuotaExhausted { reason, .. }
         | Self::CredentialRejected { reason }
         | Self::CommandFailed { reason, .. }
         | Self::Internal { reason, .. }) = self;
@@ -2207,7 +2211,7 @@ impl std::fmt::Display for ProtocolError {
             | Self::ImageRefused { reason, .. }
             | Self::Unavailable { reason, .. }
             | Self::RateLimited { reason, .. }
-            | Self::QuotaExhausted { reason }
+            | Self::QuotaExhausted { reason, .. }
             | Self::CredentialRejected { reason }
             | Self::CommandFailed { reason, .. }
             | Self::Internal { reason, .. } => reason,

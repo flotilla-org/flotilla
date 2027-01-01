@@ -362,6 +362,7 @@ impl Machine for SshHost {
                     "{} cannot enforce per-vessel limits (its systemd user manager has no memory and cpu controllers delegated), so it takes one vessel at a time, and holds one already: destroying that vessel, suspended or not, frees the machine",
                     self.machine()
                 ),
+                refusals: vec![],
             });
         }
         Ok((Size { cpus: facts.cpus, memory_bytes: facts.memory_bytes, disk_bytes: facts.disk_bytes }, Some(Grant::WholeMachine)))

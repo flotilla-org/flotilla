@@ -6900,6 +6900,13 @@
               },
               "reason": {
                 "type": "string"
+              },
+              "refusals": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RefusedDimension"
+                },
+                "description": "What there was no room for, dimension by dimension, where the\nrefuser counts it."
               }
             }
           },
@@ -8646,6 +8653,13 @@
                 },
                 "reason": {
                   "type": "string"
+                },
+                "refusals": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RefusedDimension"
+                  },
+                  "description": "What there was no room for, dimension by dimension, where the\nrefuser counts it."
                 }
               }
             }
@@ -8941,6 +8955,13 @@
                     },
                     "reason": {
                       "type": "string"
+                    },
+                    "refusals": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RefusedDimension"
+                      },
+                      "description": "What there was no room for, dimension by dimension, where the\nrefuser counts it."
                     }
                   }
                 },
