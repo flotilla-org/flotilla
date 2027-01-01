@@ -82,7 +82,6 @@ struct Launched {
 struct Cleat {
     sessions: Arc<dyn TerminalPool>,
     launched: Arc<Mutex<HashMap<String, Launched>>>,
-    daemon: Arc<CleatConnect>,
     did: Did,
     runtime_root: tempfile::TempDir,
     /// The daemon, telling what the dummy's sessions show.
@@ -144,8 +143,8 @@ impl Cleat {
         let in_process = Arc::new(|| Box::pin(async { Err("told in this process".to_owned()) }) as _);
         let feed = sessions.follow(in_process).await;
         let (daemon, launched) = (Arc::new(CleatConnect::listen(&directory.join("socket"))), Arc::default());
-        let told = AbortOnDropHandle::new(tokio::spawn(tell(Arc::clone(&daemon), Arc::clone(&launched), feed)));
-        Arc::new(Self { sessions, launched, daemon, did, runtime_root, _told: told })
+        let told = AbortOnDropHandle::new(tokio::spawn(tell(daemon, Arc::clone(&launched), feed)));
+        Arc::new(Self { sessions, launched, did, runtime_root, _told: told })
     }
 
     fn root(&self) -> std::path::Display<'_> {

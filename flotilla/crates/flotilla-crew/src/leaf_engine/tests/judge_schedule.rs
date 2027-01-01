@@ -372,7 +372,8 @@ async fn a_supervisor_whose_session_starts_takes_the_stall_that_waited_for_it() 
     let case = supervised_case(workflow, &[]).await;
     let (governor, vessel) = unseated_governor_at(&case.home, "governor", true, 1).await;
     let sessions = &case.home.fixture().terminals.terminals;
-    let _following = tokio_util::task::AbortOnDropHandle::new(sessions.follow(Arc::clone(case.home.service())).expect("follow the sessions"));
+    let _following =
+        tokio_util::task::AbortOnDropHandle::new(sessions.follow(Arc::clone(case.home.service())).expect("follow the sessions"));
     let (wake, _) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
     let loop_task = run(&wake);
     judged_until(&case, &loop_task, 60, |case| case.stalled().is_some()).await;
