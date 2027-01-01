@@ -29,10 +29,10 @@ use tracing::{info, warn};
 
 use super::health::RuntimeHealth;
 
-/// How long a start waits for the drydockds to list their instances. Socket activation may be
-/// starting one, and its start waits for its hosts; one that has not answered by then is reported,
-/// and served once it does.
-const DRYDOCKD_ANSWER: Duration = Duration::from_secs(60);
+/// How long a start, which serves nobody meanwhile, waits for the drydockds to list their instances.
+/// Socket activation may be starting one, and its start waits for its hosts; one that has not answered
+/// by then is reported, and served once it does.
+const DRYDOCKD_ANSWER: Duration = Duration::from_secs(30);
 
 /// The condition naming the instances not registered because another provider holds the name.
 const DRYDOCKD_INSTANCE_NAMES: &str = "InstanceNames";

@@ -768,7 +768,7 @@ its own host through the socket, as its local caller, and sees and destroys that
 caller's environments alone.
 
 flotillad keeps a connection to each drydockd, and asks it for its instances each
-time that connection is made. A start waits up to a minute for the first answers,
+time that connection is made. A start waits up to 30 seconds for the first answers,
 and goes on without a drydockd that has not given one: what it lists is served
 once it answers, however late, with no restart. So is an instance that a
 restarted drydockd lists and its last run did not. While a drydockd does not answer, the
