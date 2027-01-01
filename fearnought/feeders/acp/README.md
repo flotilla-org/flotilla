@@ -56,3 +56,4 @@ scripted model on loopback, with no key.
 | `subagent-stop` | A running subagent ended by closing its session, then its parent's: no reply follows |
 | `question` | OpenCode's question tool as `elicitation/create`, answered |
 | `log` | A call, a subagent, a compaction, and OpenCode ended mid-turn, then a turn of a new process; with what it gave a plugin (`record-plugin`) and what its server said it had saved |
+| `log-waiting` | OpenCode ended while it waits for the model's first word, then a turn of a new process; with the same as `log` |
