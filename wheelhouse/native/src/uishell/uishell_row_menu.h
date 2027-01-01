@@ -16,6 +16,9 @@ struct UIShell_RowMenu
   WheelhouseText key;
   String8 label;
   WheelhouseEntity entity;
+  // The link of the table it is a row of, and what a click on it opens; empty
+  // for a row that is no table's.
+  String8 table, opens;
   // How its level shows (wheelhouse_level_menu) is here too.
   B32 has_level;
   // The workspace a row stands for that has no subject.
@@ -33,7 +36,7 @@ struct UIShell_RowMenu
 // Opens the menu of `node`'s row at `off` from the box `anchor`, or under it
 // and level with its end where it is the row's ⋯ (`more`).
 internal void uishell_row_menu_open(RD_WindowState *ws, UIShell_SidebarNode node, B32 has_level, UI_Key anchor, Vec2F32 off, B32 more);
-internal B32 uishell_row_menu_is_open(UIShell_SidebarState *state, String8 key);
+internal B32 uishell_row_menu_is_open(UIShell_SidebarState *state, UIShell_SidebarNode node);
 internal void uishell_row_menu_close(UIShell_RowMenu *m);
 // Builds the open menu, once a frame.
 internal void uishell_row_menu_ui(RD_WindowState *ws);

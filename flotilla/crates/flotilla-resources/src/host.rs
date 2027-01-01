@@ -723,6 +723,9 @@ pub enum HostStatusPatch {
         free_space: FreeSpace,
         conditions: Vec<HostCondition>,
     },
+    /// An SSH host its owning daemon no longer lists, and so no longer observes: these conditions say
+    /// so, in place of any it had, and the rest stands as last observed.
+    Unlisted(Vec<HostCondition>),
 }
 
 /// A host's free disk and the admission floor, as its observer read them: either unknown when
@@ -879,6 +882,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 };
                 free_space.write_into(status);
             }
+            Self::Unlisted(conditions) => status.conditions.clone_from(conditions),
         }
     }
 }

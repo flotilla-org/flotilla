@@ -57,7 +57,8 @@ impl DescribedSource {
     /// lead, pinned, then its keys, then those with role `state`. Hidden,
     /// by what the description says of them, are the Nested columns
     /// (`object` and `array` fields), those of type `address`, the one that
-    /// holds its subject's address, and, where a caption names the row, its
+    /// holds its subject's address, those with role `identity` (an ID or a
+    /// version only programs read) and, where a caption names the row, its
     /// keys. A table left with nothing but those shows its keys, or else
     /// every column, so one with columns always shows some. A hidden column
     /// stays in the chooser and still feeds filters and find.
@@ -69,8 +70,10 @@ impl DescribedSource {
         let captioned = columns.iter().any(|c| has(c, "caption"));
         let subject = self.schema().and_then(|s| s.subject.as_ref());
         let address = |c: &Column| is_address(c) || subject.is_some_and(|s| s.field == c.name());
-        let hides =
-            |c: &Column| !has(c, "caption") && (c.nested() || address(c) || (captioned && key(c)));
+        let hides = |c: &Column| {
+            !has(c, "caption")
+                && (c.nested() || address(c) || has(c, "identity") || (captioned && key(c)))
+        };
         let hidden: Vec<&Column> = if !columns.iter().all(hides) {
             columns.iter().filter(|c| hides(c)).collect()
         } else if columns.iter().any(key) {
@@ -116,7 +119,9 @@ impl DescribedSource {
     /// column, and the order layers per axis.
     ///
     /// A default view that sets `view` replaces the generic hidden columns,
-    /// so it should list the Nested columns it wants hidden. One that sets
+    /// so it should list the Nested columns it wants hidden; those with role
+    /// `identity` stay hidden unless its order names them
+    /// ([`DescribedSource::under_view`]). One that sets
     /// `pins` replaces the generic pins the same way. A view that sets
     /// `order` but not `pins` keeps the generic pins, and as pinned columns
     /// lead, they lead its order; set `pins` (empty to unpin) to take the
@@ -181,11 +186,33 @@ impl DescribedSource {
     /// [`presentation`]: DescribedSource::presentation
     pub fn presentation_ladder(&self, mut rungs: Rungs<JsonId, JsonId>) -> Layout<JsonId, JsonId> {
         let generic = self.default_layout();
+        rungs.source = rungs.source.take().map(|view| self.under_view(view));
+        rungs.built_in = rungs.built_in.take().map(|view| self.under_view(view));
         rungs.built_in = Some(match rungs.built_in.take() {
             Some(own) => Layout::layered(generic, own),
             None => generic,
         });
         Layout::ladder(rungs)
+    }
+
+    /// `view`, a default view written for this table, with the columns of
+    /// role `identity` hidden too, but for those its order names: a view
+    /// need not list what no person reads.
+    pub fn under_view(&self, mut view: Layout<JsonId, JsonId>) -> Layout<JsonId, JsonId> {
+        let Some(spec) = &mut view.view else {
+            return view;
+        };
+        let named = view.order.as_ref().and_then(|order| order.cols.as_ref());
+        for column in self.columns() {
+            let id = JsonId::from(column.name());
+            if column.field().has_role("identity")
+                && !named.is_some_and(|named| named.contains(&id))
+                && !spec.cols.hidden.contains(&id)
+            {
+                spec.cols.hidden.push(id);
+            }
+        }
+        view
     }
 
     /// `spec` with a quick filter on the rows that searches `Shown` made

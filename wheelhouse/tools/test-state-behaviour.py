@@ -239,8 +239,18 @@ def going(phase):
                                               'status.phase': phase, 'address': 'project:fleet/convoy:going'}])
 
 
+def letters(count):
+    schema = inbox_schema()
+    schema['fields'].append({'name': 'convoy', 'type': 'string'})
+    schema['about'] = [{'kind': 'convoy', 'field': 'convoy'}]
+    return (schema, [inbox_row(f'q{i:02}', 'person:me', 'waiting', f'Question {i}', f'2020-01-{i:02}T00:00:00Z') | {'convoy': 'project:fleet/convoy:going'}
+                     for i in range(1, count + 1)])
+
+
 HARBOUR_TABLES = {
     'projects': FLOTILLAD_TABLES['projects'],
+    # The rows of a section, which no provider reads as subjects.
+    'inbox': letters(14),
     'convoys': going('Active'),
     'berths': (described([('name', ['caption']), ('project', []), ('state', ['state']), ('address', [])], ['name'], 'berth',
                          parent=('project', 'projects')),
@@ -248,16 +258,20 @@ HARBOUR_TABLES = {
     'verbs': rows_of([verb('convoy.halt', 'Halt', effect='destructive', confirm='Halt {metadata.name}? Its crew stops.',
                            help='Stops the crew at once', person_when=GOING),
                       verb('convoy.rename', 'Rename', help='Gives it another title', person_when=GOING),
+                      verb('message.answer', 'Answer', help='Says what you decided', person_when=['.kind == question']),
+                      verb('message.shred', 'Shred'),
+                      verb('message.relaunch', 'Relaunch', when=['.kind == crash']),
                       verb('berth.dredge', 'Dredge', when=['.state == Free']),
                       verb('berth.salvage', 'Salvage', when=['.state == Sunk']),
                       verb('berth.scuttle', 'Scuttle', effect='destructive', help='Sinks what is moored there')], ['name']),
-    'verbs_params': rows_of([parameter('convoy.rename', 'title', 'string', True) | {'label': 'Title'}], ['verb', 'name']),
+    'verbs_params': rows_of([parameter('convoy.rename', 'title', 'string', True) | {'label': 'Title'},
+                             parameter('message.answer', 'text', 'text', True) | {'label': 'Your answer'}], ['verb', 'name']),
 }
 menu_dir = BUILD / 'state_behaviour_row_menu'
 shutil.rmtree(menu_dir, ignore_errors=True)
 menu_dir.mkdir()
-run_scenario(menu_dir, '--state_phase:row_menu', '--later_flotillad:'+str(stand_in('later', HARBOUR_TABLES | {'convoys': going('Landed')}, [])),
-             flotillad=stand_in('harbour', HARBOUR_TABLES, ['convoy.halt:the tide is out', 'convoy.rename:', 'berth.dredge:']))
+run_scenario(menu_dir, '--state_phase:row_menu', '--later_flotillad:'+str(stand_in('later', HARBOUR_TABLES | {'convoys': going('Landed'), 'inbox': letters(13)}, [])),
+             flotillad=stand_in('harbour', HARBOUR_TABLES, ['convoy.halt:the tide is out', 'convoy.rename:', 'berth.dredge:', 'message.shred:', 'message.answer:nobody waits for it']))
 
 # A profile main wrote before the core kept workspaces' Life (#631): its
 # `save` phase's files, given `lives_with` on two workspaces (one with

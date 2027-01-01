@@ -46,6 +46,7 @@ use flotilla_daemon_api::action_events;
 use flotilla_daemon_api::action_namespace;
 mod checkout_providers;
 mod composed_attentions;
+mod convoy_standing;
 mod convoy_table;
 mod crew_changes_count;
 mod crew_table;
@@ -460,6 +461,15 @@ impl SshEnvironment {
         &self.config_key
     }
 
+    /// Whether it is Host `name`, shown as `display_name`: by the host's own ID once it is
+    /// registered, and until then by the name the configuration expects of it.
+    pub fn is_host(&self, name: &str, display_name: &str) -> bool {
+        match self.registered() {
+            Some(id) => id.as_str() == host_direct_environment_name(name),
+            None => self.environment.display_name.as_deref() == Some(display_name),
+        }
+    }
+
     /// The environment it is registered as, once it is.
     pub fn registered(&self) -> Option<EnvironmentId> {
         self.registered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
@@ -557,13 +567,14 @@ fn host_environment(supplies: &[flotilla_config::HostSupply]) -> Result<HostEnvi
     )
 }
 
-/// The SSH environments `config` names.
-fn configured_ssh_environments(config: &ConfigStore) -> Vec<Arc<SshEnvironment>> {
+/// The SSH environments `config` names, and whether `hosts.toml` was read: where it was not, a host
+/// that is not among them may still be named there.
+fn configured_ssh_environments(config: &ConfigStore) -> (Vec<Arc<SshEnvironment>>, bool) {
     let daemon_config = match config.load_daemon_config() {
         Ok(config) => config,
         Err(err) => {
             warn!(%err, "failed to load daemon config for static SSH environments; continuing with local startup only");
-            return Vec::new();
+            return (Vec::new(), false);
         }
     };
     let named = |config_key: &str, environment, host_direct, multiplex, declaration| {
@@ -583,8 +594,10 @@ fn configured_ssh_environments(config: &ConfigStore) -> Vec<Arc<SshEnvironment>>
         .iter()
         .map(|(config_key, environment)| named(config_key, environment.clone(), false, true, SshHostDeclaration::default()))
         .collect();
-    match config.load_hosts() {
+    let hosts_read = match config.load_hosts_file() {
         Ok(hosts) => {
+            let read = hosts.is_some();
+            let hosts = hosts.unwrap_or_default();
             for (label, remote) in hosts.hosts.iter().filter(|(_, host)| host.ssh_host) {
                 let environment = StaticEnvironmentConfig {
                     hostname: remote.hostname.clone(),
@@ -600,10 +613,14 @@ fn configured_ssh_environments(config: &ConfigStore) -> Vec<Arc<SshEnvironment>>
                 };
                 named_environments.push(named(label, environment, true, hosts.resolved_ssh_multiplex(label), declaration));
             }
+            read
         }
-        Err(err) => warn!(%err, "failed to load SSH hosts"),
-    }
-    named_environments
+        Err(err) => {
+            warn!(%err, "failed to load SSH hosts");
+            false
+        }
+    };
+    (named_environments, hosts_read)
 }
 
 async fn forge_for_remote(
@@ -1007,6 +1024,8 @@ pub struct DaemonState {
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
     /// The SSH environments the configuration names, registered or not.
     ssh_environments: Vec<Arc<SshEnvironment>>,
+    /// Whether `hosts.toml` was there and read as this daemon started.
+    hosts_file_read: bool,
     /// The host's providers from startup and those activated since, independent of tracked-root
     /// membership. Heartbeats publish these into Host status, and wait on no probe for them.
     local_provider_statuses: RwLock<Vec<HostProviderStatus>>,
@@ -1485,7 +1504,7 @@ impl InProcessDaemon {
         let bag_reads = ProviderBagReads::of(&resource_reads);
         let environment_manager =
             Arc::new(EnvironmentManager::new_local(&discovery, local_environment_id.clone(), local_host_id.clone()).await);
-        let ssh_environments = configured_ssh_environments(&config);
+        let (ssh_environments, hosts_file_read) = configured_ssh_environments(&config);
         for ssh in &ssh_environments {
             if let Err(err) = ssh.register(&environment_manager, &discovery).await {
                 warn!(host = %ssh.config_key, hostname = %ssh.environment.hostname, %err, "failed to register SSH environment; its heartbeat tries again");
@@ -2002,6 +2021,7 @@ impl InProcessDaemon {
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
             ssh_environments,
+            hosts_file_read,
             local_provider_statuses: RwLock::new(local_provider_statuses),
             local_placement_provider_statuses: RwLock::new(Vec::new()),
         };
@@ -2667,6 +2687,12 @@ impl InProcessDaemon {
     /// The SSH environments this daemon's configuration names, whether or not each is registered.
     pub fn ssh_environments(&self) -> &[Arc<SshEnvironment>] {
         &self.ssh_environments
+    }
+
+    /// The SSH hosts `hosts.toml` named as this daemon started, whether or not each is registered;
+    /// none where the file was missing or could not be read, which says nothing of any host.
+    pub fn listed_ssh_hosts(&self) -> Option<Vec<Arc<SshEnvironment>>> {
+        self.hosts_file_read.then(|| self.ssh_environments.iter().filter(|ssh| ssh.host_direct).cloned().collect())
     }
 
     /// Registers `ssh` if it is not yet, and otherwise detects its tools again if one of their

@@ -87,6 +87,7 @@ states! {
             harness: Option<Text>,
             thread_id: Option<Text>,
         } = "li",
+        #[store(level = "neutral")]
         Ended {
             reason: EndReason,
             activity: Option<Activity>,
@@ -99,6 +100,7 @@ states! {
         } = "en",
         /// Ended, and nothing holds it any more. It keeps what Ended carried, so the session
         /// still reads by name as it ended.
+        #[store(level = "neutral")]
         Retired {
             reason: EndReason,
             activity: Option<Activity>,
@@ -362,10 +364,13 @@ pub enum Activity {
     /// or a question. Attention lives here, not on a terminal, because
     /// agents without a terminal report it too.
     #[store(code = "ni")]
+    #[store(level = "warn")]
     NeedsInput,
     #[store(code = "id")]
+    #[store(level = "neutral")]
     Idle,
     #[store(code = "in")]
+    #[store(level = "warn")]
     Interrupted,
 }
 
@@ -485,7 +490,17 @@ impl Machine for AgentSession {
         Described::Role { column: "role", role: "caption" },
         Described::Role { column: "activity", role: "badge" },
         // Its own address begins at its home; messages to it name its project's convoy.
-        Described::Joined { table: "convoy", on: Some("convoy"), columns: &[("project", "project")] },
+        Described::Joined { table: "convoy", on: Some("convoy"), columns: &[("project", "project"), ("convoy_name", "role")] },
+        Described::Heading { column: "convoy_name", title: "Convoy" },
+        Described::Role { column: "project", role: "identity" },
+        Described::Heading { column: "project", title: "Project address" },
+        Described::Computed { column: "project_name", parts: &[Part::Field { field: "project", after: "project:", until: None }] },
+        Described::Heading { column: "project_name", title: "Project" },
+        Described::Heading { column: "cwd", title: "Directory" },
+        Described::Role { column: "cwd", role: "path" },
+        Described::Heading { column: "state_since", title: "Since" },
+        Described::Heading { column: "activity_since", title: "Active since" },
+        Described::Heading { column: "activity_cause", title: "Last event" },
         Described::Computed { column: "inbox", parts: &[Part::Seat { project: "project", convoy: "convoy", role: "role" }] },
         Described::Role { column: "inbox", role: "inbox" },
         // Its terminal launch is named and homed as the session, and always has a working directory;

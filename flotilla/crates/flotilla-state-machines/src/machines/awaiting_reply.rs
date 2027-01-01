@@ -115,8 +115,11 @@ states! {
     /// the message it answers, and the time is the state's `since`.
     pub enum AwaitingReplyState => AwaitingReplyLabel {
         Open = "op",
+        #[store(level = "ok")]
         Answered = "an",
+        #[store(level = "warn")]
         Expired = "ex",
+        #[store(level = "neutral")]
         Withdrawn { reason: Text } = "wd",
     }
 }

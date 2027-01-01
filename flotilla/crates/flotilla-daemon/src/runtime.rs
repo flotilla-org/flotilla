@@ -468,6 +468,10 @@ impl DaemonRuntime {
         for (environment, _) in daemon.ssh_host_environments() {
             phase("take_up_ssh_host", ssh_keeper.publish(&environment)).await;
         }
+        // Before anything is admitted, so a host taken out of hosts.toml is not offered meanwhile.
+        if let Err(error) = result_phase("retire_unlisted_ssh_hosts", ssh_keeper.retire_unlisted()).await {
+            warn!(%error, "failed to retire the SSH hosts no longer in hosts.toml; tried again shortly");
+        }
         let published = result_phase(
             "publish_local_host_heartbeat",
             apply_host_heartbeat_with_credentials(&daemon, &options.namespace, &profile, Some(&credential_store), &health, &runtime_health),
@@ -598,6 +602,7 @@ impl DaemonRuntime {
             tasks.push(Arc::clone(&ssh_keeper).spawn_heartbeat(Arc::clone(ssh), options.heartbeat_interval));
             tasks.extend(Arc::clone(&ssh_keeper).spawn_vessel_retirement(Arc::clone(ssh)));
         }
+        tasks.push(Arc::clone(&ssh_keeper).spawn_unlisted_retirement());
         let desired_manifest_root = manifests
             .as_ref()
             .filter(|declared| manifest_reconciler_enabled(&declared.reconciler_root, &profile.host_id))

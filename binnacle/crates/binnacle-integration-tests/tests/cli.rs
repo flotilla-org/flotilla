@@ -472,7 +472,7 @@ fn a_change_notice_from_the_live_feed_shows_in_the_next_frame() {
         ..InlineOptions::default()
     };
     let events = vec![None, None, key(KeyCode::Esc)];
-    let (frames, _) = inline_with(&mut source, &Layout::default(), events, 100, 20, options);
+    let (frames, _) = inline_with(&mut source, &Layout::default(), events, 120, 20, options);
     assert!(!frames[0].contains("alfa-zulu"));
     assert!(frames[1].contains("alfa-zulu"), "{}", frames[1]);
     assert!(*calls.borrow() >= 2);

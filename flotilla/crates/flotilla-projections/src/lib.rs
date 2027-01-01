@@ -26,6 +26,7 @@ use aggregator::{Aggregator, AggregatorResolvers};
 pub use issue_materializer::{IssueMaterializationResolver, IssuePollingHealth};
 pub mod aggregator_projection;
 pub mod awareness_projection;
+pub mod convoy_standing;
 pub mod fleet;
 pub mod host_registry;
 pub mod host_summary;

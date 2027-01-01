@@ -1859,11 +1859,22 @@ typedef struct {
   WheelhouseText reason;
 } WheelhouseTableActs;
 
+// Why the last act run on a row by its menu was refused.
+typedef struct {
+  // The row's place in the table.
+  uint64_t position;
+  WheelhouseText reason;
+} WheelhouseTableRefusal;
+
 // A row as one line, for a summary.
 typedef struct {
-  // Its subject's address.
+  // Its subject's kind and address.
+  WheelhouseText kind;
   WheelhouseText address;
   WheelhouseText text;
+  // WHEELHOUSE_ACTING_*: the last act its menu ran, and why it failed.
+  uint32_t acting;
+  WheelhouseText reason;
 } WheelhouseTableLine;
 
 // One state document a thread has: its key, and its media type (empty when
@@ -4561,8 +4572,26 @@ void wheelhouse_table_tab_set(WheelhouseTable *table, size_t index);
 uint32_t wheelhouse_table_acts(WheelhouseTable *table, WheelhouseTableActs *out);
 
 // WHEELHOUSE_ACTING_*: how the last act on the row whose subject has address
-// item stands.
-uint32_t wheelhouse_table_acting(WheelhouseTable *table, WheelhouseText item);
+// item stands, and in reason, unless it is NULL, why it failed.
+uint32_t wheelhouse_table_acting(WheelhouseTable *table,
+                                 WheelhouseText item,
+                                 WheelhouseText *reason);
+
+// The refusals that rows have to say under them into out, as many as room
+// holds, in the rows' order, valid until the next call on table. Returns how
+// many there are. Read each frame they are shown: an idle one allocates
+// nothing.
+size_t wheelhouse_table_refusals(WheelhouseTable *table, WheelhouseTableRefusal *out, size_t room);
+
+// The person has read why the last act on the row whose subject has address
+// item was refused: its row says it no longer.
+void wheelhouse_table_clear_refusal(WheelhouseTable *table, WheelhouseText item);
+
+// Settles what window's row menus ran on the table's rows and has ended: the
+// drafts of what was done go, and a refusal whose row has left is one of h's
+// errors. Returns whether there was such a refusal. Called each frame: with
+// nothing ended it allocates nothing.
+uint32_t wheelhouse_table_settle(WheelhouseTable *table, WheelhouseCore *h, uint64_t window);
 
 // Runs button index of the selected row's acts with text. The row says how
 // it goes (WheelhouseTableActs' acting).
@@ -6389,21 +6418,36 @@ WheelhouseRowMenu *wheelhouse_row_menu_open(WheelhouseCore *h,
                                             WheelhouseEntity entity,
                                             char **error_out);
 
+// As wheelhouse_row_menu_open, of a table's row, whose subject is `address`,
+// a `kind`. `opens` is 1 when a click on the row opens something.
+//
+// # Safety
+// The texts are valid for the call.
+WheelhouseRowMenu *wheelhouse_row_menu_open_in_table(WheelhouseText kind,
+                                                     WheelhouseText address,
+                                                     uint32_t opens,
+                                                     char **error_out);
+
 // What the menu holds now. Read each frame it is open: with nothing changed
-// it allocates nothing.
+// it allocates nothing. `table` is that of a table's row, NULL while nothing
+// reads it, and `in_table` says whether it is one's: `provider` is then not
+// asked.
 //
 // # Safety
 // The handles are NULL or live; `out` is NULL or writable.
 uint32_t wheelhouse_row_menu_read(WheelhouseRowMenu *menu,
                                   WheelhouseCore *h,
                                   const WheelhouseTablesProvider *provider,
+                                  uint32_t in_table,
+                                  WheelhouseTable *table,
                                   WheelhouseRowMenuView *out);
 
 // Runs act `act` of the menu with a text for each of its fields, in order,
-// over the connection its provider's tables are read on. The row says how it
+// over the connection its provider's tables are read on, or for a table's row
+// `table`'s. The row says how it
 // goes, and why it was refused if it was. Its answer comes with a later poll,
 // from wheelhouse_tables_provider_answer, with this `window` and its core's
-// request. `drafts` are the drafts dropped once it is done. 0, with
+// request; a table's, with a later wheelhouse_table_settle for this `window`. `drafts` are the drafts dropped once it is done. 0, with
 // `error_out` set, when nothing ran: the error says what can't be sent as it
 // is.
 //
@@ -6412,6 +6456,8 @@ uint32_t wheelhouse_row_menu_read(WheelhouseRowMenu *menu,
 uint32_t wheelhouse_row_menu_run(const WheelhouseRowMenu *menu,
                                  WheelhouseCore *h,
                                  WheelhouseTablesProvider *provider,
+                                 uint32_t in_table,
+                                 WheelhouseTable *table,
                                  size_t act,
                                  const WheelhouseText *given,
                                  size_t given_len,

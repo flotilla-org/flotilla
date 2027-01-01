@@ -278,8 +278,22 @@ enum Finder {
     Index { index: String, after: &'static str, cell: Indexed },
     /// Those whose own name begins with its name between `after` and `until`.
     Name { after: &'static str, until: char },
+    /// Those `then` finds under the records of `kind` that `first` finds: the column joined on is
+    /// itself read from a joined record.
+    Through { kind: KindCode, first: Box<Finder>, then: Box<Finder> },
     /// No index or key finds them: the column joined on.
     None(String),
+}
+
+impl Finder {
+    /// The column no index serves, if any step lacks one.
+    fn unserved(&self) -> Option<&str> {
+        match self {
+            Self::None(on) => Some(on),
+            Self::Through { first, then, .. } => first.unserved().or_else(|| then.unserved()),
+            _ => None,
+        }
+    }
 }
 
 /// How an indexed column holds a joined record's name.
@@ -398,10 +412,7 @@ impl Plan {
 
     /// Refused where a joined record's change finds no row, naming the column no index serves.
     pub(super) fn followed(&self) -> Result<(), String> {
-        let unfound = self.joins.iter().find_map(|join| match &join.finder {
-            Finder::None(on) => Some(on),
-            _ => None,
-        });
+        let unfound = self.joins.iter().find_map(|join| join.finder.unserved());
         unfound.map_or(Ok(()), |on| Err(format!("a watch needs an index of {} by {on}, which its rows join on", self.kind_name)))
     }
 }
@@ -442,7 +453,7 @@ fn marked(
                 Some((on, Some(at))) => Some((on, at)),
                 Some((_, None)) => return refused("earlier field"),
             };
-            let finder = on.map_or(Finder::Same, |(on, _)| finder(set, source, on, kind));
+            let finder = on.map_or(Finder::Same, |(on, _)| finder(kinds, set, source, on, kind));
             let join = Join { kind, on: on.map(|(_, at)| at), finder };
             let held = joins.iter().position(|held| *held == join).unwrap_or_else(|| {
                 joins.push(join);
@@ -456,10 +467,25 @@ fn marked(
 
 /// How the rows of `source`, a table of `set`, that join a record of `joined` by their column `on` are
 /// found.
-fn finder(set: &TableSet, source: &Table, on: &str, joined: KindCode) -> Finder {
+fn finder(kinds: &KindRegistry, set: &TableSet, source: &Table, on: &str, joined: KindCode) -> Finder {
     let none = || Finder::None(on.to_owned());
     if source.parent.is_some() {
         return none();
+    }
+    let through = source.described.iter().find_map(|mark| match *mark {
+        Described::Joined { table, on: Some(earlier), columns } => {
+            let (_, column) = columns.iter().find(|(shown, _)| *shown == on)?;
+            let middle = kinds.iter().find(|set| set.tables[0].name == table)?;
+            Some(Finder::Through {
+                kind: middle.code,
+                first: Box::new(finder(kinds, middle, &middle.tables[0], column, joined)),
+                then: Box::new(finder(kinds, set, source, earlier, middle.code)),
+            })
+        }
+        _ => None,
+    });
+    if let Some(through) = through {
+        return through;
     }
     // What `on` holds, as the stored column or the name it is read from, and what surrounds it there.
     let computed = source.described.iter().find_map(|mark| match *mark {
@@ -1144,28 +1170,35 @@ impl State {
                     records.insert((home.clone(), name.clone()));
                 }
                 for join in plan.joins.iter().filter(|join| join.kind == *kind) {
-                    self.joining(plan, &join.finder, home, name, &mut records)?;
+                    self.joining(plan.kind, &join.finder, home, name, &mut records)?;
                 }
             }
         }
         Ok(Since::Changed(records, changed))
     }
 
-    /// Adds to `into` the records whose rows show record `name` of `home`, found by `finder`.
-    fn joining(&self, plan: &Plan, finder: &Finder, home: &str, name: &str, into: &mut BTreeSet<(String, String)>) -> Result<(), String> {
+    /// Adds to `into` the records of `kind` that show record `name` of `home`, found by `finder`.
+    fn joining(
+        &self,
+        kind: KindCode,
+        finder: &Finder,
+        home: &str,
+        name: &str,
+        into: &mut BTreeSet<(String, String)>,
+    ) -> Result<(), String> {
         let reading = self.kept.in_place();
         let mut add = |held: MemoryHeld<'_>| {
             let named = held.named();
             into.insert((named.home.to_owned(), named.name.to_owned()));
         };
         match finder {
-            Finder::Same => reading.lookup(RecordName { kind: plan.kind, name, home }).into_iter().for_each(add),
+            Finder::Same => reading.lookup(RecordName { kind, name, home }).into_iter().for_each(add),
             Finder::Index { index, after, cell: Indexed::Reference(target) } => {
                 // A reference is indexed with the home it names, and a row joins by the name alone.
                 debug_assert!(after.is_empty(), "a reference holds a whole name");
                 for home in reading.homes() {
                     let eq = EqCells::from([Cell::Ref(RecordName { kind: *target, name, home })]);
-                    for held in reading.indexed(plan.kind, index, eq, false).map_err(|error| error.to_string())? {
+                    for held in reading.indexed(kind, index, eq, false).map_err(|error| error.to_string())? {
                         add(held.map_err(|error| error.to_string())?);
                     }
                 }
@@ -1173,17 +1206,24 @@ impl State {
             Finder::Index { index, after, cell } => {
                 let text = format!("{after}{name}");
                 let cell = if *cell == Indexed::Interned { Cell::Str(&text) } else { Cell::Text(&text) };
-                for held in reading.indexed(plan.kind, index, EqCells::from([cell]), false).map_err(|error| error.to_string())? {
+                for held in reading.indexed(kind, index, EqCells::from([cell]), false).map_err(|error| error.to_string())? {
                     add(held.map_err(|error| error.to_string())?);
                 }
             }
             Finder::Name { after, until } => {
                 let prefix = format!("{after}{name}{until}");
-                reading.prefixed(plan.kind, &prefix).for_each(&mut add);
+                reading.prefixed(kind, &prefix).for_each(&mut add);
                 // A name that ends where the joined name does holds nothing after it.
                 let whole = &prefix[..prefix.len() - until.len_utf8()];
                 for home in reading.homes() {
-                    reading.lookup(RecordName { kind: plan.kind, name: whole, home }).into_iter().for_each(&mut add);
+                    reading.lookup(RecordName { kind, name: whole, home }).into_iter().for_each(&mut add);
+                }
+            }
+            Finder::Through { kind: middle, first, then } => {
+                let mut found = BTreeSet::new();
+                self.joining(*middle, first, home, name, &mut found)?;
+                for (home, name) in found {
+                    self.joining(kind, then, &home, &name, into)?;
                 }
             }
             Finder::None(on) => return Err(format!("no index finds the rows that join on {on}")),

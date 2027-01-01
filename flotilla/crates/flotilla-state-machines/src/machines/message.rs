@@ -312,7 +312,9 @@ states! {
     pub enum MessageState => MessageLabel {
         Pending = "pe",
         Awaiting { #[store(flatten)] receiver: Receiver, delivered_at: Timestamp } = "aw",
+        #[store(level = "ok")]
         Settled { #[store(flatten)] receiver: Option<Receiver>, delivered_at: Option<Timestamp> } = "se",
+        #[store(level = "neutral")]
         Dropped {
             reason: DropReason,
             #[store(flatten)] receiver: Option<Receiver>,

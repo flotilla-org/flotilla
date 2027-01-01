@@ -60,6 +60,13 @@ impl HostRecord {
     pub(super) const DESCRIBED: &'static [Described] = &[
         Described::Titled { title: "Hosts", holds: "The machines that can run work, how each is reached and how much it may run." },
         Described::Link { table: "host", fields: &[("connection_owning_daemon", "resource.name")] },
+        Described::Role { column: "display_name", role: "caption" },
+        Described::Role { column: "resource.name", role: "identity" },
+        Described::Role { column: "connection_owning_daemon", role: "identity" },
+        Described::Heading { column: "display_name", title: "Host" },
+        Described::Heading { column: "image_builds", title: "Builds images" },
+        Described::Heading { column: "image_builds_slots", title: "Image builds at once" },
+        Described::Heading { column: "image_builds_architecture", title: "Architecture" },
     ];
 }
 

@@ -1,7 +1,7 @@
 //! ADR 0067's native-value Frictionless profile, rendered from the shared descriptor.
 use std::collections::BTreeMap;
 
-use crate::{descriptor::heading, ColumnType, Described, Layout, OpenKind, Reach, Table};
+use crate::{descriptor::heading, ColumnType, Described, Layout, Level, OpenKind, Reach, Table};
 use serde_json::{json, Value};
 
 impl Table {
@@ -28,6 +28,7 @@ impl Table {
                             let name = format!("{}.{}", column.name, suffix);
                             if !existing.contains(&name) {
                                 let mut field = crate::ColumnDef::new(name, ColumnType::Text, column.nullable);
+                                field.add_role("identity");
                                 if self.key.iter().any(|key| key.name == column.name) {
                                     field.add_role("key");
                                 }
@@ -109,13 +110,21 @@ impl Table {
                 if let ColumnType::Code(values) = &column.ty {
                     field["constraints"]["enum"] = json!(values);
                 }
+                if !column.levels.is_empty() {
+                    field["categories"] = column.categories.iter().map(|(value, name)| category(value, name, &column.levels)).collect();
+                }
                 field.as_object_mut().expect("field object").extend(column.properties.clone());
+                if field.get("title").is_none() {
+                    field["title"] = json!(heading(&column.name));
+                }
                 for mark in &this.described {
-                    let Described::Role { column: name, role } = *mark else { continue };
-                    match field["roles"].as_array_mut() {
-                        _ if name != column.name => {}
-                        Some(roles) => roles.push(json!(role)),
-                        None => field["roles"] = json!([role]),
+                    match *mark {
+                        Described::Heading { column: name, title } if name == column.name => field["title"] = json!(title),
+                        Described::Role { column: name, role } if name == column.name => match field["roles"].as_array_mut() {
+                            Some(roles) => roles.push(json!(role)),
+                            None => field["roles"] = json!([role]),
+                        },
+                        _ => {}
                     }
                 }
                 field
@@ -228,6 +237,22 @@ impl Table {
         }
         schema
     }
+}
+
+/// A category of an enum column: `{"value": "NeedsInput", "label": "Needs input", "level": "warn"}`.
+fn category(value: &str, name: &str, levels: &[(&str, Level)]) -> Value {
+    let mut label = String::new();
+    for letter in name.chars() {
+        match letter.is_uppercase() && !label.is_empty() {
+            true => label.extend([' '].into_iter().chain(letter.to_lowercase())),
+            false => label.push(letter),
+        }
+    }
+    let mut category = json!({"value": value, "label": label});
+    if let Some((_, level)) = levels.iter().find(|(levelled, _)| *levelled == name) {
+        category["level"] = json!(level);
+    }
+    category
 }
 
 /// The name of the table holding the log of the kind whose root table is `root`.
