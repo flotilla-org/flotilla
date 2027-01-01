@@ -305,8 +305,8 @@ async fn a_live_seat_stalls_at_its_due_time() {
     assert_eq!(messages.calls().get("seat_standings").copied(), read, "the due judgement read unchanged messages: {:?}", messages.calls());
 }
 
-// #6200: a convoy that cannot be judged is passed by, and the one beside it is judged at its time. One that
-// still fails when tried again is told to a person, once, and judging it again withdraws that.
+// #6200: a convoy that cannot be judged is passed by, and the one beside it is judged at its time. A person is
+// told why, once, and the judging that succeeds withdraws that, though nothing of the convoy changed.
 #[tokio::test(start_paused = true)]
 async fn a_convoy_that_cannot_be_judged_stops_no_other() {
     let (case, messages, loop_task) = idle_coder_on_the_loop().await;
@@ -318,8 +318,8 @@ async fn a_convoy_that_cannot_be_judged_stops_no_other() {
         open.into_iter().filter(|told| told.subject == Subject::convoy(&broken)).map(|told| told.reason).collect::<Vec<_>>()
     };
     elapse(5, &loop_task).await;
-    assert!(told().await.is_empty(), "one failure may pass by itself");
-    elapse(u64::from(DEFAULT_IDLE_GRACE_SECONDS) + 5, &loop_task).await;
+    assert_eq!(told().await.len(), 1, "told at its first failure");
+    elapse(u64::from(DEFAULT_IDLE_GRACE_SECONDS) + 10, &loop_task).await;
     assert_eq!(nudges(&case), 1, "the convoy beside it is judged");
     let reasons = told().await;
     assert!(matches!(reasons.as_slice(), [reason] if reason.contains("a record that breaks the read")), "{reasons:?}");
@@ -636,8 +636,7 @@ async fn a_pass_reads_only_the_sessions_it_judges_by() {
     schedule.changed(Some(&HashSet::from([judged.clone()])));
     let pass = schedule.take(&held, clock.now());
     let mut read_by = async || {
-        let now = wake.subscriptions.inner.clock.now();
-        let inputs = wake.read_stall_inputs("flotilla", &convoys, &pass, std::slice::from_ref(&row), now, &mut schedule).await;
+        let inputs = wake.read_stall_inputs("flotilla", &convoys, &pass, std::slice::from_ref(&row), &mut schedule).await;
         let sessions = inputs.expect("inputs").sessions;
         sessions.iter().filter_map(|session| session.convoy().map(str::to_owned)).collect::<BTreeSet<_>>()
     };

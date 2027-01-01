@@ -931,9 +931,6 @@ impl ReconcilerWake {
     ) -> Result<(), String> {
         let held = convoys.iter().map(|(name, convoy)| (name, convoy.is_over())).collect();
         let pass = schedule.take(&held, now);
-        for name in schedule.failing_gone(convoys) {
-            self.judged_again(namespace, &name, now, schedule).await;
-        }
         if pass.is_empty() {
             return Ok(());
         }
@@ -952,7 +949,7 @@ impl ReconcilerWake {
             return Ok(());
         }
         let rows = self.subscriptions.rows_of(namespace, &pass.judged).await;
-        let inputs = off_frame(|| self.read_stall_inputs(namespace, convoys, &pass, &rows, now, schedule)).await?;
+        let inputs = off_frame(|| self.read_stall_inputs(namespace, convoys, &pass, &rows, schedule)).await?;
         let available_convoys = &inputs.available_convoys;
         self.subscriptions.inner.supervisor_context.lock().await.retain(|(ns, name, _), _| ns != namespace || convoys.contains_key(name));
         let current =
@@ -978,6 +975,10 @@ impl ReconcilerWake {
             readings: &readings,
             first: false,
         };
+        // What a person was told of a launch that could not be judged goes with the launch.
+        for (name, _) in schedule.unjudged.extract_if(|name, _| !convoys.contains_key(name)) {
+            self.told_of_convoy(namespace, &name).await;
+        }
         // A launch no longer judged here has ended: its seat holds no stall.
         let gone: Vec<_> = (self.subscriptions.inner.operator_told.lock().await.seats.keys())
             .filter(|(ns, name)| ns == namespace && !convoys.contains_key(name))
@@ -1015,11 +1016,10 @@ impl ReconcilerWake {
             let tick = StallTick { waits: &waits, first, ..tick };
             match self.judge_readable(tick, convoy).await {
                 Ok(true) => {
-                    if schedule.replaced_told(convoy.name()) {
-                        self.tell_convoy_stall_again(tick, convoy).await;
+                    if schedule.unjudged.remove(convoy.name()).is_some() {
+                        self.replace_unjudged(tick, convoy).await;
                     }
                     schedule.waits(convoy.name(), waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
-                    self.judged_again(namespace, convoy.name(), now, schedule).await;
                 }
                 Ok(false) => {}
                 Err(error) => self.skip_unjudged(namespace, convoy, error, now, &pass, schedule).await,
@@ -1030,8 +1030,8 @@ impl ReconcilerWake {
         Ok(())
     }
 
-    /// Passes by `convoy`, which could not be judged for `error`, so the others are. Once it has failed for
-    /// as long, whoever dispatched it is told why, since no stall of it is told meanwhile.
+    /// Passes by `convoy`, which could not be judged for `error`, so the others are. Whoever dispatched it
+    /// is told why, once for each reason: no stall of it is told meanwhile.
     async fn skip_unjudged(
         &self,
         namespace: &str,
@@ -1041,56 +1041,47 @@ impl ReconcilerWake {
         pass: &Pass,
         schedule: &mut StallSchedule,
     ) {
-        tracing::warn!(namespace, convoy = %convoy.name(), %error, "the convoy could not be judged; it is passed by for a while");
-        let failing = schedule.failed(pass, convoy.name(), now);
-        if now - failing.since < RETRY_AFTER || failing.told.as_ref() == Some(&error) {
+        let name = convoy.name();
+        tracing::warn!(namespace, convoy = %name, %error, "the convoy could not be judged; it is passed by for a while");
+        schedule.failed(pass, name, now);
+        if schedule.unjudged.get(name) == Some(&error) {
             return;
         }
-        let fact = Fact::Stalled { convoy: convoy.name().to_owned(), role: None, person: None };
+        let fact = Fact::Stalled { convoy: name.to_owned(), role: None, person: None };
         let reason = format!("Whether this convoy is stalled cannot be judged, so nobody is told if it is: {error}");
-        match self.subscriptions.inner.reads.attentions.raise(namespace, &Attention::new(fact, reason, failing.since)).await {
-            Ok(()) => {
-                failing.told = Some(error);
-                // It replaces what they were told of a stall of the whole convoy, if they were: they are
-                // told that again once the convoy is judged.
-                let key = (namespace.to_owned(), convoy.name().to_owned());
-                if let Some(roles) = self.subscriptions.inner.operator_told.lock().await.seats.get_mut(&key) {
-                    failing.replaced |= roles.remove(&None);
-                }
-            }
-            Err(untold) => tracing::warn!(namespace, convoy = %convoy.name(), error = %untold, "nobody could be told"),
+        if let Err(untold) = self.subscriptions.inner.reads.attentions.raise(namespace, &Attention::new(fact, reason, now)).await {
+            tracing::warn!(namespace, convoy = %name, error = %untold, "nobody could be told");
+            return;
+        }
+        schedule.unjudged.insert(name.to_owned(), error);
+        // It replaced what they were told of a stall of the whole convoy, if they were.
+        let key = (namespace.to_owned(), name.to_owned());
+        if let Some(roles) = self.subscriptions.inner.operator_told.lock().await.seats.get_mut(&key) {
+            roles.remove(&None);
         }
     }
 
-    /// Tells a person again of the stall of the whole of `convoy` that one holds: that the convoy could
-    /// not be judged, told under the same subject, replaced it.
-    async fn tell_convoy_stall_again(&self, tick: StallTick<'_>, convoy: &ConvoyRead) {
+    /// Replaces what a person was told of `convoy` not being judged, now that it was: by the stall of the
+    /// whole convoy, told under the same subject, if one is with them, and by nothing otherwise.
+    async fn replace_unjudged(&self, tick: StallTick<'_>, convoy: &ConvoyRead) {
+        self.told_of_convoy(tick.namespace, convoy.name()).await;
         let stalls = self.subscriptions.held_stalls(convoy);
-        let Some(held) = stalls.about(None).filter(|held| at_operator(held)) else { return };
-        let person = match tick.inputs.routes(tick.namespace).await {
+        let Some(held) = stalls.about(None).filter(|held| at_operator(held)) else {
+            return self.settle_operator_attention(tick, convoy.name(), Some(convoy)).await;
+        };
+        let policy = match tick.inputs.routes(tick.namespace).await {
             Ok(routes) => super::supervision::supervision_policy(routes, convoy, &tick.inputs.projects.items, None),
             Err(error) => Err(error),
         };
         // Where the ladder does not read, whoever dispatched the convoy is told.
-        let policy = person.unwrap_or_default();
+        let policy = policy.unwrap_or_default();
         self.tell_operator(tick, convoy, held, policy.iter().rev().find_map(named_person)).await;
     }
 
-    /// Withdraws what a person was told of convoy `name` failing to be judged, now that it was, or
-    /// that it is gone.
-    async fn judged_again(&self, namespace: &str, name: &str, now: DateTime<Utc>, schedule: &mut StallSchedule) {
-        let Some(failing) = schedule.judged(name).filter(|failing| failing.told.is_some()) else { return };
-        // A stall of the whole convoy told since is told under the same subject, and replaced it.
-        let told = self.subscriptions.inner.operator_told.lock().await;
-        if told.seats.get(&(namespace.to_owned(), name.to_owned())).is_some_and(|roles| roles.contains(&None)) {
-            return;
-        }
-        drop(told);
-        if let Err(error) = self.subscriptions.inner.reads.attentions.clear(namespace, Sender::StallJudge, &told_subject(name, None)).await
-        {
-            tracing::warn!(convoy = %name, %error, "what a person was told of a convoy not judged could not be withdrawn");
-            schedule.still_failing(name, failing, now);
-        }
+    /// A person holds something told under convoy `name`, which is withdrawn once no stall of it is theirs.
+    async fn told_of_convoy(&self, namespace: &str, name: &str) {
+        let key = (namespace.to_owned(), name.to_owned());
+        self.subscriptions.inner.operator_told.lock().await.seats.entry(key).or_default().insert(None);
     }
 
     /// Judges `convoy`, unless a record of its crew's does not read; whether it did.
@@ -1183,7 +1174,6 @@ impl ReconcilerWake {
         convoys: &HashMap<String, Arc<ConvoyRead>>,
         pass: &Pass,
         rows: &[LeafSubscriptionRow],
-        now: DateTime<Utc>,
         schedule: &mut StallSchedule,
     ) -> Result<StallInputs, String> {
         let cell = self.views(namespace).await?;
@@ -1229,10 +1219,10 @@ impl ReconcilerWake {
                 &projects,
             )
             .await;
-            // Whoever was told is not told again; the rest are tried again after a while.
+            // Whoever was told is not told again; the rest are told by the next pass.
             if let Err(error) = notified {
-                tracing::warn!(namespace, %error, "charter notifications are tried again after a while");
-                schedule.charter_failed(&pass.charter, now);
+                tracing::warn!(namespace, %error, "some crews were not told of their charter; the next pass tells them");
+                schedule.charter_untold(&pass.charter);
             }
         }
         let routes = tokio::sync::OnceCell::new();
