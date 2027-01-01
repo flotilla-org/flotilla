@@ -22,7 +22,7 @@ use flotilla_resources::{
     MANAGED_BY_LABEL,
 };
 use flotilla_schema::{Kind, KindCode};
-use flotilla_store::kind_ports::KindKeyed;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use tracing::warn;
 
 use super::discovery::{LocalProvisioningProfile, DEFAULT_DOCKER_IMAGE};
@@ -302,6 +302,21 @@ async fn unseed_kind(kinds: &dyn KindKeyed<FulfilmentKind>, namespace: &str, nam
         },
         Err(ResourceError::NotFound { .. }) => Ok(()),
         Err(error) => Err(format!("inspect fulfilment kind {name}: {error}")),
+    }
+}
+
+/// Removes this home's kind `name` where seeding manages it. One that anything else declared, or that
+/// says nothing of who did, is left as it is.
+pub(super) async fn unseed_own_kind(kinds: &dyn KindListed<FulfilmentKind>, namespace: &str, name: &str) -> Result<(), String> {
+    let held = kinds.local(namespace).await.map_err(|error| format!("inspect fulfilment kind {name}: {error}"))?;
+    let Some(kind) = held.into_iter().find(|kind| kind.metadata.name == name) else { return Ok(()) };
+    if kind.metadata.labels.get(MANAGED_BY_LABEL).is_none_or(|manager| manager != SEEDING_MANAGER) {
+        warn!(kind = %name, "leaving a fulfilment kind this daemon did not seed");
+        return Ok(());
+    }
+    match kinds.delete(namespace, name).await {
+        Ok(_) | Err(ResourceError::NotFound { .. }) => Ok(()),
+        Err(error) => Err(format!("remove fulfilment kind {name}: {error}")),
     }
 }
 

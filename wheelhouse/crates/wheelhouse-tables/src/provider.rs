@@ -29,7 +29,7 @@ use crate::acts::{applicable, Act};
 use crate::feed::ServerVerbs;
 use crate::linked::{offers, Offer};
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
-use crate::row_menu::Asked;
+use crate::row_menu::{Asked, READING};
 use crate::runs::{Answer, Runs, Ticket};
 use crate::states::{Convoy, CrewRead, StateRead, States, LAUNCHES};
 use crate::subjects::{Crew, Subject, Subjects, TableId, NAMESPACE, SOURCE};
@@ -488,9 +488,8 @@ impl Provider {
         }
     }
 
-    /// The verbs have come, or the server offers none.
     fn verbs_read(&self) -> bool {
-        self.verbs.as_ref().is_some_and(|verbs| verbs.refused || verbs.verbs.catalogue(|_| ()).is_some())
+        self.verbs.as_ref().is_some_and(ServerVerbs::read)
     }
 
     /// Why [`Provider::acts`] can't say yet what there is to do, where it can't.
@@ -498,7 +497,7 @@ impl Provider {
         if self.verbs_read() {
             return None;
         }
-        Some(self.unreached().unwrap_or_else(|| "Reading what can be done…".to_owned()))
+        Some(self.unreached().unwrap_or_else(|| READING.to_owned()))
     }
 
     fn unreached(&self) -> Option<String> {

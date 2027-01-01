@@ -7,7 +7,7 @@ use std::{
 
 use cleat_protocol::{
     message::{ClientMessage, DaemonMessage},
-    packet::{ChannelRole, DirectorySnapshot, RoleState},
+    packet::{ChannelRole, DirectorySnapshot, RoleState, SizeVote, DEFAULT_VIEW},
     provider::{TerminalInputEvent, TerminalKeyAction, TerminalModifiers, TerminalMouseEventKind},
 };
 
@@ -29,6 +29,20 @@ impl Host for Notes {
     fn close(&self) {}
 }
 
+fn controlling() -> RoleState {
+    RoleState {
+        clipboard_writes: false,
+        role: ChannelRole::Controller,
+        controller: None,
+        denial_reason: None,
+        participants: Vec::new(),
+        exclusive: None,
+        fixed_size: None,
+        size_vote: Default::default(),
+        limited: false,
+    }
+}
+
 struct Fixture {
     host: Arc<Notes>,
     provider: *mut CleatProvider,
@@ -46,19 +60,15 @@ impl Fixture {
         let desc = CleatAttachDesc { id: b"noted".as_ptr(), id_len: 5, cols: 8, rows: 3, ..Default::default() };
         let session = unsafe { cleat_session_attach(provider, &desc) };
         assert!(!session.is_null());
-        let state = RoleState {
-            clipboard_writes: false,
-            role: ChannelRole::Controller,
-            controller: None,
-            denial_reason: None,
-            participants: Vec::new(),
-            exclusive: None,
-            fixed_size: None,
-        };
-        let channel = unsafe { &*session }.attached().channel();
-        connection.deliver([DaemonMessage::Role { channel, view: cleat_protocol::packet::DEFAULT_VIEW, state }]);
-        host.0.lock().unwrap().clear();
-        Self { host, provider, session }
+        let fixture = Self { host, provider, session };
+        fixture.grant(controlling());
+        fixture.host.0.lock().unwrap().clear();
+        fixture
+    }
+
+    fn grant(&self, state: RoleState) {
+        let channel = unsafe { &*self.session }.attached().channel();
+        unsafe { &*self.provider }.connection().deliver([DaemonMessage::Role { channel, view: DEFAULT_VIEW, state }]);
     }
 
     fn send(&self, event: &CleatInputEvent) -> CleatInputResult {
@@ -197,4 +207,24 @@ fn a_host_that_ends_leaves_its_sessions_disconnected() {
         assert!(!cleat_session_write_bytes(fixture.session, b"x".as_ptr(), 1));
     }
     assert!(fixture.host.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_typist_drives_without_a_say_in_the_size() {
+    let fixture = Fixture::controlling();
+    unsafe {
+        assert_eq!(cleat_session_size_vote(fixture.session), CLEAT_SIZE_VOTE_COUNTED);
+        assert!(cleat_session_set_role(fixture.session, CLEAT_ROLE_TYPIST, false));
+        assert!(!cleat_session_set_role(fixture.session, CLEAT_ROLE_UNKNOWN, false));
+    }
+    let asked = std::mem::take(&mut *fixture.host.0.lock().unwrap());
+    assert!(matches!(&asked[..], [ClientMessage::Role { request, .. }] if request.role == ChannelRole::Controller && !request.size_vote));
+
+    for (size_vote, limited, code) in [(SizeVote::None, true, CLEAT_SIZE_VOTE_NONE), (SizeVote::Lapsed, false, CLEAT_SIZE_VOTE_LAPSED)] {
+        fixture.grant(RoleState { size_vote, limited, ..controlling() });
+        unsafe {
+            assert_eq!(cleat_session_role(fixture.session), CLEAT_ROLE_CONTROLLER);
+            assert_eq!((cleat_session_size_vote(fixture.session), cleat_session_limited(fixture.session)), (code, limited));
+        }
+    }
 }

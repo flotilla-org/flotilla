@@ -123,7 +123,8 @@ impl App {
         let desc = CleatViewDesc { cols, rows, cell_width_px: 8.0, cell_height_px: 16.0, role };
         let view = unsafe { cleat_session_open_view(self.session, &desc) };
         assert!(!view.is_null());
-        self.until("the view's role", || unsafe { cleat_view_role(view) } == role);
+        let granted = if role == CLEAT_ROLE_TYPIST { CLEAT_ROLE_CONTROLLER } else { role };
+        self.until("the view's role", || unsafe { cleat_view_role(view) } == granted);
         Shown { surface: Surface::View(view), rows: Vec::new(), kind: 0, frames: 0 }
     }
 
@@ -436,6 +437,7 @@ fn a_move_takes_every_view_along(host: Host) {
     let mut main = app.main_view();
     let mut second = app.view(70, 20, CLEAT_ROLE_CONTROLLER);
     let mut watcher = app.view(80, 24, CLEAT_ROLE_WATCHER);
+    let mut typist = app.view(30, 10, CLEAT_ROLE_TYPIST);
     app.sees(&mut second, "the history", |second| second.has("line-59"));
     second.scroll(-20);
     app.sees(&mut second, "history in one view", Shown::browsing);
@@ -469,7 +471,9 @@ fn a_move_takes_every_view_along(host: Host) {
             app.sees(shown, &line, |shown| shown.has(&line));
         }
         assert!(!watcher.write("no"));
-        // Both controlling views still have a say in the size.
+        assert!(typist.write("typed\n"));
+        app.sees(&mut typist, "what it typed", |typist| typist.has("typed"));
+        // Both controlling views still have a say in the size, and the typist none.
         assert_eq!(main.rows.len(), 20);
     }
 }

@@ -8,20 +8,21 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_address::Address;
-use flotilla_protocol::{table::Row, versions::CONVOY_ENSURE_GONE};
+use flotilla_protocol::{result_set::ReadinessState, table::Row, versions::CONVOY_ENSURE_GONE};
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead, ConvoyReads},
     convoy_records::UnreadableLaunch,
     lifecycle_reads::LifecycleReads,
     standing::next_start,
-    CrewSource, CrewWorkPhase, Project, Resource, WorkPhase,
+    ConvoyPhase, CrewSource, CrewWorkPhase, Project, Resource, WorkPhase,
 };
-use flotilla_schema::{shape::Was, ColumnType, Described, TableSet};
+use flotilla_schema::{shape::Was, ColumnType, Describe, Described, TableSet};
 use flotilla_store::{ConvoyIdentity, ConvoyName, CONVOYS};
 use serde_json::json;
 use tokio::sync::watch;
 
 use super::{
+    convoy_standing::{change_requests, progress, Attention, Crews},
     crew_changes_count::CrewChangesCount,
     memory_tables::{layout, Column, MemoryTable},
 };
@@ -33,6 +34,8 @@ const ROLE: &str = "spec.role";
 const TITLE: &str = "spec.title";
 const PHASE: &str = "status.phase";
 const MESSAGE: &str = "status.message";
+const READINESS: &str = "readiness";
+const ATTENTION: &str = "attention";
 
 const COLUMNS: &[Column] = &[
     (ADDRESS, ColumnType::Text, true, "Address"),
@@ -47,6 +50,12 @@ const COLUMNS: &[Column] = &[
     ("spec.issues", ColumnType::Cbor, false, "Issues"),
     (PHASE, ColumnType::Text, false, "Phase"),
     (MESSAGE, ColumnType::Text, false, "Message"),
+    (READINESS, ColumnType::Text, false, "Readiness"),
+    ("vessels.progress", ColumnType::Text, false, "Vessels"),
+    ("change_requests", ColumnType::Text, false, "Change requests"),
+    // Whether it needs a person, and why. Read with the row; nothing stores them.
+    (ATTENTION, ColumnType::Text, false, "Attention"),
+    ("attention.reason", ColumnType::Text, false, "Why"),
     ("status.disposition", ColumnType::Text, false, "Disposition"),
     ("status.finished_at", ColumnType::Timestamp, false, "Finished"),
     ("home", ColumnType::Text, true, "Home"),
@@ -76,7 +85,17 @@ pub(super) struct ConvoyTable {
 
 impl MemoryTable for ConvoyTable {
     fn description(&self) -> TableSet {
-        let mut layout = layout(CONVOYS, NAME, COLUMNS, &[ADDRESS]);
+        let mut layout = layout(
+            CONVOYS,
+            NAME,
+            COLUMNS,
+            &[ADDRESS],
+            &[
+                (PHASE, <ConvoyPhase as Describe>::describe),
+                (READINESS, <ReadinessState as Describe>::describe),
+                (ATTENTION, <Attention as Describe>::describe),
+            ],
+        );
         layout.subject(flotilla_address::Kind::Convoy, ADDRESS);
         let mut set = layout.finish();
         set.kind = "Convoy".into();
@@ -85,6 +104,7 @@ impl MemoryTable for ConvoyTable {
             Described::Link { table: "convoy", fields: &[("home", "resource.home"), ("metadata.name", "resource.name")] },
             Described::Link { table: "workflow_template", fields: &[("spec.workflow_ref", "resource.name")] },
             Described::Role { column: PHASE, role: "state" },
+            Described::Role { column: "home", role: "identity" },
             Described::Role { column: TITLE, role: "caption" },
             Described::Role { column: ROLE, role: "caption" },
             Described::Role { column: MESSAGE, role: "badge" },
@@ -107,14 +127,18 @@ impl MemoryTable for ConvoyTable {
         let mut unread: Vec<_> = unreadable.iter().filter(|launch| !read.contains(launch.name.as_str())).collect();
         unread.sort_by_key(|launch| (&launch.name, launch.home != here, &launch.home));
         unread.dedup_by_key(|launch| &launch.name);
-        let rows = convoys.iter().map(|convoy| self.row(convoy)).chain(unread.into_iter().map(|launch| self.unreadable_row(launch)));
+        let crews = Crews::listed(reads, &convoys)?;
+        let rows =
+            convoys.iter().map(|convoy| self.row(convoy, &crews)).chain(unread.into_iter().map(|launch| self.unreadable_row(launch)));
         Ok((rows.collect(), counted))
     }
 
     /// The convoy an address answers with, as every command finds it: a retired one's too, which
     /// no listing holds.
     fn subject(&self, address: &Address) -> Result<Option<Row>, String> {
-        Ok(ConvoyName::of(address).lookup(self.reads.as_ref())?.map(|convoy| self.row(&convoy)))
+        let reads = self.reads.as_ref();
+        let Some(convoy) = ConvoyName::of(address).lookup(reads)? else { return Ok(None) };
+        Ok(Some(self.row(&convoy, &Crews::of(reads, &convoy)?)))
     }
 
     fn changes(&self) -> watch::Receiver<u64> {
@@ -127,7 +151,7 @@ impl ConvoyTable {
         Self { namespace, reads, changes }
     }
 
-    fn row(&self, convoy: &ConvoyRead) -> Row {
+    fn row(&self, convoy: &ConvoyRead, crews: &Crews) -> Row {
         let launch = &convoy.launch;
         let identity =
             ConvoyIdentity { record: &launch.name, role: Some(convoy.role()), project: Some(&launch.project), terminal: convoy.is_over() };
@@ -148,6 +172,7 @@ impl ConvoyTable {
         let stalled = convoy.stalls().any(|stall| stall.seat().is_some())
             || (!convoy.is_over() && convoy.crew.values().flat_map(BTreeMap::values).any(|seat| seat.phase == CrewWorkPhase::Stalled));
         let host = launch.placement().map(|decision| &decision.target_host.display_name);
+        let attention = crews.attention(self.reads.as_ref(), convoy);
         let mut row = self.launched(&identity, &launch.home, launch.launch, launch.admitted_at, launch.workflow_ref.as_deref());
         row.extend([
             (ROLE.into(), json!(convoy.role())),
@@ -156,6 +181,11 @@ impl ConvoyTable {
             ("spec.issues".into(), json!(issues)),
             (PHASE.into(), json!(convoy.phase)),
             (MESSAGE.into(), json!(convoy.message())),
+            (READINESS.into(), json!(crews.readiness(self.reads.as_ref(), convoy))),
+            ("vessels.progress".into(), json!(progress(convoy))),
+            ("change_requests".into(), json!(change_requests(convoy))),
+            (ATTENTION.into(), json!(attention.is_some().then_some(Attention::NeedsYou))),
+            ("attention.reason".into(), json!(attention)),
             ("status.disposition".into(), json!(convoy.disposition())),
             ("status.finished_at".into(), json!(convoy.finished_at())),
             ("host".into(), json!(host)),

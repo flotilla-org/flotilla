@@ -1062,9 +1062,7 @@ impl SessionService {
                 program_status,
                 selectors: selectors.to_vec(),
                 screen_activity_stable_ms,
-                virtual_placements: false,
-                views: false,
-                observations: false,
+                ..Default::default()
             },
             &output_context,
         )

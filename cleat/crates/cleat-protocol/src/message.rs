@@ -13,11 +13,12 @@
 
 use crate::{
     clipboard::ClipboardEvent,
+    history::{HistoryRequest, HistoryRows},
     image_delivery,
     packet::{
         ActivityEvent, ActivitySnapshot, ChannelExit, ClipboardLoss, CloseChannel, ControlError, DirectoryDelta, DirectorySnapshot,
         ImageChunk, ImageFile, ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel, OpenView, RenderPacket, Resize, RoleRequest,
-        RoleState,
+        RoleState, CHANNEL_CONTROL,
     },
     provider::{TerminalInputEvent, ViewState, ViewportCommand},
 };
@@ -82,11 +83,45 @@ pub enum DaemonMessage {
         channel: u32,
         loss: ClipboardLoss,
     },
+    /// The answer to [`ClientMessage::History`].
+    History {
+        channel: u32,
+        rows: HistoryRows,
+    },
+    /// The attachment is open, at the session's host of this number.
+    Opened {
+        channel: u32,
+        epoch: u64,
+    },
     /// Only to a client that asked for observations.
     Observation(ObservationEvent),
     /// What a daemon without observations says instead, to a client that asked for these.
     ActivitySnapshot(ActivitySnapshot),
     Activity(ActivityEvent),
+}
+
+impl DaemonMessage {
+    /// The channel that it is about, if any.
+    pub fn channel(&self) -> Option<u32> {
+        match self {
+            Self::Exited(exit) => Some(exit.channel),
+            Self::ChannelError(error) => Some(error.channel).filter(|channel| *channel != CHANNEL_CONTROL),
+            Self::Moved { channel }
+            | Self::ImageFile { channel, .. }
+            | Self::Image { channel, .. }
+            | Self::SharedImage { channel, .. }
+            | Self::Render { channel, .. }
+            | Self::ViewRender { channel, .. }
+            | Self::ViewState { channel, .. }
+            | Self::Role { channel, .. }
+            | Self::ViewRefused { channel, .. }
+            | Self::Clipboard { channel, .. }
+            | Self::ClipboardLoss { channel, .. }
+            | Self::History { channel, .. }
+            | Self::Opened { channel, .. } => Some(*channel),
+            Self::Directory(_) | Self::DirectoryChanged(_) | Self::Observation(_) | Self::ActivitySnapshot(_) | Self::Activity(_) => None,
+        }
+    }
 }
 
 /// From a client to the daemon.
@@ -143,6 +178,20 @@ pub enum ClientMessage {
         channel: u32,
         result: ImageFileResult,
     },
+    /// Rows of the history that a frame told of ([`crate::packet::RenderPacket::history`]).
+    History {
+        channel: u32,
+        request: HistoryRequest,
+    },
+    /// Show a view at a position in that history, in frames from the daemon.
+    ViewportAt {
+        channel: u32,
+        view: u32,
+        history: u64,
+        row: u64,
+    },
+    /// The client is still there. Anything it sends says so too.
+    Alive,
 }
 
 impl ClientMessage {
@@ -160,7 +209,18 @@ impl ClientMessage {
             | Self::SizePolicy { channel, .. }
             | Self::Ack { channel, .. }
             | Self::ViewAck { channel, .. }
-            | Self::ImageFile { channel, .. } => *channel,
+            | Self::ImageFile { channel, .. }
+            | Self::History { channel, .. }
+            | Self::ViewportAt { channel, .. } => *channel,
+            Self::Alive => CHANNEL_CONTROL,
         }
     }
+}
+
+/// An image message that cannot be read. The daemon counts the image as
+/// delivered, so its channel cannot go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidImage {
+    pub channel: u32,
+    pub reason: String,
 }

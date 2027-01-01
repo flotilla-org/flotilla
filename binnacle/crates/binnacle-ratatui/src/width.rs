@@ -6,7 +6,7 @@ use ratatui::style::Style;
 use unicode_segmentation::UnicodeSegmentation;
 
 use binnacle_cli::width::grapheme_width;
-pub(crate) use binnacle_cli::width::{fit, pad, tail, width};
+pub(crate) use binnacle_cli::width::{fit, fit_middle, pad, tail, width};
 
 /// Writes `text` on buffer row `y` from column `x`, one grapheme a step of
 /// its width, into the columns `min..max` only, and returns the column after

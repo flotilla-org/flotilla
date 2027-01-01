@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use binnacle_core::{Axis, Grid, Key, Position, Totals, ViewSpec};
 use binnacle_described::DescribedSource;
+use binnacle_format::palette::Level;
 use binnacle_format::{Role, Value};
 use binnacle_group::Window;
 
@@ -49,6 +50,10 @@ impl CliTable for DescribedSource {
 
     fn role(&self, col: Key) -> Role {
         self.column(col).map(|c| c.role()).unwrap_or_default()
+    }
+
+    fn level(&self, row: Key, col: Key) -> Option<Level> {
+        DescribedSource::level(self, row, col)
     }
 
     fn type_name(&self, col: Key) -> String {

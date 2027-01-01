@@ -1,7 +1,7 @@
 //! Checkout: one writing role's branch, checked out in one environment (ADR 0064 Checkouts).
 
 use flotilla_engine_store::archive::Companion;
-use flotilla_schema::{Described, IndexQuery, Ref, Stored, Text, Timestamp};
+use flotilla_schema::{Described, IndexQuery, Part, Ref, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     Resource,
@@ -17,6 +17,12 @@ impl LifecycleKind for CheckoutKind {
     const DESCRIBED: &'static [Described] = &[
         Described::Titled { title: "Checkouts", holds: "Each checked-out branch, where it is and what it is held for." },
         Described::Link { table: "repository", fields: &[("repository", "resource.name")] },
+        Described::Role { column: "path", role: "path" },
+        Described::Heading { column: "state_since", title: "Since" },
+        Described::Computed { column: "convoy", parts: &[Part::Field { field: "holder", after: "convoy:", until: None }] },
+        Described::Joined { table: "convoy", on: Some("convoy"), columns: &[("convoy_name", "role")] },
+        Described::Role { column: "convoy", role: "identity" },
+        Described::Heading { column: "convoy_name", title: "Convoy" },
     ];
     type Request = CheckoutRequest;
     fn launch(request: &CheckoutRequest) -> Option<(&str, u64)> {

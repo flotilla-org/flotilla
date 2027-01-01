@@ -154,6 +154,7 @@ pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
         match name {
             "metadata.labels" => layout.property("additionalProperties", label_values.clone()),
             "status.phase" => layout.role("state"),
+            "metadata.resourceVersion" => layout.role("identity"),
             "status.conditions" => {
                 layout.property("type", json!("array"));
                 layout.property("items", condition_items.clone());
@@ -1118,6 +1119,8 @@ impl TableSource {
                     for key in &mut owner {
                         key.add_role("key");
                     }
+                    owner[0].add_role("identity");
+                    owner[1].properties.insert("title".into(), json!("Name"));
                     owner.extend(table.key);
                     table.key = owner;
                     if name == &set.tables[0].name && name != decided::UNREADABLE {

@@ -73,8 +73,10 @@ states! {
         /// In use.
         Open = "op",
         /// Ended by an explicit act: a rebind, or the requester's teardown.
+        #[store(level = "neutral")]
         Closed { reason: Text, delivered_until: Option<Timestamp> } = "cl",
         /// Ended because no grant authorises the credential any more.
+        #[store(level = "warn")]
         Revoked { reason: Text, delivered_until: Option<Timestamp> } = "rv",
     }
 }

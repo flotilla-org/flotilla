@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "number", "direction": "descending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "resource.name",
+        "service",
+        "assignees",
+        "labels",
+        "failing_since",
+        "made_by",
+        "address"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "number",
+        "title",
+        "state"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "number",
+      "title",
+      "state",
+      "scope",
+      "updated_at"
+    ]
+  }
+}

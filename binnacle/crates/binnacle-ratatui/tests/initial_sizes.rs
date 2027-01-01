@@ -185,6 +185,31 @@ fn an_axis_that_overflows_fills_nothing() {
 }
 
 #[test]
+fn a_fit_up_to_a_limit_takes_the_room_the_others_leave_and_gives_it_back() {
+    let sizes = columns(|c| match c {
+        1 => InitialSize::FitUpTo(8.0),
+        _ => InitialSize::Cells(6.0),
+    });
+    let mut host = Host::new(3, 3, 24, sizes);
+    host.frame();
+    assert_eq!(
+        host.width(1),
+        Some(10.0),
+        "past its limit, in the room left"
+    );
+    host.area.width = 60;
+    host.frame();
+    assert_eq!(host.width(1), Some(12.0), "Grace Hopper, whole");
+    host.area.width = 18;
+    host.frame();
+    assert_eq!(host.width(1), Some(8.0), "its limit, with no room left");
+    host.grid.set_size(Axis::Cols, Key(1), 5.0);
+    host.area.width = 60;
+    host.frame();
+    assert_eq!(host.width(1), Some(5.0), "the user's");
+}
+
+#[test]
 fn a_size_the_user_sets_wins_over_every_kind() {
     let sizes = columns(|c| match c {
         0 => InitialSize::Cells(10.0),

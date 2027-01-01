@@ -1320,7 +1320,8 @@ impl Grid {
         self.pending_damage.selection |= changed;
     }
 
-    pub(crate) fn action_mark(&self, row: Key) -> Option<&ActionMark> {
+    /// What `row`'s last action left on it, without the cost of a Snapshot.
+    pub fn action_mark(&self, row: Key) -> Option<&ActionMark> {
         self.actions.marks.get(&row)
     }
 

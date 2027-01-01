@@ -41,6 +41,7 @@ mod described;
 use std::ops::Range;
 
 use binnacle_core::{Axis, ChangeNotice, Grid, Key, Position, Totals, ViewSpec};
+use binnacle_format::palette::Level;
 use binnacle_format::{Role, Value};
 use binnacle_group::Window;
 use binnacle_layout::{IdMap, JsonId};
@@ -88,6 +89,12 @@ pub trait CliTable: PumpSource + IdMap<JsonId, JsonId> {
 
     /// The role column `col`'s values draw with.
     fn role(&self, col: Key) -> Role;
+
+    /// The level the description gives row `row`'s value in column `col`: how
+    /// good or bad a state is. `None`, the default, when it gives none.
+    fn level(&self, _row: Key, _col: Key) -> Option<Level> {
+        None
+    }
 
     /// Column `col`'s type, as an error names it: `string`, say.
     fn type_name(&self, col: Key) -> String;

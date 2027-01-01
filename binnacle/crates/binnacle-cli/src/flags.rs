@@ -33,7 +33,7 @@ fn error<T>(message: impl Into<String>) -> Result<T, FlagError> {
 
 /// The CLI's flags, as parsed: `--columns a,b`, `--sort [-]field`
 /// (repeated or comma-separated), `--where <cond>` (repeated),
-/// `--view <name>`, `--wide`, and the host's `--format <format>` and
+/// `--view <name>`, `--theme <name>`, `--wide`, and the host's `--format <format>` and
 /// `--interactive` or `--no-interactive`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Flags {
@@ -45,6 +45,8 @@ pub struct Flags {
     pub wide: bool,
     pub format: Option<Format>,
     pub interactive: Interactive,
+    /// The name of the theme the inline table draws in.
+    pub theme: Option<String>,
 }
 
 impl Flags {
@@ -97,6 +99,7 @@ impl Flags {
                     flags.wheres.push(clause);
                 }
                 "--view" => flags.view = Some(value("--view")?),
+                "--theme" => flags.theme = Some(value("--theme")?),
                 "--wide" | "--interactive" | "--no-interactive" if inline.is_some() => {
                     return error(format!("{name} takes no value"));
                 }
@@ -421,6 +424,10 @@ pub struct FlagArgs {
     /// Print the table even in a terminal.
     #[arg(long)]
     pub no_interactive: bool,
+    /// The theme the inline table draws in: catppuccin-mocha (the default),
+    /// classic or mono (the default under NO_COLOR).
+    #[arg(long)]
+    pub theme: Option<String>,
 }
 
 #[cfg(feature = "clap")]
@@ -441,6 +448,7 @@ impl FlagArgs {
         }
         flags.view = self.view.clone();
         flags.wide = self.wide;
+        flags.theme = self.theme.clone();
         if let Some(format) = &self.format {
             flags.format = Some(format.parse().map_err(FlagError)?);
         }

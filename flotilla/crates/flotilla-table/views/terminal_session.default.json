@@ -1,0 +1,63 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "state_since", "direction": "descending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "resource.name",
+        "launch",
+        "environment",
+        "holder",
+        "pool",
+        "source",
+        "source_command",
+        "source_capability",
+        "source_brief",
+        "agent_session",
+        "last_failure_at",
+        "last_failure_cause_category",
+        "last_failure_cause_detail",
+        "last_failure_retryable",
+        "identity",
+        "cause_category",
+        "cause_detail",
+        "made_by",
+        "runtime_root",
+        "launch_daemon",
+        "daemon",
+        "scope",
+        "name",
+        "label",
+        "openable",
+        "unreachable"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "convoy_name",
+        "role",
+        "state"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "convoy_name",
+      "role",
+      "state",
+      "source_adapter",
+      "source_model",
+      "state_since",
+      "cwd",
+      "failures",
+      "ending",
+      "ending_reason"
+    ]
+  }
+}

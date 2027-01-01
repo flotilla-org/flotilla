@@ -45,6 +45,21 @@ pub fn fit(text: &str, width: u32) -> Cow<'_, str> {
     Cow::Owned(cut)
 }
 
+/// `text` cut to `width` columns by leaving out its middle, a `…` in its
+/// place, never inside a grapheme: a path keeps where it starts and what it
+/// names.
+pub fn fit_middle(text: &str, width: u32) -> Cow<'_, str> {
+    if self::width(text) <= width {
+        return Cow::Borrowed(text);
+    }
+    if width < 3 {
+        return fit(text, width);
+    }
+    let end = tail(text, (width - 1) * 2 / 3);
+    let start = fit(text, width - self::width(end));
+    Cow::Owned(format!("{start}{end}"))
+}
+
 /// `text` padded on the right with spaces to `width` columns.
 pub fn pad(text: &str, width: usize) -> String {
     let used = usize::try_from(self::width(text)).unwrap_or(usize::MAX);
@@ -116,6 +131,20 @@ mod tests {
         assert_eq!(fit("e\u{301}e\u{301}e\u{301}", 2), "e\u{301}…");
         assert_eq!(fit("👩‍💻👩‍💻", 3), "👩‍💻…");
         assert_eq!(fit("👩‍💻👩‍💻", 2), "…");
+    }
+
+    #[test]
+    fn fit_middle_keeps_both_ends() {
+        assert_eq!(
+            fit_middle("~/work/flotilla/checkout", 16),
+            "~/wor…a/checkout"
+        );
+        assert_eq!(fit_middle("~/work", 6), "~/work");
+        for text in SAMPLES {
+            for w in 0..=width(text) {
+                assert!(width(&fit_middle(text, w)) <= w, "{text:?} at {w}");
+            }
+        }
     }
 
     #[test]

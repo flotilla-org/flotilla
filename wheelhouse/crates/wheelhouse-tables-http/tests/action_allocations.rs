@@ -10,10 +10,12 @@ use std::time::Duration;
 
 use binnacle_core::{Action, Axis, Viewport};
 use binnacle_described::Schema;
-use binnacle_testkit::fake_tables::{FakeTable, Step};
+use binnacle_testkit::fake_tables::{FakeTable, Running, Step};
 use rigging_alloc::allocations;
 use serde_json::json;
 use served::{convoy, convoys, crewed, hand, inbox_of, server, Host};
+use wheelhouse_core::Sidebar;
+use wheelhouse_tables::{Acting, Owner, RowMenu, Subject};
 use wheelhouse_tables_http::ServedLink;
 
 #[global_allocator]
@@ -100,6 +102,15 @@ fn a_table_narrowed_by_an_unchanged_variable_costs_an_idle_frame_nothing() {
     assert!(idle.iter().all(|&n| n == 0) && busy > 0, "{idle:?}, {busy}");
 }
 
+/// As [`Host::settled`], for a list, by its focused item.
+fn settle_item(host: &mut Host, fake: &Running) {
+    fake.push(Step::Upsert { table: "convoys".into(), row: convoy("a", "Running", "Settled") });
+    host.until("the settling change", |host| {
+        host.table.poll_selection(&mut host.grid);
+        host.table.selected().is_some_and(|item| item.text.contains("Settled"))
+    });
+}
+
 /// What a list's page, the buttons under its item and a summary of it read
 /// each frame.
 fn list_frame(host: &mut Host) {
@@ -123,11 +134,7 @@ fn an_idle_frame_of_a_list_and_what_can_be_done_with_its_item_allocates_nothing(
         host.table.poll_selection(&mut host.grid);
         !host.table.acts().acts.is_empty()
     });
-    fake.push(Step::Upsert { table: "convoys".into(), row: convoy("a", "Running", "Settled") });
-    host.until("the settling change", |host| {
-        host.table.poll_selection(&mut host.grid);
-        host.table.selected().is_some_and(|item| item.text.contains("Settled"))
-    });
+    settle_item(&mut host, &fake);
     for _ in 0..3 {
         list_frame(&mut host);
     }
@@ -145,6 +152,46 @@ fn an_idle_frame_of_a_list_and_what_can_be_done_with_its_item_allocates_nothing(
     eprintln!("a list: idle frames 0 allocations, one that took in a row {busy}");
     let after = (0..20).map(|_| allocations(|| list_frame(&mut host))).max();
     assert_eq!(after, Some(0), "a changed row costs one frame");
+}
+
+/// What a sidebar's section reads of the table it lists each frame, and what
+/// its window's row menus do, with the menu of one row open.
+fn section_frame(host: &mut Host, sidebar: &Sidebar, menu: &mut RowMenu) {
+    frame(host);
+    let (table, grid) = (&mut host.table, &mut host.grid);
+    table.lines(0..4);
+    for line in table.lines_read() {
+        table.line_acting(grid, line);
+    }
+    for at in 0..table.read_refusals(grid) {
+        assert!(table.refusal(grid, at).is_some());
+    }
+    assert_eq!(table.ended(grid, 1), None);
+    menu.read(sidebar, Owner::Table(Some(table)));
+}
+
+#[test]
+fn an_idle_frame_of_a_section_whose_row_was_refused_and_has_its_menu_open_allocates_nothing() {
+    let fake = server(convoys());
+    let mut host =
+        Host::open_link(&ServedLink::parse(&format!("{}/tables/convoys?namespace=flotilla&rows=list", fake.url().unwrap())).unwrap());
+    let sidebar = Sidebar::new(include_str!("../../../data/sidebar/daily-driver.kdl")).unwrap();
+    let address = "project:p/convoy:a";
+    host.until("its row's verbs", |host| !host.table.acts_on(address).is_empty());
+    let mut menu = RowMenu::open_in_table(Subject { kind: "convoy".into(), address: address.into() }, true);
+    menu.read(&sidebar, Owner::Table(Some(&host.table)));
+    assert_eq!(menu.acts()[0].label, "Land");
+    // No route answers it.
+    menu.run_in_table(&mut host.table, &mut host.grid, 1, 0, &[""; 0], vec![]).unwrap();
+    host.until("the refusal", |host| matches!(host.table.acting_on(&mut host.grid, address), Some(Acting::Failed(_))));
+    host.focus_first();
+    settle_item(&mut host, &fake);
+    for _ in 0..3 {
+        section_frame(&mut host, &sidebar, &mut menu);
+    }
+    let idle: Vec<u64> = (0..200).map(|_| allocations(|| section_frame(&mut host, &sidebar, &mut menu))).collect();
+    eprintln!("a section with a refusal and an open menu: idle frames {:?} allocations each", idle.iter().max());
+    assert!(idle.iter().all(|&n| n == 0), "an idle frame allocated: {idle:?}");
 }
 
 #[test]

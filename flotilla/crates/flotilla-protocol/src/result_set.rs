@@ -816,6 +816,7 @@ pub struct IssueRow {
     pub issue: Issue,
     /// The issue's page, under the forge root its source's Forge record declares; absent when no
     /// Forge is declared at the source.
+    #[shape(title = "Page")]
     pub web_url: Option<String>,
 }
 
@@ -827,26 +828,33 @@ pub struct CheckoutRow {
     #[shape(key)]
     pub resource: ResourceRef,
     /// Canonical Repository identity used for joins.
+    #[shape(role = "identity")]
     pub repo: RepositoryKey,
     /// Human-readable Repository presentation, never the opaque identity key.
+    #[shape(title = "Repository")]
     pub repo_label: String,
     /// Canonical cross-producer `vcs.repo` fact value. Kept separate from
     /// `repo_label`, which scoped projections may rewrite for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(role = "identity")]
     pub repo_fact: Option<RepoKey>,
+    #[shape(role = "path")]
     pub path: String,
+    #[shape(role = "caption")]
     pub branch: String,
     pub host: HostName,
     pub authority: LifecycleAuthority,
     /// Convoy this checkout serves, when it is part of convoy work rather
     /// than a standing checkout available for independent use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(title = "Convoy")]
     pub for_convoy: Option<String>,
     /// The checkout references a convoy record that no longer exists.
     #[builder(default)]
     #[serde(default)]
     pub needs_attention: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(title = "Why")]
     pub attention_reason: Option<String>,
 }
 
@@ -856,9 +864,12 @@ pub struct CheckoutRow {
 #[derive(flotilla_schema::Describe)]
 pub enum SessionPhase {
     #[default]
+    #[shape(level = "warn")]
     Starting,
     Running,
+    #[shape(level = "neutral")]
     Stopped,
+    #[shape(level = "critical")]
     Failed,
 }
 
@@ -887,16 +898,20 @@ pub struct IndependentRow {
     /// Row identity and merge key across hosts.
     #[shape(key)]
     pub resource: ResourceRef,
+    #[shape(role = "caption")]
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(title = "Repository")]
     pub repo: Option<RepoKey>,
     /// Canonical cross-producer `vcs.repo` fact value. Kept separate from
     /// `repo`, which is a presentation label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(role = "identity")]
     pub repo_fact: Option<RepoKey>,
     /// Canonical Repository membership fact used by the Aggregator to derive
     /// Project-scoped result sets. This is data on the row, not a query scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(role = "identity")]
     pub repository_key: Option<RepositoryKey>,
     /// Host whose daemon can act on this session.
     pub host: HostName,
@@ -910,7 +925,9 @@ pub struct IndependentRow {
     pub facet: Option<String>,
     /// The Cleat daemon a live session is reached through, when observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(role = "identity")]
     pub cleat_endpoint: Option<CleatEndpoint>,
+    #[shape(role = "state")]
     pub phase: SessionPhase,
 }
 
@@ -1015,14 +1032,20 @@ pub struct ProjectRepositoryMembership {
 #[derive(flotilla_schema::Describe)]
 pub enum ConvoyPhase {
     #[default]
+    #[shape(level = "neutral")]
     Pending,
     Active,
+    #[shape(level = "warn")]
     Interrupted,
     Landing,
+    #[shape(level = "ok")]
     Landed,
+    #[shape(level = "critical")]
     Failed,
+    #[shape(level = "neutral")]
     Abandoned,
     /// Ended, where how it ended is not held here.
+    #[shape(level = "neutral")]
     Ended,
 }
 
@@ -1057,15 +1080,24 @@ impl fmt::Display for ConvoyPhase {
 #[derive(flotilla_schema::Describe)]
 pub enum WorkPhase {
     #[default]
+    #[shape(level = "neutral")]
     Pending,
+    #[shape(level = "warn")]
     Ready,
+    #[shape(level = "warn")]
     Launching,
     Running,
+    #[shape(level = "warn")]
     Stalled,
+    #[shape(level = "warn")]
     Interrupted,
+    #[shape(level = "ok")]
     Complete,
+    #[shape(level = "critical")]
     Failed,
+    #[shape(level = "neutral")]
     Cancelled,
+    #[shape(level = "neutral")]
     Abandoned,
 }
 
@@ -1104,6 +1136,7 @@ pub enum SurfaceState {
     StalledHandled {
         rung: HandledRung,
     },
+    #[shape(level = "warn")]
     NeedsYou,
 }
 
@@ -1276,11 +1309,16 @@ pub struct ConvoyChangeRequest {
 #[serde(rename_all = "snake_case")]
 #[derive(flotilla_schema::Describe)]
 pub enum ReadinessState {
+    #[shape(level = "ok")]
     Ready,
     #[default]
+    #[shape(level = "neutral")]
     Unknown,
+    #[shape(level = "warn")]
     Provisioning,
+    #[shape(level = "warn")]
     Blocked,
+    #[shape(level = "critical")]
     Failed,
 }
 

@@ -3042,6 +3042,13 @@ impl Sidebar {
         }
     }
 
+    /// A run on what `entity` names was refused with `why`, and no row is left
+    /// to say so: said as an error of its own.
+    pub fn tell_refusal(&mut self, entity: EntityRef, why: String) {
+        self.fail(entity, why);
+        self.invalidate();
+    }
+
     /// A verb of its owner's is about to run on `entity`: its row says so
     /// until the request returned is [completed](Self::complete), and then why
     /// it was refused, if it was. `drafts` are what was typed for it, dropped

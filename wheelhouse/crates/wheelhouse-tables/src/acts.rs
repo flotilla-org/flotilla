@@ -190,8 +190,8 @@ impl Act {
     }
 }
 
-pub(crate) fn acting(grid: &mut Grid, row: Key) -> Acting<'_> {
-    match grid.snapshot().action_mark(row) {
+pub(crate) fn acting(grid: &Grid, row: Key) -> Acting<'_> {
+    match grid.action_mark(row) {
         Some(ActionMark::Pending { .. }) => Acting::Pending,
         Some(ActionMark::Failed { reason }) => Acting::Failed(reason),
         _ => Acting::Idle,

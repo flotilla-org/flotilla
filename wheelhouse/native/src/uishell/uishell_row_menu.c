@@ -19,6 +19,13 @@ uishell_row_menu_provider(UIShell_RowMenu *m)
   return s ? s->tables : 0;
 }
 
+// What reads the table it is a row of; 0 for a row that is no table's.
+internal WheelhouseTable *
+uishell_row_menu_table(UIShell_RowMenu *m)
+{
+  return m->table.size ? uishell_section_table(m->table) : 0;
+}
+
 internal void
 uishell_row_menu_close(UIShell_RowMenu *m)
 {
@@ -37,7 +44,12 @@ uishell_row_menu_open(RD_WindowState *ws, UIShell_SidebarNode node, B32 has_leve
   m->key = uishell_sidebar_text(push_str8_copy(m->arena, uishell_sidebar_string(node.key)));
   m->label = push_str8_copy(m->arena, uishell_sidebar_string(node.label));
   m->entity = uishell_sidebar_card_entity_copy(m->arena, node.entity);
-  m->item = push_str8f(m->arena, "row\n%S\n%S\n%S", uishell_sidebar_string(node.entity.provider), uishell_sidebar_string(node.entity.kind),
+  m->table = push_str8_copy(m->arena, uishell_sidebar_string(node.table));
+  m->opens = push_str8_copy(m->arena, uishell_sidebar_string(node.opens));
+  // What is typed here for a table's row and in a View that follows it is one
+  // draft (uishell_acts.c).
+  if(m->table.size) { m->item = uishell_sidebar_string(m->entity.id); }
+  else m->item = push_str8f(m->arena, "row\n%S\n%S\n%S", uishell_sidebar_string(node.entity.provider), uishell_sidebar_string(node.entity.kind),
                        uishell_sidebar_string(node.entity.id));
   m->has_level = has_level;
   CFG_Node *workspace = cfg_node_from_id(uishell_sidebar_node_cfg(&node));
@@ -46,14 +58,17 @@ uishell_row_menu_open(RD_WindowState *ws, UIShell_SidebarNode node, B32 has_leve
   m->more = more ? anchor : ui_key_zero();
   m->acts.form = m->acts.error_size = 0;
   char *error = 0;
-  m->menu = wheelhouse_row_menu_open(state->core, uishell_row_menu_provider(m), m->entity, &error);
+  m->menu = m->table.size ? wheelhouse_row_menu_open_in_table(m->entity.kind, m->entity.id, m->opens.size != 0, &error) :
+            wheelhouse_row_menu_open(state->core, uishell_row_menu_provider(m), m->entity, &error);
   if(uishell_sidebar_result(state, m->menu != 0, error)) { ui_ctx_menu_open(uishell_row_menu_key(), anchor, off); }
 }
 
 internal B32
-uishell_row_menu_is_open(UIShell_SidebarState *state, String8 key)
+uishell_row_menu_is_open(UIShell_SidebarState *state, UIShell_SidebarNode node)
 {
-  return state->row_menu.menu != 0 && str8_match(uishell_sidebar_string(state->row_menu.key), key, 0);
+  UIShell_RowMenu *m = &state->row_menu;
+  return m->menu != 0 && str8_match(uishell_sidebar_string(m->key), uishell_sidebar_string(node.key), 0) &&
+    str8_match(m->table, uishell_sidebar_string(node.table), 0);
 }
 
 // Keeps the menu, `width` wide, level with the end of the ⋯ it was opened from.
@@ -95,7 +110,7 @@ uishell_row_menu_list(RD_WindowState *ws, WheelhouseRowMenuView *view)
   UIShell_Look l = uishell_look();
   Arena *arena = ui_build_arena();
   UIShell_SidebarNode node = {.key = m->key, .entity = m->entity};
-  String8 inbox = wheelhouse_has_inbox(m->entity.kind, m->entity.id) ? str8_lit("Open its inbox") : str8_zero();
+  String8 inbox = !m->table.size && wheelhouse_has_inbox(m->entity.kind, m->entity.id) ? str8_lit("Open its inbox") : str8_zero();
   String8 close = m->workspace ? str8_lit("Close workspace") : str8_zero();
   U64 levels = m->has_level ? uishell_sidebar_level_menu_read(state, node) : 0;
   // Nothing to choose is said, as is why its owner's acts aren't here yet.
@@ -142,9 +157,10 @@ uishell_row_menu_list(RD_WindowState *ws, WheelhouseRowMenuView *view)
       if(act)
       {
         char *error = 0;
-        B32 ran = wheelhouse_row_menu_run(m->menu, state->core, uishell_row_menu_provider(m), item->act, 0, 0, 0, 0, ws->cfg_id, &error);
+        B32 ran = wheelhouse_row_menu_run(m->menu, state->core, uishell_row_menu_provider(m), m->table.size != 0, uishell_row_menu_table(m), item->act, 0, 0, 0, 0, ws->cfg_id, &error);
         uishell_sidebar_result(state, ran, error);
       }
+      else if(m->table.size) { uishell_section_table_open(cfg_node_from_id(ws->cfg_id), m->opens, uishell_sidebar_string(m->entity.id)); }
       else { intent = (UIShell_SidebarIntent){.some = 1, .kind = item->intent, .entity = view->entity}; }
       ui_ctx_menu_close();
     }
@@ -187,9 +203,10 @@ uishell_row_menu_form(RD_WindowState *ws, WheelhouseRowMenuView *view)
   l.background = l.raised;
   Vec2F32 window = dim_2f32(wm_window_facts(ui_window())->client_rect);
   F32 width = floor_f32(Min(l.px*26, window.x - 2*l.space_m));
-  UIShell_Acts a = {.row = m->menu, .provider = uishell_row_menu_provider(m), .window = ws->cfg_id, .of = m->label,
+  UIShell_Acts a = {.row = m->menu, .provider = uishell_row_menu_provider(m), .in_table = m->table.size != 0, .table = uishell_row_menu_table(m), .window = ws->cfg_id, .of = m->label,
                     .acts = {.acts = view->acts, .acts_len = view->acts_len}};
-  for(U64 i = 0; i < uishell_sidebar_node_count(state); i += 1)
+  if(a.in_table) { a.acts.acting = wheelhouse_table_acting(a.table, m->entity.id, &a.acts.reason); }
+  for(U64 i = 0; !a.in_table && i < uishell_sidebar_node_count(state); i += 1)
   {
     UIShell_SidebarNode node = {0};
     uishell_sidebar_node(state, i, &node);
@@ -213,7 +230,9 @@ internal void
 uishell_row_menu_ui(RD_WindowState *ws)
 {
   UIShell_SidebarState *state = ws->sidebar;
-  if(!state || !state->row_menu.menu) { return; }
+  if(!state) { return; }
+  uishell_section_tables_settle(state, ws->cfg_id);
+  if(!state->row_menu.menu) { return; }
   UIShell_RowMenu *m = &state->row_menu;
   if(!ui_ctx_menu_is_open(uishell_row_menu_key()))
   {
@@ -222,7 +241,7 @@ uishell_row_menu_ui(RD_WindowState *ws)
     return;
   }
   WheelhouseRowMenuView view = {0};
-  if(!wheelhouse_row_menu_read(m->menu, state->core, uishell_row_menu_provider(m), &view)) { ui_ctx_menu_close(); return; }
+  if(!wheelhouse_row_menu_read(m->menu, state->core, uishell_row_menu_provider(m), m->table.size != 0, uishell_row_menu_table(m), &view)) { ui_ctx_menu_close(); return; }
   UIShell_SidebarIntent intent = {0};
   if(m->acts.form)
   {

@@ -72,7 +72,7 @@ pub(crate) fn connect_packet_endpoint(socket_path: &Path) -> Result<(SessionStre
 /// A daemon that refused has settled it. One that went away, or is silent, has not.
 fn unanswered(err: HandshakeError) -> AttachError {
     match err {
-        HandshakeError::Failed(reason) => AttachError::Other(reason),
+        HandshakeError::Failed(reason) | HandshakeError::Refused { message: reason, .. } => AttachError::Other(reason),
         err @ (HandshakeError::Unreached(_) | HandshakeError::Superseded) => AttachError::Reconnect(err.into_reason()),
     }
 }
