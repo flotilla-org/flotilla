@@ -403,16 +403,46 @@ async fn drydockd_of(dir: &Path, config: &str) -> Arc<drydock::daemon::Daemon> {
     daemon.await.expect("drydockd")
 }
 
-/// Serves, from `dir`, a drydockd over `vendor` that lists its environments at its start and then not for
-/// an hour: the socket its API is at.
-async fn serving_over(dir: &Path, vendor: &Unanswering) -> PathBuf {
+/// A drydockd's API while it is served.
+struct Served {
+    socket: PathBuf,
+    leave: tokio::sync::oneshot::Sender<()>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+impl Served {
+    /// `drydockd`'s API, at `socket`.
+    fn at(socket: PathBuf, drydockd: Arc<drydock::daemon::Daemon>) -> Self {
+        let (leave, left) = tokio::sync::oneshot::channel();
+        let at = socket.clone();
+        let serving = tokio::spawn(async move {
+            let left = async move { left.await.unwrap_or_default() };
+            drydockd.serve(&at, left).await.expect("serves");
+        });
+        Self { socket, leave, serving }
+    }
+
+    async fn end(self) {
+        self.leave.send(()).expect("it serves");
+        self.serving.await.expect("it served");
+        let _ = std::fs::remove_file(self.socket);
+    }
+}
+
+/// An instance over an [`Unanswering`] vendor, whose drydockd lists its environments at its start and
+/// then not for an hour.
+const UNANSWERING: &str = "[providers.sandbox]\nmodule = \"unanswering\"\ncredential = { env = \"PATH\" }\n\
+                           events = { poll_seconds = 3600 }\nsettings = { owned = true, agent = true }\n";
+
+/// Serves, from `dir`, a drydockd of the instance [`UNANSWERING`] over `vendor`.
+async fn serving_over(dir: &Path, vendor: &Unanswering) -> Served {
     let registry = [("unanswering".to_owned(), Arc::new(vendor.clone()) as Arc<dyn Module>)].into();
-    let config = "[providers.sandbox]\nmodule = \"unanswering\"\ncredential = { env = \"PATH\" }\n\
-                  events = { poll_seconds = 3600 }\nsettings = { owned = true, agent = true }\n";
-    let (daemon, socket) = (drydockd_over(dir, registry, config).await, dir.join("drydock.sock"));
-    let at = socket.clone();
-    tokio::spawn(async move { daemon.serve(&at, std::future::pending()).await.expect("serves") });
-    socket
+    Served::at(dir.join("drydock.sock"), drydockd_over(dir, registry, UNANSWERING).await)
+}
+
+/// `daemon.toml` naming the drydockd at `socket` as the lab's `drydock/api`.
+fn publishing(socket: &Path) -> String {
+    format!("{}publication = {{ scope = \"drydock:lab\", name = \"drydock/api\" }}\n", naming(socket))
 }
 
 // #6145: flotillad killed while its drydockd makes a vessel finds that vessel again as it restarts, though
@@ -424,9 +454,8 @@ async fn a_daemon_killed_while_its_drydockd_makes_a_vessel_goes_on_with_it() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("a private directory");
     let none = || Arc::new(Semaphore::new(0));
     let vendor = Unanswering { made: none(), reached: none(), provisioned: Arc::default() };
-    let socket = serving_over(dir.path(), &vendor).await;
-    let settings = format!("{}publication = {{ scope = \"drydock:lab\", name = \"drydock/api\" }}\n", naming(&socket));
-    let daemon = TestDaemon::builder().settings(&settings).cleat(true).start().await;
+    let served = serving_over(dir.path(), &vendor).await;
+    let daemon = TestDaemon::builder().settings(&publishing(&served.socket)).cleat(true).start().await;
     daemon.wait("the drydockd's instance advertised", |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some()).await;
     daemon.apply::<FulfilmentKind>("sandboxes", lab_kind("sandbox")).await;
     let convoy = daemon.dispatch(CrewMix::Coder, "sandboxes").await;
@@ -473,7 +502,7 @@ struct Moored {
     dir: tempfile::TempDir,
     config: String,
     _agent: Arc<drydock::agent::stand_in::Gateway>,
-    serving: Option<(tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>)>,
+    serving: Option<Served>,
 }
 
 impl Moored {
@@ -529,13 +558,7 @@ impl Moored {
     }
 
     async fn arrive(&mut self) {
-        let (drydockd, socket) = (drydockd_of(self.dir.path(), &self.config).await, self.socket());
-        let (leave, left) = tokio::sync::oneshot::channel();
-        let served = tokio::spawn(async move {
-            let left = async move { left.await.unwrap_or_default() };
-            drydockd.serve(&socket, left).await.expect("serves");
-        });
-        self.serving = Some((leave, served));
+        self.serving = Some(Served::at(self.socket(), drydockd_of(self.dir.path(), &self.config).await));
     }
 
     /// Removes what `daemon` laid at the writable base of its vessels, which here is this host's `/tmp`.
@@ -551,20 +574,12 @@ impl Moored {
     }
 
     async fn leave(&mut self) {
-        let (leave, served) = self.serving.take().expect("it answers");
-        leave.send(()).expect("it serves");
-        served.await.expect("it served");
-        let _ = std::fs::remove_file(self.socket());
+        self.serving.take().expect("it answers").end().await;
     }
 
     /// A daemon that names it, and the kind placed on its instance.
     async fn flotillad(&self) -> TestDaemon {
-        let daemon = TestDaemon::builder()
-            .settings(&format!("{}publication = {{ scope = \"drydock:lab\", name = \"drydock/api\" }}\n", naming(&self.socket())))
-            .agent("stall_rate = 1.0")
-            .cleat(true)
-            .start()
-            .await;
+        let daemon = TestDaemon::builder().settings(&publishing(&self.socket())).agent("stall_rate = 1.0").cleat(true).start().await;
         daemon.apply::<FulfilmentKind>("sandboxes", lab_kind("sandbox")).await;
         daemon
     }
@@ -643,8 +658,7 @@ async fn a_drydockd_that_returns_has_what_it_now_lists_served() {
     let dir = tempfile::Builder::new().prefix("dd.").tempdir_in("/tmp").expect("directory");
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("a private directory");
     let socket = dir.path().join("drydock.sock");
-    let naming = format!("{}publication = {{ scope = \"drydock:lab\", name = \"drydock/api\" }}\n", naming(&socket));
-    let daemon = TestDaemon::builder().settings(&naming).start().await;
+    let daemon = TestDaemon::builder().settings(&publishing(&socket)).start().await;
     let away = |host: &ResourceObject<Host>| {
         let of = |status: &HostStatus| {
             status.conditions.iter().any(|held| held.condition_type == "Drydockd/Unreachable/drydock:lab:drydock/api")
@@ -663,14 +677,38 @@ async fn a_drydockd_that_returns_has_what_it_now_lists_served() {
         };
         let config = instances.iter().map(instance).collect::<String>();
         let drydockd = drydockd_over(ran.path(), drydock_host::reference::registry(), &config).await;
-        let (leave, left) = tokio::sync::oneshot::channel::<()>();
-        let at = socket.clone();
-        let serving = tokio::spawn(async move { drydockd.serve(&at, async { left.await.unwrap_or_default() }).await.expect("serves") });
+        let serving = Served::at(socket.clone(), drydockd);
         daemon.wait("what it lists served", |host: &ResourceObject<Host>| !away(host) && served(host, instances)).await;
 
-        leave.send(()).expect("it serves");
-        serving.await.expect("it served");
-        let _ = std::fs::remove_file(&socket);
+        serving.end().await;
         daemon.wait("the drydockd away again", |host: &ResourceObject<Host>| away(host) && served(host, instances)).await;
     }
+}
+
+// #6195: a start admitted before its drydockd went away waits for it too, and its vessel is asked for again
+// once that answers.
+#[tokio::test(start_paused = true)]
+async fn a_start_under_way_waits_for_its_drydockd_to_return() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new().prefix("dd.").tempdir_in("/tmp").expect("directory");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("a private directory");
+    let none = || Arc::new(Semaphore::new(0));
+    let vendor = Unanswering { made: none(), reached: none(), provisioned: Arc::default() };
+    let served = serving_over(dir.path(), &vendor).await;
+    let socket = served.socket.clone();
+    let daemon = TestDaemon::builder().settings(&publishing(&socket)).cleat(true).start().await;
+    daemon.wait("the drydockd's instance advertised", |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some()).await;
+    daemon.apply::<FulfilmentKind>("sandboxes", lab_kind("sandbox")).await;
+    let convoy = daemon.dispatch(CrewMix::Coder, "sandboxes").await;
+    vendor.made.acquire().await.expect("made").forget();
+
+    let daemon = daemon.crash().await;
+    served.end().await;
+    let daemon = daemon.start().await;
+    tokio::time::sleep(PAST_THE_LIMIT).await;
+    let waiting = daemon.convoy(&convoy).expect("the convoy");
+    assert!(!waiting.phase.is_terminal(), "it waits: {:?}", daemon.rows("environment", "").await);
+
+    let _served = Served::at(socket, drydockd_of(dir.path(), UNANSWERING).await);
+    vendor.reached.acquire().await.expect("reached").forget();
 }

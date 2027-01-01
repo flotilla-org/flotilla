@@ -300,6 +300,32 @@ mod tests {
         drop(events);
         assert!(told().await, "the stream ended");
     }
+    // #6195: which instances a drydockd serves is asked as each connection is made. One that gives the
+    // stream and not that answer has not answered, and is asked again; what it said stands while its
+    // stream is made anew.
+    #[tokio::test(start_paused = true)]
+    async fn the_instances_are_listed_as_the_connection_is_made() {
+        let (api, streams) = super::super::memory::MemoryApi::new("p", PathBuf::new());
+        let connection = Connection::start(api.clone());
+        let mut listing = connection.listing();
+        let mut told = async || match tokio::time::timeout(Duration::from_secs(3600), listing.changed()).await {
+            Ok(changed) => changed.map(|()| Some(listing.borrow_and_update().clone())).expect("the connection"),
+            Err(_) => None,
+        };
+        assert_eq!(told().await, None, "no stream is given");
+        *api.unlisted.lock().unwrap() = Some("starting".into());
+        let pending = || Box::pin(futures::stream::pending()) as wire::ObservationStream;
+        streams.send(pending()).await.unwrap();
+        assert!(matches!(told().await, Some(Listing::Away(reason)) if reason.contains("starting")));
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let stream = futures::stream::pending().take_until(ended);
+        streams.send(Box::pin(stream) as wire::ObservationStream).await.unwrap();
+        let p = wire::Instance { name: "p".into(), module: "p".into() };
+        assert_eq!(told().await, Some(Listing::Listed(vec![p])));
+        end.send(()).unwrap();
+        streams.send(pending()).await.unwrap();
+        assert_eq!(told().await, None, "the same again");
+    }
     // A provider owns one stream across inventory handles, resumes its opaque
     // cursor after disconnect, and never turns unavailable inventory into Gone.
     #[tokio::test(start_paused = true)]

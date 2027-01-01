@@ -767,14 +767,20 @@ instances. flotillad reaches a drydockd on
 its own host through the socket, as its local caller, and sees and destroys that
 caller's environments alone.
 
-flotillad lists each drydockd's instances when it starts, and waits up to a
-minute for the answer. A drydockd that does not answer is a host condition,
-`Drydockd/Unreachable`, naming its socket; none of its instances are served, and
-nothing stands in for them. An instance named like a provider already
-registered is not served, under `Drydockd/InstanceNames`. Neither blocks the
-host's readiness. An instance a drydockd adds on reload is served from
-flotillad's next start; the instances it already serves follow drydockd's
-readiness as it changes.
+flotillad keeps a connection to each drydockd, and asks it for its instances each
+time that connection is made. A start waits up to a minute for the first answers,
+and goes on without a drydockd that has not given one: what it lists is served
+once it answers, however late, with no restart. So is an instance that a
+restarted drydockd lists and its last run did not. While a drydockd does not answer, the
+host has the condition `Drydockd/Unreachable/<scope>:<name>`, after its
+publication, or `Drydockd/Unreachable` for one with none or whose scope is not
+known yet. It names the socket and the reason. What that drydockd served stays
+registered for its return, and nothing stands in for it. An instance named like a
+provider already registered is not served, under `Drydockd/InstanceNames`. Neither
+blocks the host's readiness. An instance a drydockd adds on reload, its
+connection unbroken, is served from the next connection: restart either of the two
+to have it at once. The instances already served follow drydockd's readiness as it changes.
+An instance a returned drydockd no longer lists stays, and is not ready.
 
 A drydock vessel's crew never runs as root. It runs as the user who owns the
 host checkouts mounted in the vessel, where that is not root, and otherwise as
@@ -785,7 +791,9 @@ drydock module does not report the declared user; `docker_engine` does.
 
 Admission places a drydock kind on the host whose flotillad advertises its
 drydockd. A kind whose drydockd or provider no host advertises is refused with
-that reason and never selected. When the provider declares `host_path` storage
+that reason and never selected, unless a host says that it does not reach that
+drydockd now: a start that needs the kind then waits for it, and says so. A start
+already admitted waits for its drydockd in the same way, and `convoy explain` says so. When the provider declares `host_path` storage
 and its `storage_host` is the id of the host of a vessel's adopted worktree, the
 vessel mounts that worktree and its main repository's `.git`, each at its own
 path, and runs its processes as the worktree's owner; otherwise it clones in the
@@ -895,9 +903,9 @@ publication = { name = "drydock/api" }
 ```
 
 **Taking it up.** Reload drydockd after a change to `drydock.toml`
-([drydock daemon](fleet-install.md#drydock-daemon)), then restart flotillad. It reads `daemon.toml`,
-and asks each drydockd for its instances, only as it starts, so a new instance is served from its next
-start.
+([drydock daemon](fleet-install.md#drydock-daemon)), then restart flotillad. It reads `daemon.toml`
+only as it starts, and asks each drydockd for its instances only as it connects to it, so an instance
+added by a reload is served from the next of either.
 
 **The kind.** A [drydock kind](#drydock-kinds) names the engine's instance, not the box's:
 
