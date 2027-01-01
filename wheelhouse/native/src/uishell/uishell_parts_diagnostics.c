@@ -273,6 +273,9 @@ uishell_look_diagnostics(RD_WindowState *ws)
   Temp scratch = scratch_begin(0, 0);
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
   ui_select_state(test_ui);
+  // What is behind the window is drawn with the window, which this is not.
+  UIShell_Behind *saved_behind = uishell_behind;
+  uishell_behind = 0;
   String8 names[] = {str8_lit("theme"), str8_lit("panel_gap")};
   String8 saved[ArrayCount(names)];
   for EachElement(i, names)
@@ -310,6 +313,7 @@ uishell_look_diagnostics(RD_WindowState *ws)
     PartsCheck(a.rect.x1 == b.rect.x0 && uishell_parts_diag_same_color(a.corner, content), "Flush, from the next frame: panels meet, with square corners");
   }
   for EachElement(i, names) { uishell_look_diag_set(names[i], saved[i]); }
+  uishell_behind = saved_behind;
   uishell_themes_read();
   uishell_theme_follow(rd_window_theme_name_from_settings());
 

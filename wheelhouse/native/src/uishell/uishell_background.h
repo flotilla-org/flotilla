@@ -56,7 +56,7 @@ struct UIShell_Behind
   RD_WindowState *window;
   UI_Theme *theme;
   // `off` and `chosen` are the person's word, over any theme's.
-  B32 on, off, chosen, see_through, blurs, still;
+  B32 on, off, chosen, see_through, blurs, still, covered;
   U32 drawn;
   // The window's, then as many as are in use.
   UIShell_Slot slots[12];

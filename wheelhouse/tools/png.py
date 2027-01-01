@@ -1,4 +1,4 @@
-"""Reads the PNGs the app answers with."""
+"""Reads the PNGs the app answers with, and writes a small one."""
 import struct
 import zlib
 
@@ -36,3 +36,12 @@ def decode_png(data):
         rows.append([tuple(line[x * 4:x * 4 + 4]) for x in range(width)])
         previous = line
     return width, height, rows
+
+
+def encode_png(rows):
+    """Rows of (r, g, b, a) tuples as an 8-bit RGBA PNG."""
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+    raw = b''.join(b'\0' + bytes(channel for pixel in row for channel in pixel) for row in rows)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', len(rows[0]), len(rows), 8, 6, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))

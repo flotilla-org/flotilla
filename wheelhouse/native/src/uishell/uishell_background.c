@@ -469,7 +469,7 @@ uishell_background_ready(UIShell_BackgroundSource *s, Vec4F32 ground, Vec4F32 te
 
 // All of it, filling `rect`.
 internal void
-uishell_background_paint(UIShell_Slot *slot, Rng2F32 rect, B32 still)
+uishell_background_paint(UIShell_Slot *slot, Rng2F32 rect, B32 still, B32 covered)
 {
   UIShell_Background *b = &uishell_background;
   UIShell_BackgroundSource *s = slot->source;
@@ -498,7 +498,7 @@ uishell_background_paint(UIShell_Slot *slot, Rng2F32 rect, B32 still)
     U64 tick = moves ? (now-b->start_us)/50000 : 0;
     UIShell_Copper copper = {texture, slot->text, (tick%400)*(6.2831853f/400), Max(1.f, slot->em)};
     uishell_copper_draw(rect, &copper);
-    if(moves) { rd_request_frame_at(b->start_us+(tick+1)*50000); }
+    if(moves && !covered) { rd_request_frame_at(b->start_us+(tick+1)*50000); }
     return;
   }
   Vec2S32 pixels = r_size_from_tex2d(texture);
@@ -514,7 +514,7 @@ uishell_background_paint(UIShell_Slot *slot, Rng2F32 rect, B32 still)
     // Limit travel even when a portrait window crops most of the image.
     x += .025f*pixels.x/(pixels.x-size.x*scale)*sinf(t);
     y += .025f*pixels.y/(pixels.y-size.y*scale)*sinf(2*t);
-    if(moves) { rd_request_frame_at(b->start_us+(tick+1)*125000); }
+    if(moves && !covered) { rd_request_frame_at(b->start_us+(tick+1)*125000); }
   }
   else if(s->kind == WHEELHOUSE_BACKGROUND_MOVING)
   {
@@ -529,7 +529,7 @@ uishell_background_paint(UIShell_Slot *slot, Rng2F32 rect, B32 still)
         F32 t = ((now-b->start_us)/83333)*0.083333f;
         x += 0.28f*sinf(t*0.14f) + 0.12f*Clamp(-1.f, slot->pointer.x-0.5f, 1.f);
         y += 0.25f*sinf(t*0.19f) + 0.12f*Clamp(-1.f, slot->pointer.y-0.5f, 1.f);
-        rd_request_frame_at(now+83333);
+        if(!covered) { rd_request_frame_at(now+83333); }
       }
     }
   }
@@ -607,14 +607,16 @@ uishell_behind_begin(RD_WindowState *ws, UI_Theme *theme, F32 em)
   behind->theme = theme;
   WM_WindowFacts *facts = wm_window_facts(ws->os);
   Vec2F32 dim = dim_2f32(facts->client_rect);
-  if(facts->minimized || !facts->visible || dim.x < 1 || dim.y < 1) { return; }
+  if(facts->minimized || dim.x < 1 || dim.y < 1) { return; }
+  // Covered, it is there for a picture of the window, and asks for no frames.
+  behind->covered = !facts->visible;
 
   String8 chosen = b->launch_override ? str8_zero() : rd_user_setting(str8_lit("background"));
   behind->off = b->launch_override ? !b->enabled : str8_match(chosen, str8_lit("off"), 0);
   if(behind->off) { return; }
   RD_GlassLevel glass = rd_glass_level(theme);
   behind->see_through = rd_setting_b32_from_name(str8_lit("see_through")) && !glass.more_opaque && !glass.border;
-  behind->blurs = !glass.opaque_menus;
+  behind->blurs = glass.glass >= RD_Glass_Blur && !glass.opaque_menus;
   behind->still = uishell_background_holds_still();
 
   UIShell_BackgroundSource *source = push_array(rd_frame_arena(), UIShell_BackgroundSource, 1);
@@ -866,7 +868,7 @@ uishell_behind_draw(RD_WindowState *ws)
     {
       Vec2F32 mouse = ws->ui->mouse;
       slot->pointer = v2f32(mouse.x/slot->size.x, mouse.y/slot->size.y);
-      uishell_background_paint(slot, rect, behind->still);
+      uishell_background_paint(slot, rect, behind->still, behind->covered);
     }
     slot->changed = dr_surface_end_cached(&node->rendered_hash, force, 0, uishell_background.version);
     behind->drawn += slot->changed;

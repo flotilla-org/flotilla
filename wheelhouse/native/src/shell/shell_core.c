@@ -8155,7 +8155,7 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     // Else it reaches the window's edges, and under what stands beside it.
     Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
     F32 beside = dim_2f32(uishell_tool_strip_rect(split, whole)).x > 0 ? 4.f : 0.f;
-    Rng2F32 base = cards ? footer_rect : floating ? rect : r2f32p(window_rect.x0, whole.y0 - 4.f, whole.x1 + beside, window_rect.y1);
+    Rng2F32 base = cards ? footer_rect : floating ? rect : r2f32p(window_rect.x0 - 4.f, whole.y0 - 4.f, whole.x1 + beside, window_rect.y1 + 4.f);
     UI_Rect(base) UI_CornerRadius(cards || floating ? look.radius_panel : 0) UI_BackgroundColor(look.background)
     {
       ui_set_next_border_color(look.edge);
