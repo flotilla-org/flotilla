@@ -263,6 +263,7 @@ pub struct ViewState {
 }
 
 pub struct CapturedView {
+    pub history: crate::history::HistoryExtent,
     pub update: TerminalRenderUpdate,
     pub images: Vec<TerminalImageBytes>,
     pub links: Vec<TerminalViewLink>,

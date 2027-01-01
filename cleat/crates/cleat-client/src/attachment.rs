@@ -3,15 +3,18 @@
 
 use std::collections::BTreeMap;
 
+use crate::history::{Kept, Need, Scrolled};
 use cleat_protocol::{
     clipboard::ClipboardQueue,
+    history::{HistoryExtent, HistoryRows},
     image_delivery::{Image, ImageReceiver, RenderBundle},
     limit::{Refusal, Rights},
-    packet::{ChannelRole, RoleState, DEFAULT_VIEW},
+    message::ClientMessage,
+    packet::{ChannelRole, RoleState, SizeVote, DEFAULT_VIEW},
     protocol::{AttachmentIdentity, ChildExit},
     provider::{
         DirtyState, TerminalCursor, TerminalRenderUpdate, TerminalRenderUpdateOpKind, TerminalResizeEvent, TerminalScrollbarState,
-        TerminalViewLink, TerminalViewportKind, TerminalVirtualPlacement, ViewState,
+        TerminalViewLink, TerminalViewportKind, TerminalVirtualPlacement, ViewState, ViewStatus, ViewportCommand,
     },
     render_cache::PacketRenderCache,
     vt::TerminalModeState,
@@ -105,6 +108,8 @@ pub struct Attachment {
     /// Views protocol: the attachment's live frame, so a view that is behind
     /// (or new) catches up with one coalesced update.
     live: PacketRenderCache,
+    /// The scrollback, from a daemon that gives its rows by position.
+    kept: Kept,
     pub(crate) views: BTreeMap<u32, View>,
     pub(crate) next_view: u32,
 }
@@ -131,6 +136,10 @@ pub(crate) struct View {
     pub(crate) granted_role: Option<ChannelRole>,
     /// Views protocol: showing a history frame rather than the live stream.
     pub(crate) history: bool,
+    /// Where it is in the scrollback that the attachment keeps, if not live.
+    pub(crate) place: Option<Scrolled>,
+    /// The history and row that the daemon was last asked to draw it from.
+    asked_at: Option<(u64, u64)>,
     /// Views protocol: the live frame generation this view last presented.
     pub(crate) live_generation: u64,
     /// Why this view cannot be served, e.g. the daemon predates views.
@@ -150,6 +159,8 @@ impl View {
             desired_rights: rights,
             granted_role: None,
             history: false,
+            place: None,
+            asked_at: None,
             live_generation: 0,
             closed: None,
         }
@@ -158,11 +169,27 @@ impl View {
     /// The grant and anything in flight died with the connection or host.
     pub(crate) fn reset(&mut self) {
         self.granted_role = None;
+        self.place = None;
+        self.asked_at = None;
+        self.follow_live();
+    }
+
+    /// Drop its own frames, and catch up from the live one.
+    fn follow_live(&mut self) {
         self.pending = None;
         self.pending_images.clear();
         self.pending_links.clear();
         self.history = false;
         self.live_generation = 0;
+    }
+
+    fn go(&mut self, place: Option<Scrolled>, notice: Option<String>) {
+        if place.is_none() && self.place.is_some() {
+            self.live_generation = 0;
+        }
+        self.place = place;
+        let status = if place.is_some() { ViewStatus::History } else { ViewStatus::Live };
+        self.view_state = ViewState { status, notice };
     }
 }
 
@@ -206,6 +233,7 @@ impl Attachment {
             views_protocol: false,
             live_pending: None,
             live: Default::default(),
+            kept: Kept::default(),
             views: BTreeMap::new(),
             next_view: DEFAULT_VIEW + 1,
         }
@@ -233,6 +261,14 @@ impl Attachment {
         self.views.values().any(|view| view.granted_role == Some(ChannelRole::Controller))
     }
 
+    /// Whether any view may say what size the session is.
+    pub(crate) fn has_sizer(&self) -> bool {
+        self.views
+            .values()
+            .filter_map(|view| view.role_state.as_ref().filter(|_| view.granted_role.is_some()))
+            .any(|state| state.role == ChannelRole::Controller && state.size_vote != SizeVote::None)
+    }
+
     /// A view's reason it cannot be served: its own, or the attachment's.
     pub(crate) fn view_closed(&self, view: u32) -> Option<&str> {
         self.closed.as_deref().or_else(|| self.views.get(&view).map_or(Some("view is closed"), |view| view.closed.as_deref()))
@@ -257,6 +293,13 @@ impl Attachment {
         }
         if !self.views_protocol || slot.history {
             return DirtyState::Clean;
+        }
+        if let Some(at) = slot.place {
+            return match self.live.latest() {
+                _ if self.live_pending.is_some() => DirtyState::Partial,
+                Some(live) if !at.served && !at.shown && self.kept.has(at.top, live) => DirtyState::Full,
+                _ => DirtyState::Clean,
+            };
         }
         let cached = self.live.latest_generation();
         match &self.live_pending {
@@ -293,6 +336,31 @@ impl Attachment {
         if !views_protocol || slot.history {
             return None;
         }
+        if let Some(at) = slot.place {
+            let arrived = self.live_pending.take();
+            let ack = arrived.as_ref().map(|live| RenderAck::Channel(live.packet.update.render_generation));
+            if let Some(arrived) = arrived {
+                self.live.store(arrived);
+            }
+            let live = self.live.latest()?;
+            let (latest, height) = (live.packet.update.render_generation, live.packet.update.rows);
+            let on_screen = at.top + u64::from(height) > live.packet.history.map_or(0, |history| history.end);
+            let stands = at.shown && slot.last.rows == height && (!on_screen || slot.live_generation == latest);
+            if !at.served && !stands && self.kept.has(at.top, live) {
+                slot.live_generation = latest;
+                slot.place = Some(Scrolled { shown: true, ..at });
+                let (update, links) = self.kept.frame(at.top, self.live.since(0)?);
+                return Some(slot.present(update, Vec::new(), links, ack, true));
+            }
+            // Nothing to draw, but the scrollback has grown beneath it.
+            ack?;
+            let mut update = slot.last.clean_update();
+            if at.shown {
+                update.scrollbar = self.kept.scrollbar(at.top, slot.last.rows);
+                update.scrollback_offset_rows = update.scrollbar.viewport_top_row;
+            }
+            return Some(slot.present(update, Vec::new(), Vec::new(), ack, true));
+        }
         let mut ack = None;
         let mut in_step = None;
         if let Some(pending) = self.live_pending.take() {
@@ -320,9 +388,115 @@ impl Attachment {
         self.images = Default::default();
         self.live_pending = None;
         self.live = Default::default();
+        self.kept = Default::default();
         for view in self.views.values_mut() {
             view.reset();
         }
+    }
+}
+
+/// Views that move through the scrollback which the attachment keeps.
+impl Attachment {
+    /// The scrollback as of the last frame, from a daemon that gives its rows by
+    /// position.
+    pub fn history(&self) -> Option<HistoryExtent> {
+        self.kept.extent()
+    }
+
+    pub(crate) fn scroll(&mut self, view: u32, command: ViewportCommand) {
+        if let Some(slot) = self.views.get_mut(&view) {
+            let place = self.kept.moved(slot.place, command);
+            slot.go(place, None);
+        }
+    }
+
+    pub(crate) fn modes(&self) -> TerminalModeState {
+        self.live_pending.as_ref().or(self.live.latest()).map(|live| live.packet.update.terminal_modes).unwrap_or_default()
+    }
+
+    /// Take the extent that a frame of any view came with.
+    pub(crate) fn framed(&mut self, extent: Option<HistoryExtent>, update: &TerminalRenderUpdate) {
+        let before: Vec<_> = self.views.values().map(|view| view.place).collect();
+        let shape = (update.cols, update.terminal_modes.active_alternate_screen);
+        self.kept.framed(extent, shape, self.views.values_mut().map(|view| &mut view.place));
+        for (view, was) in self.views.values_mut().zip(before) {
+            let (now, notice) = match (was, std::mem::replace(&mut view.place, was)) {
+                (Some(_), None) => (None, "History was cleared; returned to live"),
+                (Some(was), Some(now)) if was.top < now.top && self.kept.extent().is_some_and(|extent| extent.first == now.top) => {
+                    (Some(now), "Earlier history was discarded")
+                }
+                (_, now) => {
+                    view.place = now;
+                    continue;
+                }
+            };
+            view.go(now, Some(notice.into()));
+        }
+    }
+
+    /// Whether a frame that the daemon drew for `view` is still wanted.
+    /// `update` is its own, and `extent` was taken already.
+    pub(crate) fn wants_drawn(&mut self, view: u32, extent: HistoryExtent, update: &TerminalRenderUpdate) -> bool {
+        let Some(slot) = self.views.get_mut(&view).filter(|slot| slot.asked_at.is_some()) else { return false };
+        if slot.asked_at.is_some_and(|(id, _)| id != extent.id) {
+            let top = extent.first + update.scrollback_offset_rows;
+            slot.asked_at = Some((extent.id, top));
+            slot.place = Some(Scrolled { top, served: true, shown: true });
+        }
+        true
+    }
+
+    /// The daemon says that `view` is live.
+    pub(crate) fn returned_to_live(&mut self, view: u32, state: ViewState) {
+        let Some(slot) = self.views.get_mut(&view) else { return };
+        if slot.place.is_some() && !slot.history {
+            return;
+        }
+        if slot.history {
+            (slot.place, slot.asked_at) = (None, None);
+            slot.follow_live();
+        }
+        slot.view_state = state;
+    }
+
+    pub(crate) fn history_arrived(&mut self, rows: HistoryRows) {
+        let tops: Vec<u64> = self.views.values().filter_map(|view| view.place.map(|at| at.top)).collect();
+        self.kept.answered(rows, &tops);
+    }
+
+    /// What to say to the daemon so that every view can show its place.
+    pub(crate) fn follow_history(&mut self, channel: u32) -> Vec<(u32, ClientMessage)> {
+        let mut say = Vec::new();
+        let Some(extent) = self.kept.extent() else { return say };
+        let live = self.live.latest();
+        let height = live.or(self.live_pending.as_ref()).map_or(0, |live| live.packet.update.rows);
+        for (view, slot) in &mut self.views {
+            if let Some(at) = slot.place.as_mut().filter(|at| !at.served) {
+                match self.kept.needs(at.top, height, live) {
+                    Need::Nothing => {}
+                    Need::Frame => at.served = true,
+                    Need::Rows(request) => {
+                        self.kept.asking(request);
+                        say.push((*view, ClientMessage::History { channel, request }));
+                    }
+                }
+            }
+            let wanted = slot.place.filter(|at| at.served).map(|at| (extent.id, at.top));
+            if wanted != slot.asked_at {
+                slot.asked_at = wanted;
+                say.push((
+                    *view,
+                    match wanted {
+                        Some((history, row)) => ClientMessage::ViewportAt { channel, view: *view, history, row },
+                        None => {
+                            slot.follow_live();
+                            ClientMessage::Viewport { channel, view: *view, command: ViewportCommand::Bottom }
+                        }
+                    },
+                ));
+            }
+        }
+        say
     }
 }
 

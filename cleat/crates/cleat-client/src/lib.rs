@@ -22,6 +22,7 @@ pub mod connection;
 #[cfg(not(target_family = "wasm"))]
 pub mod ffi;
 pub mod handshake;
+mod history;
 #[cfg(all(feature = "local-images", not(target_family = "wasm")))]
 pub mod image_shm;
 #[cfg(windows)]

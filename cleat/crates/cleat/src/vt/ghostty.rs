@@ -4,6 +4,7 @@ use std::{
 };
 
 use cleat_protocol::{
+    history::{HistoryExtent, HistoryRequest, HistoryRows},
     provider::{
         DirtyState, TerminalCellFlags, TerminalCellWidth, TerminalCursor as ProviderCursor, TerminalCursorStyle as ProviderCursorStyle,
         TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle, TerminalRenderUpdate,
@@ -30,6 +31,8 @@ use super::{
     },
     ClientCapabilities, ColorLevel, MouseAction, MouseButton, MouseModifiers, VtEngine,
 };
+
+mod rows;
 
 const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
 const MAX_RENDER_HYPERLINK_BYTES: usize = 1024 * 1024;
@@ -58,6 +61,7 @@ pub struct GhosttyVtEngine {
     attachment_views: BTreeMap<u128, HistoryView>,
     history_cache: BTreeMap<(HistoryScreen, u64), Arc<HistoryFrame>>,
     history_images: BTreeMap<u64, Weak<HistoryImage>>,
+    positions: Option<rows::Positions>,
     render_state: RenderStateHandle,
     row_iter: RowIteratorHandle,
     row_cells: RowCellsHandle,
@@ -107,6 +111,7 @@ impl GhosttyVtEngine {
             attachment_views: BTreeMap::new(),
             history_cache: BTreeMap::new(),
             history_images: BTreeMap::new(),
+            positions: None,
             render_state,
             row_iter,
             row_cells,
@@ -349,6 +354,23 @@ fn rgb_to_ghostty(rgb: Rgb) -> ghostty_ffi::GhosttyColorRgb {
     ghostty_ffi::GhosttyColorRgb { r: rgb.r, g: rgb.g, b: rgb.b }
 }
 
+impl GhosttyVtEngine {
+    /// Show a view from a row of the scrollback on, or live from its end.
+    fn place_attachment_view(&mut self, id: u128, target: u64) -> Result<bool, String> {
+        let state = self.terminal.history_state(GhosttyTerminalScreen::Primary)?.ok_or("primary screen absent")?;
+        if target >= state.total_rows.saturating_sub(u64::from(state.rows)) {
+            self.release_attachment_view(id);
+            return Ok(false);
+        }
+        if !self.attachment_views.contains_key(&id) && self.attachment_views.len() >= 128 {
+            return Err("session history-view limit reached".into());
+        }
+        let view = self.history_view(HistoryScreen::Primary, u32::try_from(target).map_err(|e| e.to_string())?)?;
+        self.attachment_views.insert(id, view);
+        Ok(true)
+    }
+}
+
 impl VtEngine for GhosttyVtEngine {
     fn virtual_placements(&self) -> Vec<cleat_protocol::provider::TerminalVirtualPlacement> {
         self.virtual_declarations.clone()
@@ -383,6 +405,10 @@ impl VtEngine for GhosttyVtEngine {
 
     fn screen_change(&mut self) -> Result<Option<super::ScreenChange>, String> {
         let damaged = self.capture_activity_damage()?;
+        // A client keeps rows that are off the screen, and hears with a frame
+        // that they are gone.
+        let had = self.positions.as_ref().map(rows::Positions::id);
+        let damaged = damaged | (had.is_some() && had != Some(self.see_history()?.id));
         Ok(Some(super::ScreenChange { damaged, cursor: self.read_cursor_state()? }))
     }
 
@@ -422,6 +448,7 @@ impl VtEngine for GhosttyVtEngine {
         self.cols = cols;
         self.rows = rows;
         self.refresh_mouse_encoder_size();
+        self.see_history()?;
         Ok(())
     }
 
@@ -492,16 +519,19 @@ impl VtEngine for GhosttyVtEngine {
             ViewportCommand::DeltaRows(delta) => current.saturating_add_signed(delta).min(bottom),
             ViewportCommand::Bottom => unreachable!(),
         };
-        if target == bottom {
-            self.release_attachment_view(id);
-            return Ok(false);
-        }
-        if !self.attachment_views.contains_key(&id) && self.attachment_views.len() >= 128 {
-            return Err("session history-view limit reached".into());
-        }
-        let view = self.history_view(HistoryScreen::Primary, u32::try_from(target).map_err(|e| e.to_string())?)?;
-        self.attachment_views.insert(id, view);
-        Ok(true)
+        self.place_attachment_view(id, target)
+    }
+
+    fn history_extent(&mut self) -> Result<Option<HistoryExtent>, String> {
+        self.see_history().map(Some)
+    }
+
+    fn history_rows(&mut self, request: HistoryRequest) -> Result<HistoryRows, String> {
+        self.read_history_rows(request)
+    }
+
+    fn set_attachment_view_at(&mut self, id: u128, history: u64, row: u64) -> Result<Option<bool>, String> {
+        GhosttyVtEngine::set_attachment_view_at(self, id, history, row)
     }
 
     fn release_attachment_view(&mut self, id: u128) {
@@ -600,6 +630,7 @@ impl VtEngine for GhosttyVtEngine {
             })
             .collect();
         Ok(Some(cleat_protocol::provider::CapturedView {
+            history: self.see_history()?,
             update,
             discarded: frame.history_discarded,
             images: frame

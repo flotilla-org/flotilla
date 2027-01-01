@@ -1,6 +1,7 @@
 //! What a client may ask of a daemon since protocol 17, through a real daemon
 //! that runs in the test, by the test's own clock: typing without a vote on
-//! the size, being still there, and the limit of a connection.
+//! the size, being still there, the limit of a connection, and the rows of the
+//! history that a client keeps.
 #![cfg(all(unix, feature = "ghostty-vt"))]
 
 use std::{
@@ -27,7 +28,8 @@ use cleat_protocol::{
     packet::{ChannelRole, DirectorySnapshot, PacketSubscribeRequest, Resize, SizeVote, DEFAULT_VIEW},
     protocol::AttachmentIdentity,
     provider::{
-        TerminalInputEvent, TerminalRenderRow, TerminalRenderUpdate, TerminalRenderUpdateOpKind, TerminalResizeEvent, TerminalTextEvent,
+        TerminalInputEvent, TerminalMouseEvent, TerminalMouseEventKind, TerminalRenderRow, TerminalRenderUpdate,
+        TerminalRenderUpdateOpKind, TerminalResizeEvent, TerminalTextEvent, ViewStatus, ViewportCommand,
     },
     vt::VtEngineKind,
 };
@@ -162,6 +164,9 @@ struct App<'a> {
     wire: Wire,
     stream: UnixStream,
     screen: Screen,
+    said: Vec<ClientMessage>,
+    /// Whether the last frame has images.
+    pictured: bool,
 }
 
 impl<'a> App<'a> {
@@ -170,7 +175,8 @@ impl<'a> App<'a> {
         let (wire, first) = Wire::open(&subscribe, REMOTE_OUTPUT_CONTEXT);
         stream.write_all(&first).unwrap();
         stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
-        let mut app = Self { daemon, client: Client::new(Retry::Always), wire, stream, screen: Screen::default() };
+        let mut app =
+            Self { daemon, client: Client::new(Retry::Always), wire, stream, screen: Screen::default(), said: Vec::new(), pictured: false };
         app.client.tick(daemon.now());
         let deadline = Instant::now() + WAIT;
         while !app.client.status().connected {
@@ -196,6 +202,7 @@ impl<'a> App<'a> {
         }
         if let Some(frame) = self.client.take_frame(1, DEFAULT_VIEW) {
             self.screen.show(&frame.update);
+            self.pictured = !frame.images.is_empty();
         }
         self.say();
         Ok(())
@@ -203,9 +210,14 @@ impl<'a> App<'a> {
 
     fn say(&mut self) {
         while let Some(action) = self.client.next_action() {
-            if let Action::Send(message) = action {
-                let bytes = self.wire.encode(&message).unwrap();
-                self.stream.write_all(&bytes).unwrap();
+            match action {
+                Action::Send(message) => {
+                    let bytes = self.wire.encode(&message).unwrap();
+                    self.stream.write_all(&bytes).unwrap();
+                    self.said.push(message);
+                }
+                Action::OpenImage { channel, file } => self.client.image_opened(channel, &file, None),
+                _ => {}
             }
         }
     }
@@ -230,6 +242,44 @@ impl<'a> App<'a> {
         let sent = self.client.input(1, DEFAULT_VIEW, TerminalInputEvent::Text(TerminalTextEvent { text: text.into() }));
         self.say();
         sent
+    }
+
+    fn scroll(&mut self, command: ViewportCommand) {
+        self.client.scroll(1, DEFAULT_VIEW, command).unwrap();
+        self.say();
+    }
+
+    /// The position of the view's first row above the live screen's.
+    fn above(&self) -> u64 {
+        let bar = self.client.scrollbar(1, DEFAULT_VIEW);
+        bar.total_rows - u64::from(bar.viewport_rows) - bar.viewport_top_row
+    }
+
+    /// What the daemon itself draws `above` rows over the live screen.
+    fn drawn(&self, above: u64) -> Screen {
+        let mut old = self.daemon.app(packets());
+        old.attach("alpha", (80, 24), Rights::Watch);
+        old.until("a screen", |old| old.client.stream(1, DEFAULT_VIEW) == Stream::Streaming);
+        if above > 0 {
+            old.scroll(ViewportCommand::DeltaRows(-(above as i64)));
+            old.until("its place", |old| old.above() == above);
+        }
+        old.screen
+    }
+
+    /// Wait for the view to show what the daemon draws for the same place.
+    #[track_caller]
+    fn expect_as_drawn(&mut self, when: &str) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            self.pump().unwrap();
+            let drawn = self.drawn(self.above());
+            self.pump().unwrap();
+            if self.screen.text() == drawn.text() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{when}: {:?} above\n{}\n-- drawn --\n{}", self.above(), self.screen.text(), drawn.text());
+        }
     }
 
     fn vote(&self) -> SizeVote {
@@ -457,4 +507,185 @@ fn rows_that_scrolled_are_moved_and_not_sent_again() {
     fresh.until("its first frame", |fresh| fresh.screen.text().contains("line 29"));
     desk.until("the same screen", |desk| desk.screen.text() == fresh.screen.text());
     assert_eq!(fresh.screen.moved, 0);
+}
+
+/// A session whose history starts with 200 numbered rows, and one to type in it.
+fn with_history(daemon: &Daemon) -> (App<'_>, App<'_>) {
+    daemon.create("alpha", "seq -f 'row %g of the history, which is long enough to wrap' 1 200; exec cat");
+    let (mut typist, mut reader) = (daemon.app(compact()), daemon.app(compact()));
+    typist.attach("alpha", (80, 24), Rights::Type);
+    typist.until("the rows", |typist| typist.screen.text().contains("row 200 of"));
+    reader.attach("alpha", (80, 24), Rights::TypeAndSize);
+    reader.until("the rows", |reader| reader.screen.text().contains("row 200 of"));
+    (typist, reader)
+}
+
+#[test]
+fn a_view_moves_through_rows_it_keeps() {
+    let daemon = Daemon::start();
+    let (mut typist, mut reader) = with_history(&daemon);
+    reader.scroll(ViewportCommand::DeltaRows(-3));
+    reader.until("the rows above", |reader| reader.above() == 3);
+    reader.expect_as_drawn("partly over the screen");
+    reader.scroll(ViewportCommand::Top);
+    reader.until("the first row", |reader| reader.screen.text().starts_with("row 1 of"));
+    reader.said.clear();
+
+    // Every step shows at once, with nothing said to the daemon.
+    for step in 1..=170 {
+        reader.scroll(ViewportCommand::DeltaRows(1));
+        let frame = reader.client.take_frame(1, DEFAULT_VIEW).expect("a frame at once");
+        reader.screen.show(&frame.update);
+        assert!(reader.screen.text().starts_with(&format!("row {} of", step + 1)), "step {step}:\n{}", reader.screen.text());
+    }
+    reader.say();
+    assert_eq!(reader.said, []);
+
+    // It stays where it is while the history grows, and is live again once its user types.
+    let shown = reader.screen.text();
+    let above = reader.above();
+    for line in 0..30 {
+        typist.type_text(&format!("more {line}\r")).unwrap();
+        typist.until("the line", |typist| typist.screen.text().contains(&format!("more {line}")));
+    }
+    reader.until("the history to grow", |reader| reader.above() > above + 20);
+    assert_eq!(reader.screen.text(), shown);
+    reader.scroll(ViewportCommand::DeltaRows(20));
+    reader.expect_as_drawn("rows that were on the screen when it looked away");
+    reader.type_text("mine").unwrap();
+    reader.until("its own typing", |reader| reader.screen.text().ends_with("mine"));
+}
+
+/// Something that leaves no row of the history as a client has kept it.
+type Change = fn(&mut App, &mut App);
+
+fn narrow(_: &mut App, reader: &mut App) {
+    resize(reader, 30);
+}
+
+fn narrow_and_wide(_: &mut App, reader: &mut App) {
+    resize(reader, 30);
+    resize(reader, 80);
+}
+
+fn resize(reader: &mut App, cols: u16) {
+    reader.client.resize(1, DEFAULT_VIEW, cols, 24);
+    reader.say();
+    reader.daemon.expect_size("alpha", (cols, 24));
+}
+
+fn clear(typist: &mut App, _: &mut App) {
+    typist.type_text("\x1b[3J\r").unwrap();
+}
+
+fn reset(typist: &mut App, _: &mut App) {
+    typist.type_text("\x1bcafter\r").unwrap();
+    typist.until("the reset", |typist| typist.screen.text().starts_with("after"));
+}
+
+fn alternate(typist: &mut App, _: &mut App) {
+    typist.type_text("\x1b[?1049h\r").unwrap();
+    typist.until("the other screen", |typist| !typist.screen.text().contains("row 200"));
+}
+
+fn alternate_and_back(typist: &mut App, reader: &mut App) {
+    alternate(typist, reader);
+    typist.type_text("\x1b[?1049l\r").unwrap();
+    typist.until("the first screen", |typist| typist.screen.text().contains("row 200"));
+}
+
+#[test]
+fn kept_rows_go_when_the_history_does() {
+    let changes: [(&str, Change); 6] = [
+        ("a clear", clear),
+        ("a reset", reset),
+        ("another width", narrow),
+        ("another width and back", narrow_and_wide),
+        ("the alternate screen", alternate),
+        ("the alternate screen and back", alternate_and_back),
+    ];
+    for (name, change) in changes {
+        for up in [5, 60] {
+            let daemon = Daemon::start();
+            let (mut typist, mut reader) = with_history(&daemon);
+            reader.scroll(ViewportCommand::DeltaRows(-up));
+            reader.until("its place", |reader| reader.above() == up as u64);
+            let history = |app: &App| app.client.attachment(1).unwrap().history().unwrap().id;
+            let was = history(&reader);
+
+            change(&mut typist, &mut reader);
+            reader.until(name, |reader| history(reader) != was);
+            reader.expect_as_drawn(name);
+            if matches!(name, "a clear" | "a reset") {
+                assert_eq!(reader.above(), 0, "{name}");
+                assert_eq!(reader.client.view_state(1, DEFAULT_VIEW).unwrap().status, ViewStatus::Live);
+            }
+            // And anywhere else it goes from there.
+            for to in [ViewportCommand::Top, ViewportCommand::DeltaRows(7), ViewportCommand::Bottom, ViewportCommand::DeltaRows(-9)] {
+                reader.scroll(to);
+                reader.expect_as_drawn(&format!("{to:?} after {name}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_wheel_scrolls_kept_rows_unless_the_program_reads_it() {
+    let daemon = Daemon::start();
+    let (mut typist, mut reader) = with_history(&daemon);
+    let mouse = |kind, lines| {
+        TerminalInputEvent::Mouse(TerminalMouseEvent {
+            kind,
+            button: None,
+            buttons: Default::default(),
+            modifiers: Default::default(),
+            cell_col: 4,
+            cell_row: 4,
+            x_px: 36.0,
+            y_px: 72.0,
+            wheel_delta_x: 0.0,
+            wheel_delta_y: lines,
+        })
+    };
+    reader.client.input(1, DEFAULT_VIEW, mouse(TerminalMouseEventKind::Wheel, 4.0)).unwrap();
+    reader.until("the rows above", |reader| reader.above() == 4);
+    reader.scroll(ViewportCommand::Bottom);
+
+    typist.type_text("\x1b[?1000h\x1b[?1006h\r").unwrap();
+    reader.until("the program to read the mouse", |reader| {
+        reader.client.unchanged_frame(1, DEFAULT_VIEW).unwrap().terminal_modes.mouse_tracking
+    });
+    reader.said.clear();
+    reader.client.input(1, DEFAULT_VIEW, mouse(TerminalMouseEventKind::Wheel, 4.0)).unwrap();
+    reader.say();
+    assert!(matches!(&reader.said[..], [ClientMessage::Input { .. }]), "{:?}", reader.said);
+
+    // A press on rows that the program does not show is not for it.
+    reader.scroll(ViewportCommand::DeltaRows(-4));
+    reader.said.clear();
+    reader.client.input(1, DEFAULT_VIEW, mouse(TerminalMouseEventKind::Press, 0.0)).unwrap();
+    reader.client.input(1, DEFAULT_VIEW, mouse(TerminalMouseEventKind::Wheel, 1.0)).unwrap();
+    reader.say();
+    assert!(!reader.said.iter().any(|said| matches!(said, ClientMessage::Input { .. })), "{:?}", reader.said);
+}
+
+#[test]
+fn rows_under_an_image_are_drawn_by_the_daemon() {
+    let daemon = Daemon::start();
+    let image = r"\033_Ga=T,f=32,s=1,v=1,c=4,r=3;ESIz/w==\033\\";
+    daemon.create("alpha", &format!("seq -f 'row %g' 1 100; printf '{image}'; seq -f 'row %g' 101 200; exec cat"));
+    let mut reader = daemon.app(compact());
+    reader.attach("alpha", (80, 24), Rights::TypeAndSize);
+    reader.until("the rows", |reader| reader.screen.text().contains("row 200"));
+    let mut pictures = 0;
+    // Into the image, and out again on its other side.
+    for step in 0..24 {
+        reader.scroll(ViewportCommand::DeltaRows(-5));
+        reader.until("the step", |reader| reader.above() == 5 * (step + 1));
+        reader.expect_as_drawn(&format!("step {step}"));
+        pictures += usize::from(reader.pictured);
+    }
+    assert!((2..12).contains(&pictures), "the image was in {pictures} of the frames");
+    reader.type_text("mine").unwrap();
+    reader.until("its own typing", |reader| reader.screen.text().ends_with("mine"));
 }

@@ -6408,7 +6408,35 @@ fn handle_client_message(
                 apply_packet_role_request(layout, sessions, packet_clients, index, key, request, &mut updates)?;
             }
         }
-        ClientMessage::History { .. } | ClientMessage::ViewportAt { .. } | ClientMessage::Alive => {}
+        ClientMessage::ViewportAt { channel, view, history, row } => {
+            let Some(session) = packet_clients[index].channels.get(&channel).filter(|session| session.views.contains_key(&view)) else {
+                return Ok(updates);
+            };
+            if let Some(hosted) = sessions.get(&session.session_id) {
+                let key = PacketChannelRef::new(packet_clients[index].id, channel, view);
+                let placed = hosted.actor.request_result(|reply| crate::host::actor::SessionCommand::SetAttachmentViewAt {
+                    id: key.view_id(),
+                    history,
+                    row,
+                    reply,
+                });
+                if let Some(placed) = placed.transpose() {
+                    note_packet_view_move(packet_clients, index, key, placed)?;
+                }
+            }
+        }
+        ClientMessage::History { channel, request } => {
+            let hosted = packet_clients[index].channels.get(&channel).and_then(|session| sessions.get(&session.session_id));
+            let Some(hosted) = hosted else {
+                return Ok(updates);
+            };
+            let answer = match hosted.actor.request_result(|reply| crate::host::actor::SessionCommand::HistoryRows { request, reply }) {
+                Ok(rows) => DaemonMessage::History { channel, rows },
+                Err(err) => DaemonMessage::ChannelError(ControlError::new(channel, err)),
+            };
+            packet_clients[index].send(answer)?;
+        }
+        ClientMessage::Alive => {}
     }
     Ok(updates)
 }
@@ -6518,6 +6546,15 @@ fn move_packet_view(
 ) -> Result<(), String> {
     let result =
         hosted.actor.request_result(|reply| crate::host::actor::SessionCommand::SetAttachmentView { id: key.view_id(), command, reply });
+    note_packet_view_move(packet_clients, index, key, result)
+}
+
+fn note_packet_view_move(
+    packet_clients: &mut [PacketClient],
+    index: usize,
+    key: PacketChannelRef,
+    result: Result<bool, String>,
+) -> Result<(), String> {
     let client = &mut packet_clients[index];
     let Some(session) = client.channels.get_mut(&key.channel) else {
         return Ok(());
@@ -6978,7 +7015,7 @@ fn push_due_packet_renders(
                                 status: cleat_protocol::provider::ViewStatus::History,
                                 notice: frame.discarded.then(|| "Earlier history was discarded".into()),
                             },
-                            history: None,
+                            history: Some(frame.history),
                         },
                     }),
                     // A views attachment returns the view to its live stream

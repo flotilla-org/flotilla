@@ -30,8 +30,9 @@ use cleat_protocol::{
     program_status::ProgramStatusSource,
     protocol::{AttachmentIdentity, ChildExit},
     provider::{
-        DirtyState, TerminalInputEvent, TerminalMouseEvent, TerminalMouseEventKind, TerminalRenderUpdate, TerminalResizeEvent,
-        TerminalScrollbackExtent, TerminalScrollbarState, TerminalViewLink, TerminalViewportKind, ViewState, ViewStatus, ViewportCommand,
+        DirtyState, TerminalInputEvent, TerminalKeyAction, TerminalMouseEvent, TerminalMouseEventKind, TerminalRenderUpdate,
+        TerminalResizeEvent, TerminalScrollbackExtent, TerminalScrollbarState, TerminalViewLink, TerminalViewportKind, ViewState,
+        ViewStatus, ViewportCommand,
     },
     screen_activity::ScreenActivity,
 };
@@ -748,11 +749,36 @@ impl Client {
                 | TerminalInputEvent::Resize(_)
                 | TerminalInputEvent::Mouse(TerminalMouseEvent { kind: TerminalMouseEventKind::Wheel, .. })
         );
+        if let Some(attachment) = self.attachments.get(&channel).filter(|attachment| attachment.history().is_some()) {
+            let scrolled = attachment.view(view).is_some_and(|view| view.place.is_some());
+            if let TerminalInputEvent::Mouse(event) = &event {
+                let modes = attachment.modes();
+                let reported = modes.mouse_tracking || modes.active_alternate_screen && modes.alternate_scroll;
+                let drives = self.role(channel, view) == Some(ChannelRole::Controller);
+                match event.kind {
+                    TerminalMouseEventKind::Wheel if scrolled || !drives || !reported => {
+                        let rows = if event.wheel_delta_y.is_finite() { event.wheel_delta_y.round() as i64 } else { 0 };
+                        return self.scroll(channel, view, ViewportCommand::DeltaRows(rows.saturating_neg()));
+                    }
+                    // The program has none of the rows that it points at.
+                    TerminalMouseEventKind::Press | TerminalMouseEventKind::Move if scrolled => return Ok(()),
+                    _ => {}
+                }
+            }
+        }
         if !any_role && matches!(self.program(channel), Program::Exited(_)) {
             return Err("the session's program has exited; input was not sent".into());
         }
         if !any_role && self.role(channel, view) != Some(ChannelRole::Controller) {
             return Err("session is not driving; input was not sent".into());
+        }
+        let types = match &event {
+            TerminalInputEvent::Key(key) => key.action == TerminalKeyAction::Press,
+            TerminalInputEvent::Text(_) | TerminalInputEvent::Paste(_) | TerminalInputEvent::RawBytes(_) => true,
+            _ => false,
+        };
+        if types && self.attachments.get(&channel).is_some_and(|attachment| attachment.history().is_some()) {
+            self.scroll(channel, view, ViewportCommand::Bottom)?;
         }
         self.send_for(view, ClientMessage::Input { channel, view, event })
     }
@@ -779,15 +805,30 @@ impl Client {
     /// Fix the session's size for every client, or give it back to its
     /// controllers. Any controlling view of the attachment may.
     pub fn set_fixed_size(&mut self, channel: u32, fixed: Option<Resize>) -> Result<(), String> {
-        if !self.attachments.get(&channel).ok_or(CHANNEL_CLOSED)?.has_controller() {
-            return Err("session is not driving".into());
+        if !self.attachments.get(&channel).ok_or(CHANNEL_CLOSED)?.has_sizer() {
+            return Err("session is not driving, or has no say in the size".into());
         }
         self.send(ClientMessage::SizePolicy { channel, fixed })
     }
 
     /// Move a view through its history. Where it came to is in the next frame.
     pub fn scroll(&mut self, channel: u32, view: u32, command: ViewportCommand) -> Result<(), String> {
+        if self.status.connected {
+            if let Some(attachment) = self.attachments.get_mut(&channel).filter(|attachment| attachment.history().is_some()) {
+                attachment.scroll(view, command);
+                self.follow_history(channel);
+                self.changed = true;
+                return Ok(());
+            }
+        }
         self.send_for(view, ClientMessage::Viewport { channel, view, command })
+    }
+
+    fn follow_history(&mut self, channel: u32) {
+        let say = self.attachments.get_mut(&channel).map(|attachment| attachment.follow_history(channel));
+        for (view, message) in say.into_iter().flatten() {
+            let _ = self.send_for(view, message);
+        }
     }
 
     // --- frames ------------------------------------------------------------
@@ -806,6 +847,7 @@ impl Client {
             Some(RenderAck::View(view, generation)) => self.send_for(view, ClientMessage::ViewAck { channel, view, generation }),
             None => Ok(()),
         };
+        self.follow_history(channel);
         Some(Frame { update: consumed.update, images: consumed.images, links: consumed.links })
     }
 
@@ -929,7 +971,14 @@ impl Client {
             DaemonMessage::ViewRender { channel, view, packet } => self.rendered(channel, Some(view), packet),
             DaemonMessage::ViewState { channel, view, state } => self.view_state_changed(channel, view, state),
             DaemonMessage::Role { channel, view, state } => self.role_granted(channel, view, state),
-            DaemonMessage::Opened { .. } | DaemonMessage::History { .. } => {}
+            DaemonMessage::Opened { .. } => {}
+            DaemonMessage::History { channel, rows } => {
+                if let Some(attachment) = self.attachments.get_mut(&channel).filter(|attachment| attachment.closed.is_none()) {
+                    attachment.history_arrived(rows);
+                    self.follow_history(channel);
+                    self.changed = true;
+                }
+            }
             DaemonMessage::ViewRefused { channel, view } => {
                 if let Some(view) = self.view_mut(channel, view) {
                     view.closed = Some("the daemon refused this view (an attachment holds at most 64 views)".into());
@@ -1004,8 +1053,17 @@ impl Client {
             Ok(images) => images,
             Err(reason) => return self.fail_channel(channel, reason),
         };
-        if view.is_none() && attachment.views_protocol {
-            for view in attachment.views.values_mut().filter(|view| !view.history) {
+        let drawn = view.filter(|_| packet.view.status == ViewStatus::History).zip(packet.history);
+        if packet.history.is_some() || view.is_none() {
+            attachment.framed(packet.history, &packet.update);
+        }
+        if let Some((view, _)) = drawn.filter(|(view, extent)| !attachment.wants_drawn(*view, *extent, &packet.update)) {
+            // It has gone elsewhere since, and the daemon waits for an answer.
+            let generation = packet.update.render_generation;
+            let _ = self.send_for(view, ClientMessage::ViewAck { channel, view, generation });
+            let _ = self.send_for(view, ClientMessage::Viewport { channel, view, command: ViewportCommand::Bottom });
+        } else if view.is_none() && attachment.views_protocol {
+            for view in attachment.views.values_mut().filter(|view| !view.history && view.place.is_none()) {
                 view.view_state = packet.view.clone();
             }
             attachment.live_pending = Some(RenderBundle { packet, images });
@@ -1016,13 +1074,16 @@ impl Client {
             slot.view_state = packet.view;
             slot.pending = Some(packet.update);
         }
+        self.follow_history(channel);
         self.changed = true;
     }
 
     fn view_state_changed(&mut self, channel: u32, view: u32, state: ViewState) {
         let Some(attachment) = self.attachments.get_mut(&channel) else { return };
         let views = attachment.views_protocol;
-        if let Some(view) = attachment.view_mut(view) {
+        if attachment.history().is_some() && state.status == ViewStatus::Live {
+            attachment.returned_to_live(view, state);
+        } else if let Some(view) = attachment.view_mut(view) {
             // This is how a daemon with views sends one back to the live
             // stream: drop its own frame and catch up from the live one.
             if views && state.status == ViewStatus::Live && view.history {
