@@ -18,12 +18,18 @@ use flotilla_provisioning::{
     checkout_runtime::{CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner},
     engine::checkout_actuator::{
         Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutInputs, CheckoutProvider, FreshClone, HolderInputs,
+        LeftBehind,
     },
 };
 use flotilla_resources::{
     checkout_integration::convoy_change_request_id,
     checkout_records::{CheckoutHolder, Inspection},
-    convoy_reads, vessel_reads, CheckoutSpec, CloneCredentials, Forge, LandedEvidence, RepositorySpec,
+    convoy_reads, crew_sessions,
+    environment_records::EnvironmentRecord,
+    lifecycle_reads::{record_codes, RecordSet},
+    relaunches,
+    unreadable::{self, refused_by},
+    vessel_reads, CheckoutSpec, CloneCredentials, Forge, LandedEvidence, RepositorySpec,
 };
 use flotilla_state_machines::machines::message::{MessageBody, RequestBody};
 use flotilla_store::kind_ports::KindQueried;
@@ -32,12 +38,14 @@ use flotilla_vcs::{
     vcs::{CheckoutMaterialisationError, LocalCloneRequest},
 };
 
-use tracing::{debug, info, warn};
+use futures::StreamExt;
+use tracing::{debug, error, info, warn};
 
 use super::{
     environments::not_removed,
     ports::{finish_clone_delivery, unauthorised_clone, RoutingCheckoutRuntime},
     role_consumer::{Handled, RoleRequests},
+    tasks::{environments_named, pass_on_changes, told},
 };
 
 /// This host's checkout work for the engine's Checkout controller.
@@ -142,6 +150,10 @@ impl CheckoutProvider for EngineCheckoutProvider {
             Ok(removed) => Ok(removed),
             Err(error) => Err(not_removed(&self.routing.state, environment, error).await),
         }
+    }
+
+    async fn holds_unsaved(&self, environment: &str, path: &str, owner: &RemovalOwner) -> Result<bool, String> {
+        self.routing.clone_holds_unsaved_in(environment, path, owner).await
     }
 
     async fn protect(&self, environment: &str, clone_path: &str, target: &str, reason: &str) -> Result<(), String> {
@@ -345,6 +357,79 @@ async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: Op
         }
     }
     true
+}
+
+/// Looks at what each crew left in a vessel here whose launch closed while its convoy goes on, as a
+/// rolled crew's, once none of its sessions is left to write there and while the vessel can still be
+/// asked: once it stops, nothing can look inside. Each is looked at once.
+pub(super) async fn look_at_what_crews_left<P: CheckoutProvider>(
+    state: Arc<super::state::ControllerRuntimeState>,
+    actuator: Arc<CheckoutActuator<P>>,
+) {
+    let reads = state.daemon.lifecycle_reads();
+    let changes = (|| {
+        let vessels = told(reads.vessels()?.changes(), |_| true);
+        let checkouts = told(reads.checkouts()?.changes(), |_| true);
+        let vessels = futures::stream::select(vessels, checkouts);
+        Ok::<_, String>(futures::stream::select(vessels, crew_sessions::changes(&*reads)?.map(drop)))
+    })();
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(error) => {
+            error!(%error, "this host's vessels cannot be read; what crews leave in them is not looked at");
+            return;
+        }
+    };
+    let answering = environments_named([state.environments_taken_up.subscribe(), state.agents_returned.subscribe()]).map(drop);
+    let changes = futures::stream::select(changes, answering).ready_chunks(64);
+    pass_on_changes("looking at what crews left", changes, || async {
+        let (reads, left) = (Arc::clone(&reads), Arc::clone(&state.left_behind));
+        let unseen = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || unseen_left(&*reads, &left)))
+            .await
+            .map_err(|error| format!("read what crews left: {error}"))??;
+        let mut failed = Ok(());
+        for launch in unseen {
+            if let Err(error) = actuator.look_at_left(&launch).await {
+                failed = Err(error);
+            }
+        }
+        failed
+    })
+    .await;
+}
+
+/// The checkouts that crews left in this home's vessels that no look has found anything of yet. A vessel
+/// whose records this build cannot read is passed over until its next change: nothing here makes them read.
+fn unseen_left(reads: &dyn LifecycleReads, left: &LeftBehind) -> Result<Vec<String>, String> {
+    let kinds = record_codes(reads, &[RecordSet::Vessels, RecordSet::Checkouts, RecordSet::CrewSessions]);
+    let mut unseen = Vec::new();
+    for environment in reads.environments()?.live_readable()?.into_iter().filter(|environment| environment.reading.is_ready()) {
+        match unseen_in(reads, left, &environment) {
+            Ok(held) => unseen.extend(held),
+            Err(error) if refused_by(reads, &kinds, &error).is_some() => {
+                debug!(environment = %environment.name, %error, "what a crew left is not looked at while a record does not read");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(unseen)
+}
+
+/// Those of them in `environment`; none while a session of its crew's is left there.
+fn unseen_in(reads: &dyn LifecycleReads, left: &LeftBehind, environment: &EnvironmentRecord) -> Result<Vec<String>, String> {
+    let Some(vessel) = environment.vessel.as_deref() else { return Ok(Vec::new()) };
+    if !reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| relaunches::closed(&vessel.reading)) {
+        return Ok(Vec::new());
+    }
+    let held = reads.checkouts()?.in_environment(&environment.name, None)?.found;
+    let held = held.into_iter().filter(|checkout| checkout.reading.is_ready() && left.found(&checkout.name).is_none());
+    let held = held.map(|checkout| checkout.name).collect::<Vec<_>>();
+    if held.is_empty() || crew_sessions::launches_in(reads, &environment.name)?.iter().any(|session| !session.reading().ended()) {
+        return Ok(Vec::new());
+    }
+    // A session that does not read may still run.
+    unreadable::none(unreadable::sessions_in(reads, Some(&environment.name))?)?;
+    Ok(held)
 }
 
 /// What an inspection request asks of this host: checkout `checkout` inspected afresh, its

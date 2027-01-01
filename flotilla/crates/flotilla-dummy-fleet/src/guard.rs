@@ -328,6 +328,10 @@ impl Vcs for NoPushVcs {
         self.0.remove_clone(target, context).await
     }
 
+    async fn clone_holds_unsaved(&self, target: &str, merged_head: Option<&str>) -> Result<bool, String> {
+        self.0.clone_holds_unsaved(target, merged_head).await
+    }
+
     async fn materialise_local_clone(&self, request: LocalCloneRequest<'_>) -> Result<(CheckoutMaterialisation, Option<String>), String> {
         self.0.materialise_local_clone(request).await
     }

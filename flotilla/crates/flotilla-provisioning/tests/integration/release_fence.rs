@@ -8,6 +8,7 @@ use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{
+        checkouts::EngineCheckouts,
         environment_actuator::{fenced, release_fence},
         environments::request_of,
         launch_log::{LaunchLog, StagedFacts},
@@ -21,12 +22,15 @@ use flotilla_provisioning::{
         Holder,
     },
 };
-use flotilla_resources::{DockerEnvironmentSpec, DockerImagePullPolicy, EnvironmentSpec};
+use flotilla_resources::{
+    checkout_records::CheckoutRecords, lifecycle_reads::RequestError, CheckoutSpec, DockerEnvironmentSpec, DockerImagePullPolicy,
+    EnvironmentSpec, FreshCloneCheckoutSpec, RepositoryKey,
+};
 use flotilla_schema::{Identity, Kind, Ref, Timestamp};
 use flotilla_state_machines::{
     machines::{
         convoy::{ConvoyId, Priority, VesselClass},
-        lifecycle::{Lifecycle, LifecycleRefusal},
+        lifecycle::{Lifecycle, LifecycleRefusal, VanishCause},
         vessel::{VesselKind, VesselSpec},
     },
     placement::Host,
@@ -199,4 +203,35 @@ async fn a_checkout_made_while_a_release_is_decided_blocks_it_until_the_checkout
     world.checkouts.step(&checkout, &Step::Released, at(6)).expect("checkout ended");
     world.environments.step("env", &Step::BeginRelease(world.evidence(&vessel, true)), at(7)).expect("decided once it ended");
     assert!(world.releasing("env"));
+}
+
+// Behaviour: a checkout requested in an environment that is lost between its admission's read and its
+// write is refused as moved, not as a request that failed, and nothing is made: whoever asked reads the
+// environment again.
+#[tokio::test]
+async fn a_checkout_requested_as_its_environment_is_lost_is_refused_as_moved() {
+    let world = World::open();
+    world.environment("env");
+    let (store, environments) = (world.service.store(), Arc::clone(&world.environments));
+    let lifecycles: Arc<dyn Lifecycles<CheckoutKind>> = Arc::new(
+        LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, StoreLog::new(world.service.store())).expect("checkouts"))
+            .depending(Arc::new(move |request: &CheckoutRequest| {
+                let read = fenced(&store, &request.environment, HOME);
+                environments.step("env", &Step::Vanished { cause: VanishCause::Lost { reason: None } }, at(4)).expect("lost");
+                read
+            })),
+    );
+    let checkouts = EngineCheckouts::new(lifecycles, world.service.store(), StagedFacts::default(), || vec![HOME.to_owned()]);
+    let spec = CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
+        source_clone_ref: None,
+        repo_ref: RepositoryKey("repo".into()),
+        env_ref: "env".into(),
+        r#ref: "work".into(),
+        base_ref: None,
+        target_path: "/w".into(),
+        url: "https://example/repo".into(),
+    });
+    let refused = checkouts.request("co", &spec, None).expect_err("the environment moved");
+    assert!(matches!(&refused, RequestError::Moved(why) if why.contains("env")), "{refused:?}");
+    assert_eq!(checkouts.get("co", None).expect("read"), None);
 }

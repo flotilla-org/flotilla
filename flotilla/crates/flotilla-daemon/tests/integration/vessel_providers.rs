@@ -607,17 +607,17 @@ async fn a_vessel_is_looked_at_only_as_it_changes(kind: &str) {
     assert!(stopped.elapsed() < Duration::from_secs(1), "known after {:?}", stopped.elapsed());
 }
 
-const MINUTE: Duration = Duration::from_secs(60);
-const LOST_ITS_CHECKOUT: &str = "lost a checkout with its vessel";
+pub(crate) const MINUTE: Duration = Duration::from_secs(60);
+pub(crate) const LOST_ITS_CHECKOUT: &str = "lost a checkout with its vessel";
 
 /// What waits for a person, each that says `text`.
-async fn told(daemon: &TestDaemon, text: &str) -> Vec<String> {
+pub(crate) async fn told(daemon: &TestDaemon, text: &str) -> Vec<String> {
     let waiting = crate::person_push::person_inbox(daemon).await.into_iter().map(|item| item.body);
     waiting.filter(|body| body.contains(text)).collect()
 }
 
 /// Ends `convoy`, which waits for what its vessel holds.
-async fn ended(daemon: &TestDaemon, convoy: &str) {
+pub(crate) async fn ended(daemon: &TestDaemon, convoy: &str) {
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.to_owned(), reason: "the work is not needed".into() };
     assert_eq!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { name: convoy.to_owned() });
 }

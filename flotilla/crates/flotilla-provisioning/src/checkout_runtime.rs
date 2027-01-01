@@ -199,17 +199,7 @@ impl CheckoutControllerRuntime {
         owner: &RemovalOwner,
         keeper: Option<core_vcs::SavedWorkKeeper<'_>>,
     ) -> Result<CheckoutRemovalOutcome, String> {
-        // The head the forge merged, as flotilla observed it: commits after it are still unsaved.
-        let observed = match (&owner.repository_url, &owner.change_request) {
-            (Some(url), Some(id)) => self.observed_change_request_of(url, id).await.unwrap_or_else(|error| {
-                warn!(checkout = %owner.checkout, %error, "a removed checkout's change request could not be read; its commits are judged against its remote alone");
-                None
-            }),
-            _ => None,
-        };
-        let merged_head = observed
-            .filter(|status| status.state.value == Some(ObservedChangeRequestState::Merged))
-            .and_then(|status| status.head_sha.value);
+        let merged_head = self.merged_head(owner).await;
         let context = core_vcs::RemovalContext {
             owner: owner.owner.as_deref().unwrap_or("standalone"),
             checkout: &owner.checkout,
@@ -217,6 +207,25 @@ impl CheckoutControllerRuntime {
             keeper,
         };
         self.remove_checkout_impl(removal, &context).await
+    }
+
+    /// Whether the clone at `path`, `owner`'s checkout, holds work its removal would save.
+    pub async fn clone_holds_unsaved(&self, path: &str, owner: &RemovalOwner) -> Result<bool, String> {
+        let merged_head = self.merged_head(owner).await;
+        controller_vcs(&self.vcs, &self.runner, path)?.clone_holds_unsaved(path, merged_head.as_deref()).await
+    }
+
+    /// The head the forge merged of `owner`'s change request, as flotilla observed it: commits after
+    /// it are still unsaved.
+    async fn merged_head(&self, owner: &RemovalOwner) -> Option<String> {
+        let observed = match (&owner.repository_url, &owner.change_request) {
+            (Some(url), Some(id)) => self.observed_change_request_of(url, id).await.unwrap_or_else(|error| {
+                warn!(checkout = %owner.checkout, %error, "a checkout's change request could not be read; its commits are judged against its remote alone");
+                None
+            }),
+            _ => None,
+        };
+        observed.filter(|status| status.state.value == Some(ObservedChangeRequestState::Merged)).and_then(|status| status.head_sha.value)
     }
 
     /// Inspects the checkout of `spec` at `path` for settlement, as the engine's Checkout

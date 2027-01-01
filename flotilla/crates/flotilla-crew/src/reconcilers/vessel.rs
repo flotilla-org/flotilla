@@ -4,7 +4,7 @@ use flotilla_resources::checkout_path::checkout_path_component;
 use flotilla_resources::checkout_records::{CheckoutRecords, HOLDER_ENDED, HOLDER_NOT_OPEN};
 use flotilla_resources::crew_sessions::{self, CrewLaunch};
 use flotilla_resources::environment_records::{EnvironmentRecord, EnvironmentRecords};
-use flotilla_resources::lifecycle_reads::{LifecycleReads, NoLifecycleReads, TerminalsOnly};
+use flotilla_resources::lifecycle_reads::{LifecycleReads, NoLifecycleReads, RequestError, TerminalsOnly};
 use flotilla_resources::vessel_planning::{Held, HeldKind, VesselPlan, VesselPlanner};
 use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_store::PlacementImageSourceStoreExt;
@@ -1028,7 +1028,13 @@ impl VesselPlanning {
                         let clone_spec = shared_clone.expect("shared-clone strategy requires a clone");
                         let clone_launch = match self.clones()?.request(&repository_spec, &clone_spec, false) {
                             Ok(launch) => launch,
-                            Err(error) => return Ok(VesselPrepared::failed(error)),
+                            // Its environment changed meanwhile: as for the checkout's own request below.
+                            Err(RequestError::Moved(moved)) => {
+                                debug!(vessel = %obj.launch.name, clone = %clone_name, %moved, "a clone's environment changed as it was requested");
+                                waiting_for_checkouts.push(checkout_name);
+                                continue;
+                            }
+                            Err(RequestError::Failed(error)) => return Ok(VesselPrepared::failed(error)),
                         };
                         let clone = self.clones()?.get(&clone_name, None).map_err(ResourceError::other)?;
                         held.extend(clone.filter(|clone| clone.name == clone_launch).map(|clone| Held {
@@ -1062,19 +1068,27 @@ impl VesselPlanning {
             // credentials) too. Until the engine admits it, its checkouts wait.
             let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy);
             match self.checkouts()?.request(&checkout_name, &spec, Some(&holder)) {
+                // Where its environment changed meanwhile, as one killed while it was set up ends, this
+                // vessel holds that environment: its change plans the vessel again, on what it is now.
+                Err(RequestError::Moved(moved)) => {
+                    debug!(vessel = %obj.launch.name, checkout = %checkout_name, %moved, "a checkout's environment changed as it was requested");
+                    waiting_for_checkouts.push(checkout_name);
+                }
                 Ok(_) => {
                     held.extend(self.checkouts()?.get(&checkout_name, None).map_err(ResourceError::other)?.as_ref().map(held_checkout));
                     waiting_for_checkouts.push(checkout_name);
                 }
                 // The engine has not admitted the convoy yet: its checkouts wait for it.
-                Err(error) if error.contains(HOLDER_NOT_OPEN) => waiting_for_checkouts.push(format!("{checkout_name} ({error})")),
+                Err(RequestError::Failed(error)) if error.contains(HOLDER_NOT_OPEN) => {
+                    waiting_for_checkouts.push(format!("{checkout_name} ({error})"))
+                }
                 // The engine ended the convoy before its old record says so: the launch is
                 // released by its requester, never failed.
-                Err(error) if error.contains(HOLDER_ENDED) => {
+                Err(RequestError::Failed(error)) if error.contains(HOLDER_ENDED) => {
                     debug!(vessel = %obj.launch.name, %error, "the vessel's convoy has ended; it waits for its release");
                     return Ok(VesselPrepared::none());
                 }
-                Err(error) => return Ok(VesselPrepared::failed(error)),
+                Err(RequestError::Failed(error)) => return Ok(VesselPrepared::failed(error)),
             }
         }
         if !waiting_for_checkouts.is_empty() {

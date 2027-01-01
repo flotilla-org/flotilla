@@ -430,12 +430,13 @@ async fn a_checkout_is_requested_only_under_an_open_convoy() {
     let world = World::start(RecordingProvider::default());
     let clone = world.clone(true);
     let refused = world.checkouts.checkouts.request("feature", &world.worktree(&clone, "feature"), Some(&world.checkouts.holder("c1")));
-    assert!(refused.is_err_and(|error| error.contains(&format!("convoy c1 {}", flotilla_resources::checkout_records::HOLDER_NOT_OPEN))));
+    assert!(refused
+        .is_err_and(|error| error.to_string().contains(&format!("convoy c1 {}", flotilla_resources::checkout_records::HOLDER_NOT_OPEN))));
     world.checkouts.open_convoy("c1");
     world.checkouts.abandon_convoy("c1", "deleted");
     let refused = world.checkouts.checkouts.request("feature", &world.worktree(&clone, "feature"), Some(&world.checkouts.holder("c1")));
     let ended = format!("convoy {} has ended", world.checkouts.launch("c1"));
-    assert!(refused.is_err_and(|error| error.contains(&ended)), "{ended}");
+    assert!(refused.is_err_and(|error| error.to_string().contains(&ended)), "{ended}");
 }
 
 // Behaviour: an ended convoy releases its checkout, removed from its clone as it is, with no
