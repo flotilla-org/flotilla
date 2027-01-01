@@ -256,6 +256,15 @@ ACP harnesses, so the feeder holds the queue itself.
   closed and resumed, where the harness can do both, after those of its running subagents.
 - **Prompt ids.** A history names its prompts by the harness's ids. The feeder keeps the ids they were given
   under, with a hash of each text, in `fearnought-prompts` in `--home`, and tells the history with them.
+- **Conversation log.** A harness whose entry names a `log`, and that has a `--home`, has its conversation
+  written to `conversations/THREAD.jsonl` there, for flotilla to ship, read back and restore from. OpenCode's
+  comes from a plugin, added to the configuration in its environment beside any the user has: each
+  finished message is written once, in the shape OpenCode imports, with its subagents' among them. The turn
+  under way is ended and the last of it written before the feeder exits. On a resume the saved messages are
+  read once, through a server of OpenCode's own that then ends, and the file is given what it lacks; a
+  message that was cut off is marked `cutOff`, and what could not be read is marked `missing`. A session the
+  home does not have is imported from the file, and one OpenCode will not take is said on stderr. The
+  account's key is written `[key]`.
 - `--approval never` answers each permission with the harness's own allow option.
 
 `ci/test-feeders.sh` (`buck2 test //fearnought:feeder-tests`) runs each feeder's tests, against a scripted stand-in

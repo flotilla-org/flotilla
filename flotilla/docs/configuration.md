@@ -1692,7 +1692,9 @@ Access application lists. Set it once the application exists (the flotilla.work 
 When a blob store is configured, the daemon ships each identified crew's
 harness transcript to every store as it grows. A feeder's AgentSession is
 identified with the thread its feeder declares; a terminal crew's with the
-session id its harness's hooks report (Claude Code's and Codex's). A thread the
+session id its harness's hooks report (Claude Code's and Codex's). OpenCode keeps its
+sessions in a database, so its feeder writes the transcript, `conversations/<thread>.jsonl`
+in the crew's home ([The ACP feeder](../../fearnought/docs/feeders.md#the-acp-feeder)). A thread the
 harness moves to within the session, as a clear does, is another stream, and
 the one before it is closed. A thread's log is a stream of
 write-once objects under `<prefix>/sessions/<harness>/<thread>/<generation>/<seq>`.
@@ -1745,8 +1747,7 @@ records it, is told that it was restarted instead of being given the brief again
 It is also told its capabilities now, why its last vessel was lost, and which
 promises its role has kept. It is given the whole brief when it starts a new
 thread, when its transcript does not show that it took up this brief, and when
-that cannot be known: OpenCode's transcripts are not read for prompts, and a brief
-over 64 KiB is given as the path of its file.
+that cannot be known: a brief over 64 KiB is given as the path of its file.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.

@@ -24,7 +24,8 @@ fn lines(log: &str) -> Vec<(u64, &[u8])> {
 
 fn translated(log: &str, from: u64) -> Vec<Event> {
     let mut thread = opencode().translate(&ThreadId::new("ses_t").expect("a thread id"));
-    let mut events: Vec<Event> = lines(log).into_iter().filter(|(at, _)| *at >= from).flat_map(|(at, line)| thread.line(at, line)).collect();
+    let mut events: Vec<Event> =
+        lines(log).into_iter().filter(|(at, _)| *at >= from).flat_map(|(at, line)| thread.line(at, line)).collect();
     events.extend(thread.end(log.len() as u64));
     events
 }
@@ -43,7 +44,11 @@ fn shown(events: &[Event]) -> Vec<String> {
             Event::ToolCallStart(start) => shown.push(format!("{}: ", start.title.as_deref().unwrap_or_default())),
             Event::ToolCallResult(result) => {
                 let text = result.content.lines().next().unwrap_or_default();
-                shown.last_mut().expect("its call").push_str(&format!("{:?} {}", result.status, text.split(" (").next().unwrap_or_default()));
+                shown.last_mut().expect("its call").push_str(&format!(
+                    "{:?} {}",
+                    result.status,
+                    text.split(" (").next().unwrap_or_default()
+                ));
             }
             Event::Custom(custom) if custom.name == COMPACTION => shown.push("compaction".to_owned()),
             Event::RunFinished(run) if run.outcome == Some(Outcome::Cancelled) => shown.push("cancelled".to_owned()),
@@ -143,8 +148,11 @@ fn a_call_cut_off_is_cancelled_and_an_edit_is_its_diff() {
     let tool = |name: &str, state| json!({"type": "tool", "id": name, "name": name, "state": state, "time": {"created": 1}});
     let error = json!({"type": "aborted", "message": "Tool execution interrupted"});
     let content = json!([
-        tool("edit", json!({"status": "completed", "input": {"path": "a"}, "content": [{"type": "text", "text": "Edited."}],
-            "metadata": {"files": [{"file": "a", "patch": "--- a\n+++ a\n@@ -1 +1 @@\n-x\n+y\n"}]}})),
+        tool(
+            "edit",
+            json!({"status": "completed", "input": {"path": "a"}, "content": [{"type": "text", "text": "Edited."}],
+            "metadata": {"files": [{"file": "a", "patch": "--- a\n+++ a\n@@ -1 +1 @@\n-x\n+y\n"}]}})
+        ),
         tool("shell", json!({"status": "error", "input": {"command": "sleep 9"}, "error": error})),
     ]);
     let line = json!({"of": "ses_t", "message": {"id": "msg_1", "type": "assistant", "content": content, "time": {"created": 1}}});
