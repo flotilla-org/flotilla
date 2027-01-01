@@ -123,7 +123,8 @@ exec '{}' --thread "$thread"
 }
 
 /// Writes in `dir` a stand-in for OpenCode's feeder: the test feeder, on the session its arguments
-/// name or else a new one. It adds the key it was given, and its home, to [`opencode_starts`].
+/// name or else a new one. It adds the key it was given, and its home, to [`opencode_starts`], and
+/// leaves OpenCode's sessions in the home with no log of them, as a feeder before #6072 did.
 pub fn opencode_feeder(dir: &Path) -> PathBuf {
     let path = dir.join(ACP_FEEDER);
     let script = format!(
@@ -134,6 +135,7 @@ for arg; do
     before=$arg
 done
 echo "$key $home" >> '{}'
+mkdir -p "$home/data/opencode" && : >> "$home/data/opencode/opencode.db"
 exec '{}' --thread "$thread"
 "#,
         opencode_starts(dir).display(),
