@@ -9,7 +9,7 @@ use crate::{EntityRef, LOCAL_PROVIDER};
 /// How a description ranks a value, for a theme to colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Level {
+pub enum Rank {
     Ok,
     Warn,
     Critical,
@@ -50,7 +50,7 @@ pub struct Fact {
     #[serde(default)]
     pub total: Option<f64>,
     #[serde(default)]
-    pub level: Option<Level>,
+    pub level: Option<Rank>,
     /// Its column ranks its values, so one without a level is an ordinary one.
     #[serde(default)]
     pub ranked: bool,
@@ -105,7 +105,7 @@ impl Fact {
         match &self.value {
             Value::Bool(yes) => *yes,
             Value::Text(text) => !text.is_empty(),
-            Value::Category { .. } => self.level != Some(Level::Neutral),
+            Value::Category { .. } => self.level != Some(Rank::Neutral),
             Value::Integer(n) => *n != 0,
             _ => true,
         }

@@ -7,7 +7,7 @@ use binnacle_core::Key;
 use binnacle_described::{Column, DescribedSource, Event, FieldType, ForeignKey, Listing, Relation as Keyed, Scope};
 use binnacle_format::palette::Level as Ranked;
 use binnacle_format::Value as Cell;
-use wheelhouse_core::card::{Catalog, Fact, Level, Linked, Relation, Row, Rows, Value};
+use wheelhouse_core::card::{Catalog, Fact, Linked, Rank, Relation, Row, Rows, Value};
 use wheelhouse_core::EntityRef;
 
 use crate::linked::clauses;
@@ -179,7 +179,7 @@ impl Reading<'_> {
         }
         for &(table, source, key) in &own {
             for to in source.schema().into_iter().flat_map(|schema| &schema.foreign_keys) {
-                if to.relation.is_none() {
+                if !matches!(to.relation, Some(Keyed::Parent | Keyed::FacetOf)) {
                     self.named(&mut linked, Relation::Names, (table, source, key), to);
                 }
             }
@@ -225,12 +225,13 @@ impl Reading<'_> {
             }
             for key in table.foreign_keys.iter().filter(|key| key.resource.as_deref() == Some(name)) {
                 let held = self.subjects.source(&table.name).is_some();
-                if key.relation.is_some() && (held || key.relation != Some(Keyed::Parent)) {
-                    continue;
-                }
+                let relation = match key.relation {
+                    Some(Keyed::Parent) if !held => Relation::Child,
+                    Some(Keyed::Parent | Keyed::FacetOf) => continue,
+                    _ => Relation::NamedBy,
+                };
                 let fields = fields.get_or_insert_with(|| source.row_fields(row).unwrap_or_default());
                 if let Some(clauses) = clauses(fields, &key.reference_fields, &key.fields) {
-                    let relation = if key.relation.is_some() { Relation::Child } else { Relation::NamedBy };
                     self.join(linked, relation, &table.name, clauses);
                 }
             }
@@ -378,10 +379,10 @@ fn fact(column: &Column, value: &Cell) -> Option<Fact> {
         unit: column.unit().map(str::to_owned),
         total,
         level: level.map(|level| match level {
-            Ranked::Ok => Level::Ok,
-            Ranked::Warn => Level::Warn,
-            Ranked::Critical => Level::Critical,
-            Ranked::Neutral => Level::Neutral,
+            Ranked::Ok => Rank::Ok,
+            Ranked::Warn => Rank::Warn,
+            Ranked::Critical => Rank::Critical,
+            Ranked::Neutral => Rank::Neutral,
         }),
         ranked: column.categories().is_some_and(|all| all.iter().any(|one| one.level.is_some())),
         value,
@@ -392,10 +393,10 @@ fn fact(column: &Column, value: &Cell) -> Option<Fact> {
 fn readiness(is: &str) -> Option<Fact> {
     let level = match is {
         "closed" | "merged_not_landed" | "draft" | UNKNOWN => return None,
-        "ready_to_merge" => Some(Level::Ok),
-        "ci_failing" => Some(Level::Critical),
+        "ready_to_merge" => Some(Rank::Ok),
+        "ci_failing" => Some(Rank::Critical),
         "checks_pending" => None,
-        _ => Some(Level::Warn),
+        _ => Some(Rank::Warn),
     };
     let label = (is == "ci_failing").then(|| "CI failing".to_owned());
     let value = Value::Category { value: is.to_owned(), label };

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::kinds::{Catalog, Kind};
-use super::rows::{Fact, Level, Linked, Relation, Row, Rows, Value};
+use super::rows::{Fact, Linked, Rank, Relation, Row, Rows, Value};
 use crate::profiles::Resolution;
 use crate::tool_strip::sentence;
 use crate::EntityRef;
@@ -37,7 +37,7 @@ pub struct Figure {
     pub title: String,
     pub value: Value,
     pub unit: Option<String>,
-    pub level: Option<Level>,
+    pub level: Option<Rank>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -46,7 +46,7 @@ pub struct Meter {
     pub value: f64,
     pub total: f64,
     pub unit: Option<String>,
-    pub level: Option<Level>,
+    pub level: Option<Rank>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -409,14 +409,14 @@ pub(super) fn reference(row: &Row, title: &str) -> Option<String> {
 
 pub(super) fn mark(facts: &[Fact], kind: &Kind) -> Mark {
     let state = vec!["role:state".to_owned()];
-    if first(facts, &[state[0].clone()]).is_some_and(|state| matches!(state.level, Some(Level::Ok | Level::Neutral))) {
+    if first(facts, &[state[0].clone()]).is_some_and(|state| matches!(state.level, Some(Rank::Ok | Rank::Neutral))) {
         return Mark::Quiet;
     }
     let any = |tests: &[String], holds: &dyn Fn(&Fact) -> bool| facts.iter().any(|f| holds(f) && tests.iter().any(|t| f.meets(t)));
     if any(&kind.needs_you, &Fact::says_yes) {
         return Mark::NeedsYou;
     }
-    if any(kind.failed.as_ref().unwrap_or(&state), &|fact| fact.level == Some(Level::Critical)) {
+    if any(kind.failed.as_ref().unwrap_or(&state), &|fact| fact.level == Some(Rank::Critical)) {
         return Mark::Failed;
     }
     // A word its table doesn't rank may mean anything.

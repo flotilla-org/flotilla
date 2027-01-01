@@ -9,7 +9,7 @@ use binnacle_described::{HostRequest, Listing};
 use rigging_alloc::allocations;
 use serde_json::{json, Value as Json};
 use support::{asks, give, message, opened, random, PROVIDER, TEMPLATE};
-use wheelhouse_core::card::{Card, Choices, Content, Fact, KindProfiles, Mark, Relation, ROLES};
+use wheelhouse_core::card::{Card, Catalog, Choices, Content, Fact, KindProfiles, Mark, Relation, ROLES};
 use wheelhouse_core::profiles::Setting;
 use wheelhouse_core::{EntityRef, Sidebar};
 use wheelhouse_tables::{Ask, Came, Provider, Reads, Slot};
@@ -433,6 +433,21 @@ fn a_cards_profile_is_the_nearest_choice() {
     assert_eq!(chosen(&choices), "Preview");
     assert_eq!(KindProfiles(&mine).with("convoy", None), "cr=Detailed");
     assert_eq!(harbour.sidebar.card_profiles("kiln"), ROLES);
+}
+
+/// A Profile of the person's own falls back to the one it is based on, and a
+/// part this core doesn't have is left out.
+#[test]
+fn a_profile_of_ones_own_is_laid_over_a_shared_one() {
+    let mut harbour = Harbour::new(fleet());
+    harbour.show(&[("kiln", KILN)]);
+    let mut catalog = Catalog::builtin().clone();
+    catalog.defs["kiln"]["user"] =
+        json!({"Firing": {"based-on": "Compact", "parts": ["hologram", "levels", "facts"], "facts.of": ["keeper", "vented"]}});
+    harbour.sidebar.set_card_profiles(catalog);
+    assert_eq!(harbour.sidebar.card_profiles("kiln")[4], "Firing");
+    let card = harbour.card("kiln", KILN, "Firing");
+    assert_eq!(lines(&card)[1..], ["levels: Heat 1180 of 1300", "facts: Keeper Ash | Vented No"]);
 }
 
 #[test]

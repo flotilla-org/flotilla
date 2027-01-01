@@ -10,7 +10,7 @@ use serde::Serialize;
 
 pub use kinds::{Catalog, Choices, KindProfiles, ROLES, SETTING};
 pub use parts::{Agent, Content, Figure, Less, Link, Mark, Meter, Needs, Part};
-pub use rows::{Fact, Level, Linked, Relation, Row, Rows, Value};
+pub use rows::{Fact, Linked, Rank, Relation, Row, Rows, Value};
 
 use crate::detail::DetailCard;
 use crate::sidebar::Sidebar;
