@@ -2,28 +2,21 @@
 //! is needed by every host, vessel and client installed with the fleet whose versions are from
 //! before the name it has now, and by each of them that has not said what it speaks.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use flotilla_core::{
-    in_process::sides_heard::{Heard, Side},
-    owner_calls::Called,
-};
+use flotilla_core::in_process::sides_heard::{Heard, Side};
 use flotilla_projections::ports::LifecycleReads;
 use flotilla_protocol::{
-    call::CommandCall,
     old_names::{OldNameRow, OldNameSide, OldNamesResponse},
     versions::{Interface, VersionRange},
-    Command, CommandAction, CommandValue,
+    CommandAction, CommandValue,
 };
 use flotilla_resources::{crew_sessions, host_direct_environment_name, Host, ResourceProvenance};
 use flotilla_schema::shape::Shaped;
 use rigging_old_names::{needed_by, OldName, Since};
 
 use super::remote_commands::RemoteCommandRouter;
-
-/// How long the other homes have, together, to say who needs the old names there.
-const WITHIN: Duration = Duration::from_secs(3);
 
 /// The old names of the verbs and tables a daemon serves. Blocking.
 pub(in crate::server) type Served = Arc<dyn Fn() -> Result<Vec<OldName>, String> + Send + Sync>;
@@ -221,41 +214,20 @@ impl RemoteCommandRouter {
     /// and within one limit; those of one that gives no answer count as needing every name.
     pub(super) async fn old_names(&self) -> Result<OldNamesResponse, String> {
         let (homes, hosts) = self.hosts().await?;
-        let deadline = tokio::time::Instant::now() + WITHIN;
-        let asked = homes.into_iter().map(|home| async move {
-            let (answer, host) = tokio::join!(
-                tokio::time::timeout_at(deadline, self.old_names_of(&home)),
-                tokio::time::timeout_at(deadline, self.daemon().home_named(&home)),
-            );
-            let late = |_| Err(format!("its host gave no answer within {} seconds", WITHIN.as_secs()));
-            answer.unwrap_or_else(late).map_err(|why| unanswered(&host.unwrap_or_else(|_| home.clone()), &why))
-        });
+        let read = |value| match value {
+            CommandValue::OldNames(names) => Ok(*names),
+            value => Err(value),
+        };
         let (mut answers, mut silent) = (Vec::new(), Vec::new());
-        for answer in futures::future::join_all(asked).await {
+        for (_, answer) in self.ask_homes(homes, &CommandAction::QueryOldNames {}, read).await {
             match answer {
                 Ok(answer) => answers.push(answer),
-                Err(sides) => silent.extend(sides),
+                Err((host, why)) => silent.extend(unanswered(&host, &format!("its host {why}"))),
             }
         }
         let mut all = self.old_names_here(&hosts, silent).await?;
         answers.into_iter().for_each(|answer| all.with(answer));
         Ok(all)
-    }
-
-    async fn old_names_of(&self, home: &str) -> Result<OldNamesResponse, String> {
-        let command = Command::builder().action(CommandAction::QueryOldNames {}).build();
-        let calls = self.daemon().owner_calls().map_err(|error| format!("its host was not asked: {error}"))?;
-        match calls.call(home, CommandCall { command, on_behalf_of: None }, &mut |_| {}).await {
-            Called::Answered(value, _) => match *value {
-                CommandValue::OldNames(names) => Ok(*names),
-                CommandValue::Error { message } => Err(format!("its host could not say: {message}")),
-                value => Err(format!("its host answered something else: {value:?}")),
-            },
-            Called::Refused(reason) => Err(format!("its host refused to say: {reason}")),
-            Called::Incompatible(reason) | Called::Unreachable(reason) | Called::Unheard(reason) | Called::Lost(reason) => {
-                Err(format!("its host did not say: {reason}"))
-            }
-        }
     }
 }
 
