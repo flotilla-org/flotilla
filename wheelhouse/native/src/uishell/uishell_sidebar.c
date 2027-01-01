@@ -5787,6 +5787,13 @@ uishell_sidebar_panel_collapsed(RD_PanelNode *panel, F32 header, F32 *height)
 // collapsed, the last takes what's left. A side-by-side split shrinks only
 // once all of it is collapsed. In memory only, so saved sizes, set by hand
 // or not, return when a section expands.
+// What the gaps above and below a section that is a card add to what it holds.
+internal F32
+uishell_sidebar_card_gaps(void)
+{
+  return rd_panels_are_cards(RD_PanelOwnerKind_Sidebar) ? 2*rd_panel_inset_px(ui_top_font_size()) : 0;
+}
+
 internal void
 uishell_sidebar_collapse_space(RD_PanelNode *panel, F32 extent, F32 header)
 {
@@ -5865,7 +5872,7 @@ uishell_sidebar_fit_space(UIShell_SidebarState *state, RD_PanelNode *root, F32 e
     if(!section || (only && section != only) || uishell_sidebar_panel_collapsed(p, row_height, &unused)) { continue; }
     CFG_Node *view = rd_cfg_from_view(p->tabs.first->v);
     U64 rows = uishell_sidebar_section_table_rows(view);
-    F32 content = rows != max_U64 ? uishell_sidebar_table_height(rows, row_height, uishell_sidebar_section_said_height(state, view, dim_2f32(state->rect).x-inset), inset) : section->content_height;
+    F32 content = rows != max_U64 ? uishell_sidebar_table_height(rows, row_height, uishell_sidebar_section_said_height(state, view, dim_2f32(state->rect).x-inset), inset) : section->content_height > 0 ? section->content_height + uishell_sidebar_card_gaps() : 0;
     F32 freed = p->pct_of_parent - total*(row_height + content)/extent;
     if(content <= 0 || freed <= 0) { continue; }
     RD_PanelNode *to = &rd_nil_panel_node;
@@ -6009,7 +6016,7 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
     contents[n] = listed[n] ? uishell_sidebar_table_height(Min(table_rows, 7), row_height, uishell_sidebar_section_said_height(state, view, dim_2f32(rect).x-inset), inset) : section ? section->content_height : 7*row_height;
     // A placed section still needs its title, movement and close controls
     // when it has no content. Closing its View is the explicit way to hide it.
-    headers[n] = row_height;
+    headers[n] = row_height + (listed[n] && !collapsed[n] ? 0 : uishell_sidebar_card_gaps());
     available -= headers[n];
     // A table's section takes what its rows need, and the rest of the
     // sidebar only when nothing else would.

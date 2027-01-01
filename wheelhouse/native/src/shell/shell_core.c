@@ -8152,7 +8152,10 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   if(uishell_sidebar_has_base())
   {
     UI_BoxFlags flags = UI_BoxFlag_DrawBackground|(floating ? UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow : 0);
-    Rng2F32 base = cards ? footer_rect : floating ? rect : r2f32p(whole.x0, whole.y0, whole.x1 + 1.f, whole.y1);
+    // Else it reaches the window's edges, and under what stands beside it.
+    Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
+    F32 beside = dim_2f32(uishell_tool_strip_rect(split, whole)).x > 0 ? 4.f : 0.f;
+    Rng2F32 base = cards ? footer_rect : floating ? rect : r2f32p(window_rect.x0, whole.y0 - 4.f, whole.x1 + beside, window_rect.y1);
     UI_Rect(base) UI_CornerRadius(cards || floating ? look.radius_panel : 0) UI_BackgroundColor(look.background)
     {
       ui_set_next_border_color(look.edge);
@@ -10966,7 +10969,7 @@ rd_window_frame(void)
         // softer edge would show past them as a pale rim.
         B32 edged = !!(box->flags & (UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow|UI_BoxFlag_DrawBackgroundBlur));
         F32 fill_softness = edged ? stroke_softness : border_softness;
-        if(!glass_box && uishell_fill_is(box->fill, box_background_color))
+        if(uishell_fill_is(box->fill, box_background_color))
         {
           uishell_fill_draw(box->fill, pad_2f32(box_bg_rect, fill_softness), box_background_color, 0, box_corner_radii, 0, fill_softness);
         }

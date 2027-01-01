@@ -303,7 +303,7 @@ uishell_background_bake(UIShell_Baked *b, U32 kind)
     b->most = 0;
   }
   if(!b->pixels) { return; }
-  U64 until = now_time_us()+700;
+  U64 until = now_time_us()+2000;
   do
   {
     int y = b->row++;
@@ -400,7 +400,7 @@ uishell_background_picture(String8 name)
     {
       if(state == WHEELHOUSE_PICTURE_READY)
       {
-        picture->texture = r_tex2d_alloc(R_ResourceKind_Static, v2s32((S32)view.width, (S32)view.height), R_Tex2DFormat_RGBA16, (void *)view.rgba);
+        picture->texture = r_tex2d_alloc(R_ResourceKind_Static, v2s32((S32)view.width, (S32)view.height), R_Tex2DFormat_RGBA8, (void *)view.rgba);
         picture->darkest = view.darkest;
         picture->brightest = view.brightest;
       }
@@ -890,10 +890,9 @@ uishell_fill_draw(UI_Fill *fill, Rng2F32 rect, Vec4F32 color, F32 *alphas, F32 *
   if(!alphas) { alphas = whole; }
   if(!radii) { radii = square; }
   if(rect.x1 <= rect.x0 || rect.y1 <= rect.y0) { return; }
-  F32 tint = 1;
-  if(uishell_fill_is(fill, color))
+  R_Rect2DInst *inst = 0;
+  if(uishell_fill_is(fill, color) && fill->tint < 1)
   {
-    tint = fill->tint;
     UIShell_Slot *slot = fill->slot;
     uishell_fill_changed |= slot->changed;
     Rng2F32 frame = slot->own ? fill->frame : r2f32p(0, 0, slot->size.x, slot->size.y);
@@ -905,21 +904,12 @@ uishell_fill_draw(UI_Fill *fill, Rng2F32 rect, Vec4F32 color, F32 *alphas, F32 *
     Vec2F32 at = v2f32(frame.x0 - (shown.x-dim.x)/2, frame.y0 - (shown.y-dim.y)/2);
     Rng2F32 uv = r2f32p((rect.x0-at.x)/shown.x, (rect.y0-at.y)/shown.y, (rect.x1-at.x)/shown.x, (rect.y1-at.y)/shown.y);
     DR_Tex2DSampleKindScope(R_Tex2DSampleKind_Linear)
-    {
-      R_Rect2DInst *inst = dr_surface_img_sub(slot->texture, rect, uv, v4f32(1, 1, 1, 1), 0, thickness, softness);
-      MemoryCopy(inst->corner_radii, radii, sizeof(inst->corner_radii));
-      // The two together cover what is under them by as much as one box would.
-      for EachIndex(c, Corner_COUNT)
-      {
-        F32 a = alphas[c]*color.w;
-        inst->colors[c].w = a >= 1 ? 1.f : 1 - (1-a)/(1-a*tint);
-      }
-    }
-    if(tint <= 0) { return; }
+    { inst = dr_surface_img_sub(slot->texture, rect, uv, fill->tint > 0 ? color : v4f32(1, 1, 1, color.w), 0, thickness, softness); }
+    inst->white_texture_override = fill->tint;
   }
-  R_Rect2DInst *inst = dr_rect(rect, color, 0, thickness, softness);
+  else { inst = dr_rect(rect, color, 0, thickness, softness); }
   MemoryCopy(inst->corner_radii, radii, sizeof(inst->corner_radii));
-  for EachIndex(c, Corner_COUNT) { inst->colors[c].w = alphas[c]*color.w*tint; }
+  for EachIndex(c, Corner_COUNT) { inst->colors[c].w *= alphas[c]; }
 }
 
 // The window's background under all it holds.

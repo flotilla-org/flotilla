@@ -20,7 +20,7 @@ pub const WHEELHOUSE_PICTURE_FAILED: u32 = 2;
 struct Pixels {
     width: u32,
     height: u32,
-    rgba: Vec<u16>,
+    rgba: Vec<u8>,
     seen: (f32, f32),
 }
 
@@ -29,13 +29,13 @@ pub struct WheelhousePicture {
     pixels: Option<Pixels>,
 }
 
-/// A decoded picture: width*height*4 linear 16-bit channels with straight
-/// alpha, rows top to bottom with no padding. It lives as long as its handle.
+/// A decoded picture: width*height*4 bytes, sRGB with straight alpha, rows
+/// top to bottom with no padding. It lives as long as its handle.
 #[repr(C)]
 pub struct WheelhousePictureView {
     pub width: u32,
     pub height: u32,
-    pub rgba: *const u16,
+    pub rgba: *const u8,
     /// The luminance of its darkest and brightest pixel.
     pub darkest: f32,
     pub brightest: f32,
@@ -85,18 +85,15 @@ fn read(path: &str) -> Option<Pixels> {
 
 fn pixels(image: DynamicImage) -> Pixels {
     let image = if image.width().max(image.height()) > LONGEST { image.thumbnail(LONGEST, LONGEST) } else { image }.into_rgba8();
-    // A theme color's own way to linear light, so the two meet without a seam.
     let light: Vec<f32> = (0..=255).map(|byte| linear(byte << 24)[0]).collect();
     let (width, height) = image.dimensions();
-    let mut rgba = Vec::with_capacity(image.len());
     let mut seen = (1.0f32, 0.0f32);
     for pixel in image.pixels() {
         let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(|byte| light[byte as usize]);
         let brightness = luminance([r, g, b, 1.0]);
         seen = (seen.0.min(brightness), seen.1.max(brightness));
-        rgba.extend([r, g, b, f32::from(pixel[3]) / 255.0].map(|channel| (channel * 65535.0).round() as u16));
     }
-    Pixels { width, height, rgba, seen }
+    Pixels { width, height, rgba: image.into_raw(), seen }
 }
 
 #[cfg(test)]
@@ -116,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_comes_as_linear_light_with_its_darkest_and_brightest() {
+    fn a_picture_comes_with_its_darkest_and_brightest() {
         let folder = tempfile::tempdir().unwrap();
         let image = RgbaImage::from_fn(2, 1, |x, _| if x == 0 { Rgba([0, 0, 0, 255]) } else { Rgba([188, 188, 188, 255]) });
         for (name, format) in [("a.png", ImageFormat::Png), ("a.webp", ImageFormat::WebP), ("a.jpg", ImageFormat::Jpeg)] {
@@ -130,7 +127,7 @@ mod tests {
                 assert_eq!(poll(h, &mut view), WHEELHOUSE_PICTURE_READY, "{name}");
                 assert_eq!((view.width, view.height), (2, 1));
                 let rgba = slice(view.rgba, 8).unwrap();
-                assert!((f32::from(rgba[4]) / 65535.0 - 0.503).abs() < 0.02 && rgba[3] == 65535, "{name}: {rgba:?}");
+                assert!(rgba[4].abs_diff(188) < 3 && rgba[3] == 255, "{name}: {rgba:?}");
                 assert!(view.darkest < 0.01 && (view.brightest - 0.503).abs() < 0.02, "{name}");
                 wheelhouse_picture_free(h);
             }

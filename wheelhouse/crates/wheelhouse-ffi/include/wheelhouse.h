@@ -3298,12 +3298,12 @@ typedef struct {
   uint32_t over;
 } WheelhouseStart;
 
-// A decoded picture: width*height*4 linear 16-bit channels with straight
-// alpha, rows top to bottom with no padding. It lives as long as its handle.
+// A decoded picture: width*height*4 bytes, sRGB with straight alpha, rows
+// top to bottom with no padding. It lives as long as its handle.
 typedef struct {
   uint32_t width;
   uint32_t height;
-  const uint16_t *rgba;
+  const uint8_t *rgba;
   // The luminance of its darkest and brightest pixel.
   float darkest;
   float brightest;
