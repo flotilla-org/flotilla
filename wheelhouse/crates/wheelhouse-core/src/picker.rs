@@ -482,6 +482,13 @@ impl Form {
         self.written(message).map(|start| start.command(&self.daemon))
     }
 
+    /// Chooses what `start` did, as it was before it was started.
+    pub fn fill(&mut self, start: &ConvoyStart, memory: &Memory) {
+        self.go(Some(start.project.clone()), Some(start.workflow.clone()), memory);
+        let choices = start.choices.0.iter();
+        self.chosen = choices.map(|(key, values)| (key.clone(), Chosen { values: values.clone(), last_time: false })).collect();
+    }
+
     /// Goes to `workflow` in `project`, with the choices last made there: in this picker, else by
     /// the last start.
     fn go(&mut self, project: Option<String>, workflow: Option<String>, memory: &Memory) {

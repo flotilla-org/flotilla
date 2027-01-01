@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{HostEffect, Pending, Sidebar};
-use crate::{lifecycle, presentation::FINISHED_KIND, EntityRef, PlacementKey, WorkspaceId};
+use crate::{
+    lifecycle::{self, Outcome},
+    presentation::FINISHED_KIND, EntityRef, PlacementKey, WorkspaceId};
 
 /// What following finished crews' workspaces keeps between calls.
 #[derive(Default)]
@@ -15,11 +17,13 @@ pub(super) struct Finished {
     /// The workspace last known to be shown.
     shown: Option<WorkspaceId>,
     /// What was followed last: the sidebar's revision and its records'.
-    followed: Option<(u64, u64)>,
+    pub(super) followed: Option<(u64, u64)>,
     closes_at: Option<u64>,
     /// The crews whose fleet was asked how they ended, since it was last
     /// connected.
     asked: BTreeSet<EntityRef>,
+    /// When each start flotilla says nothing of is asked about next.
+    pub(super) ask_at: BTreeMap<EntityRef, u64>,
 }
 
 impl Sidebar {
@@ -78,30 +82,44 @@ impl Sidebar {
             }
         }
         effects.extend(self.close_finished(&due));
+        let asks_at = self.ask_of_started(unix_ms, &mut effects);
+        let closes_at = closes_at.into_iter().chain(asks_at).min();
         self.publish_workspaces();
         self.finished.closes_at = closes_at;
         self.finished.followed = Some((self.revision, self.records_changed));
         effects
     }
 
-    /// When the next finished crew's workspace closes, by the wall clock, if
-    /// nothing changes before.
+    /// When the next finished crew's workspace closes, or a start is asked
+    /// about, by the wall clock, if nothing changes before.
     pub fn next_finished_close(&self) -> Option<u64> {
         self.finished.closes_at
     }
 
     /// Answer a [`HostEffect::ReadOutcome`]: the state the fleet keeps the
-    /// crew in, or none where it has no row of it or couldn't be asked.
-    pub fn complete_outcome(&mut self, request_id: u64, state: Option<&str>) {
+    /// crew in and why, or none where it has no row of it or couldn't be
+    /// asked.
+    pub fn complete_outcome(&mut self, request_id: u64, state: Option<&str>, why: Option<&str>) {
         if !matches!(self.pending.get(&request_id), Some(Pending::Outcome(_))) {
             return;
         }
         let Some(Pending::Outcome(crew)) = self.pending.remove(&request_id) else { return };
         // Its workspace may have waited for this to close.
         self.finished.followed = None;
-        if state.is_some_and(|state| self.state.note_ended_state(&crew, state)) {
+        // A start it says is under way is waited for again; one it says
+        // nothing of has ended.
+        let going = state.is_some_and(|state| Outcome::of(state).is_none());
+        let awaited = self.state.awaits(&crew);
+        if going && self.state.is_started(&crew) {
+            self.state.await_start(&crew, true);
+        } else if awaited {
+            self.state.await_start(&crew, false);
+        }
+        let noted = state.is_some_and(|state| self.state.note_ended_state(&crew, state, why));
+        if noted || awaited != self.state.awaits(&crew) {
             self.invalidate();
             self.refresh_workspace_records();
+            self.follow_started();
         }
     }
 
@@ -159,6 +177,8 @@ impl Sidebar {
             Some("terminal running")
         } else if pinned.contains(crew) || subject.is_some_and(|subject| pinned.contains(subject)) {
             Some("pinned")
+        } else if self.has_start(id) {
+            Some("it didn't start")
         } else {
             None
         }

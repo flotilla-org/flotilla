@@ -136,6 +136,10 @@ struct Left {
     convoy: Option<Convoy>,
     /// The state it is kept in, if it is kept.
     state: Option<String>,
+    /// What flotilla says of that state, such as why it failed.
+    why: Option<String>,
+    /// It was asked after, and nothing gives a state.
+    unsaid: bool,
     crew: Option<Crew>,
 }
 
@@ -227,7 +231,8 @@ impl Conversation {
         if let Some(title) = read.title {
             self.title = title;
         }
-        (self.left.state, self.left.convoy) = (read.state, read.convoy);
+        self.left.unsaid = read.state.is_none();
+        (self.left.state, self.left.why, self.left.convoy) = (read.state, read.message, read.convoy);
         let convoy = self.left.convoy.clone().filter(|_| self.came_to().is_some());
         self.reading = convoy.map_or(Reading::Read, |convoy| Reading::Next(Unread::Crew(convoy)));
     }
@@ -420,13 +425,19 @@ impl Conversation {
         name.unwrap_or_default()
     }
 
-    /// Says that what is shown has finished, and how where that was read.
+    /// Says that what is shown is over, and how where flotilla says.
     fn finished(&self, what: &str) -> String {
         match self.came_to() {
             Some(Outcome::Landed) => format!("{what} has finished. The crew's work landed."),
             Some(Outcome::Abandoned) => format!("{what} has finished. The crew's work was abandoned."),
-            Some(Outcome::Failed) => format!("{what} has finished. The crew failed."),
-            _ => format!("{what} has finished."),
+            Some(Outcome::Failed) => match &self.left.why {
+                Some(why) => format!("{what} has ended. The crew failed: {}.", why.trim_end_matches('.')),
+                None => format!("{what} has ended. The crew failed."),
+            },
+            Some(Outcome::Finished) => format!("{what} has finished."),
+            Some(Outcome::Unsaid) => format!("{what} has ended. Flotilla didn't say how."),
+            None if self.left.unsaid => format!("{what} has ended. Flotilla didn't say how."),
+            None => format!("{what} has ended."),
         }
     }
 
@@ -445,7 +456,7 @@ impl Conversation {
                     says(Follows::Nobody, "This crew hasn't finished, but it isn't listed here, so its conversation can't be shown.")
                 }
                 (None, Reading::Read) => {
-                    says(Follows::Nobody, "This crew isn't listed any more. It may have finished some time ago, or the link may be wrong.")
+                    says(Follows::Nobody, "This crew isn't listed any more. It may have ended some time ago, or the link may be wrong.")
                 }
             };
         };
@@ -647,7 +658,7 @@ mod tests {
         open.ended(stream, None, not_closed, AT);
         let view = open.view(None);
         assert_eq!(view.follows, Follows::Finished, "though it is listed as running");
-        assert_eq!(view.says, "This session has finished.");
+        assert_eq!(view.says, "This session has ended.");
         open.retry(AT);
         assert_eq!(open.due(), None);
 
@@ -745,7 +756,8 @@ mod tests {
         assert_eq!(open.unread(ticket), Some(Unread::Outcome("project:p/convoy:c".into())));
         assert_eq!((open.unread(ticket), open.view(None).follows), (None, Follows::Connecting));
         let convoy = state.map(|_| Convoy { home: "h".into(), name: "c".into() });
-        let read = StateRead { ticket, state: state.map(str::to_owned), title: state.map(|_| "Berths".into()), convoy };
+        let message = state.filter(|state| *state == "Failed").map(|_| "no machine took it".to_owned());
+        let read = StateRead { ticket, state: state.map(str::to_owned), message, title: state.map(|_| "Berths".into()), convoy };
         open.outcome(StateRead { ticket: Ticket { window: 0, request: 6 }, ..read.clone() });
         assert_eq!(open.view(None).follows, Follows::Connecting, "another crew's answer counts for nothing");
         open.outcome(read);
@@ -767,7 +779,7 @@ mod tests {
                 Some("Failed"),
                 "Berths",
                 Follows::Finished,
-                "This crew has finished. The crew failed. Its conversation can't be found from here.",
+                "This crew has ended. The crew failed: no machine took it. Its conversation can't be found from here.",
             ),
             (
                 Some("Active"),
@@ -775,7 +787,7 @@ mod tests {
                 Follows::Nobody,
                 "This crew hasn't finished, but it isn't listed here, so its conversation can't be shown.",
             ),
-            (None, "c", Follows::Nobody, "This crew isn't listed any more. It may have finished some time ago, or the link may be wrong."),
+            (None, "c", Follows::Nobody, "This crew isn't listed any more. It may have ended some time ago, or the link may be wrong."),
         ] {
             let mut open = left(state);
             let asked = open.unread(ticket);
@@ -795,7 +807,7 @@ mod tests {
         open.opened(stream, AT);
         assert_eq!(open.view(None).follows, Follows::Live);
         open.staffed(None, true, AT);
-        assert_eq!(open.view(None).says, "This session has finished.");
+        assert_eq!(open.view(None).says, "This session has ended.");
         assert!(open.unread(Ticket { window: 0, request: 9 }).is_some(), "it is asked for again");
     }
 }

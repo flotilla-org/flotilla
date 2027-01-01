@@ -168,7 +168,7 @@ illustrative. They show the shape, not the final grammar.
 15. **Finished crews leave the list** (#1001). A crew is a convoy, and it
     has finished once its record says Landed or Abandoned, or has retired.
     - One with a workspace open moves into a group at the end of its
-      project's list, "Finished, still open", with a count and Close all. It
+      project's list, "Ended, still open", with a count and Close all. It
       can be folded, which is remembered. With no workspace open it isn't
       shown. The convoy entry's `finished` names the group.
     - One that finishes while its workspace is shown keeps its place until
@@ -213,7 +213,7 @@ roots {
 rule "project" kind="project" {
   role "card"
   children {
-    kind "convoy" collapsed=true order="display.label" finished="Finished, still open"
+    kind "convoy" collapsed=true order="display.label" finished="Ended, still open"
   }
 }
 rule "convoy" kind="convoy" {

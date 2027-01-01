@@ -1,6 +1,6 @@
 //! What the picker starts, against flotillad as its own tests run it: its
 //! tables and verbs over its main socket, its providers fakes.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
@@ -22,10 +22,15 @@ const TEMPLATE: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
 const PROVIDER: &str = "fleet";
 const TITLE: &str = "Hello there";
 
-/// Wheelhouse as its host runs it, reading a daemon whose vessels take a
-/// while to fail.
+const BRIEF: &str = "Say hello";
+/// Vessels that take a while to fail.
+const FAILING: &str = "realise_delay_ms = 20000\nfailure_rate = 1.0";
+/// Vessels that take a while to be ready.
+const READY: &str = "realise_delay_ms = 20000";
+
+/// Wheelhouse as its host runs it, reading a daemon.
 struct Desk {
-    _daemon: TestDaemon,
+    daemon: TestDaemon,
     socket: std::path::PathBuf,
     provider: ServedProvider,
     woken: Arc<Mutex<Receiver<()>>>,
@@ -39,14 +44,14 @@ struct Desk {
 }
 
 impl Desk {
-    async fn new() -> Desk {
-        let daemon = TestDaemon::builder().environment("realise_delay_ms = 20000\nfailure_rate = 1.0").start().await;
+    async fn new(environment: &str) -> Desk {
+        let daemon = TestDaemon::builder().environment(environment).start().await;
         let dir = tempfile::Builder::new().prefix("wh-").tempdir_in("/tmp").unwrap();
         let socket = dir.path().join("flotilla.sock");
         let serving = daemon.serve_socket(&socket);
         let (provider, woken) = reading(&socket);
         let mut desk = Desk {
-            _daemon: daemon,
+            daemon,
             socket,
             provider,
             woken,
@@ -84,7 +89,7 @@ impl Desk {
         self.sidebar.set_provider_stale(PROVIDER, !self.provider.connected());
         for read in self.provider.states() {
             self.read.push(read.state.clone());
-            self.sidebar.complete_outcome(read.ticket.request, read.state.as_deref());
+            self.sidebar.complete_outcome(read.ticket.request, read.state.as_deref(), read.message.as_deref());
         }
         let effects = self.sidebar.follow_finished(self.now);
         self.apply(effects);
@@ -96,16 +101,6 @@ impl Desk {
                 HostEffect::ReadOutcome { request_id, entity } => {
                     let subject = Subject { kind: entity.kind.clone(), address: entity.id.clone() };
                     self.provider.read_state(Ticket { window: 0, request: request_id }, &subject);
-                }
-                HostEffect::CloseWorkspace { workspace, .. } => {
-                    self.open.retain(|(id, _)| *id != workspace);
-                    self.observe();
-                }
-                HostEffect::Materialize { request_id, .. } => {
-                    let id = tab_workspace_id(8);
-                    self.sidebar.complete(request_id, Ok(Some(id)));
-                    self.open.push((id, TITLE.into()));
-                    self.observe();
                 }
                 other => panic!("unexpected {other:?}"),
             }
@@ -129,19 +124,53 @@ impl Desk {
         id
     }
 
-    /// Starts a task in the picker of `workspace`, which the daemon takes.
+    /// Starts a task in the `+` workspace, which the daemon takes.
     async fn start(&mut self, workspace: WorkspaceId) {
         let choices = [("title", TITLE), ("placement", "dummy-crews"), ("harness=code", "dummy")];
         let start = ConvoyStart {
             project: "fleet".into(),
             workflow: "task".into(),
-            brief: "Say hello".into(),
+            brief: BRIEF.into(),
             choices: Choices::new(choices.map(|(key, value)| (key.to_owned(), vec![value.to_owned()]))),
             ..ConvoyStart::default()
         };
         let effects = self.sidebar.dispatch(Action::StartConvoy { workspace, start, stays: false }).unwrap();
         let [HostEffect::RunCommand { argv }] = &effects[..] else { panic!("expected the start: {effects:?}") };
         self.run(argv).await;
+        self.sidebar.convoy_start_accepted(workspace);
+    }
+
+    /// Runs the daemon until the convoy's record has retired, by its log.
+    async fn retired(&self) {
+        for _ in 0..600 {
+            let log = self.daemon.rows("convoy.log", "").await;
+            if log.iter().any(|entry| entry.get("to").and_then(Json::as_str) == Some("Retired")) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        panic!("its record never retired");
+    }
+
+    /// Wheelhouse closed and started again on what it saved.
+    async fn restart(&mut self) {
+        let mut sidebar = Sidebar::new(TEMPLATE).unwrap();
+        for name in self.sidebar.record_names() {
+            sidebar.import_record(&name, &self.sidebar.export_record(&name).unwrap()).unwrap();
+        }
+        self.sidebar = sidebar;
+        (self.provider, self.woken) = reading(&self.socket);
+        self.read.clear();
+        self.sidebar.set_provider_stale(PROVIDER, true);
+        self.observe();
+        self.until("the fleet again", |desk| desk.provider.connected()).await;
+    }
+
+    /// What `workspace` says of its start.
+    fn says(&self, workspace: WorkspaceId) -> (String, String) {
+        let shown = self.sidebar.start_shown(workspace).expect("it shows its start");
+        assert_eq!(shown.message, BRIEF);
+        (shown.heading, shown.detail)
     }
 
     /// `flotilla convoy start`, as its command line sends it.
@@ -158,13 +187,6 @@ impl Desk {
         }
         let (status, answer) = invoke_verb(&self.socket, "convoy.start", &subject, Json::Object(params)).await;
         assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "{answer}");
-    }
-
-    /// The one open workspace's words where its terminal would be.
-    fn words(&self) -> (String, String) {
-        let [(workspace, _)] = self.open[..] else { panic!("one workspace: {:?}", self.open) };
-        let wait = self.sidebar.slot_wait(workspace, "primary").unwrap();
-        (wait.title().unwrap_or_default().to_owned(), wait.detail().unwrap_or_default())
     }
 }
 
@@ -193,23 +215,58 @@ fn rows(sidebar: &Sidebar) -> Vec<(String, Option<Outcome>)> {
     out
 }
 
-/// Its vessel can't be made: flotilla took the start, and it failed.
+/// Its vessel can't be made: flotilla took the start, and it failed. Its
+/// workspace says so, and why, for as long as the person leaves it.
 #[tokio::test(start_paused = true)]
 async fn a_start_that_fails_as_its_vessel_is_made_reads_as_failed() {
-    let mut desk = Desk::new().await;
+    let mut desk = Desk::new(FAILING).await;
     let workspace = desk.plus();
     desk.start(workspace).await;
-    desk.until("the convoy", |desk| desk.sidebar.started_convoy_published(workspace)).await;
-    let effects = desk.sidebar.dispatch(Action::AdoptStartedConvoy { workspace, stays: false }).unwrap();
-    desk.apply(effects);
-    assert_eq!(rows(&desk.sidebar), [(TITLE.to_owned(), None)]);
-    desk.until("its end", |desk| rows(&desk.sidebar).iter().any(|(_, outcome)| outcome.is_some())).await;
-    // Long enough for its record to retire.
-    for _ in 0..50 {
-        desk.until("a turn", |_| true).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    assert_eq!(rows(&desk.sidebar), [(TITLE.to_owned(), None)], "it is the convoy's before its fleet lists it");
+    desk.until("its sandbox", |desk| desk.says(workspace).1.starts_with("Making its sandbox ready on ")).await;
+    desk.until("its end", |desk| desk.says(workspace).0 != "Starting" && !desk.read.is_empty()).await;
+    desk.turn();
+
+    let failed = [(TITLE.to_owned(), Some(Outcome::Failed))];
     assert_eq!(desk.read, [Some("Failed".to_owned())], "its address still says how it ended");
-    assert_eq!(rows(&desk.sidebar), [(TITLE.to_owned(), Some(Outcome::Failed))]);
-    assert_eq!(desk.words().0, "This crew failed");
+    let (heading, why) = desk.says(workspace);
+    assert_eq!((heading.as_str(), rows(&desk.sidebar)), ("This didn't start", failed.to_vec()));
+    assert!(!why.is_empty() && !why.contains("gives no reason"), "{why}");
+
+    desk.retired().await;
+    desk.until("a turn", |_| true).await;
+    assert_eq!((desk.says(workspace).1, rows(&desk.sidebar)), (why.clone(), failed.to_vec()), "once retired");
+    desk.restart().await;
+    desk.until("how it ended, read again", |desk| !desk.read.is_empty()).await;
+    assert_eq!(desk.read, [Some("Failed".to_owned())]);
+    assert_eq!((desk.says(workspace).1, rows(&desk.sidebar)), (why, failed.to_vec()), "once restarted");
+}
+
+/// Wheelhouse wasn't reading as it failed, nor until its record had retired.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_fails_unwatched_reads_as_failed() {
+    let mut desk = Desk::new(FAILING).await;
+    let workspace = desk.plus();
+    desk.start(workspace).await;
+    desk.retired().await;
+    desk.restart().await;
+    desk.until("how it ended", |desk| rows(&desk.sidebar) == [(TITLE.to_owned(), Some(Outcome::Failed))]).await;
+    let (heading, why) = desk.says(workspace);
+    assert_eq!(heading, "This failed");
+    assert!(!why.contains("gives no reason"), "{why}");
+}
+
+/// From + to an agent at work, in one workspace.
+#[tokio::test(start_paused = true)]
+async fn a_start_becomes_ready_in_its_workspace() {
+    let mut desk = Desk::new(READY).await;
+    let workspace = desk.plus();
+    desk.start(workspace).await;
+    let convoy = desk.sidebar.workspace_subject(workspace);
+    desk.until("its sandbox", |desk| desk.says(workspace).1.starts_with("Making its sandbox ready on ")).await;
+    desk.until("its agent", |desk| !desk.sidebar.has_start(workspace)).await;
+    assert_eq!(desk.sidebar.workspace_subject(workspace), convoy);
+    assert_eq!(rows(&desk.sidebar), [(TITLE.to_owned(), None)]);
+    let saved = desk.sidebar.export_record(&format!("workspace/{workspace}")).unwrap();
+    assert!(!saved.contains(BRIEF), "the message goes once its agent is up: {saved}");
 }

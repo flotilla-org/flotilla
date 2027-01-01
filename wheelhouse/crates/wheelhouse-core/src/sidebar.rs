@@ -44,15 +44,17 @@ use crate::{
     variables::{set_from, unused_name, Variable},
     versioned::{commit_over_stale, Clock, CommitError, Versioned},
     view_kinds::view_kind,
-    workspace::{Subject, WorkspaceRecord},
+    workspace::{Started, Subject, WorkspaceRecord},
     workspace_layout::{LayoutPlan, Planner},
     DisplayVariableValue, EntityRef, MaterializeLatentRequest, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, NodeKey,
     PlacementKey, PlacementLoopKey, RailUiAction, WorkspaceId, LOCAL_PROVIDER,
 };
 
 mod finished;
+mod started;
 mod strip;
 use finished::Finished;
+pub use started::{StartShown, ASK_STARTED_AFTER_MS};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -160,22 +162,22 @@ pub enum Intent {
     },
     /// Start a convoy from the picker in `workspace`, an open one: run
     /// `flotilla convoy start` with the name Wheelhouse gives the convoy.
-    /// The picker waits for the convoy (picker.rs). A workspace that is only
-    /// its picker is subjectless, and is named for the convoy; one that
-    /// `stays` is left as it is.
+    /// A workspace that is only
+    /// its picker becomes the convoy's; one that `stays` is left as it is.
     StartConvoy {
         workspace: WorkspaceId,
         start: ConvoyStart,
         #[serde(default)]
         stays: bool,
     },
-    /// Open the workspace of the convoy a picker started, once flotilla
-    /// publishes it, in place of the picker's unless that `stays`. Refused
-    /// while the convoy isn't published yet.
-    AdoptStartedConvoy {
+    /// Open the workspace of the convoy started by a picker that stays, once
+    /// flotilla publishes it. Refused while it isn't published yet.
+    OpenStartedConvoy {
         workspace: WorkspaceId,
-        #[serde(default)]
-        stays: bool,
+    },
+    /// Start again what was started in `workspace` and failed.
+    RetryStart {
+        workspace: WorkspaceId,
     },
     /// Remove an ended row (lifecycle::CloseKind::Remove): destroy every
     /// workspace on its path, open or kept, so nothing keeps it. Refused
@@ -261,7 +263,8 @@ impl Intent {
             Self::RenameWorkspace { .. } => "rename-workspace",
             Self::SetWorkspaceMood { .. } => "set-workspace-mood",
             Self::StartConvoy { .. } => "start-convoy",
-            Self::AdoptStartedConvoy { .. } => "adopt-started-convoy",
+            Self::OpenStartedConvoy { .. } => "open-started-convoy",
+            Self::RetryStart { .. } => "retry-start",
             Self::RemoveEnded { .. } => "remove-ended",
             Self::SetLevelShow { .. } => "set-level-show",
             Self::SetLevelSort { .. } => "set-level-sort",
@@ -460,14 +463,21 @@ enum Pending {
     Outcome(EntityRef),
 }
 
-/// A convoy a picker started: its address, the start to remember once
-/// flotilla publishes it, and the name to take back if flotilla refuses it or
-/// the workspace stays: None where the workspace wasn't named for it.
+/// A convoy started by a picker that stays: its address, and the start to
+/// remember once flotilla publishes it.
 #[derive(Debug, Clone)]
 struct Starting {
     address: String,
     start: ConvoyStart,
-    user_name: Option<Option<String>>,
+}
+
+/// What a workspace was before the start whose command runs, to go back to if
+/// flotilla refuses it.
+#[derive(Debug, Clone)]
+struct Launching {
+    before: Subject,
+    started: Option<Started>,
+    user_name: Option<String>,
 }
 
 #[derive(Default)]
@@ -528,9 +538,15 @@ pub struct Sidebar {
     subscriptions: BTreeMap<SubscriptionId, Subscription>,
     next_subscription: u64,
     next_intent: u64,
-    /// Each picker workspace that started a convoy, until flotilla
-    /// publishes the convoy or refuses the start.
+    /// Each picker that stays and started a convoy, until flotilla publishes
+    /// the convoy or refuses the start.
     starting: BTreeMap<WorkspaceId, Starting>,
+    /// The workspaces whose start flotilla is being asked for.
+    launching: BTreeMap<WorkspaceId, Launching>,
+    /// Those whose failed start is being changed.
+    changing: BTreeSet<WorkspaceId>,
+    /// Those whose start was seen under way, with no agent up.
+    watched: BTreeSet<WorkspaceId>,
     /// The provider of the row each picker was opened from, where it was one.
     picker_providers: BTreeMap<WorkspaceId, String>,
     /// Why flotilla refused a picker's last start, until it starts again.
@@ -780,6 +796,7 @@ impl Sidebar {
         if changed {
             self.refresh_content();
         }
+        self.follow_started();
     }
 
     fn retain_workspace_paths(&mut self, subjects: &BTreeMap<WorkspaceId, EntityRef>) -> bool {
@@ -953,6 +970,10 @@ impl Sidebar {
         let forgotten = self.workspaces.remove(&id).is_some();
         if forgotten {
             self.picker_providers.remove(&id);
+            self.launching.remove(&id);
+            self.changing.remove(&id);
+            self.watched.remove(&id);
+            self.start_refusals.remove(&id);
             self.following.retain_workspaces(|live| *live != id);
             self.content_changed = self.clock.tick();
             self.lives_changed = self.content_changed;
@@ -1168,9 +1189,6 @@ impl Sidebar {
 
     fn start_convoy(&mut self, id: WorkspaceId, start: ConvoyStart, stays: bool) -> Result<Vec<HostEffect>, String> {
         start.validate()?;
-        if self.workspace(id)?.subject().is_some() && !stays {
-            return Err(format!("workspace {id} has a subject, so a start leaves it as it is"));
-        }
         if self.starting.contains_key(&id) {
             return Err(format!("workspace {id} has started a convoy already"));
         }
@@ -1178,40 +1196,18 @@ impl Sidebar {
         if !order.contains(&id) {
             return Err(format!("workspace {id} is not open"));
         }
+        if !stays {
+            return self.start_in_place(id, start);
+        }
         let daemon = self.picker_daemon(id)?;
         let name = start.name(&id.to_bytes());
-        let mut user_name = None;
-        if !stays {
-            let label = start.title().map_or_else(|| format!("Starting {name}"), str::to_owned);
-            user_name = Some(self.workspace(id)?.overlay(None).name);
-            self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, Some(label))))?;
-        }
         // Remembered only once flotilla publishes it: a refused start's
         // choices would refuse the next one too.
         let argv = start.argv(&daemon, &name);
-        let starting = Starting { address: start.address(&name), start, user_name };
-        self.starting.insert(id, starting);
+        self.starting.insert(id, Starting { address: start.address(&name), start });
         self.start_refusals.remove(&id);
         self.invalidate();
         Ok(vec![HostEffect::RunCommand { argv }])
-    }
-
-    /// Flotilla refused the start the picker in `workspace` made: it stops
-    /// waiting, takes back its name, and says why, so the start can be
-    /// changed and made again.
-    pub fn convoy_start_refused(&mut self, workspace: WorkspaceId, reason: String) {
-        let Some(starting) = self.starting.remove(&workspace) else { return };
-        self.take_back_name(workspace, starting.user_name);
-        self.start_refusals.insert(workspace, reason);
-        self.invalidate();
-    }
-
-    /// Undoes a start's name for the picker's workspace, where it gave one.
-    fn take_back_name(&mut self, workspace: WorkspaceId, user_name: Option<Option<String>>) {
-        if let Some(name) = user_name {
-            // A workspace closed meanwhile has no name to take back.
-            let _ = self.with_workspace(workspace, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, name)));
-        }
     }
 
     /// Why flotilla refused the last start the picker in `workspace` made.
@@ -1220,9 +1216,17 @@ impl Sidebar {
         self.start_refusals.get(&workspace).map(String::as_str)
     }
 
+    /// What a registered workspace is of, if it has a subject.
+    pub fn workspace_subject(&self, workspace: WorkspaceId) -> Option<EntityRef> {
+        self.workspaces.get(&workspace)?.record.subject().cloned()
+    }
+
     /// Where the picker in `workspace` was opened: its Workspace Home.
     pub fn picker_origin(&self, workspace: WorkspaceId) -> Result<picker::Origin, String> {
         let record = self.workspace(workspace)?;
+        if let Some(started) = record.started.get() {
+            return Ok(picker::Origin::Project(started.start.project.clone()));
+        }
         Ok(match lifecycle::effective_home(record, &Groups::of(&self.locals)) {
             // A project row's home is its entity's ID, its address.
             Some(EffectiveHome::Project(project)) => {
@@ -1248,7 +1252,9 @@ impl Sidebar {
             picker::Origin::Project(project) => Some(project.as_str()),
             picker::Origin::Group(_) | picker::Origin::Outside => None,
         };
-        self.state.picker_daemon(self.picker_providers.get(&workspace).map(String::as_str), project)
+        let convoy = self.workspace(workspace)?.subject().filter(|_| self.has_start(workspace));
+        let provider = convoy.map(|convoy| &convoy.provider).or(self.picker_providers.get(&workspace));
+        self.state.picker_daemon(provider.map(String::as_str), project)
     }
 
     /// What people call where the picker in `workspace` was opened: its
@@ -1266,33 +1272,27 @@ impl Sidebar {
         &self.picker
     }
 
-    /// The address of the convoy the picker in `workspace` started, while
-    /// it waits for it.
+    /// The address of the convoy the picker in `workspace`, which stays,
+    /// started, while it waits for it.
     pub fn started_convoy(&self, workspace: WorkspaceId) -> Option<&str> {
         self.starting.get(&workspace).map(|starting| starting.address.as_str())
     }
 
     /// Whether the convoy the picker in `workspace` started is published,
-    /// so [`Intent::AdoptStartedConvoy`] would hand it on. A host asks each
+    /// so [`Intent::OpenStartedConvoy`] would open it. A host asks each
     /// frame the picker waits; it allocates nothing.
     pub fn started_convoy_published(&self, workspace: WorkspaceId) -> bool {
         self.starting.get(&workspace).is_some_and(|starting| self.state.published_entity("convoy", &starting.address).is_some())
     }
 
-    fn adopt_started_convoy(&mut self, id: WorkspaceId, stays: bool) -> Result<Vec<HostEffect>, String> {
+    fn open_started_convoy(&mut self, id: WorkspaceId) -> Result<Vec<HostEffect>, String> {
         let address = &self.starting.get(&id).ok_or_else(|| format!("workspace {id} started no convoy"))?.address;
         let convoy = self.state.published_entity("convoy", address).ok_or_else(|| format!("{address} isn't published yet"))?;
-        let mut effects = if stays { Vec::new() } else { self.close_workspace(id, false)? };
         if let Some(starting) = self.starting.remove(&id) {
             self.picker.started(&starting.start);
-            if stays {
-                self.take_back_name(id, starting.user_name);
-            }
         }
         self.start_refusals.remove(&id);
-        effects.retain(|effect| !matches!(effect, HostEffect::ShowWorkspace { .. }));
-        effects.extend(self.open(convoy, Opening::OwnWorkspace)?);
-        Ok(effects)
+        self.open(convoy, Opening::OwnWorkspace)
     }
 
     fn set_workspace_mood(&mut self, id: WorkspaceId, mood: Option<String>) -> Result<Vec<HostEffect>, String> {
@@ -1637,6 +1637,7 @@ impl Sidebar {
         if changed {
             self.refresh_content();
         }
+        self.follow_started();
     }
 
     /// Bring the records of open, registered workspaces up to date: their
@@ -1847,6 +1848,10 @@ impl Sidebar {
         }
         for (id, entry) in self.workspaces.iter_mut() {
             let record = &mut entry.record;
+            // Its picker shows how the start goes, in place of its content.
+            if record.started.get().is_some() {
+                continue;
+            }
             if open.contains(id) {
                 entry.template_variables = record.subject().map_or_else(BTreeMap::new, |subject| self.state.template_variables(subject));
                 // A workspace subject's primary slot is its provider's, unless
@@ -2914,7 +2919,8 @@ impl Sidebar {
             Intent::RenameWorkspace { workspace, name } => self.rename_workspace(workspace, name.filter(|name| !name.is_empty())),
             Intent::SetWorkspaceMood { workspace, mood } => self.set_workspace_mood(workspace, mood.filter(|mood| !mood.is_empty())),
             Intent::StartConvoy { workspace, start, stays } => self.start_convoy(workspace, start, stays),
-            Intent::AdoptStartedConvoy { workspace, stays } => self.adopt_started_convoy(workspace, stays),
+            Intent::OpenStartedConvoy { workspace } => self.open_started_convoy(workspace),
+            Intent::RetryStart { workspace } => self.retry_start(workspace),
             Intent::RemoveEnded { entity } => {
                 let effects = self.remove_ended(&entity)?;
                 Ok(self.keep_one_open(effects))

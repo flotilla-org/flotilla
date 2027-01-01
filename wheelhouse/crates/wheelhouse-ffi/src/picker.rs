@@ -2,7 +2,7 @@
 //! convoy preview` it runs for one. docs/design/new-picker/README.md describes both.
 use super::*;
 use wheelhouse_core::picker::{Chip, Choice, Form, Request, Row, RowKind, Tile, Trouble, View};
-use wheelhouse_core::sidebar::Intent;
+use wheelhouse_core::sidebar::{Intent, StartShown};
 
 /// How a row is set: one of its choices, any number of them, or a text.
 pub const WHEELHOUSE_PICKER_ONE: u32 = 0;
@@ -142,6 +142,8 @@ pub(crate) struct Pickers {
     previews: Option<PickerPreviews>,
     command: String,
     unused_name: String,
+    /// What wheelhouse_start_shown last read, and the revision it read at.
+    start: Option<(WorkspaceId, u64, Option<StartShown>)>,
 }
 
 struct Picker {
@@ -518,33 +520,138 @@ pub unsafe extern "C" fn wheelhouse_picker_start(
             Ok(start) => start,
             Err(reason) => return Ok(Err(reason)),
         };
-        let failures = h.start_failures.clone();
-        let report = move |reason: String| {
-            failures.lock().unwrap_or_else(|e| e.into_inner()).push((workspace, first_line(&reason)));
-            if let Some(wake) = wake {
-                wake();
-            }
-        };
+        let report = start_report(h, workspace, wake);
         Ok(stream::apply_reporting(h, Intent::StartConvoy { workspace, start, stays: stays != 0 }, request_out, report))
     });
     stream::receipt(result, error_out)
 }
 
-/// 1 once flotilla publishes the convoy the picker in `workspace` started,
-/// so WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY would hand the workspace on.
+/// What keeps the answer to a start in `workspace` for
+/// [`take_start_answers`], and wakes the host for it.
+fn start_report(
+    h: &WheelhouseCore,
+    workspace: WorkspaceId,
+    wake: Option<extern "C" fn()>,
+) -> impl Fn(Result<(), String>) + Clone + Send + 'static {
+    let answers = h.start_answers.clone();
+    move |answer| {
+        let answer = answer.map_err(|reason| first_line(&reason));
+        answers.lock().unwrap_or_else(|e| e.into_inner()).push((workspace, answer));
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+/// Start again what was started in `workspace` and failed
+/// (Intent::RetryStart), as wheelhouse_picker_start does.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_start_retry(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    wake: Option<extern "C" fn()>,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    let result = run(h, error_out, |h| {
+        let workspace = workspace.into();
+        let report = start_report(h, workspace, wake);
+        Ok(stream::apply_reporting(h, Intent::RetryStart { workspace }, ptr::null_mut(), report))
+    });
+    stream::receipt(result, error_out)
+}
+
+/// Choose again what `workspace` starts, where that failed: its picker
+/// shows, to be filled by wheelhouse_start_fill.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_start_change(h: *mut WheelhouseCore, workspace: WorkspaceIdView, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| h.sidebar.change_start(workspace.into())).is_some() as u32
+}
+
+/// Fill the picker in `workspace` with what was started there and is being
+/// changed, and give its message, borrowed until the core next changes; 0
+/// where nothing is.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_start_fill(h: *mut WheelhouseCore, workspace: WorkspaceIdView, message_out: *mut Text) -> u32 {
+    run(h, ptr::null_mut(), |h| {
+        let workspace = workspace.into();
+        picker(h, workspace)?;
+        let Some(start) = h.sidebar.changing_start(workspace) else { return Ok(false) };
+        let picker = h.pickers.open.get_mut(&workspace).ok_or("no picker")?;
+        picker.form.fill(start, h.sidebar.picker_memory());
+        picker.changed = true;
+        if let Some(out) = message_out.as_mut() {
+            *out = Text::borrowed(&start.brief);
+        }
+        Ok(true)
+    })
+    .unwrap_or(false) as u32
+}
+
+/// How what was started in a workspace is going, until an agent is up.
+#[repr(C)]
+pub struct StartView {
+    /// What the person asked for.
+    pub message: Text,
+    pub heading: Text,
+    /// What is happening and where, or why it is over.
+    pub detail: Text,
+    /// It is over with no agent up: wheelhouse_start_retry makes it again,
+    /// and wheelhouse_start_change goes back to choosing.
+    pub over: u32,
+}
+
+/// Whether something was started in `workspace` and no agent is up yet, so
+/// that its picker shows that (wheelhouse_start_shown), or what to change of
+/// it. Asked each frame a picker is open: it allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_start_held(h: *mut WheelhouseCore, workspace: WorkspaceIdView) -> u32 {
+    run(h, ptr::null_mut(), |h| {
+        take_start_answers(h);
+        Ok(h.sidebar.has_start(workspace.into()))
+    })
+    .unwrap_or(false) as u32
+}
+
+/// Read how what was started in `workspace` is going, borrowed until the
+/// next call; 0 where nothing was, or it is being changed. Asked again with
+/// nothing changed, it allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_start_shown(h: *mut WheelhouseCore, workspace: WorkspaceIdView, out: *mut StartView) -> u32 {
+    run(h, ptr::null_mut(), |h| {
+        take_start_answers(h);
+        let (workspace, revision) = (workspace.into(), h.sidebar.revision());
+        if h.pickers.start.as_ref().is_none_or(|(of, at, _)| (*of, *at) != (workspace, revision)) {
+            h.pickers.start = Some((workspace, revision, h.sidebar.start_shown(workspace)));
+        }
+        let Some((.., Some(shown))) = &h.pickers.start else { return Ok(false) };
+        if let Some(out) = out.as_mut() {
+            *out = StartView {
+                message: Text::borrowed(&shown.message),
+                heading: Text::borrowed(&shown.heading),
+                detail: Text::borrowed(&shown.detail),
+                over: shown.over as u32,
+            };
+        }
+        Ok(true)
+    })
+    .unwrap_or(false) as u32
+}
+
+/// 1 once flotilla publishes the convoy started by the picker that stays in
+/// `workspace`, so WHEELHOUSE_INTENT_OPEN_STARTED_CONVOY would open it.
 /// Cheap enough to ask each frame the picker waits.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_started_published(h: *mut WheelhouseCore, workspace: WorkspaceIdView) -> u32 {
     run(h, ptr::null_mut(), |h| Ok(h.sidebar.started_convoy_published(workspace.into()))).unwrap_or(false) as u32
 }
 
-/// The address of the convoy the picker in `workspace` started, while it
-/// waits for it; 0 for none. Borrowed until the core next changes.
+/// The address of the convoy started by the picker that stays in
+/// `workspace`, while it waits for it; 0 for none. Borrowed until the core next changes.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_started_convoy(h: *mut WheelhouseCore, workspace: WorkspaceIdView, out: *mut Text) -> u32 {
     // Asked each frame a picker shows: none started allocates no error.
     run(h, ptr::null_mut(), |h| {
-        take_start_failures(h);
+        take_start_answers(h);
         let Some(address) = h.sidebar.started_convoy(workspace.into()) else { return Ok(false) };
         if let Some(out) = out.as_mut() {
             *out = Text::borrowed(address);
@@ -554,12 +661,15 @@ pub unsafe extern "C" fn wheelhouse_picker_started_convoy(h: *mut WheelhouseCore
     .unwrap_or(false) as u32
 }
 
-/// Hands the core each start whose command failed. With none, it allocates
-/// nothing.
-fn take_start_failures(h: &mut WheelhouseCore) {
-    let failed = std::mem::take(&mut *h.start_failures.lock().unwrap_or_else(|e| e.into_inner()));
-    for (workspace, reason) in failed {
-        h.sidebar.convoy_start_refused(workspace, reason);
+/// Hands the core what came of each start's command. With none, it
+/// allocates nothing.
+fn take_start_answers(h: &mut WheelhouseCore) {
+    let answers = std::mem::take(&mut *h.start_answers.lock().unwrap_or_else(|e| e.into_inner()));
+    for (workspace, answer) in answers {
+        match answer {
+            Ok(()) => h.sidebar.convoy_start_accepted(workspace),
+            Err(reason) => h.sidebar.convoy_start_refused(workspace, reason),
+        }
     }
 }
 
@@ -569,7 +679,7 @@ fn take_start_failures(h: &mut WheelhouseCore) {
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_start_refusal(h: *mut WheelhouseCore, workspace: WorkspaceIdView, out: *mut Text) -> u32 {
     run(h, ptr::null_mut(), |h| {
-        take_start_failures(h);
+        take_start_answers(h);
         let Some(reason) = h.sidebar.start_refusal(workspace.into()) else { return Ok(false) };
         if let Some(out) = out.as_mut() {
             *out = Text::borrowed(reason);

@@ -199,7 +199,7 @@ pub struct WheelhouseCore {
     pickers: picker::Pickers,
     /// Each picker start whose command failed, and why, until the picker
     /// next asks after its start.
-    start_failures: Arc<Mutex<Vec<(WorkspaceId, String)>>>,
+    start_answers: Arc<Mutex<Vec<(WorkspaceId, Result<(), String>)>>>,
     /// What wheelhouse_locals_get last lent out.
     locals: Option<locals::LocalsCache>,
     /// What wheelhouse_strip_get last lent out.
@@ -344,7 +344,7 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             level_menu: vec![],
             level_menu_at: None,
             pickers: Default::default(),
-            start_failures: Default::default(),
+            start_answers: Default::default(),
             locals: None,
             strip: None,
         })),
@@ -696,17 +696,19 @@ pub unsafe extern "C" fn wheelhouse_follow_finished(
     .unwrap_or(0)
 }
 
-/// Complete a READ_OUTCOME effect's request with the state read, empty where
-/// there was none. Unknown or repeated request IDs are ignored.
+/// Complete a READ_OUTCOME effect's request with the state read and why it is
+/// in it, each empty where there was none. Unknown or repeated request IDs are ignored.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_complete_outcome(
     h: *mut WheelhouseCore,
     request_id: u64,
     state: Text,
+    why: Text,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        h.sidebar.complete_outcome(request_id, Some(state.borrow()?).filter(|state| !state.is_empty()));
+        let said = |text: &'static str| Some(text).filter(|text| !text.is_empty());
+        h.sidebar.complete_outcome(request_id, said(state.borrow()?), said(why.borrow()?));
         Ok(())
     })
     .is_some() as u32
@@ -1505,16 +1507,16 @@ pub unsafe extern "C" fn wheelhouse_copy_subject_url(h: *mut WheelhouseCore, ent
     })
     .is_some() as u32
 }
-/// Start `argv` and leave it to finish. A failure is reported on stderr and
-/// its reason (what the command said there) handed to `failed`, on the
-/// thread that waits for it.
-pub(crate) fn spawn_reporting(argv: &[String], failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+/// Start `argv` and leave it to finish. What came of it, a failure's reason
+/// being what the command said on stderr, is handed to `done`, on the thread
+/// that waits for it; a failure is reported on stderr too.
+pub(crate) fn spawn_reporting(argv: &[String], done: impl FnOnce(Result<(), String>) + Send + 'static) -> Result<(), String> {
     let line = argv.join(" ");
     spawn_answering(argv, Stdio::null(), move |answer| {
-        if let Err(reason) = answer {
+        if let Err(reason) = &answer {
             eprintln!("wheelhouse: `{line}` failed: {reason}");
-            failed(reason);
         }
+        done(answer.map(drop));
     })
 }
 /// Start `argv` and hand what it printed (with `stdout` piped), or why it

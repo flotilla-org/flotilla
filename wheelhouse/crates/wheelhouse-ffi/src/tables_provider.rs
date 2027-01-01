@@ -57,6 +57,8 @@ pub struct StateReadView {
     pub request: u64,
     /// Empty where the fleet has no row of the entity, or can't be asked.
     pub state: Text,
+    /// What its row says of that, such as why it failed; empty for nothing.
+    pub why: Text,
 }
 
 /// Starts the provider on the tables of a subscription's flotillad: the
@@ -407,6 +409,7 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_state(provider: *mut Wheelho
         window: read.ticket.window,
         request: read.ticket.request,
         state: Text::borrowed(read.state.as_deref().unwrap_or_default()),
+        why: Text::borrowed(read.message.as_deref().unwrap_or_default()),
     };
     1
 }

@@ -19,6 +19,8 @@ pub enum WaitReason {
     Failed(Option<String>),
     /// The crew's work is over.
     Finished,
+    /// The crew's work is over, and flotilla didn't say how it went.
+    Unsaid,
     /// This launch of a crew still at work has ended.
     Ended,
 }
@@ -46,6 +48,7 @@ impl WaitReason {
             Self::Failed(_) => 5,
             Self::Finished => 6,
             Self::Ended => 7,
+            Self::Unsaid => 8,
         }
     }
 }
@@ -100,6 +103,7 @@ impl SlotWait {
             WaitReason::Gone => "This session is gone",
             WaitReason::Failed(_) => "This crew failed",
             WaitReason::Finished => "This crew has finished",
+            WaitReason::Unsaid => "This crew has ended",
             WaitReason::Ended => "This session has ended",
         })
     }
@@ -115,6 +119,7 @@ impl SlotWait {
             WaitReason::Unreachable => format!("{host} doesn't answer. It connects on its own once {host} does."),
             WaitReason::Gone => format!("Flotilla says this session no longer exists on {host}. Close this tab."),
             WaitReason::Failed(why) => why.clone().unwrap_or_else(|| "Flotilla gives no reason.".to_owned()),
+            WaitReason::Unsaid => "Flotilla didn't say how it ended.".to_owned(),
             WaitReason::Finished | WaitReason::Ended => "Its terminal has ended, so there is nothing to attach to.".to_owned(),
         })
     }

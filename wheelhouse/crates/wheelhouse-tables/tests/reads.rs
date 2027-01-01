@@ -168,13 +168,19 @@ fn a_provider_reads_a_subjects_state_by_its_address() {
         assert_eq!(asks(&mut provider), closed, "a refused read isn't asked again");
         assert_eq!(
             provider.states(),
-            [StateRead { ticket, state: said.map(|(state, _)| state.into()), title: said.map(|(_, title)| title.into()), convoy: None }]
+            [StateRead {
+                ticket,
+                state: said.map(|(state, _)| state.into()),
+                message: None,
+                title: said.map(|(_, title)| title.into()),
+                convoy: None
+            }]
         );
     }
     // No table states a kind it hasn't: nothing is asked.
     let ticket = Ticket { window: 1, request: 9 };
     provider.read_state(ticket, &Subject { kind: "vessel".into(), address: "vessel:v".into() });
-    assert_eq!((asks(&mut provider), provider.states()), (vec![], vec![StateRead { ticket, state: None, title: None, convoy: None }]));
+    assert_eq!((asks(&mut provider), provider.states()), (vec![], vec![StateRead { ticket, state: None, message: None, title: None, convoy: None }]));
 }
 
 /// A convoy that has retired is named by its row, and its crew by their

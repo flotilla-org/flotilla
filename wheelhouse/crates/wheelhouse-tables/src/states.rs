@@ -19,6 +19,8 @@ pub struct StateRead {
     pub ticket: Ticket,
     /// None where the table has no row of the subject, or says no state.
     pub state: Option<String>,
+    /// What the row says of that state, such as why it failed.
+    pub message: Option<String>,
     /// The row's caption.
     pub title: Option<String>,
     /// The convoy the row is of, if it is a convoy's.
@@ -79,7 +81,7 @@ impl States {
     pub(crate) fn start(&mut self, ticket: Ticket, source: Option<(&str, &str)>, address: &str, port: &mut Port) {
         match source {
             Some((table, field)) => self.ask(ticket, What::State, table, &within(field, address), port),
-            None => self.read.push(StateRead { ticket, state: None, title: None, convoy: None }),
+            None => self.read.push(StateRead { ticket, state: None, message: None, title: None, convoy: None }),
         }
     }
 
@@ -124,7 +126,8 @@ impl States {
                     let (home, name) = (text(row, "home")?, text(row, "metadata.name")?);
                     Some(Convoy { home: home.to_owned(), name: name.to_owned() })
                 });
-                self.read.push(StateRead { ticket, state: said("state"), title: said("caption"), convoy });
+                let message = rows.first().and_then(|row| text(row, "status.message")).map(str::to_owned);
+                self.read.push(StateRead { ticket, state: said("state"), message, title: said("caption"), convoy });
             }
             What::Crew(convoy) => {
                 let session = |row: &Row| Some(convoy.session(text(row, "role")?, text(row, "agent_session")?));
