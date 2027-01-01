@@ -33,6 +33,7 @@ pub use native::{Call, Failure, Handler, NativeVerb, Params, Subject};
 pub use presentation::{ParamPresentation, Picks, Presentation};
 pub use registry::{Duplicate, Registered, VerbRegistry, Verbs};
 pub use rigging_address::{Address, Kind};
+pub use rigging_old_names::Was;
 use rigging_verbs::When;
 pub use rigging_verbs_derive::Verb;
 use serde_json::Value;

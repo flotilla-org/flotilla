@@ -31,9 +31,10 @@ pub async fn post_verb(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
-    Json(request): Json<Invocation>,
+    Json(mut request): Json<Invocation>,
 ) -> Result<Json<Invoked>, ApiError> {
     let entry = state.verbs.callable(&name).map_err(refused)?;
+    let renamed = entry.renamed(&name, &mut request.params);
     let addresses = entry.addresses(&request).map_err(refused)?;
     let params = entry.params(request.params).map_err(refused)?;
     let mut outcomes = Vec::with_capacity(addresses.len());
@@ -48,6 +49,7 @@ pub async fn post_verb(
     Ok(Json(Invoked {
         invocation: request.invocation,
         outcomes,
+        renamed,
     }))
 }
 

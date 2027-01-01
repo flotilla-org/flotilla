@@ -18,6 +18,16 @@ pub struct Invocation {
 pub struct Invoked {
     pub invocation: String,
     pub outcomes: Vec<Outcome>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed: Vec<Renamed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
+pub struct Renamed {
+    pub kind: String,
+    pub name: String,
+    pub now: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
@@ -64,7 +74,8 @@ macro_rules! both_ways {
     };
 }
 both_ways!(Invocation { invocation, subjects, params });
-both_ways!(Invoked { invocation, outcomes: each });
+both_ways!(Invoked { invocation, outcomes: each, renamed: each });
+both_ways!(Renamed { kind, name, now });
 both_ways!(Outcome { subject, status: Into::into, condition, reason, error, result, detail });
 
 fn each<A, B: From<A>>(all: Vec<A>) -> Vec<B> {

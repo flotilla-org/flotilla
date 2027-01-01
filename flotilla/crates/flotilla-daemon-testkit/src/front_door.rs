@@ -11,16 +11,19 @@ use flotilla_daemon::{
     fleet_members::FleetMembers,
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
-        account_caller, build_remote_command_router, connection_preface, home_account_caller, main_socket_caller, person_caller,
-        refuse_client_session, refuse_main_socket, speaks_http, MainHttp, MainSocketCaller, RemoteCommandRouter, GIVES_BACK_ONLY,
+        account_caller, connection_preface, home_account_caller, main_socket_caller, person_caller, refuse_client_session,
+        refuse_main_socket, speaks_http, MainHttp, MainSocketCaller, RemoteCommandRouter, GIVES_BACK_ONLY,
     },
 };
-use flotilla_transport::message::MessageSession;
-use tokio::sync::{mpsc, watch, Notify};
+use flotilla_transport::{message::MessageSession, traffic::Tracked};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, watch, Notify},
+};
 
-/// Serves one client session of `daemon`'s main socket until it ends, the caller acting as the user.
-pub async fn serve_session(session: MessageSession, daemon: Arc<InProcessDaemon>) {
-    let router = build_remote_command_router(&daemon);
+/// Serves one client session of `daemon`'s main socket until it ends, running its commands through
+/// `router`, the caller acting as the user.
+pub async fn serve_session(session: MessageSession, daemon: Arc<InProcessDaemon>, router: RemoteCommandRouter) {
     serve_session_as(session, daemon, router, MainSocketCaller::Local).await;
 }
 
@@ -53,13 +56,14 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
 /// Serves `daemon`'s main socket on `listener`, one session per connection, HTTP with `http`,
 /// each caller named as flotillad's server names it with the account's Tender runtime directory
 /// `tender` and the fleet's designation. While `unanswering` is set, each connection is closed
-/// unanswered. Its connections close with it, as a daemon's do when its process ends.
+/// unanswered. One sent a name in `lacks` is closed, as by a build that cannot read it. Its connections close with it, as a daemon's do when its process ends.
 pub async fn serve_socket(
     listener: tokio::net::UnixListener,
     daemon: Arc<InProcessDaemon>,
     http: MainHttp,
     tender: Result<PathBuf, String>,
     unanswering: watch::Receiver<bool>,
+    lacks: &'static [&'static str],
 ) {
     let tender = Arc::new(tender);
     let members = FleetMembers::new(Arc::clone(&daemon));
@@ -75,9 +79,46 @@ pub async fn serve_socket(
                 Ok(caller) => caller,
                 Err(reason) => return refuse_main_socket(stream, reason).await,
             };
+            let stream = if lacks.is_empty() { stream } else { without(stream, lacks) };
             caller.clone().serving(serve_connection(stream, daemon, &http, caller)).await;
         });
     }
+}
+
+/// `stream`, closed once its caller sends one of `names`.
+fn without(stream: tokio::net::UnixStream, names: &'static [&'static str]) -> tokio::net::UnixStream {
+    let (served, relay) = tokio::net::UnixStream::pair().expect("a socket pair");
+    let (mut from_caller, mut to_caller) = tokio::io::split(Tracked::new(stream));
+    let (mut from_daemon, mut to_daemon) = tokio::io::split(Tracked::new(relay));
+    let read = async move {
+        let (mut sent, mut piece) = (Vec::new(), vec![0; 64 * 1024]);
+        while let Ok(length @ 1..) = from_caller.read(&mut piece).await {
+            sent.extend_from_slice(&piece[..length]);
+            if let Some(name) = names.iter().find(|name| sent.windows(name.len()).any(|bytes| bytes == name.as_bytes())) {
+                tracing::error!(name, "an older build was sent a name it does not have");
+                return;
+            }
+            // A name may end in the next piece.
+            let longest = names.iter().map(|name| name.len()).max().unwrap_or_default();
+            sent.drain(..sent.len().saturating_sub(longest));
+            if to_daemon.write_all(&piece[..length]).await.is_err() {
+                return;
+            }
+        }
+        // The caller ended its half alone: the answer still goes back.
+        let _ = to_daemon.shutdown().await;
+        std::future::pending().await
+    };
+    let written = async move {
+        let _ = tokio::io::copy(&mut from_daemon, &mut to_caller).await;
+    };
+    tokio::spawn(async move {
+        tokio::select! {
+            () = read => {}
+            () = written => {}
+        }
+    });
+    served
 }
 
 /// Serves one connection to `daemon`'s main socket, HTTP or framed, to `caller`.

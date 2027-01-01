@@ -9,6 +9,8 @@ use bytes::Bytes;
 #[cfg(unix)]
 use flotilla_client::DaemonEndpoint;
 #[cfg(unix)]
+use flotilla_protocol::versions;
+#[cfg(unix)]
 pub use reqwest::Method;
 #[cfg(unix)]
 use reqwest::{
@@ -100,6 +102,8 @@ fn to(method: Method, path: &str) -> Result<Request, String> {
     let url = Url::parse(&format!("http://flotilla.local{path}")).map_err(|error| format!("request {path}: {error}"))?;
     let mut request = Request::new(method, url);
     request.headers_mut().insert(ACCEPT, HeaderValue::from_static("application/json"));
+    let versions = HeaderValue::try_from(versions::ranges()).expect("version ranges are ASCII");
+    request.headers_mut().insert(versions::HEADER, versions);
     if let Some((name, claims)) = crew_claims_header() {
         let claims = HeaderValue::try_from(claims).map_err(|error| format!("this crew's claims: {error}"))?;
         request.headers_mut().insert(name, claims);

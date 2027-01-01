@@ -1,5 +1,6 @@
 //! The one writer: a view walked along its shape, in any format serde writes.
 
+use rigging_old_names::spoken;
 use serde::{
     ser::{Error, SerializeMap, SerializeSeq},
     Serialize, Serializer,
@@ -80,7 +81,7 @@ fn write_view<S: Serializer>(written: Written<'_>, serializer: S) -> Result<S::O
         View::Choice(index, _) => {
             let Body::Choice(Choice { tagging, variants }) = body else { return Err(S::Error::custom("a variant of no choice")) };
             if tagging == Tagging::Outside && matches!(variants[index].payload, Payload::Nothing) {
-                serializer.serialize_str(variants[index].name)
+                serializer.serialize_str(spoken(variants[index].name, variants[index].was))
             } else {
                 write_record(&Written { body, view: written.view }, serializer)
             }
@@ -116,7 +117,8 @@ fn parts(written: &Written<'_>, each: &mut Part<'_>) -> Result<bool, &'static st
         (View::Record(record), Body::Record(fields)) => fields_of(*record, fields, each),
         (View::Choice(index, value), Body::Choice(Choice { tagging, variants })) => {
             let variant = &variants[*index];
-            let name = Written { body: Body::Text, view: View::Text(variant.name.into()) };
+            let called = spoken(variant.name, variant.was);
+            let name = Written { body: Body::Text, view: View::Text(called.into()) };
             match tagging {
                 Tagging::Beside { tag } => {
                     if !each(tag, name) {
@@ -131,7 +133,7 @@ fn parts(written: &Written<'_>, each: &mut Part<'_>) -> Result<bool, &'static st
                 Tagging::Apart { tag, content } => Ok(each(tag, name)
                     && payload(variant.payload, *value).is_none_or(|value| each(content, value))
                     && unknown(*value, each)?),
-                Tagging::Outside => Ok(payload(variant.payload, *value).is_none_or(|value| each(variant.name, value))),
+                Tagging::Outside => Ok(payload(variant.payload, *value).is_none_or(|value| each(called, value))),
             }
         }
         (View::Json(Value::Object(map)), _) => {
@@ -161,7 +163,7 @@ fn fields_of(record: &dyn Fields, fields: &'static [super::Field], each: &mut Pa
             _ => false,
         };
         let written = Written::new(field.shape, view);
-        if !omitted && !(if field.flatten { parts(&written, each)? } else { each(field.name, written) }) {
+        if !omitted && !(if field.flatten { parts(&written, each)? } else { each(spoken(field.name, field.was), written) }) {
             return Ok(false);
         }
     }

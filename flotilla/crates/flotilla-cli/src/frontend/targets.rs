@@ -230,9 +230,9 @@ pub fn complete_command_convoy(command: &mut Command) -> Result<(), String> {
         | CommandAction::ConvoyRoll { name, .. }
         | CommandAction::ConvoyResume { name, .. }
         | CommandAction::ConvoyWithdrawPendingBrief { name, .. }
-        | CommandAction::CrewSupervise { convoy: name, .. }
+        | CommandAction::ConvoyResolveStall { convoy: name, .. }
         | CommandAction::ConvoyWorkForceComplete { convoy: name, .. }
-        | CommandAction::ConvoyPromiseVerdict { convoy: name, .. } => name,
+        | CommandAction::ConvoySettlePromise { convoy: name, .. } => name,
         _ => return Ok(()),
     };
     *name = flotilla_client::address_context::convoy_reference(name)?;

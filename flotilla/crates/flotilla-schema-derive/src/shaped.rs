@@ -14,7 +14,7 @@ use syn::{
 use crate::serde_names::{snake_case, RenameRule};
 
 const SUPPORTED: &str = "Shaped supports the serde attributes rename, rename_all, tag, content, transparent, default, \
-                         skip_serializing_if and flatten, and the shape attributes reference, intern, held and serde";
+                         skip_serializing_if and flatten, and the shape attributes reference, intern, held, was and serde";
 
 fn refuse(tokens: impl quote::ToTokens, what: impl std::fmt::Display) -> syn::Error {
     syn::Error::new_spanned(tokens, format!("{what}; {SUPPORTED}"))
@@ -36,6 +36,8 @@ struct Attrs {
     omit: Option<TokenStream>,
     flatten: bool,
     meaning: Option<TokenStream>,
+    /// `#[shape(was("name", SINCE))]`: the names it had before.
+    was: Vec<TokenStream>,
     /// `#[shape(serde)]`: serde's traits are answered from the description.
     serde: bool,
 }
@@ -88,6 +90,10 @@ impl Attrs {
                             format: ::flotilla_schema::shape::Format::#format,
                         }));
                     }
+                    (false, "was", Meta::List(was)) => {
+                        let Was { name, since } = was.parse_args()?;
+                        parsed.was.push(quote!(::flotilla_schema::shape::Was { name: #name, since: #since }));
+                    }
                     (false, "serde", Meta::Path(_)) => parsed.serde = true,
                     // The table description's own words, which `Describe` reads beside this derive.
                     (false, "child" | "flatten" | "key" | "code" | "title" | "role" | "level", _) => {}
@@ -123,6 +129,20 @@ impl Parse for Held {
             _ => return Err(refuse(format, "a held document is `json` or `cbor`")),
         };
         Ok(Self { ty, format })
+    }
+}
+
+/// `was("name", SINCE)`: an old name, and the constant that says which versions brought the new one.
+struct Was {
+    name: LitStr,
+    since: Path,
+}
+
+impl Parse for Was {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let name = input.parse()?;
+        input.parse::<Token![,]>()?;
+        Ok(Self { name, since: input.parse()? })
     }
 }
 
@@ -171,8 +191,10 @@ fn record<'a>(fields: impl Iterator<Item = &'a Field>, container: bool) -> syn::
             let meaning = meaning_on(meaning, &quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.body));
             quote!(::core::option::Option::Some(#meaning))
         });
+        let was = &attrs.was;
         table.push(quote!(::flotilla_schema::shape::Field {
             name: #name,
+            was: &[#(#was),*],
             shape: <#ty as ::flotilla_schema::shape::Shaped>::SHAPE,
             missing: ::flotilla_schema::shape::Missing::#missing,
             omit: ::flotilla_schema::shape::Omit::#omit,
@@ -288,8 +310,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                     other => return Err(refuse(other, "use named fields or a single-field variant")),
                 };
+                let was = &given.was;
                 table.push(quote!(::flotilla_schema::shape::Variant {
                     name: #name,
+                    was: &[#(#was),*],
                     payload: ::flotilla_schema::shape::Payload::#payload,
                 }));
             }

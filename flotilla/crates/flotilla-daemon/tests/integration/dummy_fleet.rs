@@ -299,7 +299,7 @@ async fn an_environment_that_fails_to_realise_fails_its_convoy() {
 }
 
 fn supervise(convoy: &str, operation: CrewSupervisionAction) -> CommandAction {
-    CommandAction::CrewSupervise {
+    CommandAction::ConvoyResolveStall {
         namespace: Some(NAMESPACE.into()),
         convoy: convoy.into(),
         vessel: "coder".into(),
@@ -890,7 +890,7 @@ async fn supervised_coder_scenario(action: CrewSupervisionAction) {
     let supervisor = crate::crew_terminal(&fleet, &name, "governor").await;
     let actor = text(&supervisor, "resource.name").to_owned();
     let mut ruling = supervise(&name, action);
-    if let CommandAction::CrewSupervise { actor_crew_id, .. } = &mut ruling {
+    if let CommandAction::ConvoyResolveStall { actor_crew_id, .. } = &mut ruling {
         *actor_crew_id = Some(actor);
     }
     assert_eq!(fleet.execute(ruling).await, CommandValue::Ok, "the named crew supervisor can rule");
@@ -1184,7 +1184,7 @@ async fn a_session_with_an_unresolved_message_retires_once_it_is_resolved() {
 
     let supervisor = crate::crew_terminal(&fleet, &name, "governor").await;
     let mut ruling = supervise(&name, CrewSupervisionAction::Resume);
-    if let CommandAction::CrewSupervise { actor_crew_id, .. } = &mut ruling {
+    if let CommandAction::ConvoyResolveStall { actor_crew_id, .. } = &mut ruling {
         *actor_crew_id = Some(text(&supervisor, "resource.name").to_owned());
     }
     assert_eq!(fleet.execute(ruling).await, CommandValue::Ok, "the governor rules");
@@ -1272,7 +1272,7 @@ async fn released_after_a_restart(failed: bool) {
         let name = create_through_admission(&fleet, &role, CrewMix::CoderReviewer.workflow_name()).await;
         change_request_submitted(&fleet, &name).await;
         fleet.wait_convoy_named(&name, "the reviewer's stall", stalled).await;
-        let fail = CommandAction::CrewSupervise {
+        let fail = CommandAction::ConvoyResolveStall {
             namespace: Some(NAMESPACE.into()),
             convoy: name.clone(),
             vessel: "coder".into(),
@@ -1303,7 +1303,7 @@ async fn retracting_an_ended_convoys_submitted_promise_retires_it() {
     let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000").start().await;
     let name = abandoned_with_its_change_request_open(&fleet).await;
     let retracted = fleet
-        .execute(CommandAction::ConvoyPromiseVerdict {
+        .execute(CommandAction::ConvoySettlePromise {
             convoy: name.clone(),
             promise: "template/pr".into(),
             keep: false,

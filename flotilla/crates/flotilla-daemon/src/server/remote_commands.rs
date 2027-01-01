@@ -13,8 +13,8 @@ use flotilla_core::{
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
-    Command, CommandAction, CommandCaller, CommandValue, CrewStallRow, CrewStallsResponse, DaemonEvent, DispatcherError,
-    DispatcherErrorClass, NodeId, RanAt, RepoIdentity, RepoSelector,
+    Command, CommandAction, CommandCaller, CommandValue, CrewStallsResponse, DaemonEvent, DispatcherError, DispatcherErrorClass, NodeId,
+    RanAt, RepoIdentity, RepoSelector,
 };
 use flotilla_resources::reached::Reached;
 use flotilla_schema::Tokens;
@@ -26,11 +26,12 @@ use futures::future::BoxFuture;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tracing::info;
 
+use super::old_names::Served;
 use crate::blobs::TieredBlobStore;
 
-/// How long the other homes have, together, to give their stalls: one that is down does not hold
-/// the listing up.
-const STALLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long the other homes have, together, to answer a listing of the fleet: one that is down does
+/// not hold it up.
+const HOMES_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn command_subject(action: &CommandAction) -> String {
     match action {
@@ -43,7 +44,7 @@ fn command_subject(action: &CommandAction) -> String {
         | CommandAction::ConvoyResume { namespace, name, .. } => {
             format!("convoy:{}/{}", namespace.as_deref().unwrap_or("default"), name)
         }
-        CommandAction::CrewSupervise { namespace, convoy, .. } => {
+        CommandAction::ConvoyResolveStall { namespace, convoy, .. } => {
             format!("convoy:{}/{}", namespace.as_deref().unwrap_or("default"), convoy)
         }
         CommandAction::CrewComplete { context, .. }
@@ -78,6 +79,8 @@ pub struct RemoteCommandRouter {
 pub struct RemoteCommandRouterInner {
     daemon: Arc<InProcessDaemon>,
     blob_store: Arc<OnceLock<Arc<TieredBlobStore>>>,
+    /// The old names its verbs and tables read, once a router serves them.
+    served_old_names: OnceLock<Served>,
 }
 
 impl std::ops::Deref for RemoteCommandRouter {
@@ -116,7 +119,9 @@ struct Route {
 
 impl RemoteCommandRouter {
     pub(super) fn new(daemon: Arc<InProcessDaemon>) -> Self {
-        Self { inner: Arc::new(RemoteCommandRouterInner { daemon, blob_store: Arc::new(OnceLock::new()) }) }
+        Self {
+            inner: Arc::new(RemoteCommandRouterInner { daemon, blob_store: Arc::new(OnceLock::new()), served_old_names: OnceLock::new() }),
+        }
     }
 
     /// Installs this host's blob store, which reads a blob its tiers miss from the homes this host
@@ -125,6 +130,20 @@ impl RemoteCommandRouter {
         store.install_peers(Arc::new(LinkedHomes(Arc::downgrade(&self.daemon))));
         self.daemon.install_held_blobs(Arc::clone(&store) as _);
         self.blob_store.set(store).map_err(|_| "blob store already installed".to_string())
+    }
+
+    pub(super) fn daemon(&self) -> &Arc<InProcessDaemon> {
+        &self.inner.daemon
+    }
+
+    /// Says how to read the old names of what is served beside these commands. Every router over
+    /// one daemon serves the same, so the first stands.
+    pub(super) fn serves(&self, old_names: Served) {
+        let _ = self.served_old_names.set(old_names);
+    }
+
+    pub(super) fn served_old_names(&self) -> Option<Served> {
+        self.served_old_names.get().cloned()
     }
 
     /// The bytes of blob `digest` this host's tiers hold, for another host's read.
@@ -349,6 +368,9 @@ impl RemoteCommandRouter {
             if let CommandAction::QueryCrewStalls { full } = command.action {
                 return self.crew_stalls(None, full).await.map(|stalls| CommandValue::CrewStalls(Box::new(stalls)));
             }
+            if let CommandAction::QueryOldNames {} = command.action {
+                return off_frame(|| self.old_names()).await.map(|names| CommandValue::OldNames(Box::new(names)));
+            }
             return off_frame(|| self.daemon.execute_query(command, session_id)).await;
         }
         off_frame(|| async { self.call(&route, command, None, &mut |_| {}).await.map(|(value, _)| value).map_err(String::from) }).await
@@ -362,37 +384,52 @@ impl RemoteCommandRouter {
         if let Some(project) = project {
             listing.of_project(project);
         }
-        let deadline = tokio::time::Instant::now() + STALLS_WITHIN;
-        let asked = listing.other_homes().into_iter().map(|home| async move {
-            // The host's name may be Tender's to say, so it is asked for within the limit too.
-            let (answer, host) = tokio::join!(
-                tokio::time::timeout_at(deadline, self.stalls_of(&home, full)),
-                tokio::time::timeout_at(deadline, self.daemon.home_named(&home)),
-            );
-            let late = |_| Err(format!("did not answer: nothing came within {} seconds", STALLS_WITHIN.as_secs()));
-            let host = host.unwrap_or_else(|_| home.clone());
-            let answer = answer.unwrap_or_else(late).map_err(|why| format!("{host} {why}"));
-            (home, answer)
-        });
-        for (home, answer) in futures::future::join_all(asked).await {
+        let read = |value| match value {
+            CommandValue::CrewStalls(stalls) => Ok(stalls.rows),
+            value => Err(value),
+        };
+        for (home, answer) in self.ask_homes(listing.other_homes(), &CommandAction::QueryCrewStalls { full }, read).await {
             match answer {
                 Ok(rows) => listing.answered(&home, rows),
-                Err(why) => listing.unanswered(&home, &why),
+                Err((host, why)) => listing.unanswered(&home, &format!("{host} {why}")),
             }
         }
         Ok(listing.response())
     }
 
-    /// The stalls `home` holds, from that home, or what it did instead of giving them.
-    async fn stalls_of(&self, home: &str, full: bool) -> Result<Vec<CrewStallRow>, String> {
-        let command = Command::builder().action(CommandAction::QueryCrewStalls { full }).build();
+    /// What each of `homes` answers the query `action`, as `read` takes it, all asked at once and
+    /// within one limit. For one that gives no such answer: its host's name, and what it did instead.
+    pub(super) async fn ask_homes<T>(
+        &self,
+        homes: impl IntoIterator<Item = String>,
+        action: &CommandAction,
+        read: impl Fn(CommandValue) -> Result<T, CommandValue> + Copy,
+    ) -> Vec<(String, Result<T, (String, String)>)> {
+        let deadline = tokio::time::Instant::now() + HOMES_WITHIN;
+        let asked = homes.into_iter().map(|home| async move {
+            // The host's name may be Tender's to say, so it is asked for within the limit too.
+            let (answer, host) = tokio::join!(
+                tokio::time::timeout_at(deadline, self.ask_home(&home, action.clone())),
+                tokio::time::timeout_at(deadline, self.daemon.home_named(&home)),
+            );
+            let late = |_| Err(format!("did not answer: nothing came within {} seconds", HOMES_WITHIN.as_secs()));
+            let answer = answer.unwrap_or_else(late).and_then(|value| {
+                read(value).map_err(|other| match other {
+                    CommandValue::Error { message } => format!("could not say: {message}"),
+                    other => format!("answered something else: {other:?}"),
+                })
+            });
+            let answer = answer.map_err(|why| (host.unwrap_or_else(|_| home.clone()), why));
+            (home, answer)
+        });
+        futures::future::join_all(asked).await
+    }
+
+    async fn ask_home(&self, home: &str, action: CommandAction) -> Result<CommandValue, String> {
+        let command = Command::builder().action(action).build();
         let calls = self.daemon.owner_calls().map_err(|error| format!("was not asked: {error}"))?;
         match calls.call(home, CommandCall { command, on_behalf_of: None }, &mut |_| {}).await {
-            Called::Answered(value, _) => match *value {
-                CommandValue::CrewStalls(stalls) => Ok(stalls.rows),
-                CommandValue::Error { message } => Err(format!("could not list its stalls: {message}")),
-                value => Err(format!("answered with no stalls: {value:?}")),
-            },
+            Called::Answered(value, _) => Ok(*value),
             Called::Refused(reason) => Err(format!("refused to answer: {reason}")),
             Called::Incompatible(reason) | Called::Unreachable(reason) | Called::Unheard(reason) | Called::Lost(reason) => {
                 Err(format!("did not answer: {reason}"))
@@ -426,6 +463,10 @@ impl RemoteCommandRouter {
         if let CommandAction::QueryCrewStalls { full } = command.action {
             let result = self.own_stalls(full).await;
             let _ = events.send(CallEvent::finished(result)).await;
+            return Ok(receiver);
+        }
+        if let CommandAction::QueryOldNames {} = command.action {
+            let _ = events.send(CallEvent::finished(off_frame(|| self.own_old_names()).await)).await;
             return Ok(receiver);
         }
         if command.action.is_query() {

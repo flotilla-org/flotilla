@@ -168,7 +168,7 @@ impl From<CrewRequest> for CommandAction {
                 Self::CrewStall { context, reason, proposed_disposition, message }
             }
             CrewRequest::Supervise { namespace, convoy, vessel, role, operation, message, actor_crew_id } => {
-                Self::CrewSupervise { namespace, convoy, vessel, role, operation, message, actor_crew_id }
+                Self::ConvoyResolveStall { namespace, convoy, vessel, role, operation, message, actor_crew_id }
             }
             CrewRequest::Handoff { context, target, message, carries, reassign } => {
                 Self::CrewHandoff { context, target, message, carries, reassign }
@@ -500,7 +500,7 @@ mod tests {
         .expect("parse supervisor resume");
         assert_eq!(
             action(noun, Some("governor-crew")),
-            CommandAction::CrewSupervise {
+            CommandAction::ConvoyResolveStall {
                 namespace: None,
                 convoy: "work".into(),
                 vessel: "implement".into(),

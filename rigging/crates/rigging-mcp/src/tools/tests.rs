@@ -64,7 +64,7 @@ fn a_service_that_forgets_an_invocation_offers_no_id_for_one() {
 
 #[test]
 fn outcomes_read_back_as_the_result() {
-    let invoked = |outcomes: Vec<Outcome>| Invoked { invocation: "i".into(), outcomes };
+    let invoked = |outcomes: Vec<Outcome>| Invoked { invocation: "i".into(), outcomes, renamed: Vec::new() };
     let done = result(&invoked(vec![Outcome::done("convoy:a".into(), Some(json!("delivered")))]));
     assert_eq!((done["isError"].clone(), done["content"][0]["text"].clone()), (json!(false), json!("delivered")));
     let mixed = result(&invoked(vec![

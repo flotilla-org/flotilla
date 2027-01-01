@@ -21,6 +21,7 @@ flotilla-schema = {workspace = true}
 base64 = {workspace = true}
 bon = {workspace = true}
 chrono = {workspace = true, features = ["serde"]}
+rigging-old-names = {workspace = true}
 rigging-verbs = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}

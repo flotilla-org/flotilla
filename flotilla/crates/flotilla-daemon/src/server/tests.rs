@@ -19,6 +19,7 @@ use flotilla_discovery_testkit::fake_discovery;
 use flotilla_discovery_testkit::git_process_discovery;
 use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_environment::environment::EnvironmentProvisionError;
+use flotilla_protocol::framing::{message_line, write_line};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
     result_set::{QueryChanges, QueryId, ResultDelta},
@@ -34,7 +35,7 @@ use flotilla_resources::{
 use flotilla_test_support::TestSocketDir;
 use flotilla_transport::message::{message_session_pair, MessageSession};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter},
     sync::{mpsc, oneshot, watch, Notify},
     time::Duration,
 };
@@ -1075,7 +1076,7 @@ async fn a_framed_hello_from_no_client_is_refused() {
         agent: None,
         crew_claims: Default::default(),
     };
-    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
+    write_message(&mut writer, &hello).await.expect("write hello");
     let reply = serde_json::from_str::<Message>(&reader.next_line().await.expect("read refusal").expect("refusal line")).expect("parse");
     assert!(
         matches!(&reply, Message::Response { response, .. } if matches!(&**response, ResponseResult::Err { message, .. } if message.contains("only clients"))),
@@ -1084,6 +1085,10 @@ async fn a_framed_hello_from_no_client_is_refused() {
     assert!(reader.next_line().await.expect("read EOF").is_none());
     handle.await.expect("join handler");
     assert_eq!(client_count.load(Ordering::SeqCst), 0);
+}
+
+async fn write_message(writer: &mut (impl AsyncWrite + Unpin), message: &Message) -> Result<(), String> {
+    write_line(writer, &message_line(message)?).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -1118,12 +1123,12 @@ async fn handle_client_streams_daemon_events_to_request_clients() {
     let mut reader = BufReader::new(read_half).lines();
     let mut writer = BufWriter::new(write_half);
 
-    flotilla_protocol::framing::write_message_line(&mut writer, &current_client_hello()).await.expect("write client hello");
+    write_message(&mut writer, &current_client_hello()).await.expect("write client hello");
     let hello_line = reader.next_line().await.expect("read hello response").expect("hello response line");
     assert!(matches!(serde_json::from_str::<Message>(&hello_line).expect("parse hello response"), Message::Hello { .. }));
 
     let request = Message::Request { id: 1, request: Request::ListRepos };
-    flotilla_protocol::framing::write_message_line(&mut writer, &request).await.expect("write request");
+    write_message(&mut writer, &request).await.expect("write request");
 
     let response_line = reader.next_line().await.expect("read response").expect("response line");
     let response_msg: Message = serde_json::from_str(&response_line).expect("parse response");
@@ -1328,13 +1333,11 @@ async fn shutdown_request_is_acknowledged_before_the_connection_closes() {
     let mut reader = BufReader::new(read_half).lines();
     let mut writer = BufWriter::new(write_half);
 
-    flotilla_protocol::framing::write_message_line(&mut writer, &current_client_hello()).await.expect("write client hello");
+    write_message(&mut writer, &current_client_hello()).await.expect("write client hello");
     let hello = reader.next_line().await.expect("read hello").expect("hello payload");
     assert!(matches!(serde_json::from_str::<Message>(&hello).expect("parse hello"), Message::Hello { .. }));
 
-    flotilla_protocol::framing::write_message_line(&mut writer, &Message::Request { id: 7, request: Request::Shutdown })
-        .await
-        .expect("write shutdown request");
+    write_message(&mut writer, &Message::Request { id: 7, request: Request::Shutdown }).await.expect("write shutdown request");
     let response = reader.next_line().await.expect("read response").expect("shutdown response payload");
     match ok_response(serde_json::from_str(&response).expect("parse shutdown response"), 7) {
         Response::Shutdown => {}
@@ -1454,7 +1457,7 @@ async fn assert_client_hello_rejected(versions: VersionRange) {
         agent: None,
         crew_claims: Default::default(),
     };
-    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
+    write_message(&mut writer, &hello).await.expect("write hello");
 
     // The server replies with its own Hello (so the client can name both
     // ranges), then closes without entering the session loop.
@@ -2372,6 +2375,7 @@ use flotilla_address::Address;
 fn crew_verb(name: &'static str, subject: flotilla_address::Kind, grants: &[flotilla_verbs::CrewGrant]) -> flotilla_verbs::VerbDeclaration {
     flotilla_verbs::VerbDeclaration {
         name,
+        was: &[],
         subject: subject.token(),
         effect: flotilla_verbs::VerbEffect::Write,
         invocation: false,

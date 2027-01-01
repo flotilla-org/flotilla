@@ -2,7 +2,8 @@
 //! asks its policy and finds each subject's row between them.
 use std::{fmt, slice};
 
-use rigging_verbs::wire::{Invocation, Outcome};
+use rigging_old_names::{Kind as OldKind, used};
+use rigging_verbs::wire::{Invocation, Outcome, Renamed};
 use serde_json::{Map, Value};
 
 use crate::{Call, Entry, Failure, ParamType, Params, Picks, Row, Service, Subject};
@@ -39,6 +40,30 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 impl<S: Service> Entry<S> {
+    /// Gives each of `params` that was given by an old name its present one, and says which names
+    /// of the call, `called` the verb's own, were old. Each is counted. A parameter given by both
+    /// its names keeps both, and is refused as one not declared.
+    pub fn renamed(&self, called: &str, params: &mut Map<String, Value>) -> Vec<Renamed> {
+        let verb = self.declaration.name;
+        let mut renamed = Vec::new();
+        let mut note = |kind: OldKind, of: &str, name: &str, now: &str| {
+            used(kind, of, name);
+            renamed.push(Renamed { kind: kind.to_string(), name: name.to_owned(), now: now.to_owned() });
+        };
+        if called != verb {
+            note(OldKind::Verb, "", called, verb);
+        }
+        for param in &self.declaration.params {
+            let Some(was) = param.was.iter().find(|was| params.contains_key(was.name)) else { continue };
+            if !params.contains_key(param.name) {
+                let value = params.remove(was.name).expect("it was found");
+                params.insert(param.name.into(), value);
+                note(OldKind::Parameter, verb, was.name, param.name);
+            }
+        }
+        renamed
+    }
+
     /// The subjects' addresses: at least one and at most [`SUBJECT_LIMIT`], exactly one for
     /// `picks: one`, each of the verb's subject kind and none repeated.
     pub fn addresses(&self, request: &Invocation) -> Result<Vec<S::Address>, Refusal> {

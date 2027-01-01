@@ -16,6 +16,7 @@ pub mod leaf;
 mod message_reference;
 pub use message_reference::MessageReference;
 mod lifecycle;
+pub mod old_names;
 pub mod output;
 pub mod path_context;
 mod placement;

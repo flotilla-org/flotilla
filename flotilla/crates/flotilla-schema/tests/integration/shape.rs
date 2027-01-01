@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use flotilla_address::Address;
 use flotilla_schema::shape::{read, read_field, write, Body, Cell, Document, Format, Meaning, Refused, Shape, Shaped};
 use flotilla_schema::Shaped;
+use rigging_old_names::speaking;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq, Shaped)]
@@ -269,4 +270,74 @@ fn an_authoring_surface_still_names_each_unknown_field() {
     assert_eq!(read.phase, Phase::Lost { attempts: 2 });
     unknown.sort();
     assert_eq!(unknown, ["phase.lost.atempts", "typo"]);
+}
+
+const RENAMED: &[(&str, u32)] = &[("hosts", 9)];
+
+#[derive(Debug, Clone, PartialEq, Shaped)]
+#[shape(serde)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Order {
+    #[shape(was("ring", RENAMED))]
+    Sound {
+        #[shape(was("bells", RENAMED))]
+        strokes: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<Reply>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Shaped)]
+#[shape(serde)]
+#[serde(rename_all = "snake_case")]
+enum Reply {
+    #[shape(was("yes", RENAMED))]
+    Aye,
+    #[shape(was("no", RENAMED))]
+    Nay {
+        #[shape(was("because", RENAMED))]
+        reason: String,
+    },
+}
+
+// Behaviour: a renamed variant or field is read under both names, wherever it stands and in any
+// order, is written under the one the side written to knows, and its old name is listed and counted
+// where it is declared, and no other message names it.
+#[test]
+fn a_renamed_variant_or_field_is_read_by_both_names_and_written_by_the_one_the_other_side_knows() {
+    let replies = [
+        (Reply::Aye, json!("yes"), json!("aye")),
+        (Reply::Nay { reason: "fog".into() }, json!({"no": {"because": "fog"}}), json!({"nay": {"reason": "fog"}})),
+    ];
+    for (reply, old_reply, new_reply) in replies {
+        let order = Order::Sound { strokes: 8, reply: Some(reply) };
+        let old = json!({"bells": 8, "reply": old_reply, "action": "ring"});
+        let new = json!({"action": "sound", "strokes": 8, "reply": new_reply});
+        assert_eq!(serde_json::from_value::<Order>(old.clone()).expect("the old names read"), order);
+        assert_eq!(serde_json::from_value::<Order>(new.clone()).expect("the new names read"), order);
+        let to = |version| speaking("hosts", version, || serde_json::to_value(&order).expect("writes"));
+        assert_eq!((to(8), to(9), serde_json::to_value(&order).expect("writes")), (old, new.clone(), new));
+    }
+    let twice = json!({"action": "ring", "bells": 8, "strokes": 8});
+    assert!(serde_json::from_value::<Order>(twice).is_err(), "one field by both its names is the field twice");
+    assert_eq!(read_field(Order::SHAPE, "strokes", json!({"action": "ring", "bells": 8})).expect("reads"), Cell::Uint(8));
+
+    let listed: Vec<_> = Order::SHAPE
+        .old_names()
+        .into_iter()
+        .map(|old| (old.of.clone(), old.name, old.now.clone().unwrap_or_default(), old.uses()))
+        .collect();
+    let name = |of: &str, old, now: &str, uses| (of.to_owned(), old, now.to_owned(), uses);
+    assert_eq!(
+        listed,
+        [
+            name("Order", "ring", "sound", 4),
+            name("sound", "bells", "strokes", 4),
+            name("Reply", "yes", "aye", 1),
+            name("Reply", "no", "nay", 1),
+            name("nay", "because", "reason", 1)
+        ]
+    );
+    let refused = serde_json::from_value::<Order>(json!({"action": "peal"})).expect_err("no such order").to_string();
+    assert!(refused.contains("`sound`") && !refused.contains("ring"), "{refused}");
 }

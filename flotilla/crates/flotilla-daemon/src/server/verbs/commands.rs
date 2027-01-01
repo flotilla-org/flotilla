@@ -14,10 +14,11 @@ use flotilla_crew::{
 use flotilla_protocol::{
     call::CommandCall,
     verbs::{Invocation, Invoked},
+    versions::Interface,
     Command, CommandAction, CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, FleetListResponse,
     Message, NodeId, Request, Response, ResponseResult, SessionLogListing, SessionLogPage, SessionLogUnsaved,
 };
-use flotilla_verbs::Failure;
+use flotilla_verbs::{Failure, VerbDeclaration};
 use futures::future::BoxFuture;
 use serde_json::{Map, Value};
 
@@ -182,9 +183,11 @@ impl ConvoyCommands for RoutedCommands {
             params: Map::from_iter([("timeout".to_owned(), Value::String(timeout.as_secs().to_string()))]),
         };
         let homes = HomeCalls { daemon: Arc::clone(&self.daemon) };
-        let invoked = homes.invoke(home, caller, namespace, "convoy.wait", request).await.map_err(|not_run| match not_run {
-            NotRun::Refused(reason) | NotRun::Unreached(reason) | NotRun::Lost(reason) => reason,
-        })?;
+        let invoked = homes.invoke(home, caller, namespace, &flotilla_crew::verbs::wait_declaration(), request).await.map_err(
+            |not_run| match not_run {
+                NotRun::Refused(reason) | NotRun::Unreached(reason) | NotRun::Lost(reason) => reason,
+            },
+        )?;
         let outcome = invoked.outcomes.into_iter().next().ok_or("its home answered with no outcome")?;
         match outcome.result {
             Some(mut result) => match result["convoys"].take() {
@@ -240,10 +243,13 @@ impl Homes for HomeCalls {
         home: &str,
         caller: &CommandCaller,
         namespace: &str,
-        verb: &str,
+        verb: &VerbDeclaration,
         request: Invocation,
     ) -> Result<Invoked, NotRun> {
         let calls = self.daemon.owner_calls().map_err(NotRun::Unreached)?;
+        let version = self.daemon.hosts_version_spoken_to(home).await;
+        let (verb, params) = verb.spoken_to(Interface::Hosts.name(), version, request.params);
+        let request = Invocation { params, ..request };
         let action = CommandAction::InvokeVerb { namespace: namespace.to_owned(), verb: verb.to_owned(), invocation: request.into() };
         let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: caller.clone().forwarded() };
         match calls.call(home, call, &mut |_| {}).await {
@@ -268,7 +274,7 @@ pub(crate) struct NoHomes;
 
 #[async_trait]
 impl Homes for NoHomes {
-    async fn invoke(&self, home: &str, _: &CommandCaller, _: &str, _: &str, _: Invocation) -> Result<Invoked, NotRun> {
+    async fn invoke(&self, home: &str, _: &CommandCaller, _: &str, _: &VerbDeclaration, _: Invocation) -> Result<Invoked, NotRun> {
         Err(NotRun::Unreached(format!("no way to home {home} is installed")))
     }
 
