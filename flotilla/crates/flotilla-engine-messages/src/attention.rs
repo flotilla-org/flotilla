@@ -45,6 +45,8 @@ pub enum Cause {
     ConversationsUnsaved { host: Read },
     /// A convoy role's vessel was lost before the end of its conversation was saved.
     ConversationEndLost { role: Read },
+    /// An ended convoy's checkout went with its vessel before it was removed.
+    CheckoutLost { checkout: Read },
     /// A crew session ended, or its daemon restarted, with messages it could not confirm. What it is
     /// about is where the store holds which session each was typed into.
     Unconfirmed { session: Read, messages: Vec<Read> },
@@ -61,7 +63,10 @@ impl Cause {
             Cause::CredentialRefresh { .. } | Cause::AccountLimit { .. } => CAPABILITIES,
             Cause::DeliveryHeld { .. } | Cause::Unconfirmed { .. } | Cause::Untaken { .. } => TURN_RULES,
             Cause::Stalled { .. } | Cause::VesselFailed { .. } => STALL_JUDGE,
-            Cause::AgentUnreachable { .. } | Cause::ConversationsUnsaved { .. } | Cause::ConversationEndLost { .. } => VESSELS,
+            Cause::AgentUnreachable { .. }
+            | Cause::ConversationsUnsaved { .. }
+            | Cause::ConversationEndLost { .. }
+            | Cause::CheckoutLost { .. } => VESSELS,
         }
     }
 
@@ -74,6 +79,7 @@ impl Cause {
             Cause::DeliveryHeld { role } | Cause::AccountLimit { role } | Cause::ConversationEndLost { role } => role,
             Cause::Unconfirmed { session, .. } => session,
             Cause::ConversationsUnsaved { host } => host,
+            Cause::CheckoutLost { checkout } => checkout,
             Cause::Untaken { message } => message,
         }
     }
@@ -211,6 +217,11 @@ mod tests {
                 Cause::ConversationEndLost { role: read("project:flotilla/convoy:demo/role:coder") },
                 "fleet:lab/role:vessels",
                 "project:flotilla/convoy:demo/role:coder",
+            ),
+            (
+                Cause::CheckoutLost { checkout: read("host:kiwi/checkout:demo-work") },
+                "fleet:lab/role:vessels",
+                "host:kiwi/checkout:demo-work",
             ),
             (
                 Cause::DeliveryHeld { role: read("project:flotilla/convoy:demo/role:coder") },

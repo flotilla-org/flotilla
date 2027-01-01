@@ -293,10 +293,23 @@ next pass once the replacement runs, if its crew worked in its host's checkouts
 and any session-log store the host ships to has their conversation. One that held
 a checkout of its own, or conversation lines no store is known to have, is left
 for the 10 minutes, since neither can be saved while it is stopped: start the
-container by hand in that time to recover them. On a host that ships session
-logs nowhere, a crew's conversation goes with its container, as at any teardown. When a vessel's provider says it has stopped or gone, the
-checkouts made in it end with it; a vessel that only does not answer keeps its
-checkouts, and its convoy's teardown waits for it.
+container by hand in that time to recover them. It is then left alone while it
+runs, and for 10 minutes more once it stops. On a host that ships session
+logs nowhere, a crew's conversation goes with its container, as at any teardown.
+
+Whether a vessel stopped, is gone, or cannot be asked are told apart:
+
+- **Stopped**: its files are still there. While its crew runs, the vessel is replaced
+  as above, and the checkouts made in it end with it. Once its convoy has ended,
+  a vessel holding a checkout is kept however long it is stopped. A person is told
+  what could not be removed, and that the work in it is not known where nobody
+  has looked. Start the container, and the checkout is released as at any
+  teardown: its unpushed work is saved where a clone on the host can hold it, or
+  the vessel stays and the person is still asked.
+- **Gone**: its provider no longer holds it. Its checkouts end with it. A person is
+  told once of each that an ended convoy held, with what was last found there.
+- **Not known**, as where the vessel does not answer: it keeps its checkouts, and
+  its convoy's teardown waits for it.
 
 The short-lived containers the daemon starts to ask an image for its tools'
 versions (`flotilla-observation-<uuid>`) are labelled with the host's ID

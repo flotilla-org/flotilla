@@ -596,11 +596,19 @@ struct Requeued {
     displaced: Option<Timestamp>,
 }
 
+/// What a person is told of a release that keeps failing, between what it is of and its cause.
+const TRIED_AGAIN: &str = "could not be removed, and is tried again: ";
+
+/// The cause in what a person was told of a release that kept failing.
+pub(super) fn cause_told(reason: &str) -> &str {
+    reason.split_once(TRIED_AGAIN).map_or(reason, |(_, cause)| cause)
+}
+
 /// Where a release that keeps failing is told to a person.
 #[derive(Clone)]
-struct Told {
-    attentions: Arc<dyn Attentions>,
-    namespace: String,
+pub(super) struct Told {
+    pub(super) attentions: Arc<dyn Attentions>,
+    pub(super) namespace: String,
 }
 
 /// What reaches a lifecycle controller from outside the log.
@@ -1427,7 +1435,7 @@ where
                 match told.attentions.open(&told.namespace, Some(fact.sender()), Some(&subject)).await {
                     Ok(open) if open.iter().any(|open| open.subject == subject) => return,
                     Ok(_) => {
-                        let reason = format!("{} {} could not be removed, and is tried again: {}", K::NAME, self.name, cause.detail);
+                        let reason = format!("{} {} {TRIED_AGAIN}{}", K::NAME, self.name, cause.detail);
                         told.attentions.raise(&told.namespace, &Attention::new(fact, reason, since)).await
                     }
                     Err(error) => Err(error),

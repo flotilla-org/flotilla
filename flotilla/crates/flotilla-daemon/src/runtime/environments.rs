@@ -6,15 +6,15 @@ use std::{
     time::Duration,
 };
 
-use flotilla_environment::environment::EnvironmentHandle;
+use flotilla_environment::environment::{EnvironmentHandle, ObservationState};
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
 use flotilla_provisioning::engine::controller::Backing;
-use flotilla_resources::{environment_records::EnvironmentRecord, DockerEnvironmentSpec};
+use flotilla_resources::{checkout_records::CheckoutHolder, convoy_reads, environment_records::EnvironmentRecord, DockerEnvironmentSpec};
 use tracing::{debug, info, warn};
 
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
-use super::suspension::{is_suspended, recorded_power};
+use super::suspension::{self, is_suspended, recorded_power};
 
 pub(super) struct ActiveProvisionedEnvironment {
     pub(super) handle: EnvironmentHandle,
@@ -356,7 +356,7 @@ pub(super) async fn reconcile_provisioned_environment(
 ) -> Result<Option<String>, String> {
     let spec = environment.spec.docker.as_ref().expect("candidate filtering requires a local Docker spec");
     let Some(handle) = handle else {
-        return mark_lost_environment(state, &env_id, &format!("Docker container {container_id} is not running")).await.map(|()| None);
+        return mark_lost_environment(state, &env_id, Ended::Gone, &format!("Docker container {container_id} is gone")).await.map(|_| None);
     };
     let observed = handle.observe().await;
     let observation = observed.runtime;
@@ -364,21 +364,22 @@ pub(super) async fn reconcile_provisioned_environment(
         record_environment_observation(state, &env_id, observation).await?;
     }
     if let Some(termination) = observation.as_ref().and_then(|observation| observation.termination.as_ref()) {
-        return mark_lost_environment(state, &env_id, &format!("Docker container {container_id} {termination}")).await.map(|()| None);
+        let ended = Ended::of(&observed.state).unwrap_or(Ended::Stopped);
+        return mark_lost_environment(state, &env_id, ended, &format!("Docker container {container_id} {termination}")).await.map(|_| None);
     }
     match observed.state {
-        flotilla_environment::environment::ObservationState::Running => {}
-        observed_state @ (flotilla_environment::environment::ObservationState::Stopped { .. }
-        | flotilla_environment::environment::ObservationState::Gone { .. }) => {
+        ObservationState::Running => {}
+        observed_state @ (ObservationState::Stopped { .. } | ObservationState::Gone { .. }) => {
             return mark_lost_environment(
                 state,
                 &env_id,
+                Ended::of(&observed_state).unwrap_or(Ended::Stopped),
                 &format!("Docker container {container_id} is not running (observation: {observed_state:?})"),
             )
             .await
-            .map(|()| None);
+            .map(|_| None);
         }
-        flotilla_environment::environment::ObservationState::Unknown { reason } => {
+        ObservationState::Unknown { reason } => {
             return Err(format!("Docker container {container_id} liveness check failed for environment {env_id}: {reason:?}; will retry"));
         }
     }
@@ -506,7 +507,6 @@ async fn judge_cloud_environment(
     handle: Option<EnvironmentHandle>,
     held: Held,
 ) -> Result<(), String> {
-    use flotilla_environment::environment::ObservationState;
     let id = EnvironmentId::new(&environment.name);
     let observed = match &handle {
         Some(handle) => Some(handle.observe().await),
@@ -544,8 +544,9 @@ async fn judge_cloud_environment(
                 }
                 Ok(())
             }
-            ended @ (ObservationState::Gone { .. } | ObservationState::Stopped { .. }) => {
-                mark_lost_environment(state, &id, &how_it_ended(state, &id, &ended)).await
+            observed @ (ObservationState::Gone { .. } | ObservationState::Stopped { .. }) => {
+                let ended = Ended::of(&observed).unwrap_or(Ended::Stopped);
+                mark_lost_environment(state, &id, ended, &how_it_ended(state, &id, &observed)).await.map(|_| ())
             }
             ObservationState::Unknown { reason } => {
                 // A drydock says so of a running vessel whose agent does not answer, for which launches
@@ -558,7 +559,7 @@ async fn judge_cloud_environment(
                 Err(message)
             }
         },
-        None => mark_lost_environment(state, &id, &missing(state, &id)).await,
+        None => mark_lost_environment(state, &id, Ended::Gone, &missing(state, &id)).await.map(|_| ()),
     }
 }
 
@@ -588,12 +589,7 @@ fn last_observed(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> flot
 /// How environment `env_id`, now `ended`, came to: its termination where one was observed, which
 /// names the cause, or else the cause its provider states and what is known beside it. A cause
 /// nothing states is said to be unknown.
-fn how_it_ended(
-    state: &ControllerRuntimeState,
-    env_id: &EnvironmentId,
-    ended: &flotilla_environment::environment::ObservationState,
-) -> String {
-    use flotilla_environment::environment::ObservationState;
+fn how_it_ended(state: &ControllerRuntimeState, env_id: &EnvironmentId, ended: &ObservationState) -> String {
     let (ended, cause) = match ended {
         ObservationState::Gone { cause } => ("is gone", cause.as_ref().map(|cause| format!("{cause:?}"))),
         ObservationState::Stopped { cause } => ("stopped", cause.as_ref().map(|cause| format!("{cause:?}"))),
@@ -642,9 +638,8 @@ pub(super) async fn record_environment_observation(
 /// crew session about to start in it, or that could not start or disappeared there. One gone is
 /// judged lost now, as the next provisioned-environments pass would judge it: its vessel is lost
 /// and relaunched, and no session starts or ends in it meanwhile. The reason it is gone; none
-/// while it runs, for the host's own and SSH host environments, or where nothing can tell.
+/// while it runs or is kept, stopped, for what an ended crew left in it, for the host's own and SSH host environments, or where nothing can tell.
 pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
-    use flotilla_environment::environment::ObservationState;
     if env_ref == state.host_direct_environment_name || state.ssh_host.contains_key(env_ref) {
         return None;
     }
@@ -658,8 +653,8 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
             provider.inspect(&id).await.ok()?
         }
     };
-    let reason = match handle {
-        None => missing(state, &id),
+    let (ended, reason) = match handle {
+        None => (Ended::Gone, missing(state, &id)),
         Some(handle) => {
             let before = recorded_power(state, env_ref).await.ok()?;
             let observed = handle.observe().await;
@@ -675,13 +670,64 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
             if !terminated && matches!(observed.state, ObservationState::Running | ObservationState::Unknown { .. }) {
                 return None;
             }
-            how_it_ended(state, &id, &observed.state)
+            (Ended::of(&observed.state).unwrap_or(Ended::Stopped), how_it_ended(state, &id, &observed.state))
         }
     };
-    if let Err(error) = mark_lost_environment(state, &id, &reason).await {
-        warn!(environment = %id, %error, "a crew session's environment is gone, but its loss is not recorded; the next pass judges it");
+    match mark_lost_environment(state, &id, ended, &reason).await {
+        Ok(Judged::Kept) => return None,
+        Ok(Judged::Ended) => {}
+        Err(error) => {
+            warn!(environment = %id, %error, "a crew session's environment is gone, but its loss is not recorded; the next pass judges it");
+        }
     }
     Some(reason)
+}
+
+/// How environment `env_ref` came to stop, where its provider says now that it is stopped; none
+/// where it runs or is gone, where nothing can tell, and for the host's own and SSH host environments.
+pub(super) async fn stopped_now(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
+    if env_ref == state.host_direct_environment_name || state.ssh_host.contains_key(env_ref) {
+        return None;
+    }
+    let handle = suspension::handle(state, env_ref).await.ok()??;
+    let observed = handle.observe().await.state;
+    (Ended::of(&observed) == Some(Ended::Stopped)).then(|| how_it_ended(state, handle.id(), &observed))
+}
+
+/// Why what an ended crew left in a vessel that `stopped` could not be removed, which failed with `error`.
+pub(super) fn kept_stopped(stopped: &str, error: &str) -> String {
+    format!(
+        "{stopped}. Its files are kept. Whether they hold work that was not pushed is not known: they are looked at once it runs again. ({error})"
+    )
+}
+
+/// How a backing that does not run was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// Its provider still holds it, and its files.
+    Stopped,
+    /// Its provider holds it no more.
+    Gone,
+}
+
+impl Ended {
+    /// None for one that runs, or of which that is not known.
+    fn of(observed: &ObservationState) -> Option<Self> {
+        match observed {
+            ObservationState::Stopped { .. } => Some(Ended::Stopped),
+            ObservationState::Gone { .. } => Some(Ended::Gone),
+            ObservationState::Running | ObservationState::Unknown { .. } => None,
+        }
+    }
+}
+
+/// What became of an environment whose backing does not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Judged {
+    /// It ends Lost, or ended or is being released already.
+    Ended,
+    /// It is stopped, and kept for the checkout of an ended crew in it.
+    Kept,
 }
 
 /// Why a crew's launch that failed in environment `env_ref` waits rather than fails: its backing is
@@ -706,21 +752,31 @@ pub(super) async fn gone_or_silent(state: &Arc<ControllerRuntimeState>, env_ref:
     state.waits_for_agent(env_ref)
 }
 
-/// Ends environment `env_id` Lost. `message` is the positive fact that says so: its provider
-/// answered that its backing stopped or is gone. A look that failed is no such fact.
+/// Ends environment `env_id` Lost, unless it only stopped and holds an ended crew's checkout: no crew
+/// works on in another vessel, and once it runs again the checkout's release saves the work in it, or
+/// asks a person about it. `message` is the positive fact that says so: its provider answered that its
+/// backing `ended` so. A look that failed is no such fact.
 pub(super) async fn mark_lost_environment(
     state: &Arc<ControllerRuntimeState>,
     env_id: &EnvironmentId,
+    ended: Ended,
     message: &str,
-) -> Result<(), String> {
+) -> Result<Judged, String> {
     // The pass judged from its live read, made before it listed or probed the backing. Read
     // again now, after that evidence: an environment ended since, or whose vessel has ended so
     // its release is due or running, is its release's to end, and the backing it took down is
     // no loss. Its release starts only once its vessel has ended and no checkout is left in it, so
     // either still live here means the backing was gone before any teardown.
-    if !still_wanted(state, env_id).await? {
-        debug!(environment = %env_id, cause = message, "backing gone while the environment is released; not judged");
-        return Ok(());
+    match wanted(state, env_id).await? {
+        Wanted::No => {
+            debug!(environment = %env_id, cause = message, "backing gone while the environment is released; not judged");
+            return Ok(Judged::Ended);
+        }
+        Wanted::ForEndedCrew if ended == Ended::Stopped => {
+            debug!(environment = %env_id, cause = message, "stopped with a checkout of an ended crew in it; kept");
+            return Ok(Judged::Kept);
+        }
+        Wanted::ForEndedCrew | Wanted::Yes => {}
     }
     let registered_container = state.daemon.environment_manager().environment_container_name(env_id);
     state.daemon.remove_provisioned_environment(env_id);
@@ -754,25 +810,42 @@ pub(super) async fn mark_lost_environment(
     // The Environment controller is the launch's single writer: it ends the launch Lost.
     state.observe_environment_backing(env_id.as_str(), Backing::Absent { reason: Some(cause.to_string()) }).await;
     warn!(environment = %env_id, %message, "provisioned environment backing is unavailable");
-    Ok(())
+    Ok(Judged::Ended)
 }
 
-/// Whether this home's environment `env_id` is live and held for no vessel, or for one still
-/// live, or holds a live checkout: keyed reads of the environment, its vessel and its checkouts, as
-/// the Environment controller judges its loss.
-async fn still_wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> Result<bool, String> {
+/// Who still needs an environment.
+enum Wanted {
+    No,
+    Yes,
+    /// The release of a checkout in it whose convoy has ended.
+    ForEndedCrew,
+}
+
+/// Who needs this home's environment `env_id`: nobody once it ended, or its vessel did and it holds no
+/// live checkout. Keyed reads of the environment, its vessel, its checkouts and their convoys.
+async fn wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> Result<Wanted, String> {
     let reads = state.daemon.lifecycle_reads();
     let name = env_id.as_str().to_owned();
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        let Some(environment) = reads.environments()?.get(&name, None)? else { return Ok(false) };
+        let Some(environment) = reads.environments()?.get(&name, None)? else { return Ok(Wanted::No) };
         if environment.reading.ended() {
-            return Ok(false);
+            return Ok(Wanted::No);
         }
-        match environment.vessel.as_deref() {
-            None => Ok(true),
-            Some(vessel) => Ok(reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.reading.ended())
-                || reads.checkouts()?.in_environment(&name, None)?.found.iter().any(|checkout| !checkout.reading.ended())),
+        let Some(vessel) = environment.vessel.as_deref() else { return Ok(Wanted::Yes) };
+        let crewed = reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.reading.ended());
+        let mut wanted = if crewed { Wanted::Yes } else { Wanted::No };
+        for checkout in reads.checkouts()?.in_environment(&name, None)?.found {
+            if checkout.reading.ended() {
+                continue;
+            }
+            wanted = Wanted::Yes;
+            let Some(CheckoutHolder::Convoy(convoy)) = &checkout.holder else { continue };
+            // A convoy not held here is judged by its vessel.
+            if convoy_reads::get(reads.as_ref(), convoy)?.map_or(!crewed, |convoy| convoy.phase.is_terminal()) {
+                return Ok(Wanted::ForEndedCrew);
+            }
         }
+        Ok(wanted)
     }))
     .await
     .map_err(|error| format!("read environment {env_id} again: {error}"))?

@@ -230,6 +230,12 @@ impl MessagePrimitives {
     }
 }
 
+/// Checkout `checkout` at the host that holds it.
+fn checkout_address(host: &str, checkout: &str) -> Result<Address, String> {
+    let at = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
+    child(&at, Kind::Checkout, checkout)
+}
+
 /// Whether a reply to message `id`, homed at `home`, is held: one that cannot be read is still the
 /// reply.
 pub fn replied_to(read: &impl EngineRead, id: &str, home: &str) -> Result<bool, ReadError> {
@@ -310,12 +316,12 @@ impl MessagePrimitives {
                 subject: match what {
                     Reclaiming::Convoy => held,
                     Reclaiming::Vessel { vessel } => Read { address: child(&held.address, Kind::Vessel, vessel)?, revision: held.revision },
-                    Reclaiming::Checkout { host, checkout } => {
-                        let at = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
-                        Read { address: child(&at, Kind::Checkout, checkout)?, revision: held.revision }
-                    }
+                    Reclaiming::Checkout { host, checkout } => Read { address: checkout_address(host, checkout)?, revision: held.revision },
                 },
             },
+            Fact::CheckoutLost { host, checkout, .. } => {
+                Cause::CheckoutLost { checkout: Read { address: checkout_address(host, checkout)?, revision: held.revision } }
+            }
             Fact::Drift { project, role, .. } => {
                 Cause::Drift { role: Read { address: standing_role(project, role)?, revision: held.revision.clone() }, convoy: held }
             }

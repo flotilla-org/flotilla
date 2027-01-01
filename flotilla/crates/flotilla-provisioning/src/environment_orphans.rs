@@ -13,13 +13,16 @@
 //! archived, is reclaimed: the record is written before the backing is made.
 //! An ended environment's backing that was replaced, and holds nothing more its crew needs, is
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
+//! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
+//! started it for what it holds. Its grace begins again once it stops.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
 
-use flotilla_environment::environment::{EnvironmentBacking, EnvironmentProvider};
+use flotilla_environment::environment::{EnvironmentBacking, EnvironmentProvider, ObservationState};
+use flotilla_protocol::LifecycleReading;
 use flotilla_resources::environment_records::EnvironmentRecords;
 use tokio::time::Instant;
 
@@ -48,6 +51,25 @@ pub struct EnvironmentOrphanSweep {
     /// record for. The answer cannot change while there is none, and finding it reads every
     /// tombstone in the home's log.
     archived: BTreeMap<EnvironmentBacking, bool>,
+}
+
+/// Whether the lost vessel behind `backing` runs again. One whose record says it was released, or that
+/// has none left, is not asked about: a teardown that did not finish left it.
+async fn runs_again(
+    environments: &dyn EnvironmentRecords,
+    provider: &dyn EnvironmentProvider,
+    backing: &EnvironmentBacking,
+) -> Result<bool, String> {
+    let record = environments.get(backing.environment_id.as_str(), None)?;
+    if !record.is_some_and(|record| matches!(record.reading, LifecycleReading::Lost { .. })) {
+        return Ok(false);
+    }
+    let Some(handle) = provider.inspect(&backing.environment_id).await? else { return Ok(false) };
+    match handle.observe().await.state {
+        ObservationState::Running => Ok(true),
+        ObservationState::Stopped { .. } | ObservationState::Gone { .. } => Ok(false),
+        ObservationState::Unknown { reason } => Err(format!("its provider does not say: {reason:?}")),
+    }
 }
 
 /// The environments this home holds live: their backings are the controller's.
@@ -186,6 +208,19 @@ impl EnvironmentOrphanSweep {
                     Ok(false) => continue,
                     Err(error) => {
                         errors.push(format!("whether orphan {environment} was replaced: {error}"));
+                        continue;
+                    }
+                }
+            } else {
+                match runs_again(environments, provider, &backing).await {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        tracing::info!(%environment, container = %backing.backing_id, "a lost vessel runs again; it is left alone until it stops");
+                        self.absent_since.remove(&backing);
+                        continue;
+                    }
+                    Err(error) => {
+                        errors.push(format!("whether orphan {environment} runs again: {error}"));
                         continue;
                     }
                 }
