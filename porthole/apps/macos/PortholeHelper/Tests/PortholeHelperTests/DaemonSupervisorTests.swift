@@ -32,7 +32,7 @@ final class DaemonSupervisorTests: XCTestCase {
             cliURL: URL(fileURLWithPath: "/tmp/porthole"),
             pollInterval: 100,
             probeLiveness: { _ in alive },
-            registerAgent: { registration },
+            registerAgent: { _ in registration },
             restartService: restartService,
             onStateChange: onStateChange
         )
@@ -103,7 +103,7 @@ final class DaemonSupervisorTests: XCTestCase {
             cliURL: URL(fileURLWithPath: "/tmp/porthole"),
             pollInterval: 100,
             probeLiveness: { _ in true },
-            registerAgent: { .alreadyEnabled },
+            registerAgent: { _ in .alreadyEnabled },
             restartService: { label in
                 recorder.record(label)
                 return true
