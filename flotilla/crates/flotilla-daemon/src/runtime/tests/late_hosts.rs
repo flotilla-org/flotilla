@@ -7,7 +7,7 @@ use flotilla_protocol::{Command, CommandAction};
 use flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY;
 
 use super::*;
-use crate::runtime::local_host::LocalHost;
+use crate::{runtime::local_host::LocalHost, testkits::engine::admit_convoy};
 
 const REMOTE: &str = "beaufort-id";
 
@@ -444,7 +444,7 @@ async fn an_ssh_host_put_back_under_its_crew_is_open_again() {
         viable_not_selected: Vec::new(),
         allocation: None,
     });
-    crate::testkits::engine::admit_convoy(&running.daemon, convoy).await;
+    admit_convoy(&running.daemon, convoy).await;
 
     let running = running.restarted_with(&boundary, "").await;
     assert_eq!(running.published().await, (true, false));
