@@ -19,7 +19,7 @@ use flotilla_resources::{
 use super::support::{create_docker_placement, put_host, test_engine, test_meta, TestEngine};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
-use flotilla_admission::convoy_admission::PlacementResolution;
+use flotilla_admission::convoy_admission::{GithubAccess, PlacementResolution};
 
 const NS: &str = "flotilla";
 
@@ -420,7 +420,11 @@ async fn drydock_composed_image_without_an_image_cache_is_refused() {
     let fixture = fixture(catalogue(), None).await;
     make_drydock(&fixture).await;
     let workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("work", Vec::new(), &[])]).build();
-    let refused = match fixture.daemon.admission.resolve_created_convoy_placement(NS, "flotilla", &[], &workflow, Some("crew-policy")).await
+    let refused = match fixture
+        .daemon
+        .admission
+        .resolve_created_convoy_placement(NS, "flotilla", &[], &BTreeMap::new(), &workflow, Some("crew-policy"), GithubAccess::AsGranted)
+        .await
     {
         Ok(placement) => {
             assert!(placement.selected.is_none(), "a drydock kind without an image cache must not be selected");
