@@ -117,7 +117,7 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
     let wipe = broken(&catalog, "convoy.wipe").expect("broken");
     assert_eq!(
         wipe,
-        "condition `status.phase`: expected a field path starting with `.` at byte 5 of `$row status.phase`; `status.nothing` is not a column of `convoys`; \
+        "condition `status.phase`: expected a column path starting with `.`; `status.nothing` is not a column of `convoys`; \
          a destructive verb needs a confirm; the verb takes one subject at a time, so it cannot pick a set; \
          `convoy.group` is already the `convoy` default"
     );

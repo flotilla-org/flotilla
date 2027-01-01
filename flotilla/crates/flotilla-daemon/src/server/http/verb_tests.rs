@@ -31,7 +31,10 @@ use flotilla_state_machines::{
     Resource,
 };
 use flotilla_tracing::{SdkTracerProvider, TracerProvider as _};
-use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{
+    serve::{INVOCATION_LIMIT, SUBJECT_LIMIT},
+    Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -42,11 +45,7 @@ use crate::server::{
     caller::PeerCredential,
     tables::Held,
     tests::convoys_table,
-    verbs::{
-        self,
-        catalog::Subjects,
-        invoke::{FIELD_LIMIT, INVOCATION_LIMIT, SUBJECT_LIMIT},
-    },
+    verbs::{self, catalog::Subjects, invoke::FIELD_LIMIT},
 };
 use crate::testkits::engine::{admit_convoy, engine};
 
@@ -1227,9 +1226,9 @@ async fn a_long_table_reads_through_mcp_in_bounded_pages() {
     use flotilla_mcp::{
         daemon::SocketVerbs,
         server::{Caller, Server},
-        tables::ANSWER_LIMIT,
         tools::Context,
     };
+    use rigging_mcp::tables::ANSWER_LIMIT;
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let create = async |name: &str, bytes: usize| {
         let meta = flotilla_resources::InputMeta::builder().name(name.into()).build();

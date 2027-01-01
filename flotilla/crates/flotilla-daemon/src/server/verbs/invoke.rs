@@ -15,35 +15,13 @@ use flotilla_protocol::{
     CommandCaller,
 };
 use flotilla_schema::by::asking;
-use flotilla_verbs::{Call, Failure, ParamType, Params, Picks, Subject, VerbDeclaration, VerbEffect};
+pub(crate) use flotilla_verbs::serve::Refusal;
+use flotilla_verbs::{Params, Picks, VerbDeclaration, VerbEffect};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
 use super::catalog::{Catalog, Entry, Subjects};
 use crate::server::tables::Held;
-
-/// Why an invocation was refused as a whole, before any subject ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// No verb has this name.
-    UnknownVerb(String),
-    /// The request does not fit the verb's declaration.
-    Invalid(String),
-    /// The verb failed its load check.
-    Conflict(String),
-    /// The caller may not run the verb on a subject (#4967): the subject and the reason.
-    Unauthorized { subject: String, reason: String },
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnknownVerb(name) => write!(f, "no verb `{name}`"),
-            Self::Invalid(message) | Self::Conflict(message) => f.write_str(message),
-            Self::Unauthorized { subject, reason } => write!(f, "{subject}: {reason}"),
-        }
-    }
-}
 
 /// Whether a caller may run a verb on a subject (#4182 ruling 6, #4967). The route asks before any
 /// subject runs, of every subject the request names, wherever it is held; one refusal refuses
@@ -66,12 +44,6 @@ impl Policy for AllowAll {
 /// The most text a span field carries. Longer params or outcomes are cut and end in `…`, so a
 /// long text parameter cannot flood the trace and log pipeline.
 pub(crate) const FIELD_LIMIT: usize = 4096;
-
-/// The longest invocation id the route takes; a client id (a UUID is 36 bytes) needs no more.
-pub(crate) const INVOCATION_LIMIT: usize = 256;
-
-/// The most subjects one invocation names.
-pub(crate) const SUBJECT_LIMIT: usize = 1024;
 
 /// The way to the homes holding subjects this host does not.
 #[async_trait::async_trait]
@@ -131,7 +103,7 @@ impl Verbs {
     /// Whether verb `name` holds a call from another host open: one run where its caller connects
     /// (`here`) reaches a subject's home only to wait there, as `convoy.wait` does (#5089).
     pub(crate) fn waits(&self, name: &str) -> bool {
-        self.catalog.get(name).is_some_and(|entry| entry.declaration.here)
+        self.catalog.get(name).is_some_and(|entry| entry.declaration.terms.here)
     }
 
     /// Whether verb `name` may change a record.
@@ -197,21 +169,19 @@ impl Verbs {
         name: &str,
         request: Invocation,
     ) -> Result<Invoked, Refusal> {
-        let entry = self.catalog.get(name).ok_or_else(|| Refusal::UnknownVerb(name.to_owned()))?;
-        if let Some(broken) = &entry.broken {
-            return Err(Refusal::Conflict(format!("verb `{name}` is broken: {broken}")));
-        }
+        let entry = self.catalog.callable(name)?;
         let own = own_session(entry, caller)?;
         let request = match &own {
             Some(own) if request.subjects.is_empty() => Invocation { subjects: vec![own.to_string()], ..request },
             _ => request,
         };
-        let addresses = self.addresses(entry, &request)?;
+        let addresses = entry.addresses(&request)?;
         if let Some(other) = own.as_ref().and_then(|own| addresses.iter().find(|address| *address != own)) {
             return Err(Refusal::Unauthorized { subject: other.to_string(), reason: format!("`{name}` is for the session that calls it") });
         }
         // Asked again at a convoy's home on the session's behalf, it is that home's to answer.
-        if let (Some(instead), Some(session), None, Arrival::Client) = (entry.declaration.outside, heard_as(caller), &caller.crew, arrival)
+        if let (Some(instead), Some(session), None, Arrival::Client) =
+            (entry.declaration.terms.outside, heard_as(caller), &caller.crew, arrival)
         {
             let tool = instead.replace('.', "_");
             return Err(Refusal::Unauthorized {
@@ -222,7 +192,7 @@ impl Verbs {
             });
         }
         let given = request.params.clone();
-        let params = params(entry, request.params)?;
+        let params = entry.params(request.params)?;
         for address in &addresses {
             if let Err(reason) = self.policy.allows(caller, namespace, &entry.declaration, address).await {
                 return Err(Refusal::Unauthorized { subject: address.to_string(), reason });
@@ -231,38 +201,6 @@ impl Verbs {
         let run = Run { arrival, caller, namespace, entry, params: &params, given: &given, invocation: &request.invocation };
         let outcomes = self.run(run, &addresses).await;
         Ok(Invoked { invocation: request.invocation, outcomes })
-    }
-
-    /// The subjects' addresses: at least one and at most [`SUBJECT_LIMIT`], exactly one for
-    /// `picks: one`, each of the verb's subject kind and none repeated.
-    fn addresses(&self, entry: &Entry, request: &Invocation) -> Result<Vec<Address>, Refusal> {
-        if request.invocation.is_empty() {
-            return Err(Refusal::Invalid("an invocation id is required".into()));
-        }
-        if request.invocation.len() > INVOCATION_LIMIT {
-            return Err(Refusal::Invalid(format!("an invocation id is at most {INVOCATION_LIMIT} bytes")));
-        }
-        if request.subjects.is_empty() {
-            return Err(Refusal::Invalid("at least one subject is required".into()));
-        }
-        if request.subjects.len() > SUBJECT_LIMIT {
-            return Err(Refusal::Invalid(format!("an invocation names at most {SUBJECT_LIMIT} subjects")));
-        }
-        if entry.picks() == Picks::One && request.subjects.len() > 1 {
-            return Err(Refusal::Invalid(format!("verb `{}` takes one subject", entry.declaration.name)));
-        }
-        let mut addresses: Vec<Address> = Vec::new();
-        for subject in &request.subjects {
-            let address: Address = subject.parse().map_err(|error| Refusal::Invalid(format!("subject `{subject}`: {error}")))?;
-            if address.kind().token() != entry.declaration.subject {
-                return Err(Refusal::Invalid(format!("subject `{subject}` is not a {}", entry.declaration.subject)));
-            }
-            if addresses.contains(&address) {
-                return Err(Refusal::Invalid(format!("subject `{subject}` is listed twice")));
-            }
-            addresses.push(address);
-        }
-        Ok(addresses)
     }
 
     async fn run(&self, run: Run<'_>, addresses: &[Address]) -> Vec<Outcome> {
@@ -280,7 +218,7 @@ impl Verbs {
                 }
             };
             match held {
-                Held::Here(row) => match check(entry, address, row) {
+                Held::Here(row) => match entry.subject(address, row) {
                     Ok(subject) => ready.push(subject),
                     Err(outcome) => {
                         outcomes.insert(subject, *outcome);
@@ -289,8 +227,8 @@ impl Verbs {
                 // A verb run where the caller connects (an artifact's, reading the crew's file and
                 // session here) is not passed to the subject's home: only the record it names is
                 // read from the subject, already checked against the caller.
-                Held::At(_) if arrival == Arrival::Client && entry.declaration.here => match named(namespace, address) {
-                    Some(row) => match check(entry, address, row) {
+                Held::At(_) if arrival == Arrival::Client && entry.declaration.terms.here => match named(namespace, address) {
+                    Some(row) => match entry.subject(address, row) {
                         Ok(subject) => ready.push(subject),
                         Err(outcome) => {
                             outcomes.insert(subject, *outcome);
@@ -319,10 +257,7 @@ impl Verbs {
                     outcomes.extend(self.at_home(&run, &home, &subjects).await);
                 } else {
                     // `ready` is not empty: the request names at least one subject, and none failed.
-                    let ran = entry.handler.run(Call { caller, subjects: &ready, invocation }, params).await;
-                    for subject in &ready {
-                        outcomes.insert(subject.address.to_string(), outcome(subject, ran.clone()));
-                    }
+                    outcomes.extend(ran(entry.run(caller, &ready, invocation, params).await));
                 }
             } else {
                 let error = if outcomes.is_empty() {
@@ -336,10 +271,7 @@ impl Verbs {
                 }
             }
         } else {
-            for subject in ready {
-                let ran = entry.handler.run(Call { caller, subjects: std::slice::from_ref(&subject), invocation }, params).await;
-                outcomes.insert(subject.address.to_string(), outcome(&subject, ran));
-            }
+            outcomes.extend(ran(entry.run(caller, &ready, invocation, params).await));
             for (home, subjects) in &away {
                 outcomes.extend(self.at_home(&run, home, subjects).await);
             }
@@ -380,6 +312,11 @@ impl Verbs {
     }
 }
 
+/// `outcomes` by their subjects.
+fn ran(outcomes: Vec<Outcome>) -> impl Iterator<Item = (String, Outcome)> {
+    outcomes.into_iter().map(|outcome| (outcome.subject.clone(), outcome))
+}
+
 /// The row of a subject held at another home, for a verb run here: the record it names and
 /// its namespace, which is all such a verb reads of it.
 fn named(namespace: &str, address: &Address) -> Option<Row> {
@@ -390,18 +327,10 @@ fn named(namespace: &str, address: &Address) -> Option<Row> {
     ]))
 }
 
-/// The subject held here with its current row, once `when` holds of it.
-fn check(entry: &Entry, address: &Address, row: Row) -> Result<Subject, Box<Outcome>> {
-    if let Some(failing) = entry.when.iter().find(|condition| !condition.holds(&row)) {
-        return Err(Box::new(Outcome::not_applicable(address.to_string(), failing.text.clone())));
-    }
-    Ok(Subject { address: address.clone(), row })
-}
-
 /// The session `caller` calls as, for a verb that acts on it; none for any other verb. A caller with
 /// no session of its own, such as a person at a shell, is refused (#5459).
 fn own_session(entry: &Entry, caller: &CommandCaller) -> Result<Option<Address>, Refusal> {
-    if !entry.declaration.own_session || caller.crew.is_some() {
+    if !entry.declaration.terms.own_session || caller.crew.is_some() {
         return Ok(None);
     }
     let name = entry.declaration.name;
@@ -455,42 +384,4 @@ fn bounded(mut text: String) -> String {
         text.push('…');
     }
     text
-}
-
-fn outcome(subject: &Subject, ran: Result<Option<Value>, Failure>) -> Outcome {
-    match ran {
-        Ok(result) => Outcome::done(subject.address.to_string(), result),
-        Err(Failure::Refused(reason)) => Outcome::refused(subject.address.to_string(), reason),
-        Err(Failure::Failed(error)) => Outcome::failed(subject.address.to_string(), error),
-    }
-}
-
-/// The request's parameters as the verb's own type. A null value is unset, and a literal default
-/// fills an unset parameter; deserialization refuses a missing required parameter or a value of
-/// the wrong type. The route checks what the type cannot: that every name is declared, that an
-/// enum's value is one of its options, and that a subject parameter given as an address names its
-/// kind.
-fn params(entry: &Entry, given: Map<String, Value>) -> Result<Params, Refusal> {
-    let declared = &entry.declaration.params;
-    let mut params = entry.defaults.clone();
-    for (name, value) in given {
-        let Some(param) = declared.iter().find(|param| param.name == name) else {
-            return Err(Refusal::Invalid(format!("no parameter `{name}`")));
-        };
-        match (param.ty, &value) {
-            (_, Value::Null) => continue,
-            (ParamType::Enum, Value::String(text)) if !param.options.contains(&text.as_str()) => {
-                return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not one of {}", param.options.join(", "))));
-            }
-            // Text that is no address is a name the verb resolves.
-            (ParamType::Subject(kind), Value::String(text))
-                if text.parse::<Address>().is_ok_and(|address| address.kind().token() != kind) =>
-            {
-                return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not a {kind}")));
-            }
-            _ => {}
-        }
-        params.insert(name, value);
-    }
-    entry.handler.params(params).map_err(|error| Refusal::Invalid(format!("parameters: {error}")))
 }

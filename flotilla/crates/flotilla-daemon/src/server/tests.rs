@@ -2378,11 +2378,7 @@ fn crew_verb(name: &'static str, subject: flotilla_address::Kind, grants: &[flot
         idempotent: false,
         set: false,
         result: None,
-        crew: grants.to_vec(),
-        crew_only: false,
-        here: false,
-        own_session: false,
-        outside: None,
+        terms: flotilla_verbs::Terms { crew: grants.to_vec(), ..Default::default() },
         params: Vec::new(),
     }
 }

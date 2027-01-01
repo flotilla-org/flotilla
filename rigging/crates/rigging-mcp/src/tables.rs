@@ -1,14 +1,16 @@
-//! The one tool that reads the daemon's tables, over its `/tables` routes: which tables there
+//! The one tool that reads a service's tables, over its `/tables` routes: which tables there
 //! are, a table's columns, or a page of its rows. The routes' own language filters and sorts, and
-//! no table is known here by name but in the tool's description.
+//! no table is known here by name: the service's [`Help`] names those worth naming.
 //!
 //! An answer holds at most [`ANSWER_LIMIT`] bytes of JSON. A page with more is read again with
-//! the rows that fit, so its cursor is the daemon's and continues after the last row shown.
-use flotilla_address::encode;
-use flotilla_protocol::table::{Message, Row};
-use serde_json::{json, Map, Value};
+//! the rows that fit, so its cursor is the service's and continues after the last row shown.
+use std::collections::BTreeMap;
 
-use crate::{server::Verbs, tools::CallError};
+use rigging_address::encode;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::{Service, tools::CallError};
 
 /// The tool's name: `tables` are no verb's subject, so no verb spells it.
 pub const TOOL: &str = "table_read";
@@ -20,20 +22,36 @@ const MOST_ROWS: u64 = 200;
 /// about 25,000 tokens.
 pub const ANSWER_LIMIT: usize = 48 * 1024;
 
-const DESCRIPTION: &str = "\
-Read flotilla's tables. With no arguments it lists the tables; with `table` and `describe`, that table's columns; with `table`, its rows. \
-A row's `address`, where its table has one, is the subject the verb tools take, unchanged.
-Open messages: table `message`, where `state == \"Pending\"`. Those waiting for the user are in a person's inbox, which names no convoy: \
-add `inbox == \"project:<project>/role:operator\"` or `inbox == \"fleet:<fleet>/role:operator\"`. Answer one with `message_answer` on its `address`.
-Convoys: table `convoys`, with columns `address`, `status.phase`; those still going, where `!(status.phase in [\"Landed\", \"Failed\", \"Abandoned\"])`.
-An answer is one page: when `more` is true, `next` says how to read on. Rows can be wide, so name the `columns` you need.";
+/// What a service says of its tables in the tool's own description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Help {
+    /// The tool's description: how to call it, and the tables an agent most often wants.
+    pub description: String,
+    /// Examples of a `where` condition over the service's columns, as prose.
+    pub conditions: String,
+}
+
+/// The messages of a rows read this tool acts on.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Message {
+    Rows {
+        rows: Vec<BTreeMap<String, Value>>,
+        cursor: Option<String>,
+    },
+    Resync {
+        reason: String,
+    },
+    #[serde(other)]
+    Other,
+}
 
 /// The tool as `tools/list` shows it.
-pub fn tool() -> Value {
+pub fn tool(help: &Help) -> Value {
     json!({
         "name": TOOL,
         "title": "Read a table",
-        "description": DESCRIPTION,
+        "description": help.description,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -42,7 +60,7 @@ pub fn tool() -> Value {
                 "where": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "conditions a row must all meet, in a subset of CEL over the table's columns, such as `state in [\"Pending\", \"Awaiting\"]`, `inbox.under(\"project:flotilla\")`, `has(reason)` or `admitted_seq > 10`; a column name's segment that is no identifier goes in backticks",
+                    "description": format!("conditions a row must all meet, in a subset of CEL over the table's columns, such as {}; a column name's segment that is no identifier goes in backticks", help.conditions),
                 },
                 "columns": {"type": "array", "items": {"type": "string"}, "description": "the columns to answer with (default: all); the key and address columns always come"},
                 "sort": {"type": "array", "items": {"type": "string"}, "description": "columns to sort by, `-` before one for descending"},
@@ -97,11 +115,7 @@ impl Request {
     /// The path of `route` with `query`'s parameters.
     fn path(route: &str, query: impl IntoIterator<Item = (&'static str, String)>) -> String {
         let query = query.into_iter().map(|(name, value)| format!("{name}={}", encode(&value))).collect::<Vec<_>>();
-        if query.is_empty() {
-            route.to_owned()
-        } else {
-            format!("{route}?{}", query.join("&"))
-        }
+        if query.is_empty() { route.to_owned() } else { format!("{route}?{}", query.join("&")) }
     }
 }
 
@@ -115,7 +129,7 @@ fn texts(name: &str, value: &Value) -> Result<Vec<String>, CallError> {
 }
 
 /// Answers one call: the tables, a table's description, or a page of its rows.
-pub async fn read(tables: &impl Verbs, arguments: &Map<String, Value>) -> Result<Value, CallError> {
+pub async fn read(tables: &impl Service, arguments: &Map<String, Value>) -> Result<Value, CallError> {
     let request = Request::new(arguments)?;
     let Some(table) = &request.table else {
         if arguments.is_empty() {
@@ -140,7 +154,7 @@ pub async fn read(tables: &impl Verbs, arguments: &Map<String, Value>) -> Result
     }
 }
 
-async fn document(tables: &impl Verbs, path: &str) -> Result<Value, CallError> {
+async fn document(tables: &impl Service, path: &str) -> Result<Value, CallError> {
     tables.read(path).await.map_err(CallError)?.pop().ok_or_else(|| CallError(format!("the daemon answered {path} with nothing")))
 }
 
@@ -155,7 +169,7 @@ fn named(mut listed: Value) -> Value {
 
 /// One page of rows, as the rows route streamed it.
 struct Page {
-    rows: Vec<Row>,
+    rows: Vec<BTreeMap<String, Value>>,
     cursor: Option<String>,
 }
 
@@ -164,14 +178,14 @@ impl Page {
         let mut page = Self { rows: Vec::new(), cursor: None };
         for message in messages {
             match serde_json::from_value(message).map_err(|error| CallError(format!("a table message does not read: {error}")))? {
-                Message::Rows { rows, cursor, .. } => {
+                Message::Rows { rows, cursor } => {
                     page.rows.extend(rows);
                     page.cursor = cursor;
                 }
                 Message::Resync { reason } => {
                     return Err(CallError(format!("the rows did not read: {reason}; read again, without `cursor` if the call gave one")));
                 }
-                _ => {}
+                Message::Other => {}
             }
         }
         Ok(page)
@@ -219,7 +233,7 @@ mod tests {
 
     use super::named;
 
-    // Behaviour (#577): the listing an agent reads says what each table is called and holds, and
+    // Behaviour: the listing an agent reads says what each table is called and holds, and
     // leaves out the links, which would take it past [`super::ANSWER_LIMIT`].
     #[test]
     fn a_listing_names_each_table_without_its_links() {

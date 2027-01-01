@@ -1,18 +1,34 @@
-//! `#[derive(Verb)]`: a native verb's declaration from its parameter struct (#4197).
+//! What a `#[derive(Verb)]` generates: a native verb's declaration from its parameter struct. A
+//! service's own derive calls [`expand`] with its [`Terms`], the keys it adds to `#[verb(...)]`;
+//! `rigging-verbs-derive` is the derive of a service with none.
 //!
 //! The type carries `#[verb(name = "...", subject = "...", effect = "...")]`, optionally with
-//! `invocation`, `idempotent`, `set`, `result = "kind"`, `crew(own, started, project, supervised)`,
-//! the ways a crew caller may reach the verb's subjects (#4967), `crew_only`, a verb only a crew runs, and `here`, a verb run where the
-//! caller connects rather than at its subject's home (#4967), `own_session`, a verb on the session that calls
-//! it, and `outside = "verb"`, the verb a session flotilla did not start runs instead (#5459); each
-//! named field is a parameter, described by its doc comment, typed by its Rust type through `Param`,
-//! and refined by
-//! `#[param(text)]`, `#[param(options("a", "b"))]`, `#[param(subject = "kind")]` and
-//! `#[param(default = "...")]`. A kind is an address kind's token, any publisher's, so one
-//! that cannot be a kind does not compile.
+//! `invocation`, `idempotent`, `set`, `result = "kind"` and the service's own keys; each named
+//! field is a parameter, described by its doc comment, typed by its Rust type through `Param`, and
+//! refined by `#[param(text)]`, `#[param(options("a", "b"))]`, `#[param(subject = "kind")]` and
+//! `#[param(default = "...")]`. A kind is an address kind's token, any publisher's, so one that
+//! cannot be a kind does not compile.
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{ext::IdentExt, Data, DeriveInput, Fields, LitStr};
+use syn::{Data, DeriveInput, Fields, LitStr, ext::IdentExt, meta::ParseNestedMeta};
+
+/// The keys a service adds to `#[verb(...)]`, and what it makes of them.
+pub trait Terms {
+    /// The keys, as the error on an unknown one ends its list of those accepted.
+    const KEYS: &'static str;
+
+    /// The path generated code reaches `rigging_verbs_serve` by, in any crate deriving a verb.
+    fn root(&self) -> TokenStream;
+
+    /// Reads `meta` when its key is one of the service's own; `Ok(false)` when it is not.
+    fn read(&mut self, meta: &ParseNestedMeta<'_>) -> syn::Result<bool>;
+
+    /// The service serving the verb, a type.
+    fn service(&self, verb: &DeriveInput) -> syn::Result<TokenStream>;
+
+    /// The verb's terms, an expression of the service's `Terms` type.
+    fn terms(&self) -> TokenStream;
+}
 
 struct VerbAttrs {
     name: LitStr,
@@ -22,14 +38,9 @@ struct VerbAttrs {
     idempotent: bool,
     set: bool,
     result: Option<LitStr>,
-    crew: Vec<TokenStream>,
-    crew_only: bool,
-    here: bool,
-    own_session: bool,
-    outside: Option<LitStr>,
 }
 
-fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
+fn verb_attrs<T: Terms>(input: &DeriveInput, terms: &mut T) -> syn::Result<VerbAttrs> {
     let mut attrs = input.attrs.iter().filter(|attr| attr.path().is_ident("verb"));
     let attr = attrs
         .next()
@@ -39,8 +50,7 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
     }
     let (mut name, mut subject, mut effect, mut invocation, mut idempotent, mut set, mut result) =
         (None, None, None, false, false, false, None);
-    let mut crew = Vec::new();
-    let (mut crew_only, mut here, mut own_session, mut outside) = (false, false, false, None);
+    let root = terms.root();
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("name") {
             name = Some(meta.value()?.parse::<LitStr>()?);
@@ -49,9 +59,9 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
         } else if meta.path.is_ident("effect") {
             let value = meta.value()?.parse::<LitStr>()?;
             effect = Some(match value.value().as_str() {
-                "read" => quote!(::flotilla_verbs::VerbEffect::Read),
-                "write" => quote!(::flotilla_verbs::VerbEffect::Write),
-                "destructive" => quote!(::flotilla_verbs::VerbEffect::Destructive),
+                "read" => quote!(#root::VerbEffect::Read),
+                "write" => quote!(#root::VerbEffect::Write),
+                "destructive" => quote!(#root::VerbEffect::Destructive),
                 _ => return Err(syn::Error::new_spanned(value, "effect is read, write or destructive")),
             });
         } else if meta.path.is_ident("invocation") {
@@ -62,32 +72,8 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
             set = true;
         } else if meta.path.is_ident("result") {
             result = Some(meta.value()?.parse::<LitStr>()?);
-        } else if meta.path.is_ident("here") {
-            here = true;
-        } else if meta.path.is_ident("own_session") {
-            own_session = true;
-        } else if meta.path.is_ident("outside") {
-            outside = Some(meta.value()?.parse::<LitStr>()?);
-        } else if meta.path.is_ident("crew_only") {
-            crew_only = true;
-        } else if meta.path.is_ident("crew") {
-            meta.parse_nested_meta(|grant| {
-                let variant = match grant.path.get_ident().map(ToString::to_string).as_deref() {
-                    Some("own") => quote!(Own),
-                    Some("started") => quote!(Started),
-                    Some("project") => quote!(Project),
-                    Some("supervised") => quote!(Supervised),
-                    Some("inbox") => quote!(Inbox),
-                    Some("any") => quote!(Any),
-                    _ => return Err(grant.error("a crew grant is own, started, project, supervised, inbox or any")),
-                };
-                crew.push(quote!(::flotilla_verbs::CrewGrant::#variant));
-                Ok(())
-            })?;
-        } else {
-            return Err(meta.error(
-                "#[verb] accepts name, subject, effect, invocation, idempotent, set, result, crew, crew_only, here, own_session and outside",
-            ));
+        } else if !terms.read(&meta)? {
+            return Err(meta.error(format!("#[verb] accepts name, subject, effect, invocation, idempotent, set, result, {}", T::KEYS)));
         }
         Ok(())
     })?;
@@ -101,23 +87,10 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
             "a verb's name is `<subject kind>.<verb>`, or `<result kind>.<verb>` for a create verb",
         ));
     }
-    Ok(VerbAttrs {
-        name,
-        subject,
-        effect: effect.ok_or_else(|| missing("effect"))?,
-        invocation,
-        idempotent,
-        set,
-        result,
-        crew,
-        crew_only,
-        here,
-        own_session,
-        outside,
-    })
+    Ok(VerbAttrs { name, subject, effect: effect.ok_or_else(|| missing("effect"))?, invocation, idempotent, set, result })
 }
 
-fn param(field: &syn::Field) -> syn::Result<TokenStream> {
+fn param(field: &syn::Field, root: &TokenStream) -> syn::Result<TokenStream> {
     let name = field.ident.as_ref().expect("named field").unraw().to_string();
     let ty = &field.ty;
     let (mut text, mut options, mut subject, mut default) = (false, Vec::<LitStr>::new(), None::<LitStr>, None::<LitStr>);
@@ -142,20 +115,20 @@ fn param(field: &syn::Field) -> syn::Result<TokenStream> {
     if [text, !options.is_empty(), subject.is_some()].into_iter().filter(|set| *set).count() > 1 {
         return Err(syn::Error::new_spanned(field, "a parameter is text, an enum or a subject, not several"));
     }
-    let declared = quote!(<#ty as ::flotilla_verbs::Param>::TYPE);
+    let declared = quote!(<#ty as #root::Param>::TYPE);
     let ty_tokens = if text {
         quote!({
-            const _: () = assert!(matches!(#declared, ::flotilla_verbs::ParamType::Str), "#[param(text)] is for String fields");
-            ::flotilla_verbs::ParamType::Text
+            const _: () = assert!(matches!(#declared, #root::ParamType::Str), "#[param(text)] is for String fields");
+            #root::ParamType::Text
         })
     } else if !options.is_empty() {
         quote!({
-            const _: () = assert!(matches!(#declared, ::flotilla_verbs::ParamType::Str), "#[param(options(...))] is for String fields");
-            ::flotilla_verbs::ParamType::Enum
+            const _: () = assert!(matches!(#declared, #root::ParamType::Str), "#[param(options(...))] is for String fields");
+            #root::ParamType::Enum
         })
     } else if let Some(kind) = &subject {
-        let kind = kind_path(kind);
-        quote!(::flotilla_verbs::ParamType::Subject(#kind))
+        let kind = kind_path(kind, root);
+        quote!(#root::ParamType::Subject(#kind))
     } else {
         declared
     };
@@ -165,7 +138,7 @@ fn param(field: &syn::Field) -> syn::Result<TokenStream> {
             let required = !matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|last| last.ident == "Option"));
             quote!(#required)
         }
-        None => quote!(<#ty as ::flotilla_verbs::Param>::REQUIRED),
+        None => quote!(<#ty as #root::Param>::REQUIRED),
     };
     let default = match &default {
         Some(default) => quote!(::core::option::Option::Some(#default)),
@@ -175,7 +148,7 @@ fn param(field: &syn::Field) -> syn::Result<TokenStream> {
         Some(help) => quote!(::core::option::Option::Some(#help)),
         None => quote!(::core::option::Option::None),
     };
-    Ok(quote!(::flotilla_verbs::ParamDeclaration {
+    Ok(quote!(#root::ParamDeclaration {
         name: #name,
         help: #help,
         ty: #ty_tokens,
@@ -198,11 +171,13 @@ fn doc(field: &syn::Field) -> Option<String> {
     Some(paragraphs.collect::<Vec<_>>().join("\n")).filter(|text| !text.is_empty())
 }
 
-pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let attrs = verb_attrs(input)?;
+/// The `Verb` implementation of `input`, a parameter struct, under its service's `terms`.
+pub fn expand<T: Terms>(input: &DeriveInput, mut terms: T) -> syn::Result<TokenStream> {
+    let attrs = verb_attrs(input, &mut terms)?;
+    let root = terms.root();
     let params = match &input.data {
         Data::Struct(data) => match &data.fields {
-            Fields::Named(fields) => fields.named.iter().map(param).collect::<syn::Result<Vec<_>>>()?,
+            Fields::Named(fields) => fields.named.iter().map(|field| param(field, &root)).collect::<syn::Result<Vec<_>>>()?,
             Fields::Unit => Vec::new(),
             Fields::Unnamed(fields) => return Err(syn::Error::new_spanned(fields, "a verb's parameters are named fields")),
         },
@@ -210,23 +185,22 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let ident = &input.ident;
     let (implementation, ty, clause) = input.generics.split_for_impl();
-    let VerbAttrs { name, subject, effect, invocation, idempotent, set, result, crew, crew_only, here, own_session, outside } = attrs;
-    let outside = match outside {
-        Some(verb) => quote!(::core::option::Option::Some(#verb)),
-        None => quote!(::core::option::Option::None),
-    };
-    let subject = kind_path(&subject);
+    let VerbAttrs { name, subject, effect, invocation, idempotent, set, result } = attrs;
+    let (service, terms) = (terms.service(input)?, terms.terms());
+    let subject = kind_path(&subject, &root);
     let result = match result {
         Some(kind) => {
-            let kind = kind_path(&kind);
+            let kind = kind_path(&kind, &root);
             quote!(::core::option::Option::Some(#kind))
         }
         None => quote!(::core::option::Option::None),
     };
     Ok(quote! {
-        impl #implementation ::flotilla_verbs::Verb for #ident #ty #clause {
-            fn declaration() -> ::flotilla_verbs::VerbDeclaration {
-                ::flotilla_verbs::VerbDeclaration {
+        impl #implementation #root::Verb for #ident #ty #clause {
+            type Service = #service;
+
+            fn declaration() -> #root::VerbDeclaration<<#service as #root::Service>::Terms> {
+                #root::VerbDeclaration {
                     name: #name,
                     subject: #subject,
                     effect: #effect,
@@ -234,11 +208,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     idempotent: #idempotent,
                     set: #set,
                     result: #result,
-                    crew: ::std::vec![#(#crew),*],
-                    crew_only: #crew_only,
-                    here: #here,
-                    own_session: #own_session,
-                    outside: #outside,
+                    terms: #terms,
                     params: ::std::vec![#(#params),*],
                 }
             }
@@ -247,6 +217,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 }
 
 /// The open kind `kind` spells, checked when the verb compiles.
-fn kind_path(kind: &LitStr) -> TokenStream {
-    quote!(const { ::flotilla_verbs::Kind::new(#kind) })
+fn kind_path(kind: &LitStr, root: &TokenStream) -> TokenStream {
+    quote!(const { #root::Kind::new(#kind) })
 }

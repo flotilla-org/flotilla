@@ -4,13 +4,14 @@
 //! agent is the caller the daemon checks and records. It is a sibling binary so that
 //! flotilla-cli carries no MCP code; `flotilla` hands `mcp` to it.
 //!
-//! - [`tools`]: the verbs as tools, a call as an invocation, outcomes as a result.
-//! - [`tables`]: the tool that reads tables.
-//! - [`server`]: the JSON-RPC session over stdio.
+//! The server, the tools and the table reader are `rigging-mcp`'s, for any service of verbs. Here is
+//! what is flotilla's:
+//!
+//! - [`tools`]: which verbs an agent is offered, and its context, under which addresses complete.
+//! - [`server`]: the agent's session, and what the server says of flotilla.
 //! - [`daemon`]: the verbs and tables over a daemon's socket, and the caller's context.
 pub mod daemon;
 pub mod server;
-pub mod tables;
 pub mod tools;
 
 use std::{path::PathBuf, sync::Arc};

@@ -48,13 +48,13 @@ impl Policy for CrewPolicy {
             // Checked where the crew called, before the call was forwarded here.
             return Ok(());
         }
-        if verb.crew.is_empty() {
+        if verb.terms.crew.is_empty() {
             return Err(format!("`{}` is not available to a crew", verb.name));
         }
         if crew.namespace != namespace {
             return Err("foreign namespace".into());
         }
-        Subjects { daemon: &self.daemon, crew }.allows(&verb.crew, subject).await
+        Subjects { daemon: &self.daemon, crew }.allows(&verb.terms.crew, subject).await
     }
 }
 

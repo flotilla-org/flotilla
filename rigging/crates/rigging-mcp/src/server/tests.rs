@@ -1,18 +1,31 @@
 use std::sync::Mutex;
 
-use flotilla_protocol::verbs::Outcome;
+use async_trait::async_trait;
+use rigging_verbs::wire::{Invocation, Invoked, Outcome};
 
 use super::*;
+use crate::{Plain, Rules, tables::Help};
 
-/// Stands in for the daemon socket: answers one listing and records each invocation.
-struct Daemon {
+/// Stands in for a service: answers one listing and records each invocation.
+struct Harbour {
     listing: Value,
     invoked: Mutex<Vec<(String, Invocation)>>,
 }
 
 #[async_trait]
-impl Verbs for Daemon {
-    async fn connect(&self, _: &Conversation) -> Result<(), String> {
+impl Service for Harbour {
+    type Call = ();
+
+    fn about(&self) -> About {
+        let tables = Help { description: "Read the harbour's tables.".into(), conditions: "`berth > 3`".into() };
+        About { name: "harbour-mcp".into(), title: "Harbour".into(), version: "1".into(), instructions: "Moor boats.".into(), tables }
+    }
+
+    fn rules(&self) -> &dyn Rules {
+        &Plain
+    }
+
+    async fn begin(&self, _: &Map<String, Value>) -> Result<(), String> {
         Ok(())
     }
 
@@ -20,7 +33,7 @@ impl Verbs for Daemon {
         Ok(self.listing.clone())
     }
 
-    async fn invoke(&self, verb: &str, invocation: &Invocation, _: Option<&str>) -> Result<Invoked, String> {
+    async fn invoke(&self, verb: &str, invocation: &Invocation, _: &()) -> Result<Invoked, String> {
         self.invoked.lock().unwrap().push((verb.to_owned(), invocation.clone()));
         Ok(Invoked { invocation: invocation.invocation.clone(), outcomes: vec![Outcome::done(invocation.subjects[0].clone(), None)] })
     }
@@ -30,10 +43,10 @@ impl Verbs for Daemon {
     }
 }
 
-fn server() -> Server<Daemon> {
+fn server() -> Server<Harbour> {
     let listing =
         json!({"verbs": [{"name": "convoy.look", "subject": "convoy", "effect": "read", "picks": "one", "crew": [], "params": []}]});
-    Server::new(Daemon { listing, invoked: Mutex::default() }, Context::default(), Caller::User)
+    Server::new(Harbour { listing, invoked: Mutex::default() })
 }
 
 // Behaviour: over MCP's stdio framing (one JSON-RPC message a line) the server answers each
@@ -84,10 +97,11 @@ async fn stdio_answers_each_request_on_its_own_line() {
     let answer = |id: i64| &answers.iter().find(|answer| answer["id"] == id).expect("answered")["result"];
     // An unknown revision is answered with the newest this server speaks.
     assert_eq!(answer(1)["protocolVersion"], PROTOCOL_VERSIONS[0]);
+    assert_eq!(answer(1)["serverInfo"], json!({"name": "harbour-mcp", "title": "Harbour", "version": "1"}));
     assert_eq!(answer(1)["capabilities"], json!({"tools": {"listChanged": false}}));
     // A call before any listing lists first, then runs the verb.
     assert_eq!(answer(4)["isError"], false);
-    let invoked = server.verbs.invoked.lock().unwrap();
+    let invoked = server.service.invoked.lock().unwrap();
     assert_eq!(
         invoked.iter().map(|(verb, called)| (verb.as_str(), called.subjects.clone())).collect::<Vec<_>>(),
         [("convoy.look", vec!["convoy:a".to_owned()])]
