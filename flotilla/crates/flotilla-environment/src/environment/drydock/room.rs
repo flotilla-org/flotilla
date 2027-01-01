@@ -22,14 +22,14 @@ impl Reports {
         let (sender, _) = broadcast::channel(8);
         let reports = sender.clone();
         let task = tokio::spawn(async move {
-            let mut answered_before = false;
+            let mut asked_before = false;
             loop {
                 // Before asking, so that a connection made meanwhile is asked too.
                 connections.borrow_and_update();
                 let answer = api.room().await;
                 let unknown = matches!(&answer, Err(error) if error.is_not_found());
-                // What opened while the connection was down went unreported.
-                if (answer.is_ok() || unknown) && std::mem::replace(&mut answered_before, true) {
+                // What opened since the last asking, answered or not, went unreported.
+                if std::mem::replace(&mut asked_before, true) && (answer.is_ok() || unknown) {
                     let _ = reports.send(());
                 }
                 match answer {
@@ -39,7 +39,7 @@ impl Reports {
                             let _ = reports.send(());
                         }
                     }
-                    // An earlier drydockd reports no room.
+                    // Shim `drydock-room-untold`: an earlier drydockd reports no room.
                     Err(_) if unknown => match connections.changed().await {
                         Ok(()) => continue,
                         Err(_) => return,

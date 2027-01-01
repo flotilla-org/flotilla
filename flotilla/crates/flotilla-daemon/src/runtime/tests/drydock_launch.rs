@@ -938,39 +938,43 @@ async fn a_waiting_crew_hears_of_room_from_a_drydockd_updated_under_flotillad() 
     let record = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").expect("its environment");
     let refused = || older.refused.load(Ordering::SeqCst);
     let (running, _backings) = controlling_environments(&stand_in);
-    pass(5).await;
-    assert!(refused() > 0, "drydock has no room: {:?}", record());
+    come("the older drydockd knows no reports of room", || older.unknown.load(Ordering::SeqCst) > 0).await;
+    come("drydock has no room", || refused() > 0).await;
     assert!(matches!(record().reading, LifecycleReading::InProgress), "{:?}", record().reading);
 
     drop(older);
     let newer = Drydockd::at(&socket, &behind, true);
-    pass(5).await;
+    come("the crew asks again as drydockd returns", || newer.refused.load(Ordering::SeqCst) > 0).await;
     let asked = newer.refused.load(Ordering::SeqCst);
-    assert!(asked > 0, "the crew asks again as drydockd returns");
-    pass(5).await;
+    for _ in 0..5 {
+        pass().await;
+    }
     assert_eq!(newer.refused.load(Ordering::SeqCst), asked, "and not again without a report");
     assert!(matches!(record().reading, LifecycleReading::InProgress), "{:?}", record().reading);
 
     held(::drydock::api::ProviderApi::destroy(&outside, "stand-in", &theirs)).await.expect("another caller's vessel ends");
-    for _ in 0..60 {
-        if matches!(record().reading, LifecycleReading::Ready { .. }) {
-            break;
-        }
-        pass(1).await;
-    }
-    assert!(matches!(record().reading, LifecycleReading::Ready { .. }), "{:?}", record().reading);
+    come("the crew starts", || matches!(record().reading, LifecycleReading::Ready { .. })).await;
     running.abort();
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
     serving.abort();
 }
 
-/// Lets `seconds` of virtual time pass, each with real time for what comes over drydock's sockets
-/// unasked, which the paused clock does not wait for.
-async fn pass(seconds: u32) {
-    for _ in 0..seconds {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10))).await.expect("a pause");
+/// Waits, a bounded number of passes, until `holds`.
+async fn come(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if holds() {
+            return;
+        }
+        pass().await;
     }
+    panic!("{what}");
+}
+
+/// Lets a second of virtual time pass, with real time for what comes over drydock's sockets
+/// unasked, which the paused clock does not wait for.
+async fn pass() {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10))).await.expect("a pause");
 }
 
 /// Fills the stand-in's machine with a vessel another caller makes, and gives its id.
@@ -992,6 +996,8 @@ async fn made_by_another(drydock: &::drydock::client::Client) -> String {
 struct Drydockd {
     /// The provisions it had no room for.
     refused: Arc<std::sync::atomic::AtomicUsize>,
+    /// The askings for reports of room it did not know.
+    unknown: Arc<std::sync::atomic::AtomicUsize>,
     _serving: tokio::task::JoinSet<()>,
 }
 
@@ -1004,7 +1010,8 @@ impl Drydockd {
         let _ = fs::remove_file(socket);
         let listener = tokio::net::UnixListener::bind(socket).expect("drydockd's socket");
         let refused = Arc::<std::sync::atomic::AtomicUsize>::default();
-        let (behind, counted) = (behind.to_owned(), refused.clone());
+        let unknown = Arc::<std::sync::atomic::AtomicUsize>::default();
+        let (behind, counted) = (behind.to_owned(), (refused.clone(), unknown.clone()));
         let mut serving = tokio::task::JoinSet::new();
         serving.spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
@@ -1013,7 +1020,7 @@ impl Drydockd {
                 connections.spawn(Self::carry(caller, drydock, reports_room, counted.clone()));
             }
         });
-        Self { refused, _serving: serving }
+        Self { refused, unknown, _serving: serving }
     }
 
     /// Carries one connection, whose client writes a request's head at once, the last one answered.
@@ -1021,7 +1028,7 @@ impl Drydockd {
         mut caller: tokio::net::UnixStream,
         mut drydock: tokio::net::UnixStream,
         reports_room: bool,
-        refused: Arc<std::sync::atomic::AtomicUsize>,
+        (refused, unknown): (Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicUsize>),
     ) {
         let (mut asked, mut answered) = (vec![0; 1 << 16], vec![0; 1 << 16]);
         let mut provisioning = false;
@@ -1033,6 +1040,7 @@ impl Drydockd {
                     if request.starts_with(Self::ROOM) && !reports_room {
                         // A route of the same length that drydock does not know, refused in its words.
                         request[..Self::ROOM.len()].copy_from_slice(b"GET /v1/none ");
+                        unknown.fetch_add(1, Ordering::SeqCst);
                     }
                     provisioning |= request.starts_with(Self::PROVISION);
                     if drydock.write_all(request).await.is_err() {
