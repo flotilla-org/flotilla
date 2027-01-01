@@ -308,6 +308,14 @@ machine, for any caller, through any instance:
  "reason": "b3-engine's machine has 4 GiB of memory free and this environment asks for 8 GiB: 3 environments hold 48 GiB of its 52 GiB"}
 ```
 
+`quota_exhausted` also says what there was no room for, dimension by dimension,
+where drydockd counts it (memory and devices), beside `reason`:
+
+```json
+"refusals": [{"provider": "b3-engine", "dimension": "memory", "asked": 8589934592, "free": 4294967296,
+  "reason": "memory: 4 GiB free, 8 GiB asked"}]
+```
+
 - **The machine** is what the `parent` keys lead to: an `ssh_host` instance and the
   engines whose parent it is are one machine. drydockd learns it from nothing
   else, so give an engine on an `ssh_host` machine that parent, even when it could
@@ -323,6 +331,9 @@ machine, for any caller, through any instance:
 - **A machine that cannot enforce limits** grants a vessel the whole of itself. The
   vessel is placed only when drydock has nothing there, and nothing is placed
   beside it.
+- **A size the machine could never hold**, more than its ceiling (times the
+  most it may be overcommitted), is `refused` rather than `quota_exhausted`, as is
+  a device's memory asked beyond the device's own: waiting will not help.
 - **Memory that cannot be read** is never counted as none. An environment with no
   limit drydock can read, or an instance on the machine that does not answer,
   refuses the provision, saying which.
@@ -389,6 +400,13 @@ each left out where there is no such number. The answer is `no` when anything is
   not answer, a carried instance. A provision may be taken or refused.
 
 An older drydockd has no such route and answers 404.
+
+**Waiting for room.** `GET /v1/room` is a stream, one JSON record a line, such as
+`{"provider": "b3-engine"}`, sent each time room may have opened on a machine: an
+environment of any caller is gone, or a provision failed and gave back what it had
+set aside. It names a provider of that machine which the caller may use, and
+nothing about whose room it was. A caller answered `quota_exhausted` asks again
+on a record, and after reconnecting, since records are not kept.
 
 ### Devices
 

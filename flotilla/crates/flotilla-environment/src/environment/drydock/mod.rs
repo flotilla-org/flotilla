@@ -14,6 +14,7 @@ mod exposures;
 mod memory;
 mod observations;
 mod power;
+mod room;
 mod vessel_agent;
 use super::{
     agent::{client::AgentLink, AgentRunner},
@@ -77,6 +78,7 @@ pub struct DrydockEnvironmentProvider {
     declared: RwLock<Option<Declared>>,
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     observations: std::sync::OnceLock<Arc<observations::Hub>>,
+    room: std::sync::OnceLock<room::Reports>,
     active: tokio::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<DrydockEnvironment>>>,
     resume_tokens: power::ResumeTokens,
     /// Held by a look at the instance's devices until its vessel is gone, and by work that asks
@@ -105,6 +107,7 @@ impl DrydockEnvironmentProvider {
             declared: RwLock::new(None),
             provision_locks: Default::default(),
             observations: Default::default(),
+            room: Default::default(),
             active: Default::default(),
             resume_tokens: Default::default(),
             looking: Default::default(),
@@ -429,6 +432,9 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     }
     fn capture(&self) -> Option<InstanceCapture> {
         self.capture.clone()
+    }
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        Some(self.room.get_or_init(|| room::Reports::start(self.api.clone())).subscribe())
     }
     fn offered_devices(&self) -> Option<Vec<String>> {
         let declared = self.declared.read().expect("declaration lock");

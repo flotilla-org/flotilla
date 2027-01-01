@@ -23,6 +23,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use utoipa_axum::{router::OpenApiRouter, routes};
 pub type ObservationStream = futures::stream::BoxStream<'static, Result<ObserveRecord, Error>>;
+pub type RoomStream = futures::stream::BoxStream<'static, Result<RoomFreed, Error>>;
 
 /// A whole configuration document, or an RFC 7396 merge patch of the current one.
 #[derive(Clone, Debug)]
@@ -125,6 +126,11 @@ pub trait ProviderApi: Send + Sync {
     }
     /// Server only: billing events and inventory snapshots.
     async fn observe(&self, _since: Option<&str>) -> Result<ObservationStream, Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
+    /// Server only: a record each time room may have opened on a machine,
+    /// for as long as the stream is held.
+    async fn room(&self) -> Result<RoomStream, Error> {
         Err(ProtocolError::not_found("unknown route").into())
     }
     /// Server only: carry an instance into the parent environment `carry.parent` names.
@@ -231,6 +237,16 @@ impl ProviderApi for Client {
         let mut records = Client::observe(self, since).await?;
         Ok(Box::pin(async_stream::stream! {
             loop { match records.next().await {
+                Ok(Some(record)) => yield Ok(record),
+                Ok(None) => break,
+                Err(error) => {yield Err(error);break;}
+            }}
+        }))
+    }
+    async fn room(&self) -> Result<RoomStream, Error> {
+        let mut records = Client::room(self).await?;
+        Ok(Box::pin(async_stream::stream! {
+            loop { match records.next_line().await {
                 Ok(Some(record)) => yield Ok(record),
                 Ok(None) => break,
                 Err(error) => {yield Err(error);break;}

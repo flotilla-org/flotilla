@@ -86,7 +86,7 @@ async fn provision_as_told(client: &Client, provider: &str, label: &str, memory_
     match &made {
         Ok(_) => assert_eq!(told.answer, Answer::Yes, "{told:?}"),
         Err(ProvisionError {
-            error: Error::Protocol(ProtocolError::QuotaExhausted { reason } | ProtocolError::Refused { reason }),
+            error: Error::Protocol(ProtocolError::QuotaExhausted { reason, .. } | ProtocolError::Refused { reason }),
             ..
         }) => {
             assert_eq!(told.answer, Answer::No, "{told:?}");
@@ -105,7 +105,7 @@ async fn listed(client: &Client, provider: &str) -> Vec<String> {
 }
 fn reason(error: Error) -> String {
     match error {
-        Error::Protocol(ProtocolError::QuotaExhausted { reason } | ProtocolError::Refused { reason }) => reason,
+        Error::Protocol(ProtocolError::QuotaExhausted { reason, .. } | ProtocolError::Refused { reason }) => reason,
         other => panic!("not a refusal: {other:?}"),
     }
 }
@@ -460,6 +460,48 @@ async fn a_whole_machine_is_one_environments() {
     reason(provision_as_told(&client, "box", "vessel", GIB).await.unwrap_err().error);
     client.destroy("rootless", &container).await.unwrap();
     provision_as_told(&client, "box", "vessel", GIB).await.unwrap();
+}
+
+// flotilla#6089: a size the machine could never hold is refused as that, not
+// as a quota to wait on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_size_the_machine_could_never_hold_is_not_a_quota() {
+    let drydock = Drydock::start(&machine(10), None).await;
+    let client = drydock.local();
+    let refused = |failure: ProvisionError| match failure.error {
+        Error::Protocol(error) => error,
+        other => panic!("not a protocol refusal: {other:?}"),
+    };
+    let never = refused(provision(&client, "box", "huge", 11 * GIB).await.unwrap_err());
+    assert!(matches!(&never, ProtocolError::Refused { reason } if reason.contains("could never fit")), "{never:?}");
+    let first = provision(&client, "box", "one", 10 * GIB).await.unwrap().id;
+    let full = refused(provision(&client, "box", "two", GIB).await.unwrap_err());
+    let ProtocolError::QuotaExhausted { refusals, .. } = &full else { panic!("{full:?}") };
+    let [refusal] = refusals.as_slice() else { panic!("{refusals:?}") };
+    assert_eq!((refusal.provider.as_str(), refusal.dimension.as_str()), ("box", "memory"));
+    assert_eq!((refusal.asked, refusal.free), (Some(GIB), Some(0)));
+    assert_eq!(refusal.reason, "memory: 0 GiB free, 1 GiB asked");
+    client.destroy("box", &first).await.unwrap();
+}
+
+// flotilla#6089: a caller refused for room hears when another caller's
+// environment ends, which its own observation never shows it, and is told the
+// provider it asked of and nothing about whose it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn room_made_by_another_caller_is_reported() {
+    let (home, one) = (Tender::start().await, Tender::start().await);
+    home.trust(&one).await;
+    one.trust(&home).await;
+    let config = format!("[publication]\naudience=['{}']\n{}", one.fingerprint(), machine(10));
+    let drydock = Drydock::start(&config, Some(&home)).await;
+    let (local, other) = (drydock.local(), one.client(&home).await);
+    let theirs = provision(&other, "rootless", "theirs", 10 * GIB).await.unwrap().id;
+    let mut room = ProviderApi::room(&local).await.unwrap();
+    assert!(provision(&local, "rootful", "mine", GIB).await.is_err());
+    other.destroy("rootless", &theirs).await.unwrap();
+    let freed = tokio::time::timeout(PATIENCE, room.next()).await.unwrap().unwrap().unwrap();
+    assert!(!freed.provider.is_empty());
+    provision(&local, "rootful", "mine", GIB).await.unwrap();
 }
 
 // #4982: memory that cannot be read is said, never counted as none: a size

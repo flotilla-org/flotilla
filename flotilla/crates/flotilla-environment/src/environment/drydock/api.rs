@@ -29,6 +29,11 @@ pub trait ProviderApi: Send + Sync {
     async fn destroy(&self, provider: &str, id: &str) -> ApiResult<()>;
     /// Every provider's events after `since`, starting with a snapshot.
     async fn observe(&self, since: Option<&str>) -> ApiResult<ObservationStream>;
+    /// A record each time room may have opened on a machine. A host that
+    /// reports none answers that it has no such route.
+    async fn room(&self) -> ApiResult<BoxStream<'static, ApiResult<RoomFreed>>> {
+        Err(ApiError::not_found("unknown route"))
+    }
     async fn put_inward(&self, provider: &str, id: &str, name: &str, request: &InwardRequest) -> ApiResult<Inward>;
     async fn inward(&self, provider: &str, id: &str, name: &str) -> ApiResult<Inward>;
     async fn put_outward(&self, provider: &str, id: &str, name: &str, request: &OutwardRequest) -> ApiResult<Outward>;
@@ -572,6 +577,12 @@ pub enum EventKind {
     /// stream goes on past it.
     #[serde(other)]
     Other,
+}
+
+/// Room may have opened on the machine `provider`'s environments run on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomFreed {
+    pub provider: String,
 }
 
 /// The kind of a vessel's reach. Its endpoint and secret stay with drydock.

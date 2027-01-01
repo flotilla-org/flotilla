@@ -131,7 +131,7 @@ impl DiagnosticMasker {
             | ProtocolError::ImageRefused { reason, .. }
             | ProtocolError::Unavailable { reason, .. }
             | ProtocolError::RateLimited { reason, .. }
-            | ProtocolError::QuotaExhausted { reason }
+            | ProtocolError::QuotaExhausted { reason, .. }
             | ProtocolError::CredentialRejected { reason }
             | ProtocolError::CommandFailed { reason, .. }
             | ProtocolError::Internal { reason, .. } => reason,

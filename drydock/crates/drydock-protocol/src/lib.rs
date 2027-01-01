@@ -1707,6 +1707,16 @@ pub enum EventKind {
     /// exposure's is: read the provider for what it declares now.
     Declared,
 }
+/// Server only, on `GET /v1/room`: something a machine held for an environment
+/// was given up, so a provision refused there for want of room may fit now.
+/// It names no environment, so every caller that sees the instance is told,
+/// whoever's environment went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomFreed {
+    /// An instance on that machine.
+    pub provider: String,
+}
+
 /// Hosts unable to replay emit a snapshot marking the gap. Inventory is complete
 /// only for providers absent from `unavailable_providers`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -2066,6 +2076,10 @@ pub enum ProtocolError {
     },
     QuotaExhausted {
         reason: String,
+        /// What there was no room for, dimension by dimension, where the
+        /// refuser counts it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refusals: Vec<RefusedDimension>,
     },
     CredentialRejected {
         reason: String,
@@ -2137,7 +2151,7 @@ impl ProtocolError {
         | Self::ImageRefused { reason, .. }
         | Self::Unavailable { reason, .. }
         | Self::RateLimited { reason, .. }
-        | Self::QuotaExhausted { reason }
+        | Self::QuotaExhausted { reason, .. }
         | Self::CredentialRejected { reason }
         | Self::CommandFailed { reason, .. }
         | Self::Internal { reason, .. }) = self;
@@ -2197,7 +2211,7 @@ impl std::fmt::Display for ProtocolError {
             | Self::ImageRefused { reason, .. }
             | Self::Unavailable { reason, .. }
             | Self::RateLimited { reason, .. }
-            | Self::QuotaExhausted { reason }
+            | Self::QuotaExhausted { reason, .. }
             | Self::CredentialRejected { reason }
             | Self::CommandFailed { reason, .. }
             | Self::Internal { reason, .. } => reason,

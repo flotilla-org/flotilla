@@ -898,12 +898,16 @@ spec:
 box user's memory limit, or the box's own memory where that is less
 ([Machine memory](../../drydock/README.md#machine-memory)): with 14 GiB, two of these fit. CPUs are ceilings and are not counted.
 
-drydockd refuses a vessel that does not fit, and flotillad does not ask again when room comes: that
-vessel fails, with drydockd's reason. `max_vessels` in `harbour`'s `daemon.toml` makes vessels over a
-count wait for a lease instead ([Docker vessel cap](#docker-vessel-cap)). It counts vessels, not memory,
-and is one cap for all the drydock and Docker vessels `harbour` places, on every box. So it keeps
-vessels from being refused only where it is no more than the box holds of the largest size, and nothing
-else, such as another home's crews, takes memory there.
+A vessel that does not fit waits for room (#6089). It is not failed: `flotilla convoy explain` and the crew's list say
+`no room on host …` with the machine, what was asked and what is held, and the convoy carries a capacity
+stall. flotillad asks drydockd again when room appears, never on a timer: when a vessel it placed
+through that drydockd is released, or when drydockd reports room
+([`/v1/room`](../../drydock/README.md#machine-memory)), as it does when any caller's environment ends. A
+drydockd from before that route reports none, so a vessel waiting on it is woken only by the daemon's
+own releases. A size the machine could never hold fails the vessel at once, with drydockd's reason.
+
+Waiting vessels have no order among themselves, and a waiting vessel keeps its lease, so it counts
+towards `max_vessels` ([Docker vessel cap](#docker-vessel-cap)) while it waits.
 
 **What the box needs.** Docker, and an account that accepts the SSH key, may open the engine's socket
 and keeps its systemd user manager without a login (`loginctl enable-linger crews`); without
