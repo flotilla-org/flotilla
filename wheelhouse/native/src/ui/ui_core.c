@@ -1316,8 +1316,12 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
         menu->opening = 0;
         menu->leftward = i > 0 && ui_state->menus[i-1].leftward;
         menu->revealed_key = ui_key_zero();
-        menu->root->default_nav_focus_hot_key = menu->root->default_nav_focus_next_hot_key = ui_key_zero();
-        menu->root->default_nav_focus_active_key = menu->root->default_nav_focus_next_active_key = ui_key_zero();
+        // One that is opened again has the item last chosen in it.
+        if(i > 0)
+        {
+          menu->root->default_nav_focus_hot_key = menu->root->default_nav_focus_next_hot_key = ui_key_zero();
+          menu->root->default_nav_focus_active_key = menu->root->default_nav_focus_next_active_key = ui_key_zero();
+        }
         menu->root->view_off = menu->root->view_off_target = v2f32(0, 0);
       }
       if(menu->open) { on_top = 0; }

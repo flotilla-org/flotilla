@@ -109,6 +109,9 @@ uishell_menu_diag_to_button(UIShell_MenuDiagnostic *d)
 {
   for(U32 i = 0; i < 4 && (d->ws->ui->menus[0].open || d->ws->menu_bar_focused); i += 1)
   { uishell_menu_diag_press(d, (WM_Key[]){WM_Key_Esc}, 1, 1, 2); }
+  // The list has what was last chosen in it: each run starts with nothing.
+  UI_Box *list = d->ws->ui->menus[0].root;
+  list->default_nav_focus_hot_key = list->default_nav_focus_next_hot_key = ui_key_zero();
   uishell_menu_diag_press(d, (WM_Key[]){WM_Key_Alt}, 1, 1, 2);
 }
 
