@@ -22,7 +22,7 @@ mod logs;
 pub(crate) mod outside;
 pub(crate) mod relay;
 pub(crate) mod script;
-mod terminals;
+pub(crate) mod terminals;
 mod vessels;
 
 use std::{

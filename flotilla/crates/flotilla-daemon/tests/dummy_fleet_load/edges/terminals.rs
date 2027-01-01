@@ -4,13 +4,17 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use flotilla_discovery::{DiscoveryRuntime, ProviderFactory};
 use flotilla_discovery_api::{provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderDescriptor, UnmetRequirement};
-use flotilla_discovery_testkit::cleat_connect::{crew, CleatConnect};
+use flotilla_discovery_testkit::cleat_connect::{crew, observation, printing, CleatConnect};
 use flotilla_dummy_fleet::{DUMMY_CLEAT_DAEMON, DUMMY_TERMINAL_POOL};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
@@ -70,6 +74,31 @@ impl Factory for Pools {
     }
 }
 
+/// The command of a tool that prints a line a second, as `while sleep 1; do date; done` does.
+pub(crate) const PRINTS: &str = "print a line a second";
+
+/// How long after its last output Cleat calls a screen stable, and how much later than that the next
+/// line of a program that sleeps for a second comes.
+const STABLE_AFTER: Duration = Duration::from_secs(1);
+const LATE: Duration = Duration::from_millis(2);
+
+/// How many more of the tools that print may: the rest say nothing.
+static MAY_PRINT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+pub(crate) fn let_print(tools: usize) {
+    MAY_PRINT.store(tools, Ordering::Relaxed);
+}
+
+/// Shows `session` as Cleat does while its tool prints.
+async fn print(daemon: Arc<CleatConnect>, session: String) {
+    loop {
+        daemon.show(printing(&session));
+        tokio::time::sleep(STABLE_AFTER).await;
+        daemon.show(observation(&session));
+        tokio::time::sleep(LATE).await;
+    }
+}
+
 /// What `cleat` was told of a session at its launch and since.
 #[derive(Clone, Default)]
 struct Launched {
@@ -81,15 +110,18 @@ struct Launched {
 /// The `cleat` program in one vessel, and its daemon.
 struct Cleat {
     sessions: Arc<dyn TerminalPool>,
-    launched: Mutex<HashMap<String, Launched>>,
+    launched: Arc<Mutex<HashMap<String, Launched>>>,
+    daemon: Arc<CleatConnect>,
+    /// The tools that print, by session.
+    printing: Mutex<HashMap<String, AbortOnDropHandle<()>>>,
     did: Did,
     runtime_root: tempfile::TempDir,
     /// The daemon, telling what the dummy's sessions show.
-    _daemon: AbortOnDropHandle<()>,
+    _told: AbortOnDropHandle<()>,
 }
 
 /// Tells who follows `daemon` what `feed` does.
-async fn tell(daemon: CleatConnect, mut feed: SessionFeed) {
+async fn tell(daemon: Arc<CleatConnect>, launched: Arc<Mutex<HashMap<String, Launched>>>, mut feed: SessionFeed) {
     let mut told = BTreeMap::<String, SessionSight>::new();
     loop {
         let seen = match &*feed.borrow_and_update() {
@@ -98,7 +130,11 @@ async fn tell(daemon: CleatConnect, mut feed: SessionFeed) {
         };
         for (session, sight) in &seen {
             if told.get(session) != Some(sight) {
-                daemon.show(crew(session, "codex", sight.agent == AgentSight::Working));
+                let read = launched.lock().expect("launched").get(session).is_some_and(|launched| !launched.recognizer.is_empty());
+                daemon.show(match read {
+                    true => crew(session, "codex", sight.agent == AgentSight::Working),
+                    false => observation(session),
+                });
             }
         }
         for ended in told.keys().filter(|session| !seen.contains_key(*session)) {
@@ -137,8 +173,9 @@ impl Cleat {
         std::fs::create_dir(&directory).expect("the daemon's directory");
         let in_process = Arc::new(|| Box::pin(async { Err("told in this process".to_owned()) }) as _);
         let feed = sessions.follow(in_process).await;
-        let daemon = AbortOnDropHandle::new(tokio::spawn(tell(CleatConnect::listen(&directory.join("socket")), feed)));
-        Arc::new(Self { sessions, launched: Mutex::default(), did, runtime_root, _daemon: daemon })
+        let (daemon, launched) = (Arc::new(CleatConnect::listen(&directory.join("socket"))), Arc::default());
+        let told = AbortOnDropHandle::new(tokio::spawn(tell(Arc::clone(&daemon), Arc::clone(&launched), feed)));
+        Arc::new(Self { sessions, launched, daemon, printing: Mutex::default(), did, runtime_root, _told: told })
     }
 
     fn root(&self) -> std::path::Display<'_> {
@@ -167,6 +204,7 @@ impl Cleat {
                 Ok(printed(String::new()))
             }
             ["kill", session] => {
+                self.printing.lock().expect("printing").remove(*session);
                 self.sessions.kill_session(session).await?;
                 self.launched.lock().expect("launched").remove(*session);
                 Ok(printed(String::new()))
@@ -207,8 +245,13 @@ impl Cleat {
             tags: all("--tag").into_iter().map(|(key, value)| (key, value.into())).collect(),
             recognizer: after(args, "--recognizer").unwrap_or_default().to_owned(),
         };
-        self.sessions.ensure_session(session, command, &cwd, &environment, &[]).await?;
         self.launched.lock().expect("launched").insert(session.to_owned(), launched);
+        self.sessions.ensure_session(session, command, &cwd, &environment, &[]).await?;
+        let may_print = || MAY_PRINT.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok();
+        if args.join(" ").contains(PRINTS) && may_print() {
+            let prints = tokio::spawn(print(Arc::clone(&self.daemon), session.to_owned()));
+            self.printing.lock().expect("printing").insert(session.to_owned(), AbortOnDropHandle::new(prints));
+        }
         Ok(printed(json!({ "id": session, "cwd": cwd.as_path(), "status": "Detached" }).to_string()))
     }
 

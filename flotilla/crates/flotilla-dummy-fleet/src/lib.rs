@@ -51,7 +51,7 @@ pub use flotilla_connector_dummy::VERSION as DUMMY_AGENT_VERSION;
 pub use flotilla_environment::environment::dummy::{DUMMY_CREW_BINARY, DUMMY_ENVIRONMENT_INSTANCE, DUMMY_FLEET_ENV};
 pub use forge::DummyChangeRequestTracker;
 pub use state::STATE_FILE;
-pub use terminal::{DummyTerminalPool, DUMMY_CLEAT_DAEMON, DUMMY_CLEAT_RUNTIME_ROOT, DUMMY_TERMINAL_POOL};
+pub use terminal::{DummyTerminalPool, DUMMY_CLEAT_DAEMON, DUMMY_CLEAT_RUNTIME_ROOT, DUMMY_PRINTS, DUMMY_TERMINAL_POOL};
 pub use vcs::DummyVcs;
 
 impl DummyFleet {

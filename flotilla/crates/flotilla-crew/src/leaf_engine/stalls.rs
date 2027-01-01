@@ -2160,11 +2160,7 @@ impl ReconcilerWake {
                     available_convoys
                         .iter()
                         .filter(|candidate| candidate.name() != convoy.name() && candidate.launch.project == convoy.launch.project)
-                        .map(|candidate| {
-                            let seats =
-                                candidate.crew.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>();
-                            (candidate.name(), (candidate.role(), candidate.launch.launch, candidate.phase, seats))
-                        })
+                        .map(|candidate| (candidate.name(), super::supervision::Offer::of(candidate)))
                         .collect::<BTreeMap<_, _>>(),
                     // Every standing role's holder: an address target may name another project's role.
                     flotilla_store::open_standing_convoys(available_convoys.iter().map(Arc::as_ref))
@@ -2344,6 +2340,9 @@ impl ReconcilerWake {
             Some(true) => self.subscriptions.person_told(tick.namespace, convoy.name(), condition).await,
             Some(false) => tick.retry(),
             None => {}
+        }
+        if climbed.undelivered {
+            tick.retry();
         }
         if climbed.unreached {
             self.subscriptions.inner.supervisor_context.lock().await.insert(context_key, context);
@@ -2539,6 +2538,8 @@ struct Climbed {
     told: Option<bool>,
     /// A person stands in for a supervising crew that could not be found.
     unreached: bool,
+    /// A supervising crew was found, and its turn could not be given to it.
+    undelivered: bool,
     /// When whether the starting session has the question is to be judged again.
     again: Option<DateTime<Utc>>,
 }
@@ -2645,6 +2646,7 @@ impl super::LeafSubscriptionTable {
                             climbed.told = Some(self.tell_operator(namespace, convoy, condition, person).await);
                         }
                         delivery_failed = true;
+                        climbed.undelivered = true;
                         break;
                     }
                 };
