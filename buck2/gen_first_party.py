@@ -109,10 +109,11 @@ PLATFORM_DEPS = {
 # another package here, whose own features Cargo would drop for the platform.
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
-    # As a browser or a phone builds them (//cleat:client-wasm32 and -ios).
-    "cleat-client": {"no-local-images": {"remove": ["local-images"], "deps": {"cleat-protocol": "no-local-images"}}},
+    # As a browser or a phone builds them (//cleat:client-wasm32 and -ios): without
+    # local images, nor the packets that only older daemons speak.
+    "cleat-client": {"no-local-images": {"remove": ["local-images", "packets"], "deps": {"cleat-protocol": "no-local-images"}}},
     "cleat-client-web": {"no-local-images": {"deps": {"cleat-client": "no-local-images", "cleat-protocol": "no-local-images"}, "tests": []}},
-    "cleat-protocol": {"no-local-images": {"remove": ["local-images"]}},
+    "cleat-protocol": {"no-local-images": {"remove": ["local-images", "packets"]}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},

@@ -8,6 +8,7 @@ use std::{
 };
 
 use cleat_protocol::{
+    history::{HistoryExtent, HistoryRequest, HistoryRows},
     protocol::ChildExit,
     protocol::InspectResult,
     provider::{DirtyState, TerminalRenderUpdate, TerminalSnapshot, ViewportCommand},
@@ -554,6 +555,19 @@ impl SessionRuntime {
             self.release_input(id)?;
         }
         Ok(history)
+    }
+    pub(crate) fn set_attachment_view_at(&mut self, id: u128, history: u64, row: u64) -> Result<Option<bool>, String> {
+        let placed = self.vt_engine.set_attachment_view_at(id, history, row)?;
+        if placed == Some(true) {
+            self.release_input(id)?;
+        }
+        Ok(placed)
+    }
+    pub(crate) fn history_extent(&mut self) -> Result<Option<HistoryExtent>, String> {
+        self.vt_engine.history_extent()
+    }
+    pub(crate) fn history_rows(&mut self, request: HistoryRequest) -> Result<HistoryRows, String> {
+        self.vt_engine.history_rows(request)
     }
     pub(crate) fn capture_attachment_view(&mut self, id: u128) -> Result<Option<cleat_protocol::provider::CapturedView>, String> {
         self.vt_engine.capture_attachment_view(id)

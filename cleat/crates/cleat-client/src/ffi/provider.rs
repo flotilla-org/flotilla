@@ -7,12 +7,16 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use cleat_protocol::packet::DirectoryEntry;
+use cleat_protocol::{
+    limit::{Limit, Refusal, SessionLimit},
+    packet::DirectoryEntry,
+};
 use serde::Serialize;
 
 use super::{
     text::{copy_text, copy_whole, read_optional_utf8, read_strings},
     types::*,
+    view::rights,
 };
 use crate::{
     client::ConnectionStatus,
@@ -189,6 +193,73 @@ pub unsafe extern "C" fn cleat_provider_open_transport(
     desc: *const CleatConnectionDesc,
     transport: *const CleatProviderTransport,
 ) -> *mut CleatProvider {
+    unsafe { open_transport(desc, transport, None) }
+}
+
+/// As `cleat_provider_open_transport`, for a connection on which the daemon
+/// allows no more than `limit`. Null for a limit that does not make sense.
+/// A daemon from before limits is not used: the connection's state says
+/// `CLEAT_REFUSAL_DAEMON_TOO_OLD`.
+///
+/// # Safety
+///
+/// As `cleat_provider_open_transport`; `limit` must point to a valid
+/// structure, and its `size` cover the fields of this ABI version.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_provider_open_transport_limited(
+    desc: *const CleatConnectionDesc,
+    transport: *const CleatProviderTransport,
+    limit: *const CleatLimit,
+) -> *mut CleatProvider {
+    match unsafe { limit.as_ref().and_then(|limit| read_limit(limit)) } {
+        Some(limit) => unsafe { open_transport(desc, transport, Some(limit)) },
+        None => ptr::null_mut(),
+    }
+}
+
+unsafe fn read_limit(limit: &CleatLimit) -> Option<Limit> {
+    // A later caller may limit more than this knows of.
+    if limit.size != std::mem::size_of::<CleatLimit>() || (limit.names.is_null() && limit.name_count > 0) {
+        return None;
+    }
+    let names = unsafe { read_strings(limit.names, limit.name_count) }.ok()?;
+    let sessions = match limit.sessions {
+        CLEAT_LIMIT_ALL_SESSIONS if names.is_empty() => SessionLimit::All,
+        CLEAT_LIMIT_NAMED_SESSIONS => SessionLimit::Named(names),
+        CLEAT_LIMIT_TAGGED_SESSIONS => SessionLimit::Tagged(names),
+        _ => return None,
+    };
+    let rights = Some(limit.role).filter(|role| *role != CLEAT_ROLE_UNKNOWN).and_then(|role| rights(role).ok())?;
+    Some(Limit { sessions, rights }).filter(|limit| limit.check().is_ok())
+}
+
+/// What a caller in C is told of a refusal.
+pub(super) fn refusal_code(refusal: Option<Refusal>) -> u32 {
+    match refusal {
+        None => CLEAT_REFUSAL_NONE,
+        Some(Refusal::ClientTooOld) => CLEAT_REFUSAL_CLIENT_TOO_OLD,
+        Some(Refusal::DaemonTooOld) => CLEAT_REFUSAL_DAEMON_TOO_OLD,
+        Some(Refusal::InvalidLimit) => CLEAT_REFUSAL_INVALID_LIMIT,
+        Some(Refusal::NotAllowed) => CLEAT_REFUSAL_NOT_ALLOWED,
+        Some(Refusal::StaleHolder) => CLEAT_REFUSAL_STALE_HOLDER,
+    }
+}
+
+/// Why the daemon refused the connection (`CLEAT_REFUSAL_*`), until one opens.
+///
+/// # Safety
+///
+/// `provider` must be null or a valid provider pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_provider_refusal(provider: *const CleatProvider) -> u32 {
+    refusal_code(unsafe { provider.as_ref() }.and_then(|provider| provider.connection.read(|client| client.status().refusal)))
+}
+
+unsafe fn open_transport(
+    desc: *const CleatConnectionDesc,
+    transport: *const CleatProviderTransport,
+    limit: Option<Limit>,
+) -> *mut CleatProvider {
     let (Some(desc), Some(transport)) = (unsafe { desc.as_ref() }, unsafe { transport.as_ref() }) else {
         return ptr::null_mut();
     };
@@ -200,7 +271,12 @@ pub unsafe extern "C" fn cleat_provider_open_transport(
     else {
         return ptr::null_mut();
     };
-    Box::into_raw(Box::new(CleatProvider::connect(opener, selectors, None)))
+    let wake = Wake::default();
+    let connection = match limit {
+        Some(limit) => Connection::open_limited(opener, selectors, limit, wake.callback()),
+        None => Connection::open(opener, selectors, wake.callback()),
+    };
+    Box::into_raw(Box::new(CleatProvider::new(connection, wake, None)))
 }
 
 fn opener_from_ffi(transport: &CleatProviderTransport) -> Option<Box<dyn Open>> {

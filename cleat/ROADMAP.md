@@ -1,6 +1,6 @@
 # Cleat roadmap
 
-Updated 2026-09-23. This file records the agreed order of work; GitHub issues hold
+Updated 2027-01-01. This file records the agreed order of work; GitHub issues hold
 scope, acceptance criteria and implementation status. Update both when the order
 or a decision changes. Priority labels are queue markers, not hard dependencies.
 
@@ -19,6 +19,13 @@ or a decision changes. Priority labels are queue markers, not hard dependencies.
 Design discussion can overlap earlier work. The order above does not turn every
 pair of adjacent issues into a technical dependency. #73 has explicit issue
 relationships for its upgrade and continuity-design gates.
+
+The compact message format, protocol 17
+([#437](https://github.com/flotilla-org/cleat/issues/437), decided in
+[ADR 0012](docs/adr/0012-compact-message-format.md)), is served beside the packets. What
+is left is to move `cleat attach`, `watch`, `packets` and activity subscriptions to
+it, and to delete the packets once no host runs a daemon or client that has only
+those.
 
 ## Decisions to preserve
 

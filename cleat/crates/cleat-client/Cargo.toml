@@ -9,6 +9,8 @@ license = "Apache-2.0 OR MIT"
 crate-type = ["rlib", "cdylib", "staticlib"]
 
 [features]
+# Attach to daemons from before protocol 17 too, which a browser or a phone never does.
+packets = ["cleat-protocol/packets"]
 # Open the image files a daemon on this machine offers, and lend images to
 # other processes as shared memory.
 local-images = ["cleat-protocol/local-images", "dep:libc", "dep:uuid"]

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cleat_client::{
     client::{Action, Client, Retry, Stream},
-    handshake::REMOTE_OUTPUT_CONTEXT,
+    handshake::{self, REMOTE_OUTPUT_CONTEXT},
     wire::{Received, Wire},
 };
 use cleat_protocol::{
@@ -64,7 +64,7 @@ impl Terminal {
             match action {
                 Action::Connect => return Step::Connect,
                 Action::Disconnect => return Step::Disconnect,
-                Action::Send(message) => match self.wire.as_ref().map(|wire| wire.encode(&message)) {
+                Action::Send(message) => match self.wire.as_mut().map(|wire| wire.encode(&message)) {
                     Some(Ok(bytes)) => self.output.extend(bytes),
                     Some(Err(_)) => return Step::Disconnect,
                     None => {}
@@ -91,7 +91,7 @@ impl Terminal {
 
     /// The page's socket is open.
     pub fn opened(&mut self) {
-        let subscribe = PacketSubscribeRequest { views: true, ..Default::default() };
+        let subscribe = handshake::offer(PacketSubscribeRequest { views: true, ..Default::default() });
         let (wire, first) = Wire::open(&subscribe, REMOTE_OUTPUT_CONTEXT);
         self.wire = Some(wire);
         self.output = first;
