@@ -40,13 +40,20 @@ fn a_started_convoy_takes_over_from_the_pickers_workspace_once_published() {
     let workspace = picker(&mut fleet);
     let effects = fleet
         .sidebar
-        .dispatch(Action::StartConvoy { workspace, start: conversation(&[("surface", "agent-view"), ("title", "Picker chat")]), stays: false })
+        .dispatch(Action::StartConvoy {
+            workspace,
+            start: conversation(&[("surface", "agent-view"), ("title", "Picker chat")]),
+            stays: false,
+        })
         .unwrap();
     let [HostEffect::RunCommand { argv }] = &effects[..] else { panic!("expected the start: {effects:?}") };
     let name = argv.iter().find_map(|word| word.strip_prefix("--name=")).unwrap().to_owned();
     assert!(argv.contains(&"--title=Picker chat".to_owned()), "{argv:?}");
     assert_eq!(fleet.sidebar.started_convoy(workspace), Some(format!("project:wheelhouse/convoy:{name}").as_str()));
-    assert!(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(&[]), stays: false }).is_err(), "one start per picker");
+    assert!(
+        fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(&[]), stays: false }).is_err(),
+        "one start per picker"
+    );
 
     assert!(!fleet.sidebar.started_convoy_published(workspace));
     assert!(fleet.sidebar.dispatch(Action::AdoptStartedConvoy { workspace, stays: false }).is_err(), "nothing to hand on to yet");
