@@ -7,6 +7,7 @@ It holds:
 - **The Agent View protocol:** the conversation event contract (`conversation-events`) and its client (`fearnought-client`).
 - **Rich Text** (`rich-text`): conversations and Markdown as one tree of Blocks with changes, folding, find, selection and a scrolled window, for any frontend to draw; and `surface`, the A2UI forms its questions are answered through.
 - **The web package** ([web/](web/README.md)): a conversation as page elements for any web page, over `fearnought-wasm`, Rich Text's binding for browsers.
+- **The terminal client** (`fearnought-tui`): a conversation as a ratatui component, and the program round it that `fearnought open` runs.
 - **The server** (`fearnought`): one server per account or vessel. It holds many conversations from many feeders, keyed by thread id, and serves them on a Local Endpoint. Redirecting history it no longer keeps to wherever that history was offloaded comes later.
 - **Feeders:** one process per harness, in whatever language its SDK needs. A feeder writes contract events as JSON lines on stdout and reads input and controls on stdin; [docs/feeders.md](docs/feeders.md) is the interface. Translators, which turn a harness's native session log into contract events, are watch-only feeders.
 
@@ -30,6 +31,7 @@ The other commands work on a conversation from a terminal, for a person or for a
 |---|---|
 | `list [TARGET]` | each conversation's status, crew and its convoy's name, title and what it waits on |
 | `read TARGET` | the newest 20 items, long tool output cut in the middle; the last line names the command for the page before |
+| `open [TARGET]` | the conversation on a full screen, to read and drive; without a target, picks from what `list` shows |
 | `follow TARGET` | the same, then what comes, live; `--until MOMENT` ends it |
 | `wait TARGET` | nothing until it is idle, needs input or has failed; `--for MOMENT` picks |
 | `send TARGET MESSAGE` | a message (`-` reads it from stdin), `--queue` or `--steer`; `--wait` then waits for what comes of it |
@@ -48,6 +50,28 @@ case $? in
   *) exit 1 ;;
 esac
 ```
+
+### On a full screen
+
+`fearnought open` offers only what the conversation's harness does: a key for something it lacks says so.
+
+| Key | Does |
+|---|---|
+| Enter | sends; steers a running turn where that is offered |
+| Alt+Enter | queues behind the running turn |
+| Shift+Enter, Ctrl+J | a new line; Shift+Enter needs a terminal with the Kitty keyboard protocol |
+| Up, Down in an empty composer | earlier prompts |
+| Ctrl+R | takes back the newest queued prompt |
+| Tab, Shift+Tab | move between the composer, an open question and the conversation |
+| PgUp, PgDn, wheel | scroll; in the conversation, arrows move by block, Home and End go to its ends and Enter folds |
+| Ctrl+F | finds; Enter and Up go to earlier matches, Down to later ones |
+| Ctrl+T | the checklist, tasks and subagents; Enter opens a subagent, Backspace returns |
+| Esc | closes what is open, else goes back to the composer, else stops the turn |
+| Ctrl+C, Ctrl+D | clear the composer; when it is empty, leave, which never stops the agent |
+
+A prompt sent while a question is open waits behind it, and typing never answers one: go to it with Tab, move with the arrows, and choose with Enter. The screen reports what the conversation is doing to the terminal it runs in with OSC 7501, which Cleat and Wheelhouse show.
+
+### Waiting and answering
 
 When a conversation needs input, `wait`, `follow` and `send --wait` print what it asks, in full, and an `answer:` line that names the request by its id. Read what is asked before answering, and answer with that `--id`: it is refused once someone else has answered, where an `answer` without it goes to whatever is open by then.
 

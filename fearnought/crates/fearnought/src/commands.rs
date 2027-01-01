@@ -10,6 +10,7 @@ use conversation_events::{
     write as write_events, Event, Hello, Interrupt, Outcome, Page, ResumeEntry, ResumeStatus, RunFinished, Snapshot, CONTRACT,
 };
 use fearnought_client::{Endpoint, Moment, Route, Standing, Step, Tail, Thread};
+use fearnought_tui::{run as run_screen, Choice, Opened, Source};
 use serde_json::{from_slice, json, to_value, Value};
 use uuid::Uuid;
 
@@ -37,6 +38,12 @@ pub enum Command {
     List(List),
     /// Show a conversation's newest items, long ones cut
     Read(ReadArgs),
+    /// Read and drive a conversation on a full screen
+    ///
+    /// Enter sends, Tab goes to an open question and to the conversation, Ctrl+F finds, Ctrl+T shows
+    /// the checklist, tasks and subagents, Esc stops the turn, and Ctrl+C leaves, which never stops
+    /// the agent.
+    Open(Open),
     /// Show a conversation as it goes on
     Follow(Follow),
     /// Wait until a conversation is idle, needs input or has failed; the exit code says which
@@ -67,6 +74,15 @@ struct Target {
     /// Print JSON Lines: the conversation contract's own events, where the answer is some
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+pub struct Open {
+    /// A crew's address or the path of a server's socket, as for `read`; without one, pick from what `list` shows
+    target: Option<String>,
+    /// The conversation, where the server has several
+    #[arg(long, requires = "target")]
+    thread: Option<String>,
 }
 
 #[derive(Args)]
@@ -235,6 +251,7 @@ pub fn run(command: Command) -> ExitCode {
     let done = match command {
         Command::List(args) => list(&args),
         Command::Read(args) => read(&args),
+        Command::Open(args) => open_screen(args),
         Command::Follow(args) => follow(&args),
         Command::Wait(args) => wait(&args),
         Command::Send(args) => send(&args),
@@ -302,6 +319,7 @@ fn crews(target: Option<&str>) -> Result<Vec<Crew>, String> {
 struct Conversation {
     endpoint: Endpoint,
     thread: String,
+    crew: Option<Crew>,
 }
 
 impl Target {
@@ -312,7 +330,7 @@ impl Target {
                 Some(thread) => thread.clone(),
                 None => sole(endpoint.threads().map_err(refusal)?)?,
             };
-            return Ok(Conversation { endpoint, thread });
+            return Ok(Conversation { endpoint, thread, crew: None });
         }
         let crews = crews(Some(&self.target))?;
         let [crew] = &crews[..] else {
@@ -321,7 +339,7 @@ impl Target {
         };
         let thread = self.thread.clone().or_else(|| crew.thread.clone());
         let thread = thread.ok_or_else(|| format!("{}'s conversation is still starting", crew.address()))?;
-        Ok(Conversation { endpoint: open(crew.route()?)?, thread })
+        Ok(Conversation { endpoint: open(crew.route()?)?, thread, crew: Some(crew.clone()) })
     }
 
     fn tail(&self, items: u32) -> Result<(Conversation, Tail), String> {
@@ -481,23 +499,60 @@ fn list_crew(crew: &Crew, all: bool) -> Vec<Listed> {
     }
 }
 
-fn list(args: &List) -> Done {
-    let found = match args.target.as_deref().and_then(socket) {
+/// The conversations `list` shows, subagents' only with `all`.
+fn found(target: Option<&str>, all: bool) -> Result<Vec<Listed>, String> {
+    match target.and_then(socket) {
         Some(socket) => {
             let endpoint = open(Route::Local(socket))?;
             let threads = endpoint.threads().map_err(refusal)?;
             let mains = threads.iter().filter(|thread| thread.parent.is_none()).cloned();
-            mains.flat_map(|main| listed(&endpoint, None, &threads, main, args.all)).collect::<Vec<_>>()
+            Ok(mains.flat_map(|main| listed(&endpoint, None, &threads, main, all)).collect())
         }
         None => {
-            let crews = crews(args.target.as_deref())?;
+            let crews = crews(target)?;
             // At once, so one that doesn't answer holds up no other.
-            scope(|scope| {
-                let asked: Vec<_> = crews.iter().map(|crew| scope.spawn(|| list_crew(crew, args.all))).collect();
+            Ok(scope(|scope| {
+                let asked: Vec<_> = crews.iter().map(|crew| scope.spawn(move || list_crew(crew, all))).collect();
                 asked.into_iter().flat_map(|crew| crew.join().expect("listing a crew doesn't panic")).collect()
-            })
+            }))
+        }
+    }
+}
+
+fn open_screen(args: Open) -> Done {
+    let titled = |crew: &Crew| {
+        let convoy = if crew.name.is_empty() { &crew.convoy } else { &crew.name };
+        [convoy, &crew.role].into_iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+    };
+    let source = match args.target {
+        Some(target) => {
+            let Conversation { endpoint, thread, crew } = Target { target, thread: args.thread, json: false }.conversation()?;
+            Source::Conversation(Opened { endpoint, thread, name: crew.as_ref().map(titled).unwrap_or_default() })
+        }
+        None => {
+            let found = found(None, false)?;
+            let choice = |listed: &Listed| {
+                let text = listed.text();
+                let (name, detail) = text.split_once('\n').unwrap_or((&text, ""));
+                Choice { name: name.to_owned(), detail: detail.split_whitespace().collect::<Vec<_>>().join(" ") }
+            };
+            let choices = found.iter().map(choice).collect();
+            let opening = move |at: usize| {
+                let Listed { crew: Some(crew), thread, .. } = &found[at] else { return Err("it has no crew".to_owned()) };
+                if thread.thread_id.is_empty() {
+                    return Err(format!("{}'s conversation is still starting", crew.address()));
+                }
+                Ok(Opened { endpoint: open(crew.route()?)?, thread: thread.thread_id.clone(), name: titled(crew) })
+            };
+            Source::Pick(choices, Box::new(opening))
         }
     };
+    run_screen(source)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn list(args: &List) -> Done {
+    let found = found(args.target.as_deref(), args.all)?;
     if args.json {
         say(&found.iter().map(|listed| listed.json().to_string() + "\n").collect::<String>())?;
     } else if found.is_empty() {
