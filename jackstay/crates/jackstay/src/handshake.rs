@@ -708,10 +708,14 @@ impl<S: BorrowMut<Stream>> Handshake<S> {
         self.send_objects(vec![peer.into()])
     }
     fn receive_channel(&mut self) -> Result<Stream, Error> {
-        let stream = Stream::from(self.receive_objects(1)?.remove(0));
+        let stream = Stream::from(self.take_objects(1)?.remove(0));
+        // Checked before the acknowledgement: until that arrives the host holds
+        // its end open, and from then on it may close it, which macOS reports
+        // as not connected (getpeername's EINVAL).
         if stream.peer_addr().is_err() {
             return Err(Error::Protocol("channel descriptor is not a connected Unix socket"));
         }
+        self.acknowledge_objects()?;
         Ok(stream)
     }
     fn send_objects(&mut self, objects: Vec<OwnedFd>) -> Result<(), Error> {
@@ -730,6 +734,12 @@ impl<S: BorrowMut<Stream>> Handshake<S> {
         Ok(())
     }
     fn receive_objects(&mut self, count: usize) -> Result<Vec<OwnedFd>, Error> {
+        let fds = self.take_objects(count)?;
+        self.acknowledge_objects()?;
+        Ok(fds)
+    }
+    /// Receives objects whose sender still waits for [`Self::acknowledge_objects`].
+    fn take_objects(&mut self, count: usize) -> Result<Vec<OwnedFd>, Error> {
         self.exchange.readable()?;
         let fds = crate::fdpass::recv_fds(self.exchange.stream(), count)?;
         for fd in &fds {
@@ -741,8 +751,10 @@ impl<S: BorrowMut<Stream>> Handshake<S> {
         if fds.len() != count {
             return Err(Error::Protocol("missing descriptors"));
         }
-        self.exchange.write_all(&[1])?;
         Ok(fds)
+    }
+    fn acknowledge_objects(&mut self) -> Result<(), Error> {
+        Ok(self.exchange.write_all(&[1])?)
     }
 }
 
@@ -779,5 +791,45 @@ impl<S: BorrowMut<Stream>> Handshake<S> {
             return Err(Error::Protocol("missing handles"));
         }
         Ok(handles)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{io::Read, os::unix::net::UnixDatagram, thread};
+
+    use super::*;
+
+    // The acknowledgement lets the host close its end, so a check made after it
+    // can refuse a channel that was good when it came (jackstay#161).
+    #[test]
+    fn a_channel_is_checked_before_it_is_acknowledged() {
+        let (mut host, consumer) = Stream::pair().unwrap();
+        let unconnected = UnixDatagram::unbound().unwrap();
+        crate::fdpass::send_fd(&host, unconnected.as_raw_fd()).unwrap();
+        let refused = Handshake::new(consumer, TIMEOUT).unwrap().receive_channel();
+        assert!(matches!(
+            refused,
+            Err(Error::Protocol("channel descriptor is not a connected Unix socket"))
+        ));
+        let mut answer = Vec::new();
+        host.read_to_end(&mut answer).unwrap();
+        assert!(answer.is_empty(), "a refused channel was acknowledged");
+    }
+
+    #[test]
+    fn a_host_may_close_its_end_once_the_channel_is_acknowledged() {
+        let (host, consumer) = Stream::pair().unwrap();
+        let worker = thread::spawn(move || {
+            let (end, peer) = channel_pair().unwrap();
+            Handshake::new(host, TIMEOUT).unwrap().send_channel(peer).unwrap();
+            drop(end);
+        });
+        let mut channel = Handshake::new(consumer, TIMEOUT).unwrap().receive_channel().unwrap();
+        worker.join().unwrap();
+        assert_eq!(channel.read(&mut [0]).unwrap(), 0);
+        // Why the order matters: this is the answer a late check would get.
+        #[cfg(target_vendor = "apple")]
+        assert_eq!(channel.peer_addr().unwrap_err().raw_os_error(), Some(libc::EINVAL));
     }
 }
