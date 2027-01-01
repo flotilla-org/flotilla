@@ -809,6 +809,24 @@ A preview of a start gives drydockd's reason for each. The answer holds nothing,
 still be refused when it is provisioned. `max_vessels` does not enter this choice for a drydock
 kind, though its host still counts the vessels' leases against it.
 
+The image ranks first: one the kind's provider instance holds, then one to pull, then one to build. A
+drydock instance publishes no list of its images, so whether it holds one is not known, which ranks
+as one to build. `convoy explain` gives each kind passed over with its image and the chosen kind's.
+
+A host clones with its own sign-in. A drydock vessel, unless its provider stores on the host, clones
+inside itself with only what its crew is granted, so admission refuses its kind when the crew could not
+clone one of its repositories there:
+
+- The repository's server asks a reader with no credential to sign in, and no credential the crew would
+  be granted signs in to that server. The refusal names the repository. The project's home asks the
+  server, with none of its own credentials, as it observes the repository and as a start needs to know;
+  a preview only uses the last answer. A repository served without a sign-in is no obstacle.
+- The last such clone with the same grants, in a vessel on the same host, was refused. That stands for a
+  day, and a start with other grants is not held to it.
+
+When the server gave no answer and no granted credential signs in there, the kind is still offered, and
+the preview and the start say that it is not known.
+
 A metered drydock kind may set `idle_suspend_grace_seconds`. A crew of the kind
 that is between turns, waiting for a delivery with no message on its way, and
 whose vessel has run nothing beyond flotilla's own vessel daemons for that long,
