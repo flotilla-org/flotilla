@@ -221,6 +221,14 @@ uishell_open_afresh(void)
   scratch_end(scratch);
 }
 
+// Between frames, when what is waited for is due (rd_state->idle_poll).
+internal void
+uishell_idle_poll(void)
+{
+  uishell_sidebar_poll_live();
+  uishell_cleat_screen_settle();
+}
+
 // The one way into a frame: begins one, takes its events, and builds it when
 // it is due. Answers when to call next; it never waits itself.
 internal WM_Wait
@@ -411,7 +419,7 @@ entry_point(CmdLine *cmd_line)
       r_init(cmd_line);
       fnt_init();
       rd_init(cmd_line);
-      rd_state->idle_poll = uishell_sidebar_poll_live;
+      rd_state->idle_poll = uishell_idle_poll;
       uishell_overview_benchmark_init(cmd_line);
 #if WH_INGRESS_REPLAY
       wh_trial_init(cmd_line);

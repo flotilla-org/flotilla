@@ -32,13 +32,20 @@ impl LaunchId {
     }
 }
 
-/// Who a launch is held for, hashed.
+/// Who a launch is held for, hashed: a convoy and its home, or a convoy whose home is not known.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub(super) struct HolderId(u64);
 
 impl HolderId {
     pub(super) fn of(holder: &CheckoutHolder) -> Self {
         Self(hashed(holder))
+    }
+
+    /// What a launch that may be held for `holder` is held under: its own id, and, as its convoy's home
+    /// may not be known of the launch, its name's alone.
+    pub(super) fn any_of(holder: &CheckoutHolder) -> BTreeSet<Self> {
+        let CheckoutHolder::Convoy { name, .. } = holder;
+        BTreeSet::from([Self::of(holder), Self::of(&CheckoutHolder::named(name.as_str()))])
     }
 }
 
@@ -172,10 +179,11 @@ impl HeldLaunches {
         if let Some(error) = &self.unread {
             return Err(error.clone());
         }
-        let holder = HolderId::of(holder);
-        let every = |checkout, number| (holder, LaunchId { checkout, number });
+        let every = |holder, checkout, number| (holder, LaunchId { checkout, number });
+        let holders = HolderId::any_of(holder);
+        let held = holders.iter().flat_map(|holder| self.by_holder.range(every(*holder, 0, 0)..=every(*holder, u64::MAX, u64::MAX)));
         let mut latest = BTreeMap::<&str, (u64, &HeldLaunch)>::new();
-        for (_, id) in self.by_holder.range(every(0, 0)..=every(u64::MAX, u64::MAX)) {
+        for (_, id) in held {
             let Some(launch) = self.launches.get(id) else { continue };
             // One checkout name at two homes with as many launches reads at the first of them.
             let newer = |(number, held): &(u64, &HeldLaunch)| id.number > *number || (id.number == *number && launch.home < held.home);
@@ -338,7 +346,7 @@ mod tests {
     // latest launches of the records themselves, whether they were taken in one at a time or whole.
     #[test]
     fn what_is_held_answers_as_the_records_do() {
-        let holders = ["convoy-a", "convoy-b"].map(|name| CheckoutHolder::Convoy(name.into()));
+        let holders = ["convoy-a", "convoy-b"].map(|name| CheckoutHolder::convoy(name, "home-0"));
         let readings = [
             LifecycleReading::InProgress,
             LifecycleReading::Ready { identity: "/work".into() },
@@ -427,7 +435,7 @@ mod tests {
                 host_ref: "a-host".into(),
                 is_main: false,
             }),
-            holder: Some(CheckoutHolder::Convoy(format!("convoy-{:032x}", n / 3))),
+            holder: Some(CheckoutHolder::convoy(format!("convoy-{:032x}", n / 3), "home")),
             requested_at: chrono::DateTime::from_timestamp(1_780_000_000, 0).expect("timestamp"),
             reading: LifecycleReading::Ready { identity: format!("/home/crew/checkouts/convoy-{n:032x}") },
             degraded: None,

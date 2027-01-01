@@ -9,14 +9,16 @@
 //! environment labels do not identify a config directory or daemon owner.
 //! A provider whose inventory is shared with other clients (a drydockd's, which also makes a
 //! person's own sandboxes) proves no more by a label, nor by its caller, which every process of the
-//! account shares. There only a backing whose environment this home recorded, ended or since
-//! archived, is reclaimed: the record is written before the backing is made.
+//! account shares. There only a backing made for an environment this home recorded, ended or since
+//! archived, is reclaimed: the record is written before the backing is made. Another home on the same
+//! inventory may have an environment of the same name, unless the name carries its home: one that does
+//! not is reclaimed only where this home's record realised that very backing, and is otherwise left.
 //! An ended environment's backing that was replaced, and holds nothing more its crew needs, is
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
 //! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
 //! started it for what it holds. It is looked at again after another grace, and reclaimed at the first
-//! such look that finds it stopped. One whose crew went on in no other vessel may hold work nobody could
-//! look at, and is kept. Once its record is archived nothing says how it ended, and it is
+//! such look that finds it stopped. One that held a checkout of its crew's own may hold work nobody could
+//! look at, and is kept until a look finds none, whether or not that crew went on in another. Once its record is archived nothing says how it ended, and it is
 //! reclaimed as any other.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
@@ -40,10 +42,12 @@ pub const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 pub enum Leftover {
     /// Nothing its records tell of: it goes after its grace.
     Grace,
-    /// Nothing at all: it was replaced and holds nothing its crew still needs, or a look found nothing in
-    /// it. It goes at once.
+    /// Nothing at all: it was replaced and holds nothing its crew still needs. It goes at once.
     Nothing,
-    /// Work nobody could look at, of a crew that went on in no other vessel: it is kept.
+    /// Nothing that a look found, and nobody works in it while it is stopped: it goes at once, unless it
+    /// runs again.
+    Emptied,
+    /// Work that exists nowhere else, or that nobody could look at: it is kept.
     Unseen,
 }
 
@@ -62,10 +66,10 @@ pub struct EnvironmentOrphanSweep {
     readiness: StoreReadiness,
     absent_since: BTreeMap<EnvironmentBacking, Instant>,
     pending_cleanup: BTreeSet<EnvironmentBacking>,
-    /// Whether this home archived the environment of each backing in a shared inventory it holds no
-    /// record for. The answer cannot change while there is none, and finding it reads every
-    /// tombstone in the home's log.
-    archived: BTreeMap<EnvironmentBacking, bool>,
+    /// Whether each backing in a shared inventory was made here: kept once it was, and while this home
+    /// holds no record of its environment, as the answer cannot change then, and finding it reads
+    /// every tombstone in the home's log.
+    made: BTreeMap<EnvironmentBacking, bool>,
 }
 
 /// Whether the lost vessel behind `backing` runs again. One whose record says it was released, or that
@@ -114,20 +118,19 @@ impl EnvironmentOrphanSweep {
         environments: &dyn EnvironmentRecords,
         backings: BTreeSet<EnvironmentBacking>,
     ) -> Result<BTreeSet<EnvironmentBacking>, String> {
-        self.archived.retain(|backing, _| backings.contains(backing));
+        self.made.retain(|backing, _| backings.contains(backing));
         let mut ours = BTreeSet::new();
         for backing in backings {
             let environment = backing.environment_id.as_str();
-            let made_here = if environments.get(environment, None)?.is_some() {
-                self.archived.remove(&backing);
-                true
-            } else if let Some(archived) = self.archived.get(&backing) {
-                *archived
-            } else {
-                let archived = environments.archived(environment)?;
-                self.archived.insert(backing.clone(), archived);
-                archived
+            let made_here = match self.made.get(&backing) {
+                Some(true) => true,
+                Some(false) if environments.get(environment, None)?.is_none() => false,
+                _ => environments.made(environment, &backing.backing_id)?,
             };
+            let judged = self.made.insert(backing.clone(), made_here);
+            if judged.is_none() && !made_here && environments.ended(environment)? {
+                tracing::warn!(%environment, backing = %backing.backing_id, "a vessel has an ended environment's name, and no record says it was made here; it is left");
+            }
             if made_here {
                 ours.insert(backing);
             }
@@ -238,7 +241,7 @@ impl EnvironmentOrphanSweep {
                     continue;
                 }
             };
-            if leftover != Leftover::Nothing && now.duration_since(since) < ORPHAN_GRACE {
+            if matches!(leftover, Leftover::Grace | Leftover::Unseen) && now.duration_since(since) < ORPHAN_GRACE {
                 continue;
             }
             if leftover == Leftover::Unseen {
@@ -247,7 +250,7 @@ impl EnvironmentOrphanSweep {
                 self.absent_since.insert(backing, now);
                 continue;
             }
-            if leftover == Leftover::Grace {
+            if matches!(leftover, Leftover::Grace | Leftover::Emptied) {
                 match runs_again(environments, provider, &backing).await {
                     Ok(false) => {}
                     Ok(true) => {
@@ -361,8 +364,8 @@ mod tests {
             Ok(held.filter(|held| *held != Held::Archived).map(|_| Self::record(name)))
         }
 
-        fn archived(&self, name: &str) -> Result<bool, String> {
-            Ok(self.0.lock().expect("authority").get(name) == Some(&Held::Archived))
+        fn made(&self, name: &str, _: &str) -> Result<bool, String> {
+            Ok(self.0.lock().expect("authority").contains_key(name))
         }
 
         fn find(&self, _: &str) -> Result<Option<EnvironmentRecord>, String> {

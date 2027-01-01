@@ -126,7 +126,7 @@ fn allocated<T>(what: &str, each: usize, make: impl FnOnce() -> T) {
 fn sources(read: &impl EngineRead, asked: &[(String, &str)]) {
     let n = asked.len();
     let convoys: Vec<_> = asked.iter().map(|(name, home)| read.get::<ConvoySpec>(name, home).expect("reads").expect("held")).collect();
-    let answers: Vec<_> = convoys.iter().map(|convoy| holds(read, convoy).expect("holds")).collect();
+    let answers: Vec<_> = convoys.iter().map(|convoy| holds(read, convoy, &std::collections::BTreeSet::new()).expect("holds")).collect();
     let project =
         |convoy: &Record<ConvoySpec, _>| -> Address { convoy.get(ConvoySpec::PROJECT).expect("reads").as_str().parse().expect("address") };
     let projects: Vec<Address> = convoys.iter().map(project).collect();
@@ -245,8 +245,9 @@ async fn costs() {
         measure("list the convoys", 1, || unretired(read));
         measure("is a convoy over", n, || asked.iter().filter(|(name, home)| over(read, name, home).is_ok()).count());
         measure("what holds a convoy", n, || {
-            let held =
-                asked.iter().map(|(name, home)| holds(read, &read.get::<ConvoySpec>(name, home).expect("reads").expect("held")).is_ok());
+            let held = asked.iter().map(|(name, home)| {
+                holds(read, &read.get::<ConvoySpec>(name, home).expect("reads").expect("held"), &std::collections::BTreeSet::new()).is_ok()
+            });
             held.count()
         });
         sources(read, &asked);

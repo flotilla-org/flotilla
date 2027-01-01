@@ -1369,11 +1369,13 @@ async fn env_vars_reads_configured_container_environment() {
 }
 
 #[tokio::test]
-async fn destroy_calls_docker_rm() {
+async fn a_container_is_stopped_started_and_destroyed_through_docker() {
     use flotilla_protocol::ImageId;
     let runner = Arc::new(QueuedRunner::new([
         Ok("container-id".into()), // docker run
         Ok("sha256:test-image".into()),
+        Ok("".into()), // docker stop
+        Ok("".into()), // docker start
         Ok("".into()), // docker rm -f
     ]));
     let provider = bounded(runner.clone());
@@ -1392,10 +1394,15 @@ async fn destroy_calls_docker_rm() {
     let id = EnvironmentId::new("test-env-destroy");
     let handle = provider.create(id, &image, opts).await.expect("create");
     let backing_id = handle.backing_id().to_string();
+    assert_eq!(handle.removal_command().as_deref(), Some("docker rm -f flotilla-env-test-env-destroy"));
+    handle.stop().await.expect("stop");
+    handle.start().await.expect("start");
     handle.destroy().await.expect("destroy");
 
     let calls = runner.calls();
-    let (cmd, args, _) = &calls[2];
+    assert_eq!(calls[2].1, ["stop", "container-id"]);
+    assert_eq!(calls[3].1, ["start", "container-id"]);
+    let (cmd, args, _) = &calls[4];
     assert_eq!(cmd, "docker");
     assert_eq!(args[0], "rm");
     assert!(args.contains(&"-f".to_string()), "should pass -f flag");

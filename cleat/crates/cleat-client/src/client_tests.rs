@@ -770,6 +770,33 @@ fn controlling(channel: u32, size_vote: SizeVote, limited: bool) -> DaemonMessag
 }
 
 #[test]
+fn a_view_says_whether_it_has_taken_control() {
+    let mut client = connected(true);
+    let channel = attach(&mut client, ChannelRole::Controller);
+    assert!(!client.is_exclusive(channel, DEFAULT_VIEW));
+    for (held, controls, expected) in
+        [(true, ChannelRole::Controller, true), (true, ChannelRole::Watcher, false), (false, ChannelRole::Controller, false)]
+    {
+        let DaemonMessage::Role { view, state, .. } = role(channel, DEFAULT_VIEW, controls) else { unreachable!("a role") };
+        let exclusive = held.then(AttachmentIdentity::default);
+        client.received(DaemonMessage::Role { channel, view, state: RoleState { exclusive, ..state } });
+        assert_eq!(client.is_exclusive(channel, DEFAULT_VIEW), expected, "{held} {controls:?}");
+    }
+}
+
+#[test]
+fn the_protocol_is_of_the_process_that_has_the_session() {
+    let mut client = connected(true);
+    let channel = attach(&mut client, ChannelRole::Controller);
+    assert_eq!(client.session_protocol(channel), Some(cleat_protocol::packet::PROTOCOL_VERSION));
+    let newer = DirectoryEntry { protocol: cleat_protocol::compact::VERSION, ..entry("alpha") };
+    client.received(DaemonMessage::DirectoryChanged(DirectoryDelta { daemon: None, upserted: vec![newer], removed_session_ids: vec![] }));
+    assert_eq!(client.session_protocol(channel), Some(cleat_protocol::compact::VERSION));
+    client.disconnected(NOW);
+    assert_eq!(client.session_protocol(channel), None);
+}
+
+#[test]
 fn a_view_types_without_a_vote_until_it_asks_for_one_on_every_connection() {
     let mut client = connected(true);
     let channel = client.attach_with("alpha".into(), AttachmentIdentity::default(), Some((geometry(40, 90), Rights::Type))).unwrap();
