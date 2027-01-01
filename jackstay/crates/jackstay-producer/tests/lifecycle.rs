@@ -919,8 +919,9 @@ fn cpu_frames_ring_the_doorbell_and_a_replaced_video_is_announced() {
         .start()
         .unwrap();
     let mut c = connect(local::connect(&ep).unwrap().into_stream(), false).unwrap();
-    assert_eq!(c.video_form, Some(Form::Cpu));
-    let video_bit = 1 << c.admissions.iter().position(|a| a.id == VIDEO).unwrap();
+    let video = c.admissions.iter().position(|a| a.id == VIDEO).unwrap();
+    assert_eq!(c.admissions[video].form, Some(Form::Cpu));
+    let video_bit = 1 << video;
     let doorbell = c.doorbell.take().expect("video admitted with a doorbell");
     let mut setup = unsafe { CpuSetupClient::from_stream(c.media) };
     let consumer = setup.attach(1).unwrap();
