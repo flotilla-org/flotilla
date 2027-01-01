@@ -699,18 +699,23 @@ pub unsafe extern "C" fn wheelhouse_follow_finished(
 }
 
 /// Complete a READ_OUTCOME effect's request with the state read and why it is
-/// in it, each empty where there was none. Unknown or repeated request IDs are ignored.
+/// in it, each empty where there was none; or, not `answered`, say that the
+/// fleet couldn't be asked. Unknown or repeated request IDs are ignored.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_complete_outcome(
     h: *mut WheelhouseCore,
     request_id: u64,
+    answered: u32,
     state: Text,
     why: Text,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
         let said = |text: &'static str| Some(text).filter(|text| !text.is_empty());
-        h.sidebar.complete_outcome(request_id, said(state.borrow()?), said(why.borrow()?));
+        match answered {
+            0 => h.sidebar.outcome_unasked(request_id),
+            _ => h.sidebar.complete_outcome(request_id, said(state.borrow()?), said(why.borrow()?)),
+        }
         Ok(())
     })
     .is_some() as u32

@@ -4224,7 +4224,9 @@ typedef struct {
   // As given to wheelhouse_tables_provider_read_state.
   uint64_t window;
   uint64_t request;
-  // Empty where the fleet has no row of the entity, or can't be asked.
+  // Whether the fleet answered: if not, it couldn't be asked.
+  uint32_t answered;
+  // Empty where the fleet has no row of the entity.
   WheelhouseText state;
   // What its row says of that, such as why it failed; empty for nothing.
   WheelhouseText why;
@@ -4682,9 +4684,11 @@ uint32_t wheelhouse_follow_finished(WheelhouseCore *h,
                                     char **error_out);
 
 // Complete a READ_OUTCOME effect's request with the state read and why it is
-// in it, each empty where there was none. Unknown or repeated request IDs are ignored.
+// in it, each empty where there was none; or, not `answered`, say that the
+// fleet couldn't be asked. Unknown or repeated request IDs are ignored.
 uint32_t wheelhouse_complete_outcome(WheelhouseCore *h,
                                      uint64_t request_id,
+                                     uint32_t answered,
                                      WheelhouseText state,
                                      WheelhouseText why,
                                      char **error_out);
@@ -7640,12 +7644,14 @@ uint32_t wheelhouse_tables_provider_read_state(WheelhouseTablesProvider *provide
                                                uint64_t window,
                                                uint64_t request);
 
-// The next state read, borrowed until the next call: 0 for none. Asked with
-// none read, it allocates nothing.
+// The next state read, borrowed until the next call: 0 for none. With
+// `closing`, as the provider is about to stop, those still out come
+// unanswered. Asked with none read, it allocates nothing.
 //
 // # Safety
 // `provider` is NULL or a live handle; `out` is NULL or writable.
 uint32_t wheelhouse_tables_provider_state(WheelhouseTablesProvider *provider,
+                                          uint32_t closing,
                                           WheelhouseStateRead *out);
 
 // # Safety

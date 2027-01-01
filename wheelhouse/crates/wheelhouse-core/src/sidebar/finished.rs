@@ -21,9 +21,10 @@ pub(super) struct Finished {
     /// What was followed last: the sidebar's revision and its records'.
     pub(super) followed: Option<(u64, u64)>,
     closes_at: Option<u64>,
-    /// The crews whose fleet was asked how they ended, since it was last
-    /// connected.
+    /// The crews whose fleet was asked how they ended.
     asked: BTreeSet<EntityRef>,
+    /// Those of them it couldn't be asked about: it is again once it is back.
+    unasked: BTreeSet<EntityRef>,
     /// The starts to ask about, as their provider lists them nowhere.
     pub(super) unnamed: BTreeSet<EntityRef>,
 }
@@ -97,30 +98,53 @@ impl Sidebar {
     }
 
     /// Answer a [`HostEffect::ReadOutcome`]: the state the fleet keeps the
-    /// crew in and why, or none where it has no row of it or couldn't be
-    /// asked.
+    /// crew in and why, or none where it has no row of it. One that couldn't
+    /// be asked is [`outcome_unasked`](Self::outcome_unasked).
     pub fn complete_outcome(&mut self, request_id: u64, state: Option<&str>, why: Option<&str>) {
-        if !matches!(self.pending.get(&request_id), Some(Pending::Outcome(_))) {
-            return;
-        }
-        let Some(Pending::Outcome(crew)) = self.pending.remove(&request_id) else { return };
-        // Its workspace may have waited for this to close.
-        self.finished.followed = None;
+        let Some(crew) = self.take_outcome(request_id) else { return };
         // A start it says is under way is waited for again; one it says
         // nothing of has ended.
         let going = state.is_some_and(|state| Outcome::of(state).is_none());
+        if !going {
+            self.finished.asked.insert(crew.clone());
+        }
         let awaited = self.state.awaits(&crew);
         if going && self.state.is_started(&crew) {
             self.state.await_start(&crew, true);
         } else if awaited {
             self.state.await_start(&crew, false);
         }
-        let noted = state.is_some_and(|state| self.state.note_ended_state(&crew, state, why));
+        let noted = state.is_some_and(|state| self.state.note_ended_state(&crew, state, why)) || self.state.note_unsaid(&crew);
         if noted || awaited != self.state.awaits(&crew) {
             self.invalidate();
             self.refresh_workspace_records();
             self.follow_started();
         }
+    }
+
+    /// The fleet couldn't be asked for a [`HostEffect::ReadOutcome`], which
+    /// says nothing of the crew: it is asked again once it is back.
+    pub fn outcome_unasked(&mut self, request_id: u64) {
+        let Some(crew) = self.take_outcome(request_id) else { return };
+        self.finished.unasked.insert(crew);
+    }
+
+    fn take_outcome(&mut self, request_id: u64) -> Option<EntityRef> {
+        if !matches!(self.pending.get(&request_id), Some(Pending::Outcome(_))) {
+            return None;
+        }
+        let Some(Pending::Outcome(crew)) = self.pending.remove(&request_id) else { return None };
+        // Its workspace may have waited for this to close.
+        self.finished.followed = None;
+        Some(crew)
+    }
+
+    /// The fleet of `provider` is back: what it couldn't be asked, it can.
+    pub(super) fn ask_again(&mut self, provider: &str) {
+        let Finished { asked, unasked, .. } = &mut self.finished;
+        asked.retain(|crew| crew.provider != provider || !unasked.contains(crew));
+        unasked.retain(|crew| crew.provider != provider);
+        self.finished.followed = None;
     }
 
     /// Follow which crew is shown, for the place of one that finishes

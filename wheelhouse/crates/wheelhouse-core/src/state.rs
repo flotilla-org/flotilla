@@ -1034,6 +1034,7 @@ struct CatalogEntity {
 pub(crate) struct CrewStanding {
     /// A provider names it now.
     pub named: bool,
+    /// None too for one taken as ended whose provider has yet to answer how.
     pub outcome: Option<Outcome>,
     pub why: Option<String>,
     pub readiness: Option<String>,
@@ -1454,6 +1455,8 @@ pub struct ControllerState {
     finished_in_place: Option<EntityRef>,
     /// The convoys started here that no provider has named yet.
     awaited: BTreeSet<EntityRef>,
+    /// The ended crews whose provider, asked how they ended, didn't say.
+    unsaid: BTreeSet<EntityRef>,
     /// The convoys started in the workspaces they are shown in, until they
     /// run: one that fails keeps its place.
     started: BTreeSet<EntityRef>,
@@ -1498,6 +1501,7 @@ impl Default for ControllerState {
             shown_live: None,
             finished_in_place: None,
             awaited: Default::default(),
+            unsaid: Default::default(),
             started: Default::default(),
             ended_subjects: Default::default(),
             pane_statuses: Default::default(),
@@ -4205,6 +4209,7 @@ impl ControllerState {
         let mut changed = false;
         self.retained_subjects.retain(|entity, _| subjects.contains(entity));
         self.ended_subjects.retain(|entity| subjects.contains(entity));
+        self.unsaid.retain(|entity| subjects.contains(entity));
         for subject in subjects {
             if !self.retained_subjects.contains_key(&subject) {
                 let target = EntityId::Entity(subject.clone());
@@ -4256,7 +4261,10 @@ impl ControllerState {
                 self.awaited.remove(subject);
             }
             match lifecycle {
-                SubjectLifecycle::Live => changed |= self.ended_subjects.remove(subject),
+                SubjectLifecycle::Live => {
+                    changed |= self.ended_subjects.remove(subject);
+                    self.unsaid.remove(subject);
+                }
                 SubjectLifecycle::Ended => changed |= self.ended_subjects.insert(subject.clone()),
                 SubjectLifecycle::Unknown => {}
             }
@@ -5019,8 +5027,12 @@ impl ControllerState {
             return Some(WaitReason::Failed(known(KEY_CONVOY_MESSAGE)));
         }
         if convoy.kind == "convoy" && ended(convoy) {
-            let outcome = known(KEY_SUBJECT_STATE).and_then(|state| Outcome::of(&state));
-            return Some(if outcome.is_none_or(|outcome| outcome == Outcome::Unsaid) { WaitReason::Unsaid } else { WaitReason::Finished });
+            return Some(match known(KEY_SUBJECT_STATE).and_then(|state| Outcome::of(&state)) {
+                Some(Outcome::Unsaid) => WaitReason::Unsaid,
+                Some(_) => WaitReason::Finished,
+                None if self.unsaid.contains(convoy) => WaitReason::Unsaid,
+                None => WaitReason::Unheard,
+            });
         }
         ended(shown).then_some(WaitReason::Ended)
     }
@@ -5214,9 +5226,22 @@ impl ControllerState {
         if wait {
             self.awaited.insert(crew.clone());
             self.ended_subjects.remove(crew);
+            self.unsaid.remove(crew);
         } else if self.awaited.remove(crew) && self.retained_subjects.contains_key(crew) {
             self.ended_subjects.insert(crew.clone());
         }
+    }
+
+    /// `crew`'s provider answered how it ended without saying. Returns
+    /// whether that is news.
+    pub(crate) fn note_unsaid(&mut self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew) && self.unsaid.insert(crew.clone())
+    }
+
+    /// Whether `crew` is taken as ended, and its provider has yet to answer
+    /// how, or that it did.
+    pub(crate) fn unheard(&self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew) && !self.unsaid.contains(crew) && self.crew_standing(crew).outcome.is_none()
     }
 
     pub(crate) fn is_started(&self, crew: &EntityRef) -> bool {
@@ -5259,7 +5284,7 @@ impl ControllerState {
         }
         CrewStanding {
             named: observed(&self.metadata.resolved(&EntityId::Entity(crew.clone()), self.now())),
-            outcome: outcome.or(self.ended_subjects.contains(crew).then_some(Outcome::Unsaid)),
+            outcome: outcome.or((self.ended_subjects.contains(crew) && self.unsaid.contains(crew)).then_some(Outcome::Unsaid)),
             why: said(KEY_CONVOY_MESSAGE),
             readiness: said(KEY_CONVOY_READINESS),
             host: said(KEY_CONVOY_HOST),

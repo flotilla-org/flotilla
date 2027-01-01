@@ -2,6 +2,8 @@
 //! tables and verbs over its main socket, its providers fakes.
 #![cfg(target_os = "linux")]
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,6 +12,9 @@ use binnacle_described_http::Endpoint;
 use flotilla_daemon_testkit::daemon::{MainSocket, TestDaemon};
 use flotilla_daemon_testkit::front_door::invoke_verb;
 use serde_json::{json, Map, Value as Json};
+use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
 use wheelhouse_core::lifecycle::{Home, Outcome};
 use wheelhouse_core::picker::{Choices, ConvoyStart};
 use wheelhouse_core::presentation::PlacementNode;
@@ -31,7 +36,7 @@ const READY: &str = "realise_delay_ms = 20000";
 /// Wheelhouse as its host runs it, reading a daemon.
 struct Desk {
     daemon: TestDaemon,
-    socket: std::path::PathBuf,
+    socket: PathBuf,
     provider: ServedProvider,
     woken: Arc<Mutex<Receiver<()>>>,
     sidebar: Sidebar,
@@ -89,7 +94,10 @@ impl Desk {
         self.sidebar.set_provider_stale(PROVIDER, !self.provider.connected());
         for read in self.provider.states() {
             self.read.push(read.state.clone());
-            self.sidebar.complete_outcome(read.ticket.request, read.state.as_deref(), read.message.as_deref());
+            match read.answered {
+                true => self.sidebar.complete_outcome(read.ticket.request, read.state.as_deref(), read.message.as_deref()),
+                false => self.sidebar.outcome_unasked(read.ticket.request),
+            }
         }
         let effects = self.sidebar.follow_finished(self.now);
         self.apply(effects);
@@ -190,8 +198,62 @@ impl Desk {
     }
 }
 
+/// What comes of the first read by address through a [`Gate`].
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    /// Its connection drops before it is answered.
+    Dropped,
+    /// What stands between says that flotilla isn't there.
+    Refused,
+}
+
+/// A socket before the daemon's. The first read by address takes it down,
+/// and every connection with it, until it is mended.
+struct Gate {
+    path: PathBuf,
+    down: Arc<AtomicBool>,
+}
+
+impl Gate {
+    fn before(socket: &Path, fault: Fault) -> Gate {
+        let path = socket.with_file_name("gate.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let down = Arc::new(AtomicBool::new(false));
+        let (gate, socket) = (Gate { path, down: down.clone() }, socket.to_owned());
+        tokio::spawn(async move {
+            let cut = Arc::new(Notify::new());
+            let mut failed = false;
+            loop {
+                let (mut from, _) = listener.accept().await.unwrap();
+                let mut head = vec![0; 16 << 10];
+                let read = from.read(&mut head).await.unwrap_or(0);
+                if !failed && String::from_utf8_lossy(&head[..read]).contains("where=address") {
+                    failed = true;
+                    down.store(true, SeqCst);
+                    cut.notify_waiters();
+                }
+                if down.load(SeqCst) {
+                    if fault == Fault::Refused {
+                        let _ = from.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n").await;
+                    }
+                    continue;
+                }
+                let (cut, mut to) = (cut.clone(), UnixStream::connect(&socket).await.unwrap());
+                tokio::spawn(async move {
+                    to.write_all(&head[..read]).await.unwrap();
+                    tokio::select! {
+                        _ = copy_bidirectional(&mut from, &mut to) => {}
+                        _ = cut.notified() => {}
+                    }
+                });
+            }
+        });
+        gate
+    }
+}
+
 /// The provider that reads the daemon at `socket`, and what it is woken by.
-fn reading(socket: &std::path::Path) -> (ServedProvider, Arc<Mutex<Receiver<()>>>) {
+fn reading(socket: &Path) -> (ServedProvider, Arc<Mutex<Receiver<()>>>) {
     let (wake, woken) = channel();
     let wake = Mutex::new(wake);
     let wake = Box::new(move || {
@@ -260,6 +322,31 @@ async fn a_start_that_fails_unwatched_reads_as_failed() {
     let (heading, why) = desk.says(workspace);
     assert_eq!(heading, "This failed");
     assert!(!why.contains("gives no reason"), "{why}");
+}
+
+/// The connection goes while flotilla is asked how a start went. That is no
+/// answer: it isn't over until flotilla, asked again once it is back, says so.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_couldnt_be_asked_about_isnt_over() {
+    for fault in [Fault::Dropped, Fault::Refused] {
+        let mut desk = Desk::new(FAILING).await;
+        let gate = Gate::before(&desk.socket, fault);
+        (desk.provider, desk.woken) = reading(&gate.path);
+        desk.until("the fleet through the gate", |desk| desk.provider.connected()).await;
+        let workspace = desk.plus();
+        desk.start(workspace).await;
+        desk.until("the read that fails", |_| gate.down.load(SeqCst)).await;
+        desk.until("the fleet to go", |desk| !desk.provider.connected()).await;
+        for _ in 0..100 {
+            desk.until("a turn", |_| true).await;
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(3))).await.unwrap();
+            assert_eq!(desk.says(workspace).0, "Starting");
+            assert!(desk.sidebar.dispatch(Action::RetryStart { workspace }).is_err(), "it may yet be running");
+        }
+        gate.down.store(false, SeqCst);
+        desk.until("how it went", |desk| desk.says(workspace).0 == "This failed").await;
+        assert_eq!(rows(&desk.sidebar), [(TITLE.to_owned(), Some(Outcome::Failed))]);
+    }
 }
 
 /// From + to an agent at work, in one workspace.

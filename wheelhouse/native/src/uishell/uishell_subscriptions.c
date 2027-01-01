@@ -139,7 +139,7 @@ uishell_subscription_short_name(UIShell_Subscription *s)
 }
 
 // Hands each verb the fleet has answered back to the window that asked for
-// it; `closing` ends those it hasn't.
+// it, and each state read; `closing` ends those it hasn't.
 internal void
 uishell_subscription_answers(UIShell_Subscription *s, B32 closing)
 {
@@ -156,12 +156,12 @@ uishell_subscription_answers(UIShell_Subscription *s, B32 closing)
     rd_request_frame();
   }
   WheelhouseStateRead read = {0};
-  while(wheelhouse_tables_provider_state(s->tables, &read))
+  while(wheelhouse_tables_provider_state(s->tables, closing, &read))
   {
     UIShell_SidebarState *state = uishell_sidebar_window_state(cfg_node_from_id(read.window));
     if(state == 0 || state->core == 0) { continue; }
     char *error = 0;
-    B32 ok = wheelhouse_complete_outcome(state->core, read.request, read.state, read.why, &error);
+    B32 ok = wheelhouse_complete_outcome(state->core, read.request, read.answered, read.state, read.why, &error);
     uishell_sidebar_result(state, ok, error);
     rd_request_frame();
   }

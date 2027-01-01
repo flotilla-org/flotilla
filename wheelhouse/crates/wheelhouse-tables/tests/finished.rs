@@ -293,6 +293,29 @@ fn a_crew_whose_outcome_cant_be_read_says_only_that_it_ended() {
     assert_eq!((wait.title(), wait.detail().as_deref()), (Some("This crew has ended"), Some("Flotilla didn't say how it ended.")));
 }
 
+/// A crew that ended while its fleet couldn't be asked how: that is not
+/// flotilla's answer, and it is asked again once it is back.
+#[test]
+fn a_crew_whose_fleet_couldnt_be_asked_is_asked_after_again() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.show("beta");
+    host.retire("beta");
+    let detail = |host: &Host| host.fleet.sidebar.slot_wait(host.workspace("beta"), "primary").unwrap().detail();
+    let requests = asked(&host.follow());
+    assert_eq!(detail(&host).as_deref(), Some("It isn't known yet how it ended."));
+    host.fleet.sidebar.outcome_unasked(requests[0].0);
+    assert_eq!(detail(&host).as_deref(), Some("It isn't known yet how it ended."));
+    assert_eq!(asked(&host.follow()), [], "it isn't asked over and over");
+    host.fleet.sidebar.set_provider_stale(PROVIDER, true);
+    host.fleet.sidebar.set_provider_stale(PROVIDER, false);
+    let requests = asked(&host.follow());
+    host.fleet.sidebar.complete_outcome(requests[0].0, None, None);
+    assert_eq!(detail(&host).as_deref(), Some("Flotilla didn't say how it ended."));
+    host.fleet.sidebar.set_provider_stale(PROVIDER, true);
+    host.fleet.sidebar.set_provider_stale(PROVIDER, false);
+    assert_eq!(asked(&host.follow()), [], "it has answered");
+}
+
 #[test]
 fn a_finished_crews_workspace_closes_four_hours_after_it_finished() {
     let mut host = Host::new(&["alpha", "beta"]);

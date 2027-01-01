@@ -220,6 +220,51 @@ fn a_start_flotilla_says_nothing_of_has_ended_but_not_finished() {
     assert_eq!(crew_row(&fleet, "Picker chat").1, Some(Outcome::Unsaid));
 }
 
+/// A healthy start that flotilla couldn't be asked about, as the connection
+/// went, isn't over: a second try would be a second convoy beside it. It is
+/// asked about again once its fleet is back.
+#[test]
+fn a_start_that_couldnt_be_asked_about_is_waited_for() {
+    let mut fleet = crewed();
+    let workspace = picker(&mut fleet);
+    let (_, name) = started(&mut fleet, workspace, titled());
+    fleet.sidebar.convoy_start_accepted(workspace);
+    another(&mut fleet, "provisioning");
+    let asked = reads(&fleet.sidebar.follow_finished(1));
+    fleet.sidebar.set_provider_stale(PROVIDER, true);
+    fleet.sidebar.outcome_unasked(asked[0]);
+    let waits = |fleet: &mut Fleet| {
+        let (heading, detail, over) = shown(fleet, workspace);
+        assert_eq!((heading.as_str(), detail.starts_with("flotilla has taken it"), over), ("Starting", true, false));
+        assert_eq!(crew_row(fleet, "Picker chat"), (Some(workspace), None, None));
+        assert!(fleet.sidebar.dispatch(Action::RetryStart { workspace }).is_err());
+    };
+    waits(&mut fleet);
+    assert_eq!(fleet.sidebar.follow_finished(2), [], "its fleet is away");
+    fleet.sidebar.set_provider_stale(PROVIDER, false);
+    let asked = reads(&fleet.sidebar.follow_finished(3));
+    fleet.sidebar.outcome_unasked(asked[0]);
+    assert_eq!(fleet.sidebar.follow_finished(4), [], "it isn't asked over and over");
+    waits(&mut fleet);
+
+    // Started again meanwhile, Wheelhouse knows no more than that it was taken.
+    let mut later = Fleet::new();
+    for record in fleet.sidebar.record_names() {
+        later.sidebar.import_record(&record, &fleet.sidebar.export_record(&record).unwrap()).unwrap();
+    }
+    later.sidebar.set_provider_stale(PROVIDER, true);
+    observe(&mut later, workspace);
+    later.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+    later.rows("convoys", vec![]);
+    later.read();
+    waits(&mut later);
+    let asked = reads(&later.sidebar.follow_finished(5));
+    later.sidebar.complete_outcome(asked[0], Some("Active"), None);
+    waits(&mut later);
+    later.upsert("convoys", json!([name]), row(&name, "ready"));
+    assert!(shown(&later, workspace).1.contains("is ready"));
+}
+
 /// A start a person ended before its agent was up is finished with.
 #[test]
 fn a_start_a_person_ended_is_over_and_forgotten() {

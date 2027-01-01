@@ -176,8 +176,10 @@ illustrative. They show the shape, not the final grammar.
       still running under a finished one takes its place in the list.
     - Its row ends with how it ended, Landed or Abandoned, in place of the
       ended mark. A retired record is in no listing, so its row is read once
-      by its address. Where that says neither, or can't be read, the row says
-      Ended, and its workspace that flotilla didn't say how.
+      by its address. Where that says neither, the row says Ended, and its
+      workspace that flotilla didn't say how. Where it couldn't be read, its
+      workspace says that isn't known yet, and it is read once more when its
+      fleet is back.
     - Its workspace closes 4 hours after it was last shown, or after the
       crew finished if that is later (`CLOSE_FINISHED_AFTER_MS`,
       `lifecycle.rs`). The time is kept in the workspace's record. It doesn't

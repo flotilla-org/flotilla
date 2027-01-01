@@ -2084,12 +2084,12 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
     if(effect.kind == WHEELHOUSE_EFFECT_OPEN_IN_SPLIT)
     { uishell_sidebar_open_in_split(state, split, &effect); continue; }
     // The subscription's provider reads it (uishell_subscription_answers);
-    // where none can, it is only known to have ended.
+    // where none can, the fleet couldn't be asked.
     if(effect.kind == WHEELHOUSE_EFFECT_READ_OUTCOME)
     {
       UIShell_Subscription *s = uishell_subscription_from_id(uishell_sidebar_string(effect.entity.provider));
       if(!s || !wheelhouse_tables_provider_read_state(s->tables, effect.entity, split->owner_cfg->id, effect.request_id))
-      { wheelhouse_complete_outcome(state->core, effect.request_id, (WheelhouseText){0}, (WheelhouseText){0}, 0); }
+      { wheelhouse_complete_outcome(state->core, effect.request_id, 0, (WheelhouseText){0}, (WheelhouseText){0}, 0); }
       continue;
     }
     if(effect.kind == WHEELHOUSE_EFFECT_SAY)

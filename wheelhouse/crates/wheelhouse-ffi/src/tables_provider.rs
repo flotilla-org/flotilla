@@ -55,7 +55,9 @@ pub struct StateReadView {
     /// As given to wheelhouse_tables_provider_read_state.
     pub window: u64,
     pub request: u64,
-    /// Empty where the fleet has no row of the entity, or can't be asked.
+    /// Whether the fleet answered: if not, it couldn't be asked.
+    pub answered: u32,
+    /// Empty where the fleet has no row of the entity.
     pub state: Text,
     /// What its row says of that, such as why it failed; empty for nothing.
     pub why: Text,
@@ -389,17 +391,25 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_read_state(
     1
 }
 
-/// The next state read, borrowed until the next call: 0 for none. Asked with
-/// none read, it allocates nothing.
+/// The next state read, borrowed until the next call: 0 for none. With
+/// `closing`, as the provider is about to stop, those still out come
+/// unanswered. Asked with none read, it allocates nothing.
 ///
 /// # Safety
 /// `provider` is NULL or a live handle; `out` is NULL or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_tables_provider_state(provider: *mut WheelhouseTablesProvider, out: *mut StateReadView) -> u32 {
+pub unsafe extern "C" fn wheelhouse_tables_provider_state(
+    provider: *mut WheelhouseTablesProvider,
+    closing: u32,
+    out: *mut StateReadView,
+) -> u32 {
     // SAFETY: the caller's contract.
     let (Some(provider), Some(out)) = (unsafe { (provider.as_mut(), out.as_mut()) }) else {
         return 0;
     };
+    if closing != 0 {
+        provider.provider.end_states();
+    }
     if provider.states.len() == 0 {
         provider.states = provider.provider.states().into_iter();
     }
@@ -408,6 +418,7 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_state(provider: *mut Wheelho
     *out = StateReadView {
         window: read.ticket.window,
         request: read.ticket.request,
+        answered: read.answered as u32,
         state: Text::borrowed(read.state.as_deref().unwrap_or_default()),
         why: Text::borrowed(read.message.as_deref().unwrap_or_default()),
     };

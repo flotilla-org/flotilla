@@ -148,12 +148,12 @@ fn a_provider_reads_a_subjects_state_by_its_address() {
     };
     let refused = Came::Refused(Refused { status: 404, why: "no".into() });
     let cases = [
-        (answered(vec![convoy("c1", "wheelhouse", "coder", "Landed")]), Some(("Landed", "coder"))),
-        (answered(vec![]), None),
-        (Came::Read(b"<html>".to_vec()), None),
-        (refused, None),
+        (answered(vec![convoy("c1", "wheelhouse", "coder", "Landed")]), true, Some(("Landed", "coder"))),
+        (answered(vec![]), true, None),
+        (Came::Read(b"<html>".to_vec()), false, None),
+        (refused, false, None),
     ];
-    for (request, (came, said)) in cases.into_iter().enumerate() {
+    for (request, (came, answered, said)) in cases.into_iter().enumerate() {
         let ticket = Ticket { window: 1, request: request as u64 };
         provider.read_state(ticket, &subject);
         let asked = asks(&mut provider);
@@ -170,6 +170,7 @@ fn a_provider_reads_a_subjects_state_by_its_address() {
             provider.states(),
             [StateRead {
                 ticket,
+                answered,
                 state: said.map(|(state, _)| state.into()),
                 message: None,
                 title: said.map(|(_, title)| title.into()),
@@ -177,12 +178,19 @@ fn a_provider_reads_a_subjects_state_by_its_address() {
             }]
         );
     }
+    // One still out as the provider stops has no answer.
+    let ticket = Ticket { window: 1, request: 8 };
+    provider.read_state(ticket, &subject);
+    asks(&mut provider);
+    assert_eq!(provider.states(), []);
+    provider.end_states();
+    assert_eq!(provider.states(), [StateRead { ticket, answered: false, state: None, message: None, title: None, convoy: None }]);
     // No table states a kind it hasn't: nothing is asked.
     let ticket = Ticket { window: 1, request: 9 };
     provider.read_state(ticket, &Subject { kind: "vessel".into(), address: "vessel:v".into() });
     assert_eq!(
         (asks(&mut provider), provider.states()),
-        (vec![], vec![StateRead { ticket, state: None, message: None, title: None, convoy: None }])
+        (vec![], vec![StateRead { ticket, answered: false, state: None, message: None, title: None, convoy: None }])
     );
 }
 

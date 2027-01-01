@@ -208,9 +208,19 @@ impl Sidebar {
     }
 
     /// `provider` listed something new, or is read again: each start of it
-    /// that flotilla took and it still doesn't name is to be asked about. One
-    /// that failed at once is only ever listed by its record's address.
+    /// that flotilla took and it doesn't name is to be asked about. One that
+    /// failed is only listed by its record's address. Until flotilla answers,
+    /// none of them is over.
     pub(super) fn heard_from(&mut self, provider: &str) {
+        let of_provider = |convoy: &&EntityRef| convoy.provider == provider && self.state.unheard(convoy);
+        let started = self.workspaces.values().filter(|entry| entry.record.started.get().is_some());
+        let unheard: Vec<EntityRef> = started.filter_map(|entry| entry.record.subject()).filter(of_provider).cloned().collect();
+        for convoy in &unheard {
+            self.state.await_start(convoy, true);
+        }
+        if !unheard.is_empty() {
+            self.invalidate();
+        }
         for (id, entry) in &self.workspaces {
             let Some(convoy) = entry.record.subject().filter(|_| entry.record.started.get().is_some()) else { continue };
             if convoy.provider == provider && !self.launching.contains_key(id) && self.state.awaits(convoy) {
@@ -251,7 +261,7 @@ fn progress(asking: bool, standing: &CrewStanding) -> String {
     let on = standing.host.as_deref().map(|host| format!(" on {host}")).unwrap_or_default();
     match standing.readiness.as_deref() {
         _ if asking => "Asking flotilla to start it…".into(),
-        _ if !standing.named => "flotilla has taken it, and is finding a machine for it…".into(),
+        _ if !standing.named => "flotilla has taken it. Waiting to hear how it is going…".into(),
         Some("ready") => format!("Its sandbox{on} is ready. Starting its agent…"),
         Some("blocked") => format!("Something is holding up its sandbox{on}. flotilla hasn't given up on it."),
         Some("failed") => format!("Its sandbox{on} couldn't be made ready…"),

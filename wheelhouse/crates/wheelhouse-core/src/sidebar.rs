@@ -760,6 +760,7 @@ impl Sidebar {
         if changed {
             self.maintain(true);
             if !stale {
+                self.ask_again(provider);
                 self.heard_from(provider);
             }
         }

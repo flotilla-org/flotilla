@@ -130,6 +130,9 @@ enum Reading {
     Read,
 }
 
+const UNSAID: &str = "Flotilla didn't say how.";
+const UNHEARD: &str = "It isn't known yet how.";
+
 /// What such a crew left.
 #[derive(Default)]
 struct Left {
@@ -138,8 +141,9 @@ struct Left {
     state: Option<String>,
     /// What flotilla says of that state, such as why it failed.
     why: Option<String>,
-    /// It was asked after, and nothing gives a state.
-    unsaid: bool,
+    /// It was asked after and no state came: whether that was the answer, or
+    /// flotilla couldn't be asked.
+    unsaid: Option<&'static str>,
     crew: Option<Crew>,
 }
 
@@ -231,7 +235,8 @@ impl Conversation {
         if let Some(title) = read.title {
             self.title = title;
         }
-        self.left.unsaid = read.state.is_none();
+        let unsaid = if read.answered { UNSAID } else { UNHEARD };
+        self.left.unsaid = read.state.is_none().then_some(unsaid);
         (self.left.state, self.left.why, self.left.convoy) = (read.state, read.message, read.convoy);
         let convoy = self.left.convoy.clone().filter(|_| self.came_to().is_some());
         self.reading = convoy.map_or(Reading::Read, |convoy| Reading::Next(Unread::Crew(convoy)));
@@ -434,9 +439,9 @@ impl Conversation {
                 Some(why) => format!("{what} has ended. The crew failed: {}.", why.trim_end_matches('.')),
                 None => format!("{what} has ended. The crew failed."),
             },
-            Some(Outcome::Unsaid) => format!("{what} has ended. Flotilla didn't say how."),
-            None if self.left.unsaid => format!("{what} has ended. Flotilla didn't say how."),
-            Some(Outcome::Finished) | None => format!("{what} has finished."),
+            Some(Outcome::Unsaid) => format!("{what} has ended. {UNSAID}"),
+            Some(Outcome::Finished) => format!("{what} has finished."),
+            None => self.left.unsaid.map_or_else(|| format!("{what} has finished."), |unsaid| format!("{what} has ended. {unsaid}")),
         }
     }
 
@@ -756,7 +761,8 @@ mod tests {
         assert_eq!((open.unread(ticket), open.view(None).follows), (None, Follows::Connecting));
         let convoy = state.map(|_| Convoy { home: "h".into(), name: "c".into() });
         let message = state.filter(|state| *state == "Failed").map(|_| "no machine took it".to_owned());
-        let read = StateRead { ticket, state: state.map(str::to_owned), message, title: state.map(|_| "Berths".into()), convoy };
+        let read =
+            StateRead { ticket, answered: true, state: state.map(str::to_owned), message, title: state.map(|_| "Berths".into()), convoy };
         open.outcome(StateRead { ticket: Ticket { window: 0, request: 6 }, ..read.clone() });
         assert_eq!(open.view(None).follows, Follows::Connecting, "another crew's answer counts for nothing");
         open.outcome(read);

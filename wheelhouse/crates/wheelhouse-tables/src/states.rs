@@ -17,6 +17,9 @@ pub(crate) const LAUNCHES: &str = "terminal_session";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateRead {
     pub ticket: Ticket,
+    /// Whether the table answered: a read it refused, or that found no table
+    /// to ask, says nothing of the subject.
+    pub answered: bool,
     /// None where the table has no row of the subject, or says no state.
     pub state: Option<String>,
     /// What the row says of that state, such as why it failed.
@@ -81,7 +84,7 @@ impl States {
     pub(crate) fn start(&mut self, ticket: Ticket, source: Option<(&str, &str)>, address: &str, port: &mut Port) {
         match source {
             Some((table, field)) => self.ask(ticket, What::State, table, &within(field, address), port),
-            None => self.read.push(StateRead { ticket, state: None, message: None, title: None, convoy: None }),
+            None => self.read.push(unanswered(ticket)),
         }
     }
 
@@ -127,13 +130,26 @@ impl States {
                     Some(Convoy { home: home.to_owned(), name: name.to_owned() })
                 });
                 let message = rows.first().and_then(|row| text(row, "status.message")).map(str::to_owned);
-                self.read.push(StateRead { ticket, state: said("state"), message, title: said("caption"), convoy });
+                self.read.push(StateRead {
+                    ticket,
+                    answered: schema.is_some(),
+                    state: said("state"),
+                    message,
+                    title: said("caption"),
+                    convoy,
+                });
             }
             What::Crew(convoy) => {
                 let session = |row: &Row| Some(convoy.session(text(row, "role")?, text(row, "agent_session")?));
                 self.crews.push(CrewRead { ticket, crew: finished(rows.iter().filter_map(session).collect()) });
             }
         }
+    }
+
+    /// Ends each read of a state still out, unanswered.
+    pub(crate) fn end(&mut self) {
+        let of_state = self.reading.extract_if(.., |(.., what)| matches!(what, What::State));
+        self.read.extend(of_state.map(|(_, ticket, _)| unanswered(ticket)));
     }
 
     pub(crate) fn take(&mut self) -> Vec<StateRead> {
@@ -143,6 +159,10 @@ impl States {
     pub(crate) fn take_crews(&mut self) -> Vec<CrewRead> {
         std::mem::take(&mut self.crews)
     }
+}
+
+fn unanswered(ticket: Ticket) -> StateRead {
+    StateRead { ticket, answered: false, state: None, message: None, title: None, convoy: None }
 }
 
 /// The clause that keeps the rows whose `field` is `is`.
