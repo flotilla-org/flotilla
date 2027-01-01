@@ -359,7 +359,8 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
 
 /// Notes what a caller of a verb or a table, which it names, says it speaks.
 async fn heard(State(daemon): State<Option<Arc<InProcessDaemon>>>, request: Request, next: Next) -> Response {
-    let named = ["/verbs", "/tables", surface::PATH].iter().any(|path| request.uri().path().starts_with(path));
+    let path = request.uri().path();
+    let named = path == surface::PATH || matches!(path.split('/').nth(1), Some("verbs" | "tables"));
     if let Some((daemon, caller)) = daemon.filter(|_| named).zip(request.extensions().get::<CallerAuth>()) {
         let stated = request.headers().get(HEADER).and_then(|stated| stated.to_str().ok());
         if let Some((side, interface)) = caller.side(stated.is_some()) {
