@@ -304,8 +304,11 @@ async fn a_wait_that_is_not_an_agents_is_refused() {
     }
     let unread = refusal(&desk.run(&[CLAUDE], &["wait", "--timeout", "0", "--received", "m1"]).await);
     assert!(unread.contains("`m1` is no message address"), "{unread}");
-    let sessions = desk.daemon.rows("agent_session", "").await;
-    assert_eq!(sessions.len(), 1, "the last alone called as its session: {sessions:?}");
+    // Nothing holds that session once the command ends, so it may have retired: its table then has no
+    // row of it, and its log keeps that it was made.
+    let log = desk.daemon.rows("agent_session.log", "").await;
+    let made = log.iter().filter(|entry| text(entry, "cause") == "Create").count();
+    assert_eq!(made, 1, "the last alone called as its session: {log:?}");
 }
 
 // Behaviour: `flotilla wait --for`, run by a person, prints the condition that holds, and one that
