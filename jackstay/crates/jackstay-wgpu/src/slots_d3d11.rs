@@ -26,7 +26,6 @@ use windows::Win32::{
 };
 
 use crate::Result;
-pub use crate::budget::Budget;
 
 /// The slots of one arena (any number of pool generations) opened on one
 /// wgpu Direct3D 12 device.

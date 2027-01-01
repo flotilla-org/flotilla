@@ -1065,9 +1065,6 @@ impl super::arena::NativeArenaProducer<D3d11FrameBackend> {
         render: impl FnOnce(D3d11Slot<'_>) -> Result<Rendered>,
     ) -> std::result::Result<crate::acquisition::arena::PublishOutcome, crate::acquisition::arena::ArenaError> {
         self.publish_with(timestamp_ns, None, |backend, pool, slot_id, fence, value| {
-            if backend.pending {
-                return Err(failure("render-slot", "previous staged frame was never signalled"));
-            }
             let index = slot_id as usize;
             let (texture, handle) = pool
                 .textures

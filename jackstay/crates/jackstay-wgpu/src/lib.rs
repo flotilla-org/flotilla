@@ -9,7 +9,6 @@
 //! macOS and Windows so far: elsewhere this crate is empty.
 #![cfg(any(target_os = "macos", windows))]
 
-mod budget;
 #[cfg(target_os = "macos")]
 pub mod linked;
 #[cfg(target_os = "macos")]

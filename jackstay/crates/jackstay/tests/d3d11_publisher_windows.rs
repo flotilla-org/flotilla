@@ -283,9 +283,12 @@ fn a_renderer_on_the_publishers_context_fills_adopted_slots() {
 fn a_cpu_publisher_lends_no_slots() {
     let device = device();
     let mut publisher = D3d11Publisher::new(device, &CaptureArena::default(), PublicationPreference::Cpu, (8, 8)).unwrap();
+    let arena = std::sync::Arc::clone(publisher.video().cpu().producer());
+    let consumer = ArenaConsumer::from_grant(arena.lock().unwrap().attach(1).unwrap()).unwrap();
     // SAFETY: refused before any slot is lent.
-    let refused = unsafe { publisher.render((8, 8), 1, |_| panic!("no slot to lend")) };
-    assert!(refused.is_err());
+    let refused = unsafe { publisher.render((16, 16), 1, |_| panic!("no slot to lend")) };
+    assert!(refused.is_err(), "a new size is refused, not reconfigured");
+    assert!(!matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::Reconfiguration));
 }
 
 #[test]

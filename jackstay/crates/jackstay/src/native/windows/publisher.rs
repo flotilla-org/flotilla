@@ -314,32 +314,12 @@ impl Publisher {
         self.mirror_now(device, &D3d11CapturedFrame::new(texture), timestamp_ns)
     }
 
-    /// Lend a renderer a free D3D11 slot, then mirror the frame while CPU
-    /// consumers are served.
-    ///
-    /// # Safety
-    /// As for [`NativeArenaProducer::render_into`].
-    unsafe fn render(
-        &mut self,
-        device: &D3d11Device,
-        timestamp_ns: u64,
-        render: impl FnOnce(D3d11Slot<'_>) -> Result<Rendered>,
-    ) -> Result<Staged> {
-        let Self::D3d11 { producer, .. } = self else {
-            return Err(failure(
-                "render-slot",
-                "CPU publication has no shared slots: render into a texture of your own and publish it",
-            ));
-        };
-        // SAFETY: the caller meets render_into's contract.
-        let outcome = unsafe { lock(producer).render_into(timestamp_ns, render) }.map_err(arena_failure)?;
-        Ok(match outcome {
-            PublishOutcome::Published { .. } => {
-                self.mirror_latest(device)?;
-                Staged::Published
-            }
-            PublishOutcome::Dropped => Staged::Dropped,
-        })
+    /// The D3D11 arena a renderer can draw into; none on a CPU publication.
+    fn slots(&self) -> Option<&D3d11Producer> {
+        match self {
+            Self::D3d11 { producer, .. } => Some(producer),
+            Self::Cpu(_) => None,
+        }
     }
 }
 
@@ -479,6 +459,12 @@ impl D3d11Publisher {
         })
     }
 
+    /// The device frames must belong to, and that renderers draw on.
+    #[must_use]
+    pub fn device(&self) -> &Arc<D3d11Device> {
+        &self.device
+    }
+
     /// Where frames are published, and why CPU if so.
     #[must_use]
     pub fn mode(&self) -> &PublicationMode {
@@ -542,6 +528,13 @@ impl D3d11Publisher {
         timestamp_ns: u64,
         render: impl FnOnce(D3d11Slot<'_>) -> Result<Rendered>,
     ) -> Result<Published> {
+        // Refused before anything else: a CPU publication is left as it was.
+        let Some(producer) = self.publisher.slots().map(Arc::clone) else {
+            return Err(failure(
+                "render-slot",
+                "CPU publication has no shared slots: render into a texture of your own and publish it",
+            ));
+        };
         if timestamp_ns != 0 && timestamp_ns <= self.last_timestamp {
             return Ok(Published::Dropped);
         }
@@ -549,12 +542,14 @@ impl D3d11Publisher {
             return Ok(Published::Dropped);
         }
         // SAFETY: the caller meets render_into's contract.
-        Ok(match unsafe { self.publisher.render(&self.device, timestamp_ns, render) }? {
-            Staged::Published => {
+        let outcome = unsafe { lock(&producer).render_into(timestamp_ns, render) }.map_err(arena_failure)?;
+        Ok(match outcome {
+            PublishOutcome::Published { .. } => {
+                self.publisher.mirror_latest(&self.device)?;
                 self.last_timestamp = timestamp_ns;
                 Published::Published
             }
-            _ => Published::Dropped,
+            PublishOutcome::Dropped => Published::Dropped,
         })
     }
 
