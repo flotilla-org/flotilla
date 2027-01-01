@@ -108,7 +108,8 @@ pub struct ElementRow {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ElementTree {
     pub elements: Vec<ElementRow>,
-    /// Whether the window holds elements this read left out.
+    /// Whether the window holds elements this read left out: there were too many, or one could
+    /// not be told from another.
     pub truncated: bool,
 }
 
