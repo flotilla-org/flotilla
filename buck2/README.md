@@ -17,10 +17,10 @@ buck2 run //flotilla:flotillad-bin-flotillad -- --help
 ```
 
 Building needs rustup (the toolchain comes from
-`rust-toolchain.toml`), `gcc`/`g++` in `/usr/bin`, `python3`, and for `jackstay`'s Linux
+`rust-toolchain.toml`), `gcc`/`g++` in `/usr/bin`, `python3`, `git`, and for `jackstay`'s Linux
 backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates, Zig, Slang and
-spirv-cross's source itself. Wheelhouse's native app also needs what `wheelhouse/native/build.sh`
-links: the X11, GL, EGL, FreeType and Wayland development packages (`libx11-dev libxext-dev
+spirv-cross's source itself, and with `git` the crates the root `Cargo.toml` patches with a fork.
+Wheelhouse's native app also needs what `wheelhouse/native/build.sh` links: the X11, GL, EGL, FreeType and Wayland development packages (`libx11-dev libxext-dev
 libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols
 libfreetype6-dev` on Ubuntu). A host with those unpacked under a directory rather than installed
 names it with `-c wheelhouse.linux_sysroot=<dir>` (or in `.buckconfig.local`).
