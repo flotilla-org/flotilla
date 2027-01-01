@@ -272,16 +272,7 @@ impl Home<'_> {
     ) -> Result<Option<(ResumedThread, Option<String>)>, String> {
         let launch = self.launch;
         let thread = ThreadId::new(earlier.thread)?;
-        let mut project = None;
-        if self.in_place && self.log.is_some() {
-            match self.transcript(&thread).await {
-                Ok(Some(path)) => project = self.project(&path),
-                // The home is no longer the one the crew left.
-                Ok(None) => self.in_place = false,
-                // It cannot be looked at: the harness finds it as it always has.
-                Err(error) => info!(%launch, %error, "the home the crew last ran in cannot be looked at; it is taken as it is"),
-            }
-        }
+        let mut project = self.look(&thread).await;
         let restores = self.ended && !self.in_place && !self.stores.is_empty();
         if let Some(logs) = state.session_logs.get().filter(|_| restores) {
             // An earlier launch aboard this same vessel is not one [`predecessor_ended`] waits for:
@@ -308,6 +299,31 @@ impl Home<'_> {
 
     fn project(&self, path: &str) -> Option<String> {
         self.log?.project(path).map(str::to_owned)
+    }
+
+    /// Looks whether a home the crew last ran in is still the one it left, and returns the project
+    /// directory `thread` is in there.
+    async fn look(&mut self, thread: &ThreadId) -> Option<String> {
+        if !self.in_place || self.log.is_none() {
+            return None;
+        }
+        match self.transcript(thread).await {
+            Ok(Some(path)) => return self.project(&path),
+            // It is no longer the one the crew left, unless it holds its sessions.
+            Ok(None) => self.in_place = self.unlogged().await,
+            // It cannot be looked at: the harness finds it as it always has.
+            Err(error) => {
+                info!(launch = %self.launch, %error, "the home the crew last ran in cannot be looked at; it is taken as it is")
+            }
+        }
+        None
+    }
+
+    /// Whether the home holds its harness's sessions, though no log of them. Shim
+    /// `opencode-unlogged-home`: an OpenCode crew started by a build before #6072 has none until it resumes.
+    async fn unlogged(&self) -> bool {
+        let Some((home, sessions)) = self.path.zip(self.log.and_then(|log| log.sessions())) else { return false };
+        matches!(self.agent.stat(&home.join(sessions)).await, Ok(Some(_)))
     }
 
     /// `thread`'s transcript as the home holds it; none where it holds none.
@@ -484,5 +500,41 @@ impl Home<'_> {
     async fn remove(&self, path: &Path) -> Result<(), String> {
         let path = path.to_string_lossy();
         self.agent.commands().run("rm", &["-f", "--", &path], Path::new("/"), &ChannelLabel::Default).await.map(drop)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use flotilla_environment::environment::host_direct::HostVesselAgent;
+    use flotilla_provider_runtime::ProcessCommandRunner;
+
+    use super::*;
+
+    // Behaviour (#6072): a crew whose home has its sessions and no log, as a build before the log left
+    // it, is resumed where it is; a home that has neither is not the one its crew left.
+    #[tokio::test]
+    async fn a_home_with_its_sessions_and_no_log_is_still_the_crews() {
+        let home = tempfile::tempdir().expect("a home");
+        let stores = Stores::new();
+        let thread = ThreadId::new("ses_d3de30274ffeXyZ").expect("a thread id");
+        let in_place = async || {
+            let mut looked = Home {
+                launch: "a-launch",
+                harness: "opencode",
+                log: agent_choice::session_logs("opencode").map(|logs| logs.latest()),
+                path: Some(home.path()),
+                agent: Arc::new(HostVesselAgent::new(Arc::new(ProcessCommandRunner))),
+                stores: &stores,
+                in_place: true,
+                ended: true,
+            };
+            looked.look(&thread).await;
+            looked.in_place
+        };
+        assert!(!in_place().await, "an empty home");
+        let data = home.path().join("data/opencode");
+        std::fs::create_dir_all(&data).expect("its directory");
+        std::fs::write(data.join("opencode.db"), "").expect("its sessions");
+        assert!(in_place().await, "its sessions");
     }
 }

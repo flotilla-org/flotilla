@@ -55,7 +55,9 @@ ending's line keeps its text whole, as `orchestrator` `flotilla`: whose each wor
 framed before endings were written, or of more than 20 messages to a Fearnought crew, does too, if it holds
 several headers.
 
-A subagent's own conversation is not served. A terminal crew has no checklist or background-task
+A subagent's own conversation is not served; an OpenCode crew's shipped log has it, for
+`flotilla session-log read`. Where OpenCode ended in the middle of a message, or what it had saved could not
+be read, a `system` message from `harness` says so in its place. A terminal crew has no checklist or background-task
 documents, as a Fearnought crew does: those add up a whole transcript, and this reads one from its end.
 
 A Codex terminal differs from a Codex Fearnought crew in what Codex saves of it: a call is shown
