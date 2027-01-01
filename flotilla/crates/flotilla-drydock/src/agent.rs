@@ -1,13 +1,21 @@
 //! Drydock's vessel agent client behind flotilla's [`AgentClient`], and the
 //! [`AgentLink`] that connects it.
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use async_trait::async_trait;
+use drydock_agent::Executable;
 use flotilla_environment::environment::{
     agent::client::{self as flotilla, AgentClient, AgentLink, ByteStream, Open, Output},
     DirEntry, EntryKind, FileFollow, VesselError,
 };
 use flotilla_environment::guest_tools::GuestTools;
+use rigging_alloc::held::{Claim, Figure};
+use rigging_pinned_file::PinnedFile;
 
 /// Drydock's own link to vessel agents.
 pub struct DrydockLink;
@@ -23,11 +31,11 @@ impl AgentLink for DrydockLink {
         &self,
         open: &mut Open<'a>,
         platform: &flotilla::Platform,
-        executable: &[u8],
+        executable: &PinnedFile,
         timeout: Duration,
     ) -> io::Result<Arc<dyn AgentClient>> {
         let client = connect_current(transports(open), &platform_of(platform), executable, timeout).await?;
-        Ok(Arc::new(DrydockClient(client)))
+        Ok(Arc::new(DrydockClient::new(client)))
     }
     async fn connect_running<'a>(
         &self,
@@ -36,7 +44,7 @@ impl AgentLink for DrydockLink {
         timeout: Duration,
     ) -> io::Result<Arc<dyn AgentClient>> {
         let client = connect_until(transports(open), &platform_of(platform), None, timeout).await?;
-        Ok(Arc::new(DrydockClient(client)))
+        Ok(Arc::new(DrydockClient::new(client)))
     }
     fn tools_image(&self) -> Result<String, String> {
         let compiled = || drydock::launch::build_tools_digest().map(str::to_owned).map_err(|error| error.to_string());
@@ -174,17 +182,14 @@ fn store_full(error: io::Error) -> io::Error {
 pub async fn connect_current<F, Fut>(
     open: F,
     platform: &drydock_protocol::Platform,
-    executable: &[u8],
+    executable: impl Into<Executable<'_>>,
     timeout: Duration,
 ) -> io::Result<drydock_agent::Client>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = io::Result<drydock_transport::ByteStream>>,
 {
-    if executable.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "current agent executable is empty"));
-    }
-    connect_until(open, platform, Some(executable), timeout).await
+    connect_until(open, platform, Some(executable.into()), timeout).await
 }
 
 /// [`connect_current`] to `executable`, or without one to the agent the vessel
@@ -192,7 +197,7 @@ where
 async fn connect_until<F, Fut>(
     mut open: F,
     platform: &drydock_protocol::Platform,
-    executable: Option<&[u8]>,
+    executable: Option<Executable<'_>>,
     timeout: Duration,
 ) -> io::Result<drydock_agent::Client>
 where
@@ -258,8 +263,24 @@ fn no_such_program(error: &io::Error) -> Option<Output> {
         .then(|| (Vec::new(), refusal.to_string().into_bytes(), flotilla::ExitStatus { code: Some(127) }))
 }
 
+/// What a connection to an agent holds when nothing is under way: the HTTP/2 connection's read and
+/// write buffers (8 and 16 KiB), its tables, and the tasks that drive it. Most of it is hyper's and
+/// h2's, which cannot be asked; `tests/upgrading_agents.rs` holds this to what is measured. h2 also
+/// keeps room for the most frames that ever waited to be read, which this leaves out.
+pub const CONNECTION_BYTES: usize = 48 << 10;
+
 /// One connection to a vessel's drydock agent.
-pub struct DrydockClient(pub drydock_agent::Client);
+pub struct DrydockClient {
+    agent: drydock_agent::Client,
+    _held: Claim,
+}
+
+impl DrydockClient {
+    pub fn new(client: drydock_agent::Client) -> Self {
+        static HELD: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("vessel agent connections"));
+        Self { agent: client, _held: HELD.claim(CONNECTION_BYTES, 1) }
+    }
+}
 
 fn exec(exec: flotilla::Exec) -> drydock_agent::Exec {
     let user = exec.user.map(|user| drydock_protocol::User { uid: user.uid, gid: user.gid });
@@ -318,21 +339,21 @@ fn collected((stdout, stderr, exit): (Vec<u8>, Vec<u8>, drydock_agent::ExitStatu
 #[async_trait]
 impl AgentClient for DrydockClient {
     async fn closed(&self) {
-        self.0.closed().await;
+        self.agent.closed().await;
     }
     fn platform(&self) -> Option<flotilla::Platform> {
-        self.0.hello().platform.as_ref().map(|platform| flotilla::Platform::new(&platform.os, &platform.architecture))
+        self.agent.hello().platform.as_ref().map(|platform| flotilla::Platform::new(&platform.os, &platform.architecture))
     }
     // flotilla owns only the environment; drydockd writes egress capture and its CA apart.
     async fn configure(&self, configuration: flotilla::Configuration) -> io::Result<String> {
-        self.0.configure_environment(&configuration.environment).await.map_err(told)
+        self.agent.configure_environment(&configuration.environment).await.map_err(told)
     }
     async fn configuration(&self) -> io::Result<(flotilla::Configuration, String)> {
-        let current = self.0.environment().await.map_err(told)?;
+        let current = self.agent.environment().await.map_err(told)?;
         Ok((flotilla::Configuration { environment: current.value }, current.etag))
     }
     async fn run(&self, request: flotilla::Exec, limit: usize) -> io::Result<Output> {
-        match self.0.run(exec(request), limit).await {
+        match self.agent.run(exec(request), limit).await {
             Ok(output) => Ok(collected(output)),
             Err(error) => no_such_program(&error).ok_or_else(|| told(error)),
         }
@@ -343,7 +364,7 @@ impl AgentClient for DrydockClient {
         input: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
         limit: usize,
     ) -> io::Result<Output> {
-        let process = self.0.spawn(drydock_agent::Exec { stdin: true, ..exec(request) }).await.map_err(told)?;
+        let process = self.agent.spawn(drydock_agent::Exec { stdin: true, ..exec(request) }).await.map_err(told)?;
         let (written, collected) = tokio::join!(process.write_stdin(input), async { process.output().await?.collect(limit).await });
         // Forget the handle, so the agent holds no output for it.
         let removed = process.remove().await;
@@ -355,7 +376,7 @@ impl AgentClient for DrydockClient {
         }
     }
     async fn exec(&self, request: flotilla::Exec) -> io::Result<flotilla::ExecEvents> {
-        let output = self.0.exec(exec(request)).await.map_err(told)?;
+        let output = self.agent.exec(exec(request)).await.map_err(told)?;
         Ok(Box::pin(futures::stream::unfold(Some(output), |output| async move {
             let mut output = output?;
             let event = match output.next().await {
@@ -369,38 +390,38 @@ impl AgentClient for DrydockClient {
         })))
     }
     async fn stat(&self, path: &Path) -> io::Result<DirEntry> {
-        self.0.stat(path).await.map(dir_entry).map_err(told)
+        self.agent.stat(path).await.map(dir_entry).map_err(told)
     }
     async fn read_link(&self, path: &Path) -> io::Result<std::path::PathBuf> {
-        let target = self.0.stat(path).await.map_err(told)?.target;
+        let target = self.agent.stat(path).await.map_err(told)?.target;
         target.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a link", path.display())))
     }
     async fn create_dir(&self, path: &Path, file: &flotilla::FileOptions) -> io::Result<()> {
-        self.0.create_dir(path, &options(file)).await.map(drop).map_err(told)
+        self.agent.create_dir(path, &options(file)).await.map(drop).map_err(told)
     }
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-        self.0.read_bytes(path, limit).await.map_err(told)
+        self.agent.read_bytes(path, limit).await.map_err(told)
     }
     async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        Ok(self.0.list(path).await.map_err(told)?.into_iter().map(dir_entry).collect())
+        Ok(self.agent.list(path).await.map_err(told)?.into_iter().map(dir_entry).collect())
     }
     async fn read_range(&self, path: &Path, start: u64, len: usize) -> io::Result<Vec<u8>> {
         if len == 0 {
             return Ok(Vec::new());
         }
-        self.0.read_range(path, start, Some(len as u64), None).await.map_err(told)?.bytes().await.map_err(told)
+        self.agent.read_range(path, start, Some(len as u64), None).await.map_err(told)?.bytes().await.map_err(told)
     }
     async fn follow_file(&self, path: &Path, start: u64) -> io::Result<FileFollow> {
-        let download = self.0.follow_file(path, start, None).await.map_err(told)?;
+        let download = self.agent.follow_file(path, start, None).await.map_err(told)?;
         Ok(Box::pin(futures::stream::try_unfold(download, |mut download| async move {
             Ok(download.chunk().await.map_err(told)?.map(|bytes| (bytes.to_vec(), download)))
         })))
     }
     async fn read_to(&self, path: &Path, mut destination: &mut (dyn tokio::io::AsyncWrite + Unpin + Send)) -> io::Result<u64> {
-        self.0.read(path).await.map_err(told)?.copy_to(&mut destination).await.map_err(told)
+        self.agent.read(path).await.map_err(told)?.copy_to(&mut destination).await.map_err(told)
     }
     async fn write_bytes(&self, path: &Path, content: Vec<u8>, file: &flotilla::FileOptions) -> io::Result<()> {
-        self.0.write_bytes(path, content, &options(file)).await.map(drop).map_err(told)
+        self.agent.write_bytes(path, content, &options(file)).await.map(drop).map_err(told)
     }
     async fn write(
         &self,
@@ -408,10 +429,10 @@ impl AgentClient for DrydockClient {
         content: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
         file: &flotilla::FileOptions,
     ) -> io::Result<()> {
-        self.0.write(path, content, &options(file)).await.map(drop).map_err(told)
+        self.agent.write(path, content, &options(file)).await.map(drop).map_err(told)
     }
     async fn symlink(&self, path: &Path, target: &Path, file: &flotilla::FileOptions) -> io::Result<()> {
-        self.0.symlink(path, target, &options(file)).await.map_err(told)
+        self.agent.symlink(path, target, &options(file)).await.map_err(told)
     }
     async fn rename(&self, rename: &flotilla::Rename) -> io::Result<()> {
         let rename = drydock_agent::Rename {
@@ -420,10 +441,10 @@ impl AgentClient for DrydockClient {
             exclusive: rename.exclusive,
             parents: rename.parents,
         };
-        self.0.rename(&rename).await.map_err(told)
+        self.agent.rename(&rename).await.map_err(told)
     }
     async fn fetch_artifact(&self, sha256: &str, request: &flotilla::Fetch) -> io::Result<()> {
-        self.0.fetch_artifact(sha256, &fetch(request)).await.map(drop).map_err(|error| told(store_full(error)))
+        self.agent.fetch_artifact(sha256, &fetch(request)).await.map(drop).map_err(|error| told(store_full(error)))
     }
     async fn fetch_artifact_or_push(
         &self,
@@ -432,13 +453,13 @@ impl AgentClient for DrydockClient {
         length: u64,
         content: tokio::fs::File,
     ) -> io::Result<()> {
-        self.0.fetch_artifact_or_push(sha256, &fetch(request), length, content).await.map(drop).map_err(|error| told(store_full(error)))
+        self.agent.fetch_artifact_or_push(sha256, &fetch(request), length, content).await.map(drop).map_err(|error| told(store_full(error)))
     }
     async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path, file: &flotilla::FileOptions) -> io::Result<()> {
-        self.0.link_artifact(path, sha256, member, &options(file)).await.map_err(told)
+        self.agent.link_artifact(path, sha256, member, &options(file)).await.map_err(told)
     }
     async fn has_artifact(&self, sha256: &str) -> io::Result<bool> {
-        match self.0.artifact(sha256).await {
+        match self.agent.artifact(sha256).await {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(told(error)),
@@ -447,22 +468,25 @@ impl AgentClient for DrydockClient {
     async fn put_outward_forward(&self, forward: flotilla::OutwardForward, host: flotilla::Endpoint) -> io::Result<()> {
         let user = forward.user.map(|user| drydock_protocol::User { uid: user.uid, gid: user.gid });
         let forward = drydock_agent::OutwardForward { id: forward.id, unix: forward.unix, tcp: forward.tcp, user };
-        self.0.put_outward_forward(forward, endpoint(host)).await.map_err(told)
+        self.agent.put_outward_forward(forward, endpoint(host)).await.map_err(told)
     }
     async fn remove_outward_forward(&self, id: &str) -> io::Result<()> {
-        self.0.remove_outward_forward(id).await.map_err(told)
+        self.agent.remove_outward_forward(id).await.map_err(told)
     }
     fn retire(&self) {
-        self.0.retire();
+        self.agent.retire();
     }
     async fn put_inward_forward(&self, forward: flotilla::InwardForward) -> io::Result<()> {
-        self.0.put_inward_forward(drydock_agent::InwardForward { id: forward.id, endpoint: endpoint(forward.endpoint) }).await.map_err(told)
+        self.agent
+            .put_inward_forward(drydock_agent::InwardForward { id: forward.id, endpoint: endpoint(forward.endpoint) })
+            .await
+            .map_err(told)
     }
     async fn open_inward(&self, id: &str) -> io::Result<ByteStream> {
-        Ok(Box::new(self.0.open_inward(id).await.map_err(told)?))
+        Ok(Box::new(self.agent.open_inward(id).await.map_err(told)?))
     }
     async fn activity(&self) -> io::Result<flotilla::Activity> {
-        let activity = self.0.activity().await.map_err(told)?;
+        let activity = self.agent.activity().await.map_err(told)?;
         Ok(flotilla::Activity {
             observed: activity.observed,
             sampled_at_ms: activity.sampled_at_ms,

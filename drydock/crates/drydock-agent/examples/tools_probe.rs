@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         || async { Ok(Box::new(UnixStream::connect(&socket).await?) as ByteStream) },
         // The probe and the agent come from the same image platform.
         &Platform::current(),
-        &current,
+        &current[..],
         Duration::from_secs(30),
     )
     .await?;

@@ -39,6 +39,7 @@ notify = {workspace = true, features = ["macos_kqueue"]}
 [target.'cfg(unix)'.dependencies]
 clap = {workspace = true, features = ["derive", "string"]}
 flotilla-build-features-logging = {workspace = true}
+rigging-pinned-file.workspace = true
 rigging-stream.workspace = true
 http.workspace = true
 tempfile.workspace = true

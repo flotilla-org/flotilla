@@ -168,7 +168,7 @@ async fn re_exec_with(name: &str, service: impl FnOnce(&Path) -> Service) -> Upg
     let started = client.put_service(name, &service(dir.path())).await.unwrap();
     let mut new_binary = binary.clone();
     new_binary.extend_from_slice(b"drydock services test");
-    client.upgrade(new_binary.clone()).await.unwrap();
+    client.upgrade(&new_binary[..]).await.unwrap();
     drop(client);
     let client = connect_compatible(&socket, &sha256(&new_binary)).await;
     client.confirm_upgrade().await.unwrap();

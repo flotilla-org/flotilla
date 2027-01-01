@@ -352,7 +352,7 @@ async fn ssh_host_without_vessel_agents_is_refused_at_placement() {
     let state = TempDir::new().expect("state");
     let build = state.path().join("drydock-agent");
     fs::write(&build, b"agent").expect("agent build");
-    let found = build.clone();
+    let found = rigging_pinned_file::PinnedFile::new(&build);
     let vessels = SshHostVessels::new(
         Arc::new(SshVesselAgents::with_agent_build(Box::new(move |_| Ok(found.clone())))),
         vessel_support::held_socket_service(state.path()),

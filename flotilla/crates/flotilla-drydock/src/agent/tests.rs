@@ -16,6 +16,7 @@ use flotilla_environment::environment::{
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_resources::PinUnpack;
+use rigging_pinned_file::PinnedFile;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -31,7 +32,7 @@ use tokio::{
 
 /// A connected client, as flotilla's handle holds one.
 fn client(connected: io::Result<Client>) -> Result<Arc<dyn AgentClient>, VesselError> {
-    Ok(Arc::new(DrydockClient(connected?)))
+    Ok(Arc::new(DrydockClient::new(connected?)))
 }
 
 /// Real drydock agent and client, with only their byte transport in memory.
@@ -105,7 +106,7 @@ impl AgentConnector for MemoryAgent {
 #[async_trait]
 impl TestAgent for MemoryAgent {
     async fn drydock(&self) -> io::Result<Client> {
-        connect_current(|| self.open(), &Platform::current(), &self.current, Duration::from_secs(5)).await
+        connect_current(|| self.open(), &Platform::current(), &self.current[..], Duration::from_secs(5)).await
     }
     fn starts(&self) -> usize {
         self.starts.load(Ordering::SeqCst)
@@ -295,7 +296,7 @@ impl AgentConnector for SshAgent {
 impl TestAgent for SshAgent {
     async fn drydock(&self) -> io::Result<Client> {
         let socket = self.agent.socket.clone();
-        connect_current(|| self.transport.open(&socket), &Platform::current(), &self.current, Duration::from_secs(10)).await
+        connect_current(|| self.transport.open(&socket), &Platform::current(), &self.current[..], Duration::from_secs(10)).await
     }
     fn starts(&self) -> usize {
         self.agent.starts()
@@ -552,8 +553,8 @@ async fn one_host_endpoint_cannot_be_claimed_by_two_vessels() {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = dir.path().join("host-endpoint");
     let _listener = UnixListener::bind(&endpoint).unwrap();
-    let ca = connect_current(|| a.open(), &Platform::current(), &a.current, Duration::from_secs(5)).await.unwrap();
-    let cb = connect_current(|| b.open(), &Platform::current(), &b.current, Duration::from_secs(5)).await.unwrap();
+    let ca = connect_current(|| a.open(), &Platform::current(), &a.current[..], Duration::from_secs(5)).await.unwrap();
+    let cb = connect_current(|| b.open(), &Platform::current(), &b.current[..], Duration::from_secs(5)).await.unwrap();
     use drydock_agent::Endpoint;
     ca.register_host_endpoint("vessel-a".into(), Endpoint::Unix(endpoint.clone())).unwrap();
     assert!(cb.register_host_endpoint("vessel-b".into(), Endpoint::Unix(endpoint.clone())).is_err());
@@ -603,7 +604,7 @@ async fn missing_hello_is_bounded() {
     let error = connect_current(
         || async { Err(io::Error::new(io::ErrorKind::ConnectionRefused, "not started")) },
         &Platform::current(),
-        b"current",
+        &b"current"[..],
         Duration::from_millis(20),
     )
     .await
@@ -624,7 +625,7 @@ async fn a_partial_upgrade_upload_is_resumed() {
     drop(first);
 
     let started = tokio::time::Instant::now();
-    let client = connect_current(|| agent.open(), &Platform::current(), &executable, Duration::from_secs(30)).await.expect("resumed");
+    let client = connect_current(|| agent.open(), &Platform::current(), &executable[..], Duration::from_secs(30)).await.expect("resumed");
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert!(!client.hello().boot_id.is_empty());
 }
@@ -642,7 +643,7 @@ async fn transient_failures_back_off_and_report_the_last_error() {
             async { Err(io::Error::new(io::ErrorKind::ConnectionRefused, "not listening")) }
         },
         &Platform::current(),
-        b"current",
+        &b"current"[..],
         Duration::from_millis(700),
     )
     .await
@@ -847,23 +848,42 @@ async fn failed_forward_registration_cleans_path_and_can_retry() {
     drop(viewer);
 }
 
-// Reconnects within one daemon generation use the same pinned executable bytes,
-// even if the source file is later removed (e.g. fleet launcher cleanup).
+// A build that is not there fails the connect at once: the agent is not waited for.
+#[tokio::test(start_paused = true)]
+async fn a_missing_build_fails_the_connect_at_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("agent");
+    let connector = UnixAgentConnector::new(
+        link(),
+        directory.path().join("agent.sock"),
+        PinnedFile::new(&file),
+        flotilla_environment::guest_tools::linux_amd64(),
+        Duration::from_secs(30),
+    );
+    let started = tokio::time::Instant::now();
+    let error = connector.connect().await.err().unwrap().to_string();
+    assert!(error.contains(&file.display().to_string()), "{error}");
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+// Reconnects within one daemon generation want the same build, even if its file is later removed
+// (e.g. fleet launcher cleanup): only an upload reads it again.
 #[tokio::test]
-async fn connector_caches_generation_bytes_after_first_read() {
+async fn connector_knows_its_build_after_the_first_read() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("agent");
     std::fs::write(&file, b"agent").unwrap();
     let connector = UnixAgentConnector::new(
         link(),
         directory.path().join("absent.sock"),
-        file.clone(),
+        PinnedFile::new(&file),
         flotilla_environment::guest_tools::linux_amd64(),
         Duration::from_millis(20),
     );
     assert!(connector.connect().await.is_err());
-    std::fs::remove_file(file).unwrap();
-    assert!(!connector.connect().await.err().unwrap().to_string().contains("read current drydock agent"));
+    std::fs::remove_file(&file).unwrap();
+    let error = connector.connect().await.err().unwrap().to_string();
+    assert!(!error.contains(&file.display().to_string()), "{error}");
 }
 
 // #3792: a guest forward is how a crew reaches its daemon. Guest connections
@@ -970,7 +990,7 @@ impl AgentConnector for HoldingConnector {
             self.streams.lock().unwrap().push(held.clone());
             Ok(Box::new(HeldStream { inner: self.agent.open().await?, held }) as ByteStream)
         };
-        Ok(client(connect_current(open, &Platform::current(), &self.agent.current, Duration::from_secs(5)).await)?)
+        Ok(client(connect_current(open, &Platform::current(), &self.agent.current[..], Duration::from_secs(5)).await)?)
     }
 }
 
@@ -1069,7 +1089,7 @@ async fn recorded_platform_mismatch_refuses_before_upload() {
             }
         },
         &recorded,
-        b"matching recorded build",
+        &b"matching recorded build"[..],
         Duration::from_millis(300),
     )
     .await

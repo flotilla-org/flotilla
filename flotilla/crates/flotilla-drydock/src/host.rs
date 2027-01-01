@@ -29,8 +29,7 @@ use flotilla_environment::environment::{
     VesselError,
 };
 use flotilla_provider_runtime::{execution_context::BaseLayer, ChannelLabel, CommandRunner};
-use sha2::{Digest, Sha256};
-use tokio::sync::OnceCell;
+use rigging_pinned_file::{Changed, PinnedFile};
 
 use crate::agent::{connect_current, platform_of, DrydockClient};
 
@@ -165,8 +164,7 @@ pub struct HostAgentConnector {
     transport: Arc<dyn AgentTransport>,
     directory: PathBuf,
     platform: Platform,
-    executable: PathBuf,
-    executable_bytes: Arc<OnceCell<Vec<u8>>>,
+    executable: PinnedFile,
     timeout: Duration,
     base: Vec<String>,
     /// The host's shared content store, when the agent keeps its entries there.
@@ -184,24 +182,13 @@ impl HostAgentConnector {
         transport: Arc<dyn AgentTransport>,
         directory: PathBuf,
         platform: Platform,
-        executable: PathBuf,
+        executable: PinnedFile,
         timeout: Duration,
         base: &BaseLayer,
     ) -> Self {
         let base = base.environment().into_iter().map(|(name, value)| format!("{name}={value}")).collect();
         let vessel = directory.display().to_string();
-        Self {
-            host,
-            transport,
-            directory,
-            platform,
-            executable,
-            executable_bytes: Arc::new(OnceCell::new()),
-            timeout,
-            base,
-            store: None,
-            vessel,
-        }
+        Self { host, transport, directory, platform, executable, timeout, base, store: None, vessel }
     }
 
     /// Keep the agent's content store in `store`, shared with the host's
@@ -218,29 +205,8 @@ impl HostAgentConnector {
         self
     }
 
-    /// Share one read of the agent build between a host's vessels.
-    pub fn with_executable_cache(mut self, cache: Arc<OnceCell<Vec<u8>>>) -> Self {
-        self.executable_bytes = cache;
-        self
-    }
-
     pub fn socket(&self) -> PathBuf {
         self.directory.join(AGENT_SOCKET)
-    }
-
-    async fn executable(&self) -> Result<&[u8], String> {
-        self.executable_bytes
-            .get_or_try_init(|| async {
-                let bytes = tokio::fs::read(&self.executable)
-                    .await
-                    .map_err(|e| format!("read drydock agent build {}: {e}", self.executable.display()))?;
-                if bytes.is_empty() {
-                    return Err(format!("drydock agent build {} is empty", self.executable.display()));
-                }
-                Ok::<_, String>(bytes)
-            })
-            .await
-            .map(Vec::as_slice)
     }
 
     /// Start the supervisor, copying the executable in first if it is absent.
@@ -276,7 +242,7 @@ impl HostAgentConnector {
         let staged = self.directory.join(format!(".{AGENT_EXECUTABLE}-{}", uuid::Uuid::new_v4()));
         let installed = self.directory.join(AGENT_EXECUTABLE);
         let published = async {
-            self.host.write_file_from(&self.executable, &staged).await.map_err(|error| format!("copy: {error}"))?;
+            self.host.write_file_from(self.executable.path(), &staged).await.map_err(|error| format!("copy: {error}"))?;
             self.host
                 .run(
                     "sh",
@@ -292,7 +258,7 @@ impl HostAgentConnector {
             let _ = self.host.run("rm", &["-f", "--", &staged.to_string_lossy()], Path::new("/"), &ChannelLabel::Default).await;
             return Err(format!("install drydock agent in {}: {error}", self.directory.display()));
         }
-        tracing::info!(directory = %self.directory.display(), source = %self.executable.display(), "installed vessel agent");
+        tracing::info!(directory = %self.directory.display(), source = %self.executable.path().display(), "installed vessel agent");
         Ok(())
     }
 }
@@ -300,11 +266,12 @@ impl HostAgentConnector {
 #[async_trait]
 impl AgentConnector for HostAgentConnector {
     async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
-        let executable = self.executable().await?;
+        // Without a build there is nothing to start on the host either.
+        self.executable.contents().await.map_err(|error| format!("drydock agent build: {error}"))?;
         let watch = UpgradeWatch { connector: self, reached: AtomicBool::new(false), armed: true };
-        let connected = self.connect_with(executable, &watch.reached).await;
+        let connected = self.connect_with(&watch.reached).await;
         watch.settle(connected.as_ref().err());
-        Ok(connected.map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>)?)
+        Ok(connected.map(|client| Arc::new(DrydockClient::new(client)) as Arc<dyn AgentClient>)?)
     }
 }
 
@@ -337,20 +304,14 @@ impl UpgradeWatch<'_> {
         // A connect dropped as the runtime shuts down has nowhere to report from.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let (transport, socket, vessel) = (self.connector.transport.clone(), self.connector.socket(), self.connector.vessel.clone());
-        let build = self.connector.executable_bytes.clone();
+        let build = self.connector.executable.clone();
         runtime.spawn(flotilla_provider_runtime::inherit(async move {
-            // Hashed here, off the failing caller's path: a connect that
-            // succeeds pays nothing.
-            let Ok(Some((digest, length))) = tokio::task::spawn_blocking(flotilla_provider_runtime::carry(move || {
-                build.get().map(|bytes| (format!("{:x}", Sha256::digest(bytes)), bytes.len() as u64))
-            }))
-            .await
-            else {
-                return;
-            };
+            // Known since before the agent was reached.
+            let Ok(contents) = build.contents().await else { return };
+            let (digest, length) = (contents.sha256(), contents.length());
             let progress = tokio::time::timeout(ABANDONED_UPGRADE_PROBE, async {
-                let client = Client::connect(transport.open(&socket).await?, digest.clone()).await?;
-                client.upload_offset(&digest).await
+                let client = Client::connect(transport.open(&socket).await?, digest).await?;
+                client.upload_offset(digest).await
             })
             .await;
             match progress {
@@ -381,7 +342,7 @@ impl Drop for UpgradeWatch<'_> {
 }
 
 impl HostAgentConnector {
-    async fn connect_with(&self, executable: &[u8], reached: &AtomicBool) -> Result<Client, String> {
+    async fn connect_with(&self, reached: &AtomicBool) -> Result<Client, String> {
         let socket = self.socket();
         let open = || async {
             let transport = self.transport.open(&socket).await;
@@ -393,13 +354,14 @@ impl HostAgentConnector {
         let platform = platform_of(&self.platform);
         // An agent from an earlier connect normally still runs under its
         // supervisor: try it once before touching the host.
-        match Client::connect_current(open, &platform, executable, self.timeout).await {
+        match Client::connect_current(open, &platform, &self.executable, self.timeout).await {
             Ok(client) => return Ok(client),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => return Err(error.to_string()),
+            // A new agent would be sent the same file.
+            Err(error) if error.kind() == io::ErrorKind::Unsupported || Changed::is(&error) => return Err(error.to_string()),
             Err(error) => tracing::debug!(socket = %socket.display(), %error, "vessel agent did not answer; bootstrapping"),
         }
         self.bootstrap().await?;
-        connect_current(open, &platform, executable, self.timeout)
+        connect_current(open, &platform, &self.executable, self.timeout)
             .await
             .map_err(|error| format!("vessel agent at {}: {error}", socket.display()))
     }
