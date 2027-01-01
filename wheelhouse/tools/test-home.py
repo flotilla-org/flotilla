@@ -5,8 +5,8 @@ say and do as the fleet changes is in native/src/uishell/tests/home.c.
 
 Run with WHEELHOUSE_TEST_BINARY set to the native binary and FAKE_TABLES to
 binnacle-testkit's fake-tables, under X. With PICTURES set to a directory, it
-also writes pictures there: both layouts, wide and dark, narrow and light; with
-an empty part; and with no fleet.
+also writes pictures there: both layouts, wide and narrow, dark and light; with an
+empty part; and with no fleet.
 """
 import json
 import os
@@ -150,6 +150,12 @@ class Home(ServedApp):
 
     def test_wide_dark(self):
         self.look(1500, 'dark')
+
+    def test_wide_light(self):
+        self.look(1500, 'light')
+
+    def test_narrow_dark(self):
+        self.look(900, 'dark')
 
     def test_narrow_light(self):
         self.look(900, 'light')
