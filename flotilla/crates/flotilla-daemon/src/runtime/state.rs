@@ -1,5 +1,6 @@
 //! Shared controller state and standing-convoy backing inspection.
 
+use super::drydock_instances::Away;
 use super::local_host::LocalHostReads;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -484,6 +485,11 @@ impl ControllerRuntimeState {
             Some(host) => Arc::clone(&host.borrow().registry),
             None => Arc::clone(&self.local_registry),
         }
+    }
+
+    /// The drydockds this host drives that do not answer now.
+    pub(super) fn drydockds_away(&self) -> Away {
+        self.local_host.as_ref().map(|host| host.borrow().away.clone()).unwrap_or_default()
     }
 
     /// The environment providers of this host and of the SSH hosts it drives, as they are now.

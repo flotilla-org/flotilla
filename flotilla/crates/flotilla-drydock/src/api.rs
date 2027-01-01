@@ -94,6 +94,10 @@ impl flotilla::ProviderApi for DrydockApi {
             tells_declarations: hello.tells_declarations,
         })
     }
+    async fn providers(&self) -> ApiResult<Vec<flotilla::Instance>> {
+        let declared = across(self.0.providers()).await.map_err(api_error)?;
+        Ok(declared.into_iter().map(|instance| flotilla::Instance { name: instance.provider, module: instance.module }).collect())
+    }
     async fn provider(&self, provider: &str) -> ApiResult<flotilla::ProviderDeclaration> {
         convert(&across(self.0.provider(provider)).await.map_err(api_error)?)
     }

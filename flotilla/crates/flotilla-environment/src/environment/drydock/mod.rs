@@ -26,6 +26,7 @@ use api::{self as wire, ApiError};
 use flotilla_protocol::provider::{AgentConnectionReport, Room, RoomAsk, VesselAsk};
 use flotilla_resources::HostImageAction;
 use futures::StreamExt;
+pub use observations::{Connection, Listing};
 use power::DrydockPower;
 use std::{collections::BTreeMap, sync::RwLock, time::Duration};
 
@@ -77,7 +78,7 @@ pub struct DrydockEnvironmentProvider {
     owner: Arc<()>,
     declared: RwLock<Option<Declared>>,
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    observations: std::sync::OnceLock<Arc<observations::Hub>>,
+    observations: std::sync::OnceLock<observations::Hub>,
     room: std::sync::OnceLock<room::Reports>,
     active: tokio::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<DrydockEnvironment>>>,
     resume_tokens: power::ResumeTokens,
@@ -92,8 +93,8 @@ fn ticks<T: Send + Sync + 'static>(mut watched: tokio::sync::watch::Receiver<T>)
 }
 impl DrydockEnvironmentProvider {
     /// The instance's events, followed from the first use.
-    fn observations(&self) -> &Arc<observations::Hub> {
-        self.observations.get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()))
+    fn observations(&self) -> &observations::Hub {
+        self.observations.get_or_init(|| observations::Hub::of(Connection::start(self.api.clone()), &self.instance))
     }
     /// An instance served by `api`, whose vessels' agents are reached through `link`.
     pub fn new(api: Arc<dyn ProviderApi>, link: Arc<dyn AgentLink>, instance: String, module: String) -> Self {
@@ -116,6 +117,12 @@ impl DrydockEnvironmentProvider {
             resume_tokens: Default::default(),
             looking: Default::default(),
         }
+    }
+    /// Hears of the instance on `connection`, which is to the drydockd that serves it, in place of one
+    /// of its own.
+    pub fn with_connection(mut self, connection: Arc<Connection>) -> Self {
+        self.observations = observations::Hub::of(connection, &self.instance).into();
+        self
     }
     /// Where the guest's agent listens, for a stand-in vessel that is not a
     /// drydock guest.
@@ -465,7 +472,8 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
             Ok(p) => readiness(p.readiness),
-            Err(error) => ProviderReadiness::Unknown { reason: api_error(error) },
+            Err(error) if unanswered(&error) => ProviderReadiness::Unknown { reason: api_error(error) },
+            Err(error) => ProviderReadiness::MissingTool { reason: api_error(error) },
         }
     }
     async fn prepare(
@@ -738,9 +746,9 @@ fn room(told: wire::CanTake) -> Room {
 fn readiness(r: wire::Readiness) -> ProviderReadiness {
     match r {
         wire::Readiness::Ready => ProviderReadiness::Ready,
-        wire::Readiness::MissingTool { reason } => ProviderReadiness::MissingTool { reason },
+        wire::Readiness::MissingTool { reason } | wire::Readiness::VersionMismatch { reason } => ProviderReadiness::MissingTool { reason },
         wire::Readiness::MissingCredential { reason } => ProviderReadiness::MissingCredential { reason },
-        wire::Readiness::Unknown { reason } | wire::Readiness::VersionMismatch { reason } => ProviderReadiness::Unknown { reason },
+        wire::Readiness::Unknown { reason } => ProviderReadiness::Unknown { reason },
         wire::Readiness::ParentNotReady { parent, reason } => {
             ProviderReadiness::Unknown { reason: format!("parent {parent} not ready: {reason}") }
         }

@@ -2187,6 +2187,9 @@ impl ProviderApi for NoPlatform {
     async fn hello(&self) -> dd::ApiResult<dd::Hello> {
         self.0.hello().await
     }
+    async fn providers(&self) -> dd::ApiResult<Vec<dd::Instance>> {
+        self.0.providers().await
+    }
     async fn provider(&self, provider: &str) -> dd::ApiResult<dd::ProviderDeclaration> {
         self.0.provider(provider).await
     }
