@@ -519,6 +519,7 @@ async fn a_checkout_in_a_vessel_that_could_not_be_made_ready_is_removed_from_it(
     let launch = ready_clone_in_a_vessel(&world, &environments, Some(&first)).await;
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(world.ready(&launch), "its vessel is still being made");
+    vessels.ready(&first, "vessel");
     vessels.step(&first, VesselStep::Lost { reason: "another checkout could not be made".into() });
     let next = vessels.request(&convoy, "work", HOME);
     TerminalsFixture::over_service(&world.service).request(&TerminalsFixture::agent(&next, "coder", "next"));
