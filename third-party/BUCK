@@ -10596,7 +10596,10 @@ third_party.rust_library(
         "windows-msvc": dict(),
     },
     visibility = [],
-    deps = [":cfg-if-1"],
+    deps = [
+        ":cfg-if-1",
+        ":libc-0.2",
+    ],
 )
 
 alias(
