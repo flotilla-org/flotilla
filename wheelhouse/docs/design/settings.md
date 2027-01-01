@@ -128,7 +128,7 @@ shortcuts {
 
 Some settings are only ever a device's: fonts, which are files on it; what may
 drive or read the app (`automation`, `accessibility`, the clipboard); the Mac's
-window furniture; `direct_cleat_attach`; the tool strip's section sizes. They
+window furniture; `direct_cleat_attach`; the tool strip's width. They
 are never read from the person's file; one found there is kept, and said to do
 nothing.
 

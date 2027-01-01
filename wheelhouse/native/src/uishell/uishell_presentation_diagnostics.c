@@ -422,6 +422,36 @@ uishell_idle_frame_diagnostics(void)
             (unsigned long long)uishell_idle_frame_most_requested, idle ? "passed" : "FAILED");
     ok = ok && idle;
   }
+  // So does one whose tool strip shows, wide, with the keys in it: nothing
+  // about it changes by itself.
+  {
+    RD_WindowState *ws = rd_state->first_window_state;
+    CFG_Node *user = rd_user_cfg();
+    Temp scratch = scratch_begin(0, 0);
+    // It shows where a View is behind another.
+    UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id));
+    CFG_Node *workspace = split.inventory.selected ? cfg_node_from_id(split.inventory.selected->id) : &cfg_nil_node;
+    RD_PanelAddress leaf = rd_fixture_leaf(rd_fixture_owner(workspace));
+    CFG_Node *behind[] = {rd_fixture_view(leaf, str8_lit("text"), str8_zero(), 0), rd_fixture_view(leaf, str8_lit("text"), str8_zero(), 1)};
+    scratch_end(scratch);
+    rd_device_setting_write(user, str8_lit("show_tool_strip"), str8_lit("1"));
+    rd_device_setting_write(user, UISHELL_TOOL_STRIP_WIDE, str8_lit("1"));
+    ws->tool_strip_focused = 1;
+    rd_request_frame();
+    uishell_idle_frame_run(1500000);
+    B32 shown = ws->tool_strip_focused && ws->sidebar && ws->sidebar->strip_wide;
+    U64 builds = uishell_idle_frame_run(2000000);
+    B32 idle = shown && builds <= 2;
+    fprintf(stderr, "idle frames: %llu frames built in 2 s with the tool strip wide and the keys in it (%s), at most 2 allowed: %s\n",
+            (unsigned long long)builds, shown ? "shown" : ws->tool_strip_focused ? "NARROW" : ws->tool_strip_shown ? "NOT IN IT" : "NOT SHOWN", idle ? "passed" : "FAILED");
+    ok = ok && idle;
+    ws->tool_strip_focused = 0;
+    rd_device_setting_write(user, str8_lit("show_tool_strip"), str8_zero());
+    rd_device_setting_write(user, UISHELL_TOOL_STRIP_WIDE, str8_zero());
+    for EachElement(i, behind) { rd_fixture_remove(behind[i]); }
+    rd_request_frame();
+    for(U32 i = 0; i < 10 && uishell_idle_frame_run(500000) != 0; i += 1) {}
+  }
   // A wake from another thread with nothing behind it builds the frame it
   // woke, and asks for no more. (macOS delivers it as an event; X11 and
   // Windows as a wait that returns none.) Requests are counted, not builds:

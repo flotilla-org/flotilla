@@ -70,13 +70,12 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
     .label = uishell_sidebar_text(str8_lit("terminal overview governor"))};
   ok = str8_match(uishell_sidebar_chip_icon(&fixture, default_convoy, &icon_font),
     rd_icon_kind_text_table[RD_IconKind_Threads], 0) && icon_font && ok;
-  String8 override_field = str8_lit("value=\"\" presents=\"icon\"");
+  String8 override_field = str8_lit("value=\"file\" presents=\"icon\"");
   U64 at = str8_find_needle(config, 0, override_field, 0);
   String8 override_config = push_str8f(scratch.arena, "%Svalue=\"review\" presents=\"icon\"%S",
     str8_prefix(config, at), str8_skip(config, at+override_field.size));
   ok = wheelhouse_configure(fixture.core, uishell_sidebar_text(override_config), 0) && ok;
-  // The issue's chip: its producer's icon, then the template's, never its
-  // kind's (which would be a file).
+  // The issue's chip: its producer's icon, then the template's.
   String8 gear = str8_lit(ChipPatch("issue", ChipIssue137, "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"gear\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(gear), 0) && ok;
   uishell_sidebar_refresh(&fixture);
@@ -113,7 +112,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
     UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
     if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureBuild), 0))
     {
-      ok = !uishell_sidebar_string(node.icon).size &&
+      ok = str8_match(uishell_sidebar_string(node.icon), str8_lit("threads"), 0) &&
         str8_match(uishell_sidebar_string(node.label), str8_lit("chip-icon:列車の作業"), 0) &&
         str8_match(uishell_sidebar_chip_status(&fixture, node), str8_lit("Active"), 0) && ok;
     }
@@ -490,6 +489,6 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
   ui_select_state(saved_ui); ui_state_release(test);
   uishell_sidebar_release(&fixture);
   scratch_end(scratch);
-  fprintf(stderr, "Chip sidebar diagnostics: %s (tool strip as chips, convoy expansion, 90/140/240/320/600px, name fade, Tab reveal, precise horizontal scroll, latent/pending/removed, fixed status, ended precedence)\n", ok ? "passed" : "FAILED");
+  fprintf(stderr, "Chip sidebar diagnostics: %s (convoy expansion, 90/140/240/320/600px, name fade, Tab reveal, precise horizontal scroll, latent/pending/removed, fixed status, ended precedence)\n", ok ? "passed" : "FAILED");
   return ok;
 }

@@ -138,7 +138,7 @@ ABI 4 is not imported.
 | `wheelhouse_workspace_content_revision` | Poll to learn when to read slots, plans and arrangements again. |
 | `wheelhouse_layouts_get` / `_free` | `WheelhouseLayoutList`: a workspace's [Workspace Layouts](workspace-layouts.md) in the template's order, each `WheelhouseLayout` with `WHEELHOUSE_LAYOUT_DEFAULT` and `_CURRENT` flags. Empty when its subject's kind has no template. |
 | `wheelhouse_layout_choose(h, ws, has_name, name)` | Show a layout, or (`has_name` 0) follow the default. The shown layout's edits are kept for when it is shown again; the arrangement's generation moves. Resetting a layout is `wheelhouse_arrangement_resolve` FOLLOW. |
-| `wheelhouse_strip_get(h, subject)` / `_free` | `WheelhouseStrip`: the subject's [tool strip](tool-strip.md), its related workspaces then its linked items, each an `WheelhouseStripEntry` with its `WHEELHOUSE_STRIP_*` section, entity, and what a chip of it presents (`status`, `attention`, `icon`). Read each entry's detail for its label and actions. It follows the catalog: read it again when the snapshot's revision moves. |
+| `wheelhouse_strip_get(h, ws, views, count)` | `WheelhouseStrip`: what the workspace's [tool strip](tool-strip.md) lists, in sections, given the Views the host has in tabs. Borrowed until the next call; it allocates nothing while neither the core nor the Views changed, so read it each frame. |
 
 ## The overview
 
@@ -267,6 +267,13 @@ Address).
   `wheelhouse_dock_restore` repairs a window's documents and returns them
   with dirty marks and the sidebar sections it moved
   (`wheelhouse_dock_restore_free`).
+
+## From ABI 28
+
+ABI 29 makes the [tool strip](tool-strip.md) one list. `wheelhouse_strip_get`
+takes a workspace and the host's Views, not a subject, and returns sections of
+entries that say what they are; the host no longer frees it, and
+`wheelhouse_strip_free` and `wheelhouse_strip_shown` are gone.
 
 ## From ABI 25
 

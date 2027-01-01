@@ -55,7 +55,7 @@ def fleet():
         'agent_session': (described({'name': [], 'convoy': [], 'role': ['caption'], 'state': ['state'], 'activity': ['badge'], 'address': [], 'thread': [],
                                      'scope': [], 'publication': [], 'label': [], 'openable': []}, 'name',
                                     {'kind': 'session', 'field': 'address'}, foreignKeys=parent('convoy', 'convoys'), facets=[conversation]),
-                          [session('s1', 'coder', 'NeedsInput', ''), session('s2', 'reviewer', 'Live', 'Working')]),
+                          [session('s1', 'coder', 'Live', 'NeedsInput'), session('s2', 'reviewer', 'Live', 'Working')]),
         'links': (described({'convoy': [], 'subject': [], 'reference': ['caption']}, 'subject', {'field': 'subject'}, foreignKeys=parent('convoy', 'convoys')),
                   [{'convoy': 'strip', 'subject': ISSUE, 'reference': LONG}, {'convoy': 'strip', 'subject': BUOY, 'reference': 'North buoy'}]),
     }

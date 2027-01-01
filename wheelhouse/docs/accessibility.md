@@ -54,6 +54,8 @@ translate. Still unnamed: a workspace without a label and a Detached Card.
 | — | ListBox | `<overlay>/items`, holding the overlay's items |
 | overlay item | ListBoxOption | `<overlay>/item/<key>`; the highlighted one has focus; a repeat is `#2`, `#3`, … |
 | — | ListBox | `<window>/overview`, holding the overview's tiles |
+| — | ListBox | `<window>/strip`, named "Tool strip", holding its entries |
+| `strip_entry` | ListBoxOption | named by what it is, its section and what it says; the one the keys are on has focus |
 | `tile` | ListBoxOption | the current workspace's has focus while the overview shows; AXStaticText on macOS, which can still be pressed |
 
 The palette's highlight and the current workspace's tile are focus, not
@@ -107,6 +109,7 @@ nothing back but the tree it next gets.
 | row | Click | activates it (`activate-placement`) |
 | overlay item | Click | runs it, as choosing it in the palette does |
 | tile | Click | opens its workspace, as clicking the tile does |
+| tool strip entry | Click | opens it, as clicking it does; *Layout* opens its menu |
 
 Rows, overlay items and tiles take Click only, not Focus, though #948 asked
 for every node to be focusable. Keyboard focus in Wheelhouse is a panel's or

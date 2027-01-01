@@ -711,15 +711,13 @@ uishell_tool_strip_start(const WheelhouseStrip *strip)
   return uishell_tool_strip_entry_key(start ? uishell_sidebar_string(start->key) : UISHELL_TOOL_STRIP_LAYOUT);
 }
 
+// The strip in `rect`, as `strip` lists it for `owner`.
 internal void
-uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit *split)
+uishell_tool_strip_build(RD_WindowState *ws, Rng2F32 rect, CFG_Node *owner, const WheelhouseStrip *strip)
 {
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
-  uishell_tool_strip_drop_apply(ws, state);
   state->strip_rect = rect;
   state->cards[0].keyed = 0;
-  CFG_Node *owner = split->inventory.selected ? cfg_node_from_id(split->inventory.selected->id) : &cfg_nil_node;
-  const WheelhouseStrip *strip = dim_2f32(rect).x > 0 && dim_2f32(rect).y > 0 ? uishell_store_strip(owner) : 0;
   if(!strip) { ws->tool_strip_focused = state->strip_had_keys = 0; return; }
   String8 request = str8(state->strip_request, state->strip_request_size);
   state->strip_request_size = 0;
@@ -826,4 +824,12 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
   state->strip_keyed = b.keyed;
   ui_signal_from_box(clip);
   ui_signal_from_box(root);
+}
+
+internal void
+uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit *split)
+{
+  uishell_tool_strip_drop_apply(ws, uishell_sidebar_init(ws));
+  CFG_Node *owner = split->inventory.selected ? cfg_node_from_id(split->inventory.selected->id) : &cfg_nil_node;
+  uishell_tool_strip_build(ws, rect, owner, dim_2f32(rect).x > 0 && dim_2f32(rect).y > 0 ? uishell_store_strip(owner) : 0);
 }
