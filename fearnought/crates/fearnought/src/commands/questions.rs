@@ -12,6 +12,8 @@ struct Question<'a> {
     free: bool,
     /// Any number of the choices may be given.
     many: bool,
+    /// It must be answered.
+    required: bool,
 }
 
 struct Choice<'a> {
@@ -23,8 +25,8 @@ struct Choice<'a> {
 fn questions(interrupt: &Interrupt) -> Vec<Question<'_>> {
     let Some(schema) = &interrupt.response_schema else { return vec![] };
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return vec![] };
-    let required = schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-    let mut keys: Vec<&str> = required.filter(|key| properties.contains_key(*key)).collect();
+    let required: Vec<&str> = schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut keys: Vec<&str> = required.iter().copied().filter(|key| properties.contains_key(*key)).collect();
     keys.extend(properties.keys().map(String::as_str).filter(|key| !keys.contains(key)).collect::<Vec<_>>());
     let question = |key| {
         let property = &properties[key];
@@ -44,6 +46,7 @@ fn questions(interrupt: &Interrupt) -> Vec<Question<'_>> {
                 })
                 .collect(),
             many,
+            required: required.contains(&key),
         }
     };
     keys.into_iter().map(question).collect()
@@ -93,27 +96,45 @@ pub fn describe(interrupt: &Interrupt, call: Option<&str>) -> Vec<String> {
         _ => {}
     }
     for question in &questions {
-        lines.push(match question.text {
+        let asked = match question.text {
             Some(text) => format!("{text} [{}]", question.offers()),
             None => format!("[{}]", question.offers()),
-        });
+        };
+        lines.push(if question.required { asked } else { format!("{asked} (optional)") });
     }
     lines
 }
 
-/// An answer to `interrupt`: one word or text for each thing it asks.
+/// An answer to `interrupt`: one word or text for each required thing it asks,
+/// in order, and any optional ones after them; a field left out is omitted.
 pub fn answer(interrupt: &Interrupt, words: &[String]) -> Result<ResumeEntry, String> {
     let questions = questions(interrupt);
-    if questions.len() != words.len() {
+    let required = questions.iter().filter(|question| question.required).count();
+    let enough = words.len() <= questions.len() && words.len() >= required && (required > 0 || !words.is_empty() || questions.is_empty());
+    if !enough {
         return Err(format!(
-            "it asks {} things, and {} were answered:\n{}",
+            "it asks {} things{}, and {} were answered:\n{}",
             questions.len(),
+            if required == questions.len() { String::new() } else { format!(" ({required} required)") },
             words.len(),
             describe(interrupt, None).join("\n")
         ));
     }
-    let answers = questions.iter().zip(words).map(|(question, word)| Ok((question.key.to_owned(), question.answered(word)?)));
-    let payload = answers.collect::<Result<Map<_, _>, String>>()?;
+    let mut payload = Map::new();
+    for (question, word) in questions.iter().zip(words) {
+        // An explicit empty word for an optional field leaves it out.
+        if !question.required && word.is_empty() {
+            continue;
+        }
+        payload.insert(question.key.to_owned(), question.answered(word)?);
+    }
+    if payload.is_empty() && !questions.is_empty() && required == 0 {
+        return Err(format!(
+            "it asks {} things, none required, and none were answered:\n{}",
+            questions.len(),
+            describe(interrupt, None).join("\n")
+        ));
+    }
     Ok(ResumeEntry { interrupt_id: interrupt.id.clone(), status: ResumeStatus::Resolved, payload: Some(payload.into()) })
 }
 
@@ -150,6 +171,44 @@ mod tests {
         let given = |given: &[&str]| answer(&asked, &words(given)).unwrap().payload.unwrap();
         assert_eq!(given(&["mauve", "red, blue"]), json!({"z": "mauve", "a": ["Red", "blue"]}));
         assert_eq!(given(&["red", "green, or so"]), json!({"z": "Red", "a": ["Green, or so"]}));
-        assert_eq!(describe(&asked, None).len(), 2);
+        assert_eq!(describe(&asked, None), ["One? [Red, Green, or so, or any text]", "Which? [Red, Green, or so, or any text]"]);
+        assert!(answer(&asked, &words(&["mauve"])).is_err(), "a required field is still required");
+        assert!(answer(&asked, &words(&["mauve", "red", "extra"])).is_err(), "more answers than fields");
+    }
+
+    // OpenCode's question tool asks a choice and an optional free-text field.
+    #[test]
+    fn an_optional_field_may_be_left_out_and_is_then_omitted_from_the_payload() {
+        let opencode: Interrupt = from_value(json!({"id": "i", "reason": "question", "responseSchema": {
+            "type": "object", "required": [], "properties": {
+                "q0": {"type": "string", "title": "Pick", "description": "Which one?", "oneOf": [
+                    {"const": "coffee", "title": "Coffee"}, {"const": "tea", "title": "Tea"}
+                ]},
+                "q0_custom": {"type": "string", "title": "Pick (other)", "description": "Type your own answer"}
+            }
+        }}))
+        .unwrap();
+        assert_eq!(answer(&opencode, &words(&["Coffee"])).unwrap().payload, Some(json!({"q0": "coffee"})));
+        assert_eq!(answer(&opencode, &words(&["Coffee", ""])).unwrap().payload, Some(json!({"q0": "coffee"})));
+        assert_eq!(
+            answer(&opencode, &words(&["Coffee", "oat milk"])).unwrap().payload,
+            Some(json!({"q0": "coffee", "q0_custom": "oat milk"}))
+        );
+        assert_eq!(describe(&opencode, None), ["Which one? [Coffee, Tea] (optional)", "Type your own answer [any text] (optional)"]);
+        for refused in [&[][..], &[""][..], &["", ""][..], &["Coffee", "oat milk", "extra"][..]] {
+            assert!(answer(&opencode, &words(refused)).is_err(), "{refused:?}");
+        }
+
+        let mixed: Interrupt = from_value(json!({"id": "i", "reason": "question", "responseSchema": {
+            "type": "object", "required": ["choice"], "properties": {
+                "choice": {"description": "Which?", "oneOf": [{"const": "a", "title": "A"}]},
+                "note": {"description": "Note"}
+            }
+        }}))
+        .unwrap();
+        assert_eq!(answer(&mixed, &words(&["A"])).unwrap().payload, Some(json!({"choice": "a"})));
+        assert_eq!(answer(&mixed, &words(&["A", "ship"])).unwrap().payload, Some(json!({"choice": "a", "note": "ship"})));
+        assert!(answer(&mixed, &words(&[])).is_err());
+        assert_eq!(describe(&mixed, None), ["Which? [A]", "Note [any text] (optional)"]);
     }
 }
