@@ -112,6 +112,9 @@ pub fn encode(message: &ClientMessage, views: bool) -> Result<PacketFrame> {
             for_view(*view, PacketFrame::new(*channel, MSG_SESSION_ACK, &Ack { generation: *generation })?)
         }
         ClientMessage::ImageFile { channel, result } => PacketFrame::new(*channel, MSG_SESSION_IMAGE_FILE_RESULT, result),
+        ClientMessage::History { .. } | ClientMessage::ViewportAt { .. } | ClientMessage::Alive => {
+            Err(Error::new(ErrorKind::Unsupported, "packets have no such message"))
+        }
     }
 }
 
@@ -179,7 +182,9 @@ pub fn encode_daemon(message: &DaemonMessage, views: bool) -> Result<PacketFrame
         | DaemonMessage::Image { .. }
         | DaemonMessage::SharedImage { .. }
         | DaemonMessage::Render { .. }
-        | DaemonMessage::ViewRender { .. } => Err(Error::new(ErrorKind::InvalidInput, "not sent as one message")),
+        | DaemonMessage::ViewRender { .. }
+        | DaemonMessage::Opened { .. }
+        | DaemonMessage::History { .. } => Err(Error::new(ErrorKind::InvalidInput, "not sent as one message")),
     }
 }
 
@@ -206,7 +211,7 @@ mod tests {
             assert_eq!((named, inner), (view, bare.clone()));
         }
         // These belong to the attachment, or name their view themselves.
-        let open = OpenView { view: 2, role: ChannelRole::Watcher, take: false };
+        let open = OpenView { view: 2, role: ChannelRole::Watcher, take: false, size_vote: true };
         assert_eq!(encode(&ClientMessage::OpenView { channel: 3, open }, true).unwrap().msg_type, MSG_SESSION_OPEN_VIEW);
         assert_eq!(encode(&ClientMessage::Ack { channel: 3, generation: 5 }, true).unwrap().msg_type, MSG_SESSION_ACK);
         assert_eq!(encode(&ClientMessage::ViewAck { channel: 3, view: 2, generation: 5 }, true).unwrap().msg_type, MSG_SESSION_VIEW);
@@ -218,7 +223,7 @@ mod tests {
         use crate::packet::{ChannelExit, CloseChannel, ControlError, ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel};
 
         let size = Resize { cols: 9, rows: 4 };
-        let request = RoleRequest { role: ChannelRole::Controller, take: true };
+        let request = RoleRequest { role: ChannelRole::Controller, take: true, size_vote: true };
         let identity = crate::protocol::AttachmentIdentity::default();
         let mut sent = vec![
             ClientMessage::OpenChannel(OpenChannel {
@@ -227,10 +232,11 @@ mod tests {
                 role: ChannelRole::Watcher,
                 take: false,
                 identity: identity.clone(),
+                size_vote: true,
             }),
             ClientMessage::OpenAttachment(OpenAttachment { channel: 3, session_id: "a".into(), identity }),
             ClientMessage::CloseChannel(CloseChannel { channel: 3, reason: None }),
-            ClientMessage::OpenView { channel: 3, open: OpenView { view: 2, role: ChannelRole::Watcher, take: false } },
+            ClientMessage::OpenView { channel: 3, open: OpenView { view: 2, role: ChannelRole::Watcher, take: false, size_vote: true } },
             ClientMessage::CloseView { channel: 3, view: 2 },
             ClientMessage::SizePolicy { channel: 3, fixed: Some(size) },
             ClientMessage::Ack { channel: 3, generation: 5 },
@@ -269,7 +275,7 @@ mod tests {
         }
         let exit = encode_daemon(&DaemonMessage::Exited(ChannelExit { channel: 4, exit_code: Some(7) }), true).unwrap();
         assert!(matches!(decode(exit), Ok(Some(DaemonMessage::Exited(ChannelExit { channel: 4, exit_code: Some(7) })))));
-        let error = ControlError { channel: 4, message: "gone".into() };
+        let error = ControlError::new(4, "gone");
         let error = encode_daemon(&DaemonMessage::ChannelError(error), true).unwrap();
         assert!(matches!(decode(error), Ok(Some(DaemonMessage::ChannelError(read))) if read.message == "gone"));
         let ended = ObservationEvent::Exited { session_id: "a".into(), exit_code: Some(7) };
@@ -282,7 +288,7 @@ mod tests {
 
     #[test]
     fn role_requests_and_input_keep_their_payloads() {
-        let request = RoleRequest { role: ChannelRole::Controller, take: true };
+        let request = RoleRequest { role: ChannelRole::Controller, take: true, size_vote: true };
         let role = encode(&ClientMessage::Role { channel: 1, view: 0, request }, false).unwrap();
         assert_eq!((role.msg_type, role.decode::<RoleRequest>().unwrap()), (MSG_SESSION_ROLE, request));
         let event = TerminalInputEvent::RawBytes(b"ls\r".to_vec());

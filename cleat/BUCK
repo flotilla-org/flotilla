@@ -4165,6 +4165,7 @@ rust_library(
         "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//rigging:flotilla-cbor",
         "//third-party:bitflags",
         "//third-party:libc",
         "//third-party:postcard",
@@ -4209,6 +4210,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//rigging:flotilla-cbor",
         "//third-party:bitflags",
         "//third-party:libc",
         "//third-party:postcard",
@@ -8282,6 +8284,7 @@ rust_library(
         "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//rigging:flotilla-cbor",
         "//third-party:bitflags",
         "//third-party:postcard",
         "//third-party:serde",
@@ -8322,6 +8325,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//rigging:flotilla-cbor",
         "//third-party:bitflags",
         "//third-party:postcard",
         "//third-party:serde",

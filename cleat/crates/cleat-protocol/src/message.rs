@@ -13,11 +13,12 @@
 
 use crate::{
     clipboard::ClipboardEvent,
+    history::{HistoryRequest, HistoryRows},
     image_delivery,
     packet::{
         ActivityEvent, ActivitySnapshot, ChannelExit, ClipboardLoss, CloseChannel, ControlError, DirectoryDelta, DirectorySnapshot,
         ImageChunk, ImageFile, ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel, OpenView, RenderPacket, Resize, RoleRequest,
-        RoleState,
+        RoleState, CHANNEL_CONTROL,
     },
     provider::{TerminalInputEvent, ViewState, ViewportCommand},
 };
@@ -82,6 +83,16 @@ pub enum DaemonMessage {
         channel: u32,
         loss: ClipboardLoss,
     },
+    /// The answer to [`ClientMessage::History`].
+    History {
+        channel: u32,
+        rows: HistoryRows,
+    },
+    /// The attachment is open, at the session's host of this number.
+    Opened {
+        channel: u32,
+        epoch: u64,
+    },
     /// Only to a client that asked for observations.
     Observation(ObservationEvent),
     /// What a daemon without observations says instead, to a client that asked for these.
@@ -143,6 +154,20 @@ pub enum ClientMessage {
         channel: u32,
         result: ImageFileResult,
     },
+    /// Rows of the history that a frame told of ([`crate::packet::RenderPacket::history`]).
+    History {
+        channel: u32,
+        request: HistoryRequest,
+    },
+    /// Show a view at a position in that history, in frames from the daemon.
+    ViewportAt {
+        channel: u32,
+        view: u32,
+        history: u64,
+        row: u64,
+    },
+    /// The client is still there. Anything it sends says so too.
+    Alive,
 }
 
 impl ClientMessage {
@@ -160,7 +185,10 @@ impl ClientMessage {
             | Self::SizePolicy { channel, .. }
             | Self::Ack { channel, .. }
             | Self::ViewAck { channel, .. }
-            | Self::ImageFile { channel, .. } => *channel,
+            | Self::ImageFile { channel, .. }
+            | Self::History { channel, .. }
+            | Self::ViewportAt { channel, .. } => *channel,
+            Self::Alive => CHANNEL_CONTROL,
         }
     }
 }

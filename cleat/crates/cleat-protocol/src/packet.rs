@@ -3,6 +3,7 @@ use std::io::{Error, ErrorKind, Read, Write};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    limit::{Limit, Refusal, Rights},
     protocol::AttachmentIdentity,
     provider::{TerminalInputEvent, TerminalRenderUpdate},
     screen_activity::ScreenActivity,
@@ -93,6 +94,13 @@ pub struct PacketSubscribeRequest {
     pub selectors: Vec<String>,
     #[serde(default)]
     pub screen_activity_stable_ms: Option<u64>,
+    /// Protocols of [`crate::compact`] that the client speaks. A daemon that has one of
+    /// them uses it; an older one passes over this field and answers with packets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<u16>,
+    /// The most this connection may do. Only [`crate::compact`] has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<Limit>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -194,6 +202,21 @@ pub struct DirectoryEntry {
     pub recreatable: bool,
     pub cols: u16,
     pub rows: u16,
+    /// Which host of the session this is: it goes up when the session moves. `None` from a
+    /// daemon that does not say. Not in packets, nor is the next.
+    #[serde(skip)]
+    pub epoch: Option<u64>,
+    /// The newest protocol of the process that has the session.
+    #[serde(skip, default = "packet_protocol")]
+    pub protocol: u16,
+}
+
+fn packet_protocol() -> u16 {
+    PROTOCOL_VERSION
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +351,9 @@ pub struct OpenChannel {
     pub take: bool,
     #[serde(default)]
     pub identity: AttachmentIdentity,
+    /// As a controller, take part in sizing the terminal. Packets cannot say otherwise.
+    #[serde(skip, default = "yes")]
+    pub size_vote: bool,
 }
 
 /// An attachment opened without its default view: no role is granted and no
@@ -344,6 +370,9 @@ pub struct OpenAttachment {
 pub struct RoleRequest {
     pub role: ChannelRole,
     pub take: bool,
+    /// As [`OpenChannel::size_vote`].
+    #[serde(skip, default = "yes")]
+    pub size_vote: bool,
 }
 
 /// Server→client on a session channel: the granted role, sent on open and on
@@ -360,6 +389,28 @@ pub struct RoleState {
     pub participants: Vec<Participant>,
     pub exclusive: Option<AttachmentIdentity>,
     pub fixed_size: Option<Resize>,
+    /// What a controller's size counts for. Packets do not carry this, nor the next.
+    #[serde(skip)]
+    pub size_vote: SizeVote,
+    /// The connection's limit gave less than was asked for.
+    #[serde(skip)]
+    pub limited: bool,
+}
+
+impl RoleState {
+    pub fn rights(&self) -> Rights {
+        Rights::new(self.role, self.size_vote == SizeVote::Counted)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SizeVote {
+    #[default]
+    Counted,
+    /// The view types without one.
+    None,
+    /// Not counted while the client is silent. It counts again once the client is heard.
+    Lapsed,
 }
 
 /// Presence is descriptive; transport-local IDs distinguish equal labels.
@@ -403,6 +454,9 @@ pub struct OpenView {
     pub view: u32,
     pub role: ChannelRole,
     pub take: bool,
+    /// As [`OpenChannel::size_vote`].
+    #[serde(skip, default = "yes")]
+    pub size_vote: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +503,19 @@ pub struct ChannelExit {
 pub struct ControlError {
     pub channel: u32,
     pub message: String,
+    /// Not in packets.
+    #[serde(skip)]
+    pub reason: Option<Refusal>,
+}
+
+impl ControlError {
+    pub fn new(channel: u32, message: impl Into<String>) -> Self {
+        Self { channel, message: message.into(), reason: None }
+    }
+
+    pub fn refused(channel: u32, reason: Refusal, message: impl Into<String>) -> Self {
+        Self { channel, message: message.into(), reason: Some(reason) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -456,11 +523,14 @@ pub struct RenderPacket {
     pub update: TerminalRenderUpdate,
     pub links: Vec<crate::provider::TerminalViewLink>,
     pub view: crate::provider::ViewState,
+    /// The scrollback at this frame, where rows of it can be asked for. Not in packets.
+    #[serde(skip)]
+    pub history: Option<crate::history::HistoryExtent>,
 }
 
 impl RenderPacket {
     pub fn live(update: TerminalRenderUpdate) -> Self {
-        Self { update, links: Vec::new(), view: Default::default() }
+        Self { update, links: Vec::new(), view: Default::default(), history: None }
     }
 }
 
@@ -622,7 +692,7 @@ impl<S: Read + Write> PacketClient<S> {
         self.write(
             CHANNEL_CONTROL,
             MSG_CONTROL_OPEN_CHANNEL,
-            &OpenChannel { channel, session_id: session_id.to_string(), role, take: false, identity: AttachmentIdentity::default() },
+            &OpenChannel { channel, session_id: session_id.to_string(), role, take: false, identity: AttachmentIdentity::default(), size_vote: true },
         )
     }
 
@@ -661,12 +731,12 @@ impl<S: Read + Write> PacketClient<S> {
     }
 
     pub fn request_role(&mut self, channel: u32, role: ChannelRole, take: bool) -> std::io::Result<()> {
-        self.write(channel, MSG_SESSION_ROLE, &RoleRequest { role, take })
+        self.write(channel, MSG_SESSION_ROLE, &RoleRequest { role, take, size_vote: true })
     }
 
     /// Views protocol: open another view on an open channel.
     pub fn open_view(&mut self, channel: u32, view: u32, role: ChannelRole, take: bool) -> std::io::Result<()> {
-        self.write(channel, MSG_SESSION_OPEN_VIEW, &OpenView { view, role, take })
+        self.write(channel, MSG_SESSION_OPEN_VIEW, &OpenView { view, role, take, size_vote: true })
     }
 
     pub fn close_view(&mut self, channel: u32, view: u32) -> std::io::Result<()> {
@@ -813,6 +883,8 @@ mod tests {
                 recreatable: false,
                 cols: 80,
                 rows: 24,
+                epoch: None,
+                protocol: PROTOCOL_VERSION,
             }],
         };
         let known = PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_SNAPSHOT, &directory).expect("encode directory");
@@ -856,7 +928,7 @@ mod tests {
     #[test]
     fn packet_client_read_render_surfaces_matching_control_error() {
         let mut bytes = Vec::new();
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, &ControlError { channel: 7, message: "bad channel".to_string() })
+        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, &ControlError::new(7, "bad channel"))
             .expect("encode error")
             .write(&mut bytes)
             .expect("write error");
@@ -890,7 +962,7 @@ mod tests {
         let mut input = Vec::new();
         let offer = ImageFile { image_id: 3, generation: 9, len: 64, path: "image".to_string() };
         PacketFrame::new(7, MSG_SESSION_IMAGE_FILE, &offer).expect("encode offer").write(&mut input).expect("write offer");
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, &ControlError { channel: 7, message: "end".to_string() })
+        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, &ControlError::new(7, "end"))
             .expect("encode error")
             .write(&mut input)
             .expect("write error");

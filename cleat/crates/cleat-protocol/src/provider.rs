@@ -155,7 +155,7 @@ pub struct TerminalRenderCell {
     pub style: TerminalRenderStyle,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalRenderStyle {
     pub flags: TerminalCellFlags,
     pub width: TerminalCellWidth,
@@ -178,14 +178,14 @@ pub struct TerminalRenderStyle {
     pub style_id: u16,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalStyleColor {
     pub tag: TerminalStyleColorTag,
     pub palette_index: u8,
     pub rgb: Option<TerminalRgb>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum TerminalStyleColorTag {
     #[default]
     None,
@@ -569,7 +569,7 @@ impl TerminalCell {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct TerminalRgb {
     pub r: u8,
     pub g: u8,
@@ -583,7 +583,7 @@ impl TerminalRgb {
 }
 
 bitflags::bitflags! {
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
     pub struct TerminalCellFlags: u32 {
         const BOLD = 1 << 0;
         const ITALIC = 1 << 1;
@@ -631,7 +631,7 @@ impl TerminalCellFlags {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum TerminalCellWidth {
     #[default]
     Narrow,

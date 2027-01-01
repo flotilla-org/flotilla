@@ -1,0 +1,233 @@
+; Cleat's compact format, protocol 17: what a daemon and its clients say to each
+; other over a connection upgraded with `Upgrade: cleat-packet/2`.
+;
+; Each message is one CBOR map in the profile of flotilla's ADR 0063: text keys,
+; definite lengths, no tags. Before it come the eight bytes "cleat/17" and its
+; length, four bytes, big-endian. A message is at most 4 MiB. A field that a
+; reader does not know is passed over, and so is a message of an unknown type.
+; tests.rs checks what both ends write against this file.
+
+daemon-message = hello / directory / directory-changed / opened / exited / channel-error /
+  image-file / image / render / history / view-state / rights-state / view-refused /
+  clipboard / clipboard-lost / observed / observed-exit
+
+client-message = open / close / open-view / close-view / set-rights / input / resize /
+  fix-size / scroll / shown / image-file-result / get-history / alive
+
+; ---- from the daemon ----
+
+; Always first; the directory is second.
+hello = {
+  type: "hello",
+  version: uint,
+  min_version: uint,
+  ; A client with nothing else to say for this long says "alive".
+  alive_ms: uint,
+  ; A client silent for this long has no vote on size until it is heard again.
+  silent_ms: uint,
+}
+
+directory = { type: "directory", daemon: daemon / null, sessions: [* session] }
+directory-changed = { type: "directory_changed", ? daemon: daemon, changed: [* session], removed: [* session-id] }
+
+daemon = { build: build, state: "serving" / "draining" }
+build = {
+  version: tstr, git_sha: tstr / null, dirty: bool / null, profile: tstr, opt_level: tstr, target: tstr,
+  protocol_version: uint, ghostty_vt: bool, capabilities: [* tstr],
+}
+
+session = {
+  id: session-id, tags: [* tstr], state: tstr, controllers: uint, watchers: uint,
+  controller: identity / null, recreatable: bool, size: size,
+  ; Which host of the session this is. Opens and changes carry it back.
+  ? epoch: uint,
+  ; The newest protocol of the process that has the session.
+  protocol: uint,
+}
+session-id = tstr
+identity = { kind: "principal" / "supervisor" / "tool", name: tstr }
+
+; The attachment is open. The channel's styles and streams start from nothing.
+opened = { type: "opened", channel: uint, epoch: uint }
+exited = { type: "exited", channel: uint, exit_code: int / null }
+; The channel is closed; channel 0 is the connection as a whole, which is not.
+channel-error = { type: "channel_error", channel: uint, message: tstr, ? reason: refusal }
+refusal = "client_too_old" / "daemon_too_old" / "invalid_limit" / "not_allowed" / "stale_holder"
+
+image-file = { type: "image_file", channel: uint, image: uint, generation: uint, size: uint, path: tstr }
+image = { type: "image", channel: uint, image: uint, generation: uint, size: uint, offset: uint, bytes: bstr }
+
+; A part that is left out is as in the last render of the same stream, and
+; empty or zero before the first.
+render = {
+  type: "render",
+  channel: uint,
+  ; Left out for the attachment's live stream.
+  ? view: uint,
+  generation: uint,
+  size: size,
+  ; Every row is here.
+  ? full: bool,
+  ; [from, to, count]: rows to copy, in this order, before any is replaced.
+  ? moved: [* [uint, uint, uint]],
+  ? rows: [* row],
+  ; Learned before the rows are read, on any stream of the channel.
+  ? styles: [* style],
+  ; Forgotten once they are.
+  ? dropped_styles: [* uint],
+  ? state: state,
+  ; [cell width, cell height, x, y, width, height] in pixels.
+  ? geometry: [float, float, float, float, float, float],
+  ; [kind, rows scrolled back, the scrollbar's kind, all rows, rows shown, first row shown, at the bottom]
+  ? viewport: [viewport, uint, viewport, uint, uint, uint, bool],
+  ; Bits: alternate screen 1, application cursor keys 2, alternate scroll 4,
+  ; mouse tracking 8, SGR reports 16, SGR reports in pixels 32.
+  ? modes: [uint, "none" / "x10" / "normal" / "button" / "any", "legacy" / "sgr" / "sgr_pixels"],
+  ; [column, row, style, bits]: visible 1, blinking 2, on a wide cell's tail 4.
+  ? cursor: [uint, uint, "bar" / "block" / "underline" / "hollow", uint],
+  ; false where no history can be asked for.
+  ? history: extent / false,
+  ; [image, generation, width, height, format, compression, bytes]
+  ? images: [* [uint, uint, uint, uint, uint, uint, uint]],
+  ? placements: [* placement],
+  ? virtual_placements: [* virtual-placement],
+  ; [column, row, address]
+  ? links: [* [uint, uint, bstr]],
+}
+viewport = "live" / "alternate" / "history"
+size = [uint, uint]
+state = { ? status: "history" / "stale" / "unavailable", ? notice: tstr }
+
+; [row, bits, semantic prompt, runs]. Bits: wraps 1, continues a wrapped row 2,
+; has graphemes 4, styling 8, a hyperlink 16, an image placeholder 32.
+row = [uint, uint, uint, [* run]]
+; [style, cells, ? width]. Width: narrow 0, a wide cell and the empty one it
+; covers 1, a wide cell alone 2, a covered cell 3, one left empty before a wide
+; cell that did not fit 4.
+run = [uint, cells, ? uint]
+; So many empty cells, or a cell for each scalar, or what each cell holds.
+cells = uint / tstr / [* cluster]
+cluster = tstr / [* uint]
+; [number, flags, foreground, background, underline style, underline colour,
+; shown foreground, shown background, bits, semantic, content tag, ? link].
+; Bits: protected 1, has styling 2, 4 where the terminal's word on whether the
+; cell has text is not whether anything is in it. Shown colours are 0xrrggbb.
+style = [uint, uint, colour, colour, uint, colour, uint, uint, uint, uint, uint, ? link]
+; The terminal's own, a palette index or 0x1rrggbb, or [index, 0xrrggbb].
+colour = null / uint / [uint, uint]
+; [the cell is marked as a link, id, address]
+link = [bool, uint, bstr]
+
+placement = {
+  image: uint, generation: uint, id: uint, z: int, at: [int, int], grid: size, pixels: size,
+  source: [uint, uint, uint, uint], offset: size, flags: uint,
+}
+virtual-placement = {
+  handle: uint, order: uint, image: uint, generation: uint, id: uint, id_explicit: bool, grid: size,
+  z: int, source: [uint, uint, uint, uint], offset: size,
+}
+
+; [id, first, end]. Rows are counted from the first the history ever had. Another
+; id is another history, and no row kept of the last one stands.
+extent = [uint, uint, uint]
+; Rows from `first` on; none if the history asked for is not this one.
+history = {
+  type: "history", channel: uint, history: extent, first: uint, cols: uint, rows: [* row],
+  ; Rows with an image over them, by place in `rows`. Only a render shows it.
+  ? pictured: [* uint],
+  ? styles: [* style], ? dropped_styles: [* uint],
+}
+
+view-state = { type: "view_state", channel: uint, view: uint, state: state }
+view-refused = { type: "view_refused", channel: uint, view: uint }
+
+; What a view may do now, sent with every change.
+rights-state = {
+  type: "rights", channel: uint, view: uint,
+  state: {
+    rights: rights,
+    ; The view's size is not counted, because its client is silent.
+    ? silent: bool,
+    ; The connection's limit gave less than was asked for.
+    ? limited: bool,
+    ; Who has the control that was asked for.
+    ? held_by: "client" / "stream",
+    clipboard_writes: bool,
+    controller: identity / null,
+    participants: [* { connection: uint, channel: uint, identity: identity, controls: bool }],
+    exclusive: identity / null,
+    fixed_size: size / null,
+  },
+}
+rights = "watch" / "type" / "type_and_size"
+
+clipboard = {
+  type: "clipboard", channel: uint, session_epoch: bstr, connection_epoch: uint, sequence: uint,
+  destination: uint, text: tstr / null,
+}
+clipboard-lost = { type: "clipboard_lost", channel: uint, dropped: uint }
+
+observed = {
+  type: "observed",
+  session: {
+    session_id: session-id, tags: [* tstr], activity: "active" / "stable", stable_since_unix_ms: uint,
+    output_changed_at_unix_ms: uint / null, program_status: [* status-record], program_reported: bool,
+    recognizer: any,
+  },
+}
+status-record = {
+  id: tstr, source: "osc7501" / "title" / "recognizer", state: program-state, kind: program-kind / null,
+  progress: uint / null, app: tstr, msg: tstr, title: tstr, since: uint,
+}
+program-state = "idle" / "working" / "done" / "blocked" / "error"
+program-kind = "permission" / "question" / "auth"
+observed-exit = { type: "observed_exit", session: session-id, exit_code: int / null }
+
+; ---- from a client ----
+
+; `epoch` is the host that the client believes has the session. Another refuses
+; the message as "stale_holder" and closes the channel.
+open = {
+  type: "open", channel: uint, session: session-id, identity: identity,
+  ; Left out to open with no view.
+  ? rights: rights, ? take: bool, ? epoch: uint,
+}
+close = { type: "close", channel: uint, ? reason: tstr }
+open-view = { type: "open_view", channel: uint, view: uint, rights: rights, ? take: bool, ? epoch: uint }
+close-view = { type: "close_view", channel: uint, view: uint }
+set-rights = { type: "rights", channel: uint, view: uint, rights: rights, ? take: bool, ? epoch: uint }
+input = { type: "input", channel: uint, view: uint, event: event, ? epoch: uint }
+resize = { type: "resize", channel: uint, view: uint, size: size, ? epoch: uint }
+; null lets the views decide again.
+fix-size = { type: "fix_size", channel: uint, size: size / null, ? epoch: uint }
+scroll = {
+  type: "scroll", channel: uint, view: uint,
+  to: "top" / "live" / { by: int } / { at: [uint, uint] },
+}
+shown = { type: "shown", channel: uint, ? view: uint, generation: uint }
+image-file-result = { type: "image_file", channel: uint, image: uint, generation: uint, acquired: bool }
+; At most 256 rows.
+get-history = { type: "history", channel: uint, id: uint, first: uint, count: uint }
+alive = { type: "alive" }
+
+event = { text: tstr } / { paste: tstr } / { bytes: bstr } / { focus: bool } /
+  ; [columns, rows, cell width, cell height]
+  { size: [uint, uint, float, float] } /
+  { key: {
+    action: "press" / "repeat" / "release",
+    ; `named` is the W3C name, and F1 on.
+    key: { scalar: uint } / { named: tstr } / { code: tstr },
+    ? modifiers: uint, ? consumed: uint, ? text: tstr, ? code: tstr, ? platform: uint,
+  } } /
+  { mouse: {
+    kind: "press" / "release" / "move" / "wheel",
+    ? button: "left" / "middle" / "right" / "back" / "forward",
+    ? buttons: uint, ? modifiers: uint, cell: size, pixel: [float, float], ? wheel: [float, float],
+  } }
+
+; ---- the limit in the request that opens a connection, which is JSON ----
+
+limit = {
+  sessions: "all" / { named: [* session-id] } / { tagged: [+ tstr] },
+  rights: rights,
+}
