@@ -115,7 +115,8 @@ impl Ladder<'_> {
 
     /// `name`'s definition in each table, from the nearest scope that has it.
     fn defined<'s>(&'s self, name: &'s str) -> impl Iterator<Item = (&'static str, &'s Value)> {
-        let defined = move |table: &'s &Value| ["user", "shared", "built-in"].into_iter().find_map(|scope| Some((scope, table[scope].get(name)?)));
+        let defined =
+            move |table: &'s &Value| ["user", "shared", "built-in"].into_iter().find_map(|scope| Some((scope, table[scope].get(name)?)));
         self.tables.iter().filter_map(defined)
     }
 }
