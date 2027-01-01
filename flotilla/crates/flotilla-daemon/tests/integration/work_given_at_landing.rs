@@ -293,6 +293,8 @@ struct Recorded<'a> {
     terminal: AgentHookTerminalRef,
     thread: String,
     events: std::vec::IntoIter<serde_json::Value>,
+    /// When each prompt that waits was queued: the line that shows it taken up says so.
+    queued: std::collections::VecDeque<i64>,
 }
 
 impl<'a> Recorded<'a> {
@@ -304,6 +306,7 @@ impl<'a> Recorded<'a> {
             terminal: AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: text(&terminal, "launch_of").to_owned() },
             thread: text(&session, "thread_id").to_owned(),
             events: events.into_iter(),
+            queued: Default::default(),
         }
     }
 
@@ -332,12 +335,15 @@ impl<'a> Recorded<'a> {
         name
     }
 
-    fn write(&self, line: &serde_json::Value) -> String {
+    fn write(&mut self, line: &serde_json::Value) -> String {
         let mut line = line.clone();
         let now = flotilla_resources::clock::now();
         line["timestamp"] = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true).into();
+        if line["operation"] == "enqueue" {
+            self.queued.push_back(now.timestamp_millis());
+        }
         if line["sentAtMs"].is_i64() {
-            line["sentAtMs"] = now.timestamp_millis().into();
+            line["sentAtMs"] = self.queued.pop_front().expect("a queued prompt").into();
         }
         let (environment, path) = self.daemon.vendor().find(&format!("{}.jsonl", self.thread)).expect("the crew's transcript");
         assert!(self.daemon.vendor().append(&environment, &path, &format!("{line}\n")));
@@ -404,4 +410,59 @@ async fn a_turn_heard_to_end_before_its_message_is_seen_taken_up_holds_no_landin
     harness.play_through("queued").await;
     assert!(taken_up(&daemon, "Waiting message 4.").await);
     assert_eq!(phase(&daemon, &crew.convoy), ConvoyPhase::Landed);
+}
+
+// Behaviour (#6051, #6048): a message taken up after a restart ends no permission prompt that was open
+// before it: the inbox goes on saying what a helper asks. Once that is answered the message is known to
+// be received, and is not typed again.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_up_after_a_restart_leaves_an_open_permission_prompt_told() {
+    let daemon = TestDaemon::builder().agent("dropped_turns = 100").start().await;
+    crate::stalls_to_people::ladder(&daemon).await;
+    let convoy = crate::stalls_to_people::start(&daemon, "prompted", "supervisor").await;
+    let idle = |row: &flotilla_protocol::table::Row| text(row, "convoy") == convoy && text(row, "activity") == "Idle";
+    daemon.wait_row("the worker idle after its brief", "agent_session", "", idle).await;
+    let mut harness = Recorded::of(&daemon, &convoy, taken_up_at_turn_end()).await;
+    given(&daemon, &convoy, "Turn B. TALK[5]").await;
+    harness.play_through("UserPromptSubmit").await;
+    sent(&daemon, &convoy, "third", "Waiting message 3.").await;
+    harness.play_through("enqueue").await;
+    let asks = include_str!("../../../flotilla-agent/tests/fixtures/claude-code-2.1.354/permission-helper-approved.jsonl");
+    let asks: Vec<_> = asks.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).expect("a recorded line")).collect();
+    let recorded = |hook: &str| &asks.iter().find(|line| line["hook"] == hook).expect("a recorded hook")["payload"];
+    harness.hook(recorded("PermissionRequest")).await;
+    // The main agent's turn ends as the helper waits, which its end tells.
+    let Recorded { terminal, thread, events, queued, .. } = harness;
+    let mut events: Vec<_> = events.collect();
+    let ends = events.iter_mut().find(|event| event["hook"]["hook_event_name"] == "Stop").expect("the turn's end");
+    ends["hook"]["background_tasks"] = recorded("Stop")["background_tasks"].clone();
+    let mut harness = Recorded { daemon: &daemon, terminal, thread, events: events.into_iter(), queued };
+    harness.play_through("Stop").await;
+    let told = async |daemon: &TestDaemon, when: &str| {
+        let inbox = person_inbox(daemon).await;
+        let asks = |item: &flotilla_protocol::PersonInboxItem| item.body.contains("asks permission for Bash: touch asked.txt");
+        assert!(matches!(inbox.as_slice(), [one] if asks(one)), "{when}, the prompt is told: {inbox:#?}");
+    };
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    told(&daemon, "before the restart").await;
+    let Recorded { terminal, thread, events, queued, .. } = harness;
+
+    let daemon = daemon.restart().await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    told(&daemon, "after the restart").await;
+    assert!(!taken_up(&daemon, "Waiting message 3.").await);
+    let mut harness = Recorded { daemon: &daemon, terminal, thread, events, queued };
+    harness.play_through("queued").await;
+    let typed = daemon.counts().turns_received;
+    for second in 0..5 * 60 {
+        told(&daemon, &format!("{second}s after the message was taken up")).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    let answer = asks.iter().skip_while(|line| line["person"].is_null()).nth(1).expect("what follows the answer");
+    harness.hook(&answer["payload"]).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(person_inbox(&daemon).await.is_empty(), "the answer ends the entry");
+    assert!(taken_up(&daemon, "Waiting message 3.").await);
+    assert_eq!(daemon.counts().turns_received, typed, "it is typed once");
 }

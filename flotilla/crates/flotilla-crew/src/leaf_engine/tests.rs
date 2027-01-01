@@ -743,6 +743,69 @@ async fn a_seat_only_a_person_can_move_is_raised_beside_an_able_row() {
     }
 }
 
+/// A hook of the main agent's `hook`, for a call that would run `what`.
+fn call_hook(hook: &str, what: &str) -> flotilla_protocol::AgentHookEvent {
+    flotilla_protocol::AgentHookEvent::builder()
+        .attachable_id(flotilla_protocol::AttachableId::new("coder"))
+        .harness(flotilla_protocol::AgentHarness::ClaudeCode)
+        .event_type(flotilla_protocol::AgentEventType::WaitingForPermission)
+        .hook_event(hook.into())
+        .tool_call(flotilla_protocol::HookToolCall { digest: what.into(), asks: Some(what.into()) })
+        .build()
+}
+
+// Behaviour (#6051): a permission prompt that opens as its crew is judged is told with what it asks from
+// the first, and the next one with its own, where the ladder names no person too.
+#[tokio::test(start_paused = true)]
+async fn a_permission_prompt_is_first_told_with_what_it_asks() {
+    let mut workflow = supervised_workflow();
+    workflow.supervision = Some(vec![flotilla_resources::SupervisionTarget::ProjectCrew {
+        convoy_role: "governor".into(),
+        vessel: String::new(),
+        role: "governor".into(),
+    }]);
+    let case = supervised_case(workflow, &[]).await;
+    case.note(|notes| notes.stalls.clear());
+    let launch = resume_coder(&case);
+    let now = flotilla_resources::clock::now();
+    observe_actor_source(&case, &case.wake, TerminalAttentionState::Working, TerminalAttentionSource::Hook, now).await;
+    assert!(case.convoy().stalled().is_none());
+
+    let terminals = case.home.fixture().terminals.terminals.clone();
+    let (opens, record) = (terminals.clone(), launch.clone());
+    agents().before_next_read(move || {
+        // In the order the daemon takes a hook in.
+        opens.observations().update(&record, |observed| observed.asks.observe(&call_hook("PermissionRequest", "Bash: ls")));
+        agents().observe(&record, flotilla_protocol::AgentActivity::NeedsInput, "PermissionRequest", now);
+    });
+    let evidence = || case.convoy().notes.stalls.about(Some(("work", "coder"))).expect("the coder's stall").evidence.clone();
+    case.judge(&case.wake, now).await;
+    assert!(evidence().starts_with("NeedsInput: its agent asks permission for Bash: ls; no live governor"), "{}", evidence());
+
+    // Each is answered as the next opens, one whose question begins the last one's among them.
+    let mut last = "Bash: ls";
+    for next in ["Bash: git push; ls", "Bash: git push --force", "Bash: git push"] {
+        terminals.observations().update(&launch, |observed| {
+            observed.asks.observe(&call_hook("PermissionRequest", next));
+            observed.asks.observe(&call_hook("PostToolUse", last));
+        });
+        last = next;
+        for _ in 0..2 {
+            case.judge(&case.wake, now).await;
+            let asks = format!("NeedsInput: its agent asks permission for {next}; no live governor");
+            assert!(evidence().starts_with(&asks), "{next}: {}", evidence());
+        }
+    }
+
+    // One answered as it is judged, before the session is recorded moving on, is not told without it.
+    case.note(|notes| notes.stalls.clear());
+    agents().before_next_read(move || {
+        terminals.observations().update(&launch, |observed| observed.asks.observe(&call_hook("PostToolUse", last)));
+    });
+    case.judge(&case.wake, now).await;
+    assert!(evidence().starts_with("NeedsInput: its agent asks permission for Bash: git push; no live"), "{}", evidence());
+}
+
 // A crew's own stall remains actionable across judge ticks even when its
 // workflow declares no claims. Settling the crew's seat removes that obligation.
 #[tokio::test(start_paused = true)]
