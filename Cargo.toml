@@ -568,6 +568,7 @@ winnow = "1"
 worker = "0.9.0"
 xa11y-core = {version = "=0.17.2", default-features = false}
 xa11y-macos = {version = "=0.17.2", default-features = false}
+xa11y-windows = {version = "=0.17.2", default-features = false}
 zbus = {version = "5.13.2", default-features = false}
 zerocopy = "0.8"
 zeroize = "1"
