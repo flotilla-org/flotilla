@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::{
-    catalog::{dispatch, CrewMix, DUMMY_FULFILMENT_KIND},
+    catalog::{dispatch, CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
 };
 use flotilla_protocol::{AgentHookTerminalRef, CommandAction, CommandValue, CrewCommandContext};
@@ -27,9 +27,13 @@ struct Waiting {
 
 impl Waiting {
     async fn start(daemon: &TestDaemon, name: &str) -> Self {
-        let mut start = dispatch(name, TASK_WORKFLOW, DUMMY_FULFILMENT_KIND);
+        Self::start_as(daemon, name, DUMMY_FULFILMENT_KIND, "code=dummy:tui").await
+    }
+
+    async fn start_as(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Self {
+        let mut start = dispatch(name, TASK_WORKFLOW, kind);
         let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
-        intent.agent_overrides = vec!["code=dummy:tui".parse().expect("the dummy harness")];
+        intent.agent_overrides = vec![choice.parse().expect("the dummy harness")];
         intent.instruction = Some(format!("Wait to be told.\n{SCRIPT_LINE_PREFIX} supervisor"));
         let started = daemon.execute(start).await;
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
@@ -159,6 +163,18 @@ async fn work_given_between_the_claim_and_the_landing_is_done_before_the_convoy_
     assert!(taken_up(&daemon, "One job more.").await);
     assert!(!phase(&daemon, &convoy).is_terminal(), "the crew is still at work on it");
     lands_after(&daemon, &convoy, "One job more.", 15).await;
+}
+
+// Behaviour (#6055): a feeder that takes a message up and finishes it within one read of its thread has done it, so
+// the convoy whose crew then claims lands.
+#[tokio::test(start_paused = true)]
+async fn a_message_a_feeder_finished_within_one_read_holds_no_landing() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    let crew = Waiting::start_as(&daemon, "quick", DUMMY_FEEDER_FULFILMENT_KIND, "code=dummy:feeder").await;
+    given(&daemon, &crew.convoy, "One job more.").await;
+    crew.claims(&daemon).await;
+    lands_after(&daemon, &crew.convoy, "One job more.", 0).await;
+    assert!(taken_up(&daemon, "One job more.").await);
 }
 
 /// Longer than a notice quotes.
