@@ -770,7 +770,9 @@ impl IntentView {
             WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
                 Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
             }
-            WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY => Intent::AdoptStartedConvoy { workspace: self.workspace_id.into() },
+            WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY => {
+                Intent::AdoptStartedConvoy { workspace: self.workspace_id.into(), stays: self.keep != 0 }
+            }
             WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD => {
                 Intent::SetWorkspaceMood { workspace: self.workspace_id.into(), mood: self.optional_value()? }
             }
