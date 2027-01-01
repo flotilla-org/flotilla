@@ -2,7 +2,10 @@
 //! is needed by every host, vessel and client installed with the fleet whose versions are from
 //! before the name it has now, and by each of them that has not said what it speaks.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use flotilla_core::in_process::sides_heard::{Heard, Side};
@@ -17,6 +20,7 @@ use flotilla_schema::shape::Shaped;
 use rigging_old_names::{needed_by, OldName, Since};
 
 use super::remote_commands::RemoteCommandRouter;
+use crate::fleet_members::FleetMembers;
 
 /// The old names of the verbs and tables a daemon serves. Blocking.
 pub(in crate::server) type Served = Arc<dyn Fn() -> Result<Vec<OldName>, String> + Send + Sync>;
@@ -102,7 +106,14 @@ fn of_this_host(host: &str, running: &Running, heard: &BTreeMap<Side, Heard>) ->
     (known, outside)
 }
 
-fn row(name: &OldName, sides: &[Known]) -> OldNameRow {
+fn row<'a>(name: &OldName, sides: impl IntoIterator<Item = &'a Known>) -> OldNameRow {
+    let mut needed_by: Vec<OldNameSide> = Vec::new();
+    for known in sides.into_iter().filter(|known| known.needs(name.since)) {
+        // A side known on two interfaces is one side.
+        if !needed_by.contains(&known.side) {
+            needed_by.push(known.side.clone());
+        }
+    }
     OldNameRow {
         kind: name.kind.to_string(),
         of: name.of.clone(),
@@ -110,7 +121,7 @@ fn row(name: &OldName, sides: &[Known]) -> OldNameRow {
         now: name.now.clone(),
         since: name.since.iter().map(|(interface, version)| ((*interface).to_owned(), *version)).collect(),
         uses: name.uses(),
-        needed_by: sides.iter().filter(|side| side.needs(name.since)).map(|side| side.side.clone()).collect(),
+        needed_by,
     }
 }
 
@@ -131,17 +142,21 @@ fn running(reads: &dyn LifecycleReads, host: Option<&str>, since: DateTime<Utc>)
     Ok(running)
 }
 
-/// The vessels and clients of a home that did not say who they are.
-fn unanswered(host: &str, why: &str) -> Vec<Known> {
-    let side = OldNameSide {
-        side: "vessels and clients".into(),
-        name: format!("those of {host}"),
-        host: Some(host.to_owned()),
-        speaks: None,
-        heard_at: None,
-        why: Some(why.to_owned()),
-    };
-    [Interface::Vessel, Interface::ClientSocket].map(|interface| Known { interface, speaks: None, side: side.clone() }).into()
+/// A side of `side`'s kind that nothing was heard from, on each of `interfaces`: it needs every name there.
+fn unheard(interfaces: &[Interface], side: &str, name: String, host: Option<&str>, why: &str) -> Vec<Known> {
+    let side =
+        OldNameSide { side: side.into(), name, host: host.map(str::to_owned), speaks: None, heard_at: None, why: Some(why.to_owned()) };
+    interfaces.iter().map(|interface| Known { interface: *interface, speaks: None, side: side.clone() }).collect()
+}
+
+/// The hosts of the fleet, as far as this one has heard of them.
+struct Fleet {
+    /// Every other home heard of: by its host's record, in the fleet's list, or by being followed.
+    homes: BTreeSet<String>,
+    /// The homes whose host's record is here.
+    recorded: BTreeSet<String>,
+    /// This host, and each whose record is here, with the versions that states.
+    hosts: Vec<Known>,
 }
 
 impl RemoteCommandRouter {
@@ -154,32 +169,52 @@ impl RemoteCommandRouter {
         Ok(names)
     }
 
-    /// The other homes of the fleet, and every host with the versions its record states.
-    async fn hosts(&self) -> Result<(Vec<String>, Vec<Known>), String> {
-        let namespace = self.daemon().provisioning_namespace().await;
-        let records = self.daemon().resource_reads().listed::<Host>().sources(&namespace).await.map_err(|error| error.to_string())?;
-        let mut homes = Vec::new();
-        let mut hosts = Vec::new();
+    async fn fleet(&self) -> Result<Fleet, String> {
+        let daemon = self.daemon();
+        let host = |name: String, speaks: Option<VersionRange>| Known {
+            interface: Interface::Hosts,
+            speaks,
+            side: OldNameSide {
+                side: "host".into(),
+                name,
+                host: None,
+                speaks: speaks.map(|range| range.to_string()),
+                heard_at: None,
+                why: speaks.is_none().then(|| "its record states no version".to_owned()),
+            },
+        };
+        let mut hosts = vec![host(daemon.host_name().to_string(), Some(daemon.versions().range(Interface::Hosts)))];
+        let mut recorded = BTreeSet::new();
+        let namespace = daemon.provisioning_namespace().await;
+        let records = daemon.resource_reads().listed::<Host>().sources(&namespace).await.map_err(|error| error.to_string())?;
         for record in records.into_iter().filter(|record| record.object.spec.connection.is_daemon()) {
-            if let ResourceProvenance::Replica { origin_root, .. } = &record.provenance {
-                homes.push(origin_root.to_string());
-            }
+            let ResourceProvenance::Replica { origin_root, .. } = &record.provenance else { continue };
+            recorded.insert(origin_root.to_string());
             let stated = record.object.status.as_ref().and_then(|status| status.interface_versions.as_deref());
-            let speaks = stated.and_then(|stated| Interface::Hosts.stated_in(stated));
-            hosts.push(Known {
-                interface: Interface::Hosts,
-                speaks,
-                side: OldNameSide {
-                    side: "host".into(),
-                    name: record.object.spec.display_name.clone(),
-                    host: None,
-                    speaks: speaks.map(|range| range.to_string()),
-                    heard_at: None,
-                    why: speaks.is_none().then(|| "its record states no version".to_owned()),
-                },
-            });
+            hosts.push(host(record.object.spec.display_name.clone(), stated.and_then(|stated| Interface::Hosts.stated_in(stated))));
         }
-        Ok((homes, hosts))
+        let mut homes = recorded.clone();
+        homes.extend(daemon.fleet_homes().borrow().iter().flatten().cloned());
+        homes.extend(daemon.followed_homes().iter().map(ToString::to_string));
+        homes.remove(daemon.node_id().as_str());
+        Ok(Fleet { homes, recorded, hosts })
+    }
+
+    /// Why this host may not have heard of every home of its fleet, if it may not.
+    async fn homes_unknown(&self) -> Option<&'static str> {
+        let daemon = self.daemon();
+        let designation = FleetMembers::new(Arc::clone(daemon)).designation().await;
+        let listed = designation.ok().and_then(Result::ok).map_or_else(Vec::new, |designation| designation.homes);
+        let own = daemon.own_instance();
+        if !listed.is_empty() && listed.iter().all(|home| Some(home) == own.as_ref()) {
+            return None;
+        }
+        // The homes are told after the list changes, so fewer than it has are those of an earlier one.
+        match &*daemon.fleet_homes().borrow() {
+            Some(homes) if homes.len() >= listed.len() => None,
+            None if listed.is_empty() => Some("this host holds no list of its fleet's homes"),
+            _ => Some("this host has not yet heard from every home its fleet lists"),
+        }
     }
 
     /// The old names this daemon reads, with who needs them here, and every host of the fleet that does.
@@ -189,41 +224,58 @@ impl RemoteCommandRouter {
         let running = running(daemon.lifecycle_reads().as_ref(), host.as_ref().map(|host| host.as_str()), heard.since)?;
         let (here, outside) = of_this_host(daemon.host_name().as_str(), &running, &heard.all());
         let names = self.old_names_read().await?;
-        let rows = names.iter().map(|name| {
-            let mut row = row(name, hosts);
-            for side in here.iter().chain(&more).filter(|side| side.needs(name.since)).map(|side| &side.side) {
-                if !row.needed_by.contains(side) {
-                    row.needed_by.push(side.clone());
-                }
-            }
-            row
-        });
+        let rows = names.iter().map(|name| row(name, hosts.iter().chain(&here).chain(&more)));
         Ok(OldNamesResponse { names: rows.collect(), outside })
     }
 
     /// This home's own part, for another home's listing: no other home is asked.
     pub(super) async fn own_old_names(&self) -> CommandValue {
         let own = async {
-            let (_, hosts) = self.hosts().await?;
-            self.old_names_here(&hosts, Vec::new()).await
+            let fleet = self.fleet().await?;
+            self.old_names_here(&fleet.hosts, Vec::new()).await
         };
         own.await.map_or_else(|message| CommandValue::Error { message }, |own| CommandValue::OldNames(Box::new(own)))
     }
 
     /// The fleet's old names. Each other home is asked about its own vessels and clients, all at once
-    /// and within one limit; those of one that gives no answer count as needing every name.
+    /// and within one limit. What was not heard from counts as needing every name: the vessels and
+    /// clients of a home that gives no answer, its host too while its record is not here, and the
+    /// hosts of the fleet while this one does not know them all.
     pub(super) async fn old_names(&self) -> Result<OldNamesResponse, String> {
-        let (homes, hosts) = self.hosts().await?;
+        // Asked before the homes are read: one that becomes known between the two is then read.
+        let unknown = self.homes_unknown().await;
+        let Fleet { homes, recorded, mut hosts } = self.fleet().await?;
         let read = |value| match value {
             CommandValue::OldNames(names) => Ok(*names),
             value => Err(value),
         };
         let (mut answers, mut silent) = (Vec::new(), Vec::new());
-        for (_, answer) in self.ask_homes(homes, &CommandAction::QueryOldNames {}, read).await {
+        for (home, answer) in self.ask_homes(homes, &CommandAction::QueryOldNames {}, read).await {
             match answer {
                 Ok(answer) => answers.push(answer),
-                Err((host, why)) => silent.extend(unanswered(&host, &format!("its host {why}"))),
+                Err((host, why)) => {
+                    if !recorded.contains(&home) {
+                        hosts.extend(unheard(&[Interface::Hosts], "host", host.clone(), None, &format!("it {why}")));
+                    }
+                    let theirs = [Interface::Vessel, Interface::ClientSocket];
+                    silent.extend(unheard(
+                        &theirs,
+                        "vessels and clients",
+                        format!("those of {host}"),
+                        Some(&host),
+                        &format!("its host {why}"),
+                    ));
+                }
             }
+        }
+        if let Some(why) = unknown {
+            hosts.extend(unheard(
+                &[Interface::Hosts, Interface::Vessel, Interface::ClientSocket],
+                "hosts",
+                "of the fleet".into(),
+                None,
+                why,
+            ));
         }
         let mut all = self.old_names_here(&hosts, silent).await?;
         answers.into_iter().for_each(|answer| all.with(answer));
@@ -236,6 +288,7 @@ mod tests {
     use rigging_old_names::Kind;
 
     use super::*;
+    use crate::server::tests::{empty_daemon, empty_remote_command_router};
 
     // Behaviour (#6004): a name is held up by each running vessel and each of the fleet's own clients
     // that speaks a version from before its new name, or has not said, or runs a crew from before the
@@ -264,5 +317,25 @@ mod tests {
         assert_eq!(needed_by(&[("client", 9)]), ["crews on the host itself", "build old"]);
         assert!(needed_by(&[("hosts", 9)]).is_empty());
         assert_eq!(outside.into_iter().map(|side| side.name).collect::<Vec<_>>(), ["a browser"]);
+    }
+
+    // Behaviour (#6004): a host that has not heard who all the fleet's homes are, or holds no record
+    // of one yet, says so of every name. Only homes that are known and heard from leave a name free.
+    #[tokio::test]
+    async fn a_home_nothing_is_known_of_holds_every_name_up() {
+        let (_directory, daemon) = empty_daemon().await;
+        let router = empty_remote_command_router(&daemon);
+        router.serves(Arc::new(|| Ok(Vec::new())));
+        let needed_by = async || {
+            let names = router.old_names().await.expect("the old names").names;
+            let row = names.into_iter().find(|row| row.name == "convoy_promise_verdict").expect("the name");
+            row.needed_by.into_iter().map(|side| format!("{} {}", side.side, side.name)).collect::<Vec<_>>()
+        };
+        let here = daemon.node_id().to_string();
+        assert_eq!(needed_by().await, ["hosts of the fleet"]);
+        daemon.set_fleet_homes(Some([here.clone(), "there".to_owned()].into()));
+        assert_eq!(needed_by().await, ["host there", "vessels and clients those of there"]);
+        daemon.set_fleet_homes(Some([here].into()));
+        assert!(needed_by().await.is_empty());
     }
 }
