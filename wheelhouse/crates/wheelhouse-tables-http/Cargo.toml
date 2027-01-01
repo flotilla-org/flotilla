@@ -22,6 +22,9 @@ hyper-util = {workspace = true, features = ["tokio"]}
 http-body-util = {workspace = true}
 
 [dev-dependencies]
+# flotillad as its own tests run it, to read what it serves of a start.
+flotilla-daemon-testkit = {workspace = true}
+tempfile = {workspace = true}
 binnacle-testkit = {workspace = true, features = ["fake-tables"]}
 hegeltest = {workspace = true}
 rigging-alloc = {workspace = true}
