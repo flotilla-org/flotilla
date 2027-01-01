@@ -47,6 +47,14 @@ impl RosterNode {
         }
     }
 
+    /// What it says `person` is called, if it does.
+    pub fn names(&self, person: &PersonId) -> Option<&ShortName> {
+        match &self.change.action {
+            RosterAction::RenamePerson { person: renamed, name } if renamed == person => Some(name),
+            _ => self.brings_in().filter(|membership| membership.person == *person).map(|membership| &membership.name),
+        }
+    }
+
     fn removes_person(&self) -> Option<&PersonId> {
         match &self.change.action {
             RosterAction::RemovePerson { person } => Some(person),
@@ -329,14 +337,7 @@ impl Roster {
 
     /// What `person` is called: by the newest naming, or of two made at once the lower id.
     fn name(&self, person: &PersonId, counts: &Places, might: &Places) -> Option<ShortName> {
-        let named = |place: usize| match &self.graph.nodes[place].what.change.action {
-            RosterAction::RenamePerson { person: renamed, name } if renamed == person => Some(name),
-            _ => self.graph.nodes[place]
-                .what
-                .brings_in()
-                .filter(|membership| membership.person == *person)
-                .map(|membership| &membership.name),
-        };
+        let named = |place: usize| self.graph.nodes[place].what.names(person);
         let namings = counts.iter().filter(|place| named(*place).is_some() && self.follows_removals(*place, person, might));
         let newest = self.graph.newest(namings);
         let place = self.graph.place(newest.first()?).expect("a naming in the graph");

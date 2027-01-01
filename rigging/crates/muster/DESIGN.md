@@ -2,7 +2,8 @@
 
 This is the design of the `muster` crate, with Robert's [decisions](#decisions) of 29 December 2026
 worked in. The crate has the records, the signing and the rules. It has no network, clock or
-database, and nothing uses it yet.
+database. `muster-sqlite` keeps the changes in a file, and flotilla's homes and people's machines
+are what use it so far (flotilla-org/flotilla#5370).
 
 Muster answers one question: **which person, agent or service does this key belong to?** It says
 who exists, not what they may do.

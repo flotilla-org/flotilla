@@ -1292,6 +1292,7 @@ mod tests {
                     image_cache: None,
                     homes: vec!["0".repeat(64)],
                     people: Vec::new(),
+                    ..Default::default()
                 };
                 let meta = flotilla_resources::InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();
                 let _ = backend.keyed::<FleetDesignation>().create("flotilla", &meta, spec).await;

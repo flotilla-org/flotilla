@@ -152,9 +152,29 @@ def _tcmalloc_target():
         visibility = [":flotilla-heap", ":flotilla-heap-unittest"],
     )
 
+# The commands `flotilla` hands to sibling binaries (crates/flotilla-client/src/sibling.rs).
+_SIBLINGS = ["table", "mcp", "people", "tui"]
+
 def targets():
     _quint_targets()
     _tcmalloc_target()
+
+    # Every sibling reports `flotilla`'s build, run directly and through `flotilla`, as the candidate
+    # build and the installer require. Pull requests run it on macOS (buck2/platform_tests.py).
+    script_test(
+        name = "sibling-builds",
+        cmd = ["{python}", "scripts/tests/check_sibling_builds.py"],
+        srcs = [
+            "ci/fleet-candidates/generation_validation.py",
+            "crates/flotilla-client/src/sibling.rs",
+            "scripts/tests/check_sibling_builds.py",
+        ],
+        env = {"FLOTILLA": "$(location :flotilla-bin-flotilla)"} | {
+            "SIBLING_" + sibling: "$(location :flotilla-%s-bin-flotilla-%s)" % (sibling, sibling)
+            for sibling in _SIBLINGS
+        },
+        compatible_with = ["prelude//os:linux", "prelude//os:macos"],
+    )
 
     # scripts/capture-stored-corpus: masking and one record per shape, on made-up records.
     script_test(

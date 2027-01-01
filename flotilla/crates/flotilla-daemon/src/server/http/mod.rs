@@ -15,6 +15,7 @@ mod hook_tests;
 pub(in crate::server) mod hooks;
 mod login;
 pub(in crate::server) mod metrics;
+mod people;
 mod process_memory;
 mod resource_api;
 mod root;
@@ -175,6 +176,11 @@ impl HttpRouter {
         }
     }
 
+    /// The fleet's people as the daemon holds them; none where no daemon is served.
+    fn people(&self) -> Arc<flotilla_muster::People> {
+        self.daemon.as_ref().map_or_else(|| Arc::new(flotilla_muster::People::in_memory()), |daemon| Arc::clone(daemon.fleet_people()))
+    }
+
     /// The tables this router serves; named queries are read through `queries`, or a feed of
     /// their own when it is `None`.
     pub(in crate::server) fn catalog(&self, queries: Option<Arc<QueryFeed>>) -> Catalog {
@@ -182,6 +188,7 @@ impl HttpRouter {
             reads: self.reads.clone(),
             service: table_api::store(self),
             subjects: self.subjects.clone(),
+            people: self.people(),
             derived: self.derived.clone(),
             memory: self.daemon.as_ref().map(|daemon| daemon.memory_tables()).unwrap_or_default(),
             keyed: self.daemon.as_ref().map(|daemon| daemon.keyed_tables()).unwrap_or_default(),
@@ -234,8 +241,14 @@ impl HttpRouter {
         self.subjects = SubjectTables::new(registry.subjects());
         let verbs = self.verbs.take().unwrap_or_else(|| {
             let memory = self.daemon.as_ref().map(|daemon| daemon.memory_tables()).unwrap_or_default();
-            let stores =
-                Catalog::stores(self.reads.clone(), table_api::store(&self), memory, self.subjects.clone(), self.incarnation.clone());
+            let stores = Catalog::stores(
+                self.reads.clone(),
+                table_api::store(&self),
+                memory,
+                self.subjects.clone(),
+                self.people(),
+                self.incarnation.clone(),
+            );
             let (subjects, undescribed) = verbs::subjects::StoredSubjects::new(stores);
             // A daemon's stores describe every registered subject table; one they cannot would
             // leave its verbs broken, so the daemon refuses to start. A router over bare stores
@@ -273,6 +286,7 @@ impl HttpRouter {
             .route("/verbs/{name}", post(verb_api::invoke).layer(Extension(verbs)))
             .route(flotilla_protocol::SESSION_STREAM_PATH, post(session_api::open))
             .route(answer::PATH, get(answer::show).post(answer::answer))
+            .route(flotilla_muster::EXCHANGE_PATH, post(people::exchange))
             .route(LOGIN_CODES_PATH, post(mint_login_code))
             .route(LOGIN_PATH, get(login))
             .route(LOGOUT_PATH, post(logout))
@@ -288,6 +302,7 @@ impl HttpRouter {
             .route("/v1/shutdown", axum::routing::any(commands::handle))
             .fallback(resource_api)
             .with_state(RouterState(Arc::new(self)))
+            .layer(middleware::from_fn(gives_back_only))
             .layer(middleware::from_fn(caller_from_listener))
             .layer(middleware::from_fn(as_operation));
         // Tests stand in for the kernel's peer evidence on the main socket.
@@ -322,6 +337,15 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
         request.extensions_mut().insert(caller);
     } else if request.extensions().get::<CallerAuth>().is_none() {
         request.extensions_mut().insert(CallerAuth::Anonymous);
+    }
+    next.run(request).await
+}
+
+/// Refuses a caller this host can't name anything but giving its fleet's people back.
+async fn gives_back_only(request: Request, next: Next) -> Response {
+    let unnamed = matches!(request.extensions().get::<CallerAuth>(), Some(CallerAuth::GivingBack(_)));
+    if unnamed && request.uri().path() != flotilla_muster::EXCHANGE_PATH {
+        return auth::refusal(StatusCode::FORBIDDEN, crate::server::GIVES_BACK_ONLY);
     }
     next.run(request).await
 }

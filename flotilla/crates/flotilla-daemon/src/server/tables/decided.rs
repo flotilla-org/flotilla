@@ -10,6 +10,7 @@ use flotilla_engine_store::{
     stream::Service,
     views::{Subscription, ViewRead, Views},
 };
+use flotilla_muster::People;
 use flotilla_provisioning::engine::reads::unreadable_of;
 use flotilla_resources::{convoy::engine::seat_address, unreadable::UnreadableRecord};
 use flotilla_schema::{
@@ -250,6 +251,8 @@ enum Column {
     Computed(&'static [Part]),
     /// Who made the record.
     MadeBy,
+    /// [`Column::MadeBy`], a person by the name they go by.
+    MadeByName,
     /// The address of the subject the row is about.
     Address,
     /// One that cannot be read, and why.
@@ -335,6 +338,7 @@ impl Plan {
             let column = match stored(source, name) {
                 Some((at, column)) => Column::Stored(at, As::of(column)),
                 None if table == 0 && *name == super::MADE_BY => Column::MadeBy,
+                None if table == 0 && *name == super::MADE_BY_NAME => Column::MadeByName,
                 None => match marked(kinds, set, source, name, &place, &mut joins) {
                     Some(column) => column,
                     None if *name == super::ADDRESS && subject.is_some() => Column::Address,
@@ -542,6 +546,7 @@ pub(super) struct State {
     views: ViewRead,
     kinds: Views,
     here: String,
+    people: Arc<People>,
 }
 
 /// A record by its kind, home and name.
@@ -787,13 +792,13 @@ fn target<'a>(cell: Cell<'a>, part: impl Fn(RecordName<'a>) -> Cow<'a, str>) -> 
 
 impl State {
     /// The store now. Blocking.
-    pub(super) fn now(service: &Service) -> Result<Self, String> {
+    pub(super) fn now(service: &Service, people: &Arc<People>) -> Result<Self, String> {
         let views = views(service)?;
         let kept = service.store().keep();
         // Read after the state is taken, so each record is either as this read holds it or written
         // since, which the write's own wake tells.
         let read = views.read().map_err(|error| error.to_string())?;
-        Ok(Self { kept, views: read, kinds: views, here: service.home().to_owned() })
+        Ok(Self { kept, views: read, kinds: views, here: service.home().to_owned(), people: Arc::clone(people) })
     }
 
     /// Each home's position.
@@ -1253,6 +1258,10 @@ impl Cells for HeldRow<'_> {
             Column::MadeBy => {
                 let by = self.held.made_by().map_err(|error| error.to_string())?;
                 by.shown().map_or(Field::Null, |by| Field::Text(by.to_owned().into()))
+            }
+            Column::MadeByName => {
+                let by = self.held.made_by().map_err(|error| error.to_string())?;
+                by.shown().map_or(Field::Null, |by| Field::Text(self.state.people.shown_address(by).into()))
             }
             Column::Computed(parts) => self.computed(parts)?.map_or(Field::Null, |text| Field::Text(text.into())),
             Column::Address => {

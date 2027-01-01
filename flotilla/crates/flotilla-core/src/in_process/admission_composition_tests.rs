@@ -154,6 +154,7 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await

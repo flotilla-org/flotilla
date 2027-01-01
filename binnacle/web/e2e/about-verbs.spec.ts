@@ -11,6 +11,9 @@ async function asked(page: Page, key: string, row = 0) {
   await page.keyboard.press("x");
   await expect(page.getByRole("menu", { name: "Row actions" }).getByRole("menuitem")).toHaveCount(4);
   await page.keyboard.press(key);
+  // The Grid takes the key at once, but the dialog is drawn in the next frame. WebKit started cold
+  // on a busy machine can hold that frame back for seconds after it first paints a menu (#6101).
+  await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(drawn)));
   return page.getByRole("alertdialog").locator(".binnacle-row-confirm-line");
 }
 

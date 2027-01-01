@@ -1921,6 +1921,7 @@ mod project_hierarchy_projection_tests {
                     image_cache: None,
                     homes: vec!["0".repeat(64)],
                     people: Vec::new(),
+                    ..Default::default()
                 },
             )
             .await

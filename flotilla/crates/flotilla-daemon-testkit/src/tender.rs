@@ -93,6 +93,13 @@ impl TestTender {
         let _: serde_json::Value = self.control(reqwest::Method::POST, TRUSTED, Some(serde_json::to_vec(&member).expect("member"))).await;
     }
 
+    /// Trusts `other` as `name` by its key alone, with no way of its own to it: a machine that
+    /// dials in, or one another instance relays to.
+    pub async fn trust_key(&self, other: &Instance, name: &str) {
+        let member = TrustedInstance { key: other.key.clone(), name: name.to_owned(), route: None };
+        let _: serde_json::Value = self.control(reqwest::Method::POST, TRUSTED, Some(serde_json::to_vec(&member).expect("member"))).await;
+    }
+
     /// Follows Tender's events until its Binding of `id` is as `holds` says, given its state, or
     /// `None` while there is none, and gives where that Binding is.
     pub async fn until_bound(&self, id: &PublicationId, holds: impl Fn(Option<&BindingState>) -> bool + Send + 'static) -> PathBuf {
