@@ -125,7 +125,10 @@ impl EnvironmentOrphanSweep {
                 Some(false) if environments.get(environment, None)?.is_none() => false,
                 _ => environments.made(environment, &backing.backing_id)?,
             };
-            self.made.insert(backing.clone(), made_here);
+            let judged = self.made.insert(backing.clone(), made_here);
+            if judged.is_none() && !made_here && environments.ended(environment)? {
+                tracing::warn!(%environment, backing = %backing.backing_id, "a vessel has an ended environment's name, and no record says it was made here; it is left");
+            }
             if made_here {
                 ours.insert(backing);
             }

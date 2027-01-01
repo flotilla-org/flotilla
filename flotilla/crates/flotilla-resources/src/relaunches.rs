@@ -21,6 +21,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
 use crate::{
+    checkout_path::environment_carries_home,
     checkout_records::{latest_launches, CheckoutHolder, CheckoutRecord},
     convoy_reads,
     crew_sessions::launches_in,
@@ -204,7 +205,7 @@ pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, S
     };
     let Some(vessel) = ended.vessel else { return Ok(false) };
     let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(false) };
-    if !succeeded(&launch, &work_launches(reads, &launch)?) {
+    if !succeeded(environment, &launch, &work_launches(reads, &launch)?) {
         return Ok(false);
     }
     let made = reads.checkouts()?.in_environment(environment, None)?;
@@ -268,11 +269,13 @@ pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Opti
     Ok((!checkouts.is_empty()).then_some(LeftUnseen { checkouts, loss }))
 }
 
-/// Whether a later one of its work's `launches` runs in `launch`'s place. Each home numbers its own
-/// launches, so a live one at another home may have `launch`'s name, and its environment, as an
-/// earlier build named it, the same label at a provider both homes use: then no.
-fn succeeded(launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
-    let namesake = launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended());
+/// Whether a later one of its work's `launches` runs in the place of `launch`, whose environment is
+/// `environment`. Each home numbers its own launches, so a live one at another home may have
+/// `launch`'s name, and its environment, as an earlier build named it, the same label at a provider
+/// both homes use: then no.
+fn succeeded(environment: &str, launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
+    let namesake = !environment_carries_home(environment, &launch.home)
+        && launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended());
     !namesake && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())
 }
 
@@ -291,6 +294,7 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+    use crate::checkout_path::environment_name;
 
     fn at(seconds: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(seconds, 0).single().expect("time")
@@ -344,12 +348,15 @@ mod tests {
     fn a_launch_is_succeeded_once_a_later_one_not_of_its_name_runs() {
         let ready = || LifecycleReading::Ready { identity: "env".into() };
         let gone = launch("kiwi", 2, 10, lost());
-        let succeeded_by = |other: VesselRecord| succeeded(&gone, &[gone.clone(), other]);
+        let succeeded_by = |other: VesselRecord| succeeded("env-work-1", &gone, &[gone.clone(), other]);
         assert!(succeeded_by(launch("kiwi", 3, 20, ready())));
         assert!(succeeded_by(launch("feta", 1, 20, ready())), "at another home");
         assert!(!succeeded_by(launch("kiwi", 3, 20, LifecycleReading::InProgress)), "it does not run yet");
         assert!(!succeeded_by(launch("kiwi", 1, 0, ready())), "an earlier one");
         assert!(!succeeded_by(launch("feta", 2, 20, ready())), "another home's of its name");
+        let own = environment_name(&gone.name, &gone.home);
+        let namesake = launch("feta", 2, 20, ready());
+        assert!(succeeded(&own, &gone, &[gone.clone(), namesake]), "its environment's name says it is this home's");
     }
 
     // Behaviour: a relaunch ordered after the newest launch was requested makes it stale; once

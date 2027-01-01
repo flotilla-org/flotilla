@@ -69,7 +69,7 @@ struct LiveSeats {
 impl LiveSeats {
     fn read(reads: &dyn LifecycleReads, engine: &dyn EngineConvoys, convoy: &ConvoyRead) -> Result<Self, String> {
         let mut sessions = crew_sessions::of_convoy(reads, convoy.name())?;
-        sessions.retain(|session| matches!(session.state(), CrewState::Starting | CrewState::Running));
+        sessions.retain(|session| session.of(convoy) && matches!(session.state(), CrewState::Starting | CrewState::Running));
         // Noted before their activity is read, so a turn that ends after the read wakes the convoy.
         let agents = sessions.iter().filter_map(|session| Some(session.agent_session()?.0)).collect();
         engine.memory().note_evidence(convoy.name(), AGENT_SESSIONS, agents);
