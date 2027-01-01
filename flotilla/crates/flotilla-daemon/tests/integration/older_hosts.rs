@@ -8,7 +8,9 @@ use flotilla_protocol::{
     versions::{Interface, VersionRange, Versions},
     CommandAction,
 };
-use flotilla_resources::{convoy_reads::ConvoyRead, promises::PromiseState, CrewWorkPhase, Host, ResourceObject};
+use flotilla_resources::{
+    convoy_reads::ConvoyRead, promises::PromiseState, CrewWorkPhase, FleetDesignation, Host, ResourceObject, FLEET_DESIGNATION_NAME,
+};
 use serde_json::json;
 
 use crate::{
@@ -28,6 +30,13 @@ const BEFORE: OlderBuild = OlderBuild {
 
 /// Two hosts that trust each other, the convoys' home and another, one of them still the older build.
 async fn hosts(home_is_older: bool) -> (TestDaemon, TestDaemon) {
+    let (home, away) = strangers(home_is_older).await;
+    TestDaemon::trust(&home, &away).await;
+    (home, away)
+}
+
+/// The same two hosts before either has heard of the other.
+async fn strangers(home_is_older: bool) -> (TestDaemon, TestDaemon) {
     let older = |older: bool| older.then_some(BEFORE);
     let agent = "turn_delay_ms = 60000";
     let home =
@@ -37,13 +46,16 @@ async fn hosts(home_is_older: bool) -> (TestDaemon, TestDaemon) {
     tokio::time::advance(Duration::from_secs(1)).await;
     let away =
         TestDaemon::builder().settings("host_name = \"away\"\n").agent(agent).tender(true).maybe_older(older(!home_is_older)).start().await;
-    TestDaemon::trust(&home, &away).await;
     (home, away)
 }
 
 /// Waits until `host`'s record of the host called `of` says it runs this build.
 async fn knows_this_build(host: &TestDaemon, of: &str) {
-    let versions = Versions::BUILD.to_string();
+    knows(host, of, Versions::BUILD).await;
+}
+
+async fn knows(host: &TestDaemon, of: &str, versions: Versions) {
+    let versions = versions.to_string();
     let updated = |record: &ResourceObject<Host>| {
         record.spec.display_name == of && record.status.as_ref().and_then(|status| status.interface_versions.as_ref()) == Some(&versions)
     };
@@ -127,19 +139,52 @@ async fn needed_by(host: &TestDaemon) -> Vec<(String, Vec<String>)> {
     settling.map(|row| (row.name, row.needed_by.into_iter().map(|side| format!("{} {}", side.side, side.name)).collect())).collect()
 }
 
+/// Waits until `host` says that `sides`, and no others, need each of those names.
+async fn come_to_be_needed_by(host: &TestDaemon, sides: &[&str]) {
+    let names = ["convoy_promise_verdict", "convoy.promise_verdict"];
+    let wanted = names.map(|name| (name.to_owned(), sides.iter().map(|side| (*side).to_owned()).collect::<Vec<_>>()));
+    let mut told = Vec::new();
+    for _ in 0..60 {
+        told = needed_by(host).await;
+        if told == wanted {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("needed by {told:?}, not {wanted:?}");
+}
+
 // Behaviour (#6004): a fleet says which of its hosts holds an old name up, and who it could not ask
 // because their host is too old to say; once that host is updated nobody does, and the name can go.
 #[tokio::test(start_paused = true)]
 async fn an_old_name_can_go_once_the_last_host_that_needs_it_updates() {
     let (home, away) = hosts(true).await;
-    let held = vec!["host home".to_owned(), "vessels and clients those of home".to_owned()];
-    let names = ["convoy_promise_verdict", "convoy.promise_verdict"];
-    assert_eq!(needed_by(&away).await, names.map(|name| (name.to_owned(), held.clone())));
+    come_to_be_needed_by(&away, &["host home", "vessels and clients those of home"]).await;
     let home = home.stop().await.update().start().await;
     knows_this_build(&away, "home").await;
     for host in [&away, &home] {
-        assert_eq!(needed_by(host).await, names.map(|name| (name.to_owned(), vec![])));
+        come_to_be_needed_by(host, &[]).await;
     }
+}
+
+// Behaviour (#6004): a home the fleet lists holds every old name up from before this host has heard
+// anything of it, through the joining of the two, until its own word is here: nobody is said to need a
+// name only once everyone has been heard.
+#[tokio::test(start_paused = true)]
+async fn a_home_not_heard_from_yet_holds_every_old_name_up() {
+    let (home, away) = strangers(true).await;
+    let held = async |when: &str| {
+        let names = needed_by(&away).await;
+        assert!(names.len() == 2 && names.iter().all(|(_, sides)| !sides.is_empty()), "{when}: {names:?}");
+    };
+    let mut designation = away.get::<FleetDesignation>(FLEET_DESIGNATION_NAME).await.expect("the designation").spec;
+    designation.homes.push(home.account_tender().identity().await.fingerprint.0.clone());
+    away.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
+    held("listed, and not reached").await;
+    TestDaemon::trust(&home, &away).await;
+    held("reached, its records perhaps not here").await;
+    knows(&away, "home", BEFORE.versions).await;
+    held("its records here").await;
 }
 
 // Behaviour (#6004): each old name a daemon reads, in a command, a verb or a table, is from before a
