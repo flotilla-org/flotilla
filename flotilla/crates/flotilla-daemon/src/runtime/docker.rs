@@ -18,7 +18,10 @@ use flotilla_environment::environment::{
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
 use flotilla_provisioning::reconcilers::{EnvironmentProvisioning, EnvironmentRuntime, LocalProvisioning};
-use flotilla_resources::{EnvironmentSpec, ResourceError, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV};
+use flotilla_resources::{
+    checkout_path::environment_carries_home, EnvironmentSpec, ResourceError, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV,
+    CREDENTIAL_SCOPES_ENV,
+};
 use tracing::{info, warn};
 
 use super::credentials::stage_agent_environment;
@@ -445,6 +448,13 @@ impl EnvironmentRuntime for DockerControllerRuntime {
 
     async fn destroy_unrecorded(&self, environment_ref: &str) -> Result<(), String> {
         let provider = self.provider_for_environment(environment_ref).await?;
+        // Shim `environment-name-without-home`: at a provider other homes also use, one of a name
+        // that carries no home may be another home's.
+        let home = self.state.daemon.lifecycle_reads().home()?.to_owned();
+        if provider.inventory_is_shared() && !environment_carries_home(environment_ref, &home) {
+            warn!(environment = environment_ref, "its name does not say whose its backing is; one made and not recorded is left");
+            return self.cleanup(environment_ref).await;
+        }
         // The record may predate status persistence, or the daemon may have
         // restarted after Docker creation. Mutable mount labels are irrelevant.
         for backing in provider.list_backings().await? {

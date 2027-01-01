@@ -584,7 +584,8 @@ pub fn environment_vessels(
         let environment = match record.environment() {
             Some(identity) => Some(identity.to_owned()),
             None => {
-                environment_records.held(&record.name)?.into_iter().find(|environment| !environment.reading.ended()).map(|held| held.name)
+                let held = environment_records.held(&record.name)?.into_iter();
+                held.filter(|held| held.home == record.home).find(|held| !held.reading.ended()).map(|held| held.name)
             }
         };
         let Some(environment) = environment.filter(|environment| environments.is_none_or(|set| set.contains(environment))) else {

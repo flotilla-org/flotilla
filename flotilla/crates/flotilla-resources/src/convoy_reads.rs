@@ -237,6 +237,14 @@ impl ConvoyRead {
     }
 }
 
+/// Launch `name` as `home` holds it, or as [`get`] finds it where its home is not known.
+pub fn held_at(reads: &dyn LifecycleReads, name: &str, home: Option<&str>) -> Result<Option<ConvoyRead>, String> {
+    match home {
+        Some(home) => Ok(named(reads, name, Some(home))?.all()?.pop()),
+        None => get(reads, name),
+    }
+}
+
 /// Launch `name` as this home holds it, else as the lexically first home that does, retired or not.
 /// One that cannot be read is an error saying why.
 pub fn get(reads: &dyn LifecycleReads, name: &str) -> Result<Option<ConvoyRead>, String> {

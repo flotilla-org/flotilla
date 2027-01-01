@@ -264,6 +264,7 @@ fn seed(engine: &EngineHome, home_name: &str) {
                         source: Source::Worktree,
                         clone: Some(Ref::new("clone", home_name)),
                         holder: Some(Holder::convoy(&name)),
+                        convoy_home: None,
                     };
                     let state = match open(n) {
                         true => LifecycleState::Realised { identity: "path".into() },

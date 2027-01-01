@@ -103,7 +103,7 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
             host_ref: "test-host".into(),
             is_main: false,
         }),
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(switch_work.clone())),
+        Some(&flotilla_resources::checkout_records::CheckoutHolder::named(switch_work.clone())),
     );
     engine.checkouts.inspected(&launch, Inspection { change_request: Some(8), ..Default::default() }).expect("inspection");
     // The forge observation of #8 finds it open.

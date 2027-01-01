@@ -282,7 +282,7 @@ fn an_unreadable_dependent_is_no_release() {
     for (held, expected) in cases {
         on_both_states!(&mut held.states(), |backend, read| {
             let convoy = read.get::<ConvoySpec>("c#1", HERE).expect("it reads").expect("held");
-            assert_eq!(holds(read, &convoy).ok(), expected, "{backend}");
+            assert_eq!(holds(read, &convoy, &Default::default()).ok(), expected, "{backend}");
         });
     }
 }

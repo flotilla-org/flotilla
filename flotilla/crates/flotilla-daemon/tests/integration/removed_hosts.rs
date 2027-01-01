@@ -201,7 +201,7 @@ async fn removed_under(daemon: TestDaemon, convoy: &str) -> TestDaemon {
         target_path: "/home/crew/dev/work".into(),
         url: "https://forge.example/fleet.git".into(),
     });
-    vessels.checkouts.put_ready("on-the-box", &checkout, Some(&CheckoutHolder::Convoy(convoy.to_owned())));
+    vessels.checkouts.put_ready("on-the-box", &checkout, Some(&CheckoutHolder::named(convoy.to_owned())));
     let vessel = vessels.request(convoy, "coder", BOX);
     vessels.ready(&vessel, KIND);
     drop((vessels, service));

@@ -1300,7 +1300,7 @@ async fn a_convoys_row_says_how_it_stands() {
         host_ref: "local".into(),
         is_main: false,
     };
-    let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(stuck.clone());
+    let holder = flotilla_resources::checkout_records::CheckoutHolder::named(stuck.clone());
     let checkout = engine.checkouts.request("stuck", &flotilla_resources::CheckoutSpec::Observed(observed), Some(&holder));
     engine.checkouts.finish(&checkout, flotilla_provisioning_testkit::Ending::GaveUp("no such branch"));
 

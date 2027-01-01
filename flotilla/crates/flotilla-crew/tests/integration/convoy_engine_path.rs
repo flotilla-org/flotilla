@@ -998,13 +998,15 @@ impl flotilla_messaging::CharterNotices for NoCharterNotices {
 
 // Behaviour (#3894, #5986): a landing convoy is delivered only once a claim covers every message to a
 // live crew session; until then it waits for no deadline, noted in its home's memory so a Message change
-// wakes it. The engine's reading of the session's launch decides whether it is live.
+// wakes it. The engine's reading of the session's launch decides whether it is live, and the crew of
+// another home's convoy of the name is not this one's.
 #[tokio::test(start_paused = true)]
 async fn a_message_no_claim_covers_holds_delivery() {
     use flotilla_provisioning_testkit::{EngineFixture, TerminalsFixture};
-    for (awaiting, live) in [(true, true), (false, true), (true, false)] {
+    for (awaiting, live, home) in [(true, true, "home"), (false, true, "home"), (true, false, "home"), (true, true, "elsewhere")] {
         let store = store();
-        let convoy = landing_convoy(&store).await;
+        let mut convoy = landing_convoy(&store).await;
+        convoy.launch.home = home.into();
         // The session's holder is the work's engine launch, which names its convoy and work.
         let engine = EngineFixture::default();
         let holder = engine.vessels.request(LAUNCH, "work", "home");
@@ -1021,10 +1023,11 @@ async fn a_message_no_claim_covers_holds_delivery() {
         let engine = Arc::new(Recording { holds: true, ..Default::default() });
         let reconciler = reconciler_messaging(&store, Arc::clone(&engine), fixture.reads.clone(), messages);
         let outcome = reconciler.pass(&convoy).await.expect("prepare");
+        let holds = awaiting && live && home == "home";
         let delivered = *engine.deliveries.lock().expect("deliveries") == 1;
-        assert_eq!(delivered, !(awaiting && live), "awaiting {awaiting}, live {live}");
+        assert_eq!(delivered, !holds, "awaiting {awaiting}, live {live}, at {home}");
         assert_eq!(outcome.requeue_after(), None);
-        assert_eq!(engine.memory.get(LAUNCH).lands_on_messages, awaiting && live, "noted for a Message change to wake");
+        assert_eq!(engine.memory.get(LAUNCH).lands_on_messages, holds, "noted for a Message change to wake");
     }
 }
 

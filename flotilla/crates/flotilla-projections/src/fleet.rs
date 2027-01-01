@@ -352,7 +352,7 @@ impl FleetService {
         if !crewed.is_empty() {
             let checkouts = lifecycles.checkouts()?;
             for convoy in crewed {
-                let holder = CheckoutHolder::Convoy(convoy.to_owned());
+                let holder = CheckoutHolder::named(convoy);
                 let held = latest_launches(checkouts.held(&holder)?);
                 let authority = if held.values().any(|checkout| matches!(checkout.spec, flotilla_resources::CheckoutSpec::Observed(_))) {
                     Some(LifecycleAuthority::Adopted)
