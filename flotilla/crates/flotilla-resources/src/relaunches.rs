@@ -212,9 +212,14 @@ fn succeeded(launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
     !namesake && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())
 }
 
-/// Whether a vessel launch that ended closed its crew launch: any end but Lost.
+/// Whether a vessel launch that reads `reading` ended and closed its crew launch: any end but Lost,
+/// whose crew works on in its next vessel.
+pub fn closed(reading: &LifecycleReading) -> bool {
+    reading.ended() && !matches!(reading, LifecycleReading::Lost { .. })
+}
+
 fn closes(launch: &VesselRecord) -> bool {
-    launch.reading.ended() && !matches!(launch.reading, LifecycleReading::Lost { .. })
+    closed(&launch.reading)
 }
 
 #[cfg(test)]

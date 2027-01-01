@@ -10,13 +10,14 @@ use std::sync::Arc;
 use flotilla_engine_store::store::StoreHandle;
 use flotilla_resources::{
     clone_records::{clone_name, launched, CloneRecord, CloneRecords, CloneRenewal},
-    lifecycle_reads::RecordChange,
+    lifecycle_reads::{RecordChange, RequestError},
     CloneSpec, RepositoryKey, RepositorySpec,
 };
 use flotilla_schema::{Kind, Ref, Timestamp};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, CauseCategory, Resource};
 
 use super::{
+    not_requested,
     reads::{indexed, keyed, latest, scan, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, SHARED},
     EngineError, Lifecycles,
@@ -176,7 +177,7 @@ impl CloneRecords for EngineClones {
             .map_err(|error| format!("engine clones at every home: {error}"))
     }
 
-    fn request(&self, repository: &RepositorySpec, spec: &CloneSpec, discovered: bool) -> Result<String, String> {
+    fn request(&self, repository: &RepositorySpec, spec: &CloneSpec, discovered: bool) -> Result<String, RequestError> {
         repository.verify_key(&spec.repo_ref)?;
         let clone = &clone_name(repository, &spec.env_ref)?;
         let request = request_of(clone, spec, discovered, self.home());
@@ -186,10 +187,10 @@ impl CloneRecords for EngineClones {
                 Ok(launch) => return Ok(launch),
                 // Another requester launched it first: read again.
                 Err(error @ (EngineError::Refused(_) | EngineError::Unknown | EngineError::Raced { .. })) => last = Some(error),
-                Err(error) => return Err(format!("request clone {clone}: {error}")),
+                Err(error) => return Err(not_requested(&format!("clone {clone}"), &error)),
             }
         }
-        Err(format!("request clone {clone}: {}", last.map(|error| error.to_string()).unwrap_or_default()))
+        Err(format!("request clone {clone}: {}", last.map(|error| error.to_string()).unwrap_or_default()).into())
     }
 
     fn renew(&self, clone: &str) -> Result<CloneRenewal, String> {

@@ -1600,8 +1600,11 @@ fn spawn_checkout_controller(
         engine.checkout_facts.clone(),
     )
     .with_branch_validation(Arc::new(checkouts::ForgeBranchValidation { daemon: Arc::clone(&state.daemon) }))
-    .telling(state.daemon.attentions(), state.namespace.clone());
+    .telling(state.daemon.attentions(), state.namespace.clone())
+    .finding(Arc::clone(&state.left_behind));
     let actuator = Arc::new(actuator);
+    let left = checkouts::look_at_what_crews_left(Arc::clone(state), Arc::clone(&actuator));
+    tasks.push(tokio::spawn(attributed(caller("what crews left"), left)));
     // This host's checkout inspector answers gates' inspection requests through the same
     // actuator, so an inspection is recorded as the controller records it.
     let primitives = state.daemon.message_primitives();

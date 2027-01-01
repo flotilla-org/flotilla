@@ -513,6 +513,11 @@ impl RoutingCheckoutRuntime {
         Ok(outcome)
     }
 
+    /// Whether the clone at `path` in environment `env_ref` holds work its removal would save.
+    pub(super) async fn clone_holds_unsaved_in(&self, env_ref: &str, path: &str, owner: &RemovalOwner) -> Result<bool, String> {
+        self.runtime_for(env_ref, path).await?.clone_holds_unsaved(path, owner).await
+    }
+
     /// This host's managed clone of the repository `owner`'s checkout is of, with the runner that
     /// reaches it; none where the host holds none but the checkout itself.
     async fn managed_keeper(

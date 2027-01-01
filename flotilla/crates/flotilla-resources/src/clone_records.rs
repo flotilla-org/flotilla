@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::lifecycle_reads::RecordChange;
+use crate::lifecycle_reads::{RecordChange, RequestError};
 use flotilla_protocol::LifecycleReading;
 
 use crate::{CloneSpec, RepositoryKey, RepositorySpec};
@@ -109,7 +109,7 @@ pub trait CloneRecords: Send + Sync {
     /// latest launch of [`clone_name`] when that has not ended, else its next launch, requested
     /// now. The clone is named for the repository's identity, never by the caller, and a spec
     /// for another repository is refused.
-    fn request(&self, repository: &RepositorySpec, spec: &CloneSpec, discovered: bool) -> Result<String, String>;
+    fn request(&self, repository: &RepositorySpec, spec: &CloneSpec, discovered: bool) -> Result<String, RequestError>;
     /// Starts the next launch of clone `clone`, with its latest launch's request, if that launch
     /// has ended.
     fn renew(&self, clone: &str) -> Result<CloneRenewal, String>;
