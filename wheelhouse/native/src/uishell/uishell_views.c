@@ -2549,7 +2549,7 @@ uishell_terminal_on_screen(RD_WindowState *ws, Vec2F32 dim)
   WM_WindowFacts *facts = wm_window_facts(ws->os);
   RD_WorkspaceSurfaceEntry *surface = ws->active_workspace_surface_entry;
   B32 picture = surface != 0 && !surface->composite && !(surface->full_res && !ws->workspace_zoom_open);
-  return facts->visible && !facts->minimized && !picture && dim.x > 0 && dim.y > 0;
+  return facts->visible && !picture && dim.x > 0 && dim.y > 0;
 }
 
 WH_VIEW_UI_FUNCTION_DEF(terminal)

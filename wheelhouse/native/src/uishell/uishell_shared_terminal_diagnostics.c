@@ -217,9 +217,7 @@ uishell_shared_terminal_diagnostics(RD_WindowState *ws)
   uishell_cleat_connection_linger_us = 600*1000;
   // Nothing here reads the events that say the window has come on screen, and
   // only Views on screen size the grid.
-  WM_WindowFacts *facts = wm_window_facts(ws->os);
-  facts->visible = 1;
-  facts->minimized = 0;
+  wm_window_facts(ws->os)->visible = 1;
   String8 local = str8_lit("local"), ssh = str8_lit("ssh");
 
   //- 1. Two Views of one session make one attachment and one connection.

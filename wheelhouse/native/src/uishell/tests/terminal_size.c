@@ -284,6 +284,7 @@ entry_point(CmdLine *cmdline)
   CFG_Node *tabs[] = {size_view(short_panel, "beta", 0), size_view(short_panel, "gamma", 0), size_view(short_panel, "delta", 0)};
   char *names[] = {"beta", "gamma", "delta"};
   CFG_Node *elsewhere = size_view(rd_fixture_leaf(uishell_store_owner(other)), "epsilon", 1);
+  CFG_Node *behind = size_view(rd_fixture_leaf(uishell_store_owner(other)), "alpha", 0);
 
 #define Streaming(view) (size_state(view) != 0 && uishell_terminal_connection_state(size_state(view)) == CLEAT_SESSION_STREAMING)
   size_select_workspace(work);
@@ -455,7 +456,35 @@ entry_point(CmdLine *cmdline)
     size_typed(tabs[0]);
     SizeIs("alpha", v2s32(77, 11));
     size_client_close(&client);
+    SizeCheck(cleat_session_set_fixed_size(uishell_terminal_session(size_state(small)), 0, 0));
+    SizeBecomes("alpha", tall_size);
   }
+
+  // When the View that drives closes and the one left is hidden, that one
+  // drives: no detach, and no change of size.
+  size_select_workspace(other);
+  size_show(behind);
+  SizeWaitFor(Streaming(behind));
+  size_show(elsewhere);
+  size_select_workspace(work);
+  size_show(small);
+  size_pass(1000);
+  size_typed(small);
+  Vec2S32 last_size = size_of("alpha");
+  U64 last_attaches = size_recorded("alpha", 'a'), last_detaches = size_recorded("alpha", 'd');
+  size_select_workspace(other);
+  size_pass(1000);
+  CFG_Node *closed[] = {small, tall};
+  for EachElement(i, closed)
+  {
+    uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_cfg(closed[i]), .tab = rd_view_address_from_cfg(closed[i]));
+    size_frame();
+  }
+  size_pass(1000);
+  size_typed(elsewhere);
+  SizeIs("alpha", last_size);
+  SizeCheck(size_recorded("alpha", 'a') == last_attaches && size_recorded("alpha", 'd') == last_detaches);
+  SizeCheck(uishell_terminal_input_available(size_state(behind)));
 
   scratch_end(scratch);
   fprintf(stderr, "Terminal size%s: %u failures\n", size_socket.size ? " (an older daemon)" : "", size_failures);

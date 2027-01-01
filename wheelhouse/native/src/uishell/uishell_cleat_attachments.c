@@ -111,6 +111,7 @@ struct UIShell_CleatViewRef
   U64 touch_seq;
   B32 on_screen; // in this frame's build, or else the last one's
   B32 drawn;     // on screen in this frame's build
+  B32 closing;   // gives up its role, and gets none
   B32 settled;   // on_screen, as of when it last stayed the same for a while
   U32 requested_role;
   U64 role_requested_us;
@@ -382,6 +383,7 @@ uishell_cleat_attachment_policy(UIShell_CleatAttachment *attachment)
     {
       for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0; ref = ref->next)
       {
+        if(ref->closing) { continue; }
         UIShell_CleatViewRef *driver = result.driver;
         if(driver == 0 || ref->on_screen > driver->on_screen ||
            (ref->on_screen == driver->on_screen && ref->touch_seq > driver->touch_seq)) { result.driver = ref; }
@@ -426,6 +428,7 @@ internal void
 uishell_cleat_attachment_apply_policy(UIShell_CleatAttachment *attachment)
 {
   UIShell_CleatPolicy policy = uishell_cleat_attachment_policy(attachment);
+  if(policy.driver == 0) { return; }
   B32 changed = 0;
   for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0; ref = ref->next)
   { changed |= ref->view != 0 && ref->requested_role != uishell_cleat_policy_role(policy, ref); }
@@ -435,9 +438,11 @@ uishell_cleat_attachment_apply_policy(UIShell_CleatAttachment *attachment)
   if(!apart)
   {
     // Sizing the grid goes with driving there: a View on screen has both, and
-    // with none on screen they stay where they are.
-    if(!policy.driver->on_screen) { return; }
-    policy.sizer = policy.driver;
+    // with none on screen they stay where they are. If the View they were with
+    // closes, a hidden one drives, saying nothing of its size.
+    policy.sizer = policy.driver->on_screen ? policy.driver : 0;
+    for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0 && policy.sizer == 0; ref = ref->next)
+    { if(!ref->closing && uishell_cleat_role_drives(ref->requested_role)) { return; } }
   }
   for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0; ref = ref->next)
   {
@@ -661,10 +666,12 @@ uishell_cleat_view_release(UIShell_CleatViewRef *ref)
 {
   if(ref == 0) { return; }
   UIShell_CleatAttachment *attachment = ref->attachment;
+  // The next View drives before this one goes, so that no detach is recorded.
+  ref->closing = 1;
+  uishell_cleat_attachment_apply_policy(attachment);
   if(ref->view != 0) { cleat_view_destroy(ref->view); }
   DLLRemove(attachment->first_ref, attachment->last_ref, ref);
   attachment->ref_count--;
-  uishell_cleat_attachment_apply_policy(attachment);
   MemoryZeroStruct(ref);
   SLLStackPush(uishell_cleat_free_refs, ref);
 }
