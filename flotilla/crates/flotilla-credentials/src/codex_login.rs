@@ -68,8 +68,9 @@ enum CodexRefreshFailure {
     DeadRefreshToken(String),
     /// A network or server hiccup; safe to retry.
     Transient(String),
-    /// The file no longer holds the login that fell due, or was written while that one was being
-    /// refreshed: what it holds now is kept.
+    /// The file no longer held the login that fell due, so nothing was exchanged.
+    Changed,
+    /// A new login was written while this one was being refreshed: the new one is kept.
     Superseded,
 }
 
@@ -79,6 +80,7 @@ impl std::fmt::Display for CodexRefreshFailure {
             Self::Local(message) => write!(formatter, "local: {message}"),
             Self::DeadRefreshToken(message) => write!(formatter, "dead refresh token: {message}"),
             Self::Transient(message) => write!(formatter, "transient: {message}"),
+            Self::Changed => write!(formatter, "the file changed before its login was refreshed"),
             Self::Superseded => write!(formatter, "a new login replaced the one being refreshed"),
         }
     }
@@ -283,12 +285,12 @@ struct CodexLoginRefresher {
 
 impl CodexLoginRefresher {
     /// Exchanges the refresh token of `due`, the login that fell due, once and writes what came
-    /// back, naming what it rotated. A file that holds anything else by now is left alone: it may
-    /// have been read half written, and the login that followed is not due.
+    /// back, naming what it rotated. A file that holds anything else by now is left alone: `due`
+    /// may have been read half written, and when the login that followed is due is not known yet.
     async fn refresh_once(&self, due: Option<&Held>) -> Result<Vec<&'static str>, CodexRefreshFailure> {
         let raw = read_auth(&self.auth_path).await?;
         if due.map(|due| due.digest) != Some(Held::of(&raw).digest) {
-            return Err(CodexRefreshFailure::Superseded);
+            return Err(CodexRefreshFailure::Changed);
         }
         let mut auth: Value = serde_json::from_slice(&raw)
             .map_err(|error| CodexRefreshFailure::Local(format!("auth.json at {} is not valid JSON: {error}", self.auth_path.display())))?;
@@ -367,8 +369,13 @@ impl CodexLoginRefresher {
                         rotated();
                     }
                 }
-                Err(CodexRefreshFailure::Superseded) => {
+                Err(CodexRefreshFailure::Changed) => {
                     // Read again before anything else. Still due if the file is back as it was.
+                    let _ = changes.send(());
+                }
+                Err(CodexRefreshFailure::Superseded) => {
+                    // The held login's refresh token is spent: never due again.
+                    next = None;
                     let _ = changes.send(());
                 }
                 Err(error) => {
