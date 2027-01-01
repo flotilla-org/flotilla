@@ -28,6 +28,7 @@ use flotilla_observation::sources::{ChangeRequestQueryPort, IssueQueryPort, Prov
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{fed_shape, segments_of, FEARNOUGHT_NEED};
+use flotilla_protocol::provider::{PublicationId, Room, RoomAsk, VesselAsk};
 use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::NodeId;
 use flotilla_protocol::{
@@ -75,6 +76,7 @@ use crate::account_access::AccountAccessReads;
 use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::preview::{Machine, MachineClashes, PreviewLog};
 use crate::project_ops::{self, RepositoriesNotReady};
+use crate::rooms::DrydockRooms;
 use crate::support::{
     authoritative_placement_host, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, home_copy_wins_by_name,
     host_generation, is_ssh_host, missing_agents_refusal, named_placement_host, placement_host_not_ready_reason, placement_target_host,
@@ -191,6 +193,9 @@ pub struct ConvoyAdmission {
     #[builder(default = std::sync::RwLock::new(Arc::new(flotilla_resources::decision_documents::NoDecisionDocuments)))]
     decision_documents: std::sync::RwLock<Arc<dyn flotilla_resources::decision_documents::DecisionDocuments>>,
     fulfilment_decider: Arc<dyn FulfilmentDecider>,
+    /// Where each drydock candidate is asked whether it has room.
+    #[builder(default = Arc::new(crate::rooms::NoRooms))]
+    rooms: Arc<dyn DrydockRooms>,
     /// The engine's convoys, which admission reserves and creates launches on.
     convoys: EngineConvoyPath,
     /// One lock per invocation id a start is keyed by, held across its admission, so repeats of
@@ -252,6 +257,9 @@ struct AdmissionReadContext<'a> {
     placed_here: std::sync::Mutex<BTreeMap<String, u32>>,
     /// The units those vessels hold, by host.
     units_here: std::sync::Mutex<BTreeMap<String, BTreeMap<String, u32>>>,
+    /// What those vessels ask of the drydock instances they are placed on, which drydockd cannot
+    /// know of yet.
+    drydock_here: std::sync::Mutex<Vec<(PublicationId, String, VesselAsk)>>,
     /// What the start asked for that changes nothing, which its answer says.
     notes: std::sync::Mutex<Vec<String>>,
     /// Present while this resolution is a preview: it draws nothing, waits for nothing, reads no
@@ -298,6 +306,7 @@ struct AdmissionRuntime<'a> {
     issue_port: &'a dyn IssueQueryPort,
     clock: &'a dyn Clock,
     fulfilment_decider: &'a dyn FulfilmentDecider,
+    rooms: &'a dyn DrydockRooms,
     builds: PlacementBuildJoiner<'a>,
     /// The draws admission makes: accounts, and each role's model and harness (#4783).
     random: Arc<dyn crate::random::RandomSource>,
@@ -357,6 +366,7 @@ impl ConvoyAdmission {
             occupancy: BTreeMap::new(),
             placed_here: Default::default(),
             units_here: Default::default(),
+            drydock_here: Default::default(),
             notes: Default::default(),
             preview: None,
             runtime: AdmissionRuntime {
@@ -372,6 +382,7 @@ impl ConvoyAdmission {
                 issue_port: self.issue_port.as_ref(),
                 clock: self.clock.as_ref(),
                 fulfilment_decider: self.fulfilment_decider.as_ref(),
+                rooms: self.rooms.as_ref(),
                 builds: PlacementBuildJoiner { kinds: &self.kinds, capabilities: &self.discovery.capabilities },
                 random: self.account_random(),
                 accounts: &*self.accounts,
@@ -2518,8 +2529,18 @@ impl AdmissionReadContext<'_> {
     /// Record a vessel this admission placed, so its later vessels count it.
     /// Both sides key by the chosen kind's canonical `host_ref`, the field
     /// the candidate loop reads, so they cannot drift apart.
-    fn record_placed_vessel(&self, vessel: &VesselRequirement, decision: &PlacementDecision) {
+    fn record_placed_vessel(&self, vessel: &VesselRequirement, kind: &FulfilmentKindSpec, decision: &PlacementDecision) {
         let units = self.runtime.discovery.capabilities.units(vessel.every_need());
+        // Its lease counts against its host's cap too, which bounds the host's other vessels.
+        let drydock = match &kind.realisation {
+            FulfilmentRealisation::Drydock { drydock, provider, size, .. } => {
+                let ask = vessel_ask(self.runtime.discovery.capabilities.as_ref(), vessel, size);
+                let mut placed = self.drydock_here.lock().expect("admission drydock lock poisoned");
+                placed.push((drydock.clone(), provider.clone(), ask));
+                true
+            }
+            _ => false,
+        };
         if !units.is_empty() {
             let mut held = self.units_here.lock().expect("admission unit count lock poisoned");
             let held = held.entry(decision.target_host.reference.to_string()).or_default();
@@ -2528,11 +2549,36 @@ impl AdmissionReadContext<'_> {
             }
         }
         let Some(chosen) = decision.allocation.as_ref().and_then(|allocation| {
-            allocation.candidates.iter().find(|candidate| candidate.kind == allocation.chosen_kind && candidate.max_vessels.is_some())
+            allocation
+                .candidates
+                .iter()
+                .find(|candidate| candidate.kind == allocation.chosen_kind && (drydock || candidate.max_vessels.is_some()))
         }) else {
             return;
         };
         *self.placed_here.lock().expect("admission placement count lock poisoned").entry(chosen.host.clone()).or_default() += 1;
+    }
+
+    /// Asks the drydockd of each drydock kind among `candidates` whether it has room for the vessels
+    /// of `workflow`, with those this admission has already placed there, all at once.
+    async fn ask_rooms(&self, candidates: &mut [KindCandidate], workflow: &WorkflowTemplateSpec) {
+        let declared = self.runtime.discovery.capabilities.as_ref();
+        let asks = candidates.iter().map(|candidate| {
+            let FulfilmentRealisation::Drydock { drydock, provider, size, .. } = &candidate.kind.spec.realisation else { return None };
+            let mut wanted = workflow.vessels.iter().map(|vessel| vessel_ask(declared, vessel, size)).collect::<Vec<_>>();
+            let placed = self.drydock_here.lock().expect("admission drydock lock poisoned");
+            wanted.extend(placed.iter().filter(|(at, instance, _)| at == drydock && instance == provider).map(|(_, _, ask)| ask.clone()));
+            let mut wanted = wanted.into_iter();
+            Some((candidate.host_ref.clone(), provider.clone(), RoomAsk { vessel: wanted.next()?, beside: wanted.collect() }))
+        });
+        let asks = asks.collect::<Vec<_>>();
+        let rooms = futures::future::join_all(asks.into_iter().map(|ask| async move {
+            let (host, provider, ask) = ask?;
+            Some(self.runtime.rooms.room(&host, &provider, ask).await)
+        }));
+        for (candidate, room) in candidates.iter_mut().zip(rooms.await) {
+            candidate.room = room;
+        }
     }
 
     fn vessel_occupancy(&self, host: &str) -> Result<flotilla_resources::HostOccupancy, String> {
@@ -3266,7 +3312,9 @@ impl AdmissionReadContext<'_> {
             if !kind.spec.host_ref.is_empty() {
                 kind.spec.host_ref.clone_from(&host_ref);
             }
-            let vessel_cap = host.and_then(|host| host.spec.vessel_cap(&kind.spec.realisation));
+            // Whether a drydock has room is its drydockd's to say, and it is asked below (#6076).
+            let drydock = matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. });
+            let vessel_cap = host.filter(|_| !drydock).and_then(|host| host.spec.vessel_cap(&kind.spec.realisation));
             let single_tenant = host.is_some_and(|host| host.spec.single_tenant);
             if host.is_some_and(is_ssh_host) && vessel_cap.is_none() && pin != Some(kind.metadata.name.as_str()) {
                 rejected.push(refusal(SSH_HOST_PIN_ONLY.to_string()));
@@ -3311,7 +3359,7 @@ impl AdmissionReadContext<'_> {
             };
             // Remote image testimony is checked inside the actual sandbox before
             // crew launch. Host privileges and other grants are never deferred.
-            let cloud_probe = matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. });
+            let cloud_probe = drydock;
             let image_covers = |need: &CapabilityNeed| {
                 !declared.host_gives(need)
                     && (composed.is_some() && declared.image_gives(need) || cloud_probe && need.requires_guest_probe())
@@ -3461,16 +3509,34 @@ impl AdmissionReadContext<'_> {
                 host_ready,
                 sleeping_until,
                 image_cost,
+                room: None,
             });
         }
         if purpose == PlacementPurpose::Admission {
+            self.ask_rooms(&mut candidates, workflow).await;
+            // What will never fit is refused here; what is full now may have room by its turn.
+            candidates.retain(|candidate| {
+                let Some(Room::No { reason, lasting: true }) = &candidate.room else { return true };
+                let host = hosts.iter().find(|host| host.metadata.name == candidate.host_ref);
+                let display_name = host.map(|host| host.spec.display_name.clone()).filter(|name| !name.is_empty());
+                rejected.push(PlacementRefusal {
+                    kind: candidate.kind.metadata.name.clone(),
+                    target_host: PlacementTargetHost {
+                        reference: CanonicalHostId::resolved(candidate.host_ref.clone()),
+                        display_name: display_name.unwrap_or_else(|| candidate.host_ref.clone()),
+                    },
+                    reason: reason.clone(),
+                });
+                false
+            });
             self.with_preview(|log| {
                 let vessel = workflow.vessels.first().map_or("", |vessel| vessel.name.as_str());
                 let viable = candidates.iter().map(|candidate| {
                     let host = hosts.iter().find(|host| host.metadata.name == candidate.host_ref);
                     let host = host.map(|host| host.spec.display_name.clone()).filter(|name| !name.is_empty());
                     let name = candidate.kind.metadata.name.clone();
-                    let machine = Machine::new(&name, &candidate.host_ref, host.unwrap_or_else(|| candidate.host_ref.clone()));
+                    let mut machine = Machine::new(&name, &candidate.host_ref, host.unwrap_or_else(|| candidate.host_ref.clone()));
+                    machine.room = candidate.room.clone();
                     (name, machine)
                 });
                 let refused = rejected.iter().map(|refusal| {
@@ -3580,11 +3646,12 @@ impl AdmissionReadContext<'_> {
         for candidate in candidates {
             let policy = candidate.placement.selected.as_ref().expect("validated candidate has policy");
             let target_host = placement_target_host(&*self.kinds.hosts, namespace, policy).await?;
+            let rank = if minimal.contains(&candidate.kind.metadata.name) { "minimal alternative" } else { "grants a strict superset" };
+            let room = candidate.room.as_ref().and_then(Room::why_not);
             selected.placement.viable_not_selected.push(PlacementViableCandidate {
                 kind: candidate.kind.metadata.name.clone(),
                 target_host,
-                reason: if minimal.contains(&candidate.kind.metadata.name) { "minimal alternative" } else { "grants a strict superset" }
-                    .to_string(),
+                reason: room.map_or_else(|| rank.to_owned(), |room| format!("{rank}; {room}")),
             });
         }
         selected.placement.refused_candidates.extend(rejected);
@@ -3708,7 +3775,7 @@ impl AdmissionReadContext<'_> {
                         viable_not_selected: resolution.viable_not_selected.clone(),
                         allocation: resolution.allocation.clone(),
                     };
-                    self.record_placed_vessel(&vessel, &decision);
+                    self.record_placed_vessel(&vessel, &selected.spec, &decision);
                     vessel_placements.insert(vessel.name.clone(), (selected.spec.clone(), decision));
                 }
                 if first.is_none() {
@@ -4580,6 +4647,18 @@ pub struct KindCandidate {
     pub host_ready: bool,
     pub sleeping_until: Option<DateTime<Utc>>,
     pub image_cost: flotilla_resources::ImageAcquisitionCost,
+    /// What its drydockd said of its room; none for a kind no drydockd makes, and none in routing.
+    pub room: Option<Room>,
+}
+
+/// What `vessel` asks of a drydock that makes it of `size`.
+fn vessel_ask(declared: &CapabilityDeclarations, vessel: &VesselRequirement, size: &flotilla_resources::CloudSandboxSize) -> VesselAsk {
+    VesselAsk {
+        cpus: size.cpus,
+        memory_bytes: size.memory_bytes,
+        disk_bytes: size.disk_bytes,
+        devices: declared.devices(declared.units(vessel.every_need()).keys()),
+    }
 }
 
 pub trait PlacementCandidateOrder: Send + Sync {
@@ -4653,6 +4732,7 @@ impl PlacementTieBreak<'_> {
             && candidate.sleeping_until.is_none_or(|until| until <= self.now)
             && !candidate.crew_pool_missing
             && candidate.free_slots.is_none_or(|slots| slots > 0)
+            && !matches!(candidate.room, Some(Room::No { .. }))
     }
 }
 
@@ -4671,6 +4751,8 @@ impl PlacementCandidateOrder for PlacementTieBreak<'_> {
                 !self.available(candidate),
                 candidate.image_cost,
                 candidate.kind.spec.cost_class,
+                // Room that is not known may be there, so it is not refused; known room goes first.
+                matches!(candidate.room, Some(Room::Unknown { .. })),
                 Reverse(FreeFraction::of(candidate)),
                 candidate.kind.metadata.name.clone(),
             )
@@ -6940,6 +7022,7 @@ mod tests {
             };
             KindCandidate {
                 image_cost: flotilla_resources::ImageAcquisitionCost::Held,
+                room: None,
                 host_ref: "host".into(),
                 kind: kind.clone(),
                 placement: PlacementResolution::selected(kind),

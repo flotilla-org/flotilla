@@ -2,17 +2,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
-use flotilla_protocol::{HostName, PlacementDecision};
+use flotilla_environment::environment::{
+    EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, PrepareOpts, PreparedEnvironment, ProvisionOpts,
+};
+use flotilla_protocol::{
+    provider::{EnvironmentClass, ProviderAdvertisement, ProviderKind, ProviderReadiness, PublicationId, Room, RoomAsk},
+    EnvironmentId, HostName, PlacementDecision,
+};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    CapabilityNeed, ConvoySpec, FulfilmentFacts, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts,
-    Host as ResourceHost, HostSpec, HostStatus, InputMeta, WorkflowTemplateSpec,
+    CapabilityNeed, CloudSandboxSize, ConvoySpec, EnvironmentSpec, FulfilmentFacts, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec,
+    FulfilmentRealisation, HarnessFacts, Host as ResourceHost, HostSpec, HostStatus, InputMeta, PlacementImageSource, VesselRequirement,
+    WorkflowTemplateSpec,
 };
 
 use super::support::{create_docker_placement, held, host_direct_kind, put_host, read_host, test_meta};
-use crate::in_process::InProcessDaemon;
+use crate::in_process::{InProcessDaemon, ServedProviders};
 use crate::testkits::discovery::fake_discovery;
-use flotilla_admission::support::placement_target_host;
+use flotilla_admission::{convoy_admission::PlacementResolution, support::placement_target_host};
 
 #[tokio::test(start_paused = true)]
 async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() {
@@ -865,4 +872,119 @@ async fn all_candidates_full_still_admits_the_convoy() {
     assert!(allocation.candidates.iter().all(|candidate| !candidate.available), "{allocation:?}");
     assert_eq!(third.kind, "docker-feta", "equal candidates break ties by name");
     held(&daemon.lifecycle_reads(), &launch);
+}
+
+/// A drydock instance that says this of its room.
+struct Saying(Room);
+
+#[async_trait::async_trait]
+impl EnvironmentProvider for Saying {
+    flotilla_discovery_testkit::injected_environment_provider!();
+    async fn room(&self, _: &RoomAsk) -> Room {
+        self.0.clone()
+    }
+    async fn prepare(&self, _: &EnvironmentSpec, _: &PrepareOpts) -> Result<PreparedEnvironment, EnvironmentProvisionError> {
+        unreachable!("admission makes nothing")
+    }
+    async fn provision(
+        &self,
+        _: EnvironmentId,
+        _: &PreparedEnvironment,
+        _: ProvisionOpts,
+    ) -> Result<EnvironmentHandle, EnvironmentProvisionError> {
+        unreachable!("admission makes nothing")
+    }
+    async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
+        Ok(Vec::new())
+    }
+    async fn destroy(&self, _: &str) -> Result<(), String> {
+        unreachable!("admission made nothing")
+    }
+}
+
+/// The drydock instances a host serves, by what each says of its room.
+struct Served(BTreeMap<&'static str, Room>);
+
+impl ServedProviders for Served {
+    fn provider(&self, instance: &str) -> Option<Arc<dyn EnvironmentProvider>> {
+        Some(Arc::new(Saying(self.0.get(instance)?.clone())))
+    }
+}
+
+/// This daemon's host, capped at `max_vessels`, driving a drydockd whose instances say `rooms` of
+/// their room, with a drydock kind for each.
+async fn drydock_host(daemon: &InProcessDaemon, max_vessels: Option<u32>, rooms: &[(&'static str, Room)]) {
+    let drydock = PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() };
+    let advertised = rooms.iter().map(|(instance, _)| ProviderAdvertisement {
+        instance: (*instance).into(),
+        kind: Some(ProviderKind::new(EnvironmentClass::CloudSandbox, "reference")),
+        capabilities: flotilla_discovery_testkit::environment::injected_capabilities(),
+        readiness: ProviderReadiness::Ready,
+        drydock: Some(drydock.clone()),
+        ..Default::default()
+    });
+    let advertised = serde_json::json!(advertised.collect::<Vec<_>>());
+    let status = HostStatus {
+        capabilities: [(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), advertised)].into(),
+        heartbeat_at: Some(flotilla_resources::clock::now()),
+        ready: true,
+        ..Default::default()
+    };
+    let host = daemon.local_host_id().expect("host id").to_string();
+    put_host(daemon, &host, &HostSpec { display_name: "udder".into(), max_vessels, ..HostSpec::default() }, &status).await;
+    for (instance, _) in rooms {
+        let realisation = FulfilmentRealisation::Drydock {
+            drydock: drydock.clone(),
+            provider: (*instance).into(),
+            image: Some(PlacementImageSource::Literal(format!("example.test/crew@sha256:{}", "a".repeat(64)))),
+            size: CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None },
+        };
+        let kind = FulfilmentKindSpec::builder().host_ref(String::new()).pool("cleat".to_string()).realisation(realisation).build();
+        daemon.resource_reads().keyed::<FulfilmentKind>().create("flotilla", &test_meta(instance), kind).await.expect("drydock kind");
+    }
+    daemon.install_served_providers(Arc::new(Served(rooms.iter().cloned().collect())));
+}
+
+/// Where a convoy of one vessel is placed, pinned to `pin` or not.
+async fn place(daemon: &InProcessDaemon, pin: Option<&str>) -> Result<PlacementResolution, String> {
+    let vessel = VesselRequirement::builder().name("work".to_string()).crew(Vec::new()).build();
+    let workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel]).build();
+    let intent = flotilla_protocol::ConvoyStartIntent::builder()
+        .project_ref("project".to_string())
+        .maybe_placement_policy(pin.map(str::to_string))
+        .build();
+    let placed = daemon.admission.resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &intent).await;
+    placed.map(|(placement, _)| placement).map_err(|error| error.to_string())
+}
+
+// #6076: among drydock kinds, admission chooses one whose drydockd says it has room, before one that
+// cannot tell, before one that is full for now, whatever the order of their names; one that could
+// never take the vessel is refused. What the host's own cap leaves free does not enter it.
+#[tokio::test(start_paused = true)]
+async fn placement_asks_each_drydock_whether_it_has_room() {
+    let full = ("a-full", Room::No { reason: "4 GiB free, 6 GiB asked".into(), lasting: false });
+    let small = ("b-small", Room::No { reason: "2 GiB in all, 6 GiB asked".into(), lasting: true });
+    let silent = ("c-silent", Room::Unknown { reason: "no quota".into() });
+    let free = ("d-free", Room::Yes);
+    for (rooms, chosen) in [
+        (vec![full.clone(), small.clone(), silent.clone(), free], "d-free"),
+        (vec![full.clone(), small.clone(), silent], "c-silent"),
+        (vec![full, small], "a-full"),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let daemon = ssh_host_owner(&temp).await;
+        drydock_host(&daemon, Some(0), &rooms).await;
+        let placed = place(&daemon, None).await.expect("placed");
+        assert_eq!(placed.selected.as_ref().expect("a kind").metadata.name, chosen);
+        let refused = placed.refused_candidates.iter().map(|refused| (refused.kind.as_str(), refused.reason.as_str()));
+        assert_eq!(refused.collect::<Vec<_>>(), [("b-small", "2 GiB in all, 6 GiB asked")]);
+        let allocation = placed.allocation.as_ref().expect("allocation");
+        assert!(allocation.candidates.iter().all(|kind| (kind.max_vessels, kind.free_vessel_slots) == (None, None)), "{allocation:?}");
+        let passed = placed.viable_not_selected.iter().find(|other| other.kind == "a-full");
+        assert_eq!(passed.is_some_and(|other| other.reason.ends_with("no room: 4 GiB free, 6 GiB asked")), chosen != "a-full");
+        // Pinned, a full one is still taken, to wait for room; one that can never take it is not.
+        place(&daemon, Some("a-full")).await.expect("a pin to a full drydock");
+        let refused = place(&daemon, Some("b-small")).await.expect_err("a pin to one too small");
+        assert!(refused.contains("2 GiB in all"), "{refused}");
+    }
 }

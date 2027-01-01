@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_protocol::{
-    ConvoyPreview, ConvoyStartIntent, FulfilmentAllocationCandidate, PreviewClash, PreviewField, PreviewOdds, PreviewOption,
-    PreviewRefusal, PreviewSource, SourceKind,
+    provider::Room, ConvoyPreview, ConvoyStartIntent, FulfilmentAllocationCandidate, PreviewClash, PreviewField, PreviewOdds,
+    PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
 };
 use flotilla_resources::{
     CapabilityNeed, CrewSource, DispatchSurface, DispatchWeightsSpec, InputRefusal, InputType, Project, ResolvedCascade, ResourceObject,
@@ -65,6 +65,8 @@ pub struct Machine {
     pub refused: Option<String>,
     /// When it is taken, though it was passed over.
     pub condition: Option<String>,
+    /// What its drydockd said of its room, for a drydock's kind a start could use.
+    pub room: Option<Room>,
     /// Its host is declared single-tenant. Known only of a machine a start could use.
     pub dedicated: bool,
 }
@@ -75,6 +77,16 @@ impl Machine {
     pub fn new(kind: &str, host_ref: &str, host: String) -> Self {
         let way = kind.strip_suffix(host_ref).map_or(kind, |way| way.trim_end_matches("-on-").trim_end_matches('-'));
         Self { host, way: way.to_owned(), ..Self::default() }
+    }
+
+    /// Its drydockd has no room for the start now.
+    fn full(&self) -> bool {
+        matches!(self.room, Some(Room::No { .. }))
+    }
+
+    /// Why its drydockd did not say it has room, in drydockd's words.
+    fn room_unsaid(&self) -> Option<String> {
+        self.room.as_ref().and_then(Room::why_not)
     }
 }
 
@@ -107,7 +119,8 @@ impl PreviewLog {
         let mut all: BTreeMap<String, Machine> = BTreeMap::new();
         for (kind, machine) in self.machines.values().flatten() {
             let held = all.entry(kind.clone()).or_insert_with(|| machine.clone());
-            if held.refused.is_none() && machine.refused.is_some() {
+            let worse = |machine: &Machine| (machine.refused.is_some(), machine.full(), machine.room_unsaid().is_some());
+            if worse(machine) > worse(held) {
                 *held = machine.clone();
             }
         }
@@ -875,7 +888,7 @@ fn placement_field(
             PreviewOption {
                 value: kind.clone(),
                 label: machine_label(machines, machine),
-                help: machine.condition.clone(),
+                help: machine.condition.clone().or_else(|| machine.room_unsaid()),
                 clashes: clash
                     .iter()
                     .flat_map(|(choices, reason)| {
@@ -899,11 +912,22 @@ fn placement_field(
         placement.source = source(SourceKind::Request);
     } else if let Some(decision) = decision {
         placement.value = Value::String(decision.kind.clone());
-        placement.source = computed(match decision.viable_not_selected.len() {
-            0 => "the only machine that can take it".to_owned(),
+        let full = |kind: &str| machines.get(kind).is_some_and(Machine::full);
+        let others = decision.viable_not_selected.iter().filter(|other| !full(&other.kind)).count();
+        placement.source = computed(match others {
+            _ if full(&decision.kind) => "no machine that can take it has room now".to_owned(),
+            0 if decision.viable_not_selected.is_empty() => "the only machine that can take it".to_owned(),
+            0 => "the only machine that can take it and has room".to_owned(),
             others => format!("picked from {} that can take it", others + 1),
         });
     }
+    // The chosen machine's word on its room where it is not a yes, and that of those passed over for want of it.
+    let chosen = intent.placement_policy.as_ref().or(decision.map(|decision| &decision.kind));
+    let told = machines.iter().filter(|(kind, machine)| machine.full() || Some(*kind) == chosen);
+    placement.notes.extend(told.filter_map(|(kind, machine)| {
+        let label = machine_label(machines, machine).unwrap_or_else(|| kind.clone());
+        Some(format!("{label}: {}", machine.room_unsaid()?))
+    }));
     placement
 }
 

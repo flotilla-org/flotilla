@@ -201,6 +201,7 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         | CommandValue::MessageContacts { .. }
         | CommandValue::CrewList(_)
         | CommandValue::PersonInbox(_)
+        | CommandValue::DrydockRoom { .. }
         | CommandValue::StandingRolesDeclared { .. }
         | CommandValue::DaemonLogs { .. }
         | CommandValue::SessionLogs { .. }
