@@ -626,8 +626,7 @@ impl Subjects {
     pub(crate) fn parent_label(&self, subject: &Subject) -> Option<String> {
         let rows = |subject: &Subject| self.rows_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row));
         let parent = rows(subject).find_map(|read| read.parent.as_ref())?;
-        let label = rows(parent).find_map(|read| read.label.clone());
-        label
+        rows(parent).find_map(|read| read.label.clone())
     }
 
     pub(crate) fn change_requests(&self, subject: &Subject) -> Vec<String> {

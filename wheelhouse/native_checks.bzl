@@ -148,7 +148,7 @@ def native_checks(build):
         "open-table",
         _on_display(["{python}", "tools/test-open-table.py"]),
         LINUX,
-        srcs = ["tools/test-open-table.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl",
+        srcs = ["tools/test-open-table.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl",
                 "crates/wheelhouse-tables-http/tests/data/flotilla-tables.json"],
         env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
     )
