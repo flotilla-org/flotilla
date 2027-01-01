@@ -9717,6 +9717,7 @@ rust_test(
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
         "//rigging:rigging-mcp",
+        "//rigging:rigging-old-names",
         "//rigging:rigging-process",
         "//rigging:rigging-relay-protocol",
         "//rigging:rigging-replay-testkit",
