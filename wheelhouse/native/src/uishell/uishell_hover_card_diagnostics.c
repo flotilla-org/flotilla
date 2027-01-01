@@ -529,14 +529,20 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         UI_EventList events = {0};
         ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
         MemoryZeroArray(test->hover_card_keys);
+        UI_Key preview_key = {0};
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
         UI_PrefWidth(ui_px(400, 1)) UI_PrefHeight(ui_em(1.6f, 1))
         {
-          UI_Key preview_key = ui_key_from_stringf(ui_active_seed_key(), "###hover_preview_%I64u_%I64u", (U64)0, (U64)123456);
+          preview_key = ui_key_from_stringf(ui_active_seed_key(), "###hover_preview_%I64u_%I64u", (U64)0, (U64)123456);
           uishell_sidebar_card_content(&fixture, ws, card, 0, live, index, 400, engaged);
           CardCheck(!ui_box_is_nil(ui_box_from_key(preview_key)), "both peek and engaged retain the preview box");
         }
         ui_end_build();
+        {
+          UI_Box *preview = ui_box_from_key(preview_key), *area = preview->parent;
+          CardCheck(preview->rect.x0 > area->rect.x0 && preview->rect.x1 < area->rect.x1 && preview->rect.y0 > area->rect.y0 && preview->rect.y1 < area->rect.y1,
+                    "the preview's frame is inside what the card shows of it");
+        }
         CardCheck(rd_workspace_preview_demand_width(ws, 123456) > 0, "both states request live workspace preview rendering");
         B32 title = 0, actions = 0;
         for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
@@ -1813,7 +1819,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         {
           B32 lifted = 0;
           for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
-          { lifted |= (box->flags & UI_BoxFlag_DrawDropShadow) && box->parent->flags & UI_BoxFlag_Clip && box->rect.x0 == pin_rect.x0; }
+          { lifted |= box->custom_draw == uishell_card_lift_draw && box->rect.x0 < pin_rect.x0 && box->rect.x1 > pin_rect.x1; }
           CardCheck(drag_pin->cap_shown && lifted, "a pinned card's title line brings out its cap and lifts it");
           // One outline goes round card and cap; neither draws its own.
           UI_Box *outline = ui_box_from_key(ui_key_from_stringf(drag_pin->mask.key, "outline"));
