@@ -497,8 +497,13 @@ fn a_command_given_back_before_the_harness_runs_it_goes_once_it_has() {
     viewer.sends("/compact later");
     viewer.shows("back in the com");
     assert_eq!(viewer.composer(), "> /compact later");
-    assert_eq!(served.post("/threads/t1/tasks/k1/stop", json!({})).0, 200);
+    // Another client's, of other arguments, isn't it.
+    let other = json!({"messages": [{"id": "other", "role": "user", "content": "/compact docs"}]});
+    assert_eq!(served.post("/threads/t1/run", other).0, 202);
     viewer.shows("▸ /compact");
+    assert_eq!(viewer.composer(), "> /compact later");
+    assert_eq!(served.post("/threads/t1/tasks/k1/stop", json!({})).0, 200);
+    viewer.until("the second command", |shown| shown.matches("▸ /compact").count() == 2);
     assert_eq!(viewer.composer(), ">");
 }
 
