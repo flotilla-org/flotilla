@@ -145,6 +145,7 @@ mod periodic;
 mod released;
 mod retention;
 mod seed;
+mod slow_looks;
 mod ssh_host_harness;
 mod supervisor_turns;
 mod tender_events;

@@ -625,11 +625,34 @@ async fn turn_ends_that_wait_on_a_silent_vessel_are_settled_together() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(looks.load(Ordering::SeqCst), 1, "the first look waits");
     let ends: Vec<_> = (0..7).map(|_| shipping.flush()).collect();
-    let closed = tokio::spawn(shipping.close());
+    // The close is asked for here, before the vessel answers: one asked for once the turn ends' look has
+    // begun needs its own, for what was written since.
+    let mut closed = std::pin::pin!(shipping.close());
+    assert!(futures::poll!(closed.as_mut()).is_pending());
     answer.send_replace(true);
     for end in futures::future::join_all(ends).await {
         assert!(end.is_err(), "the vessel is gone");
     }
-    assert!(closed.await.unwrap().is_err());
+    assert!(closed.await.is_err());
     assert_eq!(looks.load(Ordering::SeqCst), 2, "one more for all of them");
+}
+
+// Behaviour (#6178): a look that falls due while a turn's end waits on a silent vessel is not made on
+// top of the turn end's own, where it would hold up what was asked meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_look_that_falls_due_while_a_turn_end_waits_is_not_made_as_well() {
+    let (looks, (answer, answers)) = (Arc::new(AtomicUsize::new(0)), watch::channel(true));
+    let stream = Stream::open(Arc::new(InMemory::new()), key(), "a-session", 1).await.unwrap();
+    let shipping = spawn(stream, Arc::new(Silent(Arc::clone(&looks), answers)), Settings::default());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 1, "the first look failed, and another is due in half a second");
+    answer.send_replace(false);
+    let end = shipping.flush();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    answer.send_replace(true);
+    assert!(end.await.is_err(), "the vessel is gone");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 2, "the turn end's look was the one due");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 3, "the next comes `settle` after the turn's end");
 }

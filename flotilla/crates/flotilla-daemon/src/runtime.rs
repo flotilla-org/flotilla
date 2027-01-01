@@ -1746,7 +1746,9 @@ fn spawn_repository_controller(
     let reads = Arc::clone(&state.controller_metrics.for_kind(Repository::API_PATHS.kind).reads);
     tokio::spawn(async move {
         tasks::supervise_controller(Repository::API_PATHS.kind, supervision, runtime_health, move || {
-            let mut observer = RepositoryObserver::new(daemon.discovered_checkouts(), daemon.lifecycle_reads());
+            let host = daemon.discovery_runtime();
+            let mut observer = RepositoryObserver::new(daemon.discovered_checkouts(), daemon.lifecycle_reads())
+                .with_anonymous_reads(host.anonymous_reads.clone(), Arc::clone(&host.runner));
             if let Some(resolver) = resolver.clone() {
                 observer = observer.with_forge_default_branch_resolver(resolver);
             }
