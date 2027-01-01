@@ -85,14 +85,21 @@ pub struct Notices {
 }
 
 impl Notices {
+    /// The offer as amended by the notices sent so far.
+    #[must_use]
+    pub fn tracks(&self) -> &[Track] {
+        &self.tracks
+    }
+
     fn send(&mut self, notice: &Notice) -> Result<(), Error> {
         Handshake::new(&mut self.stream, TIMEOUT)?.write(notice)
     }
 
-    fn find(&self, id: u64) -> Result<usize, Error> {
+    /// A late track's index, or with `video` also the video track's.
+    fn find(&self, id: u64, video: bool) -> Result<usize, Error> {
         let index = self.tracks.iter().position(|t| t.id == id);
         index
-            .filter(|i| late(&self.tracks[*i].kind))
+            .filter(|i| late(&self.tracks[*i].kind) || (video && self.tracks[*i].kind == Kind::Video))
             .ok_or(Error::Protocol("unknown track"))
     }
 
@@ -109,8 +116,13 @@ impl Notices {
 
     /// Replace a track's label or descriptor. An audio descriptor must still
     /// fit its ring: reconfigure the writer, which marks the ring.
+    ///
+    /// The video track may be updated too, for example when a device loss
+    /// drops or changes its GPU form. Its channel is fixed at admission, so
+    /// the admitted form keeps serving until its setup ends; a consumer that
+    /// wants another form reconnects and selects from the new descriptor.
     pub fn update(&mut self, track: Track) -> Result<(), Error> {
-        let index = self.find(track.id)?;
+        let index = self.find(track.id, true)?;
         if self.tracks[index].kind != track.kind || !offerable(&track, &self.playback) {
             return Err(Error::Protocol("invalid track"));
         }
@@ -120,7 +132,7 @@ impl Notices {
 
     /// Withdraw a track. Consumers keep their mapping until they drop it.
     pub fn remove(&mut self, id: u64) -> Result<(), Error> {
-        self.tracks.remove(self.find(id)?);
+        self.tracks.remove(self.find(id, false)?);
         self.playback.retain(|p| p.id() != id);
         self.admitted.remove(&id);
         self.leases.retain(|lease| lease.id() != id);
@@ -257,6 +269,54 @@ impl Tracks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The video track takes updates (a device loss changing its forms) but
+    /// is never removed or added late.
+    #[test]
+    fn the_video_track_is_updated_but_not_removed() {
+        #[cfg(unix)]
+        let (stream, mut consumer) = Stream::pair().unwrap();
+        #[cfg(windows)]
+        let (stream, mut consumer) = crate::local::pipe_pair().unwrap();
+        let video = Track {
+            id: 1,
+            kind: Kind::Video,
+            direction: Direction::FromSource,
+            label: "default".into(),
+            descriptor: Default::default(),
+        };
+        let mut notices = Notices {
+            stream,
+            tracks: vec![video.clone()],
+            playback: Vec::new(),
+            offered: HashSet::from([1]),
+            admitted: HashSet::from([1]),
+            positions: 1,
+            bell: None,
+            leases: Vec::new(),
+        };
+        let updated = Track {
+            descriptor: super::super::video::Descriptor {
+                forms: vec![super::super::video::Offered {
+                    formats: vec![super::super::video::Format::Bgra8],
+                    ..super::super::video::Offered::new(super::super::Form::Cpu)
+                }],
+            }
+            .encode(),
+            ..video.clone()
+        };
+        notices.update(updated.clone()).unwrap();
+        assert_eq!(notices.tracks(), std::slice::from_ref(&updated));
+        let body = receive(&mut consumer, TIMEOUT).unwrap().expect("a notice");
+        let notice: Notice = flotilla_cbor::decode_message(&body, &LIMITS).unwrap();
+        assert_eq!(notice, Notice::Updated { track: updated });
+        let invalid = Track {
+            direction: Direction::Both,
+            ..video
+        };
+        assert!(notices.update(invalid).is_err());
+        assert!(notices.remove(1).is_err());
+    }
 
     #[test]
     fn notices_that_do_not_match_the_offer_fail_closed() {

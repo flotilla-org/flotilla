@@ -33,7 +33,20 @@ five-second deadline. The source offers one video, input and affordances track
 endpoint name); `without_input` drops the input track for a source that takes
 no input, and `relay_input` hands each admitted input channel to the caller
 instead of executing it. When video is admitted, the media stream keeps its original
-peer identity and goes to the CPU setup server.
+peer identity and goes to the admitted form's setup, with the incarnation's
+doorbell so consumers wake on new frames.
+
+By default the video track offers CPU frames from `frame`. A source that
+renders on the GPU publishes natively instead: `Builder::video` takes an
+`Arc<dyn jackstay::acquisition::video::Video>` (on Windows, a
+`Mutex<D3d11Publisher>` that the source publishes borrowed textures into),
+whose forms are offered and whose admitted form is served, with the CPU mirror
+for `cpu` consumers. `frame` must then return `None`; the pump primes the
+mirror each turn so a still page reaches a new CPU consumer. After a device
+loss, `Source::replace_video` offers the new publication to new connections
+and sends attached consumers an `updated` notice for the video track; their
+admitted form keeps serving the old publication until the source stops it, and
+they reconnect to select from the new forms.
 
 Callbacks run serially on the source pump, roughly every five milliseconds.
 Each channel worker also polls at five milliseconds, so callback delivery can take about ten milliseconds or longer

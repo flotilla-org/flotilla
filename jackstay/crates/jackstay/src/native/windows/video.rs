@@ -2,12 +2,19 @@
 //! only, offered and served as v3 track forms
 //! (docs/design/native-video-tracks.md).
 
+use std::sync::Mutex;
+
 use super::{
     AdapterInfo,
+    publisher::{D3d11Publisher, lock},
     setup::{D3d11Producer, SetupError, serve_d3d11_with_doorbell},
 };
 use crate::{
-    acquisition::{mirror::CpuMirror, socket::SocketError},
+    acquisition::{
+        mirror::CpuMirror,
+        socket::SocketError,
+        video::{ServeError, Video},
+    },
     audio::VideoBell,
     handshake::{
         Form,
@@ -80,5 +87,22 @@ impl VideoPublication {
             (Form::Cpu, _) => Ok(self.cpu.serve(media, bell)?),
             _ => Err(SocketError::Protocol("video form not published").into()),
         }
+    }
+}
+
+/// A borrowed-publish source's video track. Serving takes the lock only to
+/// clone the publication.
+impl Video for Mutex<D3d11Publisher> {
+    fn descriptor(&self) -> Descriptor {
+        lock(self).video().descriptor()
+    }
+
+    fn serve(&self, media: Stream, form: Form, bell: Option<VideoBell>) -> Result<(), ServeError> {
+        let video = lock(self).video();
+        Ok(video.serve(media, form, bell)?)
+    }
+
+    fn prime(&self) -> Result<(), ServeError> {
+        Ok(lock(self).prime()?)
     }
 }

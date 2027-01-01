@@ -12,6 +12,8 @@ pub mod arena;
 pub mod mirror;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod socket;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub mod video;
 
 mod allocation;
 pub use allocation::AllocationId;
