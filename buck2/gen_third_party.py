@@ -13,7 +13,9 @@ Usage (through buck2/regenerate.sh):
        gen_third_party.py meta.json renames.json meta-all.json > third-party/Cargo.toml
 Writes the rename map to renames.json for gen_first_party.py.
 """
-import collections, json, sys
+import collections, json, os, sys
+
+THIRD_PARTY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "third-party")
 
 meta = json.load(open(sys.argv[1]))
 pk = {p["id"]: p for p in meta["packages"]}
@@ -133,5 +135,10 @@ for name, keys in sorted(by_name.items()):
                 by_target[target].append(line)
 for target, target_lines in sorted(by_target.items()):
     lines += ["", f"[target.{json.dumps(target)}.dependencies]"] + target_lines
+# A crate the root manifest patches with a copy in third-party/: the same copy here.
+patched = sorted({(name, os.path.dirname(p["manifest_path"])) for p in everything
+                  for name in [p["name"]] if p["source"] is None and os.path.dirname(os.path.dirname(p["manifest_path"])) == THIRD_PARTY})
+if patched:
+    lines += ["", "[patch.crates-io]"] + [f'{json.dumps(name)} = {{path = {json.dumps(os.path.basename(path))}}}' for name, path in patched]
 print("\n".join(lines))
 json.dump(renames, open(sys.argv[2], "w"), indent=0, sort_keys=True)
