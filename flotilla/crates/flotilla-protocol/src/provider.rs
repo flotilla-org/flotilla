@@ -147,7 +147,8 @@ impl std::fmt::Display for PublicationId {
 }
 
 /// What a vessel asks of the drydock instance that would make it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct VesselAsk {
     pub cpus: u32,
     pub memory_bytes: u64,
@@ -159,7 +160,8 @@ pub struct VesselAsk {
 }
 
 /// Asks a drydock instance whether it has room for `vessel`, with those of `beside` made there too.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct RoomAsk {
     pub vessel: VesselAsk,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -168,7 +170,8 @@ pub struct RoomAsk {
 
 /// Whether a drydock instance would take a vessel, as its drydockd said when it was asked. Nothing
 /// is held for the asker, so the provision may still come to another answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Room {
     Yes,
