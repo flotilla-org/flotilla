@@ -19,8 +19,9 @@ pub(super) struct SupervisionRoutes<'a> {
     pub(super) receivers: &'a MessageReceiverSnapshot,
 }
 
-/// What a convoy offers the stalls of others: all that [`resolve_target`] asks of it, so one that
-/// offers what it did can hold no rung it could not before.
+/// What a convoy offers the stalls of others: all that [`resolve_target`] asks of its record, so one
+/// that offers what it did can hold no rung it could not before. An address asks for an agent's
+/// session too: see [`addressed`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Offer {
     home: String,
@@ -169,6 +170,27 @@ pub(super) fn resolve_target(
         SupervisionTarget::Operator => None,
     };
     Ok(candidate)
+}
+
+/// Who each address of `policy` that names a crew is held by now, as a convoy, work and role, and the
+/// convoys where the agent one names is not there.
+pub(super) fn addressed(
+    receivers: &MessageReceiverSnapshot,
+    policy: &[SupervisionTarget],
+) -> (Vec<Result<Option<[String; 3]>, String>>, BTreeSet<String>) {
+    let (mut holders, mut unseated) = (Vec::new(), BTreeSet::new());
+    for target in policy.iter().filter(|target| super::stalls::named_person(target).is_none()) {
+        let SupervisionTarget::Address { address } = target else { continue };
+        let held = receivers.resolve(address).map_err(|error| error.to_string());
+        if !matches!(held, Ok(Some(_))) {
+            unseated.extend(receivers.convoy_addressed(address));
+        }
+        let named = |holder: flotilla_resources::crew_sessions::CrewSession| {
+            [holder.convoy(), holder.work(), Some(holder.role())].map(|part| part.unwrap_or_default().to_owned())
+        };
+        holders.push(held.map(|holder| holder.map(named)));
+    }
+    (holders, unseated)
 }
 
 /// The convoy holding a Project's standing role and, in it, the crew seat at `vessel`/`role`
