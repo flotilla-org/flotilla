@@ -269,8 +269,8 @@ pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Opti
 }
 
 /// Whether a later one of its work's `launches` runs in `launch`'s place. Each home numbers its own
-/// launches, so a live one at another home may have `launch`'s name, and its environment the same
-/// label at a provider both homes use: which of the two a backing is cannot be told, so then no.
+/// launches, so a live one at another home may have `launch`'s name, and its environment, as an
+/// earlier build named it, the same label at a provider both homes use: then no.
 fn succeeded(launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
     let namesake = launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended());
     !namesake && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())

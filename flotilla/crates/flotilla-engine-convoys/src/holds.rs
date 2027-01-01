@@ -7,7 +7,7 @@
 //! | an unsettled Message to a seat | its inbox, the seat's address | Message `by_inbox`, Pending and Awaiting |
 //! | an open AwaitingReply or stall | its subject, the convoy's or a seat's address | AwaitingReply `open_by_subject` |
 //! | an open change request it promised | its own pr promise, Submitted until the merge keeps it or the close returns it to Pending | none: the convoy's own record |
-//! | a live Checkout it holds | its holder, `convoy:<name>` | Checkout `by_holder` |
+//! | a live Checkout it holds | its holder, `convoy:<name>`, and that convoy's home | Checkout `by_holder` |
 //! | a live Vessel of its work | its convoy and work | Vessel `by_launch` |
 //! | a live Environment held for one of those vessels, at the vessel's home | its holder, `vessel:<name>` | Environment `by_holder` |
 //! | an AccessDelivery to its crew, where a vessel of its work runs | its access, a crew member's role address | AccessDelivery `by_access` |
@@ -121,7 +121,9 @@ pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord
     let launch_of_convoy = launch_of(name);
     for checkout in read.walk(CheckoutRequest::by_holder(&Holder::convoy(name)))? {
         let checkout = checkout?;
-        if checkout.get(CheckoutRequest::STATE)?.live() {
+        // Another home's convoy of the same name holds its own. One that stores no home may be this one's.
+        let namesakes = checkout.get(CheckoutRequest::CONVOY_HOME)?.is_some_and(|home| home != convoy.home());
+        if !namesakes && checkout.get(CheckoutRequest::STATE)?.live() {
             holds.insert(format!("checkout:{}", checkout.name()));
         }
     }

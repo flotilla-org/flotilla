@@ -23,12 +23,14 @@ use flotilla_schema::{
     engine,
     read::{DatumOf, EngineRead, HeldRecord, Record},
     reads::carry,
-    Address, Identity, IndexQuery, Kind, KindCode, ReadError as Unread, Ref, Text, Timestamp,
+    Address, CodeEnum, Identity, IndexQuery, Kind, KindCode, ReadError as Unread, Ref, Text, Timestamp,
 };
 use flotilla_state_machines::{
     attempt::Failure,
     edge_event,
-    machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleLabel, LifecycleState, VanishCause},
+    machines::lifecycle::{
+        Ending, Lifecycle, LifecycleEdge, LifecycleEdgeKind, LifecycleKind, LifecycleLabel, LifecycleState, VanishCause,
+    },
     Cause, Resource,
 };
 
@@ -742,6 +744,20 @@ fn state_in_place<K: LiveKind>(held: &Record<K::Request, impl HeldRecord>) -> Re
             LifecycleState::Gone { ending }
         }
         LifecycleLabel::GaveUp => LifecycleState::GaveUp { cause: cause(LifecycleState::CAUSE)? },
+    })
+}
+
+/// The identity a lifecycle resource was realised under, as its own `log` holds it: its state keeps
+/// none once it has ended. None for one never realised, or whose entries are gone with its archive.
+pub(crate) fn realised_identity<K>(log: &mut dyn ResourceLog) -> Result<Option<String>, StoreError>
+where
+    K: LifecycleKind,
+{
+    let Some(entry) = log.last_edge(&LifecycleEdgeKind::Realise.code())? else { return Ok(None) };
+    let edge = edge_event::<Lifecycle<K>>(&entry, Timestamp(0)).map_err(|error| StoreError::Stream(error.to_string()))?;
+    Ok(match edge.map(|edge| edge.arguments) {
+        Some(LifecycleEdge::Realise(realise)) => Some(realise.identity),
+        _ => None,
     })
 }
 

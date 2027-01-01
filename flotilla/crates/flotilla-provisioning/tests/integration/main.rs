@@ -15,6 +15,7 @@ mod engine_reads;
 mod engine_store;
 mod engine_watch;
 mod environment_controller;
+mod environment_orphans;
 mod host_kinds;
 mod host_records;
 mod image_build;

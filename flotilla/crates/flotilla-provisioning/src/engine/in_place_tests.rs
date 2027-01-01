@@ -128,6 +128,7 @@ fn checkout(launch: u64, branch: &str, source: Source) -> CheckoutRequest {
         source,
         clone: Some(Ref::new("clone".to_owned(), HERE)),
         holder: Some(Holder::convoy("c#1")),
+        convoy_home: None,
     }
 }
 

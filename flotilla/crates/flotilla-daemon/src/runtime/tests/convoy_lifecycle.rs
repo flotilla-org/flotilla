@@ -574,7 +574,7 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
     let launch = at_checkout_host.put_ready(
         "checkout-b",
         &spec,
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy_name.clone())),
+        Some(&flotilla_resources::checkout_records::CheckoutHolder::named(convoy_name.clone())),
     );
 
     // #3710: the PR observation is replicated before checkout inspection; gh

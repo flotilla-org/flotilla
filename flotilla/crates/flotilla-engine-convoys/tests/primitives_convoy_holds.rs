@@ -373,21 +373,9 @@ async fn each_unreleased_dependent_holds_the_convoy() {
 
     // Checkouts it holds: a live one holds, a released one does not.
     let checkouts = LifecycleHome::new(HOME, Home::with_log(HOME, StoreLog::new(fixture.service.store())).expect("home"));
-    let checkout = |name: &str| CheckoutRequest {
-        launch_of: name.into(),
-        launch: 0,
-        repository: "repo".into(),
-        environment: flotilla_schema::Ref::new("env".to_owned(), HOME),
-        branch: "feature".into(),
-        base: None,
-        path: "/w".into(),
-        source: Source::Worktree,
-        clone: Some(flotilla_schema::Ref::new("clone", HOME)),
-        holder: Some(Holder::convoy(&fixture.launch)),
-    };
     let held: Arc<dyn Lifecycles<CheckoutKind>> = Arc::new(checkouts);
-    let live = held.request("ck-live", checkout("ck-live"), Timestamp(2_000_000)).expect("requested").name().to_owned();
-    let released = held.request("ck-done", checkout("ck-done"), Timestamp(2_000_000)).expect("requested").name().to_owned();
+    let live = held.request("ck-live", fixture.checkout_request("ck-live"), Timestamp(2_000_000)).expect("requested").name().to_owned();
+    let released = held.request("ck-done", fixture.checkout_request("ck-done"), Timestamp(2_000_000)).expect("requested").name().to_owned();
     held.step(&released, &Step::Released, Timestamp(2_500_000)).expect("released");
 
     // A vessel of its work.
@@ -459,14 +447,35 @@ async fn an_environment_of_a_namesake_vessel_at_another_home_holds_nothing() {
     assert_eq!(fixture.holds(), BTreeSet::from([format!("vessel:{vessel}"), "environment:env-here".to_owned()]));
 }
 
+// Behaviour: a checkout is at the home of the host its work runs on, which need not be its convoy's,
+// so the home that tells two homes' convoys of one name apart is the convoy's, stored on the
+// checkout. One an earlier build stored with none may be either's, and holds.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_held_for_a_namesake_convoy_at_another_home_holds_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::new(&dir);
+    let there = OtherHome::open("home-b");
+    let at = |home: &str, service: &Arc<Service>, name: &str, convoy_home: Option<&str>| {
+        let checkouts = LifecycleHome::new(home, Home::with_log(home, StoreLog::new(service.store())).expect("home"));
+        let held: Arc<dyn Lifecycles<CheckoutKind>> = Arc::new(checkouts);
+        let request = CheckoutRequest { convoy_home: convoy_home.map(Into::into), ..fixture.checkout_request(name) };
+        held.request(name, request, Timestamp(2_000_000)).expect("requested").name().to_owned()
+    };
+    at(HOME, &fixture.service, "theirs-here", Some("home-b"));
+    at("home-b", there.service(), "theirs-there", Some("home-b"));
+    let placed = at("home-b", there.service(), "ours-there", Some(HOME));
+    let unknown = at("home-b", there.service(), "unknown", None);
+    replicate_home_tail(there.service(), "home-b", &fixture.service);
+    assert_eq!(fixture.holds(), BTreeSet::from([format!("checkout:{placed}"), format!("checkout:{unknown}")]));
+}
+
 impl Fixture {
     fn checkouts(&self) -> Arc<dyn Lifecycles<CheckoutKind>> {
         Arc::new(LifecycleHome::new(HOME, Home::with_log(HOME, StoreLog::new(self.service.store())).expect("home")))
     }
 
-    /// A worktree checkout held by the convoy.
-    fn checkout(&self, checkouts: &Arc<dyn Lifecycles<CheckoutKind>>, name: &str) -> String {
-        let request = CheckoutRequest {
+    fn checkout_request(&self, name: &str) -> CheckoutRequest {
+        CheckoutRequest {
             launch_of: name.into(),
             launch: 0,
             repository: "repo".into(),
@@ -477,7 +486,13 @@ impl Fixture {
             source: Source::Worktree,
             clone: Some(flotilla_schema::Ref::new("clone", HOME)),
             holder: Some(Holder::convoy(&self.launch)),
-        };
+            convoy_home: Some(HOME.into()),
+        }
+    }
+
+    /// A worktree checkout held by the convoy.
+    fn checkout(&self, checkouts: &Arc<dyn Lifecycles<CheckoutKind>>, name: &str) -> String {
+        let request = self.checkout_request(name);
         checkouts.request(name, request, Timestamp(2_000_000)).expect("requested").name().to_owned()
     }
 

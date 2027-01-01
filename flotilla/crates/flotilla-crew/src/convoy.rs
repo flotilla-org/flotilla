@@ -343,11 +343,13 @@ impl ConvoyReconciler {
     /// Every vessel launch of `convoy`'s works, at any home, ended or not.
     async fn launch_vessels(&self, convoy: &ConvoyRead) -> Result<Vec<VesselRecord>, ResourceError> {
         let reads = Arc::clone(&self.lifecycle_reads);
-        let name = convoy.name().to_owned();
-        tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
+        let (name, home) = (convoy.name().to_owned(), convoy.launch.home.clone());
+        let mut launches = tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
             .await
             .map_err(|error| ResourceError::other(format!("read the convoy's vessels: {error}")))?
-            .map_err(ResourceError::other)
+            .map_err(ResourceError::other)?;
+        launches.retain(|launch| launch.convoy_home == home);
+        Ok(launches)
     }
 
     async fn room_waits(&self, convoy: &ConvoyRead, launches: &[VesselRecord]) -> Result<BTreeMap<String, String>, ResourceError> {
