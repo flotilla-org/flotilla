@@ -1596,24 +1596,14 @@ impl MessageDelivery {
     }
 
     /// The sessions with a message due at whose terminal a permission prompt is open, as its harness's
-    /// hooks tell, or as its session records since before a restart: a prompt takes no turn, and only
-    /// a person answers it.
+    /// hooks tell: a prompt takes no turn, and only a person answers it.
     fn launches_prompted(&self) -> BTreeSet<String> {
         let reads = self.state.daemon.lifecycle_reads();
         let Ok(terminals) = reads.terminals(TerminalsOnly::TYPED_TURNS) else { return BTreeSet::new() };
         let named = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten();
         let prompted = |name: &&String| {
-            let Some(holder) = self.holders.get(*name) else { return false };
-            let HeldLaunch::Terminal { launch, .. } = &holder.launch else { return false };
-            if terminals.observations().get(&launch.name).is_some_and(|observed| !observed.asks.is_empty()) {
-                return true;
-            }
-            let agent = reads.agent_sessions().and_then(|agents| agents.read(&holder.consumer.id, None));
-            let agent = agent.unwrap_or_else(|error| {
-                debug!(session = %name, %error, "whether its agent waits at a permission prompt could not be read from its session");
-                None
-            });
-            agent.is_some_and(|agent| agent.at_permission_prompt())
+            let Some(HeldLaunch::Terminal { launch, .. }) = self.holders.get(*name).map(|holder| &holder.launch) else { return false };
+            terminals.observations().get(&launch.name).is_some_and(|observed| !observed.asks.is_empty())
         };
         named.filter(prompted).cloned().collect()
     }

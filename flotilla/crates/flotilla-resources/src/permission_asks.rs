@@ -5,8 +5,6 @@
 
 use flotilla_protocol::{AgentHookEvent, HelperAgent};
 
-use crate::agent_activity::PERMISSION_REQUEST;
-
 /// One permission prompt that waits for a person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PermissionAsk {
@@ -47,7 +45,7 @@ impl PermissionAsks {
         let asker = |ask: &PermissionAsk| ask.helper.as_ref().map(|helper| helper.id.clone());
         let of_asker = |ask: &PermissionAsk| asker(ask).as_deref() == helper;
         match (event.hook_event.as_deref(), &event.tool_call) {
-            (Some(PERMISSION_REQUEST), Some(call)) => self.0.push(PermissionAsk {
+            (Some("PermissionRequest"), Some(call)) => self.0.push(PermissionAsk {
                 helper: event.helper.clone(),
                 call: call.digest.clone(),
                 what: call.asks.clone().unwrap_or_else(|| "a tool call".to_owned()),

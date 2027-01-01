@@ -438,11 +438,6 @@ agent's `Stop` or `Interrupt` for its own, and a `Stop` whose `background_tasks`
 lists the helper. The `permission_prompt` notification names no agent; alone, as for a
 sandboxed network request, it raises the crew until the next hook.
 
-No message answers a prompt (#6051). A resume leaves the crew's stall and its inbox entry as they
-are, and an answer to the entry has the prompt told again; an acknowledgement sets it aside. The
-prompts in memory do not outlast the daemon: after a restart the entry says what is asked, and the
-crew's session, which still needs input for its `PermissionRequest`, holds its messages back.
-
 A terminal that refuses ten turns in a row raises its crew too, whatever holds the
 screen: message delivery tells a person, and the stall judge lists the seat with the same
 reason. It is not nudged. A turn taken ends both.

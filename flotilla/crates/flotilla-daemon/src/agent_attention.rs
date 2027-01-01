@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use flotilla_protocol::{AgentEventType, AgentHookEvent};
 use flotilla_resources::{
-    agent_activity::PERMISSION_REQUEST,
     lifecycle_reads::{LifecycleReads, TerminalsOnly},
     terminal_records::TerminalRecords,
     TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
@@ -55,7 +54,7 @@ pub(crate) fn observe_asks(terminals: &dyn TerminalRecords, launch: &str, event:
     }
     if open {
         event.event_type = AgentEventType::WaitingForPermission;
-        event.hook_event = Some(PERMISSION_REQUEST.to_owned());
+        event.hook_event = Some("PermissionRequest".to_owned());
         event.stop_notice = None;
     } else if event.event_type == AgentEventType::NoChange {
         event.event_type = AgentEventType::ToolActive;

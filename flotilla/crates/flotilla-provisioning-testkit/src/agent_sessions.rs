@@ -29,19 +29,12 @@ pub struct AgentSessionsFixture {
     clock: Mutex<Arc<dyn Clock>>,
     /// How many times each session was read.
     reads: Mutex<HashMap<String, usize>>,
-    /// What happens just before the next read.
-    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl AgentSessionsFixture {
     /// How many times session `name` has been read.
     pub fn reads(&self, name: &str) -> usize {
         self.reads.lock().expect("reads").get(name).copied().unwrap_or_default()
-    }
-
-    /// Has `event` happen as the next session is read, just before: after whatever its reader read first.
-    pub fn before_next_read(&self, event: impl FnOnce() + Send + 'static) {
-        *self.meanwhile.lock().expect("meanwhile") = Some(Box::new(event));
     }
 
     /// No sessions, watching progress from `watched_from`.
@@ -57,7 +50,6 @@ impl AgentSessionsFixture {
             heard: Mutex::default(),
             clock: Mutex::new(Arc::new(PausedClock::start())),
             reads: Mutex::default(),
-            meanwhile: Mutex::default(),
         }
     }
 
@@ -121,10 +113,6 @@ impl AgentSessionReads for AgentSessionsFixture {
     /// Every home is heard from, but one [`Self::heard`] names, whose readings are current until
     /// it falls silent; only this home's sessions carry progress.
     fn read(&self, name: &str, origin: Option<&str>) -> Result<Option<AgentActivityView>, String> {
-        let meanwhile = self.meanwhile.lock().expect("meanwhile").take();
-        if let Some(event) = meanwhile {
-            event();
-        }
         *self.reads.lock().expect("reads").entry(name.to_owned()).or_default() += 1;
         let reading = self.sessions.lock().expect("agent sessions").get(name).cloned();
         let progress = origin.is_none().then(|| self.progress.get(name));
