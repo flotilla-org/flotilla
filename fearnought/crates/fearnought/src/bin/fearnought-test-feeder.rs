@@ -16,8 +16,9 @@
 //! next control but a withdraw comes; `show`, a turn of one of each thing a harness reports,
 //! which ends waiting on a call's approval; `form`, which asks for more than a
 //! choice; `stream`, which writes a long answer in small pieces; `uneven`, one of short
-//! and long lines; `/compact`, which it runs as its own command and never echoes; and `exit`,
-//! which exits mid-run with 3. An answer of `slow` is refused after a second, and
+//! and long lines; `/compact`, which it runs as its own command and never echoes;
+//! `/compact later`, taken with the thread idle and run only as the next control
+//! comes; and `exit`, which exits mid-run with 3. An answer of `slow` is refused after a second, and
 //! task `cut`'s output fails after its first part.
 use std::collections::{HashMap, HashSet};
 use std::env::{args, current_exe, var};
@@ -45,6 +46,8 @@ struct Feeder {
     /// The run to answer as the next control but a withdraw comes: its
     /// control's id, its thread and its input.
     late: Option<(String, String, Value)>,
+    /// The thread to run `/compact` in as the next control comes.
+    compact_later: Option<String>,
 }
 
 fn write(line: &impl Serialize) {
@@ -136,6 +139,12 @@ fn show(thread: &str, run: &str) -> Value {
     let choices = json!([{"const": "allow", "title": "Approve"}, {"const": "always", "title": "Approve for this session"}, {"const": "deny", "title": "Deny"}]);
     let schema = json!({"type": "object", "required": ["decision"], "properties": {"decision": {"oneOf": choices}}});
     json!({"id": format!("{run}-i"), "reason": "approval", "toolCallId": call, "responseSchema": schema})
+}
+
+fn compact(thread: &str) {
+    emit(thread, "Custom", json!({"name": "command", "value": {"name": "compact"}}));
+    status(thread, "running");
+    status(thread, "idle");
 }
 
 fn status(thread: &str, value: &str) {
@@ -256,10 +265,13 @@ impl Feeder {
             self.queued.push((thread.to_owned(), prompt["id"].as_str().unwrap_or_default().to_owned()));
             return Reply::ok(id, json!({}));
         }
-        if text == "/compact" {
-            emit(thread, "Custom", json!({"name": "command", "value": {"name": "compact"}}));
-            status(thread, "running");
+        if text == "/compact later" {
             status(thread, "idle");
+            self.compact_later = Some(thread.to_owned());
+            return Reply::ok(id, json!({}));
+        }
+        if text == "/compact" {
+            compact(thread);
             return Reply::ok(id, json!({}));
         }
         let run = self.run_id();
@@ -451,7 +463,7 @@ fn main() {
         }
         status(thread, "idle");
     }
-    let mut feeder = Feeder { runs: 0, waiting: HashSet::new(), hanging: HashMap::new(), queued: vec![], late: None };
+    let mut feeder = Feeder { runs: 0, waiting: HashSet::new(), hanging: HashMap::new(), queued: vec![], late: None, compact_later: None };
     for (thread, prompt) in threads.iter().flat_map(|thread| prompts.iter().map(move |prompt| (thread, prompt))) {
         feeder.run("", thread, &json!({"messages": [{"role": "user", "content": prompt}]}));
     }
@@ -463,6 +475,9 @@ fn main() {
         let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
         match serde_json::from_value::<Control>(value.clone()) {
             Ok(control) => {
+                if let Some(thread) = feeder.compact_later.take() {
+                    compact(&thread);
+                }
                 // A withdraw finds it not yet there.
                 if !matches!(control.kind, ControlKind::Withdraw { .. }) {
                     feeder.answer_late();
