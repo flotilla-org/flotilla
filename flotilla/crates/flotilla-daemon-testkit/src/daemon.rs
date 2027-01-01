@@ -69,6 +69,7 @@ use flotilla_github_providers::factories::{change_request::GitHubChangeRequestFa
 use flotilla_protocol::{
     commands::CommandValue,
     table::{Message as TableMessage, Row},
+    versions::Versions,
     CommandAction, DaemonEvent, HostName, QueryCursor, QueryId, RepoSelector, ResultSet,
 };
 use flotilla_provider_runtime::{CommandRunner, HttpClient};
@@ -141,6 +142,16 @@ struct Composition {
     session_logs: Option<Arc<dyn object_store::ObjectStore>>,
     /// The store ended resources are archived to, kept across restarts likewise.
     archive: Option<Arc<dyn object_store::ObjectStore>>,
+    older: Option<OlderBuild>,
+}
+
+/// A build older than this one, as the other side of its interfaces sees it.
+#[derive(Clone, Copy)]
+pub struct OlderBuild {
+    /// The versions it speaks. It is sent, and sends, the names they have.
+    pub versions: Versions,
+    /// Names this build has and it does not: it closes a connection to its main socket that sends one.
+    pub lacks: &'static [&'static str],
 }
 
 /// The transports the real forge providers reach their forges through:
@@ -263,6 +274,8 @@ impl TestDaemon {
         /// here, as a host with a `[[blob_stores]]` store does.
         #[builder(default)]
         archive_store: bool,
+        /// Run as this older build until [`StoppedDaemon::update`].
+        older: Option<OlderBuild>,
     ) -> Self {
         assert_virtual_time();
         let dir = HostDir(TestDir::new().expect("tempdir"));
@@ -298,6 +311,7 @@ impl TestDaemon {
                 session_log_store.then(|| Arc::new(object_store::memory::InMemory::new()) as Arc<dyn object_store::ObjectStore>)
             }),
             archive: archive_store.then(|| Arc::new(object_store::memory::InMemory::new()) as Arc<dyn object_store::ObjectStore>),
+            older,
         };
         let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
@@ -495,6 +509,9 @@ async fn compose(
     )
     .await
     .expect("compose the daemon");
+    if let Some(older) = composition.older {
+        daemon.speak(older.versions);
+    }
     let hooks = HookEndpoint::load(state_dir.as_path()).expect("hook key");
     let (shutdown, shutdown_rx) = watch::channel(false);
     let (unanswering, unanswering_rx) = watch::channel(false);
@@ -520,10 +537,11 @@ async fn compose(
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path).expect("main socket");
         let (serving, http, mut ended) = (Arc::clone(&daemon), main_http.clone(), shutdown.subscribe());
+        let lacks = composition.older.map_or(&[][..], |older| older.lacks);
         let runtime = composition.tender.as_ref().map(|tender| tender.runtime.clone()).ok_or_else(|| "no Tender runs here".to_owned());
         tokio::spawn(async move {
             tokio::select! {
-                () = super::front_door::serve_socket(listener, serving, http, runtime, unanswering_rx) => {}
+                () = super::front_door::serve_socket(listener, serving, http, runtime, unanswering_rx, lacks) => {}
                 _ = ended.changed() => {}
             }
         });
@@ -1364,6 +1382,12 @@ impl StoppedDaemon {
     /// The environment vendors, which run on while the daemon does not.
     pub fn vendor(&self) -> &DummyVendor {
         self.fleet.vendor()
+    }
+
+    /// Put this build in the place of the older one the daemon ran as, as a fleet update does.
+    pub fn update(mut self) -> Self {
+        self.composition.older = None;
+        self
     }
 
     /// Start the daemon again over the same store, as a process restart does.

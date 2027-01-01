@@ -3849,6 +3849,7 @@ dependencies = [
  "tender-types",
  "tokio",
  "toml 0.8.23",
+ "tracing",
  "uuid",
 ]
 
