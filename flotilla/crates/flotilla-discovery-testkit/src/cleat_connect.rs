@@ -234,6 +234,8 @@ fn entry(observation: &SessionObservation, controller_count: u32) -> DirectoryEn
         recreatable: false,
         cols: 200,
         rows: 50,
+        epoch: None,
+        protocol: cleat_protocol::packet::PROTOCOL_VERSION,
     }
 }
 
