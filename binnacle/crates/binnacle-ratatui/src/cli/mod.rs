@@ -9,7 +9,6 @@
 //! Everything but the viewport lives in `binnacle-cli`, which has no
 //! ratatui in its tree, and is re-exported here.
 
-mod fitted;
 mod inline;
 mod picker;
 

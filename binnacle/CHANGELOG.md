@@ -21,7 +21,7 @@
 
 ### Added
 
-- **ratatui/cli:** the inline and full-screen tables open each column as wide as its header and the values in view, up to 40 cells, and share the room left over among the columns that cuts ([flotilla#6081](https://github.com/flotilla-org/flotilla/issues/6081)). Rows that come or change later move no column, and a size from the Layout or the user is kept.
+- **ratatui/cli:** the inline and full-screen tables open each column as wide as its header and the values in view, up to 40 cells, and share the room left over among the columns that cuts ([flotilla#6081](https://github.com/flotilla-org/flotilla/issues/6081)). Rows that come or change later move no column, and a size from the Layout or the user is kept. `InitialSize::FitUpTo` and `InitialSizes::settle_columns` give any host the same.
 - **format/described/ratatui/C API:** a cell draws at the level its field's category gives it (`categories[].level`: `ok`, `warn`, `critical`, `neutral`) ([flotilla#6081](https://github.com/flotilla-org/flotilla/issues/6081)). `Style` gains `OK`, `WARN`, `CRITICAL` and `NEUTRAL`, `Theme` a style for each, `DescribedSource::level` and `CliTable::level` give a cell's, and `BinnacleCell.style` carries it as `BINNACLE_STYLE_OK` and the rest; `BINNACLE_ABI_VERSION` is 33.
 - **described:** columns with the role `identity` (an ID or version only programs read) are hidden by `default_layout`, and under a default view unless its order names them (`DescribedSource::under_view`).
 - **format/ratatui:** the role `path`: a path too wide for its cell loses its middle, and one under `InlineOptions::home` draws as `~`.

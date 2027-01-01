@@ -31,14 +31,13 @@ use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::fitted::Fitted;
 use super::viewport::{aligned, columns, headless, title_aligns};
 use super::{CliTable, Exit, Selection, notify, partial_status, thousands};
 use crate::{
     CellRenderer, Chooser, ColorSupport, ColumnFilter, Content, Control, Controls, FindBar,
-    FindStatus, HeaderMenu, Keymap, Mouse, PendingMarks, Preset, QuickFilter, RenderContext, Theme,
-    ValueRenderer, begin_frame, render_row_confirm, render_row_form, render_row_menu, render_with,
-    row_band_fit, row_menu_key, wheel,
+    FindStatus, HeaderMenu, InitialSize, InitialSizes, Keymap, Mouse, PendingMarks, Preset,
+    QuickFilter, RenderContext, Theme, ValueRenderer, begin_frame, render_row_confirm,
+    render_row_form, render_row_menu, render_with, row_band_fit, row_menu_key, wheel,
 };
 
 /// A host's live feed: called between frames with the Grid and every
@@ -832,6 +831,9 @@ impl RenderTo for Line<'_> {
     }
 }
 
+/// The widest a column opens while others want the room too, in cells.
+const WIDEST: f32 = 40.0;
+
 /// The live table session: the Grid and the widgets over it, drawn in
 /// either presentation, or in the Subject Picker.
 pub(super) struct Session {
@@ -850,8 +852,8 @@ pub(super) struct Session {
     /// Whether the row Header Band fits the labels the rows show: until the
     /// user sets its thickness, and again on an auto-size.
     fit_rows: bool,
-    /// What each column opened with.
-    fitted: Fitted,
+    /// The columns' opening widths.
+    sizes: InitialSizes,
     pub(super) theme: Theme,
     colors: ColorSupport,
     home: Option<String>,
@@ -907,7 +909,7 @@ impl Session {
             // A Layout that sets the bands keeps its thickness, until an
             // auto-size.
             fit_rows: layout.bands.is_none(),
-            fitted: Fitted::default(),
+            sizes: InitialSizes::new().columns(|_| InitialSize::FitUpTo(WIDEST)),
             theme,
             colors: ColorSupport::default(),
             home: None,
@@ -1067,7 +1069,7 @@ impl Session {
             aligns: HashMap::new(),
             home: self.home.as_deref(),
         };
-        if self.fitted.settle(&mut self.grid, &plain, &shown) {
+        if (self.sizes).settle_columns(&mut self.grid, &plain, &shown) {
             self.bars = lay_out(
                 &mut self.grid,
                 source,
