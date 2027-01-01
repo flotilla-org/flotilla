@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -148,15 +148,16 @@ impl DummySession {
     }
 
     /// Runs [`DUMMY_PRINTS`], where that is the session's command, until it is stopped.
-    fn print(self: &Arc<Self>) {
+    fn print(self: &Arc<Self>, fleet: &Arc<DummyFleet>) {
         if self.launched.is_some() || !self.command.contains(DUMMY_PRINTS) {
             return;
         }
-        let session = Arc::clone(self);
+        let (session, fleet) = (Arc::clone(self), Arc::clone(fleet));
         let printing = async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 session.set_working(!session.working());
+                fleet.sessions.screens_changed.fetch_add(1, Ordering::Relaxed);
             }
         };
         *self.crew.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tokio::spawn(printing));
@@ -222,6 +223,8 @@ pub(crate) struct DummySessions {
     destroyed: Mutex<HashSet<String>>,
     /// The sessions their pool lost: cleat's daemon reports each absent, not exited.
     lost: Mutex<HashSet<String>>,
+    /// How often the tools that print have changed their screens.
+    pub(crate) screens_changed: AtomicU64,
     /// What is told of the sessions of each environment.
     told: Mutex<HashMap<String, Arc<HostedSessions>>>,
 }
@@ -501,7 +504,7 @@ impl DummyTerminalPool {
             session.leave_exit_receipt(&self.fleet, 1);
         } else {
             session.show();
-            session.print();
+            session.print(&self.fleet);
             session.run_crew(&self.fleet)?;
         }
         self.fleet.count(Counter::SessionsLaunched);

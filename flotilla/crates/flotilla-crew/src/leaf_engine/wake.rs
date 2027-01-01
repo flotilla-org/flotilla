@@ -23,8 +23,7 @@ use flotilla_resources::{
     subject_relationship_conflicts,
     unreadable::refused_by,
     vessel_reads, ChangeRequest, CheckoutSpec, ControllerRetry, ControllerRetryDisposition, ConvoyPhase, CrewWorkPhase, Forge,
-    InstantiatedExit, LeafMaker, ResourceError, ResourceObject, RetryCeiling, StallCause, StallRung, StalledCondition,
-    TerminalAttentionSource, TurnDeliveryOutcome, WorkPhase,
+    InstantiatedExit, LeafMaker, ResourceError, ResourceObject, RetryCeiling, TerminalAttentionSource, TurnDeliveryOutcome, WorkPhase,
 };
 use flotilla_store::{load_metrics::carry, StoreQuery, WatchView};
 use futures::StreamExt;
@@ -349,9 +348,6 @@ impl ReconcilerWake {
                                 self.sync_rows_selected(&namespace, &convoys, Some(&selected)).await?;
                             }
                             self.seats_changed(&mut schedule, Some(selected)).await;
-                            // A session that started, or ended, may be one a supervision turn could
-                            // not be given to.
-                            schedule.changed(Some(&awaiting_supervisor(&convoys)));
                         }
                         CrewChange::Observed { convoy, .. } => {
                             self.seats_changed(&mut schedule, Some(convoy.into_iter().collect())).await;
@@ -1460,19 +1456,6 @@ fn watcher_convoy(watcher: &LeafWatcher) -> Option<&str> {
 /// supervision.
 fn stalled(convoys: &HashMap<String, Arc<ConvoyRead>>) -> HashSet<String> {
     convoys.values().filter(|convoy| !convoy.notes.stalls.is_empty()).map(|convoy| convoy.name().to_owned()).collect()
-}
-
-/// The convoys with a stall no supervisor has taken and one still may: its supervision turn reached
-/// nobody, or there was nobody to give it to. One waiting for capacity, or still being nudged, asks
-/// for none.
-fn awaiting_supervisor(convoys: &HashMap<String, Arc<ConvoyRead>>) -> HashSet<String> {
-    let awaits = |stall: &StalledCondition| {
-        stall.rung == StallRung::Operator
-            && stall.supervisor.is_none()
-            && !stall.supervision_exhausted
-            && stall.cause != Some(StallCause::Capacity)
-    };
-    convoys.values().filter(|convoy| convoy.notes.stalls.iter().any(awaits)).map(|convoy| convoy.name().to_owned()).collect()
 }
 
 /// The convoys with a crew that waits for something outside them.

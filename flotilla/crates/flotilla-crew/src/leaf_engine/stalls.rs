@@ -2341,6 +2341,9 @@ impl ReconcilerWake {
             Some(false) => tick.retry(),
             None => {}
         }
+        if climbed.undelivered {
+            tick.retry();
+        }
         if climbed.unreached {
             self.subscriptions.inner.supervisor_context.lock().await.insert(context_key, context);
         }
@@ -2535,6 +2538,8 @@ struct Climbed {
     told: Option<bool>,
     /// A person stands in for a supervising crew that could not be found.
     unreached: bool,
+    /// A supervising crew was found, and its turn could not be given to it.
+    undelivered: bool,
     /// When whether the starting session has the question is to be judged again.
     again: Option<DateTime<Utc>>,
 }
@@ -2641,6 +2646,7 @@ impl super::LeafSubscriptionTable {
                             climbed.told = Some(self.tell_operator(namespace, convoy, condition, person).await);
                         }
                         delivery_failed = true;
+                        climbed.undelivered = true;
                         break;
                     }
                 };

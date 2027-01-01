@@ -247,7 +247,7 @@ impl Cleat {
         };
         self.launched.lock().expect("launched").insert(session.to_owned(), launched);
         self.sessions.ensure_session(session, command, &cwd, &environment, &[]).await?;
-        let may_print = || MAY_PRINT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok();
+        let may_print = || MAY_PRINT.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok();
         if args.join(" ").contains(PRINTS) && may_print() {
             let prints = tokio::spawn(print(Arc::clone(&self.daemon), session.to_owned()));
             self.printing.lock().expect("printing").insert(session.to_owned(), AbortOnDropHandle::new(prints));

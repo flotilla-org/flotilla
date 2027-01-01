@@ -52,11 +52,29 @@ async fn fleet(crews: usize) -> TestDaemon {
 /// What reads on a timer of its own, whatever changed.
 const TIMED: [&str; 2] = ["host heartbeat", "observation sweep"];
 
+/// The daemon's controllers, each counted for itself.
+const CONTROLLERS: [&str; 14] = [
+    "Convoy",
+    "Message",
+    "SupervisorTurns",
+    "CredentialDelivery",
+    "AccountBinding",
+    "Repository",
+    "engine AccessDelivery",
+    "engine Checkout",
+    "engine Clone",
+    "engine Environment",
+    "engine ImageBuild",
+    "engine Process",
+    "engine TerminalSession",
+    "engine Vessel",
+];
+
 /// All that has been read so far, by who read it.
 fn read(fleet: &TestDaemon) -> BTreeMap<String, ReadCounts> {
     let mut by = callers();
     by.retain(|reader, _| !TIMED.contains(&reader.as_str()));
-    for controller in ["Convoy", "Message", "Vessel", "SupervisorTurns", "CredentialDelivery", "AccountBinding"] {
+    for controller in CONTROLLERS {
         by.insert(format!("{controller} controller"), fleet.loop_reads(controller));
     }
     by
@@ -97,7 +115,9 @@ async fn one_terminals_change_costs_the_same_however_many_crews_run() {
     let mut costs = Vec::new();
     for crews in [3, 30] {
         let fleet = fleet(crews).await;
+        let printed = fleet.counts().screens_changed;
         let printing = reads_for(&fleet, async {}).await;
+        assert!(fleet.counts().screens_changed > printed + 200 * crews as u64, "the tools print");
         assert_eq!(printing, BTreeMap::new(), "{crews} tools that print are read for");
         let agents = fleet.wait_row("an agent's session", "terminal_session", "", |row| text(row, "role") == "worker").await;
         let session = text(&agents, "launch_of");

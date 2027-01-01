@@ -399,6 +399,7 @@ impl DummyFleet {
             hook_failures: read(Counter::HookFailures),
             checkouts_saved: read(Counter::CheckoutsSaved),
             live_sessions: self.sessions.len() as u64,
+            screens_changed: self.sessions.screens_changed.load(Ordering::Relaxed),
         }
     }
 }
@@ -462,6 +463,8 @@ pub struct DummyFleetSnapshot {
     /// Checkouts whose work was saved before their removal.
     pub checkouts_saved: u64,
     pub live_sessions: u64,
+    /// Changes the tools that print made to their screens.
+    pub screens_changed: u64,
     /// Backings the environment vendors realised.
     pub environments_provisioned: u64,
     /// Devices of the host given to environments.
