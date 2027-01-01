@@ -42,7 +42,8 @@ impl OldNameRow {
 #[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
 #[shape(serde)]
 pub struct OldNameSide {
-    /// `host`, `vessel`, `client`, or `vessels and clients` of a home that did not answer for its own.
+    /// `host`, `vessel`, `client`, `vessels and clients` of a home that did not answer for its own, or
+    /// `hosts` of the fleet while not all of them are known.
     pub side: String,
     pub name: String,
     /// The host a vessel or client calls.

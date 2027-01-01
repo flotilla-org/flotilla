@@ -175,6 +175,15 @@ class ServedApp(unittest.TestCase):
         self.addCleanup(stop)
         return process
 
+    def keys_at_once(self, *names):
+        """Presses keys while the app is stopped, so one frame handles them all."""
+        self.app.send_signal(signal.SIGSTOP)
+        try:
+            for name in names:
+                self.screen.key(name)
+        finally:
+            self.app.send_signal(signal.SIGCONT)
+
     def until(self, what, found):
         """`found`'s answer once it has one: the app runs on its own clock."""
         deadline = time.monotonic() + WAIT
@@ -184,7 +193,7 @@ class ServedApp(unittest.TestCase):
                 return answer
             self.assertIsNone(self.app.poll(), (self.root / 'log').read_text(errors='replace')[-3000:])
             if time.monotonic() > deadline:
-                self.fail('%s never came; shown: %s\n%s\n%s' % (what, json.dumps(self.windows())[:4000], *((self.root / n).read_text(errors='replace')[-2000:] for n in ('log', 'fake.log'))))
+                self.fail('%s never came; shown: %s\n%s\n%s' % (what, json.dumps(self.windows())[:4000], *((self.root / n).read_text(errors='replace')[-2000:] if (self.root / n).exists() else '' for n in ('log', 'fake.log'))))
             time.sleep(.05)
 
     def ask(self, method, target, body=None):

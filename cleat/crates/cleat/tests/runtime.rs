@@ -49,6 +49,11 @@ fn hosting_epoch_is_created_once_and_rejects_corruption() {
     std::fs::write(&epoch, "7\n").unwrap();
     layout.create_session(Some("a".into()), VtEngineKind::Passthrough, None, None).unwrap();
     assert_eq!(cleat::runtime::hosting_epoch(&layout.session_dir("a")).unwrap(), 7);
+    // A full disk left the file without its content.
+    std::fs::write(&epoch, "").unwrap();
+    assert_eq!(cleat::runtime::hosting_epoch(&layout.session_dir("a")).unwrap(), 1);
+    layout.create_session(Some("a".into()), VtEngineKind::Passthrough, None, None).unwrap();
+    assert_eq!(std::fs::read_to_string(&epoch).unwrap(), "1\n");
     std::fs::write(epoch, "0").unwrap();
     assert!(cleat::runtime::hosting_epoch(&layout.session_dir("a")).is_err());
 }

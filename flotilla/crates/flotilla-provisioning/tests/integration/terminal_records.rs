@@ -236,7 +236,8 @@ async fn told(followed: &mut BoxStream<'static, CrewChange>) -> BTreeSet<CrewCha
 // Behaviour (#3108, #5273): a follower is told of each change to what a vessel or a session reads,
 // as the convoy, vessel and session that may read differently, and reads the change once told: the
 // session's own edges and what is observed of it, its next launch in its place, and the end of its
-// environment, which changes no record of either. What concerns neither is not told as theirs.
+// environment, which changes no record of either. What concerns neither is not told as theirs; and
+// what is only observed is told as that, and not at all to a follower of records (#6148).
 #[tokio::test(start_paused = true)]
 async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
     let store = OtherHome::open("home");
@@ -247,6 +248,7 @@ async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
         engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow vessels"),
     ];
     let mut followed = crew_changes::changes(engine.reads());
+    let mut records = crew_changes::recorded_changes(engine.reads());
     let session = |request: &TerminalLaunchRequest| crew_sessions::get(engine.reads().as_ref(), &request.session).expect("read");
 
     engine.environments.request("env", &host_direct(), None);
@@ -264,8 +266,11 @@ async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
     engine.terminals.ready(&first, "sid", &facts());
     assert_eq!(told(&mut followed).await, of_session);
     assert_eq!(session(&request).expect("session").state(), CrewState::Running);
+    assert!(told(&mut records).await.is_superset(&of_session));
     engine.terminals.terminals.observations().update(&first, |observation| observation.occupancy = TerminalOccupancy::Occupied);
-    assert_eq!(told(&mut followed).await, of_session);
+    let seen = CrewChange::Observed { session: request.session.clone(), vessel: Some(vessel.clone()), convoy: Some("c".into()) };
+    assert_eq!(told(&mut followed).await, BTreeSet::from([seen]));
+    assert_eq!(told(&mut records).await, BTreeSet::new(), "no record changed");
     assert_eq!(session(&request).expect("session").terminal().expect("a terminal").observation.occupancy, TerminalOccupancy::Occupied);
 
     engine.environments.lose("env", "cgroup_oom");

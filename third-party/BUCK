@@ -6040,6 +6040,7 @@ third_party.rust_library(
     ],
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :crossbeam-deque-0.8-build-script-run[rustc_flags])"],
     visibility = [],
@@ -6078,6 +6079,7 @@ third_party.rust_binary(
     ],
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -6104,6 +6106,7 @@ third_party.buildscript_run(
     ],
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     version = "0.8.8",
 )
@@ -6147,6 +6150,7 @@ third_party.rust_library(
     ],
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :crossbeam-epoch-0.9-build-script-run[rustc_flags])"],
     visibility = [],
@@ -6182,6 +6186,7 @@ third_party.rust_binary(
     ],
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -6208,6 +6213,7 @@ third_party.buildscript_run(
     ],
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     version = "0.9.21",
 )
@@ -6254,7 +6260,12 @@ third_party.rust_library(
             ],
         ),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = [
+                "default",
+                "std",
+            ],
+        ),
     },
     visibility = [],
 )
@@ -24169,6 +24180,7 @@ third_party.rust_library(
     },
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
     deps = [
@@ -24212,6 +24224,7 @@ third_party.rust_library(
     },
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :rayon-core-1-build-script-run[rustc_flags])"],
     visibility = [],
@@ -24246,6 +24259,7 @@ third_party.rust_binary(
     },
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -24269,6 +24283,7 @@ third_party.buildscript_run(
     },
     platform = {
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     version = "1.13.0",
 )
@@ -37415,6 +37430,80 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "windows-0.101.0.crate",
+    sha256 = "fa86febe1d5f623619e56067e9c6f84c368cf94f9f36df738875a0dc5affd752",
+    size_bytes = 9484221,
+    strip_prefix = "windows-0.101.0",
+    urls = ["https://static.crates.io/crates/windows/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-0.101",
+    srcs = [":windows-0.101.0.crate"],
+    crate = "windows",
+    crate_root = "windows-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows",
+        "CARGO_CRATE_NAME": "windows",
+        "CARGO_MANIFEST_DIR": "windows-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Rust for Windows",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "Win32",
+        "Win32_Foundation",
+        "Win32_Graphics",
+        "Win32_Graphics_Dwm",
+        "Win32_Graphics_Gdi",
+        "Win32_Security",
+        "Win32_Storage",
+        "Win32_Storage_Packaging",
+        "Win32_Storage_Packaging_Appx",
+        "Win32_System",
+        "Win32_System_Com",
+        "Win32_System_Com_StructuredStorage",
+        "Win32_System_Ole",
+        "Win32_System_ProcessStatus",
+        "Win32_System_Threading",
+        "Win32_System_Variant",
+        "Win32_UI",
+        "Win32_UI_Accessibility",
+        "Win32_UI_HiDpi",
+        "Win32_UI_Input",
+        "Win32_UI_Input_KeyboardAndMouse",
+        "Win32_UI_Shell",
+        "Win32_UI_Shell_PropertiesSystem",
+        "Win32_UI_WindowsAndMessaging",
+        "default",
+        "std",
+    ],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-collections-0.101",
+        ":windows-core-0.101",
+        ":windows-future-0.101",
+        ":windows-numerics-0.101",
+        ":windows-reference-0.101",
+        ":windows-time-0.101",
+    ],
+)
+
+http_archive(
     name = "windows-collections-0.3.2.crate",
     sha256 = "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610",
     size_bytes = 13510,
@@ -37452,6 +37541,46 @@ third_party.rust_library(
     },
     visibility = [],
     deps = [":windows-core-0.62"],
+)
+
+http_archive(
+    name = "windows-collections-0.101.0.crate",
+    sha256 = "c988c3f56b2a0cf740d2837950f25c43539ea6c004a5244085ce6749e1c61f29",
+    size_bytes = 27536,
+    strip_prefix = "windows-collections-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-collections/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-collections-0.101",
+    srcs = [":windows-collections-0.101.0.crate"],
+    crate = "windows_collections",
+    crate_root = "windows-collections-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_collections",
+        "CARGO_CRATE_NAME": "windows_collections",
+        "CARGO_MANIFEST_DIR": "windows-collections-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows collection types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-collections",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-core-0.101"],
 )
 
 alias(
@@ -37510,6 +37639,56 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "windows-core-0.101.0.crate",
+    sha256 = "27abecb0bac0f1602c4e0d0c885aca58e9a2a25d852135b96e4d0f9daf989aac",
+    size_bytes = 51610,
+    strip_prefix = "windows-core-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-core/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-core-0.101",
+    srcs = [":windows-core-0.101.0.crate"],
+    crate = "windows_core",
+    crate_root = "windows-core-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_core",
+        "CARGO_CRATE_NAME": "windows_core",
+        "CARGO_MANIFEST_DIR": "windows-core-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core type support for COM and Windows",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-core",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "proc-macros",
+        "std",
+    ],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-implement-0.101",
+        ":windows-interface-0.101",
+        ":windows-link-0.101",
+        ":windows-result-0.101",
+        ":windows-strings-0.101",
+    ],
+)
+
+http_archive(
     name = "windows-future-0.3.2.crate",
     sha256 = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb",
     size_bytes = 17944,
@@ -37550,6 +37729,50 @@ third_party.rust_library(
         ":windows-core-0.62",
         ":windows-link-0.2",
         ":windows-threading-0.2",
+    ],
+)
+
+http_archive(
+    name = "windows-future-0.101.0.crate",
+    sha256 = "6c1de418ec955682054a08c9a2925719c76af9408397fd89fc7c2418bd3b2551",
+    size_bytes = 18983,
+    strip_prefix = "windows-future-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-future/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-future-0.101",
+    srcs = [":windows-future-0.101.0.crate"],
+    crate = "windows_future",
+    crate_root = "windows-future-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_future",
+        "CARGO_CRATE_NAME": "windows_future",
+        "CARGO_MANIFEST_DIR": "windows-future-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows async types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-future",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-core-0.101",
+        ":windows-link-0.101",
+        ":windows-threading-0.101",
     ],
 )
 
@@ -37598,6 +37821,50 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "windows-implement-0.101.0.crate",
+    sha256 = "33a7f9008fbe08b219a4d9b2db1ceff71b9ed7f0e02472a3bf2046a2b258f933",
+    size_bytes = 15420,
+    strip_prefix = "windows-implement-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-implement/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-implement-0.101",
+    srcs = [":windows-implement-0.101.0.crate"],
+    crate = "windows_implement",
+    crate_root = "windows-implement-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_implement",
+        "CARGO_CRATE_NAME": "windows_implement",
+        "CARGO_MANIFEST_DIR": "windows-implement-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "The implement macro for the Windows crates",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-implement",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-2.0.119",
+    ],
+)
+
+http_archive(
     name = "windows-interface-0.59.3.crate",
     sha256 = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358",
     size_bytes = 11809,
@@ -37627,6 +37894,50 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_MAJOR": "0",
         "CARGO_PKG_VERSION_MINOR": "59",
         "CARGO_PKG_VERSION_PATCH": "3",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-2.0.119",
+    ],
+)
+
+http_archive(
+    name = "windows-interface-0.101.0.crate",
+    sha256 = "67d1b654cf5aa8120c8c796fe6c88f0e0407512c341e83ea7bb65b933b596474",
+    size_bytes = 14488,
+    strip_prefix = "windows-interface-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-interface/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-interface-0.101",
+    srcs = [":windows-interface-0.101.0.crate"],
+    crate = "windows_interface",
+    crate_root = "windows-interface-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_interface",
+        "CARGO_CRATE_NAME": "windows_interface",
+        "CARGO_MANIFEST_DIR": "windows-interface-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "The interface macro for the Windows crates",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-interface",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
@@ -37757,6 +38068,89 @@ third_party.rust_library(
     deps = [
         ":windows-core-0.62",
         ":windows-link-0.2",
+    ],
+)
+
+http_archive(
+    name = "windows-numerics-0.101.0.crate",
+    sha256 = "5d54e417b9761be91da0ab663a5e393e9e54820e55fa9a1d902b978bda3a71ba",
+    size_bytes = 10978,
+    strip_prefix = "windows-numerics-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-numerics/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-numerics-0.101",
+    srcs = [":windows-numerics-0.101.0.crate"],
+    crate = "windows_numerics",
+    crate_root = "windows-numerics-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_numerics",
+        "CARGO_CRATE_NAME": "windows_numerics",
+        "CARGO_MANIFEST_DIR": "windows-numerics-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows numeric types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-numerics",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-core-0.101"],
+)
+
+http_archive(
+    name = "windows-reference-0.101.0.crate",
+    sha256 = "f0a017bb8eab108f37103deaa4eaad24ce324c30c6f72628a59250be24c87466",
+    size_bytes = 12088,
+    strip_prefix = "windows-reference-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-reference/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-reference-0.101",
+    srcs = [":windows-reference-0.101.0.crate"],
+    crate = "windows_reference",
+    crate_root = "windows-reference-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_reference",
+        "CARGO_CRATE_NAME": "windows_reference",
+        "CARGO_MANIFEST_DIR": "windows-reference-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows reference type",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-reference",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-core-0.101",
+        ":windows-time-0.101",
     ],
 )
 
@@ -38150,6 +38544,85 @@ third_party.rust_library(
     },
     visibility = [],
     deps = [":windows-link-0.2"],
+)
+
+http_archive(
+    name = "windows-threading-0.101.0.crate",
+    sha256 = "4e1e41d72a0564ebe2cbb9487ed918acfc71d541683b84816a424dc3c7939592",
+    size_bytes = 11284,
+    strip_prefix = "windows-threading-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-threading/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-threading-0.101",
+    srcs = [":windows-threading-0.101.0.crate"],
+    crate = "windows_threading",
+    crate_root = "windows-threading-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_threading",
+        "CARGO_CRATE_NAME": "windows_threading",
+        "CARGO_MANIFEST_DIR": "windows-threading-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows threading",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-threading",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-link-0.101"],
+)
+
+http_archive(
+    name = "windows-time-0.101.0.crate",
+    sha256 = "186ef23b1710095987bf5281bd19e3669934d4353946f24cbdcfd0ed4f2deff6",
+    size_bytes = 12681,
+    strip_prefix = "windows-time-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-time/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-time-0.101",
+    srcs = [":windows-time-0.101.0.crate"],
+    crate = "windows_time",
+    crate_root = "windows-time-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_time",
+        "CARGO_CRATE_NAME": "windows_time",
+        "CARGO_MANIFEST_DIR": "windows-time-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows time types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-time",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-core-0.101"],
 )
 
 http_archive(
@@ -38699,6 +39172,57 @@ third_party.buildscript_run(
     rustc_link_lib = True,
     rustc_link_search = True,
     version = "0.17.2",
+)
+
+alias(
+    name = "xa11y-windows",
+    actual = ":xa11y-windows-0.17",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "xa11y-windows-0.17.2.crate",
+    sha256 = "26dc019d3231ff5da0646b4cd87cbd370cf028583584be7323b221c5b5aad5f8",
+    size_bytes = 263519,
+    strip_prefix = "xa11y-windows-0.17.2",
+    urls = ["https://static.crates.io/crates/xa11y-windows/0.17.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "xa11y-windows-0.17",
+    srcs = [":xa11y-windows-0.17.2.crate"],
+    crate = "xa11y_windows",
+    crate_root = "xa11y-windows-0.17.2.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "xa11y_windows",
+        "CARGO_CRATE_NAME": "xa11y_windows",
+        "CARGO_MANIFEST_DIR": "xa11y-windows-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows accessibility backend for xa11y (UI Automation)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-windows",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":rayon-1",
+        ":serde_json-1",
+        ":windows-0.101",
+        ":windows-core-0.101",
+        ":xa11y-core-0.17",
+    ],
 )
 
 http_archive(

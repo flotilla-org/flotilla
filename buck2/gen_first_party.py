@@ -114,6 +114,9 @@ VARIANTS = {
     "cleat-client": {"no-local-images": {"remove": ["local-images", "packets"], "deps": {"cleat-protocol": "no-local-images"}}},
     "cleat-client-web": {"no-local-images": {"deps": {"cleat-client": "no-local-images", "cleat-protocol": "no-local-images"}, "tests": []}},
     "cleat-protocol": {"no-local-images": {"remove": ["local-images", "packets"]}},
+    "cleat-view": {"no-local-images": {"deps": {"cleat-protocol": "no-local-images"}, "tests": []}},
+    "cleat-view-wasm": {"no-local-images": {"deps": {"cleat-protocol": "no-local-images", "cleat-view": "no-local-images"}, "tests": []}},
+    "cleat-view-wasm-host": {"no-local-images": {"deps": {"cleat-view-wasm": "no-local-images"}, "tests": []}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},

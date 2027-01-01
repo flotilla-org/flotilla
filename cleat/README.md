@@ -301,6 +301,8 @@ No session recording descriptor is retained for diagnostics.
 
 **Recording and recreation.** CLI-created sessions record by default. Use `--no-record` to opt out, and `cleat record <id>` to enable recording on a running session. Recording is the persistence floor: a daemon crash or host reboot loses the PTY and process state, but a preserved recording can seed scrollback when the session is recreated.
 
+**A full disk.** The program goes on, and every entry of its recording stays whole: a write that fails is cut back to the last whole entry, as is one a crash cut short when the recording is next written to. A `recording-write-failed` gap event says where entries began to be lost, if there is room for it, and a `recording-lost` one how many bytes were, before the first entry written again. A damaged line, in any recording, is read past. A session that cannot read its recording at all starts without that history.
+
 **Pausing and discarding a recording.** `cleat recording` acts on a running session, and never on its program:
 
 | Command | Recording | History |

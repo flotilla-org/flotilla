@@ -163,6 +163,7 @@ where
                 Err(ProviderFailure::awaiting(transient(message), request.environment.identity()))
             }
             Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
+            Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(ProviderFailure::no_room(transient(message))),
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }

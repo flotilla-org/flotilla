@@ -337,7 +337,7 @@ curl --unix-socket .../porthole.sock \
 # Wait for a title match
 -d '{"condition": {"type": "title_matches", "pattern": "^Done:"}, "timeout_ms": 30000}'
 
-# Wait for something in the window, named by selector (macOS)
+# Wait for something in the window, named by selector (macOS, Windows)
 -d '{"condition": {"type": "element", "selector": "static_text[name=\"Saved\"]"}, "timeout_ms": 5000}'
 
 # Wait for the surface to disappear

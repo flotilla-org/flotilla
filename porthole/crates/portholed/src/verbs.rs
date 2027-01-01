@@ -211,7 +211,10 @@ pub fn catalog(elements: &Arc<ElementPipeline>) -> Catalog<Porthole> {
                     "Press a button, tab, row, checkbox or menu item, without moving the pointer or bringing the window forward",
                 ),
                 help("element.set", "Replace the value of a text field or other control"),
-                help("element.focus", "Give an element the keyboard focus within its window"),
+                help(
+                    "element.focus",
+                    "Give an element the keyboard focus within its window; on Windows that brings the window forward",
+                ),
             ])
         });
     registered.expect("each verb is registered and presented once");

@@ -674,6 +674,11 @@ impl StallTick<'_> {
         self.due(self.now + RETRY_AFTER);
     }
 
+    /// Judges again when a session starts or ends in one of `convoys`.
+    fn unseated(&self, convoys: BTreeSet<String>) {
+        self.waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).unseated.extend(convoys);
+    }
+
     /// Judges again when home `origin`, silent now, is heard from.
     fn unheard(&self, origin: &str) {
         self.waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).unheard.insert(origin.to_owned());
@@ -2152,19 +2157,21 @@ impl ReconcilerWake {
             let start = prior.and_then(|stalled| stalled.supervision_index.map(|index| index + 1)).unwrap_or(0);
             let keep_current =
                 prior.is_some_and(|stalled| stalled.supervisor.is_some()) && !matches!(condition.maker, Some(LeafMaker::Supervisor { .. }));
+            let (addressed, unseated) = match keep_current {
+                true => Default::default(),
+                false => super::supervision::addressed(tick.inputs.routes(namespace).await?.receivers, policy),
+            };
+            tick.unseated(unseated);
             let context = format!(
                 "{:?}",
                 (
                     &policy,
+                    addressed,
                     convoy.crew.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>(),
                     available_convoys
                         .iter()
                         .filter(|candidate| candidate.name() != convoy.name() && candidate.launch.project == convoy.launch.project)
-                        .map(|candidate| {
-                            let seats =
-                                candidate.crew.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>();
-                            (candidate.name(), (candidate.role(), candidate.launch.launch, candidate.phase, seats))
-                        })
+                        .map(|candidate| (candidate.name(), super::supervision::Offer::of(candidate)))
                         .collect::<BTreeMap<_, _>>(),
                     // Every standing role's holder: an address target may name another project's role.
                     flotilla_store::open_standing_convoys(available_convoys.iter().map(Arc::as_ref))
@@ -2344,6 +2351,9 @@ impl ReconcilerWake {
             Some(true) => self.subscriptions.person_told(tick.namespace, convoy.name(), condition).await,
             Some(false) => tick.retry(),
             None => {}
+        }
+        if climbed.undelivered {
+            tick.retry();
         }
         if climbed.unreached {
             self.subscriptions.inner.supervisor_context.lock().await.insert(context_key, context);
@@ -2539,6 +2549,8 @@ struct Climbed {
     told: Option<bool>,
     /// A person stands in for a supervising crew that could not be found.
     unreached: bool,
+    /// A supervising crew was found, and its turn could not be given to it.
+    undelivered: bool,
     /// When whether the starting session has the question is to be judged again.
     again: Option<DateTime<Utc>>,
 }
@@ -2569,7 +2581,6 @@ impl super::LeafSubscriptionTable {
         });
         condition.supervision_exhausted = true;
         let mut unavailable_target = None;
-        let mut delivery_failed = false;
         // The person at the end of the ladder hears every stall that reaches the operator.
         // A crew's question in a convoy a session started is that session's person's (#5459).
         let sessions = match condition.source {
@@ -2644,7 +2655,7 @@ impl super::LeafSubscriptionTable {
                         if (fell_back || untold) && !self.session_asked(namespace, convoy, condition, ladder.now, &mut climbed).await {
                             climbed.told = Some(self.tell_operator(namespace, convoy, condition, person).await);
                         }
-                        delivery_failed = true;
+                        climbed.undelivered = true;
                         break;
                     }
                 };
@@ -2666,14 +2677,14 @@ impl super::LeafSubscriptionTable {
             unavailable_target = Some(target);
         }
         if condition.supervisor.is_none()
-            && !delivery_failed
+            && !climbed.undelivered
             && self.session_asked(namespace, convoy, condition, ladder.now, &mut climbed).await
         {
             // The person's rung is reached and not taken: judged again from here.
             condition.supervision_message = None;
             condition.supervision_index = prior.and_then(|stalled| stalled.supervision_index);
             condition.supervision_exhausted = false;
-        } else if condition.supervisor.is_none() && !delivery_failed {
+        } else if condition.supervisor.is_none() && !climbed.undelivered {
             // The person's message is the stall's own, not a lower rung's.
             condition.supervision_message = None;
             let changed = prior.is_none_or(|prior| !at_operator(prior) || prior.evidence != condition.evidence);
