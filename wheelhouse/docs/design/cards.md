@@ -27,8 +27,8 @@ Parents, children and the subject are in tables the provider holds already. The
 rest are read by watches narrowed to the rows a card on screen needs
 (`wheelhouse-tables/src/cards.rs`): a client names the cards it shows
 (`Sidebar::show_cards`), and a card that goes takes its watches with it. Cards
-with the same link share a watch. At most 64 are open at once; a link past that is
-left out. Logs and the parts of a record are never read, and a row with neither a
+with the same link share a watch. Of one kind linked one way a card is given 24 rows,
+and how many there are. Logs and the parts of a record are never read, and a row with neither a
 subject nor a caption is left out, as it has nothing to call it by. The cards are
 read again when a row they could use changes. With nothing changed, a frame reads
 and allocates nothing.
@@ -51,7 +51,7 @@ its table leaves unranked among ranked ones is going on.
 |---|---|---|
 | `question` | what it asks of the person | less of its text |
 | `agents` | each agent: mark, tool, model, what it does and since when | fewer, then how many more |
-| `figures` | numbers with a unit, and counts of linked rows | the rest counted |
+| `figures` | numbers with a unit | the rest counted |
 | `levels` | numbers out of a total: a column's maximum or natural range, percents, or `1/2` | fewer |
 | `checks` | values their table ranks | the rest counted |
 | `links` | linked rows, with their mark and state | the rest counted |

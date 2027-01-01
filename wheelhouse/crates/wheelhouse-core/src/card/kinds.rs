@@ -101,14 +101,4 @@ impl<'a> KindProfiles<'a> {
     pub fn get(self, kind: &str) -> Option<&'a str> {
         self.iter().find(|(of, _)| *of == kind).map(|(_, name)| name)
     }
-
-    /// The setting with `kind`'s Profile changed, or put back to the default.
-    pub fn with(self, kind: &str, name: Option<&str>) -> String {
-        let mut entries: BTreeMap<&str, &str> = self.iter().collect();
-        match name {
-            Some(name) => drop(entries.insert(kind, name)),
-            None => drop(entries.remove(kind)),
-        }
-        entries.iter().map(|(kind, name)| format!("{kind}={name}")).collect::<Vec<_>>().join(", ")
-    }
 }

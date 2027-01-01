@@ -233,8 +233,7 @@ impl Sidebar {
     fn linked_by_name(&self, entity: &EntityRef) -> Linked {
         let label = self.subjects().read(subject_id(entity)).map_or_else(|| parts::called(entity), |read| label(&read));
         let row = Row { subject: Some(entity.clone()), facts: vec![Fact::text("display.label", "Name", &["caption"], &label)] };
-        let title = parts::what(&entity.kind, self.cards.catalog().kind(&entity.kind));
-        Linked { relation: Relation::Names, kind: entity.kind.clone(), table: String::new(), title, count: 1, rows: vec![row] }
+        Linked { relation: Relation::Names, kind: entity.kind.clone(), count: 1, rows: vec![row] }
     }
 
     /// The project `entity` is in, or is: the nearest above it.

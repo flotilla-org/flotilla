@@ -162,9 +162,6 @@ pub struct Row {
 pub struct Linked {
     pub relation: Relation,
     pub kind: String,
-    pub table: String,
-    /// What the table is called.
-    pub title: String,
     /// How many there are; `rows` may hold fewer.
     pub count: usize,
     pub rows: Vec<Row>,

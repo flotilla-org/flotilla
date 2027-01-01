@@ -326,18 +326,9 @@ impl Maker<'_> {
         (!links.is_empty()).then_some(Content::Links(links))
     }
 
-    /// Numbers, and with `count:<kind>` how many of a kind are linked.
     fn figures(&mut self) -> Option<Content> {
         let mut figures = vec![];
         for test in self.of() {
-            if let Some(kind) = test.strip_prefix("count:") {
-                let linked: Vec<&Linked> = self.rows.linked.iter().filter(|linked| linked.kind == kind).collect();
-                let count: usize = linked.iter().map(|linked| linked.count).sum();
-                if let Some(linked) = linked.first() {
-                    figures.push(Figure { title: linked.title.clone(), value: Value::Integer(count as i64), unit: None, level: None });
-                }
-                continue;
-            }
             for fact in self.rows.own.iter().filter(|fact| fact.meets(&test) && fact.number().is_some()) {
                 if self.used.insert(fact.name.clone()) {
                     figures.push(Figure {

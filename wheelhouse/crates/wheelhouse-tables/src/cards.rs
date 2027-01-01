@@ -17,8 +17,6 @@ use crate::subjects::{Subject, Subjects, NAMESPACE};
 
 /// The first slot a card's watch is served in, past any read's.
 const FIRST: Slot = 1 << 34;
-/// Watches open at once for every card there is; links past them wait.
-const MOST: usize = 64;
 /// Rows given of one kind; the rest are only counted.
 const ROWS: usize = 24;
 
@@ -29,6 +27,8 @@ struct Watch {
     source: DescribedSource,
     /// Its rows have all come, or are refused.
     read: bool,
+    /// Refused, or failing to open.
+    down: bool,
     wanted: bool,
 }
 
@@ -78,19 +78,22 @@ impl Cards {
         match event {
             Event::Message(message) => {
                 watch.source.receive(message);
+                watch.down = false;
                 watch.read |= watch.source.status().synced;
             }
             Event::Ended => drop(watch.source.ended()),
-            Event::Failed { status, .. } => watch.read |= !watch.source.refused(status),
-            Event::Unserved(_) => watch.read = true,
+            Event::Failed { status, .. } if watch.source.refused(status) => {}
+            Event::Failed { .. } | Event::Unserved(_) => (watch.read, watch.down) = (true, true),
+            Event::Retrying { .. } => watch.down = true,
             _ => return,
         }
         self.stale = true;
     }
 
-    /// Opens again what was refused, as the provider's tables are.
+    /// Opens again what is refused or failing, as the provider's tables are.
     pub(crate) fn retry(&mut self) {
-        for watch in &mut self.watches {
+        for watch in self.watches.iter_mut().filter(|watch| watch.down) {
+            watch.down = false;
             watch.source.ended();
         }
     }
@@ -133,23 +136,21 @@ impl Cards {
         changed.into_iter().filter_map(|subject| Some((subject.entity(), self.given.get(&subject)?.clone()))).collect()
     }
 
-    /// The watch of the rows of `table` that `clauses` keep, opened if there
-    /// is room.
-    fn watch(&mut self, table: &str, clauses: Vec<String>) -> Option<&Watch> {
+    /// The watch of the rows of `table` that `clauses` keep.
+    fn watch(&mut self, table: &str, clauses: Vec<String>) -> &Watch {
         let held = self.watches.iter().position(|watch| watch.source.table() == table && watch.clauses == clauses);
         let at = match held {
             Some(at) => at,
-            None if self.watches.len() == MOST => return None,
             None => {
                 let scope = clauses.iter().fold(Scope::new(NAMESPACE), |scope, clause| scope.with_where(clause));
                 let source = DescribedSource::new(table, scope);
-                self.watches.push(Watch { slot: FIRST + self.started, clauses, source, read: false, wanted: true });
+                self.watches.push(Watch { slot: FIRST + self.started, clauses, source, read: false, down: false, wanted: true });
                 self.started += 1;
                 self.watches.len() - 1
             }
         };
         self.watches[at].wanted = true;
-        Some(&self.watches[at])
+        &self.watches[at]
     }
 }
 
@@ -242,7 +243,7 @@ impl Reading<'_> {
         if !self.worth(table) {
             return;
         }
-        let Some(watch) = self.cards.watch(table, clauses) else { return };
+        let watch = self.cards.watch(table, clauses);
         self.reading |= !watch.read;
         let source = &watch.source;
         let mut found = Vec::new();
@@ -258,23 +259,20 @@ impl Reading<'_> {
         }
         for (of, facts) in found {
             let kind = of.as_ref().map_or_else(|| self.kind(table), |of| of.kind.clone());
-            self.push(linked, relation, kind, table, Row { subject: of.as_ref().map(Subject::entity), facts });
+            Self::push(linked, relation, kind, Row { subject: of.as_ref().map(Subject::entity), facts });
         }
     }
 
     fn add(&self, linked: &mut Vec<Linked>, relation: Relation, subject: &Subject) {
-        let table = self.subjects.rows(subject).first().map(|(table, ..)| *table).unwrap_or_default();
         let row = Row { subject: Some(subject.entity()), facts: facts_of(self.subjects, subject) };
-        self.push(linked, relation, subject.kind.clone(), table, row);
+        Self::push(linked, relation, subject.kind.clone(), row);
     }
 
-    fn push(&self, linked: &mut Vec<Linked>, relation: Relation, kind: String, table: &str, row: Row) {
+    fn push(linked: &mut Vec<Linked>, relation: Relation, kind: String, row: Row) {
         let group = match linked.iter().position(|group| group.relation == relation && group.kind == kind) {
             Some(at) => &mut linked[at],
             None => {
-                let listed = self.listing.and_then(|listing| listing.table(table));
-                let title = listed.map_or_else(|| binnacle_described::heading(table), |table| table.heading());
-                linked.push(Linked { relation, kind, table: table.to_owned(), title, count: 0, rows: Vec::new() });
+                linked.push(Linked { relation, kind, count: 0, rows: Vec::new() });
                 linked.last_mut().expect("just pushed")
             }
         };

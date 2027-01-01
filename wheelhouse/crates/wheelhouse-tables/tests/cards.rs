@@ -5,7 +5,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use binnacle_described::{HostRequest, Listing};
+use binnacle_described::{Event, HostRequest, Listing};
 use rigging_alloc::allocations;
 use serde_json::{json, Value as Json};
 use support::{asks, give, message, opened, random, PROVIDER, TEMPLATE};
@@ -395,6 +395,44 @@ fn linked_rows_are_read_while_a_card_needs_them_and_only_those() {
 }
 
 #[test]
+fn a_retry_opens_only_the_links_that_were_refused() {
+    let mut harbour = Harbour::new(fleet());
+    harbour.show(&[("convoy", CREW)]);
+    let slot = *harbour.open.iter().find(|(_, (table, _))| table == "host").unwrap().0;
+    let mut opened = |refused: bool| {
+        if refused {
+            harbour.provider.receive(slot, Came::Event(Event::Failed { status: Some(403), body: Vec::new() }));
+            harbour.provider.poll();
+        }
+        harbour.provider.retry();
+        harbour.provider.poll();
+        asks(&mut harbour.provider).iter().any(|(asked, ask)| *asked == slot && matches!(ask, Ask::Watch(_)))
+    };
+    assert!(!opened(false));
+    assert!(opened(true));
+}
+
+/// However many cards are on screen, each has its links.
+#[test]
+fn every_card_on_screen_has_its_linked_rows() {
+    let mut server = fleet();
+    let crews: Vec<String> = (0..80).map(|n| format!("project:quay/convoy:n{n}")).collect();
+    for (n, crew) in crews.iter().enumerate() {
+        let (name, host) = (format!("n{n}"), format!("h{n}"));
+        let mut row = |table: &str, row: Json| server.tables.iter_mut().find(|(of, ..)| *of == table).unwrap().2.push(row);
+        row("convoys", json!({"metadata.name": name, "address": crew, "spec.project_ref": "quay"}));
+        row("vessels", json!({"metadata.name": name, "address": format!("{crew}/vessel:work"), "spec.convoy_ref": name, "host": host}));
+        row("host", json!({"resource.name": host, "display_name": host}));
+    }
+    let mut harbour = Harbour::new(server);
+    harbour.show(&crews.iter().map(|crew| ("convoy", crew.as_str())).collect::<Vec<_>>());
+    for (n, crew) in crews.iter().enumerate() {
+        let card = lines(&harbour.card("convoy", crew, "Standard")).join("\n");
+        assert!(card.contains(&format!("Through host h{n}")), "{card}");
+    }
+}
+
+#[test]
 fn an_agent_that_asks_marks_its_line_and_a_crew_that_asks_its_card() {
     let mut harbour = Harbour::new(fleet());
     harbour.show(&[("convoy", CREW)]);
@@ -424,14 +462,12 @@ fn a_cards_profile_is_the_nearest_choice() {
     let chosen = |choices: &Choices| harbour.sidebar.card(&crew, choices).unwrap().profile;
     let mut choices = Choices::default();
     assert_eq!(chosen(&choices), "Standard");
-    let mine = KindProfiles("cr=Detailed").with("convoy", Some("Compact"));
-    choices.kinds = KindProfiles(&mine);
+    choices.kinds = KindProfiles("cr=Detailed, convoy = Compact");
     assert_eq!(chosen(&choices), "Compact");
     choices.area = Some(&area);
     assert_eq!(chosen(&choices), "Detailed");
     choices.instance = Some(&instance);
     assert_eq!(chosen(&choices), "Preview");
-    assert_eq!(KindProfiles(&mine).with("convoy", None), "cr=Detailed");
     assert_eq!(harbour.sidebar.card_profiles("kiln"), ROLES);
 }
 
