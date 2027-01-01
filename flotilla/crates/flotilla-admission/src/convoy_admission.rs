@@ -1526,6 +1526,7 @@ impl ConvoyAdmission {
 
     /// `convoy create`'s placement: the capability path over the workflow's own needs. Its pin
     /// is the operator's explicit choice, so it needs no further escalation reason.
+    #[allow(clippy::too_many_arguments)]
     pub async fn resolve_created_convoy_placement(
         &self,
         namespace: &str,
@@ -3273,7 +3274,7 @@ impl AdmissionReadContext<'_> {
         workflow: &WorkflowTemplateSpec,
         needs: &BTreeSet<CapabilityNeed>,
     ) -> Result<(PlacementResolution, Vec<String>), String> {
-        let PlacementContext { namespace, project_ref, repositories, intent, purpose, .. } = *context;
+        let PlacementContext { namespace, project_ref, intent, purpose, .. } = *context;
         let pin = intent.placement_policy.as_deref();
         let escalation_reason = intent.escalation_reason.as_deref();
         // Admission's own snapshots are kinds too, frozen for their convoys; none is a candidate.
