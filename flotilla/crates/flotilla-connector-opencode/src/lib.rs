@@ -1,9 +1,16 @@
 //! The OpenCode connector: a session of `opencode acp`, fed to Fearnought by its Agent Client
-//! Protocol feeder. It runs in the agent view only. It declares no session log: OpenCode keeps
-//! every session of a home in one SQLite database, and restoring one elsewhere is untested, so a
-//! session resumes only in the home it ran in.
+//! Protocol feeder. It runs in the agent view only. OpenCode keeps every session of a home in one
+//! SQLite database, so its session log is a file the feeder writes beside that
+//! (`fearnought/feeders/acp/logs/opencode.mjs`), and imports a session from where the home has none.
 
-use flotilla_agent_connector::{LaunchPlan, LaunchRequest, Launcher, SessionShape, ShapeId};
+mod conversation;
+
+use chrono::{DateTime, Utc};
+use flotilla_agent_connector::{
+    push_turn, Conversation, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, PromptFate, PromptRecord,
+    SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, Turn,
+};
+use serde_json::Value;
 
 pub const HARNESS: &str = "opencode";
 pub const ACP_SHAPE: &str = "acp";
@@ -48,6 +55,78 @@ impl Launcher for OpenCode {
             thread: request.resume.as_ref().map(ToString::to_string),
         })
     }
+}
+
+impl SessionLogs for OpenCode {
+    /// The feeder's `--home`, which it gives OpenCode as its settings home.
+    fn home(&self, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        environment("OPENCODE_CONFIG_DIR")
+    }
+
+    fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
+        (version == "2.7.0").then_some(&Conversations)
+    }
+
+    fn latest(&self) -> &'static dyn SessionLog {
+        &Conversations
+    }
+}
+
+/// The feeder's log of OpenCode 2.7.0, recorded in `tests/fixtures/opencode-2.7.0.json`. It holds a
+/// session's finished messages with its subagents' among them, so a resume needs nothing else. The
+/// feeder forks no session and reverts none.
+struct Conversations;
+
+impl SessionLog for Conversations {
+    fn files(&self) -> &'static [LogFilePattern] {
+        &[LogFilePattern { role: LogRole::Transcript, pattern: "conversations/{thread_id}.jsonl" }]
+    }
+
+    fn traits(&self) -> FormatTraits {
+        FormatTraits { resume_appends: true, fork: Fork::Copies, compaction_appends: true, replacements: Vec::new() }
+    }
+
+    fn conversation(&self) -> Option<&'static dyn Conversation> {
+        Some(&conversation::Log)
+    }
+
+    fn sessions(&self) -> Option<&'static str> {
+        Some("data/opencode/opencode.db")
+    }
+
+    fn turns(&self, transcript: &[u8]) -> Vec<Turn> {
+        let mut turns = Vec::new();
+        for message in transcript.split(|byte| *byte == b'\n').filter_map(message) {
+            let at = created(&message).map(|at| at.to_rfc3339());
+            match message["type"].as_str() {
+                Some("user") => push_turn(&mut turns, Speaker::User, message["text"].as_str().unwrap_or_default(), at.as_deref()),
+                Some("assistant") => {
+                    let parts = message["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "text");
+                    parts
+                        .filter_map(|part| part["text"].as_str())
+                        .for_each(|text| push_turn(&mut turns, Speaker::Assistant, text, at.as_deref()));
+                }
+                _ => {}
+            }
+        }
+        turns
+    }
+
+    fn prompt(&self, line: &[u8]) -> Option<PromptRecord> {
+        let message = message(line).filter(|message| message["type"] == "user")?;
+        let text = message["text"].as_str()?.to_owned();
+        Some(PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: Some(text), at: created(&message), id: None })
+    }
+}
+
+/// The message a line has, where it is the session's own and not a subagent's.
+fn message(line: &[u8]) -> Option<Value> {
+    let mut line = serde_json::from_slice::<Value>(line).ok()?;
+    line["parent"].is_null().then(|| line["message"].take()).filter(Value::is_object)
+}
+
+fn created(message: &Value) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(message["time"]["created"].as_i64()?)
 }
 
 #[cfg(test)]

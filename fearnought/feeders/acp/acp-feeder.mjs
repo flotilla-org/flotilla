@@ -17,7 +17,7 @@ const args = process.argv.slice(2);
 const say = (s) => process.stderr.write(s);
 const fail = (why, code = 2) => { say(`acp-feeder: ${why}\n`); process.exit(code); };
 // The server stops a feeder with TERM; exiting runs the handler that ends the harness.
-process.on('SIGTERM', () => process.exit(143));
+process.on('SIGTERM', () => end(143));
 const opt = (name) => {
   const i = args.indexOf(name);
   if (i < 0) return undefined;
@@ -56,12 +56,34 @@ const write = (line) => process.stdout.write(JSON.stringify(line) + '\n');
 write({ type: 'Hello', contract: 2, capabilities: { input: true } });
 
 // ---- JSON-RPC over the harness's stdio. It lives and dies with this feeder.
-const env = environment();
+let env = environment();
 const program = opt('--program') ?? entry.command[0];
+// What writes the conversation's log, for a harness whose own state can't be shipped as it is.
+let log = null;
+let ending = false;
+if (entry.log && home) {
+  const [bin, ...rest] = entry.log.command;
+  log = await (await import(new URL(`logs/${entry.log.as}.mjs`, import.meta.url))).open({ home, env, cwd, say, thread: resumed,
+    command: [bin === entry.command[0] ? program : bin, ...rest], secret: entry.key && env[entry.key] })
+    .catch((err) => fail(`the conversation's log can't be kept: ${err.message}`, 1));
+  env = log.env;
+}
 const harness = spawn(program, entry.command.slice(1), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
 harness.on('error', (err) => fail(`${program} didn't start: ${err.message}`, 1));
 harness.stdin.on('error', () => {});
 process.on('exit', () => harness.kill());
+const ended = new Promise((resolve) => { harness.once('close', resolve); });
+// Ends the feeder, once the log has the last of the conversation.
+async function end(code) {
+  if (ending) return;
+  ending = true;
+  if (log) {
+    await log.finish();
+    harness.stdin.end();
+    await Promise.race([ended.then(() => log.ended()), sleep(1000)]);
+  }
+  process.exit(code);
+}
 let nextId = 1;
 const pending = new Map();
 const send = (message) => harness.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
@@ -83,7 +105,12 @@ createInterface({ input: harness.stdout }).on('line', (line) => {
   if (msg.error) waiting?.reject(new Refused(msg.error)); else waiting?.resolve(msg.result ?? {});
 });
 // `close` rather than `exit`: it comes once what the harness last said has been read.
-harness.once('close', (code, signal) => fail(`${entry.name} exited (${code ?? signal})`, 1));
+harness.once('close', async (code, signal) => {
+  if (ending) return;
+  ending = true;
+  await log?.ended(true);
+  fail(`${entry.name} exited (${code ?? signal})`, 1);
+});
 
 // ---- threads: the session, and its subagents' as the harness tells of them.
 const threads = new Map();
@@ -597,7 +624,7 @@ async function stopTask(id) {
 
 function controls() {
   // The server closes stdin to stop a feeder, which a platform without TERM has no other way to hear.
-  createInterface({ input: process.stdin }).on('close', () => process.exit(0)).on('line', async (line) => {
+  createInterface({ input: process.stdin }).on('close', () => end(0)).on('line', async (line) => {
     let c;
     try { c = JSON.parse(line); } catch { return say(`[not a control] ${line}\n`); }
     let result;
@@ -683,6 +710,7 @@ async function open() {
   if (!id) {
     opened = await request('session/new', { cwd, mcpServers: [] });
     id = opened.sessionId;
+    log?.follow(id);
     inForce(opened.configOptions);
     // Before the thread is declared, so one whose model is refused takes no prompt.
     await choose(id);

@@ -276,8 +276,8 @@ impl Home<'_> {
         if self.in_place && self.log.is_some() {
             match self.transcript(&thread).await {
                 Ok(Some(path)) => project = self.project(&path),
-                // The home is no longer the one the crew left.
-                Ok(None) => self.in_place = false,
+                // The home is no longer the one the crew left, unless it holds its sessions.
+                Ok(None) => self.in_place = self.unlogged().await,
                 // It cannot be looked at: the harness finds it as it always has.
                 Err(error) => info!(%launch, %error, "the home the crew last ran in cannot be looked at; it is taken as it is"),
             }
@@ -308,6 +308,13 @@ impl Home<'_> {
 
     fn project(&self, path: &str) -> Option<String> {
         self.log?.project(path).map(str::to_owned)
+    }
+
+    /// Whether the home holds its harness's sessions, though no log of them. Shim
+    /// `opencode-unlogged-home`: an OpenCode crew started by a build before #6072 has none until it resumes.
+    async fn unlogged(&self) -> bool {
+        let Some((home, sessions)) = self.path.zip(self.log.and_then(|log| log.sessions())) else { return false };
+        matches!(self.agent.stat(&home.join(sessions)).await, Ok(Some(_)))
     }
 
     /// `thread`'s transcript as the home holds it; none where it holds none.

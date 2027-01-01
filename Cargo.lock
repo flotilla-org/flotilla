@@ -3377,10 +3377,15 @@ dependencies = [
 name = "flotilla-connector-opencode"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "conversation-events",
  "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
+ "flotilla-session-log-testkit",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

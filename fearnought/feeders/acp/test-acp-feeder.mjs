@@ -3,7 +3,7 @@
 // command and nothing else against a small harness of the tests' own.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -320,6 +320,98 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     const none = start(replaying('opencode-2.7.0/cancel'), ['--new'], {});
     await none.exited();
     assert.match(none.stderr, /OpenCode has no key: OPENCODE_API_KEY is not set/);
+  });
+});
+
+describe('the conversation\'s log, from a recording of what OpenCode tells its plugin', { concurrency: 4 }, () => {
+  const LOG = 'opencode-2.7.0-scripted/log';
+  const recording = readFileSync(path(`./recordings/${LOG}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    .map(({ way, line }) => ({ way, line: way === 'exit' ? line : JSON.parse(line.replaceAll('{cwd}', root)) }));
+  // What OpenCode's own server said it had saved when it was ended in the middle of a turn.
+  const saved = (id) => recording.filter(({ way, line }) => way === 'saved' && line.path.startsWith(`/api/session/${id}/message`)).flatMap(({ line }) => line.body.data);
+  const main = recording.find(({ line }) => line.result?.sessionId).line.result.sessionId;
+  const child = recording.find(({ line }) => line.session?.parentID === main).line.sessionID;
+  const logged = (home) => readFileSync(join(home, 'conversations', `${main}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const messagesOf = (home, id) => logged(home).filter((l) => l.of === id && l.message).map((l) => l.message);
+  // A completed compaction's own text of what it kept, which only the plugin API fills in.
+  const plain = (found) => found.map((m) => (m.type === 'compaction' ? { ...m, metadata: { ...m.metadata, recent: null } } : m));
+  const launch = (home, { process = 0, args = [], serve = ['node', REPLAY, path(`./recordings/${LOG}.jsonl`), '--serve'], env = KEY } = {}) =>
+    start(replaying(LOG, ['--process', String(process)], { log: { as: 'opencode', command: serve } }),
+      ['--home', home, '--model', 'scripted/m', ...args, ...(process ? ['--thread', main] : ['--new'])], env).open();
+  const cutOff = async (home, env) => {
+    const f = await launch(home, { env });
+    for (const text of ['one', 'run echo ran', 'delegate']) {
+      await f.prompt(text);
+      await f.idle();
+    }
+    await f.prompt('/compact');
+    await f.prompt('wait', { mode: 'queue' });
+    await f.said('Waiting.');
+    return f;
+  };
+  const kill = async (f) => { f.child.kill('SIGKILL'); await until(() => f.child.signalCode, 'the feeder killed'); };
+
+  test('a feeder killed mid-turn and started again loses and repeats nothing, and says what was cut off', async () => {
+    const home = join(root, 'log-killed');
+    await kill(await cutOff(home));
+    const before = messagesOf(home, main).length;
+    assert.equal(before, saved(main).length - 1, 'all but the reply under way');
+    const f = await launch(home, { process: 1 });
+    const late = logged(home).filter((l) => l.cutOff);
+    assert.deepEqual([late.length, late[0].message.id, late[0].message.error.type], [1, saved(main).at(-1).id, 'aborted']);
+    assert.match(late[0].message.content[0].text, /^Waiting\.|^$/);
+    await f.prompt('two');
+    await f.idle();
+    f.child.stdin.end();
+    await f.exited();
+    const now = messagesOf(home, main);
+    assert.deepEqual(plain(now).slice(0, before), plain(saved(main)).slice(0, before));
+    assert.deepEqual(now.slice(before + 1).map((m) => m.text ?? m.content?.[0].text ?? m.outcome), ['two', now.at(-2).content[0].text, 'succeeded']);
+    assert.equal(new Set(now.map((m) => m.id)).size, now.length);
+  });
+
+  test('a subagent\'s messages are in its parent\'s file, each naming the parent', async () => {
+    const home = join(root, 'log-child');
+    await kill(await cutOff(home));
+    assert.deepEqual(messagesOf(home, child), saved(child));
+    assert.ok(logged(home).every((l) => l.session || l.parent === (l.of === child ? main : undefined)));
+  });
+
+  test('a home without the session has it imported from the file', async () => {
+    const home = join(root, 'log-import');
+    await kill(await cutOff(home));
+    const held = [main, child].map((id) => messagesOf(home, id));
+    const serve = ['node', REPLAY, path(`./recordings/${LOG}.jsonl`), '--serve', '--empty'];
+    const f = await launch(home, { process: 1, serve });
+    const imports = f.sent().filter((m) => m.path === '/api/experimental/session/import').map((m) => m.body);
+    assert.deepEqual(imports.map((i) => [i.info.id, i.location.directory]), [[main, root], [child, root]]);
+    assert.deepEqual(imports.map((i) => i.messages), held);
+  });
+
+  test('saved messages that can\'t be read are marked as missing, and the thread goes on', async () => {
+    const home = join(root, 'log-missing');
+    await kill(await cutOff(home));
+    const f = await launch(home, { process: 1, serve: ['node', '-e', ''] });
+    assert.equal(f.status(), 'idle');
+    assert.match(logged(home).at(-1).missing, /could not be read/);
+    assert.match(f.stderr, /OpenCode did not start/);
+  });
+
+  test('the account\'s key is masked wherever it appears', async () => {
+    const home = join(root, 'log-key');
+    await kill(await cutOff(home, { OPENCODE_API_KEY: 'echo ran' }));
+    const text = readFileSync(join(home, 'conversations', `${main}.jsonl`), 'utf8');
+    assert.ok(!text.includes('echo ran'));
+    assert.ok(text.includes('run [key]'));
+  });
+
+  test('the plugin is added in the environment, beside the user\'s own', async () => {
+    const home = join(root, 'log-plugin');
+    mkdirSync(home);
+    const f = await launch(home, { args: ['--approval', 'never'], env: { ...KEY, OPENCODE_CONFIG_CONTENT: '{"plugins":["theirs"],"share":"disabled"}' } });
+    const config = JSON.parse(f.sent().find((m) => m.env).env.OPENCODE_CONFIG_CONTENT);
+    assert.equal(config.share, 'disabled');
+    assert.deepEqual(config.plugins.map((p) => p.package ?? p), ['theirs', path('./logs/opencode-plugin')]);
   });
 });
 
