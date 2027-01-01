@@ -90,7 +90,7 @@ impl Attrs {
                     }
                     (false, "serde", Meta::Path(_)) => parsed.serde = true,
                     // The table description's own words, which `Describe` reads beside this derive.
-                    (false, "child" | "flatten" | "key" | "code", _) => {}
+                    (false, "child" | "flatten" | "key" | "code" | "title" | "role" | "level", _) => {}
                     _ => return Err(refuse(&meta, format!("unsupported attribute `{name}`"))),
                 }
             }
