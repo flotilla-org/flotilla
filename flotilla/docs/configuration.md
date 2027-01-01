@@ -985,6 +985,22 @@ vessel's commands, files, forwards and tool layers:
   before this store existed keeps its own until its agent's supervisor
   restarts, as after a reboot.
 
+To take a host away, remove its table from `hosts.toml` and restart the owning
+daemon (#6084). As it starts, it removes the FulfilmentKind and the Host it
+published for that host:
+
+- While a convoy that has not ended is placed there, the Host stays, closed to
+  crews: nothing is offered there by any kind, a start pinned there is refused
+  with the reason, and the Host goes when the last such convoy ends.
+- The daemon no longer reaches the host, so end its convoys first. The sessions
+  and checkouts of a convoy still there stay on the host and stay recorded, and
+  their removal finishes only once the host is back in `hosts.toml` and answers.
+- Put back, the host is published again once it answers, and takes crews.
+- A host still listed that does not answer keeps its records. So does every host
+  while `hosts.toml` is missing or cannot be read: to take the last host away,
+  leave the file there, empty.
+- A Host or a FulfilmentKind this daemon did not publish is left as it is.
+
 Checkouts and host probes (free space, platform, model facts) still run over
 the daemon's SSH connection. Only crew sessions run on an SSH host; a
 tool session, which names no vessel, is refused.

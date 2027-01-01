@@ -62,6 +62,7 @@ mod project_rekey;
 mod quiet_forge;
 mod random_faults;
 mod reconciled_remote_turn;
+mod removed_hosts;
 mod restored_homes;
 mod retired_adapters;
 mod session_logs;

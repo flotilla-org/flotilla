@@ -1,6 +1,7 @@
 //! The SSH hosts this daemon runs crews on, as they are now: a host that was down when the daemon
 //! started, or a tool there whose probe gave no answer, is taken up by the host's heartbeat once it
-//! answers, without a restart (#5446).
+//! answers, without a restart (#5446). One taken out of `hosts.toml` is retired: its records go once
+//! no crew is on it (#6084).
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -13,14 +14,19 @@ use flotilla_core::in_process::{InProcessDaemon, SshEnvironment};
 use flotilla_credentials::CredentialStore;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId};
 use flotilla_resources::{
-    crew_sessions,
+    crew_sessions, host_direct_environment_name,
     lifecycle_reads::{LifecycleReads, RecordChange},
+    ConditionValue, Host, HostCondition, HostConnection, HostStatusPatch, ResourceError, ResourceObject, CREWS_CLOSED_CONDITION_TYPE,
     LOCAL_RETRY_BACKOFF,
 };
 use flotilla_schema::reads::{attributed, caller};
+use flotilla_store::occupancy::holds_live_work;
 use futures::{stream::BoxStream, StreamExt};
 use tokio::{
-    sync::{broadcast::error::RecvError, watch},
+    sync::{
+        broadcast::{self, error::RecvError},
+        watch, Mutex,
+    },
     task::JoinHandle,
     time::MissedTickBehavior,
 };
@@ -28,6 +34,7 @@ use tracing::{error, info, warn, Instrument};
 
 use super::{
     discovery::{apply_ssh_host_observation, discover_ssh_host_profile, register_ssh_host_resources, SshHostProfile},
+    seed::unseed_own_kind,
     ssh_host_vessels::{SshHostVessels, VesselLiveness},
     state::ControllerRuntimeState,
 };
@@ -83,6 +90,9 @@ pub(super) struct SshHostKeeper {
     credential_store: Arc<CredentialStore>,
     vessels: Option<Arc<SshHostVessels>>,
     hosts: Arc<SshHosts>,
+    /// Held while a host's records are made or removed, so one put back is never half removed.
+    #[builder(skip)]
+    records: Mutex<()>,
 }
 
 impl SshHostKeeper {
@@ -126,6 +136,7 @@ impl SshHostKeeper {
         if let Some(held) = held {
             profile.fulfilment_facts = Arc::clone(&held.fulfilment_facts);
         }
+        let _records = self.records.lock().await;
         let reads = self.daemon.resource_reads();
         let lifecycles = self.daemon.lifecycle_reads();
         register_ssh_host_resources(&*reads.keyed(), &*reads.keyed(), lifecycles, &self.namespace, &self.owner_host_id, &profile).await?;
@@ -133,6 +144,97 @@ impl SshHostKeeper {
         self.hosts.hold(Arc::clone(&profile));
         info!(host = %profile.provisioning.host_id, adapters = ?profile.provisioning.available_agent_adapters, "SSH host taken up");
         Ok(profile)
+    }
+
+    /// Retires each SSH host this daemon published that `hosts.toml` no longer names: its seeded
+    /// kind goes at once, and its Host once no crew is on it, until when it says it is closed to them. Whether a later change may retire another. Nothing is retired where `hosts.toml` is
+    /// missing or was not read, which does not say a host was taken out.
+    pub(super) async fn retire_unlisted(&self) -> Result<bool, String> {
+        let Some(listed) = self.daemon.listed_ssh_hosts() else { return Ok(false) };
+        let _records = self.records.lock().await;
+        let reads = self.daemon.resource_reads();
+        let hosts = reads.listed::<Host>().local(&self.namespace).await.map_err(|error| error.to_string())?;
+        // One without a status was declared by a person: this daemon observes each host it publishes.
+        let published = hosts.into_iter().filter(|host| {
+            let here = |owner: &String| *owner == self.owner_host_id;
+            matches!(&host.spec.connection, HostConnection::SshHost { owning_daemon, .. } if here(owning_daemon)) && host.status.is_some()
+        });
+        let mut waiting = false;
+        let mut unlisted = Vec::new();
+        for host in published {
+            match listed.iter().find(|ssh| ssh.is_host(&host.metadata.name, &host.spec.display_name)) {
+                // Another machine may answer under its name, and it is then no longer listed.
+                Some(ssh) => waiting |= ssh.registered().is_none(),
+                None => unlisted.push(host),
+            }
+        }
+        for host in unlisted {
+            waiting |= !self.retire(&host).await.map_err(|error| format!("SSH host {}: {error}", host.metadata.name))?;
+        }
+        Ok(waiting)
+    }
+
+    /// Removes `host`'s seeded kind, and `host` itself unless a live convoy's vessel is on it; whether
+    /// it is gone. An ended convoy's vessel keeps it no longer: what is left of it there is removed by
+    /// a daemon that reaches the host, which needs it in `hosts.toml`, not its Host.
+    async fn retire(&self, host: &ResourceObject<Host>) -> Result<bool, String> {
+        let (id, name) = (&host.metadata.name, &host.spec.display_name);
+        let reads = self.daemon.resource_reads();
+        unseed_own_kind(&*reads.listed(), &self.namespace, &host_direct_environment_name(id)).await?;
+        let hosts = reads.keyed::<Host>();
+        let lifecycles = self.daemon.lifecycle_reads();
+        let placed = id.clone();
+        let occupied = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || holds_live_work(lifecycles.as_ref(), &placed)))
+            .await
+            .map_err(|error| error.to_string())??;
+        if occupied {
+            if !host.status.as_ref().is_some_and(|status| status.conditions.iter().any(|held| held.reason == NOT_LISTED)) {
+                info!(host = %id, %name, "an SSH host is no longer in hosts.toml; it is retired once the crews on it end");
+            }
+            let closed = HostStatusPatch::Unlisted(taken_out(name));
+            flotilla_store::observe_status(&*hosts, &self.namespace, id, &closed).await.map_err(|error| error.to_string())?;
+            return Ok(false);
+        }
+        match hosts.delete(&self.namespace, id).await {
+            Ok(_) | Err(ResourceError::NotFound { .. }) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        info!(host = %id, %name, "retired an SSH host that is no longer in hosts.toml");
+        Ok(true)
+    }
+
+    /// Retires what [`Self::retire_unlisted`] left, as its vessels end and as the listed hosts answer.
+    /// It ends once nothing is left that could be. A failed look is made again on
+    /// [`LOCAL_RETRY_BACKOFF`].
+    pub(super) fn spawn_unlisted_retirement(self: Arc<Self>) -> JoinHandle<()> {
+        tokio::spawn(attributed(caller("ssh host retirement"), async move {
+            // Followed from before the first look, so none is missed between them.
+            let reads = self.daemon.lifecycle_reads();
+            let followed = reads.vessels().and_then(|vessels| Ok([vessels.changes(), reads.convoys()?.changes()]));
+            let [vessels, convoys] = match followed {
+                Ok(feeds) => feeds.map(ticks),
+                Err(error) => {
+                    error!(%error, "vessels cannot be followed; an SSH host taken out of hosts.toml is retired at the next start");
+                    return;
+                }
+            };
+            let mut changes = futures::stream::select_all([vessels, convoys, self.hosts.changes()]).ready_chunks(64);
+            let mut failures = 0;
+            loop {
+                failures = match self.retire_unlisted().await {
+                    Ok(false) => return,
+                    Ok(true) => 0,
+                    Err(error) => {
+                        warn!(%error, failures, "failed to retire the SSH hosts no longer in hosts.toml");
+                        failures + 1
+                    }
+                };
+                tokio::select! {
+                    changed = changes.next() => if changed.is_none() { return },
+                    () = tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)), if failures > 0 => {}
+                }
+            }
+        }))
     }
 
     /// The heartbeat of `ssh`: registers it if it is not yet, asks its unanswered tools again and
@@ -230,6 +332,42 @@ impl SshHostKeeper {
         }
         false
     }
+}
+
+/// Ticks at each change `feed` tells of, or may have missed.
+fn ticks(feed: broadcast::Receiver<RecordChange>) -> BoxStream<'static, ()> {
+    futures::stream::unfold(feed, |mut feed| async move {
+        match feed.recv().await {
+            Ok(_) | Err(RecvError::Lagged(_)) => Some(((), feed)),
+            Err(RecvError::Closed) => None,
+        }
+    })
+    .boxed()
+}
+
+/// The reason of the conditions [`taken_out`] gives.
+const NOT_LISTED: &str = "NotInHostsToml";
+
+/// What SSH host `name` says between being taken out of `hosts.toml` and its last crew's end. The
+/// first gives the reason to whoever asks for its kind, and the second keeps every kind on it from
+/// being offered, one somebody else declared among them.
+fn taken_out(name: &str) -> Vec<HostCondition> {
+    let message = format!(
+        "host `{name}` was taken out of this daemon's hosts.toml: it takes no new crews, and is retired once those on it end; \
+         put back there, it takes crews again once it answers"
+    );
+    let condition = |condition_type: &str, value, blocks_readiness| {
+        HostCondition::builder()
+            .condition_type(condition_type)
+            .value(value)
+            .reason(NOT_LISTED)
+            .message(message.clone())
+            .observed_at(flotilla_resources::clock::now())
+            .blocks_readiness(blocks_readiness)
+            .blocks_forge_observation(false)
+            .build()
+    };
+    vec![condition(CREWS_CLOSED_CONDITION_TYPE, ConditionValue::True, false), condition("Transport/SSH", ConditionValue::False, true)]
 }
 
 /// A change to what keeps a vessel's agent: its own record, or a session in it.
