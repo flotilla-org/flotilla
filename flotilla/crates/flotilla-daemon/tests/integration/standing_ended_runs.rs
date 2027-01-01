@@ -127,9 +127,9 @@ async fn a_role_that_moved_home_lets_its_abandoned_run_go_once_it_runs_there() {
     }
 }
 
-// Behaviour: two homes that each admitted a run before they knew of each other keep the earlier, even
-// though both runs have one name. The later, abandoned though it was admitted last, leaves while the
-// earlier one and its checkouts stay.
+// Behaviour: two homes that each admitted a run before they knew of each other keep the earlier. The
+// later, abandoned though it was admitted last, leaves while the earlier one and its checkouts stay.
+// Each home numbers its own runs, so the two often have one name, and need not.
 #[tokio::test(start_paused = true)]
 async fn a_run_superseded_by_an_earlier_one_leaves_while_that_one_runs() {
     let there = host("there").await;
@@ -139,7 +139,6 @@ async fn a_run_superseded_by_an_earlier_one_leaves_while_that_one_runs() {
     let here = host("here").await;
     declare(&here, WORKFLOW).await;
     let later = (run_at(&here, &here.home(), ConvoyPhase::Active).await, here.home());
-    assert_eq!(kept.0, later.0, "each home numbers its own runs");
     TestDaemon::trust(&here, &there).await;
     here.at_least(&there.written()).await;
     there.at_least(&here.written()).await;
