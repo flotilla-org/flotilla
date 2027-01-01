@@ -11,7 +11,6 @@ use crate::leaf_engine::{schedule::StallSchedule, stalls::TURN_INACTIVITY_BOUND}
 use flotilla_messaging::{AdmittedMessage, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf};
 use flotilla_resources::{crew_changes::CrewChange, Clock as _};
 use flotilla_store_testkit::PausedClock;
-use futures::StreamExt as _;
 
 /// The Message path, counting each call into it by name: every one reads or writes the store.
 pub(super) struct CountedMessages {
@@ -372,12 +371,14 @@ async fn a_supervisor_whose_session_starts_takes_the_stall_that_waited_for_it() 
     ]);
     let case = supervised_case(workflow, &[]).await;
     let (governor, vessel) = unseated_governor_at(&case.home, "governor", true, 1).await;
+    let sessions = &case.home.fixture().terminals.terminals;
+    let _following = tokio_util::task::AbortOnDropHandle::new(sessions.follow(Arc::clone(case.home.service())).expect("follow the sessions"));
     let (wake, _) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
     let loop_task = run(&wake);
     judged_until(&case, &loop_task, 60, |case| case.stalled().is_some()).await;
     elapse(300, &loop_task).await;
     assert!(case.stalled().expect("still stalled").supervisor.is_none(), "no agent is there yet");
-    // The store tells of it from a thread of its own, which virtual time does not wait for.
+    // The store's follower tells of it, which virtual time does not wait for.
     let mut told = flotilla_resources::crew_changes::recorded_changes(case.home.reads());
     case.home.session(&vessel, "governor", "governor-session", "env");
     while !matches!(told.next().await, Some(CrewChange::Session { .. })) {}
