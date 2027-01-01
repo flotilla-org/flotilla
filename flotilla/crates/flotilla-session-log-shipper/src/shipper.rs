@@ -185,7 +185,8 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                         return;
                     }
                     (flushed, turn_ended) = (Instant::now(), true);
-                    soon(&mut look_at);
+                    // A look that fell due during this one is not needed, and would hold up what is asked next.
+                    look_at = Some(flushed + settings.settle);
                 }
                 () = acts.notified() => soon(&mut look_at),
                 more = appended => {
