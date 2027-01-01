@@ -57,8 +57,11 @@ function start(entry, args, env = {}) {
   f.texts = (id) => messages(f.thread(id));
   f.said = (text) => until(() => f.texts().find((m) => m.text.includes(text)), () => `"${text}" in ${JSON.stringify(f.texts())}\n${f.stderr}`);
   f.idle = () => until(() => f.status() === 'idle', 'idle');
-  f.sent = () => (existsSync(`${dir}.log`) ? readFileSync(`${dir}.log`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  // Whole lines only: the last may be half written.
+  f.sent = () => (existsSync(`${dir}.log`) ? readFileSync(`${dir}.log`, 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l)) : []);
   f.asked = (method) => f.sent().filter((m) => m.method === method);
+  // Lets the small harness go on, where a prompt has it wait.
+  f.go = () => writeFileSync(`${dir}.log.go`, '');
   f.interrupt = async () => (await until(() => { const e = f.thread().findLast((e) => e.type.startsWith('Run')); return e?.outcome?.type === 'interrupt' && e; }, 'an interrupt')).outcome.interrupts[0];
   f.exited = () => until(() => f.code !== null, 'the feeder to exit');
   f.open = async () => {
@@ -106,9 +109,9 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     assert.deepEqual([hello.cwd, hello.capabilities.modes, hello.capabilities.withdraw], [root, ['steer', 'queue'], true]);
     assert.deepEqual(f.documents('model'), [GO]);
     assert.equal(f.status(), 'idle');
-    await until(() => f.documents('commands').length, 'the commands');
+    // The commands come first, then the declaration that there are some.
+    await until(() => f.thread().findLast((e) => e.type === 'Hello').capabilities.commands, 'the commands declared');
     assert.ok(f.documents('commands').at(-1).some((c) => c.name === 'review' && c.insert === '/review '));
-    assert.equal(f.thread().findLast((e) => e.type === 'Hello').capabilities.commands, true);
     assert.equal(f.asked('initialize')[0].params.clientCapabilities._meta['opencode/child-session-updates'], true);
     assert.equal(f.asked('session/set_config_option')[0].params.value, GO);
   });
@@ -203,12 +206,12 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     const f = await recorded('steer', ['--skip', '5,7']);
     await f.prompt('sleep');
     await until(() => f.thread().some((e) => e.type === 'ToolCallEnd'), 'the command');
+    // The turn goes on until it is steered, so it can't end while `later` is queued.
     await f.prompt('later', { mode: 'queue' });
+    assert.deepEqual((await f.ask({ control: 'withdraw', messageId: 'm-later' })).result, { withdrawn: true });
     await f.prompt('turnip');
     await until(() => f.texts().some((m) => m.id === 'm-turnip'), 'the steer');
     assert.equal(f.asked('_session/steering')[0].params.prompt[0].text, 'turnip');
-    assert.equal(f.asked('session/prompt').length, 1);
-    assert.deepEqual((await f.ask({ control: 'withdraw', messageId: 'm-later' })).result, { withdrawn: true });
     await f.said('TURNIP');
     await f.idle();
     checkRuns(f.thread());
@@ -238,7 +241,6 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     const f = await scripted('unprompted', ['--gap', '100000']);
     await f.prompt('delegate');
     await f.said('is done.');
-    assert.equal(f.status(), 'running');
     await f.idle();
     assert.deepEqual(ends(f), ['done', 'done']);
     assert.deepEqual(f.documents('status'), ['idle', 'running', 'idle']);
@@ -449,7 +451,7 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
     const f = await launch(home, { process: 1, serve: ['node', '-e', ''] });
     assert.equal(f.status(), 'idle');
     assert.match(logged(home).at(-1).missing, /could not be read/);
-    assert.match(f.stderr, /OpenCode did not start/);
+    await until(() => /OpenCode did not start/.test(f.stderr), 'why on stderr');
   });
 
   test('the account\'s key is masked wherever it appears', async () => {
@@ -478,11 +480,12 @@ describe('a harness whose entry is a name and a command', { concurrency: 8 }, ()
     const hello = f.thread().findLast((e) => e.type === 'Hello');
     assert.deepEqual([hello.capabilities.modes, hello.capabilities.commands], [['queue'], false]);
     assert.deepEqual(f.documents('model'), []);
-    await f.prompt('slow one');
+    await f.prompt('held one');
     await f.prompt('two');
+    f.go();
     await f.said('echo: two');
     await f.idle();
-    assert.deepEqual(f.texts().map((m) => m.text), ['slow one', 'echo: slow one', 'two', 'echo: two']);
+    assert.deepEqual(f.texts().map((m) => m.text), ['held one', 'echo: held one', 'two', 'echo: two']);
     assert.deepEqual(f.documents('status'), ['idle', 'running', 'idle']);
     checkRuns(f.thread());
     assert.equal((await f.ask({ control: 'search', q: 'x' })).error.kind, 'not_found');
@@ -505,17 +508,20 @@ describe('a harness whose entry is a name and a command', { concurrency: 8 }, ()
     assert.deepEqual((await f.ask({ control: 'stop' })).result, { stopped: true });
     assert.equal(ends(f).at(-1), 'cancelled');
     await f.prompt('later');
+    await f.idle();
+    f.go();
     await f.said('by myself');
-    assert.equal(f.status(), 'running');
     // With nothing to ask it by, it is over once it has been quiet for a while.
     await f.idle();
+    assert.deepEqual(f.documents('status').slice(-4), ['running', 'idle', 'running', 'idle']);
     checkRuns(f.thread());
   });
 
   test('a steer that finds its turn over is a prompt', async () => {
     const f = await plain(['--steer', '--late']);
-    await f.prompt('slow one');
+    await f.prompt('held one');
     await f.prompt('two');
+    f.go();
     await f.said('echo: two');
     await f.idle();
     assert.equal(f.texts().filter((m) => m.id === 'm-two').length, 1);
