@@ -11,7 +11,9 @@ use std::{
 use flotilla_resources::{convoy_reads::ConvoyRead, crew_sessions::CrewSession, lifecycle_reads::LifecycleReads};
 use serde::{Deserialize, Serialize};
 
-use crate::{CascadeCatalog, CascadeDeclarations, CascadeSources, MessageReceiverSnapshot, Project, Readiness, ResolvedCascade, ResourceError};
+use crate::{
+    CascadeCatalog, CascadeDeclarations, CascadeSources, MessageReceiverSnapshot, Project, Readiness, ResolvedCascade, ResourceError,
+};
 
 /// A charter notice's record name: one per receiver, sender and charter revision.
 pub fn charter_notice_name(inbox: &flotilla_address::Address, sender: &flotilla_address::Address, revision: &str) -> String {

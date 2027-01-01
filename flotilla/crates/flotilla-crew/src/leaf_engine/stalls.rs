@@ -2723,7 +2723,8 @@ impl super::LeafSubscriptionTable {
             // The person's message is the stall's own, not a lower rung's.
             condition.supervision_message = None;
             // Who could not take it is no news to the person who has it.
-            let same = |prior: &StalledCondition| stall_evidence::unrouted(&prior.evidence) == stall_evidence::unrouted(&condition.evidence);
+            let same =
+                |prior: &StalledCondition| stall_evidence::unrouted(&prior.evidence) == stall_evidence::unrouted(&condition.evidence);
             let changed = prior.is_none_or(|prior| !at_operator(prior) || !same(prior));
             if changed || !self.told_person(namespace, convoy.name(), condition).await {
                 climbed.told = Some(self.tell_operator(namespace, convoy, condition, person).await);
