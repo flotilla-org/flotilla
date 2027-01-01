@@ -132,10 +132,13 @@ impl Targets {
                 );
                 self.queue.submit([encoder.finish()]);
                 let fence = &self.fence.as_ref().expect("opened above").1;
-                // SAFETY: the guard is held only for the signal, after every
-                // submission of this frame on the same queue.
+                // SAFETY: the guard is held only for the wait and signal,
+                // after every submission of this frame on the same queue.
                 unsafe {
                     let queue = self.queue.as_hal::<hal::api::Dx12>().ok_or("requires the Direct3D 12 backend")?;
+                    // The frame before may still be running on the D3D11
+                    // context: readiness must not complete ahead of it.
+                    queue.as_raw().Wait(fence, slot.after)?;
                     queue.as_raw().Signal(fence, slot.value)?;
                 }
                 Ok(Rendered::Signaled)

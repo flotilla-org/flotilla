@@ -1023,11 +1023,18 @@ pub struct D3d11Slot<'a> {
     pub handle: &'a SharedTextureHandle,
     pub pool_id: u64,
     /// The producer's readiness fence. A renderer on another queue opens it
-    /// ([`D3d11Fence::export_handle`]; cache by `fence_id`) and signals
-    /// `value` after its writes.
+    /// ([`D3d11Fence::export_handle`]; cache by `fence_id`), waits there for
+    /// `after`, and signals `value` after its writes.
     pub fence: &'a D3d11Fence,
     pub fence_id: u64,
     pub value: u64,
+    /// The readiness value of the frame before this one on `fence` (0 for
+    /// the first), whichever queue signals it. Readiness values must
+    /// complete in order, since a consumer takes a value as covering every
+    /// frame below it: a queue other than the backend's context waits for
+    /// `after` before signalling `value`. (The context already follows
+    /// every earlier frame: it waits for each value another queue signals.)
+    pub after: u64,
     pub width: u32,
     pub height: u32,
     pub format: DXGI_FORMAT,
@@ -1039,9 +1046,11 @@ pub enum Rendered {
     /// Rendered on the backend device's immediate context: Jackstay signals
     /// the readiness value after that work.
     OnContext,
-    /// Rendered on another queue, which signals the slot's `value` on the
-    /// shared readiness fence after its writes. Jackstay queues a wait for it
-    /// on its own context, so its later copies (the CPU mirror) follow them.
+    /// Rendered on another queue, which waits for the slot's `after` on the
+    /// shared readiness fence and then signals its `value` after its writes.
+    /// Jackstay queues a wait for `value` on its own context, so its later
+    /// copies and signals (the CPU mirror, frames published on the context)
+    /// follow them.
     Signaled,
 }
 
@@ -1056,9 +1065,9 @@ impl super::arena::NativeArenaProducer<D3d11FrameBackend> {
     /// views included. With [`Rendered::OnContext`] those writes are on the
     /// backend device's immediate context (taken through
     /// [`D3d11Device::context`], released before returning). With
-    /// [`Rendered::Signaled`] the writing queue has been told to signal the
-    /// slot's `value` on its readiness fence after them; a renderer that never
-    /// signals leaves consumers waiting.
+    /// [`Rendered::Signaled`] the writing queue has been told to wait for the
+    /// slot's `after` on its readiness fence and then signal its `value`
+    /// after them; a renderer that never signals leaves consumers waiting.
     pub unsafe fn render_into(
         &mut self,
         timestamp_ns: u64,
@@ -1079,6 +1088,7 @@ impl super::arena::NativeArenaProducer<D3d11FrameBackend> {
                 fence: &fence.fence,
                 fence_id: fence.fence_id,
                 value,
+                after: value - 1,
                 width: pool.width,
                 height: pool.height,
                 format: pool.format,

@@ -17,8 +17,9 @@ use jackstay::{
         video::Video,
     },
     handshake::Form,
+    model::PixelFormat,
     native::windows::{
-        AdapterLuid, AdapterSelection, D3d11Device, SharedFenceHandle, SharedTextureHandle,
+        AdapterLuid, AdapterSelection, D3d11CapturedFrame, D3d11Device, SharedFenceHandle, SharedTextureHandle,
         capture::{CaptureArena, PublicationMode, PublicationPreference},
         publisher::{D3d11Publisher, Published},
         setup::D3d11SetupClient,
@@ -165,6 +166,75 @@ fn wgpu_renders_whole_frames_into_d3d11_slots_seen_by_gpu_and_cpu_consumers() {
     drop(cpu);
     drop(cpu_setup);
     cpu_serving.join().unwrap();
+    drop(consumer);
+    drop(setup);
+    serving.join().unwrap();
+}
+
+#[test]
+fn readiness_completes_in_frame_order_when_a_later_frame_is_rendered_on_another_queue() {
+    let Some((device, queue, luid)) = wgpu_device() else {
+        eprintln!("skipping: no Direct3D 12 adapter for wgpu");
+        return;
+    };
+    let d3d11 = Arc::new(D3d11Device::new(AdapterSelection::Luid(luid)).unwrap());
+    let publisher = D3d11Publisher::new(Arc::clone(&d3d11), &CaptureArena::default(), PublicationPreference::D3d11, SIZE).unwrap();
+    if let PublicationMode::Cpu { reason, .. } = publisher.mode() {
+        eprintln!("skipping: this adapter publishes CPU frames ({reason})");
+        return;
+    }
+    let publisher = Arc::new(Mutex::new(publisher));
+    let video: Arc<dyn Video> = publisher.clone();
+    let mut targets = slots::Targets::new(&device, &queue);
+    let (server, client) = jackstay::local::pipe_pair().unwrap();
+    client.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let serving = {
+        let video = Arc::clone(&video);
+        thread::spawn(move || video.serve(server, Form::D3d11, None).unwrap())
+    };
+    // SAFETY: the sole producer is the publisher's D3D11 arena.
+    let mut setup = unsafe { D3d11SetupClient::from_stream(client) };
+    let reader = D3d11Device::new(AdapterSelection::Luid(luid)).unwrap();
+    let consumer = setup.attach(2, &reader).unwrap();
+
+    // Frame 1 is copied on the D3D11 context, held there behind a gate the
+    // test opens later: a slow first submission.
+    let gate = d3d11.create_shared_fence().unwrap();
+    gate.gpu_wait(&d3d11, 1).unwrap();
+    let red = D3d11CapturedFrame::new(
+        d3d11
+            .upload(SIZE.0, SIZE.1, PixelFormat::Bgra8Unorm, &solid([0, 0, 255, 255]))
+            .unwrap(),
+    );
+    assert_eq!(publisher.lock().unwrap().publish(&red, 1).unwrap(), Published::Published);
+    // Frame 2 is rendered on the Direct3D 12 queue, which is idle.
+    // SAFETY: the clear covers the whole slot and is submitted on this queue.
+    let published = unsafe { targets.publish_into(&mut publisher.lock().unwrap(), SIZE, 2, clear(&device, &queue, Color::GREEN)) }.unwrap();
+    assert_eq!(published, Published::Published);
+    let AcquireOutcome::Frame(frame) = consumer.acquire_latest(0).unwrap() else {
+        panic!("missing frame 2")
+    };
+    assert_eq!(frame.descriptor().fence_value, 2);
+    let native = frame.native_resources::<SharedTextureHandle, SharedFenceHandle>().unwrap();
+    let ready = reader.open_fence(native.sync_handle).unwrap();
+    // Frame 2's readiness must wait for frame 1's: a consumer takes value 2
+    // as covering frame 1 too.
+    assert!(
+        !ready.wait_cpu(2, Duration::from_millis(500)),
+        "frame 2 was ready before frame 1 was written"
+    );
+    assert_eq!(ready.completed_value(), 0);
+
+    // Open the gate from another device: both frames complete, in order.
+    let opener = D3d11Device::new(AdapterSelection::Luid(luid)).unwrap();
+    opener
+        .open_fence(&gate.export_handle().unwrap())
+        .unwrap()
+        .signal_gpu(&opener, 1)
+        .unwrap();
+    assert!(ready.wait_cpu(2, TIMEOUT), "frame 2 never completed");
+    assert_eq!(sample(&reader, &frame), solid([0, 255, 0, 255]));
+    drop(frame);
     drop(consumer);
     drop(setup);
     serving.join().unwrap();

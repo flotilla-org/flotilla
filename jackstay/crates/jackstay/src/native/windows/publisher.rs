@@ -327,14 +327,6 @@ impl Publisher {
         };
         self.mirror_now(device, &D3d11CapturedFrame::new(texture), timestamp_ns)
     }
-
-    /// The D3D11 arena a renderer can draw into; none on a CPU publication.
-    fn slots(&self) -> Option<&D3d11Producer> {
-        match self {
-            Self::D3d11 { producer, .. } => Some(producer),
-            Self::Cpu(_) => None,
-        }
-    }
 }
 
 impl Cpu {
@@ -551,7 +543,7 @@ impl D3d11Publisher {
         render: impl FnOnce(D3d11Slot<'_>) -> Result<Rendered>,
     ) -> Result<Published> {
         // Refused before anything else: a CPU publication is left as it was.
-        let Some(producer) = self.publisher.slots().map(Arc::clone) else {
+        let Publication::D3d11(producer) = self.publisher.publication() else {
             return Err(failure(
                 "render-slot",
                 "CPU publication has no shared slots: render into a texture of your own and publish it",

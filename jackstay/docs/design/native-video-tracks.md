@@ -153,8 +153,9 @@ native video beside its CPU `Frame`:
   `slots` beyond Metal. On Windows a slot is lent with its texture, shared
   handle and the readiness fence's value. A renderer on the arena's own D3D11
   context lets Jackstay signal. One on another queue, such as wgpu on
-  Direct3D 12, signals the shared fence itself, and Jackstay queues a wait for
-  it before its own later copies.
+  Direct3D 12, waits there for the preceding frame's value and then signals
+  its own, so readiness completes in frame order whichever queue wrote each
+  frame. Jackstay queues a wait for it before its own later copies.
 - **Capture helpers.** `capture_item_for_visual` (a Windows.UI.Composition
   visual, as a WebView2 composition controller exposes) beside
   `capture_item_for_window`. `WgcCapture` becomes one user of borrowed publish
