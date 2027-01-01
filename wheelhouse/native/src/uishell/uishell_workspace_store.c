@@ -2785,39 +2785,52 @@ uishell_store_show_slot(CFG_Node *owner, RD_PanelID panel, String8 key)
 }
 
 //- Tool strip
-//
-// What the strip at the workspace's edge lists (docs/design/subject-workspaces.md,
-// "Tool strip"): the workspace's slots, placed or not, and what its subject
-// kind's `strip` lists, the related workspaces and linked items.
 
-internal UIShell_StripViews
-uishell_store_strip_views(Arena *arena, CFG_Node *owner)
+internal RD_ViewAddress
+uishell_store_placed_view(CFG_Node *owner, String8 key)
 {
-  UIShell_StripViews result = {0};
-  UIShell_SidebarState *state = uishell_store_state_from_owner(owner);
-  if(!state) { return result; }
-  WheelhouseSlots *slots = UIShell_StoreCall(state, wheelhouse_slots_get(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(owner)), 0));
-  if(slots && slots->slot_count)
+  if(owner == &cfg_nil_node || key.size == 0) { return rd_nil_view_address; }
+  RD_ViewAddress view = uishell_store_slot_view(owner, key, RD_ViewInstance_Current);
+  return rd_cfg_from_view(view) != &cfg_nil_node && rd_panel_from_view(view).id != 0 ? view : rd_nil_view_address;
+}
+
+// The agent's thread `view` has read, whose documents the strip counts; 0 for
+// a View of no thread, or one that hasn't heard from it yet.
+internal WheelhouseRichText *
+uishell_store_thread_read(RD_ViewAddress view, String8 kind)
+{
+  if(str8_match(kind, str8_lit("rich_text"), 0)) { return uishell_rt_thread_read(view); }
+  return str8_match(kind, str8_lit("checklist"), 0) || str8_match(kind, str8_lit("agent_tasks"), 0) ? uishell_agent_document_thread_read(view) : 0;
+}
+
+internal const WheelhouseStrip *
+uishell_store_strip(CFG_Node *owner)
+{
+  UIShell_SidebarState *state = owner != &cfg_nil_node ? uishell_store_state_from_owner(owner) : 0;
+  if(!state) { return 0; }
+  Temp scratch = scratch_begin(0, 0);
+  Arena *arena = scratch.arena;
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(rd_window_from_cfg(owner));
+  UIShell_StoreDoc doc = uishell_store_doc(arena, rd_arrangement_live(uishell_store_owner(owner)));
+  WheelhouseStripView *views = push_array(arena, WheelhouseStripView, doc.tab_count);
+  for(U64 i = 0; i < doc.tab_count; i++)
   {
-    Temp scratch = scratch_begin(&arena, 1);
-    UIShell_StoreDoc doc = uishell_store_doc(scratch.arena, rd_arrangement_live(uishell_store_owner(owner)));
-    result.v = push_array(arena, UIShell_StripView, slots->slot_count);
-    for(U64 i = 0; i < slots->slot_count; i++)
+    RD_ViewAddress view = rd_view_address_from_cfg(doc.views[i]);
+    views[i].slot = doc.tabs[i];
+    views[i].kind = uishell_sidebar_text(doc.views[i]->string);
+    // Only a View of the person's own goes by its tab's title.
+    if(!str8_match(str8_prefix(doc.keys[i], 2), str8_lit("t:"), 0))
     {
-      WheelhouseSlot *slot = &slots->slots[i];
-      if(slot->flags & WHEELHOUSE_SLOT_FLAG_REMOVED) { continue; }
-      UIShell_StripView *out = &result.v[result.count++];
-      out->key = push_str8_copy(arena, uishell_sidebar_string(slot->key));
-      out->role = slot->spec.has_role ? push_str8_copy(arena, uishell_sidebar_string(slot->spec.role)) : str8_zero();
-      out->presentation = slot->spec.has_presentation ? push_str8_copy(arena, uishell_sidebar_string(slot->spec.presentation)) : str8_zero();
-      out->view = &cfg_nil_node;
-      for(U64 t = 0; t < doc.tab_count; t++)
-      { if(str8_match(doc.keys[t], out->key, 0)) { out->view = doc.views[t]; break; } }
+      DR_FStrList title = rd_title_fstrs_from_cfg_ex(arena, doc.views[i], 0, 0);
+      views[i].title = uishell_sidebar_text(dr_string_from_fstrs(arena, &title));
     }
-    scratch_end(scratch);
+    views[i].showing = rd_view_is_selected(view);
+    views[i].focused = views[i].showing && rd_panel_address_match(rd_panel_from_view(view), ws->active_panel);
+    views[i].thread = uishell_store_thread_read(view, doc.views[i]->string);
   }
-  wheelhouse_slots_free(slots);
-  return result;
+  const WheelhouseStrip *strip = UIShell_StoreCall(state, wheelhouse_strip_get(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(owner)), views, doc.tab_count, 0));
+  scratch_end(scratch);
+  return strip;
 }
 
 internal WheelhouseEntity
@@ -2829,49 +2842,12 @@ uishell_store_subject(Arena *arena, CFG_Node *owner)
   return uishell_sidebar_entity(push_str8_copy(arena, uishell_workspace_cfg_subject_provider(owner)), push_str8_copy(arena, kind), push_str8_copy(arena, id));
 }
 
-internal UIShell_StripEntries
-uishell_store_strip_entries(Arena *arena, CFG_Node *owner)
-{
-  UIShell_StripEntries result = {0};
-  UIShell_SidebarState *state = uishell_store_state_from_owner(owner);
-  WheelhouseEntity subject = state ? uishell_store_subject(arena, owner) : (WheelhouseEntity){0};
-  if(!subject.kind.len) { return result; }
-  WheelhouseStrip *strip = UIShell_StoreCall(state, wheelhouse_strip_get(state->core, subject, 0));
-  if(strip && strip->count)
-  {
-    result.v = push_array(arena, UIShell_StripEntry, strip->count);
-    result.count = strip->count;
-    for(U64 i = 0; i < strip->count; i++)
-    {
-      result.v[i].section = strip->entries[i].section;
-      result.v[i].entity = uishell_sidebar_card_entity_copy(arena, strip->entries[i].entity);
-      result.v[i].icon = push_str8_copy(arena, uishell_sidebar_string(strip->entries[i].icon));
-      result.v[i].status = push_str8_copy(arena, uishell_sidebar_string(strip->entries[i].status));
-    }
-  }
-  wheelhouse_strip_free(strip);
-  return result;
-}
-
 // Whether `workspace` shows its tool strip, by the core's rule.
 internal B32
 uishell_store_strip_shown(CFG_Node *workspace)
 {
-  UIShell_SidebarState *state = workspace != &cfg_nil_node ? uishell_store_state_from_owner(workspace) : 0;
-  if(!state) { return 0; }
-  Temp scratch = scratch_begin(0, 0);
-  WheelhouseEntity subject = uishell_store_subject(scratch.arena, workspace);
-  UIShell_StripViews views = uishell_store_strip_views(scratch.arena, workspace);
-  U64 not_showing = 0;
-  for(U64 i = 0; i < views.count; i++)
-  {
-    CFG_Node *view = views.v[i].view;
-    not_showing += view == &cfg_nil_node || !rd_view_is_selected(rd_view_address_from_cfg(view));
-  }
-  UIShell_WorkspaceLayouts layouts = uishell_store_layouts(scratch.arena, workspace);
-  B32 shown = !!UIShell_StoreCall(state, wheelhouse_strip_shown(state->core, subject.kind.len ? &subject : 0, not_showing, layouts.count, layouts.adjusted, 0));
-  scratch_end(scratch);
-  return shown;
+  const WheelhouseStrip *strip = uishell_store_strip(workspace);
+  return strip && strip->shown;
 }
 
 //- Agent state documents (#700)

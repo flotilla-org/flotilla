@@ -222,6 +222,8 @@ struct UIShell_HoverCard
   // horizontal anchor.
   F32 anchor_x;
   B32 open, engaged, contains_current, source_seen, corridor_active, enriched;
+  // The keys are on its source, which holds it open as the pointer would.
+  B32 keyed;
   // Its title was clicked, not dragged, this build (uishell_sidebar_card_body).
   B32 title_clicked;
   F32 scroll, content_height;
@@ -399,10 +401,14 @@ struct UIShell_SidebarState
   RD_ViewAddress section_drop_prev, section_drop_selected;
   Dir2 section_drop_direction;
   Rng2F32 rect;
-  // The tool strip (uishell_tool_strip.c) as last built, and how many items
-  // each of its sections has scrolled by.
+  // The tool strip (uishell_tool_strip.c) as last built: where, whether wide,
+  // and the entry the keys were on.
   Rng2F32 strip_rect;
-  U64 strip_scroll[5];
+  B32 strip_drawn, strip_wide, strip_had_keys;
+  UI_Key strip_keyed;
+  // An entry pressed from outside the window (uishell_tool_strip_request).
+  U8 strip_request[256];
+  U64 strip_request_size;
   // The slot of a View not shown, dragged from the strip, and its workspace;
   // where it was dropped, shown as the strip next builds.
   U8 strip_drag_key[256];
@@ -3149,6 +3155,10 @@ uishell_sidebar_icon(String8 icon, String8 kind, B32 *icon_font)
     {"role", RD_IconKind_Threads}, {"threads", RD_IconKind_Threads},
     {"gear", RD_IconKind_Gear}, {"code", RD_IconKind_Module},
     {"review", RD_IconKind_Glasses}, {"workspace", RD_IconKind_Window},
+    {"agent", RD_IconKind_Person}, {"folder", RD_IconKind_FolderClosedOutline},
+    {"file", RD_IconKind_FileOutline}, {"table", RD_IconKind_Grid},
+    {"checklist", RD_IconKind_CheckHollow}, {"tasks", RD_IconKind_List},
+    {"web", RD_IconKind_Window},
   };
   for(U64 i = 0; i < ArrayCount(icons); i++)
   { if(str8_match(icon, str8_cstring(icons[i].name), 0)) { return rd_icon_kind_text_table[icons[i].kind]; } }

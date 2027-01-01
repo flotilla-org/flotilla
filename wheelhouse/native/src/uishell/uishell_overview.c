@@ -555,7 +555,7 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
   Vec2F32 size = dim_2f32(o->region);
   U64 count=marks ? marks->count : f->tile_count;
   if((!count && !(marks && marks->pending)) || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
-     ws->query_is_active || ws->menu_bar_focused || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
+     ws->query_is_active || rd_window_chrome_has_keys(ws) || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
      state->rename_node || state->make_key || state->confirm_delete
      || o->inspector || state->book_menu
     )

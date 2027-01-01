@@ -78,11 +78,21 @@ class Screen:
             self.x11.XSetInputFocus(self.display, child, 1, 0)
         self.flush()
 
+    def button(self, down, which=1):
+        self.xtst.XTestFakeButtonEvent(self.display, which, down, 0)
+        self.flush()
+
     def click(self, x, y):
         self.move(x, y)
         for down in (1, 0):
-            self.xtst.XTestFakeButtonEvent(self.display, 1, down, 0)
-            self.flush()
+            self.button(down)
+
+    def drag(self, start, end):
+        self.move(*start)
+        self.button(1)
+        for step in range(1, 5):
+            self.move(*(a + (b - a)*step/4 for a, b in zip(start, end)))
+        self.button(0)
 
     def key(self, name):
         code = self.x11.XKeysymToKeycode(self.display, ctypes.c_ulong(self.x11.XStringToKeysym(name.encode())))
@@ -97,6 +107,9 @@ class Screen:
 
 class ServedApp(unittest.TestCase):
     maxDiff = None
+    # What the app's environment has besides this one's.
+    env = {}
+    template = ROOT / 'data/sidebar/daily-driver.kdl'
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(prefix='wh-ot-', dir='/tmp')
@@ -126,14 +139,19 @@ class ServedApp(unittest.TestCase):
             workspace_seed.seed(root / 'dashboard', root / 'presentation' / 'tables.wheelhouse', [text], size=size, label='Desk')
             (root / 'dashboard/id').write_text('tables')
         (root / 'user').write_text('// uishell 0.1.0 user file\n\n' + user)
+        self.launch(daemon)
+        if daemon:
+            self.invoke('add_flotilla_subscription', string='default')
+
+    def launch(self, daemon):
+        """The app over what `open`, or its last run, left."""
+        root = self.root
         self.path = str(root / 'w.sock')
         self.app = self.run_process([os.environ['WHEELHOUSE_TEST_BINARY'], '--user:%s/user' % root, '--dashboard:%s/dashboard' % root,
                                      '--project:%s/project' % root, '--andamento_socket:' + self.path,
-                                     '--andamento_config:' + str(ROOT / 'data/sidebar/daily-driver.kdl')], root / 'log',
-                                    env={'FLOTILLA_DAEMON_SOCKET': str(daemon)} if daemon else {})
+                                     '--andamento_config:' + str(self.template)], root / 'log',
+                                    env={**({'FLOTILLA_DAEMON_SOCKET': str(daemon)} if daemon else {}), **self.env})
         self.until('the window', lambda: os.path.exists(self.path) and self.windows())
-        if daemon:
-            self.invoke('add_flotilla_subscription', string='default')
 
     def run_process(self, argv, log, env={}):
         with open(log, 'wb') as out:

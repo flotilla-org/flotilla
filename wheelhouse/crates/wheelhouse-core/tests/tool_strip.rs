@@ -3,6 +3,7 @@
 //! template declares, each entry saying what it is or its state.
 mod common;
 use common::{entity, list, patch, refs, text, worker, Feed, CONFIG};
+use wheelhouse_core::managed::ContentState;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::tool_strip::{DocumentTally, Opens, ShownView, StripEntry};
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataValue, Sidebar};
@@ -181,6 +182,8 @@ fn what_an_agent_cannot_report_is_not_called_empty() {
     open(&mut empty, convoy());
     assert_eq!(tasks(&empty, &[]), ("No agent".into(), true, true));
     assert_eq!(listed(&empty, &[])[0].0, "Views", "a convoy with no agents isn't one itself");
+    empty.feed(200, [patch(convoy(), &[("workspace.primary.state", text("ready")), ("workspace.primary.target", text("c")), ("action.primary.recipe", text("attach"))])]);
+    assert_eq!(entry(&empty, &[], "Agent").opens, Opens::Slot("primary".into()), "its own is named for what it is");
 }
 
 #[test]
@@ -197,6 +200,8 @@ fn documents_are_of_the_agent_in_front() {
     // shows rather than a second View.
     let slot = sidebar.add_host_document_slot(worker(), "b", "tasks", 0).unwrap();
     let views = [unfocused(&a), unfocused(&b), view(&slot, true, true)];
+    let plan = sidebar.plan_slot(worker(), &slot, "").unwrap();
+    assert_eq!(plan.state, ContentState::Updating, "a seat's agent is found as its own View finds it");
     let tasks = entry(&sidebar, &views, "Tasks");
     assert_eq!((tasks.says.as_str(), tasks.focused, tasks.opens), ("3 of 9", true, Opens::Slot(slot)));
     assert_eq!(entries(&sidebar, &views).iter().filter(|entry| entry.name == "Tasks").count(), 1);

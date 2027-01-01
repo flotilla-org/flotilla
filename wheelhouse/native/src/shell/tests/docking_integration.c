@@ -96,7 +96,7 @@ internal Rng2F32
 integration_area(RD_WindowState *ws, F32 font_size)
 {
   Rng2F32 area = pad_2f32(r2f32(v2f32(0, 0), wm_stub_size), -rd_window_edge_inset_px(ws));
-  area.x0 = Min(area.x1, area.x0 + uishell_tool_strip_width_px(ws, font_size));
+  area.x0 = Min(area.x1, area.x0 + uishell_tool_strip_width_px(ws, font_size, dim_2f32(area).x));
   return area;
 }
 
@@ -398,7 +398,7 @@ entry_point(CmdLine *cmdline)
     F32 inset = 0, strip = 0;
     UIShell_RegsScope(.window = window->id, .panel = rd_nil_panel_address, .view = rd_nil_view_address, .tab = rd_nil_view_address)
     // A centre move leaves the destination alone in its area.
-    { inset = rd_panel_area_inset_px(panels.owner, dir == Dir2_Invalid, rd_font_size()); strip = uishell_tool_strip_width_px(ws, rd_font_size()); }
+    { inset = rd_panel_area_inset_px(panels.owner, dir == Dir2_Invalid, rd_font_size()); strip = uishell_tool_strip_width_px(ws, rd_font_size(), 0); }
     for(U32 pixels = 100; pixels < 1600; pixels++)
     {
       wm_stub_size.x = pixels;

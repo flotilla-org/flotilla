@@ -334,7 +334,7 @@ uishell_sidebar_card_tick(UIShell_HoverCard *card, Vec2F32 mouse, U64 now)
   // Its own open menu (the cap's ⋯) keeps a card as the pointer does.
   B32 inside = contains_2f32(uishell_sidebar_card_hit_rect(card), mouse) ||
     (!ui_key_match(card->menu, ui_key_zero()) && ui_ctx_menu_is_open(card->menu));
-  B32 at_source = contains_2f32(card->source_rect, mouse);
+  B32 at_source = card->keyed || contains_2f32(card->source_rect, mouse);
   if(inside) { card->engaged = 1; }
   if(inside || at_source)
   {

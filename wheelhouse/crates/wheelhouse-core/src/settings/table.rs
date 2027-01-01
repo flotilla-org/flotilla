@@ -75,7 +75,7 @@ Scope { name: "user", inherits: None, settings: &[
     text("view_dock_style", Some("sectioned")).on(Sidebar, "Tool strip").label("Its sections").about("How a View Dock draws them.")
         .choices(&[("sectioned", "One shape, with rules"), ("pills", "A shape each"), ("tabs", "Tab strips")]),
     switch("tool_strip_wide", false).on(Sidebar, "Tool strip").on_device().label("Wide").about("Shows each entry's name and state beside its icon. Dragging the strip's edge changes it too."),
-    amount("tool_strip_width", 15.0, 9.0, 40.0).on(Sidebar, "Tool strip").on_device().label("Its width while wide").about("In multiples of the text size."),
+    amount("tool_strip_width", 18.0, 9.0, 40.0).on(Sidebar, "Tool strip").on_device().label("Its width while wide").about("In multiples of the text size."),
 
     text("terminal_fallback_fonts", Some("")).on(Terminal, "Terminals").on_device().label("Fallback fonts").about("Paths of font files for what the code font lacks, with a comma between them."),
     switch("direct_cleat_attach", true).on(Terminal, "Terminals").on_device().label("Attach straight to Cleat").about("Off, a vessel's terminal opens through its attach command when there is one. Changing it reopens open terminals."),

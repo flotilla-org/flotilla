@@ -170,8 +170,8 @@ impl Sidebar {
     fn slot_entry(&self, words: &StripDefinition, shown: &Shown<'_>, slot: &SlotInfo, taken: &Taken<'_>) -> StripEntry {
         let view = shown.view(&slot.key);
         // A View of its subject's own is named for what it is, not for the
-        // subject, unless it is the subject's agent.
-        let own = |entity: &&EntityRef| is_agent(slot) || shown.record.subject() != Some(*entity);
+        // subject, unless it is the subject's agent and the item names none.
+        let own = |entity: &&EntityRef| (is_agent(slot) && taken.title.is_none()) || shown.record.subject() != Some(*entity);
         let mut entry = match facet_entity(slot).filter(own) {
             Some(entity) => self.entity_entry(words, entity),
             None => StripEntry { name: self.slot_name(slot, view, taken), ..StripEntry::default() },

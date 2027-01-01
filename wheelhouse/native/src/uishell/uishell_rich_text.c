@@ -1937,6 +1937,8 @@ struct UIShell_RichTextState
   // composer posts to the thread's routes there; `input` is empty while the
   // thread takes none.
   WheelhouseAgentWatch *watch;
+  // `doc` once its watch has been open (uishell_rt_thread_read).
+  WheelhouseRichText *heard;
   U8 agent_endpoint[512];
   U64 agent_endpoint_size;
   String8 agent_thread, agent_transport, agent_host;
@@ -5839,6 +5841,7 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
   WheelhouseBytes why = {0};
   U32 connection = wheelhouse_agent_watch_connection(s->watch, &why, &error);
   uishell_rt_error(&error);
+  if(connection == WHEELHOUSE_AGENT_OPEN) { s->heard = s->doc; }
   String8 reason = why.data ? push_str8_copy(rd_frame_arena(), str8(why.data, why.len)) : str8_zero();
   if(why.data) { wheelhouse_bytes_free(why); }
   if(connection == WHEELHOUSE_AGENT_RETRYING) { uishell_rt_set_notice(s, push_str8f(rd_frame_arena(), "Reconnecting to the agent: %S", reason)); }
@@ -5866,6 +5869,15 @@ uishell_rt_tool_call(RD_ViewAddress view, String8 id, B32 reveal)
     rd_request_frame();
   }
   return found;
+}
+
+// The conversation `view` shows once it has heard from it: a watched one while
+// or after its watch is open, a file's once some of it is read.
+internal WheelhouseRichText *
+uishell_rt_thread_read(RD_ViewAddress view)
+{
+  UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view)->user_data;
+  return s && s->doc && s->conversation && (s->fed || s->heard == s->doc) ? s->doc : 0;
 }
 
 // The keys of the state documents of the conversation `view` shows, as far
