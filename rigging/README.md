@@ -42,6 +42,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-http-wire` | HTTP wire rules for axum routes: `Accept` negotiation, JSON and CBOR bodies, limits, 406/413/415 |
 | `flotilla-cbor` | The stack's CBOR profile: deterministic writers, safe readers, limits and framing |
 | `muster` | One shared record of people, their devices, and a fleet's agents and services, made of signed changes that merge without a server, to answer whom a key belongs to. Storage is its user's; [design](crates/muster/DESIGN.md); builds for wasm32 |
+| `muster-sqlite` | Muster's changes kept in one SQLite table, `change`, through `rigging-sqlite` |
 | `rigging-text` | Paragraph layout over parley and fontique (bundled and system fonts, bidi, tabs, inline boxes, ellipsis), and caret, hit-test and selection queries over its flat arrays; native only |
 | `rigging-text-field` | An editable text field over `rigging-text`: text, selection, half-typed (marked) text and undo, and the questions an operating system's text input asks of it, in UTF-16 or bytes; native only |
 | `rigging-theme` | Themes: how an interface looks, read from KDL files and worked out into finished colors and measures; draws nothing, builds for wasm32 |

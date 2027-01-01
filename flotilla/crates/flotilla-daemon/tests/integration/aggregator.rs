@@ -639,6 +639,7 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await

@@ -4,6 +4,7 @@ mod client_connection;
 mod environment_connection;
 pub mod environment_sockets;
 mod http;
+mod people;
 pub mod remote_commands;
 mod request_dispatch;
 mod tables;
@@ -12,7 +13,7 @@ mod verbs;
 
 pub use caller::{account_caller, home_account_caller, person_caller};
 pub use http::{HookEndpoint, HookLaunch};
-pub use tender_callers::{main_socket_caller, CallerPerson, MainSocketCaller};
+pub use tender_callers::{main_socket_caller, CallerPerson, MainSocketCaller, GIVES_BACK_ONLY};
 
 use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -876,6 +877,7 @@ async fn handle_client_with_caller(
             (Some(environment), _) => http::CallerAuth::Environment { environment, peer: Some(peer) },
             (None, MainSocketCaller::Host(host)) => http::CallerAuth::Host(host),
             (None, MainSocketCaller::Person(person)) => http::CallerAuth::Person(person),
+            (None, MainSocketCaller::GivingBack(host)) => http::CallerAuth::GivingBack(host),
             (None, MainSocketCaller::Local) => http::CallerAuth::Socket(Some(peer)),
         };
         let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown_rx.clone()));
@@ -885,6 +887,9 @@ async fn handle_client_with_caller(
     let identity = match tender_caller {
         MainSocketCaller::Host(host) => CallerIdentity::Supplied(Box::new(home_account_caller(&daemon, host).await)),
         MainSocketCaller::Person(person) => CallerIdentity::Supplied(Box::new(person_caller(person))),
+        MainSocketCaller::GivingBack(_) => {
+            return refuse_client_session(unix_message_session_with_prefix(stream, vec![first_byte]), GIVES_BACK_ONLY.to_owned()).await;
+        }
         MainSocketCaller::Local => {
             let peer = caller::socket_peer_credential(&stream);
             CallerIdentity::UnixPeer { peer }
@@ -1033,6 +1038,7 @@ impl MainHttp {
         let caller = move |peer| match caller {
             MainSocketCaller::Host(host) => http::CallerAuth::Host(host),
             MainSocketCaller::Person(person) => http::CallerAuth::Person(person),
+            MainSocketCaller::GivingBack(host) => http::CallerAuth::GivingBack(host),
             MainSocketCaller::Local => http::CallerAuth::Socket(Some(peer)),
         };
         http::serve_sniffed(stream, first_byte, self.0.clone(), caller, std::future::pending()).await

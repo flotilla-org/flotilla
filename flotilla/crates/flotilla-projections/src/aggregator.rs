@@ -49,7 +49,7 @@ use flotilla_store::{recover_view, ViewSource as AggregatorReplicaWatchSource};
 use futures::{stream::BoxStream, StreamExt};
 use rigging_alloc::held::{Figure, HeapBytes, Table};
 use tokio::{
-    sync::broadcast,
+    sync::{broadcast, watch},
     time::{Duration, Instant},
 };
 use tracing::debug;
@@ -149,6 +149,11 @@ pub struct Aggregator {
     #[builder(skip)]
     engine_checkout_home: Option<String>,
     bootstrapping: bool,
+    /// How an address is said to a person.
+    #[builder(skip = Arc::new(str::to_owned))]
+    shown: crate::Shown,
+    /// Counts up as [`Self::shown`] may say otherwise.
+    names: Option<watch::Receiver<u64>>,
     /// The namespace the engine's records are named in.
     engine_namespace: String,
     #[builder(skip)]
@@ -206,6 +211,8 @@ impl Aggregator {
         lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     ) -> Self {
         Self {
+            shown: Arc::new(str::to_owned),
+            names: None,
             #[cfg(test)]
             whole_projections: Default::default(),
             #[cfg(test)]
@@ -245,6 +252,13 @@ impl Aggregator {
             clock: Arc::new(flotilla_resources::SystemClock),
             event_sink,
         }
+    }
+
+    /// Says who made what through `shown`, and says it again as `names` counts up.
+    pub fn with_shown(mut self, shown: crate::Shown, names: watch::Receiver<u64>) -> Self {
+        self.shown = shown;
+        self.names = Some(names);
+        self
     }
 
     /// Judges times against `clock`, the daemon's, rather than the system's.
@@ -338,6 +352,8 @@ impl Aggregator {
         // reconciler plugs into this same initial/change path.
         let mut demand_rx = self.state.subscribe_demand();
         let mut fetch_more_rx = self.state.subscribe_fetch_more();
+        // Followed before the first row is made: the fleet's charter may be read after it.
+        let mut names = self.names.take();
         let initial_demand = demand_rx.borrow_and_update().clone();
         if let Some(materializer) = &mut self.issue_materializer {
             materializer.reconcile(initial_demand);
@@ -468,7 +484,17 @@ impl Aggregator {
                     None => futures::future::pending().await,
                 }
             };
+            let renamed = async {
+                match names.as_mut() {
+                    Some(names) => names.changed().await,
+                    None => futures::future::pending().await,
+                }
+            };
             tokio::select! {
+                renamed = renamed => match renamed {
+                    Ok(()) => self.rebuild_local_projection().await,
+                    Err(_) => names = None,
+                },
                 update = agent_session_update => match update {
                     Some(update) => self.agent_sessions_changed(update).await,
                     None => {
@@ -1752,7 +1778,7 @@ impl Aggregator {
             .name(name)
             .generation(launch.launch)
             .workflow_ref(launch.workflow_ref.as_deref().unwrap_or_default())
-            .maybe_made_by(launch.made_by.shown().map(str::to_owned))
+            .maybe_made_by(launch.made_by.shown().map(|by| (self.shown)(by)))
             .phase(convoy_phase(phase))
             .maybe_placement_decision(launch.placement().cloned())
             .maybe_message(
@@ -5265,6 +5291,7 @@ mod project_parent_tests {
                     image_cache: None,
                     homes: vec!["0".repeat(64)],
                     people: Vec::new(),
+                    ..Default::default()
                 },
             )
             .await

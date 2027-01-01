@@ -526,6 +526,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_vcs(vcs)
                     .with_follow_cache(follow_cache)
                     .with_fleet(fleet)
+                    .with_people(Arc::clone(daemon.fleet_people()))
                     .with_project_operations(daemon)
                     .run(interval)
                     .await
@@ -1650,6 +1651,11 @@ pub(super) fn spawn_aggregator_task(
                         issues: daemon.clone(),
                         lifecycles: daemon.lifecycle_reads(),
                         agent_sessions: daemon.clone(),
+                        shown: {
+                            let people = Arc::clone(daemon.fleet_people());
+                            Arc::new(move |address| people.shown_address(address))
+                        },
+                        names: daemon.fleet_people().changes(),
                         clock: daemon.clock_for_scenarios(),
                     },
                     &namespace,

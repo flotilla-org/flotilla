@@ -2135,7 +2135,7 @@ impl CrewService {
         let receiver = self.party_inbox(namespace, &seat, &project).await?;
         let sender = self.party_inbox(namespace, &attribution.party, &project).await?;
         let relation = match attribution.party {
-            Party::Person(_) | Party::Session(_) => flotilla_resources::MessageRelation::Supervisor,
+            Party::Person(_) | Party::Named(_) | Party::Session(_) => flotilla_resources::MessageRelation::Supervisor,
             _ => flotilla_resources::MessageRelation::Peer,
         };
         let mut intent = Intent::new(sender, receiver, relation, text.to_owned());
@@ -2572,7 +2572,7 @@ impl CrewService {
     /// project of the turn's convoy.
     async fn turn_inbox(&self, request: &CrewTurnIntent, party: &Party) -> Result<flotilla_address::Address, String> {
         let project = match party {
-            Party::Person(_) => self.convoy(&request.convoy)?.launch.project,
+            Party::Person(_) | Party::Named(_) => self.convoy(&request.convoy)?.launch.project,
             _ => String::new(),
         };
         self.party_inbox(&request.namespace, party, &project).await
@@ -2775,7 +2775,7 @@ impl CrewService {
         let inbox = self.turn_inbox(request, receiver).await?;
         // A person and a fleet role hold no terminal session.
         let spelled = match receiver {
-            Party::Person(_) | Party::Fleet(_) | Party::Session(_) => None,
+            Party::Person(_) | Party::Named(_) | Party::Fleet(_) | Party::Session(_) => None,
             Party::Seat { .. } | Party::Inbox(_) => {
                 flotilla_messaging::inbox_receiver(self.lifecycle_reads.as_ref(), &inbox).map_err(|error| error.to_string())?
             }
