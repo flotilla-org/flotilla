@@ -1896,7 +1896,7 @@ impl ReadProjections<'_> {
             waiting_vessels,
             current_slots,
             stalls: convoy.stalls().filter_map(|condition| serde_json::to_value(condition).ok()).collect(),
-            message: convoy.message().map(str::to_owned),
+            message: convoy.message().map(|message| message.into_owned()),
             held_by,
             evidence_ttl_seconds: LANDING_EVIDENCE_TTL.as_secs(),
             change_request_stale_after_seconds: change_request_stale_after.as_secs(),
