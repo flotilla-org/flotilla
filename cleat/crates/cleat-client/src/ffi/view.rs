@@ -114,6 +114,10 @@ impl AttachedView {
         })
     }
 
+    pub(super) fn exclusive(&self) -> bool {
+        self.read(Client::is_exclusive)
+    }
+
     pub(super) fn limited(&self) -> bool {
         self.read(|client, channel, view| client.role_state(channel, view).is_some_and(|state| state.limited))
     }
@@ -503,6 +507,15 @@ pub unsafe extern "C" fn cleat_view_size_vote(view: *const CleatView) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn cleat_view_limited(view: *const CleatView) -> bool {
     unsafe { view.as_ref() }.is_some_and(|view| view.view.limited())
+}
+
+/// Whether the view has exclusive control, which a request without `take`
+/// gives up.
+/// # Safety
+/// `view` must be null or a live view handle.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_view_exclusive(view: *const CleatView) -> bool {
+    unsafe { view.as_ref() }.is_some_and(|view| view.view.exclusive())
 }
 
 /// `cleat_view_set_role(view, CLEAT_ROLE_CONTROLLER, true)`.

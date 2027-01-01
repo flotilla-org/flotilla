@@ -28,7 +28,8 @@
 //   Wheelhouse's own, started here or reattached to on a local daemon, can hand
 //   the session to a daemon and take it back, its Views moving along; while
 //   this process hosts the session, closing the attachment ends the program.
-// - The role policy maps an attachment's Views to Cleat roles.
+// - The role policy maps an attachment's Views to Cleat roles, and which of
+//   them sizes the terminal (docs/design/remote-terminals.md, "Size").
 //
 // Everything here runs on the UI thread. Providers only wake it.
 
@@ -108,16 +109,21 @@ struct UIShell_CleatViewRef
   UIShell_CleatAttachment *attachment;
   cleat_view *view;
   U64 touch_seq;
+  B32 on_screen; // in this frame's build, or else the last one's
+  B32 drawn;     // on screen in this frame's build
+  B32 settled;   // on_screen, as of when it last stayed the same for a while
   U32 requested_role;
   U64 role_requested_us;
   U16 cols, rows;
   F32 cell_width_px, cell_height_px;
 };
 
-// How an attachment's Views map to Cleat roles. last-touched: the View most
-// recently focused, typed or clicked in is the controller and the others
-// watch, so the grid takes its size; when it goes, the most recently touched
-// remaining View takes over. Before any is touched, the first acquired is.
+// How an attachment's Views map to Cleat roles. last-touched: of the Views on
+// screen, the one most recently focused, typed or clicked in drives, and the
+// others watch; when it goes, the most recently touched remaining View takes
+// over. Before any is touched, the first acquired is. The one that drives sizes
+// the grid too, once what is on screen has settled; with none on screen, the
+// last to drive still does, without sizing it.
 // Another policy (all controllers, a role per crew vessel) goes here.
 typedef enum UIShell_CleatRolePolicy
 {
@@ -131,6 +137,12 @@ global UIShell_CleatAttachment *uishell_cleat_attachments = 0;
 global Arena *uishell_cleat_ref_arena = 0;
 global UIShell_CleatViewRef *uishell_cleat_free_refs = 0;
 global U64 uishell_cleat_touch_seq = 0;
+// The clock the times here are on, for a test to run.
+global U64 (*uishell_cleat_clock)(void) = now_time_us;
+// How long the Views on screen must stay the same before they size their
+// terminals: longer than a tab is on screen as someone steps through several.
+#define UISHELL_CLEAT_SCREEN_SETTLE_US (150*1000)
+global U64 uishell_cleat_screen_changed_us = 0; // 0 once settled
 
 internal String8
 uishell_cleat_route_daemon(UIShell_CleatRoute route)
@@ -351,17 +363,29 @@ uishell_cleat_daemon_provider_from_name(String8 daemon_name)
 ////////////////////////////////
 //- uishell: attachments and their Views
 
-internal UIShell_CleatViewRef *
-uishell_cleat_attachment_controller(UIShell_CleatAttachment *attachment)
+// The View that drives under the policy, and the one that sizes the grid, or 0.
+// They differ only until the screen settles: a View just shown types at once.
+typedef struct UIShell_CleatPolicy UIShell_CleatPolicy;
+struct UIShell_CleatPolicy
 {
-  UIShell_CleatViewRef *result = 0;
+  UIShell_CleatViewRef *driver;
+  UIShell_CleatViewRef *sizer;
+};
+
+internal UIShell_CleatPolicy
+uishell_cleat_attachment_policy(UIShell_CleatAttachment *attachment)
+{
+  UIShell_CleatPolicy result = {0};
   switch(uishell_cleat_role_policy)
   {
     case UIShell_CleatRolePolicy_LastTouchedController:
     {
       for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0; ref = ref->next)
       {
-        if(result == 0 || ref->touch_seq > result->touch_seq) { result = ref; }
+        UIShell_CleatViewRef *driver = result.driver;
+        if(driver == 0 || ref->on_screen > driver->on_screen ||
+           (ref->on_screen == driver->on_screen && ref->touch_seq > driver->touch_seq)) { result.driver = ref; }
+        if(ref->settled && (result.sizer == 0 || ref->touch_seq > result.sizer->touch_seq)) { result.sizer = ref; }
       }
     }break;
   }
@@ -369,27 +393,118 @@ uishell_cleat_attachment_controller(UIShell_CleatAttachment *attachment)
 }
 
 internal U32
-uishell_cleat_policy_role(UIShell_CleatViewRef *ref)
+uishell_cleat_policy_role(UIShell_CleatPolicy policy, UIShell_CleatViewRef *ref)
 {
-  return uishell_cleat_attachment_controller(ref->attachment) == ref ? CLEAT_ROLE_CONTROLLER : CLEAT_ROLE_WATCHER;
+  return policy.sizer == ref ? CLEAT_ROLE_CONTROLLER : policy.driver == ref ? CLEAT_ROLE_TYPIST : CLEAT_ROLE_WATCHER;
+}
+
+internal B32
+uishell_cleat_role_drives(U32 role)
+{
+  return role == CLEAT_ROLE_CONTROLLER || role == CLEAT_ROLE_TYPIST;
+}
+
+internal void
+uishell_cleat_view_request_role(UIShell_CleatViewRef *ref, U32 role, B32 take)
+{
+  cleat_view_set_role(ref->view, role, take);
+  // Only a View that didn't drive waits on the grant to.
+  if(!uishell_cleat_role_drives(ref->requested_role)) { ref->role_requested_us = uishell_cleat_clock(); }
+  ref->requested_role = role;
 }
 
 // Asks Cleat for each View's role under the policy, where it changed. A role
 // is shared driving, never taken: another client driving the session keeps
-// driving it, and the View offers to take control.
+// driving it, and the View offers to take control. One that took control keeps
+// it while it is the one to drive, hidden or not.
+//
+// The View that sized the grid gives that up before another takes it, so that
+// the two never both count, and control it took before another asks for it, so
+// that it isn't refused. Those that only watch now come last, so that there is
+// always one that drives: Cleat records a detach when there is none.
 internal void
 uishell_cleat_attachment_apply_policy(UIShell_CleatAttachment *attachment)
 {
+  UIShell_CleatPolicy policy = uishell_cleat_attachment_policy(attachment);
+  B32 changed = 0;
+  for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0; ref = ref->next)
+  { changed |= ref->view != 0 && ref->requested_role != uishell_cleat_policy_role(policy, ref); }
+  if(!changed) { return; }
+  U32 protocol = cleat_session_protocol(attachment->session);
+  B32 apart = protocol == 0 || protocol >= CLEAT_PROTOCOL_SIZE_RIGHT;
+  if(!apart)
+  {
+    // Sizing the grid goes with driving there: a View on screen has both, and
+    // with none on screen they stay where they are.
+    if(!policy.driver->on_screen) { return; }
+    policy.sizer = policy.driver;
+  }
   for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0; ref = ref->next)
   {
-    U32 role = uishell_cleat_policy_role(ref);
-    if(ref->view != 0 && ref->requested_role != role)
+    if(ref->view == 0) { continue; }
+    B32 sizes = ref == policy.sizer, drives = ref == policy.driver, took = cleat_view_exclusive(ref->view);
+    if((apart && ref->requested_role == CLEAT_ROLE_CONTROLLER && !sizes) || (took && !drives))
+    { uishell_cleat_view_request_role(ref, sizes || !apart ? CLEAT_ROLE_CONTROLLER : CLEAT_ROLE_TYPIST, took && drives); }
+  }
+  for(U32 watchers = 0; watchers < 2; watchers++)
+  {
+    for(UIShell_CleatViewRef *ref = attachment->first_ref; ref != 0; ref = ref->next)
     {
-      cleat_view_set_role(ref->view, role, 0);
-      ref->requested_role = role;
-      ref->role_requested_us = now_time_us();
+      U32 role = uishell_cleat_policy_role(policy, ref);
+      if(ref->view == 0 || ref->requested_role == role || (role == CLEAT_ROLE_WATCHER) != watchers) { continue; }
+      uishell_cleat_view_request_role(ref, role, ref == policy.driver && cleat_view_exclusive(ref->view));
     }
   }
+}
+
+internal void
+uishell_cleat_view_set_on_screen(UIShell_CleatViewRef *ref, B32 on_screen)
+{
+  if(ref->on_screen == on_screen) { return; }
+  ref->on_screen = on_screen;
+  uishell_cleat_screen_changed_us = Max(uishell_cleat_clock(), 1);
+  uishell_cleat_attachment_apply_policy(ref->attachment);
+}
+
+// The View is on screen in the frame being built. It can drive at once, so that
+// this frame's input reaches it.
+internal void
+uishell_cleat_view_drawn(UIShell_CleatViewRef *ref)
+{
+  ref->drawn = 1;
+  uishell_cleat_view_set_on_screen(ref, 1);
+}
+
+// Lets the Views on screen size their terminals once they have stayed the same
+// for long enough, and until then asks for a poll when that is due: no frame
+// need build for it.
+internal void
+uishell_cleat_screen_settle(void)
+{
+  if(uishell_cleat_screen_changed_us == 0) { return; }
+  U64 due_us = uishell_cleat_screen_changed_us + UISHELL_CLEAT_SCREEN_SETTLE_US;
+  if(uishell_cleat_clock() < due_us) { rd_request_idle_poll_at(due_us); return; }
+  uishell_cleat_screen_changed_us = 0;
+  for(UIShell_CleatAttachment *a = uishell_cleat_attachments; a != 0; a = a->next)
+  {
+    for(UIShell_CleatViewRef *ref = a->first_ref; ref != 0; ref = ref->next) { ref->settled = ref->on_screen; }
+    uishell_cleat_attachment_apply_policy(a);
+  }
+}
+
+// End of frame: a View it didn't draw is off the screen.
+internal void
+uishell_cleat_screen_end_frame(void)
+{
+  for(UIShell_CleatAttachment *a = uishell_cleat_attachments; a != 0; a = a->next)
+  {
+    for(UIShell_CleatViewRef *ref = a->first_ref; ref != 0; ref = ref->next)
+    {
+      uishell_cleat_view_set_on_screen(ref, ref->drawn);
+      ref->drawn = 0;
+    }
+  }
+  uishell_cleat_screen_settle();
 }
 
 internal void
@@ -397,7 +512,7 @@ uishell_cleat_view_open(UIShell_CleatViewRef *ref)
 {
   UIShell_CleatAttachment *attachment = ref->attachment;
   if(attachment->session == 0 || ref->view != 0) { return; }
-  U32 role = uishell_cleat_policy_role(ref);
+  U32 role = uishell_cleat_policy_role(uishell_cleat_attachment_policy(attachment), ref);
   cleat_view_desc desc =
   {
     .cols = Max(ref->cols, 1),
@@ -408,7 +523,7 @@ uishell_cleat_view_open(UIShell_CleatViewRef *ref)
   };
   ref->view = cleat_session_open_view(attachment->session, &desc);
   ref->requested_role = role;
-  ref->role_requested_us = now_time_us();
+  ref->role_requested_us = uishell_cleat_clock();
 }
 
 internal void
@@ -568,12 +683,14 @@ internal void
 uishell_cleat_view_take_control(UIShell_CleatViewRef *ref)
 {
   if(ref == 0) { return; }
+  // It was clicked in: there is nothing to settle.
+  ref->settled = 1;
   uishell_cleat_view_touch(ref);
   if(ref->view != 0)
   {
     cleat_view_take_control(ref->view);
     ref->requested_role = CLEAT_ROLE_CONTROLLER;
-    ref->role_requested_us = now_time_us();
+    ref->role_requested_us = uishell_cleat_clock();
   }
 }
 
@@ -597,7 +714,7 @@ uishell_cleat_view_update_geometry(UIShell_CleatViewRef *ref, cleat_terminal_geo
 internal B32
 uishell_cleat_view_policy_controller(UIShell_CleatViewRef *ref)
 {
-  return ref != 0 && ref->requested_role == CLEAT_ROLE_CONTROLLER;
+  return ref != 0 && uishell_cleat_role_drives(ref->requested_role);
 }
 
 internal void
@@ -648,8 +765,9 @@ uishell_cleat_connection_watch(UIShell_CleatConnection *connection)
   else { connection->given_up = 1; }
 }
 
-// End of frame: attachments no View holds close, failed command transports
-// reopen or give up, and connections past their linger close.
+// End of frame: attachments no View holds close, Views on screen or gone from
+// it change who drives and sizes, failed command transports reopen or give up,
+// and connections past their linger close.
 internal void
 uishell_cleat_attachments_end_frame(void)
 {
@@ -662,6 +780,7 @@ uishell_cleat_attachments_end_frame(void)
     uishell_cleat_connection_release(attachment->connection);
     arena_release(attachment->arena);
   }
+  uishell_cleat_screen_end_frame();
   U64 now = now_time_us();
   for(UIShell_CleatConnection **link = &uishell_cleat_connections; *link != 0;)
   {

@@ -202,7 +202,7 @@ internal B32
 uishell_terminal_role_pending(UIShell_TerminalViewState *tv)
 {
   return tv->shared != 0 && uishell_cleat_view_policy_controller(tv->shared) &&
-    now_time_us() < tv->shared->role_requested_us + UISHELL_TERMINAL_ROLE_GRANT_US;
+    uishell_cleat_clock() < tv->shared->role_requested_us + UISHELL_TERMINAL_ROLE_GRANT_US;
 }
 
 // Focus moved into the View, or the user typed or clicked in it.
@@ -2539,6 +2539,19 @@ uishell_runtime_setting(Arena *arena, CFG_Node *cfg, String8 name)
   return result;
 }
 
+// Whether someone may see a View built now at `dim`: not one of a workspace
+// that isn't its window's, built for a small picture of it, nor any while the
+// overview shows all of them so. A switch's flight is to a workspace already
+// its window's.
+internal B32
+uishell_terminal_on_screen(RD_WindowState *ws, Vec2F32 dim)
+{
+  WM_WindowFacts *facts = wm_window_facts(ws->os);
+  RD_WorkspaceSurfaceEntry *surface = ws->active_workspace_surface_entry;
+  B32 picture = surface != 0 && !surface->composite && !(surface->full_res && !ws->workspace_zoom_open);
+  return facts->visible && !facts->minimized && !picture && dim.x > 0 && dim.y > 0;
+}
+
 WH_VIEW_UI_FUNCTION_DEF(terminal)
 {
   Rng2F32 rect = ctx->rect;
@@ -2731,6 +2744,8 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     }
     if(metrics != 0) { metrics->provider_start_us += now_time_us()-provider_start_us; }
   }
+  if(tv->shared != 0 && uishell_terminal_on_screen(rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window)), view_dim))
+  { uishell_cleat_view_drawn(tv->shared); }
   // A shared View is ready while it has its Cleat view: not while its
   // connection hasn't started or its attach failed.
   cleat_view *shared_view = uishell_terminal_cleat_view(tv);
