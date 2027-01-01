@@ -37,6 +37,16 @@ pub struct List {
     pub sort: Vec<(String, bool)>,
     /// What it says when its first tab has no rows.
     pub empty: String,
+    /// It is cards, not rows.
+    pub cards: bool,
+    /// It is part of a page, of this many rows at most; 0 for one that
+    /// scrolls through them all.
+    pub limit: usize,
+    /// What it is called there.
+    pub title: String,
+    /// The workspace template that shows all of it, and one row chosen; the
+    /// table itself and what the row is about, without one.
+    pub opens: String,
 }
 
 impl List {

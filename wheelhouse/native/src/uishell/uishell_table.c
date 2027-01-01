@@ -154,7 +154,18 @@ struct UIShell_TableState
   // before the Grid takes the pointer, so a press on one is the caret's.
   UIShell_TableCaret carets[64];
   U32 carets_count;
+  // As part of a page (uishell_table_page.c): the row whose acts are open
+  // under it, whether they get the keys once built, and the one the last
+  // refusal is about; hashes of their addresses.
+  UIShell_PageFocus page_focus;
+  UIShell_ActsState page_acts;
+  U64 page_asking;
+  U64 page_said;
+  B32 page_enter;
 };
+
+internal void uishell_table_page(WH_ViewContext *ctx, UIShell_TableState *state, F32 line);
+internal void uishell_table_page_waiting(WH_ViewContext *ctx, UIShell_TableState *state, String8 link);
 
 // A column's starting fit stays within these, in digits, as a cells table's
 // starting widths do (wheelhouse-tables' CELLS_MIN_DIGITS and
@@ -1514,6 +1525,19 @@ WH_VIEW_UI_FUNCTION_DEF(table)
     }
   }
 
+  if(!state->table && !state->abi_mismatch && uishell_table_waits(name))
+  {
+    uishell_table_page_waiting(ctx, state, name);
+    scratch_end(scratch);
+    return;
+  }
+  if(state->table && wheelhouse_table_is_page(state->table))
+  {
+    uishell_table_page(ctx, state, line);
+    scratch_end(scratch);
+    return;
+  }
+
   Vec2F32 dim = dim_2f32(rect);
   UI_Box *root;
   UI_FixedWidth(dim.x) UI_FixedHeight(dim.y) UI_ChildLayoutAxis(Axis2_Y)
@@ -1528,12 +1552,6 @@ WH_VIEW_UI_FUNCTION_DEF(table)
       if(state->abi_mismatch)
       {
         ui_labelf("binnacle ABI %u is required; this library has ABI %u", BINNACLE_ABI_VERSION, binnacle_abi_version());
-      }
-      else if(uishell_table_waits(name))
-      {
-        ui_labelf("Connecting…");
-        scratch_end(scratch);
-        return;
       }
       else if(name.size != 0)
       {

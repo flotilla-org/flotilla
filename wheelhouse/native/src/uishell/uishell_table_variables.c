@@ -22,6 +22,14 @@ uishell_table_prepare(RD_ViewAddress view, WheelhouseTable *table)
   }
 }
 
+// The provider of `view`'s subjects: the subscription it reads.
+internal String8
+uishell_table_source(RD_ViewAddress view)
+{
+  String8 provider = rd_view_setting_from_view(view, str8_lit("provider"));
+  return provider.size || !uishell_subscriptions.first ? provider : uishell_subscriptions.first->id;
+}
+
 // After each of a table's frames: the row selected, when that changed.
 internal void
 uishell_table_report(RD_ViewAddress view, WheelhouseTable *table)
@@ -44,8 +52,7 @@ uishell_table_report(RD_ViewAddress view, WheelhouseTable *table)
   WheelhouseSelection selection = {row.item, row.title, 0, row.about_count, row.text};
   if(row.about_count)
   {
-    String8 provider = rd_view_setting_from_view(view, str8_lit("provider"));
-    if(!provider.size && uishell_subscriptions.first) { provider = uishell_subscriptions.first->id; }
+    String8 provider = uishell_table_source(view);
     if(!provider.size) { selection.about_count = 0; }
     WheelhouseEntity *about = push_array(scratch.arena, WheelhouseEntity, row.about_count);
     for(U64 i = 0; i < row.about_count; i += 1) { about[i] = (WheelhouseEntity){uishell_sidebar_text(provider), row.about[i].kind, row.about[i].address}; }

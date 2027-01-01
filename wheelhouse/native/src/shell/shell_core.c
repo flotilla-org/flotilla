@@ -5598,6 +5598,89 @@ rd_panel_tree_hold_room(RD_PanelTree tree, WheelhouseHeldRoom *held, U64 count)
   }
 }
 
+// Says how tall what `view` shows is. In a workspace, stacked with others, its
+// panel is that tall where there is room (rd_panel_tree_fit).
+internal void
+rd_view_fit_height(RD_ViewAddress view, F32 height)
+{
+  RD_ViewState *vs = rd_view_state_from_view(view);
+  if(vs->fit_height != height) { vs->fit_height = height; rd_request_frame(); }
+}
+
+// The height `panel` fits at, 0 where what it shows doesn't say.
+internal F32
+rd_panel_node_fit_height(RD_PanelNode *panel, F32 inset)
+{
+  if(panel->first == &rd_nil_panel_node)
+  {
+    F32 height = panel->tabs.count == 1 ? rd_view_state_from_view(panel->selected_tab)->fit_height : 0;
+    return height > 0 ? height + 2*inset : 0;
+  }
+  F32 height = 0;
+  for(RD_PanelNode *c = panel->first; c != &rd_nil_panel_node; c = c->next)
+  {
+    if(c->pct_of_parent <= 0) { continue; }
+    F32 one = rd_panel_node_fit_height(c, inset);
+    if(one <= 0) { return 0; }
+    height = panel->split_axis == Axis2_Y ? height + one : Max(height, one);
+  }
+  return height;
+}
+
+// Gives each panel of a column that fits what it shows that height. The rest
+// share what is left, and keep at least the share of the column they were
+// given; those that fit then give up the room of the tallest first.
+internal void
+rd_panel_tree_fit(Arena *arena, RD_PanelTree tree, Rng2F32 area, F32 inset)
+{
+  for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
+  {
+    if(p->first == &rd_nil_panel_node)
+    {
+      if(p->tabs.count) { rd_view_state_from_view(p->selected_tab)->stacked = p->fitted; }
+      continue;
+    }
+    F32 height = dim_2f32(rd_target_rect_from_panel_node(area, tree.root, p)).y;
+    if(p->split_axis != Axis2_Y || height <= 0)
+    {
+      for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next) { c->fitted = p->fitted; }
+      continue;
+    }
+    F32 *wants = push_array(arena, F32, p->child_count);
+    F32 kept = 0, most = 0, room = height;
+    U64 i = 0, left = 0;
+    for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next, i += 1)
+    {
+      wants[i] = c->pct_of_parent > 0 ? rd_panel_node_fit_height(c, inset) : 0;
+      if(wants[i] > 0) { left += 1; }
+      else { kept += c->pct_of_parent; }
+    }
+    if(!left) { continue; }
+    room -= kept*height;
+    // What each may take at most: the same for all that want more.
+    for(B32 settled = 0; !settled;)
+    {
+      settled = 1;
+      most = left ? room/left : 0;
+      for(i = 0; i < p->child_count; i += 1)
+      {
+        if(wants[i] <= 0 || wants[i] > most) { continue; }
+        room -= wants[i];
+        wants[i] = -wants[i];
+        left -= 1;
+        settled = 0;
+      }
+    }
+    F32 rest = kept > 0 ? (kept*height + (left ? 0 : Max(room, 0)))/(kept*height) : 1;
+    i = 0;
+    for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next, i += 1)
+    {
+      c->fitted = wants[i] != 0;
+      c->pct_of_parent = c->fitted ? (wants[i] < 0 ? -wants[i] : most)/height : c->pct_of_parent*rest;
+    }
+  }
+}
+
 // Shows the drag in flight on `mount`'s arrangement, if there is one: its
 // arrangement and panel tree become copies of the drag's. Everything that
 // lays panels out calls this before reading weights. Commands copy the live
@@ -6061,6 +6144,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_row_menu.c"
 #include "uishell/uishell_table_variables.c"
 #include "uishell/uishell_template.c"
+#include "uishell/uishell_table_page.c"
 #include "uishell/uishell_section_table.c"
 #include "uishell/uishell_arrange.c"
 #include "uishell/uishell_touch.c"
@@ -6257,6 +6341,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 {
   rd_boundary_resize_show(scratch.arena, mount);
   uishell_follow_make_room(scratch.arena, mount, content_rect);
+  F32 fit_inset = rd_panel_area_inset_px(mount->owner, mount->panel_tree.root->first == &rd_nil_panel_node, ui_top_font_size());
+  if(mount->owner.kind == RD_PanelOwnerKind_Workspace) { rd_panel_tree_fit(scratch.arena, mount->panel_tree, content_rect, fit_inset); }
   RD_PanelTree panel_tree = mount->panel_tree;
   U64 panel_count = rd_panel_leaf_count(&panel_tree);
   // Lazy measurement handles drags started by a View during this build and
@@ -6273,6 +6359,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
   {
     laid_out_tree = rd_panel_tree_from_arrangement(scratch.arena, mount->owner, rd_state->boundary_resize.base);
     rd_panel_tree_hold_room(laid_out_tree, mount->held, mount->held_count);
+    rd_panel_tree_fit(scratch.arena, laid_out_tree, laid_out_area, fit_inset);
   }
   // One panel filling the workspace is shown as if it were the only one.
   if(!is_preview && ws->arrange_state.filled && mount->owner.kind == RD_PanelOwnerKind_Workspace)
@@ -6437,6 +6524,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         {
           max_child = rd_panel_node_boundary_partner(panel, min_child);
           if(max_child == &rd_nil_panel_node) { continue; }
+          // One beside a panel as tall as what it shows has nothing to size.
+          if(split_axis == Axis2_Y && (min_child->fitted || max_child->fitted)) { continue; }
         }
         Rng2F32 boundary_rect = rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child);
         
@@ -7055,7 +7144,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //////////////////////////
           //- rjf: panel not selected? -> darken
           //
-          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab))
+          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab) &&
+             // Nor the parts of a page: they are read together.
+             !(panel->tabs.count && rd_view_state_from_view(panel->selected_tab)->fit_height > 0))
           {
             // uishell: dim non-Active panels: a scrim in front (built before
             // panel_box, and siblings paint in reverse), non-clickable. Each part

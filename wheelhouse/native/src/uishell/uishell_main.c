@@ -195,6 +195,30 @@ global UIShell_Turn uishell_turn_state;
 global B32 uishell_turn_running;  // on the stack, not waiting for events
 global B32 uishell_live_frame_due; // asked for while one ran
 
+// With nothing to restore it opens to Home, in place of the workspace a new
+// window begins with. Otherwise Wheelhouse.app with no fleet says how to connect
+// one, as Home does itself.
+internal void
+uishell_open_afresh(void)
+{
+  local_persist B32 opened = 0;
+  if(opened || !uishell_sidebar_live || rd_state->frame_diagnostic || !rd_state->user_path.size) { return; }
+  CFG_Node *window = cfg_node_from_id(uishell_opened_afresh);
+  RD_WindowState *ws = window != &cfg_nil_node ? rd_window_state_from_cfg__existing(window) : &rd_nil_window_state;
+  if(uishell_opened_afresh && ws == &rd_nil_window_state) { return; }
+  opened = 1;
+  if(!uishell_opened_afresh)
+  {
+    if(uishell_suite.handle && uishell_subscriptions.first == 0) { uishell_cmd("connect"); }
+    return;
+  }
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_WorkspaceId first = uishell_workspace_id_from_cfg(uishell_workspace_mount_from_window(scratch.arena, window).owner_cfg);
+  uishell_template_open(window, str8_lit("home"), str8_zero(), str8_zero(), str8_zero());
+  if(ws->root_controlled_split_selected_workspace_id != uishell_workspace_cfg_id_from_id(first)) { uishell_workspace_close(window, first, 0); }
+  scratch_end(scratch);
+}
+
 // The one way into a frame: begins one, takes its events, and builds it when
 // it is due. Answers when to call next; it never waits itself.
 internal WM_Wait
@@ -228,6 +252,7 @@ uishell_turn(UIShell_Turn *turn, WM_EventList *events)
     {
       uishell_sidebar_poll_live();
       uishell_picker_tick();
+      uishell_open_afresh();
       uishell_jackstay_tick(1,0);
       uishell_overview_benchmark_begin();
       uishell_terminal_retire_gestures(0);
@@ -498,7 +523,6 @@ entry_point(CmdLine *cmd_line)
       if(cmd_line_has_flag(cmd_line, str8_lit("flotilla_subscription")))
       { uishell_subscription_ensure(str8_lit("flotilla"), cmd_line_string(cmd_line, str8_lit("flotilla_subscription"))); }
       if(uishell_sidebar_live) { uishell_subscriptions_go_live(); }
-      if(uishell_suite.handle && uishell_subscriptions.first == 0) { uishell_cmd("connect"); }
 #if OS_MAC || OS_LINUX
       if(cmd_line_has_flag(cmd_line, str8_lit("managed_content_diagnostics")))
       { rd_state->frame_diagnostic = uishell_managed_content_diagnostics; }

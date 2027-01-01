@@ -568,7 +568,7 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
 // The picker's page. Returns what a local tile asked to make, and in
 // `start_out` whether its message was started.
 internal UIShell_PickerMake
-uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, WheelhouseWorkspaceId workspace, Vec2F32 dim, void (*wake)(void), B32 *start_out)
+uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, WheelhouseWorkspaceId workspace, Vec2F32 dim, void (*wake)(void), B32 *start_out, F32 *height_out)
 {
   Temp scratch = scratch_begin(0, 0);
   UIShell_PickerMake make = UIShell_PickerMake_Nothing;
@@ -593,7 +593,7 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
     uishell_picker_menu(p, &shown);
     UI_Parent(p->root) UI_Rect(r2f32p(p->x0, p->y, p->x1, p->y + l->line*1.6f)) UI_FontSize(l->size*1.5f) UI_TextPadding(0)
     {
-      ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###picker_title"), uishell_sidebar_string(shown.heading));
+      ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###picker_title"), v->beside ? str8_lit("Start something") : uishell_sidebar_string(shown.heading));
     }
     p->y += l->line*1.6f + l->space_l;
 
@@ -653,7 +653,8 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
     else if(wheelhouse_picker_start_refusal(core, workspace, &refused))
     { uishell_picker_said(p, push_str8f(scratch.arena, "flotilla refused the start: %S", uishell_sidebar_string(refused)), l->refusal, str8_zero(), str8_lit("picker_refused")); }
   }
-  uishell_page_end(l, p->root, &v->focus, p->y + l->space_l);
+  *height_out = p->y + l->space_l;
+  uishell_page_end(l, p->root, &v->focus, *height_out);
   scratch_end(scratch);
   return make;
 }
@@ -702,7 +703,10 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
     uishell_text_field_set(&v->message, str8_zero());
   }
   B32 start = 0;
-  UIShell_PickerMake make = uishell_picker_page(v, state->core, workspace, dim_2f32(ctx->rect), wm_send_wakeup_event, &start);
+  F32 height = 0;
+  v->beside = !uishell_picker_alone(uishell_workspace_node_from_id(window, id));
+  UIShell_PickerMake make = uishell_picker_page(v, state->core, workspace, dim_2f32(ctx->rect), wm_send_wakeup_event, &start, &height);
+  rd_view_fit_height(ctx->settings.view, height);
   String8 message = uishell_text_field_text(&v->message);
   if(picker && !picker->make)
   {
@@ -715,7 +719,7 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
     char *error = 0;
     U64 receipt = 0;
     v->refusal_size = 0;
-    if(wheelhouse_picker_start(state->core, workspace, uishell_sidebar_text(message), !uishell_picker_alone(uishell_workspace_node_from_id(window, id)), wm_send_wakeup_event, &receipt, &error) == WHEELHOUSE_INTENT_ACCEPTED)
+    if(wheelhouse_picker_start(state->core, workspace, uishell_sidebar_text(message), v->beside, wm_send_wakeup_event, &receipt, &error) == WHEELHOUSE_INTENT_ACCEPTED)
     {
       uishell_sidebar_refresh(state);
     }

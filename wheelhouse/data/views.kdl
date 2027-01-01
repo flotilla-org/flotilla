@@ -8,6 +8,9 @@ view "table" {
   narrowed-by "item"
 }
 
+// Where something is started.
+view "picker"
+
 // The cell pressed.
 view "scroll_region_fixture" {
   sets "cell" type="item"

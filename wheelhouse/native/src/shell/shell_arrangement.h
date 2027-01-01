@@ -230,6 +230,8 @@ struct RD_PanelNode
   // rjf: split data
   Axis2 split_axis;
   F32 pct_of_parent;
+  // As tall as what it shows (rd_panel_tree_fit), so not sized by hand.
+  B32 fitted;
 
   // The edge its tab strip sits on, and a side strip's width in ems (0:
   // the style's default), from its Presentation State.

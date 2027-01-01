@@ -3964,6 +3964,53 @@ typedef struct {
   WheelhouseText fingerprint;
 } WheelhouseSuiteView;
 
+// An act a row offers: runs says wheelhouse_table_page_press runs it, else it
+// asks for something first, as wheelhouse_table_acts has it once the row is
+// selected.
+typedef struct {
+  WheelhouseText label;
+  uint32_t runs;
+} WheelhouseTablePageButton;
+
+// A row as a page shows it; a text it has nothing for is empty.
+typedef struct {
+  // Its subject.
+  WheelhouseText kind;
+  WheelhouseText address;
+  WheelhouseText title;
+  // Where it is, and its badges.
+  WheelhouseText detail;
+  WheelhouseText time;
+  WheelhouseText state;
+  // What it is at the front for.
+  const WheelhouseText *flags;
+  size_t flags_len;
+  // The change requests of its subject.
+  const WheelhouseText *related;
+  size_t related_len;
+  // What it offers, the likeliest last.
+  const WheelhouseTablePageButton *buttons;
+  size_t buttons_len;
+  // WHEELHOUSE_ACTING_*: the last one run on it, and why it failed.
+  uint32_t acting;
+  WheelhouseText reason;
+} WheelhouseTablePageRow;
+
+// A table that is part of a page.
+typedef struct {
+  // It shows cards, not rows.
+  uint32_t cards;
+  // What it is called; empty for nothing.
+  WheelhouseText title;
+  // The workspace template that shows all of it, and one row chosen; empty
+  // for the table itself and what the row is about.
+  WheelhouseText opens;
+  const WheelhouseTablePageRow *rows;
+  size_t rows_len;
+  // How many rows the table has.
+  uint64_t total;
+} WheelhouseTablePage;
+
 // A subject a row names: its kind and its address.
 typedef struct {
   WheelhouseText kind;
@@ -7111,6 +7158,25 @@ char *wheelhouse_suite_link_tools(const WheelhouseSuite *suite, uint32_t *linked
 // # Safety
 // `suite` is NULL or a live handle, never used again.
 void wheelhouse_suite_stop(WheelhouseSuite *suite);
+
+// Whether the table's link makes it part of a page.
+uint32_t wheelhouse_table_is_page(const WheelhouseTable *table);
+
+// What a page shows of a table that is part of one, in out, and returns
+// whether it is. Borrowed until the next wheelhouse_table_page on table.
+// provider (if not NULL) says what its subjects' change requests are. Read
+// each frame it is shown, after wheelhouse_table_frame: an idle one allocates
+// nothing.
+uint32_t wheelhouse_table_page(WheelhouseTable *table,
+                               const WheelhouseTablesProvider *provider,
+                               WheelhouseTablePage *out);
+
+// Runs button button of the row whose subject has address item, where it runs
+// as it is pressed; 0, and why in error_out, when it can't.
+uint32_t wheelhouse_table_page_press(WheelhouseTable *table,
+                                     WheelhouseText item,
+                                     size_t button,
+                                     char **error_out);
 
 // How many canned tables there are.
 size_t wheelhouse_table_count(void);
