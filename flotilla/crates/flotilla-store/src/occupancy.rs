@@ -3,7 +3,12 @@
 //! free slots share it.
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_resources::{convoy_reads, convoy_records::PlacementListing, lifecycle_reads::LifecycleReads, vessel_reads, HostOccupancy};
+use flotilla_resources::{
+    convoy_reads,
+    convoy_records::PlacementListing,
+    lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
+    vessel_reads, HostOccupancy,
+};
 
 /// What each of `hosts` holds against its cap, read from every live convoy
 /// and vessel this home sees, and each convoy a vessel names, read once for
@@ -34,4 +39,17 @@ pub fn host_occupancies(reads: &dyn LifecycleReads, hosts: &BTreeSet<String>) ->
 
 pub fn host_occupancy(reads: &dyn LifecycleReads, host: &str) -> Result<HostOccupancy, String> {
     Ok(host_occupancies(reads, &BTreeSet::from([host.to_string()]))?.remove(host).unwrap_or_default())
+}
+
+/// Whether a live convoy has a vessel on `host`, or places one there. An ended convoy's vessel, which
+/// [`host_occupancy`] counts until its teardown is done, is not one.
+pub fn holds_live_work(reads: &dyn LifecycleReads, host: &str) -> Result<bool, String> {
+    let live = convoy_reads::placements(reads, None)?;
+    let vessels = vessel_reads::holding_launches(reads, &live)?;
+    if HostOccupancy::count(host, &live.placements, &live.unreadable, &vessels).live() > 0 {
+        return Ok(true);
+    }
+    // Neither a convoy that does not read nor a vessel that does not says that nothing of it is there.
+    let codes = record_codes(reads, &[RecordSet::Vessels]);
+    Ok(!live.unreadable.is_empty() && reads.unreadable(&codes)?.iter().any(|vessel| vessel.may_hold("host", host)))
 }

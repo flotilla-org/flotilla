@@ -1235,14 +1235,18 @@ impl ConfigStore {
         }
     }
 
-    /// Load remote hosts config from `~/.config/flotilla/hosts.toml`.
+    /// Load remote hosts config from `~/.config/flotilla/hosts.toml`; a missing file names none.
     pub fn load_hosts(&self) -> Result<HostsConfig, String> {
+        Ok(self.load_hosts_file()?.unwrap_or_default())
+    }
+
+    /// What `hosts.toml` says; none where there is no such file, which says nothing of any host.
+    pub fn load_hosts_file(&self) -> Result<Option<HostsConfig>, String> {
         let path = self.base_path().join("hosts.toml");
-        if path.as_path().exists() {
-            let content = std::fs::read_to_string(path.as_path()).map_err(|err| format!("failed to read {path}: {err}"))?;
-            toml::from_str(&content).map_err(|err| format!("failed to parse {path}: {err}"))
-        } else {
-            Ok(HostsConfig::default())
+        match std::fs::read_to_string(path.as_path()) {
+            Ok(content) => toml::from_str(&content).map(Some).map_err(|err| format!("failed to parse {path}: {err}")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("failed to read {path}: {err}")),
         }
     }
 
