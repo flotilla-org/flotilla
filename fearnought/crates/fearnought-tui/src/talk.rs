@@ -866,7 +866,15 @@ impl Talk {
             return;
         };
         sent.withdrawing = true;
-        let id = sent.id.clone();
+        // One the thread has yet to accept is asked for once it has: asked
+        // for first, it would look like one that has started.
+        if sent.accepted {
+            let id = sent.id.clone();
+            self.withdraw(id);
+        }
+    }
+
+    fn withdraw(&self, id: String) {
         let post = self.endpoint.withdraw(&self.thread, &id);
         self.settling.run(&self.thread, move || What::Withdrawn(id, flag(post, "withdrawn")));
     }
@@ -926,7 +934,11 @@ impl Talk {
     pub fn settled(&mut self, what: What) {
         match what {
             What::Prompt(id, Ok(())) => {
-                self.sent.iter_mut().filter(|sent| sent.id == id).for_each(|sent| sent.accepted = true);
+                let Some(sent) = self.sent.iter_mut().find(|sent| sent.id == id) else { return };
+                sent.accepted = true;
+                if sent.withdrawing {
+                    self.withdraw(id);
+                }
             }
             What::Prompt(id, Err(why)) => {
                 if self.sent.iter().any(|sent| sent.id == id) {

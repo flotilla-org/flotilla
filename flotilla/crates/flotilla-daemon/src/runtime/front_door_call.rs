@@ -194,6 +194,9 @@ async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mu
     let request = hyper::Request::post("/v1/commands")
         .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
         .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type());
+    // What a query answers follows the head through Tender, and is the runtime's own work too. A
+    // command may wait on a timer at its home, which a runtime held busy would never reach.
+    let _answer = call.command.action.is_query().then(rigging_process::busy::busy);
     // Dropping the call closes the connection, which cancels the command.
     let (response, _connection) = send(door, request, Encoding::Cbor.encode(call)?, fleet).await?;
     let status = response.status();
@@ -314,7 +317,7 @@ fn door_of(named: &str, home: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use flotilla_protocol::{Command, CommandAction};
+    use flotilla_protocol::{Command, CommandAction, CommandValue};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::UnixListener,
@@ -352,6 +355,43 @@ mod tests {
         assert_eq!(named, Ran::BadRequest { unreadable: true, message });
         assert!(reads_badly(VersionRange::new(23, 25)) && !reads_badly(Interface::Hosts.range()));
         assert_eq!(older_build("kiwi"), "kiwi runs an older build of flotilla that does not take this command: update flotilla on kiwi");
+    }
+
+    // Behaviour (#6129): a query's answer is waited for to its end with the paused clock still, so a
+    // deadline around the call does not lapse while the answer is on its way, however long after
+    // its head. The home sends each event only once the one before it was read.
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_does_not_lapse_while_a_querys_answer_is_on_its_way() {
+        use std::{
+            io::{Read, Write},
+            time::Duration,
+        };
+        const EVENTS: usize = 50;
+        let directory = tempfile::Builder::new().prefix("fd-").tempdir_in("/tmp").expect("a socket directory");
+        let door = directory.path().join("door.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&door).expect("a door");
+        let (read, was_read) = std::sync::mpsc::channel();
+        let home = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the call");
+            assert!(stream.read(&mut [0; 4096]).expect("its request") > 0);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n").expect("the head");
+            let repo_identity = flotilla_protocol::RepoIdentity { authority: "local".into(), path: "/repo".into() };
+            let started = CallEvent::Started { repo_identity, repo: None, description: "asked".into() };
+            for _ in 0..EVENTS {
+                stream.write_all(&Encoding::Cbor.encode_item(&started).expect("an event")).expect("the event");
+                was_read.recv().expect("the event is read");
+            }
+            let finished = CallEvent::finished(CommandValue::Ok);
+            stream.write_all(&Encoding::Cbor.encode_item(&finished).expect("the outcome")).expect("the outcome");
+            stream
+        });
+        let action = CommandAction::QueryCrewStalls { full: true };
+        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
+        let mut progress = |_| read.send(()).expect("the home waits");
+        let called = tokio::time::timeout(Duration::from_secs(3), run(&door, &call, None, &mut progress)).await;
+        let Ok(Ok(Ran::Called(Called::Answered(value, _)))) = called else { panic!("no answer in time") };
+        assert_eq!(*value, CommandValue::Ok);
+        drop(home.join().expect("the home answered"));
     }
 
     // Behaviour (#5921): a call is said to be unsent only where no connection was opened. One whose

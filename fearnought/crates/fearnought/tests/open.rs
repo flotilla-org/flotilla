@@ -11,6 +11,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Cell;
 use ratatui::Terminal;
 use rigging_alloc::{counted, CountingAllocator};
+use serde_json::json;
 use unicode_width::UnicodeWidthStr;
 
 #[global_allocator]
@@ -226,6 +227,24 @@ fn a_prompt_steers_or_queues_and_a_queued_one_comes_back() {
     viewer.shows("working");
     viewer.sends("now");
     viewer.shows("echo: now");
+}
+
+#[test]
+fn a_prompt_taken_back_before_the_thread_has_it_comes_back() {
+    let served = served("--thread t1");
+    let mut viewer = Viewer::open(&served, 60, 24);
+    viewer.shows("idle");
+    viewer.sends("hang");
+    viewer.shows("working");
+    // The feeder takes this one only once it is asked for something else.
+    viewer.types("late");
+    viewer.press(KeyCode::Enter, KeyModifiers::ALT);
+    served.until("/threads/t1/given", "the queued prompt", |given| given.to_string().contains("late"));
+    viewer.control('r');
+    assert_eq!(served.post("/threads/t1/tasks/k1/stop", json!({})).0, 200);
+    viewer.until("the prompt back", |shown| !shown.contains("queued"));
+    assert_eq!(viewer.composer(), "> late");
+    assert_eq!(served.get("/threads/t1/given").1["messages"], json!([]));
 }
 
 #[test]

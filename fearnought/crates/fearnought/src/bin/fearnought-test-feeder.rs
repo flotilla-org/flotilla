@@ -463,7 +463,10 @@ fn main() {
         let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
         match serde_json::from_value::<Control>(value.clone()) {
             Ok(control) => {
-                feeder.answer_late();
+                // A withdraw finds it not yet there.
+                if !matches!(control.kind, ControlKind::Withdraw { .. }) {
+                    feeder.answer_late();
+                }
                 if !feeder.is_late(&control) {
                     write(&feeder.answer(control));
                 }
