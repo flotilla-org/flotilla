@@ -2976,6 +2976,9 @@ fn service_older(
         broadcast_directory_remove(&id, packet_clients)?;
     }
     for entry in changes.upserted {
+        for client in packet_clients.iter_mut() {
+            older_processes::close_relays_past_limit(client, &entry.session_id, &entry.tags)?;
+        }
         broadcast_directory_upsert(entry, packet_clients)?;
     }
     http_requests.extend(changes.requests);
@@ -4937,8 +4940,7 @@ fn handle_http_request(
             let body: http_uds::TagRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP tag request: {err}"))?;
             let tags = hosted.actor.update_tags(body.add, body.remove)?;
-            hosted.metadata.tags.clone_from(&tags);
-            broadcast_directory_upsert(directory_entry_for_session(state.layout, hosted, state.packet_clients)?, state.packet_clients)?;
+            retag_session(state.layout, state.sessions, state.packet_clients, &id, &tags)?;
             http_uds::write_json(stream, StatusCode::OK, &http_uds::TagResponse { tags })
                 .map_err(|err| format!("write HTTP tag response: {err}"))
         }
@@ -4955,8 +4957,7 @@ fn handle_http_request(
                         .map_err(|err| format!("write HTTP recognizer error: {err}"))
                 }
             };
-            hosted.metadata.tags.clone_from(&tags);
-            broadcast_directory_upsert(directory_entry_for_session(state.layout, hosted, state.packet_clients)?, state.packet_clients)?;
+            retag_session(state.layout, state.sessions, state.packet_clients, &id, &tags)?;
             http_uds::write_json(stream, StatusCode::OK, &http_uds::TagResponse { tags })
                 .map_err(|err| format!("write HTTP recognizer response: {err}"))
         }
@@ -5938,7 +5939,7 @@ fn service_packet_clients(
     now: Instant,
 ) -> Result<bool, String> {
     use older_processes::Place;
-    let mut did_work = close_channels_past_limits(layout, sessions, packet_clients, older)?;
+    let mut did_work = false;
     for client in packet_clients.iter_mut() {
         did_work |= older_processes::service_relays(older, client, |id| sessions.contains_key(id))?;
     }
@@ -6079,36 +6080,30 @@ fn past_limit(channel: u32, session_id: &str) -> ControlError {
     ControlError::refused(channel, Refusal::NotAllowed, format!("session {session_id} is outside this connection's limit"))
 }
 
-/// A session can leave a client's limit while the client has it open: its tags
-/// change.
-fn close_channels_past_limits(
+/// Give a session its new tags, and close it to the clients whose limit they
+/// take it out of.
+fn retag_session(
     layout: &RuntimeLayout,
     sessions: &mut HashMap<String, HostedSession>,
     packet_clients: &mut Vec<PacketClient>,
-    older: &older_processes::OlderProcesses,
-) -> Result<bool, String> {
-    let mut did_work = false;
+    session_id: &str,
+    tags: &[String],
+) -> Result<(), String> {
+    sessions.get_mut(session_id).ok_or("no such session")?.metadata.tags = tags.to_vec();
     for index in 0..packet_clients.len() {
-        let client = &mut packet_clients[index];
-        if client.limit.is_none() {
+        let client = &packet_clients[index];
+        if client.allows(session_id, tags) {
             continue;
         }
-        let here = |(channel, open): (&u32, &PacketSessionChannel)| {
-            let hosted = sessions.get(&open.session_id)?;
-            (!client.allows(&open.session_id, &hosted.metadata.tags)).then(|| (*channel, open.session_id.clone()))
-        };
-        let past: Vec<_> = client.channels.iter().filter_map(here).collect();
-        did_work |= older_processes::close_relays_past_limit(older, client)?;
-        for (channel, session_id) in past {
-            did_work = true;
-            packet_clients[index].send(DaemonMessage::ChannelError(past_limit(channel, &session_id)))?;
+        let open: Vec<u32> =
+            client.channels.iter().filter(|(_, open)| open.session_id == session_id).map(|(channel, _)| *channel).collect();
+        for channel in open {
+            packet_clients[index].send(DaemonMessage::ChannelError(past_limit(channel, session_id)))?;
             let close = ClientMessage::CloseChannel(CloseChannel { channel, reason: None });
-            for entry in handle_client_message(layout, sessions, packet_clients, index, close)? {
-                broadcast_directory_upsert(entry, packet_clients)?;
-            }
+            handle_client_message(layout, sessions, packet_clients, index, close)?;
         }
     }
-    Ok(did_work)
+    broadcast_directory_upsert(directory_entry_for_session(layout, &sessions[session_id], packet_clients)?, packet_clients)
 }
 
 /// A client that has said nothing for a while keeps its roles, and no longer

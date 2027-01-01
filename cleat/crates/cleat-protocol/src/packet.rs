@@ -3,7 +3,7 @@ use std::io::{Error, ErrorKind, Read, Write};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    limit::{Limit, Refusal, Rights},
+    limit::{Limit, Refusal},
     protocol::AttachmentIdentity,
     provider::{TerminalInputEvent, TerminalRenderUpdate},
     screen_activity::ScreenActivity,
@@ -395,12 +395,6 @@ pub struct RoleState {
     /// The connection's limit allows no more than this.
     #[serde(skip)]
     pub limited: bool,
-}
-
-impl RoleState {
-    pub fn rights(&self) -> Rights {
-        Rights::new(self.role, self.size_vote == SizeVote::Counted)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

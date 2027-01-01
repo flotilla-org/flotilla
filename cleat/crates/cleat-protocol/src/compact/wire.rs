@@ -224,8 +224,6 @@ pub struct Hello {
     pub min_version: u16,
     /// A client that has nothing to say for this long says that it is there.
     pub alive_ms: u64,
-    /// One that says nothing for this long has no vote on size until it does.
-    pub silent_ms: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

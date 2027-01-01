@@ -67,7 +67,7 @@ impl Limit {
         match &self.sessions {
             SessionLimit::All => true,
             SessionLimit::Named(names) => names.iter().any(|name| name == session_id),
-            SessionLimit::Tagged(wanted) => !wanted.is_empty() && wanted.iter().all(|tag| tags.contains(tag)),
+            SessionLimit::Tagged(wanted) => wanted.iter().all(|tag| tags.contains(tag)),
         }
     }
 }

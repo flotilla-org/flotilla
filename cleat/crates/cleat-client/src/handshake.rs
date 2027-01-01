@@ -386,7 +386,7 @@ pub(crate) mod tests {
     /// What a daemon with the compact format sends to one that offered it.
     pub(crate) fn compact_opening(version: u16, min_version: u16) -> Vec<u8> {
         let head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: cleat-packet/2\r\nx-cleat-output-admission: 1\r\n\r\n";
-        let hello = compact::encode_hello(&compact::Hello { version, min_version, alive_ms: 5, silent_ms: 15 }).unwrap();
+        let hello = compact::encode_hello(&compact::Hello { version, min_version, alive_ms: 5 }).unwrap();
         let directory = DaemonMessage::Directory(DirectorySnapshot { daemon: None, sessions: Vec::new() });
         [&head[..], &hello, &compact::DaemonCodec::default().encode(&directory).unwrap()].concat()
     }

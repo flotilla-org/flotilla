@@ -21,10 +21,9 @@ hello = {
   type: "hello",
   version: uint,
   min_version: uint,
-  ; A client with nothing else to say for this long says "alive".
+  ; A client with nothing else to say for this long says "alive". One that
+  ; stays silent for several times as long has no vote on size until heard again.
   alive_ms: uint,
-  ; A client silent for this long has no vote on size until it is heard again.
-  silent_ms: uint,
 }
 
 directory = { type: "directory", daemon: daemon / null, sessions: [* session] }

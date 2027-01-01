@@ -417,6 +417,7 @@ impl OlderProcesses {
                     process.unfollowed = Some(reason);
                     match sessions {
                         Some(sessions) => {
+                            changes.upserted.extend(sessions.iter().filter(|entry| !is_local(&entry.session_id)).cloned());
                             process.entries = Some(sessions.into_iter().map(|entry| (entry.session_id.clone(), entry)).collect());
                         }
                         None => drop(process.entries.get_or_insert_default()),
@@ -1276,24 +1277,21 @@ fn pass_on_message(
     Ok(true)
 }
 
-/// Close the relayed channels whose session has left the client's limit.
-pub(super) fn close_relays_past_limit(older: &OlderProcesses, client: &mut PacketClient) -> Result<bool, String> {
-    let mut past = Vec::new();
-    for relay in &client.relays {
-        for (channel, relayed) in &relay.channels {
-            // A session that is on its way has no tags to go by just now.
-            if older.tags(&relayed.session_id).is_some_and(|tags| !client.allows(&relayed.session_id, tags)) {
-                past.push((*channel, relayed.session_id.clone()));
-            }
-        }
+/// Close the client's relayed channels to a session if its tags are not within
+/// the client's limit.
+pub(super) fn close_relays_past_limit(client: &mut PacketClient, session_id: &str, tags: &[String]) -> Result<(), String> {
+    if client.allows(session_id, tags) {
+        return Ok(());
     }
-    for (channel, session_id) in &past {
-        let message = ClientMessage::CloseChannel(CloseChannel { channel: *channel, reason: None });
+    let relayed = client.relays.iter().flat_map(|relay| &relay.channels);
+    let past: Vec<u32> = relayed.filter(|(_, relayed)| relayed.session_id == session_id).map(|(channel, _)| *channel).collect();
+    for channel in past {
+        let message = ClientMessage::CloseChannel(CloseChannel { channel, reason: None });
         relay(client, &Incoming::Message(Stamped { message, epoch: None }));
-        client.send(DaemonMessage::ChannelError(super::past_limit(*channel, session_id)))?;
-        client.take_channel(*channel);
+        client.send(DaemonMessage::ChannelError(super::past_limit(channel, session_id)))?;
+        client.take_channel(channel);
     }
-    Ok(!past.is_empty())
+    Ok(())
 }
 
 /// Pass on what a client said if its channel is relayed, within its limit.

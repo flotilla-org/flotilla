@@ -318,7 +318,7 @@ fn each_side_reads_the_other_and_both_keep_to_the_schema() {
 
     let (mut speaker, mut hearer) = client();
     speaker.encode(&from_client()[0]).unwrap();
-    let hello = encode_hello(&Hello { version: VERSION, min_version: MIN_VERSION, alive_ms: 1, silent_ms: 2 }).unwrap();
+    let hello = encode_hello(&Hello { version: VERSION, min_version: MIN_VERSION, alive_ms: 1 }).unwrap();
     schema.check("daemon-message", &value(&hello)).unwrap();
     let mut kinds = HashSet::from([kind(&value(&hello))]);
     for message in from_daemon() {

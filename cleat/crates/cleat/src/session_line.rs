@@ -204,12 +204,7 @@ pub(super) fn agree(request: &HttpRequest) -> Result<Agreed, Refused> {
 }
 
 pub(super) fn hello() -> Result<Vec<u8>, String> {
-    compact::encode_hello(&compact::Hello {
-        version: compact::VERSION,
-        min_version: compact::MIN_VERSION,
-        alive_ms: ALIVE_EVERY_MS,
-        silent_ms: SILENT_AFTER_MS,
-    })
+    compact::encode_hello(&compact::Hello { version: compact::VERSION, min_version: compact::MIN_VERSION, alive_ms: ALIVE_EVERY_MS })
 }
 
 #[cfg(test)]
