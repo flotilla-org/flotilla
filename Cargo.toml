@@ -23,6 +23,7 @@ members = [
     "fearnought/crates/conversation-events",
     "fearnought/crates/fearnought",
     "fearnought/crates/fearnought-client",
+    "fearnought/crates/fearnought-tui",
     "fearnought/crates/fearnought-wasm",
     "fearnought/crates/fearnought-wasm-host",
     "fearnought/crates/rich-text",
@@ -227,6 +228,7 @@ equivalent = "1"
 errno = "0.3"
 fearnought = {path = "fearnought/crates/fearnought"}
 fearnought-client = {path = "fearnought/crates/fearnought-client"}
+fearnought-tui = {path = "fearnought/crates/fearnought-tui"}
 fearnought-wasm = {path = "fearnought/crates/fearnought-wasm"}
 flate2 = "1"
 fleet-doors = {path = "rigging/crates/fleet-doors"}

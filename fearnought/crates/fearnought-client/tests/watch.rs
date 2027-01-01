@@ -4,7 +4,7 @@
 
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,6 +51,8 @@ struct Producer {
     overlap: bool,
     /// Streams start with their events, no hello.
     no_hello: bool,
+    /// It has started again, and no feeder has declared the thread yet.
+    undeclared: AtomicBool,
     /// Streams that have ended, by a cut or the client letting go.
     ended: AtomicUsize,
 }
@@ -76,6 +78,7 @@ impl Producer {
             json_only: false,
             overlap: false,
             no_hello: false,
+            undeclared: AtomicBool::new(false),
             ended: AtomicUsize::new(0),
         })
     }
@@ -98,7 +101,7 @@ struct Params {
 }
 
 async fn events(State(p): State<Arc<Producer>>, Path(thread): Path<String>, Query(q): Query<Params>, headers: HeaderMap) -> Response {
-    if thread != THREAD {
+    if thread != THREAD || p.undeclared.load(Ordering::Acquire) {
         return (StatusCode::NOT_FOUND, "no thread t2").into_response();
     }
     if let Some(before) = q.before {
@@ -308,6 +311,22 @@ fn a_thread_the_producer_does_not_have_fails_for_good() {
     let mut watcher = Watcher::open(&endpoint, "t2");
     watcher.until("failure", |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Failed(_)))));
     assert_eq!(watcher.seen, [Update::Connection(Connection::Failed("no thread t2".into()))]);
+}
+
+#[test]
+fn a_thread_that_was_read_is_waited_for_while_the_producer_lacks_it() {
+    let producer = Producer::new(3, 3);
+    let (_dir, socket) = serve(producer.clone());
+    let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
+    let mut watcher = Watcher::open(&endpoint, THREAD);
+    watcher.until("snapshot", has_seq(3));
+    producer.undeclared.store(true, Ordering::Release);
+    producer.drop_streams();
+    let refused = |u: &Update| matches!(u, Update::Connection(Connection::Retrying { why, .. }) if why.starts_with("no thread"));
+    watcher.until("a refusal", |seen| seen.iter().any(refused));
+    producer.undeclared.store(false, Ordering::Release);
+    producer.emit(4);
+    watcher.until("the event after it is declared", has_seq(4));
 }
 
 #[test]
