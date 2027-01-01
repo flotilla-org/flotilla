@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tender_types::{Fingerprint, PublicKey};
+use tender_types::Fingerprint;
 
 use crate::{
     Key, NotAFrame, decode, encode,
@@ -30,14 +30,6 @@ struct Proof {
 
 fn transcript(caller_nonce: &[u8; 32], host_nonce: &[u8; 32], host_key: &[u8; 32]) -> Vec<u8> {
     [LABEL, caller_nonce, host_nonce, host_key].concat()
-}
-
-/// A key whose holder took part in this conversation. That it is genuine says
-/// nothing of whether it is trusted, which is for the host to decide.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Proven {
-    pub key: PublicKey,
-    pub fingerprint: Fingerprint,
 }
 
 /// Why the far end's key is not proven.
@@ -77,13 +69,13 @@ pub struct Greeting {
 
 impl Greeting {
     /// The frame to send first. `nonce` is random, and never used again.
-    pub fn new(nonce: [u8; 32]) -> Result<(Vec<u8>, Self), NotAFrame> {
-        Ok((encode(&nonce)?, Self { nonce }))
+    pub fn new(nonce: [u8; 32]) -> (Vec<u8>, Self) {
+        (encode(&nonce).expect("32 numbers fit in a frame"), Self { nonce })
     }
 
-    /// Checks the host's answer, and gives the frame that proves `key` to it.
-    /// The [`crate::Request`] follows that frame.
-    pub fn prove(self, key: &Key, host: &Fingerprint, challenge: &[u8]) -> Result<Vec<u8>, NotProven> {
+    /// Checks the host's answer, and gives what the caller's own key must sign.
+    /// A key that never leaves its store signs it there, in its own time.
+    pub fn check(self, host: &Fingerprint, challenge: &[u8]) -> Result<ToSign, NotProven> {
         let challenge: Proof = decode(challenge)?;
         let answered = fingerprint(&challenge.key);
         if &answered != host {
@@ -93,8 +85,32 @@ impl Greeting {
         if !signed(&challenge.key, &transcript, &challenge.signature) {
             return Err(NotProven::NotSigned);
         }
-        let signature = key.sign(&[CALLER, &transcript].concat()).to_vec();
-        Ok(encode(&Proof { key: key.public(), nonce: self.nonce, signature })?)
+        Ok(ToSign { message: [CALLER, &transcript].concat(), nonce: self.nonce })
+    }
+
+    /// [`Greeting::check`] and [`ToSign::signed`] at once, with a key at hand.
+    pub fn prove(self, key: &Key, host: &Fingerprint, challenge: &[u8]) -> Result<Vec<u8>, NotProven> {
+        let to_sign = self.check(host, challenge)?;
+        let signature = key.sign(to_sign.message());
+        Ok(to_sign.signed(key.public(), signature)?)
+    }
+}
+
+/// The caller's half, once the host's key is proven.
+pub struct ToSign {
+    message: Vec<u8>,
+    nonce: [u8; 32],
+}
+
+impl ToSign {
+    pub fn message(&self) -> &[u8] {
+        &self.message
+    }
+
+    /// The frame that proves the Ed25519 `key` to the host, given its signature
+    /// of [`ToSign::message`]. The [`crate::Request`] follows that frame.
+    pub fn signed(self, key: [u8; 32], signature: [u8; 64]) -> Result<Vec<u8>, NotAFrame> {
+        encode(&Proof { key, nonce: self.nonce, signature: signature.to_vec() })
     }
 }
 
@@ -112,12 +128,13 @@ impl Challenge {
         Ok((encode(&proof)?, Self { transcript }))
     }
 
-    /// Who the caller is, from its proof.
-    pub fn verify(self, proof: &[u8]) -> Result<Proven, NotProven> {
+    /// Who the caller is, from its proof. That its key is genuine says nothing of
+    /// whether it is trusted, which is for the host to decide.
+    pub fn verify(self, proof: &[u8]) -> Result<Fingerprint, NotProven> {
         let proof: Proof = decode(proof)?;
         if !signed(&proof.key, &[CALLER, &self.transcript].concat(), &proof.signature) {
             return Err(NotProven::NotSigned);
         }
-        Ok(Proven { key: PublicKey::from_bytes(&proof.key), fingerprint: fingerprint(&proof.key) })
+        Ok(fingerprint(&proof.key))
     }
 }

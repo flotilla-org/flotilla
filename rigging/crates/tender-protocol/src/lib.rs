@@ -8,8 +8,6 @@
 //! this brings the stream, the key, the random numbers and the clock. Nothing
 //! here knows what carries the bytes, so encryption around a whole
 //! conversation, the request included, is a matter for the stream.
-//!
-//! How a connection is protected is said in the facts of [`protection`].
 
 mod frame;
 mod handshake;
@@ -19,10 +17,9 @@ mod message;
 use std::time::Duration;
 
 pub use frame::{Frames, NotAFrame, decode, encode};
-pub use handshake::{Challenge, Greeting, NotProven, Proven};
+pub use handshake::{Challenge, Greeting, NotProven, ToSign};
 pub use key::Key;
 pub use message::{Binding, Error, Lease, PublishRequest, Request, Response};
-pub use tender_types::protection;
 
 /// How long each end allows for a stream, both proofs and the request, and
 /// then for the answer. Each measures it with its own clock.

@@ -159,7 +159,7 @@ pub(crate) async fn client_handshake(
     identity: &Identity,
     pin: &Fingerprint,
 ) -> Result<(), Error> {
-    let (hello, greeting) = Greeting::new(random()).map_err(|_| Error::Unavailable)?;
+    let (hello, greeting) = Greeting::new(random());
     stream.write_all(&hello).await.map_err(|_| Error::Unavailable)?;
     let challenge = read_frame(stream).await.map_err(|_| Error::Unavailable)?;
     let proof = greeting.prove(&identity.0, pin, &challenge).map_err(|error| match error {
@@ -174,7 +174,7 @@ async fn server_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), id
     let (answer, challenge) = Challenge::new(&identity.0, random(), &read_frame(stream).await?).map_err(io::Error::other)?;
     stream.write_all(&answer).await?;
     let caller = challenge.verify(&read_frame(stream).await?).map_err(io::Error::other)?;
-    Ok(Session { caller: caller.fingerprint, pinned_host: identity.fingerprint(), via: None })
+    Ok(Session { caller, pinned_host: identity.fingerprint(), via: None })
 }
 
 type Registrations = Arc<Mutex<BTreeMap<(PublicationId, u64), Arc<Registration>>>>;

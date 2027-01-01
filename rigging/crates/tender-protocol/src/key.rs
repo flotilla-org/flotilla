@@ -1,4 +1,6 @@
-use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use std::fmt::{self, Debug, Formatter};
+
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 use tender_types::{Fingerprint, PublicKey};
 
@@ -32,13 +34,31 @@ impl Key {
     }
 }
 
+/// Whose it is, and nothing of its secret.
+impl Debug for Key {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "Key({})", self.fingerprint().0)
+    }
+}
+
 pub(crate) fn fingerprint(key: &[u8; 32]) -> Fingerprint {
     Fingerprint(Sha256::digest(key).iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// Whether the holder of `key` signed `message`.
 pub(crate) fn signed(key: &[u8; 32], message: &[u8], signature: &[u8]) -> bool {
-    use ed25519_dalek::{Signature, Verifier};
     let (Ok(key), Ok(signature)) = (VerifyingKey::from_bytes(key), Signature::from_slice(signature)) else { return false };
     key.verify(message, &signature).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Logged by mistake, a key says whose it is and nothing more.
+    #[test]
+    fn a_key_prints_nothing_of_its_secret() {
+        let key = Key::from_secret([7; 32]);
+        assert_eq!(format!("{key:?}"), format!("Key({})", key.fingerprint().0));
+    }
 }

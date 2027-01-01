@@ -40,14 +40,13 @@ fn read<T: DeserializeOwned + Serialize>(name: &str, frame: &[u8]) -> T {
 #[test]
 fn both_halves_of_the_handshake() {
     let (host, caller) = (Key::from_secret([1; 32]), Key::from_secret([2; 32]));
-    let (greeting, caller_side) = Greeting::new([3; 32]).expect("greeting");
+    let (greeting, caller_side) = Greeting::new([3; 32]);
     assert_eq!(greeting, frame("client-nonce"));
     let (answer, host_side) = Challenge::new(&host, [4; 32], &body(&greeting)).expect("answer");
     assert_eq!(answer, frame("host-proof"));
     let proof = caller_side.prove(&caller, &host.fingerprint(), &body(&answer)).expect("the host's key");
     assert_eq!(proof, frame("caller-proof"));
-    let proven = host_side.verify(&body(&proof)).expect("the caller's key");
-    assert_eq!((proven.key, proven.fingerprint), (caller.public_key(), caller.fingerprint()));
+    assert_eq!(host_side.verify(&body(&proof)), Ok(caller.fingerprint()));
 }
 
 // A proof counts for the key expected, and for the one conversation it was made in.
@@ -55,7 +54,7 @@ fn both_halves_of_the_handshake() {
 fn a_proof_is_for_one_key_and_one_conversation() {
     let (host, other, caller) = (Key::from_secret([1; 32]), Key::from_secret([5; 32]), Key::from_secret([2; 32]));
     let answer = body(&frame("host-proof"));
-    let greeting = |nonce| Greeting::new([nonce; 32]).expect("greeting").1;
+    let greeting = |nonce| Greeting::new([nonce; 32]).1;
     let wrong = greeting(3).prove(&caller, &other.fingerprint(), &answer);
     assert_eq!(wrong, Err(NotProven::WrongKey { answered: host.fingerprint() }));
     assert_eq!(greeting(9).prove(&caller, &host.fingerprint(), &answer), Err(NotProven::NotSigned));
