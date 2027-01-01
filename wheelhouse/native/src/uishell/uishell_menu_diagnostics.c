@@ -393,7 +393,8 @@ uishell_menu_diag_title(UIShell_MenuDiagnostic *d)
 {
   String8 parts[] = {str8_lit("Wheelhouse"), str8_lit("Everything about the title bar"), str8_lit("Menus that open beside menus"), str8_lit("One button in the corner")};
   String8 last = parts[ArrayCount(parts)-1];
-  S32 widths[] = {1500, 900, 620};
+  // Windows makes no window wider than its screen, which CI's is 1024.
+  S32 widths[] = {1000, 900, 620};
   rd_state->frame_replay.title_path = (String8Array){.v = parts, .count = ArrayCount(parts)};
   Rng2F32 before = wm_window_facts(d->ws->os)->client_rect;
   for(U32 tabs = 0; tabs < 2; tabs += 1)
