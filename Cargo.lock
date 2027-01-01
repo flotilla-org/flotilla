@@ -5238,7 +5238,6 @@ dependencies = [
  "rigging-address",
  "rigging-alloc",
  "rigging-condition",
- "rigging-verbs",
  "serde",
  "serde_ignored",
  "serde_json",

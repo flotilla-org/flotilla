@@ -13,6 +13,7 @@ use crate::{
         CrewCommandContext, CrewListResponse, CrewStallsResponse, FleetHealthResponse, FleetListResponse, FulfilmentListResponse,
         HostListResponse, HostProvidersResponse, HostStatusResponse, PersonInboxResponse, ProjectListResponse, RepoProvidersResponse,
     },
+    verbs::command,
     IssueRef, PlacementDecision, RepoIdentity,
 };
 
@@ -1650,7 +1651,7 @@ pub enum CommandAction {
     InvokeVerb {
         namespace: String,
         verb: String,
-        invocation: crate::verbs::Invocation,
+        invocation: command::Invocation,
     },
     /// The person consumer's pending messages across its role inboxes (#3938).
     PersonInbox {
@@ -1996,7 +1997,7 @@ pub enum CommandValue {
     },
     /// What a verb invoked at its subjects' home came to.
     VerbInvoked {
-        invoked: crate::verbs::Invoked,
+        invoked: command::Invoked,
     },
     ConvoyBriefDelivered {
         #[serde(default, skip_serializing_if = "Option::is_none")]

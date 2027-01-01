@@ -12,7 +12,6 @@ flotilla-cbor = {workspace = true}
 flotilla-schema-derive = {workspace = true}
 rigging-alloc = {workspace = true, features = ["serde_json"]}
 rigging-condition = {workspace = true}
-rigging-verbs = {workspace = true}
 chrono = {workspace = true, features = ["clock", "serde"]}
 rigging-address = {workspace = true}
 uuid = {workspace = true, features = ["serde", "v4"]}

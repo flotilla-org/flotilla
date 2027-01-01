@@ -22,7 +22,6 @@ mod cell;
 mod document;
 mod leaf;
 mod read;
-mod verbs;
 mod write;
 
 pub use build::{Cells, Refused};
