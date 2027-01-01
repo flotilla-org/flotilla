@@ -392,7 +392,7 @@ pub struct RoleState {
     /// What a controller's size counts for. Packets do not carry this, nor the next.
     #[serde(skip)]
     pub size_vote: SizeVote,
-    /// The connection's limit gave less than was asked for.
+    /// The connection's limit allows no more than this.
     #[serde(skip)]
     pub limited: bool,
 }
@@ -692,7 +692,14 @@ impl<S: Read + Write> PacketClient<S> {
         self.write(
             CHANNEL_CONTROL,
             MSG_CONTROL_OPEN_CHANNEL,
-            &OpenChannel { channel, session_id: session_id.to_string(), role, take: false, identity: AttachmentIdentity::default(), size_vote: true },
+            &OpenChannel {
+                channel,
+                session_id: session_id.to_string(),
+                role,
+                take: false,
+                identity: AttachmentIdentity::default(),
+                size_vote: true,
+            },
         )
     }
 

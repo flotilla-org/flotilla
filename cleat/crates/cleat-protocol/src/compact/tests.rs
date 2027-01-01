@@ -37,7 +37,10 @@ fn kind(value: &Value) -> String {
 }
 
 fn cell(text: &str, style: TerminalRenderStyle) -> TerminalRenderCell {
-    TerminalRenderCell { graphemes: text.chars().map(u32::from).collect(), style: TerminalRenderStyle { has_text: !text.is_empty(), ..style } }
+    TerminalRenderCell {
+        graphemes: text.chars().map(u32::from).collect(),
+        style: TerminalRenderStyle { has_text: !text.is_empty(), ..style },
+    }
 }
 
 fn row(number: u16, cells: Vec<TerminalRenderCell>) -> TerminalRenderRow {
@@ -62,7 +65,8 @@ fn motley(number: u16) -> TerminalRenderRow {
         semantic: 2,
         ..Default::default()
     };
-    let linked = TerminalRenderStyle { has_hyperlink: true, hyperlink_id: 7, hyperlink_uri: b"https://example.org/".to_vec(), ..Default::default() };
+    let linked =
+        TerminalRenderStyle { has_hyperlink: true, hyperlink_id: 7, hyperlink_uri: b"https://example.org/".to_vec(), ..Default::default() };
     let wide = |width| TerminalRenderStyle { width, ..coloured.clone() };
     let mut odd = cell("", TerminalRenderStyle { content_tag: 2, ..Default::default() });
     odd.style.has_text = true;
@@ -296,11 +300,12 @@ fn from_client() -> Vec<ClientMessage> {
 #[test]
 fn each_side_reads_the_other_and_both_keep_to_the_schema() {
     let schema = schema();
-    let (mut daemon, mut client) = (DaemonCodec::default(), ClientCodec::default());
+    let mut daemon = DaemonCodec::default();
+    let (mut speaker, _) = client();
     let mut kinds = HashSet::new();
     let mut buffer = Vec::new();
     for message in from_client() {
-        let bytes = client.encode(&message).unwrap();
+        let bytes = speaker.encode(&message).unwrap();
         let written = value(&bytes);
         schema.check("client-message", &written).unwrap_or_else(|err| panic!("{message:?}: {err}"));
         kinds.insert(kind(&written));
@@ -311,7 +316,8 @@ fn each_side_reads_the_other_and_both_keep_to_the_schema() {
     assert_eq!(kinds, schema.types("client-message").into_iter().collect(), "a message is missing here or in the schema");
     assert_eq!(kinds, FromClient::TYPES.iter().map(ToString::to_string).collect());
 
-    let mut client = ClientCodec::default();
+    let (mut speaker, mut hearer) = client();
+    speaker.encode(&from_client()[0]).unwrap();
     let hello = encode_hello(&Hello { version: VERSION, min_version: MIN_VERSION, alive_ms: 1, silent_ms: 2 }).unwrap();
     schema.check("daemon-message", &value(&hello)).unwrap();
     let mut kinds = HashSet::from([kind(&value(&hello))]);
@@ -321,7 +327,7 @@ fn each_side_reads_the_other_and_both_keep_to_the_schema() {
         schema.check("daemon-message", &written).unwrap_or_else(|err| panic!("{message:?}: {err}"));
         kinds.insert(kind(&written));
         buffer.extend(bytes);
-        same(&client.take(&mut buffer).unwrap().unwrap().unwrap(), &message);
+        same(&hearer.take(&mut buffer).unwrap().unwrap().unwrap(), &message);
         assert!(buffer.is_empty());
     }
     assert_eq!(kinds, schema.types("daemon-message").into_iter().collect(), "a message is missing here or in the schema");
@@ -340,13 +346,16 @@ fn the_limit_in_a_request_is_as_the_schema_says() {
 
 struct Pipe {
     daemon: DaemonCodec,
-    client: ClientCodec,
+    speaker: ClientSpeaker,
+    hearer: ClientHearer,
     buffer: Vec<u8>,
 }
 
 impl Pipe {
     fn open() -> Self {
-        let mut pipe = Self { daemon: DaemonCodec::default(), client: ClientCodec::default(), buffer: Vec::new() };
+        let (mut speaker, hearer) = client();
+        speaker.encode(&from_client()[0]).unwrap();
+        let mut pipe = Self { daemon: DaemonCodec::default(), speaker, hearer, buffer: Vec::new() };
         pipe.send(&DaemonMessage::Opened { channel: 3, epoch: 1 });
         pipe
     }
@@ -355,7 +364,7 @@ impl Pipe {
         let bytes = self.daemon.encode(message).unwrap();
         let len = bytes.len();
         self.buffer.extend(bytes);
-        same(&self.client.take(&mut self.buffer).unwrap().unwrap().unwrap(), message);
+        same(&self.hearer.take(&mut self.buffer).unwrap().unwrap().unwrap(), message);
         len
     }
 
@@ -385,7 +394,8 @@ fn what_did_not_change_is_not_sent_again() {
 fn rows_that_moved_are_named_and_styles_are_shared_by_every_stream() {
     let mut pipe = Pipe::open();
     pipe.live(packet(1, DirtyState::Full, replace(vec![motley(0), motley(1)])));
-    let copy = TerminalRenderUpdateOp { kind: OpKind::ScrollCopy, src_row: 1, dst_row: 0, row_count: 1, col_count: 8, ..Default::default() };
+    let copy =
+        TerminalRenderUpdateOp { kind: OpKind::ScrollCopy, src_row: 1, dst_row: 0, row_count: 1, col_count: 8, ..Default::default() };
     pipe.live(packet(2, DirtyState::Partial, vec![copy, single(motley(1))]));
     let bytes = pipe
         .daemon
@@ -404,7 +414,8 @@ fn a_flood_of_colours_does_not_fill_the_style_table() {
     };
     let mut highest = 0;
     for generation in 0..2000 {
-        let rows = (0..2).map(|at| row(at, (0..8).map(|col| cell("x", style((generation * 16 + u32::from(at) * 8 + col) % 9000))).collect()));
+        let rows =
+            (0..2).map(|at| row(at, (0..8).map(|col| cell("x", style((generation * 16 + u32::from(at) * 8 + col) % 9000))).collect()));
         let ops = replace(rows.collect());
         let message = DaemonMessage::Render { channel: 3, packet: packet(generation.into(), DirtyState::Full, ops) };
         let bytes = pipe.daemon.encode(&message).unwrap();
@@ -419,7 +430,7 @@ fn a_flood_of_colours_does_not_fill_the_style_table() {
             }
         }
         pipe.buffer.extend(bytes);
-        same(&pipe.client.take(&mut pipe.buffer).unwrap().unwrap().unwrap(), &message);
+        same(&pipe.hearer.take(&mut pipe.buffer).unwrap().unwrap().unwrap(), &message);
     }
     assert!(highest < 600, "the table grew to {highest}");
 }
@@ -448,7 +459,7 @@ fn a_change_is_stamped_with_the_host_the_client_knows() {
     let directory = from_daemon().remove(0);
     pipe.send(&directory);
     let mut stamp = |message: ClientMessage| {
-        let mut bytes = pipe.client.encode(&message).unwrap();
+        let mut bytes = pipe.speaker.encode(&message).unwrap();
         daemon.take(&mut bytes).unwrap().unwrap().unwrap().epoch
     };
     let open = |channel, session: &str| {
@@ -473,7 +484,7 @@ fn an_unknown_message_or_field_is_passed_over_and_a_broken_one_is_not() {
         const TYPES: &'static [&'static str] = &["sparkle", "view_refused"];
     }
     let later = |kind: &str| FRAMING.encode(&Later { kind: kind.into(), channel: 3, colour: "blue".into() }).unwrap();
-    let mut client = ClientCodec::default();
+    let (_, mut client) = client();
     assert!(matches!(client.take(&mut later("sparkle")), Ok(Some(None))));
     assert!(client.take(&mut later("view_refused")).is_err(), "it has no view");
     assert_eq!(DaemonCodec::default().take(&mut later("sparkle")), Ok(Some(None)));
@@ -492,5 +503,5 @@ fn a_count_of_cells_is_checked_before_any_is_made() {
     (wide.update.cols, wide.update.rows) = (8, 1);
     let mut bytes = pipe.daemon.encode(&DaemonMessage::Render { channel: 3, packet: wide }).unwrap();
     assert!(bytes.len() < 200);
-    assert!(pipe.client.take(&mut bytes).unwrap_err().contains("longer than its 8 columns"));
+    assert!(pipe.hearer.take(&mut bytes).unwrap_err().contains("longer than its 8 columns"));
 }

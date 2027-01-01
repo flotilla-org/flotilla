@@ -9,9 +9,9 @@ pub mod compact;
 pub mod history;
 pub mod image_backing;
 pub mod image_delivery;
+pub mod limit;
 #[cfg(feature = "local-images")]
 pub mod local_image;
-pub mod limit;
 pub mod message;
 pub mod packet;
 pub mod program_status;

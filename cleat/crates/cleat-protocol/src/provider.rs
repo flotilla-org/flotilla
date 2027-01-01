@@ -87,6 +87,13 @@ pub struct TerminalRenderUpdateOp {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowCells(Arc<Vec<TerminalRenderCell>>);
 
+impl RowCells {
+    /// Whether these are one copy of the cells, and so equal without a look.
+    pub fn shared_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl std::ops::Deref for RowCells {
     type Target = Vec<TerminalRenderCell>;
 
@@ -149,7 +156,7 @@ pub struct TerminalRenderRow {
     pub dirty: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalRenderCell {
     pub graphemes: Vec<u32>,
     pub style: TerminalRenderStyle,

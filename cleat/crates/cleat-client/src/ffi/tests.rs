@@ -54,6 +54,8 @@ impl Fixture {
             participants: Vec::new(),
             exclusive: None,
             fixed_size: None,
+            size_vote: Default::default(),
+            limited: false,
         };
         let channel = unsafe { &*session }.attached().channel();
         connection.deliver([DaemonMessage::Role { channel, view: cleat_protocol::packet::DEFAULT_VIEW, state }]);

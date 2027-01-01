@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use cleat_protocol::{
     clipboard::ClipboardQueue,
     image_delivery::{Image, ImageReceiver, RenderBundle},
+    limit::{Refusal, Rights},
     packet::{ChannelRole, RoleState, DEFAULT_VIEW},
     protocol::{AttachmentIdentity, ChildExit},
     provider::{
@@ -91,6 +92,8 @@ pub struct Attachment {
     /// Set when the daemon reported an error for this channel (e.g. the
     /// session went away).
     pub(crate) closed: Option<String>,
+    /// Why it closed, where the daemon refused it for a reason it has a name for.
+    pub(crate) refusal: Option<Refusal>,
     /// Set when the daemon reported that the session's program exited.
     pub(crate) exit: Option<ChildExit>,
     /// The current connection speaks the views protocol: per-view messages
@@ -121,9 +124,9 @@ pub(crate) struct View {
     pub(crate) last: LastKnown,
     /// Size the caller wants; re-asserted after every reconnect.
     pub(crate) desired_geometry: TerminalResizeEvent,
-    /// Role the caller wants; requested on every (re)open with take=false —
+    /// What the caller wants to do; requested on every (re)open with take=false —
     /// control lost across a disconnect is re-taken explicitly, not silently.
-    pub(crate) desired_role: ChannelRole,
+    pub(crate) desired_rights: Rights,
     /// Role the daemon granted (None until the first RoleState arrives).
     pub(crate) granted_role: Option<ChannelRole>,
     /// Views protocol: showing a history frame rather than the live stream.
@@ -135,7 +138,7 @@ pub(crate) struct View {
 }
 
 impl View {
-    pub(crate) fn new(geometry: TerminalResizeEvent, role: ChannelRole) -> Self {
+    pub(crate) fn new(geometry: TerminalResizeEvent, rights: Rights) -> Self {
         Self {
             pending: None,
             pending_images: Vec::new(),
@@ -144,7 +147,7 @@ impl View {
             role_state: None,
             last: LastKnown::new(geometry.cols, geometry.rows),
             desired_geometry: geometry,
-            desired_role: role,
+            desired_rights: rights,
             granted_role: None,
             history: false,
             live_generation: 0,
@@ -183,9 +186,9 @@ pub(crate) struct Consumed {
 }
 
 impl Attachment {
-    pub(crate) fn new(session_id: String, identity: AttachmentIdentity, geometry: TerminalResizeEvent, role: ChannelRole) -> Self {
+    pub(crate) fn new(session_id: String, identity: AttachmentIdentity, geometry: TerminalResizeEvent, rights: Rights) -> Self {
         let mut slot = Self::without_views(session_id, identity);
-        slot.views.insert(DEFAULT_VIEW, View::new(geometry, role));
+        slot.views.insert(DEFAULT_VIEW, View::new(geometry, rights));
         slot
     }
 
@@ -198,6 +201,7 @@ impl Attachment {
             images: Default::default(),
             identity,
             closed: None,
+            refusal: None,
             exit: None,
             views_protocol: false,
             live_pending: None,

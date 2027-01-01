@@ -378,8 +378,12 @@ impl StyleTable {
         let used = self.numbers.values().filter(|(_, message)| *message == self.message).count();
         let excess = self.numbers.len().saturating_sub(used + SPARE_STYLES);
         if excess > 0 {
-            let mut unused: Vec<_> =
-                self.numbers.values().filter(|(_, message)| *message != self.message).map(|(number, message)| (*message, *number)).collect();
+            let mut unused: Vec<_> = self
+                .numbers
+                .values()
+                .filter(|(_, message)| *message != self.message)
+                .map(|(number, message)| (*message, *number))
+                .collect();
             unused.sort_unstable();
             dropped.extend(unused.iter().take(excess).map(|(_, number)| *number));
             let gone: std::collections::HashSet<_> = dropped.iter().copied().collect();

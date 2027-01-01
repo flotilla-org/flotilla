@@ -100,6 +100,30 @@ pub enum DaemonMessage {
     Activity(ActivityEvent),
 }
 
+impl DaemonMessage {
+    /// The channel that it is about, if any.
+    pub fn channel(&self) -> Option<u32> {
+        match self {
+            Self::Exited(exit) => Some(exit.channel),
+            Self::ChannelError(error) => Some(error.channel).filter(|channel| *channel != CHANNEL_CONTROL),
+            Self::Moved { channel }
+            | Self::ImageFile { channel, .. }
+            | Self::Image { channel, .. }
+            | Self::SharedImage { channel, .. }
+            | Self::Render { channel, .. }
+            | Self::ViewRender { channel, .. }
+            | Self::ViewState { channel, .. }
+            | Self::Role { channel, .. }
+            | Self::ViewRefused { channel, .. }
+            | Self::Clipboard { channel, .. }
+            | Self::ClipboardLoss { channel, .. }
+            | Self::History { channel, .. }
+            | Self::Opened { channel, .. } => Some(*channel),
+            Self::Directory(_) | Self::DirectoryChanged(_) | Self::Observation(_) | Self::ActivitySnapshot(_) | Self::Activity(_) => None,
+        }
+    }
+}
+
 /// From a client to the daemon.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientMessage {

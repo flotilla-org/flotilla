@@ -20,11 +20,12 @@ use cleat_protocol::{
     codec::InvalidImage,
     image_backing::ImageBacking,
     image_delivery::{Image, RenderBundle},
+    limit::{Refusal, Rights},
     message::{ClientMessage, DaemonMessage},
     packet::{
         ActivityEvent, ChannelRole, CloseChannel, DirectoryDaemon, DirectoryDelta, DirectoryEntry, DirectorySnapshot, ImageFile,
         ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel, OpenView, RecognizerObservation, RenderPacket, Resize, RoleRequest,
-        RoleState, SessionObservation, CHANNEL_CONTROL, DEFAULT_VIEW, VIEWS_PROTOCOL_VERSION,
+        RoleState, SessionObservation, SizeVote, CHANNEL_CONTROL, DEFAULT_VIEW, VIEWS_PROTOCOL_VERSION,
     },
     program_status::ProgramStatusSource,
     protocol::{AttachmentIdentity, ChildExit},
@@ -83,6 +84,8 @@ pub struct ConnectionStatus {
     pub connected: bool,
     /// Why it is down.
     pub error: Option<String>,
+    /// Why, where a daemon refused this client for a reason that has a name.
+    pub refusal: Option<Refusal>,
     /// What the daemon warned of as the connection opened, e.g. that cycle
     /// protection does not cover remote relationships. Never part of the
     /// rendered content.
@@ -212,6 +215,19 @@ impl Observations {
         }
     }
 
+    /// What an older daemon's event comes to, as an observation: for a daemon
+    /// that passes them on to a client with no word for such events.
+    pub fn translate(&mut self, event: ActivityEvent) -> Option<ObservationEvent> {
+        let session_id = match &event {
+            ActivityEvent::ActivityChanged { session, .. } | ActivityEvent::MembershipAdded { session, .. } => session.session_id.clone(),
+            ActivityEvent::ProgramStatusChanged { session, .. } => session.session_id.clone(),
+            ActivityEvent::RolesChanged { session_id, .. } => session_id.clone(),
+            _ => return None,
+        };
+        self.older(event);
+        self.sessions.get(&session_id).map(|known| ObservationEvent::Observed(known.session.clone()))
+    }
+
     fn edit(&mut self, session_id: String, tags: Vec<String>, edit: impl FnOnce(&mut SessionObservation)) {
         let known = self.sessions.entry(session_id).or_insert_with_key(|id| Observation {
             session: SessionObservation {
@@ -247,6 +263,8 @@ enum Phase {
     Connecting,
     Connected {
         since: Duration,
+        /// When to say that this client is still there, and how often.
+        alive: Option<(Duration, Duration)>,
     },
     /// Down, until [`Client::ended`] says how it ended.
     Ending {
@@ -323,13 +341,19 @@ impl Client {
     pub fn deadline(&self) -> Option<Duration> {
         match self.phase {
             Phase::Waiting { until } => Some(until),
+            Phase::Connected { alive, .. } => alive.map(|(next, _)| next),
             _ => None,
         }
     }
 
     pub fn tick(&mut self, now: Duration) {
-        if matches!(self.phase, Phase::Waiting { until } if until <= now) {
-            self.connect();
+        match &mut self.phase {
+            Phase::Waiting { until } if *until <= now => self.connect(),
+            Phase::Connected { alive: Some((next, every)), .. } if *next <= now => {
+                *next = now + *every;
+                self.actions.push_back(Action::Send(ClientMessage::Alive));
+            }
+            _ => {}
         }
     }
 
@@ -340,10 +364,10 @@ impl Client {
 
     /// The connection is open. Everything attached is attached again.
     pub fn connected(&mut self, now: Duration, connected: Connected) {
-        self.phase = Phase::Connected { since: now };
+        self.phase = Phase::Connected { since: now, alive: connected.alive_every.map(|every| (now + every, every)) };
         self.backoff = RECONNECT_BACKOFF_START;
         self.retry_now = false;
-        self.status = ConnectionStatus { connected: true, error: None, warning: connected.warning, retrying: true };
+        self.status = ConnectionStatus { connected: true, error: None, refusal: None, warning: connected.warning, retrying: true };
         self.views = connected.views;
         self.moved.clear();
         self.directory.replace(connected.directory);
@@ -359,6 +383,14 @@ impl Client {
     }
 
     pub fn connect_failed(&mut self, now: Duration, reason: String) {
+        self.connect_refused(now, None, reason);
+    }
+
+    /// As [`Self::connect_failed`], with why the daemon refused if it did. It
+    /// is asked again all the same: an update may have replaced it.
+    pub fn connect_refused(&mut self, now: Duration, refusal: Option<Refusal>, reason: String) {
+        self.changed |= self.status.refusal != refusal;
+        self.status.refusal = refusal;
         if self.retry == Retry::UntilFailure {
             return self.give_up(reason);
         }
@@ -370,7 +402,7 @@ impl Client {
     }
 
     pub fn disconnected(&mut self, now: Duration) {
-        let Phase::Connected { since } = self.phase else { return };
+        let Phase::Connected { since, .. } = self.phase else { return };
         self.status.connected = false;
         self.status.error = Some("connection closed".into());
         self.actions.clear();
@@ -459,8 +491,19 @@ impl Client {
         identity: AttachmentIdentity,
         view: Option<(TerminalResizeEvent, ChannelRole)>,
     ) -> Result<u32, String> {
+        self.attach_with(session_id, identity, view.map(|(geometry, role)| (geometry, Rights::new(role, true))))
+    }
+
+    /// As [`Self::attach`], saying all that the view is to do. One that types
+    /// without a vote still says its size: it is what the vote would be.
+    pub fn attach_with(
+        &mut self,
+        session_id: String,
+        identity: AttachmentIdentity,
+        view: Option<(TerminalResizeEvent, Rights)>,
+    ) -> Result<u32, String> {
         let attachment = match view {
-            Some((geometry, role)) => Attachment::new(session_id, identity, geometry, role),
+            Some((geometry, rights)) => Attachment::new(session_id, identity, geometry, rights),
             None if self.status.connected && !self.views => return Err(viewless_unsupported()),
             None => Attachment::without_views(session_id, identity),
         };
@@ -489,7 +532,7 @@ impl Client {
     /// Attach as `attachment` was attached elsewhere, with all its views, and
     /// say on which channel.
     pub fn carry(&mut self, mut attachment: Attachment) -> u32 {
-        (attachment.closed, attachment.exit) = (None, None);
+        (attachment.closed, attachment.refusal, attachment.exit) = (None, None, None);
         attachment.reset_for_reopen();
         self.insert(attachment)
     }
@@ -526,14 +569,21 @@ impl Client {
         for (id, view) in attachment.views.iter_mut().filter(|(id, _)| **id != DEFAULT_VIEW) {
             view.closed = (!views).then(views_unsupported);
             if views {
-                others.push((*id, view.desired_geometry, view.desired_role));
+                others.push((*id, view.desired_geometry, view.desired_rights));
             }
         }
-        let default = attachment.view(DEFAULT_VIEW).map(|view| (view.desired_geometry, view.desired_role));
+        let default = attachment.view(DEFAULT_VIEW).map(|view| (view.desired_geometry, view.desired_rights));
         let (session_id, identity) = (attachment.session_id.clone(), attachment.identity.clone());
         let opened = match default {
-            Some((geometry, role)) => self
-                .send(ClientMessage::OpenChannel(OpenChannel { channel, session_id, role, take: false, identity }))
+            Some((geometry, rights)) => self
+                .send(ClientMessage::OpenChannel(OpenChannel {
+                    channel,
+                    session_id,
+                    role: rights.role(),
+                    take: false,
+                    identity,
+                    size_vote: rights.size_vote(),
+                }))
                 .and_then(|()| self.send_size(channel, DEFAULT_VIEW, geometry)),
             None if views => self.send(ClientMessage::OpenAttachment(OpenAttachment { channel, session_id, identity })),
             None => {
@@ -543,14 +593,15 @@ impl Client {
             }
         };
         if opened.is_ok() {
-            for (view, geometry, role) in others {
-                let _ = self.send_open_view(channel, view, geometry, role);
+            for (view, geometry, rights) in others {
+                let _ = self.send_open_view(channel, view, geometry, rights);
             }
         }
     }
 
-    fn send_open_view(&mut self, channel: u32, view: u32, geometry: TerminalResizeEvent, role: ChannelRole) -> Result<(), String> {
-        self.send(ClientMessage::OpenView { channel, open: OpenView { view, role, take: false } })?;
+    fn send_open_view(&mut self, channel: u32, view: u32, geometry: TerminalResizeEvent, rights: Rights) -> Result<(), String> {
+        let open = OpenView { view, role: rights.role(), take: false, size_vote: rights.size_vote() };
+        self.send(ClientMessage::OpenView { channel, open })?;
         self.send_size(channel, view, geometry)
     }
 
@@ -563,15 +614,20 @@ impl Client {
     /// `None` when the attachment is closed. On a daemon that predates views
     /// the view reports that it is closed, and why.
     pub fn open_view(&mut self, channel: u32, geometry: TerminalResizeEvent, role: ChannelRole) -> Option<u32> {
+        self.open_view_with(channel, geometry, Rights::new(role, true))
+    }
+
+    /// As [`Self::open_view`], saying all that the view is to do.
+    pub fn open_view_with(&mut self, channel: u32, geometry: TerminalResizeEvent, rights: Rights) -> Option<u32> {
         let (connected, views) = (self.status.connected, self.views);
         let attachment = self.attachments.get_mut(&channel).filter(|attachment| attachment.closed.is_none())?;
         let id = attachment.next_view;
         attachment.next_view = id.checked_add(1)?;
-        let mut view = View::new(geometry, role);
+        let mut view = View::new(geometry, rights);
         view.closed = (connected && !views).then(views_unsupported);
         attachment.views.insert(id, view);
         if connected && views {
-            let _ = self.send_open_view(channel, id, geometry, role);
+            let _ = self.send_open_view(channel, id, geometry, rights);
         }
         Some(id)
     }
@@ -594,6 +650,11 @@ impl Client {
     /// Why a view cannot be served, if it cannot.
     pub fn closed_reason(&self, channel: u32, view: u32) -> Option<&str> {
         self.attachments.get(&channel).map_or(Some("session handle was destroyed"), |attachment| attachment.view_closed(view))
+    }
+
+    /// Why the daemon closed the attachment, where the reason has a name.
+    pub fn refusal(&self, channel: u32) -> Option<Refusal> {
+        self.attachments.get(&channel)?.refusal
     }
 
     pub fn stream(&self, channel: u32, view: u32) -> Stream {
@@ -647,13 +708,29 @@ impl Client {
     /// Ask for a role; `take` asks for control alone, and every other
     /// controller then watches. The daemon's answer is [`Self::role`].
     pub fn request_role(&mut self, channel: u32, view: u32, role: ChannelRole, take: bool) -> Result<(), String> {
+        self.request_rights(channel, view, Rights::new(role, true), take)
+    }
+
+    /// As [`Self::request_role`], saying all that the view is to do. The
+    /// answer, and every later change, is [`Self::role_state`]: less than was
+    /// asked for under a limit, or a vote that lapsed while the daemon heard
+    /// nothing.
+    pub fn request_rights(&mut self, channel: u32, view: u32, rights: Rights, take: bool) -> Result<(), String> {
         if let Some(reason) = self.closed_reason(channel, view) {
             return Err(reason.to_string());
         }
+        let slot = self.view_mut(channel, view).ok_or("view is closed")?;
         // Kept for the next connection, which asks without `take`: control
         // lost with a connection is taken back only when someone asks.
-        self.view_mut(channel, view).ok_or("view is closed")?.desired_role = role;
-        self.send_for(view, ClientMessage::Role { channel, view, request: RoleRequest { role, take } })
+        let before = std::mem::replace(&mut slot.desired_rights, rights);
+        let geometry = slot.desired_geometry;
+        let request = RoleRequest { role: rights.role(), take, size_vote: rights.size_vote() };
+        self.send_for(view, ClientMessage::Role { channel, view, request })?;
+        if rights.size_vote() && !before.size_vote() {
+            // Not every daemon was told it before.
+            self.send_size(channel, view, geometry)?;
+        }
+        Ok(())
     }
 
     /// Input is dropped, with an error, while the daemon would not take it:
@@ -803,13 +880,13 @@ impl Client {
                 }
             }
             DaemonMessage::ChannelError(error) => {
-                if self.moved.remove(&error.channel) {
+                if self.moved.remove(&error.channel) || error.reason == Some(Refusal::StaleHolder) {
                     // The session is at the same address, which a new
                     // connection finds: there every channel opens again.
                     self.actions.push_back(Action::Disconnect);
                 } else if let Some(attachment) = self.attachments.get_mut(&error.channel) {
                     attachment.clipboard.clear();
-                    attachment.closed = Some(error.message);
+                    (attachment.closed, attachment.refusal) = (Some(error.message), error.reason);
                     self.changed = true;
                 } else if error.channel == CHANNEL_CONTROL {
                     self.observations.sessions.clear();
@@ -852,6 +929,7 @@ impl Client {
             DaemonMessage::ViewRender { channel, view, packet } => self.rendered(channel, Some(view), packet),
             DaemonMessage::ViewState { channel, view, state } => self.view_state_changed(channel, view, state),
             DaemonMessage::Role { channel, view, state } => self.role_granted(channel, view, state),
+            DaemonMessage::Opened { .. } | DaemonMessage::History { .. } => {}
             DaemonMessage::ViewRefused { channel, view } => {
                 if let Some(view) = self.view_mut(channel, view) {
                     view.closed = Some("the daemon refused this view (an attachment holds at most 64 views)".into());
@@ -963,7 +1041,7 @@ impl Client {
         let Some(attachment) = self.attachments.get_mut(&channel) else { return };
         if let Some(view) = attachment.view_mut(view) {
             view.granted_role = Some(state.role);
-            view.desired_role = state.role;
+            view.desired_rights = Rights::new(state.role, state.size_vote != SizeVote::None);
             view.role_state = Some(state);
         }
         if !attachment.has_controller() {

@@ -20,6 +20,7 @@ use std::{
 
 use cleat_protocol::{
     image_backing::ImageBacking,
+    limit::Limit,
     message::{ClientMessage, DaemonMessage},
     packet::{DirectorySnapshot, ImageFile, PacketSubscribeRequest},
 };
@@ -27,9 +28,10 @@ use cleat_protocol::{
 use crate::{
     blocking::SUPERSEDED_RETRIES,
     client::{Action, Client, Retry},
-    handshake::{Connected, HandshakeError},
+    handshake::{self, Connected, HandshakeError},
+    speech::Speaker,
     transport::{ByteStream, Ended, Host, Link, Open},
-    wire::{self, Received, Wire},
+    wire::{Received, Wire},
 };
 
 /// Called after a change that someone looking would see, on whichever thread
@@ -58,7 +60,9 @@ pub struct Connection {
     state: Mutex<State>,
     /// Told when the client may have changed, and when a write ends.
     changed: Condvar,
-    reader: Mutex<Option<JoinHandle<()>>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Told when a stream has opened, and when the connection is to stop.
+    opened: Condvar,
 }
 
 struct State {
@@ -68,6 +72,8 @@ struct State {
     connect: bool,
     link: Option<Arc<dyn Link>>,
     writer: Option<Box<dyn Write + Send>>,
+    /// Turns messages into what the stream's daemon understands.
+    speaker: Option<Speaker>,
     /// Encoded messages in the order they are to be sent.
     outgoing: VecDeque<Vec<u8>>,
     /// A thread has the writer, and sends whatever is added meanwhile.
@@ -81,13 +87,16 @@ impl State {
     /// is the error.
     fn pump(&mut self, peer: &Peer) -> Result<(), String> {
         let mut result = Ok(());
-        let mut send = |message: ClientMessage, views, outgoing: &mut VecDeque<Vec<u8>>| match peer {
+        let mut send = |message: ClientMessage, speaker: &mut Option<Speaker>, outgoing: &mut VecDeque<Vec<u8>>| match peer {
             Peer::Joined(host) => host.send(message),
-            Peer::Stream(_) => match wire::encode(&message, views) {
-                Ok(bytes) => outgoing.push_back(bytes),
-                Err(err) if result.is_ok() => result = Err(err),
-                Err(_) => {}
-            },
+            Peer::Stream(_) => {
+                match speaker.as_mut().ok_or_else(|| "daemon connection is down".into()).and_then(|to| to.encode(&message)) {
+                    Ok(bytes) if bytes.is_empty() => {}
+                    Ok(bytes) => outgoing.push_back(bytes),
+                    Err(err) if result.is_ok() => result = Err(err),
+                    Err(_) => {}
+                }
+            }
         };
         while let Some(action) = self.client.next_action() {
             match action {
@@ -97,7 +106,7 @@ impl State {
                         link.close();
                     }
                 }
-                Action::Send(message) => send(message, self.client.views(), &mut self.outgoing),
+                Action::Send(message) => send(message, &mut self.speaker, &mut self.outgoing),
                 Action::OpenImage { channel, file } => {
                     let opened = open_image(&file);
                     self.client.image_opened(channel, &file, opened);
@@ -111,6 +120,7 @@ impl State {
     fn close_stream(&mut self) {
         self.link = None;
         self.writer = None;
+        self.speaker = None;
         self.outgoing.clear();
         self.stream += 1;
     }
@@ -133,6 +143,17 @@ impl Connection {
         Self::open_with(opener, PacketSubscribeRequest { selectors, virtual_placements: true, views: true, ..Default::default() }, wake)
     }
 
+    /// As [`Self::open`], for a connection that may do no more than `limit` says.
+    /// A daemon from before limits does not get one: it refuses.
+    pub fn open_limited(opener: Box<dyn Open>, selectors: Vec<String>, limit: Limit, wake: WakeFn) -> Arc<Self> {
+        let limit = Some(limit);
+        Self::open_with(
+            opener,
+            PacketSubscribeRequest { selectors, virtual_placements: true, views: true, limit, ..Default::default() },
+            wake,
+        )
+    }
+
     /// As [`Self::open`], and hear what the daemon sees of those sessions, attached or not
     /// ([`Client::observations`]). An older daemon is asked for what it can say of them.
     pub fn open_observing(opener: Box<dyn Open>, selectors: Vec<String>, wake: WakeFn) -> Arc<Self> {
@@ -144,18 +165,20 @@ impl Connection {
             program_status: true,
             recognizer_roles: true,
             screen_activity_stable_ms: Some(OBSERVED_STABLE_MS),
+            ..Default::default()
         };
         Self::open_with(opener, subscribe, wake)
     }
 
     fn open_with(opener: Box<dyn Open>, subscribe: PacketSubscribeRequest, wake: WakeFn) -> Arc<Self> {
+        let subscribe = handshake::offer(subscribe);
         let connection = Arc::new(Self::new(Client::new(opener.retry()), Peer::Stream(opener), subscribe, wake));
-        let reading = Arc::clone(&connection);
-        let reader = std::thread::Builder::new()
-            .name("cleat-daemon-io".into())
-            .spawn(move || reading.run())
-            .expect("spawn daemon connection reader thread");
-        *connection.reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reader);
+        let start = |name: &str, run: fn(&Self)| {
+            let connection = Arc::clone(&connection);
+            std::thread::Builder::new().name(name.into()).spawn(move || run(&connection)).expect("spawn daemon connection thread")
+        };
+        let threads = vec![start("cleat-daemon-io", Self::run), start("cleat-daemon-time", Self::keep_time)];
+        *connection.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = threads;
         connection
     }
 
@@ -163,7 +186,7 @@ impl Connection {
     /// has views, and stays connected until [`Self::shutdown`].
     pub fn join(host: Arc<dyn Host>, directory: DirectorySnapshot, wake: WakeFn) -> Arc<Self> {
         let mut client = Client::new(Retry::UntilFailure);
-        client.connected(Duration::ZERO, Connected { directory, warning: None, views: true });
+        client.connected(Duration::ZERO, Connected { directory, warning: None, views: true, alive_every: None });
         client.take_changed();
         Arc::new(Self::new(client, Peer::Joined(host), PacketSubscribeRequest::default(), wake))
     }
@@ -176,6 +199,7 @@ impl Connection {
                 connect: false,
                 link: None,
                 writer: None,
+                speaker: None,
                 outgoing: VecDeque::new(),
                 writing: false,
                 stream: 0,
@@ -185,7 +209,8 @@ impl Connection {
             started: Instant::now(),
             wake,
             changed: Condvar::new(),
-            reader: Mutex::new(None),
+            threads: Mutex::default(),
+            opened: Condvar::new(),
         }
     }
 
@@ -281,6 +306,7 @@ impl Connection {
             let mut state = self.lock();
             state.stop = true;
             self.changed.notify_all();
+            self.opened.notify_all();
             let deadline = Instant::now() + LAST_WRITE;
             while state.writing {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -294,9 +320,8 @@ impl Connection {
         if let Some(link) = link {
             link.abort();
         }
-        let reader = self.reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some(reader) = reader {
-            let _ = reader.join();
+        for thread in std::mem::take(&mut *self.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+            let _ = thread.join();
         }
     }
 
@@ -361,17 +386,38 @@ impl Connection {
                 match self.serve() {
                     Ok(()) => break None,
                     Err(HandshakeError::Superseded) if attempt < SUPERSEDED_RETRIES => attempt += 1,
-                    Err(err) => break Some(err.into_reason()),
+                    Err(err) => break Some(err),
                 }
             };
-            if let Some(reason) = failed {
+            if let Some(err) = failed {
                 let mut state = self.lock();
-                state.client.connect_failed(self.now(), reason);
+                state.client.connect_refused(self.now(), err.refusal(), err.into_reason());
                 let _ = state.pump(&self.peer);
                 let _ = self.finish(state);
             }
         }
         self.lock().close_stream();
+    }
+
+    /// While a stream is open its reader waits for bytes, so what the client
+    /// does at a time of its own is done here.
+    fn keep_time(&self) {
+        let mut state = self.lock();
+        while !state.stop {
+            let deadline = if state.writer.is_some() || state.writing { state.client.deadline() } else { None };
+            let Some(wait) = deadline.map(|deadline| deadline.saturating_sub(self.now())) else {
+                state = self.opened.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            };
+            if !wait.is_zero() {
+                state = self.opened.wait_timeout(state, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                continue;
+            }
+            state.client.tick(self.now());
+            let _ = state.pump(&self.peer);
+            let _ = self.finish(state);
+            state = self.lock();
+        }
     }
 
     /// Wait until the client wants a stream. False once it is to stop.
@@ -475,12 +521,14 @@ impl Connection {
                 if state.stop {
                     return Ok(());
                 }
+                let opened = matches!(received, Received::Connected(_));
                 match received {
                     Received::Connected(connected) => {
                         if let Some(warning) = &connected.warning {
                             opener.warned(warning);
                         }
                         state.writer = writer.take();
+                        state.speaker = wire.take_speaker();
                         state.client.connected(self.now(), connected);
                     }
                     Received::Message(message) => state.client.received(message),
@@ -488,6 +536,9 @@ impl Connection {
                 }
                 let _ = state.pump(&self.peer);
                 let _ = self.finish(state);
+                if opened {
+                    self.opened.notify_all();
+                }
             }
         }
     }

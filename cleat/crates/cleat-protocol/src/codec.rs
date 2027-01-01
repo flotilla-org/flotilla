@@ -158,10 +158,8 @@ fn decode_client_view(view: u32, frame: &PacketFrame) -> Result<Option<ClientMes
 }
 
 /// The frame for a daemon's message, which [`decode`] reads. `views` says that
-/// the client agreed to views, as for [`encode`]. Renders and images have no
-/// frame here: a connection sends them with
-/// [`crate::image_delivery::ImageTransfer`].
-pub fn encode_daemon(message: &DaemonMessage, views: bool) -> Result<PacketFrame> {
+/// the client agreed to views, as for [`encode`], and `virtual_placements` that it takes those.
+pub fn encode_daemon(message: &DaemonMessage, views: bool, virtual_placements: bool) -> Result<PacketFrame> {
     let for_view = |view: u32, frame: PacketFrame| if views { ViewFrame::wrap(view, &frame) } else { Ok(frame) };
     match message {
         DaemonMessage::Directory(directory) => PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_SNAPSHOT, directory),
@@ -177,14 +175,13 @@ pub fn encode_daemon(message: &DaemonMessage, views: bool) -> Result<PacketFrame
         DaemonMessage::ViewRefused { channel, view } => PacketFrame::new(*channel, MSG_SESSION_CLOSE_VIEW, &CloseView { view: *view }),
         DaemonMessage::Clipboard { channel, event } => PacketFrame::new(*channel, MSG_SESSION_CLIPBOARD, event),
         DaemonMessage::ClipboardLoss { channel, loss } => PacketFrame::new(*channel, MSG_SESSION_CLIPBOARD_LOSS, loss),
-        DaemonMessage::Moved { .. }
-        | DaemonMessage::ImageFile { .. }
-        | DaemonMessage::Image { .. }
-        | DaemonMessage::SharedImage { .. }
-        | DaemonMessage::Render { .. }
-        | DaemonMessage::ViewRender { .. }
-        | DaemonMessage::Opened { .. }
-        | DaemonMessage::History { .. } => Err(Error::new(ErrorKind::InvalidInput, "not sent as one message")),
+        DaemonMessage::ImageFile { channel, file } => PacketFrame::new(*channel, MSG_SESSION_IMAGE_FILE, file),
+        DaemonMessage::Image { channel, chunk } => PacketFrame::new(*channel, MSG_SESSION_IMAGE, chunk),
+        DaemonMessage::Render { channel, packet } => packet.frame(*channel, virtual_placements),
+        DaemonMessage::ViewRender { channel, view, packet } => ViewFrame::wrap(*view, &packet.frame(*channel, virtual_placements)?),
+        DaemonMessage::Moved { .. } | DaemonMessage::SharedImage { .. } | DaemonMessage::Opened { .. } | DaemonMessage::History { .. } => {
+            Err(Error::new(ErrorKind::Unsupported, "packets have no such message"))
+        }
     }
 }
 
@@ -268,22 +265,22 @@ mod tests {
 
         let state = ViewState { status: ViewStatus::Stale, notice: Some("late".into()) };
         for (view, views) in [(DEFAULT_VIEW, false), (DEFAULT_VIEW, true), (2, true)] {
-            let frame = encode_daemon(&DaemonMessage::ViewState { channel: 4, view, state: state.clone() }, views).unwrap();
+            let frame = encode_daemon(&DaemonMessage::ViewState { channel: 4, view, state: state.clone() }, views, false).unwrap();
             assert!(
                 matches!(decode(frame), Ok(Some(DaemonMessage::ViewState { channel: 4, view: named, state: read })) if named == view && read == state)
             );
         }
-        let exit = encode_daemon(&DaemonMessage::Exited(ChannelExit { channel: 4, exit_code: Some(7) }), true).unwrap();
+        let exit = encode_daemon(&DaemonMessage::Exited(ChannelExit { channel: 4, exit_code: Some(7) }), true, false).unwrap();
         assert!(matches!(decode(exit), Ok(Some(DaemonMessage::Exited(ChannelExit { channel: 4, exit_code: Some(7) })))));
         let error = ControlError::new(4, "gone");
-        let error = encode_daemon(&DaemonMessage::ChannelError(error), true).unwrap();
+        let error = encode_daemon(&DaemonMessage::ChannelError(error), true, false).unwrap();
         assert!(matches!(decode(error), Ok(Some(DaemonMessage::ChannelError(read))) if read.message == "gone"));
         let ended = ObservationEvent::Exited { session_id: "a".into(), exit_code: Some(7) };
-        let observed = encode_daemon(&DaemonMessage::Observation(ended.clone()), true).unwrap();
+        let observed = encode_daemon(&DaemonMessage::Observation(ended.clone()), true, false).unwrap();
         assert!(matches!(decode(observed), Ok(Some(DaemonMessage::Observation(read))) if read == ended));
-        let refused = encode_daemon(&DaemonMessage::ViewRefused { channel: 4, view: 9 }, true).unwrap();
+        let refused = encode_daemon(&DaemonMessage::ViewRefused { channel: 4, view: 9 }, true, false).unwrap();
         assert!(matches!(decode(refused), Ok(Some(DaemonMessage::ViewRefused { channel: 4, view: 9 }))));
-        assert!(encode_daemon(&DaemonMessage::Render { channel: 4, packet: render(7) }, true).is_err());
+        assert!(encode_daemon(&DaemonMessage::Moved { channel: 4 }, true, false).is_err());
     }
 
     #[test]

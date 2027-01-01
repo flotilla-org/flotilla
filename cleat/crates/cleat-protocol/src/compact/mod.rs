@@ -4,16 +4,20 @@
 //! client in another language needs only that.
 //!
 //! Each end of a connection has one codec, which holds what the other end was
-//! told: [`DaemonCodec`] and [`ClientCodec`]. Messages must be encoded in the
+//! told: [`DaemonCodec`], and the two halves of [`client`]. Messages must be encoded in the
 //! order they are sent, and decoded in the order they arrive.
 
 mod cells;
 mod wire;
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use flotilla_cbor::{Bytes, ErrorKind, Framing, Limits, Message, HEADER_LEN};
 
+pub use self::wire::Hello;
 use self::{
     cells::{KnownStyles, StyleTable},
     wire::{
@@ -22,7 +26,6 @@ use self::{
         Viewport, ViewportState, VirtualPlacement,
     },
 };
-pub use self::wire::Hello;
 use crate::{
     clipboard::ClipboardEvent,
     history::{HistoryExtent, HistoryRequest, HistoryRows, MAX_HISTORY_ROWS},
@@ -181,10 +184,9 @@ impl DaemonCodec {
             DaemonMessage::Render { channel, packet } => return self.encode_render(*channel, None, packet),
             DaemonMessage::ViewRender { channel, view, packet } => return self.encode_render(*channel, Some(*view), packet),
             DaemonMessage::History { channel, rows } => return self.encode_history(*channel, rows),
-            DaemonMessage::Directory(DirectorySnapshot { daemon, sessions }) => FromDaemon::Directory {
-                daemon: daemon.as_ref().map(Daemon::from),
-                sessions: sessions.iter().map(Session::from).collect(),
-            },
+            DaemonMessage::Directory(DirectorySnapshot { daemon, sessions }) => {
+                FromDaemon::Directory { daemon: daemon.as_ref().map(Daemon::from), sessions: sessions.iter().map(Session::from).collect() }
+            }
             DaemonMessage::DirectoryChanged(DirectoryDelta { daemon, upserted, removed_session_ids }) => FromDaemon::DirectoryChanged {
                 daemon: daemon.as_ref().map(Daemon::from),
                 changed: upserted.iter().map(Session::from).collect(),
@@ -238,7 +240,12 @@ impl DaemonCodec {
         FRAMING.encode(&wire).map_err(text)
     }
 
-    /// A view was closed: its number may be used again, for another stream.
+    /// The client closed a channel, and may use its number again.
+    pub fn close_channel(&mut self, channel: u32) {
+        self.channels.remove(&channel);
+    }
+
+    /// The same of a view, whose number then means another stream.
     pub fn close_view(&mut self, channel: u32, view: u32) {
         if let Some(written) = self.channels.get_mut(&channel) {
             written.streams.remove(&Some(view));
@@ -342,35 +349,62 @@ impl DaemonCodec {
     }
 }
 
-/// A client's end of a connection.
+/// A client's end of a connection: what it says and what it hears, which may
+/// be on two threads.
+pub fn client() -> (ClientSpeaker, ClientHearer) {
+    let hosts = Arc::<Mutex<Hosts>>::default();
+    (ClientSpeaker { hosts: Arc::clone(&hosts) }, ClientHearer { hosts, channels: HashMap::new() })
+}
+
+/// Which host of a session a change is meant for.
 #[derive(Debug, Default)]
-pub struct ClientCodec {
-    channels: HashMap<u32, Read>,
+struct Hosts {
     /// The present host of each session the daemon listed.
-    epochs: HashMap<String, u64>,
+    sessions: HashMap<String, u64>,
+    /// The host each open channel is on, if the daemon says.
+    channels: HashMap<u32, Option<u64>>,
+}
+
+fn lock(hosts: &Mutex<Hosts>) -> MutexGuard<'_, Hosts> {
+    hosts.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug)]
+pub struct ClientSpeaker {
+    hosts: Arc<Mutex<Hosts>>,
+}
+
+#[derive(Debug)]
+pub struct ClientHearer {
+    hosts: Arc<Mutex<Hosts>>,
+    channels: HashMap<u32, Read>,
 }
 
 #[derive(Debug, Default)]
 struct Read {
-    epoch: Option<u64>,
     styles: KnownStyles,
     streams: HashMap<Option<u32>, Parts>,
 }
 
-impl ClientCodec {
+impl ClientSpeaker {
     pub fn encode(&mut self, message: &ClientMessage) -> Result<Vec<u8>, String> {
+        let mut hosts = lock(&self.hosts);
         let epoch = match message {
             ClientMessage::OpenChannel(OpenChannel { session_id, channel, .. })
             | ClientMessage::OpenAttachment(OpenAttachment { session_id, channel, .. }) => {
-                let epoch = self.epochs.get(session_id).copied();
-                self.channels.insert(*channel, Read { epoch, ..Read::default() });
+                let epoch = hosts.sessions.get(session_id).copied();
+                hosts.channels.insert(*channel, epoch);
                 epoch
             }
-            message => self.channels.get(&message.channel()).and_then(|read| read.epoch),
+            ClientMessage::CloseChannel(close) => hosts.channels.remove(&close.channel).flatten(),
+            message => hosts.channels.get(&message.channel()).copied().flatten(),
         };
+        drop(hosts);
         FRAMING.encode(&FromClient::new(message, epoch)).map_err(text)
     }
+}
 
+impl ClientHearer {
     /// The next message in `buffer`. `Ok(Some(None))` for one of a type that
     /// this client does not know. An error means that the daemon cannot be
     /// understood any further.
@@ -391,13 +425,14 @@ impl ClientCodec {
         .map(Some)
     }
 
-    fn note(&mut self, sessions: &[DirectoryEntry]) {
-        for session in sessions {
-            match session.epoch {
-                Some(epoch) => self.epochs.insert(session.session_id.clone(), epoch),
-                None => self.epochs.remove(&session.session_id),
-            };
+    /// What is known of a channel. None when the client has closed it: it then
+    /// has no use for the frame, nor for the styles that came with it.
+    fn open(&mut self, channel: u32) -> Option<&mut Read> {
+        if lock(&self.hosts).channels.contains_key(&channel) {
+            return Some(self.channels.entry(channel).or_default());
         }
+        self.channels.remove(&channel);
+        None
     }
 
     fn other(&mut self, message: FromDaemon) -> Result<Option<DaemonMessage>, String> {
@@ -405,26 +440,32 @@ impl ClientCodec {
             FromDaemon::Hello(_) | FromDaemon::Render(_) | FromDaemon::History(_) => return Ok(None),
             FromDaemon::Directory { daemon, sessions } => {
                 let sessions: Vec<_> = sessions.into_iter().map(DirectoryEntry::from).collect();
-                self.epochs.clear();
-                self.note(&sessions);
+                let mut hosts = lock(&self.hosts);
+                hosts.sessions.clear();
+                hosts.note(&sessions);
                 DaemonMessage::Directory(DirectorySnapshot { daemon: daemon.map(DirectoryDaemon::from), sessions })
             }
             FromDaemon::DirectoryChanged { daemon, changed, removed } => {
                 let upserted: Vec<_> = changed.into_iter().map(DirectoryEntry::from).collect();
-                self.note(&upserted);
+                let mut hosts = lock(&self.hosts);
+                hosts.note(&upserted);
                 for session in &removed {
-                    self.epochs.remove(session);
+                    hosts.sessions.remove(session);
                 }
                 let daemon = daemon.map(DirectoryDaemon::from);
                 DaemonMessage::DirectoryChanged(DirectoryDelta { daemon, upserted, removed_session_ids: removed })
             }
             FromDaemon::Opened { channel, epoch } => {
-                self.channels.insert(channel, Read { epoch: Some(epoch), ..Read::default() });
+                self.channels.remove(&channel);
+                if let Some(host) = lock(&self.hosts).channels.get_mut(&channel) {
+                    *host = Some(epoch);
+                }
                 DaemonMessage::Opened { channel, epoch }
             }
             FromDaemon::Exited { channel, exit_code } => DaemonMessage::Exited(ChannelExit { channel, exit_code }),
             FromDaemon::ChannelError { channel, message, reason } => {
                 self.channels.remove(&channel);
+                lock(&self.hosts).channels.remove(&channel);
                 DaemonMessage::ChannelError(ControlError { channel, message, reason })
             }
             FromDaemon::ImageFile { channel, image, generation, size, path } => {
@@ -450,9 +491,7 @@ impl ClientCodec {
     }
 
     fn render(&mut self, render: Render) -> Result<Option<DaemonMessage>, String> {
-        // A client that closed the channel meanwhile has no use for the frame,
-        // nor for the styles that came with it.
-        let Some(read) = self.channels.get_mut(&render.channel) else { return Ok(None) };
+        let Some(read) = self.open(render.channel) else { return Ok(None) };
         let (cols, rows) = render.size;
         if usize::from(cols) * usize::from(rows) > MAX_CELLS || render.rows.len() > usize::from(rows) {
             return Err(format!("a frame of {cols} columns and {rows} rows is too large"));
@@ -558,7 +597,7 @@ impl ClientCodec {
     }
 
     fn history(&mut self, history: wire::History) -> Result<Option<DaemonMessage>, String> {
-        let Some(read) = self.channels.get_mut(&history.channel) else { return Ok(None) };
+        let Some(read) = self.open(history.channel) else { return Ok(None) };
         if history.rows.len() > MAX_HISTORY_ROWS as usize {
             return Err("too many history rows in one message".into());
         }
@@ -572,6 +611,17 @@ impl ClientCodec {
         let extent = HistoryExtent { id, first, end };
         let rows = HistoryRows { extent, first: history.first, cols: history.cols, rows, pictured: history.pictured };
         Ok(Some(DaemonMessage::History { channel: history.channel, rows }))
+    }
+}
+
+impl Hosts {
+    fn note(&mut self, sessions: &[DirectoryEntry]) {
+        for session in sessions {
+            match session.epoch {
+                Some(epoch) => self.sessions.insert(session.session_id.clone(), epoch),
+                None => self.sessions.remove(&session.session_id),
+            };
+        }
     }
 }
 

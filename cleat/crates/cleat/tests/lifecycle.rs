@@ -216,7 +216,7 @@ fn packet_open_channel_role(stream: &mut UnixStream, channel: u32, session_id: &
         stream,
         CHANNEL_CONTROL,
         MSG_CONTROL_OPEN_CHANNEL,
-        &OpenChannel { channel, session_id: session_id.to_string(), role, take, identity: AttachmentIdentity::default() },
+        &OpenChannel { channel, session_id: session_id.to_string(), role, take, identity: AttachmentIdentity::default(), size_vote: true },
     );
 }
 
@@ -2199,6 +2199,8 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
                 recreatable: false,
                 cols: 80,
                 rows: 24,
+                epoch: None,
+                protocol: cleat_protocol::packet::PROTOCOL_VERSION
             },
             cleat_protocol::packet::DirectoryEntry {
                 session_id: "beta".to_string(),
@@ -2210,6 +2212,8 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
                 recreatable: false,
                 cols: 80,
                 rows: 24,
+                epoch: None,
+                protocol: cleat_protocol::packet::PROTOCOL_VERSION
             },
         ]
     );
@@ -2528,7 +2532,7 @@ fn packet_shared_drivers_intersect_geometry_and_keep_watchers_connected() {
         let text = service.capture("alpha").unwrap();
         text.contains("first-driver") && text.contains("second-driver")
     });
-    packet_write(&mut streams[1], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: true });
+    packet_write(&mut streams[1], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: true, size_vote: true });
     wait_until("exclusive geometry", || {
         let inspect = service.inspect("alpha").unwrap();
         inspect.terminal.cols == 80
@@ -2537,10 +2541,10 @@ fn packet_shared_drivers_intersect_geometry_and_keep_watchers_connected() {
     });
     service.send_keys("alpha", b"out-of-band\n").unwrap();
     wait_until("send-keys bypasses attachment exclusivity", || service.capture("alpha").unwrap().contains("out-of-band"));
-    packet_write(&mut streams[1], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: false });
+    packet_write(&mut streams[1], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: false, size_vote: true });
     packet_write(&mut streams[1], 1, cleat_protocol::packet::MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols: 80, rows: 39 });
     wait_until("exclusive release processed before peer promotion", || service.inspect("alpha").unwrap().terminal.rows == 39);
-    packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: false });
+    packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: false, size_vote: true });
     wait_until("shared control restored explicitly", || service.inspect("alpha").unwrap().terminal.rows == 20);
     streams.remove(0);
     wait_until("departed controller size removed", || service.inspect("alpha").unwrap().terminal.rows == 39);
@@ -2612,7 +2616,7 @@ fn packet_roles_gate_input_and_take_control_demotes() {
 
     // take-control: the requester is granted controller, the old controller
     // is demoted and told so
-    packet_write(watcher.stream, 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: true });
+    packet_write(watcher.stream, 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: true, size_vote: true });
     assert_eq!(watcher.role(1, Duration::from_secs(2)), ChannelRole::Controller);
     assert_eq!(controller.role(1, Duration::from_secs(2)), ChannelRole::Watcher);
 
@@ -5146,7 +5150,7 @@ fn packet_shared_input_releases_on_driver_loss_and_history() {
             packet_write(stream, 1, cleat_protocol::packet::MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols: 80, rows });
             wait_until("driver input processed", || service.inspect("alpha").unwrap().terminal.rows == rows);
         }
-        packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Watcher, take: false });
+        packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Watcher, take: false, size_vote: true });
         wait_until("first driver demoted", || {
             service.inspect("alpha").unwrap().attachments.iter().filter(|a| a.role == "controller").count() == 1
         });
@@ -5159,7 +5163,12 @@ fn packet_shared_input_releases_on_driver_loss_and_history() {
                 cleat_protocol::packet::MSG_SESSION_VIEWPORT,
                 &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::Top },
             ),
-            "takeover" => packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: true }),
+            "takeover" => packet_write(
+                &mut streams[0],
+                1,
+                MSG_SESSION_ROLE,
+                &RoleRequest { role: ChannelRole::Controller, take: true, size_vote: true },
+            ),
             _ => unreachable!(),
         }
         let expected_hex = expected.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");

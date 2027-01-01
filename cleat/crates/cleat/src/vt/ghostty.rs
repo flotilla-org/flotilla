@@ -1954,7 +1954,9 @@ mod image_delivery_tests {
             let mut receiver = ImageReceiver::default();
             let mut transfer =
                 ImageTransfer::negotiated(3, RenderBundle::live(update.clone(), assets), &mut HashSet::new(), false).unwrap();
-            let offer = transfer.next(3).unwrap().unwrap().decode::<cleat_protocol::packet::ImageFile>().unwrap();
+            let Some(cleat_protocol::message::DaemonMessage::ImageFile { file: offer, .. }) = transfer.next(3) else {
+                panic!("the image was not offered as a file")
+            };
             assert!(receiver.file(&offer));
             transfer
                 .file_result(cleat_protocol::packet::ImageFileResult { image_id: 7, generation: offer.generation, acquired: true })

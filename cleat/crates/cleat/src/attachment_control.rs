@@ -4,9 +4,19 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 struct Attachment {
     driving: bool,
+    /// It asked not to take part in sizing the terminal.
+    voteless: bool,
+    /// Nothing has been heard of its client for too long to wait for it.
+    silent: bool,
     focused: bool,
     size: Option<(u16, u16)>,
     cell_size: Option<(u32, u32)>,
+}
+
+impl Attachment {
+    fn votes(&self) -> bool {
+        self.driving && !self.voteless && !self.silent
+    }
 }
 
 pub(crate) struct AttachmentControl<K> {
@@ -36,6 +46,21 @@ impl<K: Copy + Ord> AttachmentControl<K> {
         let granted = drive && (self.exclusive.is_none() || self.exclusive == Some(key));
         self.attachments.entry(key).or_insert_with(|| Attachment { focused: true, ..Attachment::default() }).driving = granted;
         granted
+    }
+
+    /// Whether the size of `key` counts while it drives.
+    pub fn set_vote(&mut self, key: K, votes: bool) {
+        if let Some(attachment) = self.attachments.get_mut(&key) {
+            attachment.voteless = !votes;
+        }
+    }
+
+    /// A silent client keeps its roles, and its votes count for nothing until
+    /// it is heard again.
+    pub fn set_silent(&mut self, key: K, silent: bool) {
+        if let Some(attachment) = self.attachments.get_mut(&key) {
+            attachment.silent = silent;
+        }
     }
 
     pub fn exclusive(&self) -> Option<K> {
@@ -97,17 +122,17 @@ impl<K: Copy + Ord> AttachmentControl<K> {
         self.attachments.get(&key).and_then(|a| a.cell_size).unwrap_or((1, 1))
     }
 
-    /// Use the oldest connected driver's cell units for the one PTY's pixel
+    /// Use the oldest connected voter's cell units for the one PTY's pixel
     /// geometry, once it has told them. Input from other clients is converted
     /// into these units.
     pub fn application_cell_size(&self) -> Option<(u32, u32)> {
-        self.attachments.values().find(|a| a.driving)?.cell_size
+        self.attachments.values().find(|a| a.votes())?.cell_size
     }
 
     /// None means keep the last PTY size. Watcher sizes are retained for a
     /// later explicit promotion, but never influence current geometry.
     pub fn geometry(&self) -> Option<(u16, u16)> {
-        self.attachments.values().filter(|a| a.driving).filter_map(|a| a.size).reduce(|(cols, rows), (c, r)| (cols.min(c), rows.min(r)))
+        self.attachments.values().filter(|a| a.votes()).filter_map(|a| a.size).reduce(|(cols, rows), (c, r)| (cols.min(c), rows.min(r)))
     }
 }
 
@@ -131,6 +156,25 @@ mod tests {
         assert_eq!(control.geometry(), None);
         control.request(3, true, false);
         assert_eq!(control.geometry(), Some((10, 5)));
+    }
+
+    #[test]
+    fn a_driver_without_a_vote_or_a_voice_leaves_the_size_to_the_others() {
+        let mut control = AttachmentControl::default();
+        for (key, cols) in [(1, 100), (2, 40)] {
+            control.request(key, true, false);
+            control.resize(key, cols, 30);
+            control.set_cell_size(key, cols.into(), 20);
+        }
+        control.set_vote(1, false);
+        assert_eq!((control.geometry(), control.application_cell_size()), (Some((40, 30)), Some((40, 20))));
+        control.set_silent(2, true);
+        assert_eq!((control.geometry(), control.application_cell_size()), (None, None), "nobody left: the size stays");
+        assert_eq!(control.controllers().count(), 2);
+        control.set_vote(1, true);
+        assert_eq!(control.geometry(), Some((100, 30)));
+        control.set_silent(2, false);
+        assert_eq!(control.geometry(), Some((40, 30)));
     }
 
     #[test]

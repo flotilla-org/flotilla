@@ -4,12 +4,15 @@
 use std::io;
 
 use cleat_protocol::{
-    codec::{self, InvalidImage},
+    codec::InvalidImage,
     message::{ClientMessage, DaemonMessage},
-    packet::{PacketFrame, PacketSubscribeRequest},
+    packet::PacketSubscribeRequest,
 };
 
-use crate::handshake::{self, Connected, Handshake, HandshakeError};
+use crate::{
+    handshake::{self, Connected, Handshake, HandshakeError},
+    speech::{Heard, Hearer, Speaker},
+};
 
 /// What bytes from the daemon came to.
 #[derive(Debug)]
@@ -21,8 +24,8 @@ pub enum Received {
 
 #[derive(Debug)]
 enum State {
-    Opening(Handshake),
-    Open { buffer: Vec<u8>, views: bool },
+    Opening(Box<Handshake>),
+    Open { buffer: Vec<u8>, speaker: Option<Speaker>, hearer: Hearer },
 }
 
 #[derive(Debug)]
@@ -31,43 +34,49 @@ pub struct Wire(State);
 impl Wire {
     /// A new connection, and the bytes to send first.
     pub fn open(subscribe: &PacketSubscribeRequest, output_context: &str) -> (Self, Vec<u8>) {
-        (Self(State::Opening(Handshake::new(subscribe))), handshake::request(subscribe, output_context))
+        (Self(State::Opening(Box::new(Handshake::new(subscribe)))), handshake::request(subscribe, output_context))
     }
 
     /// Take bytes that arrived. An error ends the connection.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<Vec<Received>, HandshakeError> {
         let mut received = Vec::new();
-        let mut arrived = bytes;
         if let State::Opening(handshake) = &mut self.0 {
             let Some(connected) = handshake.receive(bytes)? else {
                 return Ok(received);
             };
-            let views = connected.views;
-            let State::Opening(handshake) = std::mem::replace(&mut self.0, State::Open { buffer: Vec::new(), views }) else {
-                unreachable!("matched above")
-            };
             received.push(Received::Connected(connected));
-            self.0 = State::Open { buffer: handshake.into_rest(), views };
-            arrived = &[];
+            let opened = std::mem::replace(handshake, Box::new(Handshake::new(&PacketSubscribeRequest::default())));
+            let (speaker, hearer, buffer) = opened.into_speech().expect("a connection is open once both sides agreed");
+            self.0 = State::Open { buffer, speaker: Some(speaker), hearer };
+        } else if let State::Open { buffer, .. } = &mut self.0 {
+            buffer.extend_from_slice(bytes);
         }
-        let State::Open { buffer, .. } = &mut self.0 else { unreachable!("opened above") };
-        buffer.extend_from_slice(arrived);
-        while let Some(frame) = PacketFrame::read_from_buffer(buffer).map_err(|err| HandshakeError::Failed(err.to_string()))? {
-            match codec::decode(frame) {
-                Ok(Some(message)) => received.push(Received::Message(message)),
-                Ok(None) => {}
-                Err(invalid) => received.push(Received::InvalidImage(invalid)),
+        let State::Open { buffer, hearer, .. } = &mut self.0 else { unreachable!("opened above") };
+        while let Some(heard) = hearer.take(buffer).map_err(HandshakeError::Failed)? {
+            match heard {
+                Heard::Message(message) => received.push(Received::Message(*message)),
+                Heard::InvalidImage(invalid) => received.push(Received::InvalidImage(invalid)),
+                Heard::Unknown => {}
             }
         }
         Ok(received)
     }
 
     /// The bytes to send for `message`.
-    pub fn encode(&self, message: &ClientMessage) -> Result<Vec<u8>, String> {
-        let State::Open { views, .. } = &self.0 else {
-            return Err("the connection is not open".into());
-        };
-        encode(message, *views)
+    pub fn encode(&mut self, message: &ClientMessage) -> Result<Vec<u8>, String> {
+        match &mut self.0 {
+            State::Open { speaker: Some(speaker), .. } => speaker.encode(message),
+            _ => Err("the connection is not open".into()),
+        }
+    }
+
+    /// What encodes the messages of an open connection, for another thread to
+    /// have from now on.
+    pub fn take_speaker(&mut self) -> Option<Speaker> {
+        match &mut self.0 {
+            State::Open { speaker, .. } => speaker.take(),
+            State::Opening(_) => None,
+        }
     }
 
     /// Why a read that failed stopped this connection.
@@ -87,23 +96,16 @@ impl Wire {
     }
 }
 
-pub(crate) fn encode(message: &ClientMessage, views: bool) -> Result<Vec<u8>, String> {
-    let frame = codec::encode(message, views).map_err(|err| format!("encode packet frame: {err}"))?;
-    let mut bytes = Vec::with_capacity(frame.encoded_len());
-    frame.write(&mut bytes).map_err(|err| format!("encode packet frame: {err}"))?;
-    Ok(bytes)
-}
-
 #[cfg(test)]
 mod tests {
-    use cleat_protocol::packet::{ControlError, Resize, CHANNEL_CONTROL, MSG_CONTROL_ERROR, MSG_SESSION_IMAGE};
+    use cleat_protocol::packet::{ControlError, PacketFrame, Resize, CHANNEL_CONTROL, MSG_CONTROL_ERROR, MSG_SESSION_IMAGE};
 
     use super::*;
     use crate::handshake::tests::opening;
 
     fn stream() -> Vec<u8> {
         let mut bytes = opening(16);
-        let error = ControlError { channel: 1, message: "gone".into() };
+        let error = ControlError::new(1, "gone");
         for frame in [
             PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, &error).unwrap(),
             PacketFrame { channel: 2, msg_type: 250, payload: vec![1, 2] },
