@@ -67,8 +67,10 @@ typedef struct ft_video_form {
 } ft_video_form;
 
 /* A video track's forms, in the producer's order of preference, each at most
- * once. Zero forms offers CPU frames only, as video did before forms. A
- * consumer sees only the forms this library knows. */
+ * once. On an offer the caller writes, zero forms offers CPU frames only, as
+ * video did before forms. A consumer sees only the forms this library knows:
+ * CPU-only arrives as the one form FT_VIDEO_FORM_CPU, and zero forms means the
+ * track offers none this library can import. */
 typedef struct ft_video_descriptor {
   uint32_t form_count;
   uint32_t reserved;
