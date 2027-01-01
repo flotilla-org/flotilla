@@ -1,5 +1,5 @@
 use cleat_protocol::{
-    compact::{self, ClientHearer},
+    compact::ShownReader,
     image_delivery::{ImageReceiver, RenderBundle},
     message::DaemonMessage,
     packet::RenderPacket,
@@ -7,27 +7,21 @@ use cleat_protocol::{
 
 /// The messages in one attachment's bytes, for a host that carries bytes: a
 /// recording's, say. One with a `cleat-client` has frames already.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Stream {
     buffer: Vec<u8>,
-    hearer: ClientHearer,
+    reader: ShownReader,
     images: ImageReceiver,
-}
-
-impl Default for Stream {
-    fn default() -> Self {
-        Self { buffer: Vec::new(), hearer: compact::overhear(), images: ImageReceiver::default() }
-    }
 }
 
 impl Stream {
     /// Take bytes, cut anywhere. After an error the stream cannot go on.
     pub fn receive(&mut self, bytes: &[u8], mut show: impl FnMut(RenderBundle)) -> Result<(), String> {
         self.buffer.extend_from_slice(bytes);
-        while let Some(message) = self.hearer.take(&mut self.buffer)? {
+        while let Some(message) = self.reader.take(&mut self.buffer)? {
             match message {
-                Some(DaemonMessage::Image { chunk, .. }) => self.images.chunk(chunk)?,
-                Some(DaemonMessage::Render { packet, .. } | DaemonMessage::ViewRender { packet, .. }) => show(self.bundle(packet)?),
+                DaemonMessage::Image { chunk, .. } => self.images.chunk(chunk)?,
+                DaemonMessage::Render { packet, .. } | DaemonMessage::ViewRender { packet, .. } => show(self.bundle(packet)?),
                 _ => {}
             }
         }

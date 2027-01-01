@@ -208,14 +208,14 @@ impl DaemonCodec {
                 size: file.len,
                 path: file.path.clone(),
             },
-            DaemonMessage::Image { channel, chunk } => FromDaemon::Image {
+            DaemonMessage::Image { channel, chunk } => FromDaemon::Image(wire::Image {
                 channel: *channel,
                 image: chunk.image_id,
                 generation: chunk.generation,
                 size: chunk.total_len,
                 offset: chunk.offset,
                 bytes: Bytes(chunk.bytes.clone()),
-            },
+            }),
             DaemonMessage::ViewState { channel, view, state } => {
                 FromDaemon::ViewState { channel: *channel, view: *view, state: state.into() }
             }
@@ -353,13 +353,7 @@ impl DaemonCodec {
 /// be on two threads.
 pub fn client() -> (ClientSpeaker, ClientHearer) {
     let hosts = Arc::<Mutex<Hosts>>::default();
-    (ClientSpeaker { hosts: Arc::clone(&hosts) }, ClientHearer { hosts, channels: HashMap::new(), overhears: false })
-}
-
-/// Reads what a daemon said to another client, such as a recording of it.
-/// Every channel counts as open.
-pub fn overhear() -> ClientHearer {
-    ClientHearer { hosts: Arc::default(), channels: HashMap::new(), overhears: true }
+    (ClientSpeaker { hosts: Arc::clone(&hosts) }, ClientHearer { hosts, channels: HashMap::new() })
 }
 
 /// Which host of a session a change is meant for.
@@ -384,7 +378,6 @@ pub struct ClientSpeaker {
 pub struct ClientHearer {
     hosts: Arc<Mutex<Hosts>>,
     channels: HashMap<u32, Read>,
-    overhears: bool,
 }
 
 #[derive(Debug, Default)]
@@ -425,8 +418,14 @@ impl ClientHearer {
             Err(err) => return Err(text(err)),
         };
         match kind.as_str() {
-            "render" => self.render(flotilla_cbor::from_slice(&body, &LIMITS).map_err(text)?),
-            "history" => self.history(flotilla_cbor::from_slice(&body, &LIMITS).map_err(text)?),
+            "render" => {
+                let render: Render = flotilla_cbor::from_slice(&body, &LIMITS).map_err(text)?;
+                self.open(render.channel).map(|read| read.render(render)).transpose()
+            }
+            "history" => {
+                let history: wire::History = flotilla_cbor::from_slice(&body, &LIMITS).map_err(text)?;
+                self.open(history.channel).map(|read| read.history(history)).transpose()
+            }
             _ => self.other(flotilla_cbor::from_slice(&body, &LIMITS).map_err(text)?),
         }
         .map(Some)
@@ -435,7 +434,7 @@ impl ClientHearer {
     /// What is known of a channel. None when the client has closed it: it then
     /// has no use for the frame, nor for the styles that came with it.
     fn open(&mut self, channel: u32) -> Option<&mut Read> {
-        if self.overhears || lock(&self.hosts).channels.contains_key(&channel) {
+        if lock(&self.hosts).channels.contains_key(&channel) {
             return Some(self.channels.entry(channel).or_default());
         }
         self.channels.remove(&channel);
@@ -478,9 +477,7 @@ impl ClientHearer {
             FromDaemon::ImageFile { channel, image, generation, size, path } => {
                 DaemonMessage::ImageFile { channel, file: ImageFile { image_id: image, generation, len: size, path } }
             }
-            FromDaemon::Image { channel, image, generation, size, offset, bytes } => {
-                DaemonMessage::Image { channel, chunk: ImageChunk { image_id: image, generation, total_len: size, offset, bytes: bytes.0 } }
-            }
+            FromDaemon::Image(image) => image.into(),
             FromDaemon::ViewState { channel, view, state } => DaemonMessage::ViewState { channel, view, state: state.into() },
             FromDaemon::Rights { channel, view, state } => DaemonMessage::Role { channel, view, state: state.into() },
             FromDaemon::ViewRefused { channel, view } => DaemonMessage::ViewRefused { channel, view },
@@ -496,21 +493,59 @@ impl ClientHearer {
             }
         }))
     }
+}
 
-    fn render(&mut self, render: Render) -> Result<Option<DaemonMessage>, String> {
-        let Some(read) = self.open(render.channel) else { return Ok(None) };
+/// Reads what one attachment shows, its frames and images, out of what a
+/// daemon said to some client: a recording of it, say. It can read no other
+/// message, so that a page need not load the code for them.
+#[derive(Debug, Default)]
+pub struct ShownReader(Read);
+
+impl ShownReader {
+    /// The next frame or piece of an image in `buffer`. After an error nothing
+    /// more can be read.
+    pub fn take(&mut self, buffer: &mut Vec<u8>) -> Result<Option<DaemonMessage>, String> {
+        while let Some(body) = take_body(buffer)? {
+            match flotilla_cbor::message_type(&body, &LIMITS, FromDaemon::TYPES) {
+                Ok(kind) if kind == "render" => {
+                    return self.0.render(flotilla_cbor::from_slice(&body, &LIMITS).map_err(text)?).map(Some);
+                }
+                Ok(kind) if kind == "image" => {
+                    return Ok(Some(flotilla_cbor::from_slice::<wire::Image>(&body, &LIMITS).map_err(text)?.into()));
+                }
+                // It may have brought styles that a frame then uses.
+                Ok(kind) if kind == "history" => {
+                    self.0.history(flotilla_cbor::from_slice(&body, &LIMITS).map_err(text)?)?;
+                }
+                Err(err) if err.kind() != ErrorKind::UnknownType => return Err(text(err)),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl From<wire::Image> for DaemonMessage {
+    fn from(image: wire::Image) -> Self {
+        let wire::Image { channel, image, generation, size, offset, bytes } = image;
+        Self::Image { channel, chunk: ImageChunk { image_id: image, generation, total_len: size, offset, bytes: bytes.0 } }
+    }
+}
+
+impl Read {
+    fn render(&mut self, render: Render) -> Result<DaemonMessage, String> {
         let (cols, rows) = render.size;
         if usize::from(cols) * usize::from(rows) > MAX_CELLS || render.rows.len() > usize::from(rows) {
             return Err(format!("a frame of {cols} columns and {rows} rows is too large"));
         }
-        read.styles.learn(render.styles);
+        self.styles.learn(render.styles);
         let mut replaced = Vec::with_capacity(render.rows.len());
         for row in render.rows {
-            replaced.push(read.styles.row(row, cols)?);
+            replaced.push(self.styles.row(row, cols)?);
         }
-        read.styles.forget(&render.dropped_styles);
+        self.styles.forget(&render.dropped_styles);
 
-        let parts = read.streams.entry(render.view).or_default();
+        let parts = self.streams.entry(render.view).or_default();
         if let Some((cell_width_px, cell_height_px, content_x_px, content_y_px, content_width_px, content_height_px)) = render.geometry {
             parts.geometry =
                 TerminalGeometry { cell_width_px, cell_height_px, content_x_px, content_y_px, content_width_px, content_height_px };
@@ -597,27 +632,26 @@ impl ClientHearer {
             history: parts.history,
         };
         let channel = render.channel;
-        Ok(Some(match render.view {
+        Ok(match render.view {
             Some(view) => DaemonMessage::ViewRender { channel, view, packet },
             None => DaemonMessage::Render { channel, packet },
-        }))
+        })
     }
 
-    fn history(&mut self, history: wire::History) -> Result<Option<DaemonMessage>, String> {
-        let Some(read) = self.open(history.channel) else { return Ok(None) };
+    fn history(&mut self, history: wire::History) -> Result<DaemonMessage, String> {
         if history.rows.len() > MAX_HISTORY_ROWS as usize {
             return Err("too many history rows in one message".into());
         }
-        read.styles.learn(history.styles);
+        self.styles.learn(history.styles);
         let mut rows = Vec::with_capacity(history.rows.len());
         for row in history.rows {
-            rows.push(read.styles.row(row, history.cols)?);
+            rows.push(self.styles.row(row, history.cols)?);
         }
-        read.styles.forget(&history.dropped_styles);
+        self.styles.forget(&history.dropped_styles);
         let (id, first, end) = history.history;
         let extent = HistoryExtent { id, first, end };
         let rows = HistoryRows { extent, first: history.first, cols: history.cols, rows, pictured: history.pictured };
-        Ok(Some(DaemonMessage::History { channel: history.channel, rows }))
+        Ok(DaemonMessage::History { channel: history.channel, rows })
     }
 }
 
