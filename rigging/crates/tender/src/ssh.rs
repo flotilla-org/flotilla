@@ -124,7 +124,11 @@ impl Identity {
     }
 
     pub fn public_key(&self) -> PublicKey {
-        PublicKey::from_bytes(&self.0.verifying_key().to_bytes())
+        PublicKey::from_bytes(&self.key_bytes())
+    }
+
+    pub fn key_bytes(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
     }
 
     /// Signs what [`Unsigned::of_device`] read. A DSSE message starts with `DSSEv1`, which none of
