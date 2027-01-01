@@ -689,7 +689,10 @@ async fn a_replaced_build_fails_the_connect_without_a_bootstrap() {
     std::fs::write(executable.path(), STUB_AGENT).unwrap();
     let digest = executable.contents().await.unwrap().sha256().to_owned();
     std::fs::write(executable.path(), b"another build").unwrap();
-    let _agent = SocketAgent::start(directory.join(AGENT_SOCKET), STUB_AGENT, true);
+    let agent = SocketAgent::start(directory.join(AGENT_SOCKET), STUB_AGENT, true);
+    while agent.starts() == 0 {
+        tokio::task::yield_now().await;
+    }
     let host = FakeHost::new();
     let connector = HostAgentConnector::new(
         host.clone(),
