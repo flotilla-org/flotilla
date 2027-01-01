@@ -673,10 +673,14 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     // convoy holds the role: a caller still waiting on it by its role learns how it ended (#5152).
     let named = |name: &str| Address::project("flotilla").and_then(|project| project.child(Kind::Convoy, name)).expect("an address");
     // Read by its address, its row says how it ended.
-    let address = named(&retired["lander"]).to_string().replace('%', "%25");
-    let retired_row = format!("/tables/convoys/rows?namespace={namespace}&where=address%20%3D%3D%20%22{address}%22");
-    let row = self::rows(&router, &retired_row).await;
-    assert_eq!(row.iter().map(|row| &row["status.phase"]).collect::<Vec<_>>(), [&json!("Landed")]);
+    // Its role's address reads it too, where no other convoy holds the role (#6176).
+    for address in [named(&retired["lander"]), named("reviewer")] {
+        let asked = address.to_string().replace('%', "%25");
+        let retired_row = format!("/tables/convoys/rows?namespace={namespace}&where=address%20%3D%3D%20%22{asked}%22");
+        let row = self::rows(&router, &retired_row).await;
+        let said: Vec<_> = row.iter().map(|row| (&row["address"], &row["status.phase"])).collect();
+        assert_eq!(said, [(&json!(address.to_string()), &json!("Landed"))]);
+    }
     for (address, role) in
         [(named(&retired["lander"]), "lander"), (named(&retired["reviewer"]), "reviewer"), (named("reviewer"), "reviewer")]
     {
