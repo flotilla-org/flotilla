@@ -1164,14 +1164,14 @@ impl DummyAgentState {
         self.breaks.send_modify(|breaks| *breaks += 1);
     }
 
-    /// [`Self::reach`], for a read of a file: it waits for the hello of an agent that is silent.
+    /// [`Self::reach`], for a read of a file: it waits for the hello of an agent that is silent, and so of
+    /// one that was when its vessel vanished.
     async fn reach_file(&self) -> Result<(), String> {
-        self.reach()?;
         let silent = *self.silent.borrow();
-        if silent {
-            self.hello().await?;
+        match silent {
+            true => self.hello().await,
+            false => self.reach(),
         }
-        Ok(())
     }
 
     /// Refuses an operation while the link does not carry it.
