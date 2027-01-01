@@ -187,6 +187,19 @@ impl DockerEnvironmentRunner {
     }
 }
 
+/// Whether a Docker command that failed saying `stderr` did not reach its engine.
+pub(super) fn docker_unreached(stderr: &str) -> bool {
+    ["Cannot connect to the Docker daemon", "error during connect"].iter().any(|said| stderr.contains(said))
+}
+
+/// Whether a failed `docker image inspect` that said `stderr` says nothing of the image: its engine
+/// was not reached, or failed at something other than finding it.
+pub(super) fn docker_gave_no_answer(stderr: &str) -> bool {
+    let about_the_image =
+        || ["no such image", "no such object", "invalid reference"].iter().any(|said| stderr.to_lowercase().contains(said));
+    docker_unreached(stderr) || (stderr.contains("Error response from daemon") && !about_the_image())
+}
+
 /// Whether `docker exec` failed to run its command, so `output` says nothing about it. Docker
 /// refuses an exec on stderr with exit code 1. One it created but could not start it reports on
 /// the command's stdout, with nothing on stderr: exit code 127 or 126 when the image has no such

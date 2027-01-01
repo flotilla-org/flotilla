@@ -28,7 +28,7 @@ use super::{
     discovery::recent,
     docker::drydock_image_pull_auth,
 };
-use crate::fulfilment_probe::{finding_of, in_time, not_observed};
+use crate::fulfilment_probe::{finding_of, in_time, not_observed, unmade};
 
 /// What a look found, or who holds the device it was refused for.
 type Look = Result<CapabilityFinding, String>;
@@ -61,12 +61,17 @@ impl DeviceProbes {
         start: impl Future<Output = Result<BoxFuture<'static, Look>, CapabilityFinding>>,
     ) -> CapabilityFinding {
         let standing = |otherwise| stood.filter(|stood| stood.value != ConditionValue::Unknown).cloned().unwrap_or(otherwise);
-        let looking = || standing(not_observed("Looking", "the device is being looked at"));
-        let shown = |look: Look| look.unwrap_or_else(|held| standing(not_observed("Held", &held)));
+        let looking = || standing(not_observed(CapabilityFinding::LOOKING, "the device is being looked at"));
+        let shown = |look: Look| match look {
+            Ok(finding) if finding.is_awaited() => standing(finding),
+            Ok(finding) => finding,
+            Err(held) => standing(not_observed("Held", &held)),
+        };
+        let answered = |look: &Look| !matches!(look, Ok(finding) if finding.is_awaited());
         let ended = {
             let mut probes = self.probes.lock().unwrap_or_else(PoisonError::into_inner);
             match probes.remove(&key) {
-                Some(Probe::Looked { at, look }) if recent(at) => {
+                Some(Probe::Looked { at, look }) if recent(at) && answered(&look) => {
                     probes.insert(key, Probe::Looked { at, look: look.clone() });
                     return shown(look);
                 }
@@ -82,7 +87,7 @@ impl DeviceProbes {
         };
         let (probe, finding) = match ended {
             Some(look) => {
-                let look = look.unwrap_or_else(|error| Ok(not_observed("NotObserved", &error)));
+                let look = look.unwrap_or_else(|error| Ok(unmade(&VesselError::Unanswered(error))));
                 (Probe::Looked { at: clock::now(), look: look.clone() }, shown(look))
             }
             None => match start.await {
@@ -182,6 +187,7 @@ async fn look(
         match found {
             Ok(finding) => Ok(finding),
             Err(EnvironmentProvisionError::Held(held)) => Err(held),
+            Err(EnvironmentProvisionError::Unanswered(error)) => Ok(unmade(&VesselError::Unanswered(error))),
             Err(error) => Ok(not_observed("NotObserved", &error.to_string())),
         }
     }))
@@ -218,8 +224,7 @@ impl Vessel {
         };
         let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
         let agent = handle.agent();
-        let output =
-            in_time(program, async { agent.run_command(program, &arguments).await.map_err(|error: VesselError| error.to_string()) });
+        let output = in_time(program, agent.run_command(program, &arguments));
         let finding = finding_of(program, output.await);
         self.remove(&handle).await;
         Ok(finding)

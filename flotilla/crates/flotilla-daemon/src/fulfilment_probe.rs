@@ -2,13 +2,14 @@
 //! only actual crew work uses the selected credential and may spend model turns.
 use std::{collections::BTreeMap, future::Future, path::Path, sync::Mutex, time::Duration};
 
+use chrono::{DateTime, Utc};
 use flotilla_agent::adapter::Harness;
-use flotilla_environment::environment::EnvironmentProvider;
+use flotilla_environment::environment::{EnvironmentProvider, VesselError};
 use flotilla_provider_runtime::{execution_context::ObservationContext, ChannelLabel, CommandOutput, CommandRunner, EnvVars};
 use flotilla_resources::{
     capabilities::{CapabilityDeclarations, SoughtCapability},
     CapabilityFinding, ConditionValue, FulfilmentFacts, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts,
-    ModelProbeState, Platform,
+    ModelProbeState, PlacedImageIdentity, Platform,
 };
 
 const TOOLCHAINS: &[&str] = &["rustc", "cargo", "node", "python3"];
@@ -33,8 +34,9 @@ pub(crate) struct DetectionTarget<'a> {
 }
 
 /// `answer`, or that `binary` gave none in the time an observation has.
-pub(crate) async fn in_time<T>(binary: &str, answer: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    tokio::time::timeout(Duration::from_secs(15), answer).await.unwrap_or_else(|_| Err(format!("timed out observing {binary}")))
+pub(crate) async fn in_time<T>(binary: &str, answer: impl Future<Output = Result<T, VesselError>>) -> Result<T, VesselError> {
+    let late = |_| Err(VesselError::Unanswered(format!("timed out observing {binary}")));
+    tokio::time::timeout(Duration::from_secs(15), answer).await.unwrap_or_else(late)
 }
 
 async fn run_in_realisation(
@@ -43,24 +45,65 @@ async fn run_in_realisation(
     binary: &str,
     args: &[&str],
     scratch: &Path,
-) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-    let answer = in_time(
-        binary,
-        target.provider.detection().ok_or("environment provider has no tool detection capability")?.detect(
-            target.image,
-            devices,
-            target.context,
-            binary,
-            args,
-            scratch,
-        ),
-    )
-    .await;
-    if let Err(error) = &answer {
+) -> Result<CommandOutput, VesselError> {
+    let refused = || VesselError::Refused("environment provider has no tool detection capability".into());
+    let detection = target.provider.detection().ok_or_else(refused)?;
+    let answer = in_time(binary, detection.detect(target.image, devices, target.context, binary, args, scratch)).await;
+    if let Err(VesselError::Unanswered(error)) = &answer {
         target.unanswered.lock().expect("unanswered probes").push(error.clone());
     }
     answer
 }
+
+/// What earlier looks at the same image, or the same host, found.
+#[derive(Clone, Copy)]
+pub(crate) struct Known<'a>(pub(crate) Option<&'a FulfilmentFacts>);
+
+impl<'a> Known<'a> {
+    /// What `previous` still says where `image` is what is looked at now. What an image holds does
+    /// not change; facts of another image, or of one that was not there, say nothing of it.
+    pub(crate) fn of(previous: Option<&'a FulfilmentFacts>, image: Option<&str>) -> Self {
+        Self(
+            previous
+                .filter(|facts| facts.image.as_ref().map(|image| image.image_ref.as_str()) == image && facts.image_present != Some(false)),
+        )
+    }
+
+    /// The same, now that the image is known to be `found`: a tag may name another than it did.
+    fn still(self, found: Option<&PlacedImageIdentity>) -> Self {
+        let other = |facts: &FulfilmentFacts| {
+            let held = facts.image.as_ref().and_then(|image| image.local_image_id.as_ref());
+            held.zip(found).is_some_and(|(held, found)| *held != found.local_image_id)
+        };
+        Self(self.0.filter(|facts| !other(facts)))
+    }
+
+    /// The version of `item` it knows, none of one it knows is not there; nothing where it does
+    /// not know.
+    fn version(self, item: &str) -> Option<Option<String>> {
+        let facts = self.0.filter(|facts| facts.unknown(item).is_none())?;
+        let harness = item.strip_prefix("harness:").and_then(|name| facts.harnesses.get(name)).map(|harness| harness.version.clone());
+        Some(harness.or_else(|| item.strip_prefix("toolchain:").and_then(|name| facts.toolchains.get(name).cloned())))
+    }
+
+    pub(crate) fn finding(self, capability: &str) -> Option<CapabilityFinding> {
+        self.0?.capabilities.get(capability).filter(|finding| finding.value != ConditionValue::Unknown).cloned()
+    }
+
+    fn gui_session(self) -> Option<bool> {
+        self.0.filter(|facts| facts.unknown(&FulfilmentGrant::gui_session().0).is_none()).map(|facts| facts.gui_session_logged_in)
+    }
+
+    /// Whether these looks are left to finish, so only what they did not learn is looked for.
+    fn unfinished(self) -> bool {
+        self.0.is_some_and(|facts| {
+            facts.observed_at == UNFINISHED && facts.capabilities.values().any(|finding| finding.reason == CapabilityFinding::UNANSWERED)
+        })
+    }
+}
+
+/// When facts were observed that a look is still to complete: never recent, so the next pass looks.
+pub(crate) const UNFINISHED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 
 fn harness_version(stdout: &str) -> String {
     stdout
@@ -82,72 +125,104 @@ pub(crate) async fn reported_harness_version(runner: &dyn CommandRunner, binary:
     Ok(version)
 }
 
-/// Source: the pin of a harness the target's crews are given, else the target
-/// provider's isolated harness --version output. No login or model request
-/// participates; an absent version leaves this harness unknown.
-async fn harness_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap<String, HarnessFacts> {
-    // A pin's models stay unknown, as a probed harness's do: availability never asks for models.
-    let mut facts = target
-        .pinned_harnesses
-        .iter()
-        .map(|(adapter, version)| (adapter.clone(), HarnessFacts { version: version.clone(), models: BTreeMap::new() }))
-        .collect::<BTreeMap<_, _>>();
-    let probed = target.harnesses.iter().filter(|harness| !facts.contains_key(harness.adapter)).collect::<Vec<_>>();
-    let outputs =
-        futures::future::join_all(probed.iter().map(|harness| run_in_realisation(target, &[], harness.binary, &["--version"], scratch)))
-            .await;
-    for (Harness { adapter: harness, .. }, output) in probed.into_iter().zip(outputs) {
-        if let Ok(output) = output {
-            let version = harness_version(&output.stdout);
-            if output.success() && !version.is_empty() {
-                facts.insert((*harness).into(), HarnessFacts { version, models: BTreeMap::new() });
-            }
+/// What a look for a tool found: its version, or none where it is not there; or why that is unknown.
+type Look = Result<Option<String>, CapabilityFinding>;
+
+/// What is found of each of `tools` (its item, its binary, and how its `--version` is read) in the
+/// target, by item. One whose look got no answer is as it was known to be before, or unknown.
+async fn tools_found(
+    target: &DetectionTarget<'_>,
+    tools: Vec<(String, &str, fn(&CommandOutput) -> String)>,
+    known: Known<'_>,
+    scratch: &Path,
+) -> Vec<(String, Look)> {
+    futures::future::join_all(tools.into_iter().map(|(item, binary, version)| async move {
+        if let Some(found) = known.version(&item).filter(|_| known.unfinished()) {
+            return (item, Ok(found));
         }
-    }
-    facts
+        let look = match run_in_realisation(target, &[], binary, &["--version"], scratch).await {
+            Ok(output) => Ok(Some(version(&output)).filter(|version| output.success() && !version.is_empty())),
+            Err(error) => known.version(&item).ok_or_else(|| unmade(&error)),
+        };
+        (item, look)
+    }))
+    .await
 }
 
-/// Source: the target provider's isolated toolchain --version output.
-async fn toolchain_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap<String, String> {
-    let mut facts = BTreeMap::new();
-    let outputs =
-        futures::future::join_all(TOOLCHAINS.iter().map(|tool| run_in_realisation(target, &[], tool, &["--version"], scratch))).await;
-    for (tool, output) in TOOLCHAINS.iter().zip(outputs) {
-        if let Ok(output) = output {
-            let version = output.stdout.lines().next().or_else(|| output.stderr.lines().next()).unwrap_or_default().trim();
-            if output.success() && !version.is_empty() {
-                facts.insert((*tool).into(), version.into());
+/// Source: the pin of a harness the target's crews are given, else the target
+/// provider's isolated --version output of each harness and toolchain. No login or model request
+/// participates; a harness that answers without a version is not there.
+async fn tool_facts(target: &DetectionTarget<'_>, known: Known<'_>, scratch: &Path, facts: &mut FulfilmentFacts) {
+    // A pin's models stay unknown, as a probed harness's do: availability never asks for models.
+    let of_version = |version: String| HarnessFacts { version, models: BTreeMap::new() };
+    facts.harnesses = target.pinned_harnesses.iter().map(|(adapter, version)| (adapter.clone(), of_version(version.clone()))).collect();
+    let harnesses = target.harnesses.iter().filter(|harness| !target.pinned_harnesses.contains_key(harness.adapter));
+    let harnesses = harnesses.map(|harness| {
+        let version: fn(&CommandOutput) -> String = |output| harness_version(&output.stdout);
+        (format!("harness:{}", harness.adapter), harness.binary, version)
+    });
+    let toolchains = TOOLCHAINS.iter().map(|tool| {
+        let version: fn(&CommandOutput) -> String =
+            |output| output.stdout.lines().next().or_else(|| output.stderr.lines().next()).unwrap_or_default().trim().to_owned();
+        (format!("toolchain:{tool}"), *tool, version)
+    });
+    for (item, look) in tools_found(target, harnesses.chain(toolchains).collect(), known, scratch).await {
+        let (version, name) = match look {
+            Ok(None) => continue,
+            Ok(Some(version)) => (version, item.split_once(':').map_or("", |(_, name)| name).to_owned()),
+            Err(unknown) => {
+                facts.capabilities.insert(item, unknown);
+                continue;
             }
+        };
+        if item.starts_with("harness:") {
+            facts.harnesses.insert(name, of_version(version));
+        } else {
+            facts.toolchains.insert(name, version);
         }
     }
-    facts
+}
+
+/// What the local image store says of the target's image.
+enum ImageLook {
+    /// There is no store, or no image, to ask about.
+    Unasked,
+    Found(PlacedImageIdentity),
+    Absent,
+    /// The store answered, but not with what it holds.
+    Failed,
+    /// The store gave no answer, so its engine runs nothing either.
+    Silent,
 }
 
 /// Source: the host's local image inventory; observation never pulls.
-async fn image_fact(target: &DetectionTarget<'_>) -> Option<Option<flotilla_resources::PlacedImageIdentity>> {
-    let cache = target.images?;
-    tokio::time::timeout(Duration::from_secs(15), cache.inspect_reference(target.image?)).await.ok()?.ok()
+async fn image_fact(target: &DetectionTarget<'_>) -> ImageLook {
+    let Some((cache, image)) = target.images.zip(target.image) else { return ImageLook::Unasked };
+    match tokio::time::timeout(Duration::from_secs(15), cache.inspect_reference(image)).await {
+        Ok(Ok(Some(identity))) => ImageLook::Found(identity),
+        Ok(Ok(None)) => ImageLook::Absent,
+        Ok(Err(_)) => ImageLook::Failed,
+        Err(_) => ImageLook::Silent,
+    }
 }
 
 /// Source: display environment, or the target host's launchd GUI domain.
-async fn gui_fact(spec: &FulfilmentKindSpec, target: &DetectionTarget<'_>, env: &dyn EnvVars, scratch: &Path) -> bool {
+async fn gui_fact(spec: &FulfilmentKindSpec, target: &DetectionTarget<'_>, env: &dyn EnvVars, scratch: &Path) -> Result<bool, VesselError> {
     if !matches!(spec.realisation, FulfilmentRealisation::HostDirect) {
-        return false;
+        return Ok(false);
     }
     if env.get("DISPLAY").is_some() || env.get("WAYLAND_DISPLAY").is_some() {
-        return true;
+        return Ok(true);
     }
     if spec.grants.contains(&FulfilmentGrant::platform(Platform::Macos.to_string())) {
-        if let Ok(output) = run_in_realisation(target, &[], "id", &["-u"], scratch).await {
-            let uid = output.stdout.trim();
-            if output.success() && uid.parse::<u32>().is_ok() {
-                return run_in_realisation(target, &[], "launchctl", &["print", &format!("gui/{uid}")], scratch)
-                    .await
-                    .is_ok_and(|session| session.success());
-            }
+        let output = run_in_realisation(target, &[], "id", &["-u"], scratch).await?;
+        let uid = output.stdout.trim();
+        if output.success() && uid.parse::<u32>().is_ok() {
+            let session = run_in_realisation(target, &[], "launchctl", &["print", &format!("gui/{uid}")], scratch).await?;
+            return Ok(session.success());
         }
     }
-    false
+    Ok(false)
 }
 
 /// A finding's text in one line a refusal can quote: it takes no backticks, which mark a refusal's
@@ -159,6 +234,29 @@ fn told(text: &str) -> String {
 
 pub(crate) fn not_observed(reason: &str, message: &str) -> CapabilityFinding {
     CapabilityFinding { value: ConditionValue::Unknown, reason: reason.into(), message: told(message) }
+}
+
+/// The finding of a look that was not made, for `error`.
+pub(crate) fn unmade(error: &VesselError) -> CapabilityFinding {
+    match error {
+        VesselError::Unanswered(error) => not_observed(CapabilityFinding::UNANSWERED, error),
+        VesselError::Refused(error) => not_observed("NotObserved", error),
+    }
+}
+
+/// Everything a look at the target would find out of `spec`'s kind, unknown for `error`.
+pub(crate) fn nothing_known<'a>(
+    spec: &FulfilmentKindSpec,
+    harnesses: impl IntoIterator<Item = &'a Harness>,
+    capabilities: &CapabilityDeclarations,
+    error: &VesselError,
+) -> BTreeMap<String, CapabilityFinding> {
+    let harnesses = harnesses.into_iter().map(|harness| format!("harness:{}", harness.adapter));
+    let toolchains = TOOLCHAINS.iter().map(|tool| format!("toolchain:{tool}"));
+    let gui = matches!(spec.realisation, FulfilmentRealisation::HostDirect).then(|| FulfilmentGrant::gui_session().0);
+    let sought = capabilities.probed().map(|sought| sought.name.to_owned());
+    let unknown = harnesses.chain(toolchains).chain(gui).chain(sought).map(|item| (item, unmade(error))).collect();
+    capabilities.with_units(unknown)
 }
 
 /// What a declared command that ran and failed says is not there: its last line.
@@ -176,8 +274,8 @@ pub(crate) async fn look(sought: &SoughtCapability<'_>, runner: &dyn CommandRunn
     match tokio::time::timeout(Duration::from_secs(15), runner.run_output(program, &args, scratch, &ChannelLabel::Default)).await {
         Ok(Ok(output)) if output.success() => Ok(()),
         Ok(Ok(output)) => Err(not_found(program, &output)),
-        Ok(Err(error)) => Err(not_observed("NotObserved", &error)),
-        Err(_) => Err(not_observed("NotObserved", &format!("timed out running {program}"))),
+        Ok(Err(error)) => Err(unmade(&VesselError::Unanswered(error))),
+        Err(_) => Err(unmade(&VesselError::Unanswered(format!("timed out running {program}")))),
     }
 }
 
@@ -189,7 +287,7 @@ pub(crate) async fn capability_finding(target: &DetectionTarget<'_>, sought: &So
 }
 
 /// What the answer of a declared probe's `program` says.
-pub(crate) fn finding_of(program: &str, answer: Result<CommandOutput, String>) -> CapabilityFinding {
+pub(crate) fn finding_of(program: &str, answer: Result<CommandOutput, VesselError>) -> CapabilityFinding {
     match answer {
         Ok(output) if output.success() => CapabilityFinding {
             value: ConditionValue::True,
@@ -197,29 +295,38 @@ pub(crate) fn finding_of(program: &str, answer: Result<CommandOutput, String>) -
             message: told(output.stdout.trim().lines().next().unwrap_or_default()),
         },
         Ok(output) => not_found(program, &output),
-        Err(error) => not_observed("NotObserved", &error),
+        Err(error) => unmade(&error),
     }
 }
 
 /// What is found of each capability with a probe, in the target's environment.
 async fn capability_findings(
     target: &DetectionTarget<'_>,
+    known: Known<'_>,
     runner: &dyn CommandRunner,
     scratch: &Path,
 ) -> BTreeMap<String, CapabilityFinding> {
     let looked = target.capabilities.probed().map(|sought| async move {
+        if let Some(found) = known.finding(sought.name).filter(|_| known.unfinished()) {
+            return (sought.name.to_owned(), found);
+        }
         let finding = match look(&sought, runner, scratch).await {
             Ok(()) => capability_finding(target, &sought, scratch).await,
             Err(unmet) => unmet,
         };
+        let finding = if finding.is_awaited() { known.finding(sought.name).unwrap_or(finding) } else { finding };
         (sought.name.to_owned(), finding)
     });
     target.capabilities.with_units(futures::future::join_all(looked).await.into_iter().collect())
 }
 
+/// What is observed of `spec`'s kind in `target`. A look that got no answer leaves what `known`
+/// says, or a finding that says it is unknown, and a word in the target's `unanswered`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn probe_kind(
     spec: &FulfilmentKindSpec,
     target: DetectionTarget<'_>,
+    known: Known<'_>,
     pool_available: bool,
     runner: &dyn CommandRunner,
     env: &dyn EnvVars,
@@ -234,29 +341,49 @@ pub(crate) async fn probe_kind(
         crew_pool_missing: Some(!pool_available),
         ..Default::default()
     };
+    let mut known = known;
     if matches!(spec.realisation, FulfilmentRealisation::DockerPerVessel { .. }) {
-        let inspected = image_fact(&target).await;
-        facts.image_present = inspected.as_ref().map(Option::is_some);
-        if let Some(identity) = inspected.flatten() {
-            if let Some(image) = facts.image.as_mut() {
-                image.local_image_id = Some(identity.local_image_id);
-                image.registry_digest = identity.registry_digest;
+        match image_fact(&target).await {
+            ImageLook::Found(identity) => {
+                known = known.still(Some(&identity));
+                facts.image_present = Some(true);
+                if let Some(image) = facts.image.as_mut() {
+                    image.local_image_id = Some(identity.local_image_id);
+                    image.registry_digest = identity.registry_digest;
+                }
             }
-        }
-        if facts.image_present == Some(false) {
-            return Ok(facts);
+            ImageLook::Absent => {
+                facts.image_present = Some(false);
+                return Ok(facts);
+            }
+            ImageLook::Silent => {
+                let error = format!("timed out looking for image {}", target.image.unwrap_or_default());
+                target.unanswered.lock().expect("unanswered probes").push(error.clone());
+                return Ok(match known.0 {
+                    Some(known) => FulfilmentFacts { crew_pool_missing: facts.crew_pool_missing, ..known.clone() },
+                    None => {
+                        let error = VesselError::Unanswered(error);
+                        FulfilmentFacts { capabilities: nothing_known(spec, target.harnesses, target.capabilities, &error), ..facts }
+                    }
+                });
+            }
+            ImageLook::Unasked | ImageLook::Failed => {}
         }
     }
-    let (harnesses, toolchains, gui, capabilities) = tokio::join!(
-        harness_facts(&target, scratch),
-        toolchain_facts(&target, scratch),
+    let mut tools = FulfilmentFacts::default();
+    let ((), gui, capabilities) = tokio::join!(
+        tool_facts(&target, known, scratch, &mut tools),
         gui_fact(spec, &target, env, scratch),
-        capability_findings(&target, runner, scratch)
+        capability_findings(&target, known, runner, scratch)
     );
     facts.capabilities = capabilities;
-    facts.harnesses = harnesses;
-    facts.toolchains = toolchains;
-    facts.gui_session_logged_in = gui;
+    facts.capabilities.extend(tools.capabilities);
+    facts.harnesses = tools.harnesses;
+    facts.toolchains = tools.toolchains;
+    facts.gui_session_logged_in = gui.or_else(|error| known.gui_session().ok_or(error)).unwrap_or_else(|error| {
+        facts.capabilities.insert(FulfilmentGrant::gui_session().0, unmade(&error));
+        false
+    });
     Ok(facts)
 }
 
@@ -360,6 +487,7 @@ mod tests {
                 capabilities: &Default::default(),
                 unanswered: &Default::default(),
             },
+            Known(None),
             false,
             runner.as_ref(),
             &TestEnvVars::new([("HOME", "/fake-operator"), ("ANTHROPIC_API_KEY", "fake-unrelated-account")]),
@@ -402,6 +530,7 @@ mod tests {
                 capabilities: &Default::default(),
                 unanswered: &Default::default(),
             },
+            Known(None),
             true,
             runner.as_ref(),
             &TestEnvVars::default(),
@@ -445,6 +574,7 @@ mod tests {
                     capabilities: &Default::default(),
                     unanswered: &Default::default(),
                 },
+                Known(None),
                 true,
                 runner.as_ref(),
                 &TestEnvVars::new([("HOME", "/fake-operator")]),
@@ -486,6 +616,7 @@ mod tests {
                     capabilities: &Default::default(),
                     unanswered: &Default::default(),
                 },
+                Known(None),
                 true,
                 runner.as_ref(),
                 &TestEnvVars::default(),
@@ -570,6 +701,7 @@ mod tests {
                 capabilities: &Default::default(),
                 unanswered: &Default::default(),
             },
+            Known(None),
             true,
             runner.as_ref(),
             &TestEnvVars::default(),

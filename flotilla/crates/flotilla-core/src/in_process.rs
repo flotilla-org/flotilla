@@ -4023,7 +4023,31 @@ impl InProcessDaemon {
             self.heard_from_linked_homes().await;
             self.admission.default_branches_looked_up(&namespace, &project_ref, None).await;
         };
-        let started = self.admit_once_ready(command_id, ready, self.run_convoy_start(intent)).await;
+        let started = self
+            .admit_once_ready(command_id, ready, |cancelled| {
+                let (sink, node_id) = (self.event_sink(), self.node_id.clone());
+                let tell = move |waits_for: &str| {
+                    sink.emit(DaemonEvent::CommandStepUpdate {
+                        command_id,
+                        node_id: node_id.clone(),
+                        repo_identity: empty_repo_identity(),
+                        repo: None,
+                        step_index: 0,
+                        step_count: 1,
+                        description: waits_for.to_owned(),
+                        status: flotilla_protocol::StepStatus::Started,
+                    });
+                };
+                let start = self.run_convoy_start(intent);
+                async move {
+                    match flotilla_admission::placement_wait::telling(Arc::new(tell), cancelled.clone(), start).await {
+                        // A cancel that ended its wait for a host's look.
+                        CommandValue::Error { .. } if cancelled.is_cancelled() => CommandValue::Cancelled,
+                        result => result,
+                    }
+                }
+            })
+            .await;
         let result = started.unwrap_or_else(|stopped| stopped);
         // The caller gets the refusal; the daemon's log keeps it too.
         if let flotilla_protocol::CommandValue::Error { message } = &result {
@@ -4033,12 +4057,12 @@ impl InProcessDaemon {
     }
 
     /// Runs `admit` for command `command_id` once `ready`, or answers what stopped it: a cancel before
-    /// it began, or its panic.
-    async fn admit_once_ready<T>(
+    /// it began, or its panic. `admit` is given the command's cancel, for what it waits for itself.
+    async fn admit_once_ready<T, Admitted: std::future::Future<Output = T>>(
         &self,
         command_id: u64,
         ready: impl std::future::Future<Output = ()>,
-        admit: impl std::future::Future<Output = T>,
+        admit: impl FnOnce(CancellationToken) -> Admitted,
     ) -> Result<T, CommandValue> {
         let cancelled = CancellationToken::new();
         self.active_commands.lock().await.insert(command_id, cancelled.clone());
@@ -4051,7 +4075,7 @@ impl InProcessDaemon {
             if cancelled.is_cancelled() {
                 return Err(CommandValue::Cancelled);
             }
-            Ok(admit.await)
+            Ok(admit(cancelled.clone()).await)
         };
         let result = AssertUnwindSafe(admitted).catch_unwind().await.unwrap_or_else(|_| {
             warn!(command_id, "convoy admission panicked");
@@ -4097,7 +4121,7 @@ impl InProcessDaemon {
             let AwaitedBranches { namespace, project_ref, selected } = awaited;
             info!(command_id = id, %project_ref, "the command waits for its repositories' default branches to be looked up");
             let ready = daemon.admission.default_branches_looked_up(&namespace, &project_ref, selected.as_deref());
-            let admitted = daemon.admit_once_ready(id, ready, Box::pin(daemon.run_admitting(id, &command))).await;
+            let admitted = daemon.admit_once_ready(id, ready, |_| Box::pin(daemon.run_admitting(id, &command))).await;
             let refused = match admitted {
                 Ok(Ok(_)) => return,
                 Ok(Err(message)) => CommandValue::Error { message },

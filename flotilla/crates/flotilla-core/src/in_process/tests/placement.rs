@@ -318,6 +318,95 @@ async fn waiting_for_a_kinds_facts_ends_with_the_hosts_heartbeat() {
     assert!(started.elapsed() <= std::time::Duration::from_secs(flotilla_resources::HEARTBEAT_READY_TTL_SECS as u64 + 1));
 }
 
+/// A start somebody is told about waits for a look its host has no answer to for as long as the host
+/// is there, and ends with the refusal when it is gone, or at once when it is cancelled (#6152).
+#[tokio::test(start_paused = true)]
+async fn a_told_start_waits_for_an_unanswered_look_while_its_host_is_there() {
+    use flotilla_resources::{CapabilityFinding, ConditionValue};
+    let (daemon, _dir) = placement_daemon("placement-slow").await;
+    let host_spec = HostSpec { display_name: "udder".to_string(), connection: Default::default(), ..HostSpec::default() };
+    let unanswered = CapabilityFinding {
+        value: ConditionValue::Unknown,
+        reason: CapabilityFinding::UNANSWERED.to_string(),
+        message: "timed out observing claude".to_string(),
+    };
+    let beat = async || {
+        let status = HostStatus {
+            capabilities: [
+                (
+                    flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
+                    serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
+                ),
+                (AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!(["claude-code"])),
+            ]
+            .into(),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
+            ready: true,
+            fulfilment_facts: [(
+                "docker-udder-id".to_string(),
+                FulfilmentFacts {
+                    // What `single_agent_workflow_spec` asks for.
+                    capabilities: ["claude-code", "codex"].map(|adapter| (format!("harness:{adapter}"), unanswered.clone())).into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..HostStatus::default()
+        };
+        put_host(&daemon, "udder-id", &host_spec, &status).await;
+    };
+    beat().await;
+    let kind = FulfilmentKindSpec::builder()
+        .host_ref("udder-id".to_string())
+        .pool("fake-terminals".to_string())
+        .realisation(FulfilmentRealisation::DockerPerVessel {
+            image: Some(flotilla_resources::PlacementImageSource::Literal("crew:latest".to_string())),
+        })
+        .build();
+    put_kind_at_home(&daemon, "placement-slow", "docker-udder-id", &kind).await;
+    let workflow = flotilla_resources::single_agent_workflow_spec();
+
+    let untold = tokio::time::Instant::now();
+    let beats = async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            beat().await;
+        }
+    };
+    let refused = tokio::select! { refused = created_convoy_placement(&daemon, &workflow) => refused, () = beats => unreachable!() };
+    assert!(refused.expect_err("nobody waits").contains("is not known yet to be there: timed out observing claude"));
+    assert!(untold.elapsed() <= std::time::Duration::from_secs(61), "{:?}", untold.elapsed());
+
+    for cancels in [false, true] {
+        beat().await;
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tell = Arc::clone(&told);
+        let cancelled = tokio_util::sync::CancellationToken::new();
+        let waits = flotilla_admission::placement_wait::telling(
+            Arc::new(move |waits_for: &str| tell.lock().expect("told").push(waits_for.to_string())),
+            cancelled.clone(),
+            created_convoy_placement(&daemon, &workflow),
+        );
+        let began = tokio::time::Instant::now();
+        let goes = async {
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                beat().await;
+            }
+            if cancels {
+                cancelled.cancel();
+            }
+        };
+        let (refused, ()) = tokio::join!(waits, goes);
+        refused.expect_err("the look is never answered");
+        let waited = began.elapsed().as_secs();
+        assert!((600..=if cancels { 600 } else { 661 }).contains(&waited), "cancelled {cancels}: waited {waited} s");
+        let told = told.lock().expect("told");
+        assert_eq!(told.len(), 1, "told once what it waits for: {told:?}");
+        assert!(told[0].starts_with("waiting for host `udder` to look for agent `") && told[0].ends_with("timed out observing claude"));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn placement_candidates_and_refusals_agree_across_roots() {
     let (kiwi, _kiwi_dir) = placement_daemon("kiwi-root").await;

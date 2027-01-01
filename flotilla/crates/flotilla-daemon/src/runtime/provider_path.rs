@@ -511,6 +511,7 @@ pub(super) async fn verify_cloud_image_needs(
             capabilities: &Default::default(),
             unanswered: &unanswered,
         },
+        crate::fulfilment_probe::Known(None),
         true,
         &*handle.runner(),
         &GuestProbeEnvironment(bag),

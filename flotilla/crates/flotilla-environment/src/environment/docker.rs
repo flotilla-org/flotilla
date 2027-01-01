@@ -1397,8 +1397,8 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
         binary: &str,
         args: &[&str],
         scratch: &Path,
-    ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-        let image = image.ok_or("detection requires an image reference")?;
+    ) -> Result<flotilla_provider_runtime::CommandOutput, VesselError> {
+        let image = image.ok_or_else(|| VesselError::Refused("detection requires an image reference".into()))?;
         // An image declares its own base layer; the probe renders it under the
         // same isolation as any other target.
         let context = context.with_base(self.image_base(image, context.accounts()).await?);
@@ -1411,7 +1411,7 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
                 .map(str::to_string);
         command.extend(options);
         command.extend(super::detection::observation_args("/tmp/flotilla-observation", &context, binary, args));
-        super::detection::run_with_cleanup(
+        let output = super::detection::run_with_cleanup(
             self.inner.runner.clone(),
             "docker",
             command,
@@ -1420,7 +1420,14 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
             vec!["rm".into(), "--force".into(), name],
             false,
         )
-        .await
+        .await?;
+        // Docker's own failure to start the container. One that lends a device the host may lack
+        // is an answer about that device.
+        let unstarted = output.exit_code == Some(125) && devices.is_empty();
+        if unstarted || super::runner::docker_unreached(&output.stderr) {
+            return Err(VesselError::Unanswered(super::detection::last_line(&output.stderr).to_owned()));
+        }
+        Ok(output)
     }
 
     /// `--rm` removes a container when it ends, so one that a stopping daemon's `docker run` had
@@ -1457,24 +1464,28 @@ impl DockerEnvironmentProvider {
         &self,
         image: &str,
         accounts: &flotilla_provider_runtime::execution_context::AccountVariables,
-    ) -> Result<flotilla_provider_runtime::execution_context::BaseLayer, String> {
+    ) -> Result<flotilla_provider_runtime::execution_context::BaseLayer, VesselError> {
         let output = self
             .inner
             .runner
             .run_output("docker", &["image", "inspect", "--format", "{{json .Config.Env}}", image], Path::new("/"), &ChannelLabel::Default)
             .await
-            .map_err(|error| format!("inspect image {image} environment: {error}"))?;
+            .map_err(|error| VesselError::Unanswered(format!("inspect image {image} environment: {error}")))?;
         if !output.success() {
-            return Err(format!("inspect image {image} environment exited {:?}", output.exit_code));
+            let failure = format!("inspect image {image} environment exited {:?}", output.exit_code);
+            return Err(match super::runner::docker_gave_no_answer(&output.stderr) {
+                true => VesselError::Unanswered(format!("{failure}: {}", super::detection::last_line(&output.stderr))),
+                false => VesselError::Refused(failure),
+            });
         }
         let entries: Option<Vec<String>> = serde_json::from_str(output.stdout.trim())
-            .map_err(|error| format!("docker returned invalid environment for image {image}: {error}"))?;
+            .map_err(|error| VesselError::Refused(format!("docker returned invalid environment for image {image}: {error}")))?;
         let environment = entries
             .unwrap_or_default()
             .into_iter()
             .filter_map(|entry| entry.split_once('=').map(|(name, value)| (name.to_string(), value.to_string())));
         flotilla_provider_runtime::execution_context::BaseLayer::declared(environment, accounts)
-            .map_err(|error| format!("image {image}: {error}"))
+            .map_err(|error| VesselError::Refused(format!("image {image}: {error}")))
     }
 
     fn capability_declaration() -> super::ProviderCapabilities {

@@ -660,6 +660,10 @@ pub(super) fn spawn_sleep_inhibitor_task(
     })
 }
 
+/// The longest until a look a start may wait for is made again, where nothing tells that it would
+/// now be answered.
+const LOOKED_AGAIN_WITHIN: Duration = Duration::from_secs(15);
+
 /// Makes a fulfilment probe's `pass` now, after each of `changes` until they end, again on
 /// [`LOCAL_RETRY_BACKOFF`] while one leaves something unsettled, and once what one saw of the host
 /// stands no longer.
@@ -670,10 +674,11 @@ pub(super) async fn probe_on_changes<Pass: Future<Output = Probed>>(
 ) {
     let mut failures = 0;
     loop {
-        let Probed { unsettled, stands_until } = pass().instrument(tracing::info_span!("periodic", task = name)).await;
+        let Probed { unsettled, unanswered, stands_until } = pass().instrument(tracing::info_span!("periodic", task = name)).await;
         let wait = if unsettled {
             failures += 1;
-            Some(LOCAL_RETRY_BACKOFF.delay(failures))
+            let wait = LOCAL_RETRY_BACKOFF.delay(failures);
+            Some(if unanswered { wait.min(LOOKED_AGAIN_WITHIN) } else { wait })
         } else {
             failures = 0;
             stands_until.map(|until| until.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default())
@@ -801,7 +806,7 @@ pub(super) struct LocalFulfilmentProbe {
     listings: Mutex<ProbeListings>,
     /// Why what earlier runs' detections left was not cleared, as last logged.
     uncleared: StdMutex<Option<String>>,
-    /// Told as an image's fetch or a look at a device ends.
+    /// Told as an image's fetch or a look at a device ends, and as a silent image store answers.
     ended: Arc<Notify>,
 }
 
@@ -814,6 +819,7 @@ impl LocalFulfilmentProbe {
         scratch: PathBuf,
         observations: HostObservations,
     ) -> Self {
+        let ended = Arc::<Notify>::default();
         Self {
             daemon,
             namespace,
@@ -823,9 +829,9 @@ impl LocalFulfilmentProbe {
             scratch,
             observations,
             local_observation: StdMutex::default(),
-            listings: Mutex::default(),
+            listings: Mutex::new(ProbeListings::waking(Arc::clone(&ended))),
             uncleared: StdMutex::default(),
-            ended: Arc::default(),
+            ended,
         }
     }
 
@@ -906,7 +912,7 @@ impl LocalFulfilmentProbe {
             Ok(observation) => observation,
             Err(error) => {
                 warn!(%error, "local host is not ready for fulfilment probes");
-                return Probed { unsettled: true, stands_until: None };
+                return Probed { unsettled: true, unanswered: false, stands_until: None };
             }
         };
         let listings = &mut *listings.lock().await;
@@ -918,7 +924,7 @@ impl LocalFulfilmentProbe {
             &previous,
             FulfilmentProbeContext {
                 providers,
-                images: host.images.as_ref().map(|images| images.cache.as_ref()),
+                images: host.images.as_ref().map(|images| &images.cache),
                 capability_images: Some(capability_images),
                 runner: discovery.runner.as_ref(),
                 env: discovery.env.as_ref(),
@@ -966,6 +972,10 @@ impl LocalFulfilmentProbe {
             }
             Err(error) => warn!(%error, "failed to observe local fulfilment facts"),
         }
+        // A provider's readiness is asked of the same engine.
+        if let Some(images) = host.images.as_ref().filter(|_| !answered) {
+            listings.wake_when_answered(&images.cache);
+        }
         let mut probed = listings.probed.clone();
         probed.unsettled |= !answered;
         probed
@@ -983,7 +993,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
     let providers = Arc::new(OnceLock::new());
     let listings = Arc::new(Mutex::new(ProbeListings::default()));
     const NAME: &str = "ssh fulfilment probe";
-    const UNANSWERED: Probed = Probed { unsettled: true, stands_until: None };
+    const UNANSWERED: Probed = Probed { unsettled: true, unanswered: false, stands_until: None };
     let changes = {
         let (daemon, namespace, hosts) = (Arc::clone(&daemon), namespace.clone(), Arc::clone(&hosts));
         async move {

@@ -168,6 +168,9 @@ impl LocalImageCache for DockerImageCache {
             .await
             .map_err(|error| self.explain(error))?;
         if !output.success() {
+            if super::runner::docker_gave_no_answer(&output.stderr) {
+                return Err(self.explain(output.stderr.trim().to_owned()));
+            }
             return Ok(None);
         }
         let value: serde_json::Value = serde_json::from_str(&output.stdout).map_err(|error| error.to_string())?;

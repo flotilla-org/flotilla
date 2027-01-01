@@ -16,7 +16,7 @@ use flotilla_admission::{
 };
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::CredentialStore;
-use flotilla_environment::environment::{LocalImageCache, RegistryAuth};
+use flotilla_environment::environment::{LocalImageCache, RegistryAuth, VesselError};
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{is_image_digest, CapabilityFinding, ImageRequest};
 use flotilla_schema::reads::carry;
@@ -24,7 +24,7 @@ use tokio::sync::{oneshot, Notify};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{device_probes::DeviceProbes, docker::composed_image_pull_auth};
-use crate::fulfilment_probe::not_observed;
+use crate::fulfilment_probe::{in_time, not_observed, unmade};
 
 /// Work that outlives the pass that began it, and wakes the next one as it ends.
 pub(super) struct Underway<T> {
@@ -61,9 +61,8 @@ impl<T: Send + 'static> Underway<T> {
     }
 }
 
-/// The reason of a finding that waits for its image. It is looked at again at the next pass, which
-/// the end of its build or fetch wakes.
-pub(super) const AWAITING_IMAGE: &str = "AwaitingImage";
+/// It is looked at again at the next pass, which the end of its build or fetch wakes.
+pub(super) const AWAITING_IMAGE: &str = CapabilityFinding::AWAITING_IMAGE;
 
 pub(super) struct CapabilityImages {
     pub(super) daemon: Arc<InProcessDaemon>,
@@ -182,7 +181,8 @@ impl ImageFetches {
         if let Some(ended) = ended {
             return ended.and_then(|fetched| fetched).map_err(unknown);
         }
-        if self.images.has(image).await.map_err(unknown)? {
+        let held = in_time("the image store", async { self.images.has(image).await.map_err(VesselError::Unanswered) });
+        if held.await.map_err(|error| unmade(&error))? {
             return Ok(());
         }
         if is_image_digest(image) {

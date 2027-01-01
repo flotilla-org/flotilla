@@ -294,7 +294,8 @@ pub struct FulfilmentFacts {
     #[serde(default)]
     pub toolchains: BTreeMap<String, String>,
     /// What was found of each capability looked for in the kind's crew environment; one absent was
-    /// not looked for, so nothing is known of it.
+    /// not looked for, so nothing is known of it. A harness, toolchain or GUI session is here, as
+    /// its need names it, only while its look has not said whether it is there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub capabilities: BTreeMap<String, CapabilityFinding>,
     pub gui_session_logged_in: bool,
@@ -317,6 +318,20 @@ pub struct CapabilityFinding {
     pub reason: String,
     /// What was found, or what stood in its way, for a person.
     pub message: String,
+}
+
+impl CapabilityFinding {
+    /// The reason of a finding whose look got no answer: what it looked for may be there.
+    pub const UNANSWERED: &str = "Unanswered";
+    /// The reason of a finding that waits for the image it is looked for in.
+    pub const AWAITING_IMAGE: &str = "AwaitingImage";
+    /// The reason of a finding whose look is under way.
+    pub const LOOKING: &str = "Looking";
+
+    /// Whether nothing is known yet and its host looks again, so what needs it waits for that look.
+    pub fn is_awaited(&self) -> bool {
+        self.value == ConditionValue::Unknown && [Self::UNANSWERED, Self::AWAITING_IMAGE, Self::LOOKING].contains(&self.reason.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -520,6 +535,12 @@ impl HostCondition {
 }
 
 impl FulfilmentFacts {
+    /// Why it is not known whether `item` (`harness:codex`, `toolchain:node`, a GUI session) is there,
+    /// where it is not.
+    pub fn unknown(&self, item: &str) -> Option<&CapabilityFinding> {
+        self.capabilities.get(item).filter(|finding| finding.value == ConditionValue::Unknown)
+    }
+
     /// Whether two observations report the same facts, whenever they were made.
     pub fn same_observation(&self, other: &Self) -> bool {
         let Self { harnesses, toolchains, capabilities, gui_session_logged_in, crew_pool_missing, image, image_present, observed_at: _ } =
