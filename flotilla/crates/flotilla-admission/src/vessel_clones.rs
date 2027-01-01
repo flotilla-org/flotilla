@@ -204,8 +204,7 @@ async fn declared_credentials(reads: &CloneReads<'_>, needed: &[NeededClone]) ->
 }
 
 /// By fulfilment kind, Git's error in the last clone one of its vessels made inside itself of
-/// `needed`'s repository with `needed`'s grants, where that was refused. A clone made before one of
-/// those credentials was last declared says nothing of it as it is now.
+/// `needed`'s repository with `needed`'s grants, where that was refused.
 fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone) -> Result<BTreeMap<String, String>, String> {
     let mut launches = reads.checkouts()?.of_repository(&needed.repository)?.found;
     // Only a vessel's own clone is made from no clone of its host.
@@ -215,9 +214,8 @@ fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone) -> Result
         _ => None,
     };
     launches.retain(|launch| {
-        needed.declared.is_none_or(|declared| launch.requested_at >= declared)
-            // An inspection is written of a checkout that was made.
-            && (launch.reading.is_ready() || launch.integration.is_some() || refused(&launch.reading).is_some())
+        // An inspection is written of a checkout that was made.
+        launch.reading.is_ready() || launch.integration.is_some() || refused(&launch.reading).is_some()
     });
     if !launches.iter().any(|launch| refused(&launch.reading).is_some()) {
         return Ok(BTreeMap::new());
@@ -242,12 +240,14 @@ fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone) -> Result
             ended.push((kind, launch.requested_at, refused(&launch.reading)));
         }
     }
-    Ok(last_refused(ended))
+    Ok(last_refused(ended, needed.declared))
 }
 
 /// Of clones by kind, each with when it was requested and how it was refused if it was: how the
-/// last of each kind was refused, for those whose last was.
-fn last_refused(mut clones: Vec<(String, DateTime<Utc>, Option<String>)>) -> BTreeMap<String, String> {
+/// last of each kind was refused, for those whose last was. One made before the newest of their
+/// credentials was `declared` says nothing of those as they are now.
+fn last_refused(mut clones: Vec<(String, DateTime<Utc>, Option<String>)>, declared: Option<DateTime<Utc>>) -> BTreeMap<String, String> {
+    clones.retain(|(_, requested_at, _)| declared.is_none_or(|declared| *requested_at >= declared));
     clones.sort_by_key(|(_, requested_at, _)| *requested_at);
     let last = clones.into_iter().map(|(kind, _, refused)| (kind, refused)).collect::<BTreeMap<_, _>>();
     last.into_iter().filter_map(|(kind, refused)| Some((kind, refused?))).collect()
@@ -257,18 +257,23 @@ fn last_refused(mut clones: Vec<(String, DateTime<Utc>, Option<String>)>) -> BTr
 mod tests {
     use super::*;
 
-    // Behaviour: starts that went together may end apart. What stands of a kind is its last clone.
+    // Behaviour: starts that went together may end apart, and what stands of a kind is its last
+    // clone. Declaring a credential anew lifts a refusal made with it as it was.
     #[test]
-    fn a_clone_that_worked_clears_a_refusal_before_it() {
-        let clone = |kind: &str, second, refused: Option<&str>| {
-            (kind.to_owned(), DateTime::from_timestamp(second, 0).expect("a time"), refused.map(str::to_owned))
+    fn a_later_clone_or_a_credential_declared_anew_lifts_a_refusal() {
+        let at = |second| DateTime::from_timestamp(second, 0).expect("a time");
+        let clone = |kind: &str, second, refused: Option<&str>| (kind.to_owned(), at(second), refused.map(str::to_owned));
+        let clones = || {
+            vec![
+                clone("mended", 2, None),
+                clone("mended", 1, Some("refused")),
+                clone("broken", 1, None),
+                clone("broken", 2, Some("refused")),
+            ]
         };
-        let clones = vec![
-            clone("mended", 2, None),
-            clone("mended", 1, Some("refused")),
-            clone("broken", 1, None),
-            clone("broken", 2, Some("refused")),
-        ];
-        assert_eq!(last_refused(clones), BTreeMap::from([("broken".to_owned(), "refused".to_owned())]));
+        let broken = BTreeMap::from([("broken".to_owned(), "refused".to_owned())]);
+        for (declared, standing) in [(None, &broken), (Some(at(2)), &broken), (Some(at(3)), &BTreeMap::new())] {
+            assert_eq!(&last_refused(clones(), declared), standing, "declared at {declared:?}");
+        }
     }
 }

@@ -260,12 +260,12 @@ async fn a_clone_refused_in_a_vessel_refuses_its_kind_to_the_same_grants_only() 
     let (_, explained) = fleet.started("other", "granted", Some(DRYDOCK)).await;
     assert_eq!(explained.placement.expect("a placement").kind, DRYDOCK);
 
-    // No clock lifts a refusal. A mended credential is told by being declared anew.
-    fleet.failed(&convoy_named(&fleet.daemon, "other").await).await;
     tokio::time::sleep(Duration::from_secs(2 * 24 * 60 * 60)).await;
-    let reason = unusable(&fleet.preview("granted", None).await, DRYDOCK).expect("the drydock is refused");
-    assert!(reason.contains("once `git` is declared anew"), "{reason}");
-    let spec = fleet.daemon.get::<CredentialSpec>("git").await.expect("the credential").spec;
+    assert!(unusable(&fleet.preview("bare", None).await, DRYDOCK).is_some(), "no clock lifts a refusal");
+
+    // What lifts one is a credential declared anew, which its creation time tells. The fake vendor's
+    // vessels take no credential, so none of a granted crew's clones gets as far as its remote here.
+    let before = fleet.daemon.get::<CredentialSpec>("git").await.expect("the credential");
     let delete = CommandAction::ResourceDelete {
         namespace: NAMESPACE.into(),
         kind: "CredentialSpec".into(),
@@ -274,7 +274,7 @@ async fn a_clone_refused_in_a_vessel_refuses_its_kind_to_the_same_grants_only() 
     };
     let deleted = fleet.daemon.execute(delete).await;
     assert!(matches!(deleted, CommandValue::ResourceDeleted(_)), "{deleted:?}");
-    fleet.daemon.apply::<CredentialSpec>("git", spec).await;
-    assert_eq!(unusable(&fleet.preview("granted", None).await, DRYDOCK), None, "its credential is another now");
-    assert!(unusable(&fleet.preview("bare", None).await, DRYDOCK).is_some(), "nothing of this start's changed");
+    fleet.daemon.apply::<CredentialSpec>("git", before.spec).await;
+    let after = fleet.daemon.get::<CredentialSpec>("git").await.expect("the credential");
+    assert!(after.metadata.creation_timestamp > before.metadata.creation_timestamp);
 }
