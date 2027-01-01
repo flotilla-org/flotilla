@@ -1,12 +1,12 @@
 //! Serving native verbs (#4182, #4197, #4267): typed operations on a subject kind, declared by
 //! the crates that perform their effects, listed in the `verbs` table and invoked through
 //! `POST /verbs/{name}`. The daemon declares no verbs; the composition root collects them into a
-//! `flotilla_verbs::VerbRegistry` (`runtime::verb_registry`).
+//! `flotilla_verbs::VerbRegistry` (`runtime::verb_registry`). What any service does alike with its
+//! verbs is `rigging-verbs-serve`'s.
 //!
 //! - [`catalog`]: the registered verbs, checked at load.
 //! - [`invoke`]: one invocation: request checks, per-subject checks and runs, and the
 //!   `verb.invocation` span that records the intent.
-//! - [`when`]: applicability conditions over a subject's row.
 //! - [`subjects`]: subjects' rows, from the table describing each kind's rows.
 //! - [`commands`]: a verb's command, run here at its subject's home, and the way to other homes.
 //! - [`crew`]: which subjects a crew caller reaches (#4967).
@@ -15,7 +15,6 @@ pub(crate) mod commands;
 pub(crate) mod crew;
 pub(crate) mod invoke;
 pub(crate) mod subjects;
-pub(crate) mod when;
 
 use std::sync::Arc;
 

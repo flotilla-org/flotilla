@@ -9,10 +9,7 @@ use flotilla_address::{Address, Kind};
 use flotilla_client::address_context::convoy_reference;
 use flotilla_client::crew_verbs::{Ask, Seat};
 #[cfg(unix)]
-use flotilla_client::{
-    crew_verbs::{self, read_outcome},
-    DaemonEndpoint,
-};
+use flotilla_client::{crew_verbs, DaemonEndpoint};
 use flotilla_commands::commands::{
     convoy::{ConvoyResumeArgs, ConvoyVerb},
     crew::CrewRequest,
@@ -20,7 +17,11 @@ use flotilla_commands::commands::{
 };
 #[cfg(any(unix, test))]
 use flotilla_protocol::CommandValue;
-use flotilla_protocol::{output::OutputFormat, verbs::Invocation, CrewCommandContext};
+use flotilla_protocol::{
+    output::OutputFormat,
+    verbs::{read_outcome, Invocation},
+    CrewCommandContext,
+};
 #[cfg(unix)]
 use flotilla_protocol::{
     table,
