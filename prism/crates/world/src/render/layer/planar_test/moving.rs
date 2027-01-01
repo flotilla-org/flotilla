@@ -101,7 +101,10 @@ fn moving_custom_flank() {
     let level = -0.65;
     let crest = 0.125;
     let mut mesh = Mesh {
-        shallow: Some(crate::ShallowWater { level, crest }),
+        environment: crate::Environment {
+            shallow: Some(crate::ShallowWater { level, crest }),
+            ..Default::default()
+        },
         ..Default::default()
     };
     mesh.pairs.push(FacingPair {
@@ -119,11 +122,11 @@ fn moving_custom_flank() {
             21.,
         );
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3]);
     for (x, z) in [(-6., 0.), (-6., 8.), (6., 8.), (6., 0.)] {
         mesh.vertex(Vec3::new(x, level, z), Vec3::Y, Vec3::ZERO, 0., 0., 1.);
     }
-    mesh.indices.extend([4, 5, 6, 6, 7, 4]);
+    mesh.geometry.indices.extend([4, 5, 6, 6, 7, 4]);
     mesh.water_indices = 6..12;
     let sun = crate::Sun {
         direction: Vec3::new(-0.5, 0.8, 0.1).normalize(),

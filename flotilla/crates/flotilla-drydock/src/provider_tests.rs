@@ -272,7 +272,7 @@ impl AgentLink for FixtureLink {
         &self,
         open: &mut Open<'a>,
         platform: &Platform,
-        executable: &[u8],
+        executable: &rigging_pinned_file::PinnedFile,
         timeout: Duration,
     ) -> std::io::Result<Arc<dyn AgentClient>> {
         DrydockLink.connect(open, platform, executable, timeout).await

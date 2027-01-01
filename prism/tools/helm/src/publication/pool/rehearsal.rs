@@ -141,7 +141,7 @@ fn observer_sees_entire_fold_across_the_scored_interval() {
         for tick in 114..474 {
             mesh.rewind_geometry(mark);
             relation.append("orbiting", signal(tick), mount, &mut mesh);
-            for vertex in &mesh.vertices {
+            for vertex in &mesh.geometry.vertices {
                 let p = lens.project_point3(Vec3::from_slice(&vertex.position));
                 assert!(p.x.abs().max(p.y.abs()) < 1., "clipping at {tick}: {p}");
             }

@@ -101,10 +101,10 @@ impl Mounted {
         }
         let range = slot..slot + 1;
         // An articulated model may have no stationary triangles.
-        if !self.model.geometry.source.indices.is_empty() {
+        if !self.model.geometry.source.geometry.indices.is_empty() {
             pass.set_vertex_buffer(0, self.model.geometry.vertices.slice(..));
             pass.set_index_buffer(self.model.geometry.indices.slice(..), IndexFormat::Uint32);
-            let end = self.model.geometry.source.indices.len() as u32;
+            let end = self.model.geometry.source.geometry.indices.len() as u32;
             if resolved {
                 let proxy = &self.model.geometry.source.discs.proxy;
                 pass.draw_indexed(0..proxy.start, 0, range.clone());
@@ -177,8 +177,8 @@ impl Renderer {
                                 self.assembly_pool_hits += 1;
                             } else {
                                 self.assembly_upload_bytes +=
-                                    (size_of_val(pose.source.vertices.as_slice())
-                                        + size_of_val(pose.source.indices.as_slice()))
+                                    (size_of_val(pose.source.geometry.vertices.as_slice())
+                                        + size_of_val(pose.source.geometry.indices.as_slice()))
                                         as u64;
                             }
                             Resident::new(
@@ -236,11 +236,11 @@ fn replacing_either_neighbour_retains_large_buffers() -> Result<(), Box<dyn std:
         queue.submit([encoder.finish()]);
     };
     let model = |count| {
-        let mesh = Mesh {
+        let mesh = Mesh::from(crate::Geometry {
             vertices: vec![Vertex::zeroed(); count],
             indices: (0..count as u32).collect(),
             ..Default::default()
-        };
+        });
         Assembly {
             source: Arc::new(mesh),
             translation: Vec3::ZERO,
@@ -298,11 +298,11 @@ fn two_renderers_share_static_geometry_only() -> Result<(), Box<dyn std::error::
         color: [1., 0., 0., 0.],
     };
     let mut source = Mesh::default();
-    source.vertices = vec![vertex; 3];
-    source.indices = vec![0, 1, 2];
+    source.geometry.vertices = vec![vertex; 3];
+    source.geometry.indices = vec![0, 1, 2];
     source.articulation = Some(Arc::new(Articulation {
-        vertices: source.vertices.clone(),
-        indices: source.indices.clone(),
+        vertices: source.geometry.vertices.clone(),
+        indices: source.geometry.indices.clone(),
         joints: vec![0; 3],
         joint_count: 1,
         ..Default::default()

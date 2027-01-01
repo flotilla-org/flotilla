@@ -312,7 +312,7 @@ async fn destroy_kills_the_agent_and_its_process_group() {
         let stream = p.relay(&environment.id, &credentials()).await.map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         Ok(Box::new(stream) as _)
     };
-    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build, Duration::from_secs(10)).await.unwrap();
+    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build[..], Duration::from_secs(10)).await.unwrap();
     let marker = root.path().join(&environment.id).join("child.pid");
     let script = format!("sleep 300 & echo $! > {}; wait", marker.display());
     let _child = client.spawn(drydock_agent::Exec::new("sh", ["-c", &script])).await.unwrap();
@@ -420,7 +420,7 @@ async fn destroy_ends_what_a_dead_agent_left_and_only_that() {
         let stream = p.relay(&environment.id, &credentials()).await.map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         Ok(Box::new(stream) as _)
     };
-    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build, Duration::from_secs(10)).await.unwrap();
+    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build[..], Duration::from_secs(10)).await.unwrap();
     let _command = client.spawn(drydock_agent::Exec::new("sh", ["-c", &script])).await.unwrap();
     eventually("the command started", || std::fs::read_to_string(&marker).is_ok_and(|pid| !pid.trim().is_empty())).await;
     let orphan: i32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
@@ -491,7 +491,7 @@ async fn destroy_ends_a_process_that_escaped_the_session_when_cgroups_are_availa
         let stream = p.relay(&environment.id, &credentials()).await.map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         Ok(Box::new(stream) as _)
     };
-    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build, Duration::from_secs(10)).await.unwrap();
+    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build[..], Duration::from_secs(10)).await.unwrap();
     let script = format!("setsid sh -c 'echo $$ > {}; exec sleep 300' </dev/null >/dev/null 2>&1 &", marker.display());
     let _command = client.spawn(drydock_agent::Exec::new("sh", ["-c", &script])).await.unwrap();
     eventually("the command started", || std::fs::read_to_string(&marker).is_ok_and(|pid| !pid.trim().is_empty())).await;

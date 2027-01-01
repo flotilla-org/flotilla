@@ -21,6 +21,7 @@ mod delivered;
 mod device_probes;
 mod discovery;
 mod docker;
+mod drydock_instances;
 mod drydock_publication;
 mod environment_waits;
 mod environments;
@@ -78,9 +79,7 @@ use flotilla_provisioning::engine::{reads::StoreReads, reclaims::withdraw_ended,
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
 use flotilla_read_surface::ResourceReads;
-use flotilla_resources::{
-    host_direct_environment_name, lifecycle_reads::LifecycleReads, ConditionValue, HostCondition, Repository, Resource, ResourceError,
-};
+use flotilla_resources::{host_direct_environment_name, lifecycle_reads::LifecycleReads, Repository, Resource, ResourceError};
 use flotilla_schema::Kind;
 use flotilla_store::{
     keyed_table::KeyedTable,
@@ -322,9 +321,15 @@ impl DaemonRuntime {
         let local_facts = daemon.environment_manager().local_facts();
         // This Tender instance's own scope, once Tender has named it.
         let own_scope = watch::Sender::new(None);
-        let drydock = daemon_config.drydock.as_ref().map(|drydock| (drydock, own_scope.subscribe()));
-        let (local_registry, drydock_conditions) =
-            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, drydock)).await?;
+        let drydockds = match daemon_config.drydock.clone() {
+            Some(drydock) => {
+                let connecting = drydock_instances::Drydockds::connect(drydock, own_scope.subscribe());
+                Some(Arc::new(phase("connect_drydockds", connecting).await))
+            }
+            None => None,
+        };
+        let (local_registry, drydock) =
+            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, drydockds.as_deref())).await?;
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
         profile.limits = seed::HostLimits { max_vessels: daemon_config.max_vessels, units: daemon_config.units.clone() };
         profile.takes_crews = daemon_config.takes_crews;
@@ -393,15 +398,11 @@ impl DaemonRuntime {
             blob_sync: Some(Arc::clone(&blob_store) as Arc<dyn flotilla_core::in_process::local_host::BlobSyncReading>),
         })?;
         let runtime_health = RuntimeHealth::default().with_restart_history_dir(config.state_dir().as_path().to_path_buf());
-        runtime_health
-            .failures
-            .lock()
-            .expect("runtime health lock poisoned")
-            .extend(drydock_conditions.into_iter().map(|condition| (condition.condition_type.clone(), condition)));
+        drydock.publish(&runtime_health);
         runtime_health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
         let drydock_scope = daemon_config.drydock.as_ref().filter(|drydock| drydock_publication::leaves_scope_out(drydock)).map(|_| {
             let link = tender_link::TenderLink::new(tender.clone(), runtime_health.clone());
-            Arc::new(drydock_publication::OwnScope::new(link, runtime_health.clone(), own_scope, Arc::clone(&local_registry)))
+            Arc::new(drydock_publication::OwnScope::new(link, runtime_health.clone(), own_scope))
         });
         // The main socket, published through Tender once the controllers start, and withdrawn by a clean stop.
         let front_door = options.tender_runtime.clone().zip(daemon_socket_path.clone()).map(|(runtime, socket)| {
@@ -478,7 +479,7 @@ impl DaemonRuntime {
         );
         past_unreadable(lifecycles.as_ref(), &own, "publish_local_host_heartbeat", published.await)?;
 
-        let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone(), host_images);
+        let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone(), host_images, drydock.away);
         let local_host_reads = local_host.subscribe();
         daemon.install_served_providers(Arc::new(local_host::Served(local_host_reads.clone())));
         daemon.install_adapter_acceptance(Arc::new(
@@ -502,6 +503,7 @@ impl DaemonRuntime {
                 .host(local_host)
                 .maybe_builder(image_builder)
                 .facts(local_facts)
+                .maybe_drydockds(drydockds)
                 .build()
                 .spawn(),
         );
@@ -1283,24 +1285,39 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
 }
 
 /// One message for each report from this host's environment providers that room may have opened
-/// (#6089). Reports still unread are one: the controller tries again once for them all.
+/// (#6089), and as its providers change, which may bring the one a launch waits for (#6195). Reports
+/// still unread are one: the controller tries again once for them all.
 fn hear_room(state: &Arc<ControllerRuntimeState>) -> tokio::sync::mpsc::Receiver<()> {
+    use futures::StreamExt;
+    use tokio::sync::{broadcast::error::RecvError, mpsc::error::TrySendError};
     let (heard, room) = tokio::sync::mpsc::channel(1);
-    for (_, provider) in state.current_local_registry().environment_providers.iter() {
-        let Some(mut reports) = provider.room_reports() else { continue };
-        let heard = heard.clone();
-        tokio::spawn(async move {
-            loop {
-                match reports.recv().await {
-                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(())) = heard.try_send(()) {
-                    break;
+    let reports = |state: &ControllerRuntimeState| {
+        let registry = state.current_local_registry();
+        let reports = registry.environment_providers.iter().filter_map(|(_, provider)| provider.room_reports()).map(|reports| {
+            futures::stream::unfold(reports, |mut reports| async move {
+                (reports.recv().await != Err(RecvError::Closed)).then_some(((), reports))
+            })
+            .boxed()
+        });
+        futures::stream::select_all(reports)
+    };
+    let mut hosts = state.local_host_changes();
+    let mut told = reports(state);
+    let state = Arc::downgrade(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(()) = told.next() => {}
+                changed = hosts.next() => {
+                    let (Some(()), Some(state)) = (changed, state.upgrade()) else { break };
+                    told = reports(&state);
                 }
             }
-        });
-    }
+            if let Err(TrySendError::Closed(())) = heard.try_send(()) {
+                break;
+            }
+        }
+    });
     room
 }
 
@@ -2148,115 +2165,3 @@ const OWNED_BUILDER_NAME: &str = "flotilla-images";
 mod test_git_repo;
 #[cfg(test)]
 mod tests;
-
-/// How long a start waits for a drydockd to list its providers. Socket activation may be starting
-/// it, and its start waits for its hosts; one that has not answered by then is reported, not waited on.
-#[cfg(unix)]
-const DRYDOCKD_ANSWER: Duration = Duration::from_secs(60);
-
-/// The condition saying which drydockds named in `daemon.toml` did not list their providers when
-/// this daemon started, so it serves none of their instances.
-const DRYDOCKD_UNREACHABLE: &str = "Unreachable";
-/// The condition naming the instances not registered because another provider holds the name.
-const DRYDOCKD_INSTANCE_NAMES: &str = "InstanceNames";
-
-/// `[drydock]` of `daemon.toml`, with this Tender instance's own scope once Tender has named it.
-type DrydockSettings<'a> = (&'a flotilla_config::drydock::DrydockConfig, watch::Receiver<Option<String>>);
-
-/// Register each instance the drydockds `[drydock]` names list, driven through their API sockets.
-/// What stood in the way is returned as the host's conditions: a drydockd that did not answer,
-/// and an instance named like a provider already registered. Neither is guessed past.
-#[cfg(unix)]
-async fn compose_drydock(drydock: Option<DrydockSettings<'_>>, registry: &mut ProviderRegistry) -> Vec<HostCondition> {
-    let Some((drydock, own_scope)) = drydock else { return Vec::new() };
-    let mut unreachable = Vec::new();
-    let mut clashes = Vec::new();
-    for drydockd in &drydock.drydockd {
-        let named = drydockd.socket.display();
-        let listed = match drydock::client::Client::local(&drydockd.socket) {
-            Ok(client) => {
-                let api: Arc<dyn drydock::api::ProviderApi> = Arc::new(client);
-                // The answer comes from another process, which a paused runtime cannot see.
-                let _busy = rigging_process::busy::busy();
-                match tokio::time::timeout(DRYDOCKD_ANSWER, drydock::api::ProviderApi::providers(&*api)).await {
-                    Ok(Ok(declarations)) => Ok((api, declarations)),
-                    Ok(Err(error)) => Err(error.to_string()),
-                    Err(_) => Err(format!("no answer within {}s", DRYDOCKD_ANSWER.as_secs())),
-                }
-            }
-            Err(error) => Err(error.to_string()),
-        };
-        let (api, declarations) = match listed {
-            Ok(listed) => listed,
-            Err(reason) => {
-                warn!(drydockd = %named, %reason, "drydockd did not list its providers; none of its instances are served");
-                unreachable.push(format!("{named}: {reason}"));
-                continue;
-            }
-        };
-        let publication = drydockd.publication.as_ref().map(|named| {
-            let scope = named.scope.clone().map_or_else(|| own_scope.clone(), |scope| watch::Sender::new(Some(scope)).subscribe());
-            (scope, named.name.clone())
-        });
-        for declaration in declarations {
-            let name = declaration.provider;
-            if registry.environment_providers.contains_key(&name) {
-                warn!(drydockd = %named, instance = %name, "drydock instance named like a provider already registered; not served");
-                clashes.push(format!("{name} (from {named})"));
-                continue;
-            }
-            register_drydock_provider(registry, Arc::clone(&api), name, declaration.module, publication.clone(), drydock).await;
-        }
-    }
-    let condition = |name: &str, reason: &str, message: String| {
-        HostCondition::builder()
-            .condition_type(format!("{}{name}", flotilla_resources::DRYDOCKD_CONDITION_PREFIX))
-            .value(ConditionValue::False)
-            .reason(reason)
-            .message(message)
-            .observed_at(flotilla_resources::clock::now())
-            // The host's other providers serve without them.
-            .blocks_readiness(false)
-            .blocks_forge_observation(false)
-            .build()
-    };
-    let mut conditions = Vec::new();
-    if !unreachable.is_empty() {
-        let message =
-            format!("no drydockd answered when this daemon started, so none of its instances are served: {}", unreachable.join("; "));
-        conditions.push(condition(DRYDOCKD_UNREACHABLE, "DrydockdUnreachable", message));
-    }
-    if !clashes.is_empty() {
-        let message = format!("drydock instances named like a provider already registered are not served: {}", clashes.join(", "));
-        conditions.push(condition(DRYDOCKD_INSTANCE_NAMES, "DuplicateInstanceName", message));
-    }
-    conditions
-}
-
-#[cfg(not(unix))]
-async fn compose_drydock(_: Option<DrydockSettings<'_>>, _: &mut ProviderRegistry) -> Vec<HostCondition> {
-    Vec::new()
-}
-
-#[cfg(unix)]
-async fn register_drydock_provider(
-    registry: &mut ProviderRegistry,
-    api: Arc<dyn drydock::api::ProviderApi>,
-    name: String,
-    module: String,
-    publication: Option<(watch::Receiver<Option<String>>, String)>,
-    settings: &flotilla_config::drydock::DrydockConfig,
-) {
-    use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
-    use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider, InstanceCapture};
-    let adapter: Arc<dyn EnvironmentProvider> = Arc::new(
-        DrydockEnvironmentProvider::new(flotilla_drydock::api::provider_api(api), flotilla_drydock::agent::link(), name.clone(), module)
-            .with_publication(publication)
-            .with_lab_reach(settings.lab_reach(&name).map(|reach| (reach.hostname.clone(), reach.port)))
-            .with_capture(
-                settings.capture(&name).map(|capture| InstanceCapture { purser: capture.purser.clone(), private: capture.private.clone() }),
-            ),
-    );
-    adapter.detect_readiness().await;
-    registry.environment_providers.insert(name.clone(), ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, &name), adapter);
-}

@@ -36,11 +36,13 @@ impl Ring {
         let [a, b] = points;
         let mut face = |quad: [Vec3; 4]| {
             let n = (quad[1] - quad[0]).cross(quad[3] - quad[0]).normalize();
-            let k = m.vertices.len() as u32;
+            let k = m.geometry.vertices.len() as u32;
             for p in quad {
                 m.vertex(p, n, tint, 0.22, emission, 3.);
             }
-            m.indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+            m.geometry
+                .indices
+                .extend([k, k + 1, k + 2, k, k + 2, k + 3]);
         };
         face(a);
         face(b);
@@ -130,7 +132,7 @@ pub fn shutters(m: &mut Mesh, turns: [f32; 4], bands: [f32; 3]) {
 // Deck A's playhead sample sits at the near edge of the groove. The ribbon
 // occupies the same depth and shadow passes as the cartridge and the spindle.
 pub fn groove(m: &mut Mesh, record: Vec3, bands: &[[f32; 3]; 256]) {
-    let start = m.vertices.len() as u32;
+    let start = m.geometry.vertices.len() as u32;
     for (i, &[lo, mid, hi]) in bands.iter().enumerate() {
         let (s, c) = ((i as f32 - 60.) * TAU / 256.).sin_cos();
         let ray = v(s, 0., -c);
@@ -157,7 +159,7 @@ pub fn groove(m: &mut Mesh, record: Vec3, bands: &[[f32; 3]; 256]) {
             if i > 0 {
                 let k = start + i as u32 * 8;
                 let (u, w) = (k + j, k + (j + 1) % 8);
-                m.indices.extend([u - 8, w - 8, u, u, w - 8, w]);
+                m.geometry.indices.extend([u - 8, w - 8, u, u, w - 8, w]);
             }
         }
     }

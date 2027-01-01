@@ -129,8 +129,8 @@ pub fn capture(device: &Device, queue: &Queue, independent: bool, save: Save<'_>
     for id in 1..=9 {
         gallery.publish(id, &raster(id), 75);
     }
-    let topology = gallery.mesh.indices.clone();
-    let storage = gallery.mesh.vertices.as_ptr();
+    let topology = gallery.mesh.geometry.indices.clone();
+    let storage = gallery.mesh.geometry.vertices.as_ptr();
     let traffic = gallery.selected_ranges();
     let before = snapshot(&gallery, "initial", SceneUpdate::Rebuild)?;
     let position = gallery.position(5);
@@ -139,8 +139,8 @@ pub fn capture(device: &Device, queue: &Queue, independent: bool, save: Save<'_>
     }
     let live = snapshot(&gallery, "live", SceneUpdate::Fixed(&traffic))?;
     assert_eq!(gallery.queries, 1);
-    assert_eq!(gallery.mesh.vertices.as_ptr(), storage);
-    assert_eq!(gallery.mesh.indices, topology);
+    assert_eq!(gallery.mesh.geometry.vertices.as_ptr(), storage);
+    assert_eq!(gallery.mesh.geometry.indices, topology);
     assert_eq!(position, gallery.position(5));
     groups[1][1] = 7;
     groups[2][0] = 5;
@@ -152,8 +152,8 @@ pub fn capture(device: &Device, queue: &Queue, independent: bool, save: Save<'_>
     gallery.publish(5, &raster(96), 200);
     let final_pair = snapshot(&gallery, "final", SceneUpdate::Fixed(&traffic))?;
     assert_eq!(gallery.queries, 2);
-    assert_eq!(gallery.mesh.vertices.as_ptr(), storage);
-    assert_eq!(gallery.mesh.indices, topology);
+    assert_eq!(gallery.mesh.geometry.vertices.as_ptr(), storage);
+    assert_eq!(gallery.mesh.geometry.indices, topology);
     for i in 0..2 {
         let changed = |a: &[u8], b: &[u8]| {
             a.as_chunks::<4>()

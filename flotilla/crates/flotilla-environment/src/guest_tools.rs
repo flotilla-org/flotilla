@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::platform::Platform;
+use rigging_pinned_file::PinnedFile;
 use serde::Deserialize;
 
 use crate::{
@@ -45,6 +46,8 @@ pub struct GuestTools {
     root: PathBuf,
     composition: &'static Composition,
     version: Version,
+    /// Read once for every vessel of this build: clones share it.
+    agent: PinnedFile,
     /// The drydock tools image the agent came from: a vessel that starts from
     /// it already holds the agent's bytes.
     tools_image: Option<String>,
@@ -134,14 +137,12 @@ impl GuestTools {
                 return Err(refuse(format!("missing {} artifact {missing}", member.role)));
             }
         }
-        Ok(Self { root, composition, version: Version::new(composition, published), tools_image: catalog.tools_image })
+        let agent = PinnedFile::new(root.join(file_of(composition, composition::role::AGENT)));
+        Ok(Self { root, composition, version: Version::new(composition, published), agent, tools_image: catalog.tools_image })
     }
     /// The file a typed caller needs, by its declared role.
     pub fn file(&self, role: &str) -> PathBuf {
-        match self.composition.member(role).map(|member| &member.source) {
-            Some(Source::File(file)) => self.root.join(file),
-            _ => unreachable!("the composition declares file role `{role}`"),
-        }
+        self.root.join(file_of(self.composition, role))
     }
     /// Every file member, by role.
     pub fn files(&self) -> std::collections::BTreeMap<String, PathBuf> {
@@ -161,8 +162,15 @@ impl GuestTools {
     pub fn version(&self) -> &Version {
         &self.version
     }
-    pub fn agent(&self) -> PathBuf {
-        self.file(composition::role::AGENT)
+    pub fn agent(&self) -> &PinnedFile {
+        &self.agent
+    }
+}
+
+fn file_of<'a>(composition: &'a Composition, role: &str) -> &'a str {
+    match composition.member(role).map(|member| &member.source) {
+        Some(Source::File(file)) => file,
+        _ => unreachable!("the composition declares file role `{role}`"),
     }
 }
 
@@ -242,7 +250,7 @@ mod tests {
         let result = GuestTools::select(root, &controller, &linux_amd64());
         if fault == 0 {
             let tools = result.expect("matching guest build");
-            assert_eq!(fs::read(tools.agent()).expect("agent"), files[&format!("{TREE}/bin/drydock-agent")]);
+            assert_eq!(fs::read(tools.agent().path()).expect("agent"), files[&format!("{TREE}/bin/drydock-agent")]);
             // A release that built its own agent, as every one before #5465 did, names no image.
             assert_eq!(named_tools_image(root, Ok(tools.clone())), Ok(None));
             let mut catalog: serde_json::Value =

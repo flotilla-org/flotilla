@@ -122,6 +122,8 @@ VARIANTS = {
     "drydock-reference": {"second": {"add": ["second"], "tests": []}},
     "drydock-part-reference": {"second": {"add": ["second"], "deps": {"drydock-reference": "second"}, "tests": []}},
     "rigging-part-echo": {"second": {"add": ["second"], "tests": []}},
+    # Exercise Core alone without wgpu. World and its clients share the resident target.
+    "prism-core": {"cpu": {"remove": ["resident"]}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},
@@ -266,6 +268,7 @@ TEST_RUN_ENV = {
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
         "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
     },
+    "flotilla-drydock": DRYDOCK_AGENT,
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
     "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},

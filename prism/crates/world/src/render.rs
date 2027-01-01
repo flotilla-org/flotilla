@@ -75,7 +75,7 @@ mod lake;
 mod layer;
 pub use layer::{
     FacingCapture, Layer, LayerEncoder, LayerFormats, LayerGeneration, LayerLayouts, Lens,
-    PlanarCapture, SampleInputs, ShadowVolume, Solid, WorldSamples, LAYER_FORMATS,
+    PlanarCapture, Resolve, SampleInputs, ShadowVolume, Solid, WorldSamples, LAYER_FORMATS,
 };
 // Both direct and reconstructed shading must use the same light bindings.
 // Pipeline reflection needs the exact same static source as module creation.
@@ -179,7 +179,7 @@ struct WaterPlane {
 
 impl WaterPlane {
     fn from_mesh(mesh: &Mesh) -> Self {
-        match mesh.shallow {
+        match mesh.environment.shallow {
             Some(p) => Self {
                 reach: mesh.reflection_reach,
                 level: p.level,
@@ -265,7 +265,7 @@ fn ordinary_crests_expand_refraction_without_switching_to_shallow_shading() {
     };
     assert!(plank.visible(Vec3::ZERO, None, bed));
     assert!(!plank.visible(Vec3::Y * 0.07, None, bed));
-    mesh.shallow = Some(crate::ShallowWater {
+    mesh.environment.shallow = Some(crate::ShallowWater {
         level: 1.,
         crest: 0.01,
     });
@@ -278,7 +278,7 @@ fn reflection_distance_does_not_change_capture_limits() {
     mesh.set_refraction_crest(0.12);
     mesh.set_reflection_reach(1.8);
     assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [0., 0.12, 0., 1.8]);
-    mesh.shallow = Some(crate::ShallowWater {
+    mesh.environment.shallow = Some(crate::ShallowWater {
         level: 0.6,
         crest: 0.01,
     });
@@ -369,6 +369,7 @@ impl StaticGeometry {
             // place() leaves equipment in booth space on a sampled route.
             // Check moving controls too. Lamp edits can retag them as 10.
             fixed_on_circuit: mesh
+                .geometry
                 .vertices
                 .iter()
                 .chain(mesh.articulation.iter().flat_map(|a| &a.vertices))
@@ -377,17 +378,17 @@ impl StaticGeometry {
                 lo: Vec3::splat(f32::INFINITY),
                 hi: Vec3::splat(f32::NEG_INFINITY),
             }
-            .include(&mesh.vertices),
+            .include(&mesh.geometry.vertices),
             source: mesh.clone(),
             vertices: create(
                 "Prism static vertices",
                 BufferUsages::VERTEX,
-                bytemuck::cast_slice(&mesh.vertices),
+                bytemuck::cast_slice(&mesh.geometry.vertices),
             ),
             indices: create(
                 "Prism static indices",
                 BufferUsages::INDEX,
-                bytemuck::cast_slice(&mesh.indices),
+                bytemuck::cast_slice(&mesh.geometry.indices),
             ),
         }
     }
@@ -404,7 +405,7 @@ struct Prepared {
     needs_water: bool,
     water_bounds: Option<Bounds>,
     instances: u32,
-    alternate_stations: bool,
+    selection: crate::PlacementSelection,
     posed: [u32; 2],
     guide_indices: u32,
     sun: crate::Sun,
@@ -532,14 +533,14 @@ pub struct ViewFinish {
     pub grading: Option<[f32; 4]>,
 }
 
-struct Resolve {
+struct ResolveKey {
     layer_camera: Option<Camera>,
     lighting: Frame,
     station: Option<u32>,
     coverage: [u32; 4],
 }
 
-impl Resolve {
+impl ResolveKey {
     fn new(
         mut lighting: Frame,
         station: Option<u32>,
@@ -715,7 +716,7 @@ struct Views {
     spare: Option<Box<OpticalImage>>,
     // Layers that resolve alternate between the lit image and this one.
     layered: Option<Box<OpticalImage>>,
-    evicted: Option<Resolve>,
+    evicted: Option<ResolveKey>,
     water: Option<WaterTargets>,
     axial: Option<axial::Field>,
     retain_samples: SampleInputs,
@@ -724,7 +725,7 @@ struct Views {
 }
 
 struct OpticalImage {
-    resolved: Option<Resolve>,
+    resolved: Option<ResolveKey>,
     lit: TextureView,
     develop: BindGroup,
     reveal: BindGroup,
@@ -769,7 +770,7 @@ impl OpticalImage {
         }
     }
 
-    fn serves(&self, key: &Resolve) -> bool {
+    fn serves(&self, key: &ResolveKey) -> bool {
         self.resolved
             .as_ref()
             .is_some_and(|prior| prior.serves(key))
@@ -788,7 +789,7 @@ impl Views {
     // Learn demand from A,B,A within one prepared scene. Ordinary A,B splits
     // and one-shot camera changes never allocate a second image. The first
     // return to A redraws it while retaining B for the next consumer.
-    fn select(&mut self, key: Resolve, allocate: impl FnOnce() -> OpticalImage) -> bool {
+    fn select(&mut self, key: ResolveKey, allocate: impl FnOnce() -> OpticalImage) -> bool {
         if self.image.serves(&key) {
             return true;
         }
@@ -1732,7 +1733,7 @@ impl Renderer {
         self.lens_offset = 0;
         self.rigid_active = false;
         self.prepare_count += 1;
-        self.vertex_count = mesh.vertices.len();
+        self.vertex_count = mesh.geometry.vertices.len();
         // A moving disc set takes precedence. Only immutable world-space
         // samples can be shared directly with the per-lens resolver.
         let bank = mesh.assemblies.iter().enumerate().find(|(_, a)| {
@@ -1743,7 +1744,7 @@ impl Renderer {
                 && a.translation == Vec3::ZERO
                 && a.palette.is_empty()
                 && !set.proxy.is_empty()
-                && set.proxy.end as usize <= a.source.indices.len()
+                && set.proxy.end as usize <= a.source.geometry.indices.len()
         });
         if bank.is_some() || !mesh.discs.samples.is_empty() {
             self.warm_discs(d);
@@ -1752,7 +1753,7 @@ impl Renderer {
             s.prepare(d, q, mesh, bank);
         }
         self.builtins.prepare(d, q, mesh);
-        if let Some(state) = &mesh.lake {
+        if let Some(state) = &mesh.environment.lake {
             if self
                 .lake
                 .as_ref()
@@ -1760,23 +1761,28 @@ impl Renderer {
             {
                 self.lake = Some(lake::Lake::new(d, state.grid));
             }
-            self.lake
-                .as_ref()
-                .unwrap()
-                .prepare(q, e, state, mesh.shallow.map_or(0., |s| s.level));
+            self.lake.as_ref().unwrap().prepare(
+                q,
+                e,
+                state,
+                mesh.environment.shallow.map_or(0., |s| s.level),
+            );
         } else {
             self.lake = None;
         }
         // Water changes vertex positions each tick but usually keeps its triangles.
         // Compare exact indices and keep the shadow bounded even for large imports.
-        let index_offset =
-            topology::dirty_start(&mut self.topology, &mesh.indices, self.indices.size());
-        let indices = &mesh.indices[index_offset..];
+        let index_offset = topology::dirty_start(
+            &mut self.topology,
+            &mesh.geometry.indices,
+            self.indices.size(),
+        );
+        let indices = &mesh.geometry.indices[index_offset..];
         let index_offset = (index_offset * size_of::<u32>()) as u64;
         for (buf, data, offset) in [
             (
                 &mut self.vertices,
-                bytemuck::cast_slice::<_, u8>(&mesh.vertices),
+                bytemuck::cast_slice::<_, u8>(&mesh.geometry.vertices),
                 0,
             ),
             (
@@ -1784,7 +1790,11 @@ impl Renderer {
                 bytemuck::cast_slice(indices),
                 index_offset,
             ),
-            (&mut self.glazing, bytemuck::cast_slice(&mesh.glazing), 0),
+            (
+                &mut self.glazing,
+                bytemuck::cast_slice(&mesh.geometry.glazing),
+                0,
+            ),
             #[cfg(feature = "water")]
             (
                 &mut self.fluid_passes.sheets,
@@ -1807,7 +1817,7 @@ impl Renderer {
                 q.write_buffer(buf, offset, data);
             }
         }
-        self.pane_count = mesh.glazing.len() as u32;
+        self.pane_count = mesh.geometry.glazing.len() as u32;
         #[cfg(feature = "water")]
         {
             self.fluid_passes.sheet_count = mesh.sheets.len() as u32;
@@ -1819,7 +1829,7 @@ impl Renderer {
         self.capture_environment = !mesh.pairs.is_empty();
         self.placements.clear();
         self.rig_bounds = None;
-        if let Some(source) = &mesh.resident {
+        if let Some(source) = &mesh.batch.source {
             if self
                 .resident
                 .as_ref()
@@ -1837,7 +1847,7 @@ impl Renderer {
                     .map(selection::Selection::new);
             }
             self.placements
-                .extend(mesh.placements.iter().copied().map(Vec3::from));
+                .extend(mesh.batch.placements.iter().copied().map(Vec3::from));
             let rig = self.resident.as_ref().unwrap();
             let mut bounds = rig.geometry.bounds;
             if let Some(controls) = &rig.controls {
@@ -1849,8 +1859,10 @@ impl Renderer {
                     self.selection.as_mut(),
                 );
             }
-            if mesh.posed.is_empty() || !mesh.posed_vertices.is_empty() {
-                self.rig_bounds = Some(bounds.include(&mesh.vertices[mesh.posed_vertices.clone()]));
+            if mesh.batch.posed.is_empty() || !mesh.batch.posed_vertices.is_empty() {
+                self.rig_bounds = Some(
+                    bounds.include(&mesh.geometry.vertices[mesh.batch.posed_vertices.clone()]),
+                );
             }
         }
         self.prepare_assemblies(d, q, e, mesh);
@@ -1864,11 +1876,11 @@ impl Renderer {
                 strips: mesh.lights.len() as u32,
                 fill: u32::from(mesh.lights.iter().any(|l| l.radiance[3] > 0.)),
                 vehicles: mesh.road_vehicles.len() as u32,
-                sky: mesh.sky as u32,
+                sky: mesh.environment.sky as u32,
             },
-            rings: mesh.rings,
+            rings: mesh.environment.rings,
             study: mesh.study,
-            end: mesh.indices.len() as u32,
+            end: mesh.geometry.indices.len() as u32,
             water: [mesh.water_indices.start, mesh.water_indices.end],
             needs_water,
             water_bounds: if self.visible_water && needs_water {
@@ -1876,10 +1888,10 @@ impl Renderer {
             } else {
                 None
             },
-            instances: mesh.placements.len() as u32,
-            alternate_stations: mesh.alternate_stations,
-            posed: [mesh.posed.start, mesh.posed.end],
-            guide_indices: mesh.guide_indices,
+            instances: mesh.batch.placements.len() as u32,
+            selection: mesh.batch.selection,
+            posed: [mesh.batch.posed.start, mesh.batch.posed.end],
+            guide_indices: mesh.batch.guide_indices,
             sun: lighting,
         };
         self.invalidate_resolves();
@@ -2111,23 +2123,12 @@ impl Renderer {
             needs_water,
             water_bounds,
             instances,
-            alternate_stations,
+            selection,
             posed,
             guide_indices,
             sun: lighting,
         } = frame;
-        let station = if alternate_stations && instances > 1 {
-            self.placements
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| {
-                    a.distance_squared(camera.target)
-                        .total_cmp(&b.distance_squared(camera.target))
-                })
-                .map(|(i, _)| i as u32)
-        } else {
-            None
-        };
+        let station = selection.select(&self.placements, camera.target);
         if self.layer_cache.update(layers) {
             self.invalidate_resolves();
             self.shadows.invalidate();
@@ -2292,12 +2293,12 @@ impl Renderer {
         let mut axial = false;
         let mut resolving = 0;
         let mut display_linear = self.display_linear_output;
-        for layer in layers.iter().filter(|l| l.resolves()) {
+        for (_, plan) in self.layer_cache.resolves() {
             resolving += 1;
-            display_linear = layer.display_linear_output();
-            axial |= layer.axial_depth();
+            display_linear = plan.display_linear;
+            axial |= plan.axial;
             if AA > 1 {
-                let inputs = layer.sample_inputs();
+                let inputs = plan.samples;
                 retain.color |= inputs.color;
                 retain.depth |= inputs.depth;
             }
@@ -2373,7 +2374,7 @@ impl Renderer {
         } else {
             coverage
         };
-        let key = Resolve::new(
+        let key = ResolveKey::new(
             uniform,
             station,
             coverage,
@@ -2515,8 +2516,11 @@ impl Renderer {
                 if scratch_first {
                     images.swap(0, 1);
                 }
-                for layer in layers.iter_mut().filter(|l| l.resolves()) {
-                    let request = layer.sample_inputs();
+                for (index, plan) in self.layer_cache.resolves() {
+                    let pass = layers[index]
+                        .resolver()
+                        .expect("resolver withdrawn during draw");
+                    let request = plan.samples;
                     let samples = WorldSamples {
                         color: v
                             .ms_color
@@ -2526,10 +2530,10 @@ impl Renderer {
                         axial: v
                             .axial
                             .as_ref()
-                            .filter(|_| layer.axial_depth())
+                            .filter(|_| plan.axial)
                             .map(|field| &field.image),
                     };
-                    layer.resolve(&Lens { samples, ..*lens }, &mut e, images[0], images[1]);
+                    pass.resolve(&Lens { samples, ..*lens }, &mut e, images[0], images[1]);
                     images.swap(0, 1);
                 }
             }
@@ -3018,10 +3022,10 @@ fn five_lenses_match_individual_submissions() -> Result<(), Box<dyn std::error::
         if i == 5 {
             let before = renderer.dynamic_mesh_bytes();
             renderer.prepare(&device, &queue, &mut encoder, mesh, Sun::performance(state));
-            let dynamic = size_of_val(&mesh.vertices[..])
+            let dynamic = size_of_val(&mesh.geometry.vertices[..])
                 + size_of_val(&mesh.sheets[..])
                 + size_of_val(&mesh.spray[..])
-                + size_of_val(&mesh.glazing[..]);
+                + size_of_val(&mesh.geometry.glazing[..]);
             assert_eq!(renderer.dynamic_mesh_bytes() - before, dynamic as u64);
         }
         let lens = i % 5;

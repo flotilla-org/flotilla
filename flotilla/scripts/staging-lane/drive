@@ -26,8 +26,8 @@ One pass (`drive --config FILE`), run by a timer on the build host (`setup-drive
 4. With `"promote": true`, a batch that passed promotes itself: each of its pull requests, in batch
    order, is squash-merged into the base through the forge, naming the head the batch tested, so a
    head that moved since is refused by the forge as well as by the driver. One that is no longer
-   open, is a draft, has a different head or whose checks are not green is skipped, with a comment
-   on it saying why; the rest still merge. The layers of a stack merge in one operation, one commit
+   open, is a draft, has a different head, whose review has blocking findings or whose checks are not
+   green is skipped, with a comment on it saying why; the rest still merge. The layers of a stack merge in one operation, one commit
    each, all or none.
 5. A batch that failed merges nothing. Tests that failed twice name the pull requests that can affect
    them (Buck's `rdeps`, asked by the job). One: it is the suspect, which a comment on it says, and
@@ -99,6 +99,9 @@ HERE = Path(__file__).resolve().parent
 # the pull requests a tested commit holds.
 TRAILER = "Staging-Batch: "
 GREEN = {"success", "neutral"}
+# The shared reviewer (flotilla-org/.github) puts this label on a pull request whose review has blocking
+# findings, and takes it off once a review has none. Until then the pull request stays out, new head or not.
+BLOCKED = "review: blocking"
 # The job whose notices say which required checks were skipped on purpose (buck2/linux_test.py).
 SELECT_JOB = "Buck2: select"
 # The workflow and job that run the full Linux tests.
@@ -213,7 +216,7 @@ def github_pull(p):
     layer's position when the layers below it merge."""
     stack = p.get("stack")
     return {"number": p["number"], "head": p["head"]["sha"], "title": p["title"], "draft": bool(p.get("draft")),
-            "base": p["base"]["ref"], "branch": p["head"]["ref"],
+            "blocked": any(label["name"] == BLOCKED for label in p.get("labels") or []), "base": p["base"]["ref"], "branch": p["head"]["ref"],
             "stack": {"number": stack["number"], "position": stack["position"], "base": stack["base"]["ref"]} if stack else None}
 
 
@@ -568,6 +571,8 @@ def not_ready(forge, pull, holds, top):
     suspects, narrow, number = holds.setdefault("suspects", {}), holds.get("narrow"), str(pull["number"])
     if pull["draft"]:
         return "it is a draft"
+    if pull["blocked"]:
+        return f"its review has blocking findings (label `{BLOCKED}`)"
     suspect = suspects.get(number)
     if suspect and suspect["head"] == pull["head"]:
         if "refused" in suspect:
@@ -1032,6 +1037,8 @@ def not_mergeable(forge, tested, current, base):
         return f"its head moved from {tested['head'][:12]} to {current['head'][:12]} after the batch tested it"
     if current["draft"]:
         return "it became a draft"
+    if current["blocked"]:
+        return f"its review has blocking findings (label `{BLOCKED}`)"
     if current["base"] != base:
         return f"it is based on {current['base']}, not on {base}"
     ok, reason = forge.green(tested["head"], covered=tested.get("needs_above", False))

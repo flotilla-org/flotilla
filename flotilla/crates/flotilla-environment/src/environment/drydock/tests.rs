@@ -64,7 +64,7 @@ async fn a_busy_stream_puts_off_no_asking_again_of_a_drydockd_that_does_not_tell
             Some((Ok(record), ()))
         });
         assert!(streams.send(Box::pin(records)).await.is_ok());
-        let hub = observations::Hub::start(api, "memory".into());
+        let hub = observations::Hub::of(observations::Connection::start(api), "memory");
         let mut declarations = hub.declarations();
         tokio::time::sleep(Duration::from_millis(500)).await;
         declarations.borrow_and_update();
@@ -96,7 +96,7 @@ async fn readiness_and_capabilities_follow_the_declaration() {
     assert_eq!(capabilities.egress_enforcement, EgressEnforcement::Advisory);
     let absent =
         DrydockEnvironmentProvider::new(fixture.api.clone(), Arc::new(MemoryLink(fixture.agent.clone())), "other".into(), "other".into());
-    assert!(matches!(absent.detect_readiness().await, ProviderReadiness::Unknown { reason } if reason.contains("absent")));
+    assert!(matches!(absent.detect_readiness().await, ProviderReadiness::MissingTool { reason } if reason.contains("absent")));
 }
 
 // An inventory handle describes its provider as drydock declares it, even from an instance that

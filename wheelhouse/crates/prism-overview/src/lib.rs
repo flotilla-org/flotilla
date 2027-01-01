@@ -16,12 +16,12 @@ fn step(kind: &str, id: &str) -> OverviewStep {
 }
 
 fn quad(m: &mut Mesh, p: [Vec3; 4], c: Vec3, e: f32) {
-    let i = m.vertices.len() as u32;
+    let i = m.geometry.vertices.len() as u32;
     let n = (p[1] - p[0]).cross(p[3] - p[0]).normalize();
     for a in p {
         m.vertex(a, n, c, 0.73, e, 0.);
     }
-    m.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    m.geometry.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
 }
 fn slab(m: &mut Mesh, p: Vec3, w: f32, d: f32, h: f32, c: Vec3, e: f32) {
     let x = Vec3::X * w * 0.5;

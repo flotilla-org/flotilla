@@ -8,7 +8,7 @@ use hours_grid::*;
 use prism_world::{
     gpu::{self, Slot, Stage},
     Camera, ClipRange, Composition, Layer, LayerEncoder, LayerLayouts, Lens, Mesh, RendererOptions,
-    ShadowVolume, Sun, ViewRole,
+    Resolve, ShadowVolume, Sun, ViewRole,
 };
 use wgpu::*;
 
@@ -212,9 +212,12 @@ impl Layer for Page {
             }
         }
     }
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
+
+impl Resolve for Page {
     fn display_linear_output(&self) -> bool {
         true
     }

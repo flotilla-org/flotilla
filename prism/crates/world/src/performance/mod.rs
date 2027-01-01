@@ -338,27 +338,19 @@ impl World {
         } else {
             out.mesh.assemblies.clear();
         }
-        out.mesh.resident = None;
+        out.mesh.batch.reset();
+        out.mesh.environment.reset();
         out.mesh.palette.clear();
-        out.mesh.posed = 0..0;
-        out.mesh.guide_indices = 0;
-        out.mesh.posed_vertices = 0..0;
-        out.mesh.placements.clear();
         out.mesh.panel_contacts = PanelContacts::default();
-        out.mesh.alternate_stations = false;
         out.mesh.discs.samples.clear();
         out.mesh.discs.proxy = 0..0;
-        out.mesh.gravel.anchors.clear();
-        out.mesh.vertices.clear();
-        out.mesh.indices.clear();
+        out.mesh.geometry.clear();
         out.mesh.water_indices = 0..0;
-        out.mesh.glazing.clear();
         out.mesh.rigid.clear();
         out.mesh.trackside.clear();
         out.mesh.spray.clear();
         out.mesh.sheets.clear();
         out.published.reset();
-        out.mesh.sky = crate::Sky::Clear;
         out.mesh.road_vehicles.clear();
         out.mesh.pairs.clear();
         out.mesh.study = None;
@@ -366,7 +358,6 @@ impl World {
         if matches!(extraction, Extraction::Mesh) {
             out.mesh.lights.extend(self.emitters.iter().copied());
         }
-        out.mesh.rings = Default::default();
         out.contacts.clear();
         out.contacts.extend_from_slice(contacts);
         let modules = self.selection.for_recipe(recipe);
@@ -592,7 +583,12 @@ mod tests {
         let crown = |fluid: &Fluid| {
             let mut mesh = Mesh::default();
             let pool = fluid.surfaces(&ground, &mut mesh);
-            for v in mesh.vertices.iter().filter(|v| v.position[3] == 1.) {
+            for v in mesh
+                .geometry
+                .vertices
+                .iter()
+                .filter(|v| v.position[3] == 1.)
+            {
                 let [x, y, z, _] = v.position;
                 assert!((y - pool.height(x, z)).abs() < 0.0001);
             }
@@ -640,15 +636,15 @@ pub fn spray(mesh: &mut Mesh, drops: &[[f32; 4]]) {
         1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9,
         8, 1,
     ];
-    mesh.vertices.reserve(drops.len() * NORMALS.len());
-    mesh.indices.reserve(drops.len() * FACES.len());
+    mesh.geometry.vertices.reserve(drops.len() * NORMALS.len());
+    mesh.geometry.indices.reserve(drops.len() * FACES.len());
     for &[x, y, z, r] in drops {
-        let i = mesh.vertices.len() as u32;
+        let i = mesh.geometry.vertices.len() as u32;
         let tint = if x < 0. { CYAN } else { PINK };
         let color = Vec3::ONE.lerp(tint, 0.25);
         for n in NORMALS {
             mesh.vertex(v(x, y, z) + n * (0.41 * r), n, color, 0.13, 0.16, 2.);
         }
-        mesh.indices.extend(FACES.map(|index| i + index));
+        mesh.geometry.indices.extend(FACES.map(|index| i + index));
     }
 }

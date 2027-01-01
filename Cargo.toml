@@ -485,6 +485,7 @@ rigging-part = {path = "rigging/crates/rigging-part"}
 rigging-part-echo = {path = "rigging/crates/rigging-part-echo"}
 rigging-part-wasm = {path = "rigging/crates/rigging-part-wasm"}
 rigging-paths = {path = "rigging/crates/rigging-paths"}
+rigging-pinned-file = {path = "rigging/crates/rigging-pinned-file"}
 rigging-process = {path = "rigging/crates/rigging-process"}
 rigging-question = {path = "rigging/crates/rigging-question"}
 rigging-relay-protocol = {path = "rigging/crates/rigging-relay-protocol"}

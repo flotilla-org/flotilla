@@ -41,8 +41,8 @@ impl Mesh {
     /// Direct in-place edits to public vertex/index data remain caller-owned.
     pub fn contains_material_prefix(&self, prefix: &MaterialPrefix) -> bool {
         self.material_generation.0 == prefix.generation
-            && self.vertices.len() >= prefix.end.vertices
-            && self.indices.len() >= prefix.end.indices
+            && self.geometry.vertices.len() >= prefix.end.vertices
+            && self.geometry.indices.len() >= prefix.end.indices
             && self.surface_contacts.len() >= prefix.end.contacts
     }
 }
@@ -213,15 +213,15 @@ impl Mesh {
 
     pub fn geometry_mark(&self) -> GeometryMark {
         GeometryMark {
-            vertices: self.vertices.len(),
-            indices: self.indices.len(),
+            vertices: self.geometry.vertices.len(),
+            indices: self.geometry.indices.len(),
             contacts: self.surface_contacts.len(),
         }
     }
     pub fn rewind_geometry(&mut self, mark: GeometryMark) {
         self.material_generation = MaterialGeneration::default();
-        self.vertices.truncate(mark.vertices);
-        self.indices.truncate(mark.indices);
+        self.geometry.vertices.truncate(mark.vertices);
+        self.geometry.indices.truncate(mark.indices);
         self.surface_contacts.truncate(mark.contacts);
     }
 

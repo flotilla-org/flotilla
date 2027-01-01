@@ -136,13 +136,14 @@ mod tests {
             };
             let low = draw(0.);
             let high = draw(1.);
-            assert_eq!(low.indices, high.indices);
+            assert_eq!(low.geometry.indices, high.geometry.indices);
             assert!(low
+                .geometry
                 .vertices
                 .iter()
-                .zip(&high.vertices)
+                .zip(&high.geometry.vertices)
                 .any(|(a, b)| (b.position[2] - a.position[2] - 0.144).abs() < 0.00001));
-            assert_eq!(low.vertices, draw(f32::NAN).vertices);
+            assert_eq!(low.geometry.vertices, draw(f32::NAN).geometry.vertices);
         }
         for bad in [
             text.replace("capacity", "alerts"),

@@ -182,7 +182,7 @@ impl SpatialPose {
                         m.emission * self.glow,
                         0.,
                     );
-                    mesh.indices.push(index);
+                    mesh.geometry.indices.push(index);
                 }
             }
         }
@@ -251,14 +251,14 @@ mod tests {
             assert_eq!(id, name);
             assert!(at.distance(mount.point([-55., 11. + height, 0.])) < 1e-6);
             let original = render(&mut route, REST, mount);
-            assert!(!original.indices.is_empty());
+            assert!(!original.geometry.indices.is_empty());
             assert!(
-                std::mem::size_of_val(original.vertices.as_slice())
-                    + std::mem::size_of_val(original.indices.as_slice())
+                std::mem::size_of_val(original.geometry.vertices.as_slice())
+                    + std::mem::size_of_val(original.geometry.indices.as_slice())
                     <= 8192
             );
             assert!(original
-                .vertices
+                .geometry.vertices
                 .iter()
                 .all(|v| v.position[3] == 0.
                     && (Vec3::from_slice(&v.normal).length() - 1.).abs() < 1e-5));
@@ -275,11 +275,11 @@ mod tests {
                     < 1e-6
             );
             let lit = render(&mut route, changed, mount);
-            assert!(lit.vertices[0].color[3] > original.vertices[0].color[3]);
+            assert!(lit.geometry.vertices[0].color[3] > original.geometry.vertices[0].color[3]);
 
             changed.faders[1] = 1.;
             let turned = render(&mut route, changed, mount);
-            assert_ne!(lit.vertices, turned.vertices);
+            assert_ne!(lit.geometry.vertices, turned.geometry.vertices);
             assert_eq!(
                 route
                     .spatial("orbiting", changed, mount)
@@ -288,7 +288,7 @@ mod tests {
                     .1,
                 raised.anchor().1
             );
-            assert_eq!(render(&mut route, REST, mount).vertices, original.vertices);
+            assert_eq!(render(&mut route, REST, mount).geometry.vertices, original.geometry.vertices);
             assert_eq!(pose.anchor().1, at);
         }
     }
@@ -313,11 +313,11 @@ mod tests {
             let mesh = render(&mut route, REST, FLAT);
             assert_eq!(
                 entry["geometry_bytes"],
-                std::mem::size_of_val(mesh.vertices.as_slice())
-                    + std::mem::size_of_val(mesh.indices.as_slice())
+                std::mem::size_of_val(mesh.geometry.vertices.as_slice())
+                    + std::mem::size_of_val(mesh.geometry.indices.as_slice())
             );
             assert!(pose.points().all(|p| mesh
-                .vertices
+                .geometry.vertices
                 .iter()
                 .any(|v| p == Vec3::from_slice(&v.position))));
         }

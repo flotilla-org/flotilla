@@ -49,10 +49,18 @@ pub const SLEEP_INHIBITION_CONDITION_TYPE: &str = "SleepInhibition";
 pub const REMOTE_CONDITION_PREFIX: &str = "Remote/";
 
 /// The prefix of a host's conditions on the drydockds its daemon drives: `Drydockd/Unreachable`
-/// when one it names did not answer as it started, `Drydockd/InstanceNames` when an instance's name
+/// while one it names does not answer ([`drydockd_unreachable_condition_type`]), `Drydockd/InstanceNames` when an instance's name
 /// was another provider's. They block nothing, and are kept, saying why that drydockd's instances
 /// are not served here.
 pub const DRYDOCKD_CONDITION_PREFIX: &str = "Drydockd/";
+
+/// The type of a host's condition, False while the drydockd it reaches at `publication` does not
+/// answer: a start that needs that one waits for it. One whose publication is not known is told of
+/// under the type without it.
+pub fn drydockd_unreachable_condition_type(publication: Option<&PublicationId>) -> String {
+    let named = publication.map(|publication| format!("/{publication}")).unwrap_or_default();
+    format!("{DRYDOCKD_CONDITION_PREFIX}Unreachable{named}")
+}
 
 /// The condition type of a fleet that lists no homes, whose front door is shut (#5372), or lists
 /// others and not this host, whose terminals are then not reachable on it through Tender (#5546).

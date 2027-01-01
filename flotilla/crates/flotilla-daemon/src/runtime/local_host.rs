@@ -1,6 +1,6 @@
 //! This host's providers and profile, kept with what its detectors find while the daemon runs: a
 //! probe that gave no answer at startup, or a detection an operator asked for again, activates what
-//! it finds without a restart (#4378).
+//! it finds without a restart (#4378), and so does a drydockd that answers late (#6195).
 
 use std::sync::Arc;
 
@@ -11,11 +11,13 @@ use flotilla_discovery::{registry::ProviderRegistry, status::provider_statuses_f
 use flotilla_environment::environment::{docker_image::HostImages, OwnedBuilderSettings};
 use flotilla_resources::FulfilmentKind;
 use flotilla_schema::reads::{attributed, caller};
+use futures::StreamExt;
 use tokio::{sync::watch, task::JoinHandle};
 use tracing::info;
 
 use super::{
     discovery::{build_local_profile, provider_probe_root, LocalProvisioningProfile},
+    drydock_instances::{Away, Drydockds, Found},
     health::RuntimeHealth,
     seed::{ensure_default_kinds, own_kinds, past_unreadable},
     tasks::pass_on_changes,
@@ -27,6 +29,8 @@ pub(super) struct LocalHost {
     pub(super) profile: LocalProvisioningProfile,
     /// Its image store and builder; none while it has no Docker CLI.
     pub(super) images: Option<HostImages>,
+    /// The drydockds it drives that do not answer.
+    pub(super) away: Away,
 }
 
 /// The current [`LocalHost`], read by each pass that needs it.
@@ -48,14 +52,15 @@ impl LocalHost {
         registry: Arc<ProviderRegistry>,
         profile: LocalProvisioningProfile,
         images: Option<HostImages>,
+        away: Away,
     ) -> watch::Sender<Arc<LocalHost>> {
-        watch::Sender::new(Arc::new(Self { registry, profile, images }))
+        watch::Sender::new(Arc::new(Self { registry, profile, images, away }))
     }
 
     /// A host that does not change.
     #[cfg(test)]
     pub(super) fn fixed(registry: Arc<ProviderRegistry>, profile: LocalProvisioningProfile) -> LocalHostReads {
-        Self::published(registry, profile, None).subscribe()
+        Self::published(registry, profile, None, Away::default()).subscribe()
     }
 }
 
@@ -73,20 +78,24 @@ pub(super) struct LocalHostFollower {
     /// The local environment's facts, followed since before the startup providers were built from
     /// them, so no change between the two is lost.
     facts: watch::Receiver<()>,
+    /// The drydockds `daemon.toml` names, followed since startup registered what they serve.
+    drydockds: Option<Arc<Drydockds>>,
 }
 
 impl LocalHostFollower {
-    pub(super) fn spawn(mut self) -> JoinHandle<()> {
+    pub(super) fn spawn(self) -> JoinHandle<()> {
         tokio::spawn(attributed(caller("local host facts"), async move {
             // Startup has activated what was known by now. The changes end with the environment
             // manager, which lives as long as the daemon.
-            if self.facts.changed().await.is_err() {
+            let facts =
+                futures::stream::unfold(self.facts.clone(), |mut facts| async move { facts.changed().await.ok().map(|()| ((), facts)) });
+            let drydockds = self.drydockds.as_ref().map_or_else(|| futures::stream::pending().boxed(), |drydockds| drydockds.changes());
+            let mut changes = futures::stream::select(Box::pin(facts), drydockds);
+            if changes.next().await.is_none() {
                 return;
             }
-            let changes =
-                futures::stream::unfold(self.facts.clone(), |mut facts| async move { facts.changed().await.ok().map(|()| ((), facts)) });
             let follower = Arc::new(self);
-            pass_on_changes("activate what this host's detectors found", Box::pin(changes), || {
+            pass_on_changes("activate what this host's detectors found", changes, || {
                 let follower = Arc::clone(&follower);
                 async move { follower.activate().await }
             })
@@ -104,6 +113,10 @@ impl LocalHostFollower {
         let root = provider_probe_root(daemon).await;
         let mut registry = (*before.registry).clone();
         daemon.discovery_runtime().factories.activate(&mut registry, &bag, self.config.as_ref(), &root, &runner).await;
+        let drydock = match &self.drydockds {
+            Some(drydockds) => drydockds.register(&mut registry).await,
+            None => Found::default(),
+        };
         let mut profile = build_local_profile(daemon, &registry).await?;
         profile.limits = before.profile.limits.clone();
         profile.takes_crews = before.profile.takes_crews;
@@ -127,7 +140,9 @@ impl LocalHostFollower {
         let seeded = ensure_default_kinds(&*kinds, &self.namespace, &profile, std::env::consts::OS).await;
         past_unreadable(lifecycles.as_ref(), &own_kinds(lifecycles.as_ref()), "ensure_default_kinds", seeded)?;
         info!(pools = ?profile.available_pools, adapters = ?profile.available_agent_adapters, "this host's detected tools changed");
-        self.host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images }));
+        self.runtime_health.host_observations.record_provider_advertisements(profile.environment_providers.clone()).await;
+        drydock.publish(&self.runtime_health);
+        self.host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images, away: drydock.away }));
         self.runtime_health.heartbeat_now.notify_one();
         Ok(())
     }

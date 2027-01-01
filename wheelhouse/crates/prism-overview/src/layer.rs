@@ -538,14 +538,15 @@ mod tests {
         let group = Arc::new(ObserverGroup::default());
         let open = || {
             let mut layer = Layer::observe(H::host(), LayerOptions { pooled: true, models: false }, None, group.clone()).unwrap();
-            layer.scene.branches = Arc::from([Branch { group: 1, id: 1, parent: 0, layout: 0 }]);
+            assert!(layer.replace_motion(layer.requested_motion().0, MotionProvider::Cpu));
+            layer.scene.branches =
+                Arc::from([Branch { group: 1, id: 1, parent: 0, layout: 0 }, Branch { group: 1, id: 2, parent: 1, layout: 0 }]);
             layer
         };
         let mut a = open();
-        let mut b = open();
-        let show = |layer: &mut Layer<H>, yaw, width, item| {
-            let tile = Tile { group: 1, cluster: 1, item, ..Default::default() };
-            let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, ..Default::default() };
+        let show = |layer: &mut Layer<H>, yaw, width, item, blend| {
+            let tile = Tile { group: 1, cluster: 2, item, ..Default::default() };
+            let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, target: 1, branch: 2, blend, ..Default::default() };
             let start = Instant::now();
             let mut window = H::window();
             loop {
@@ -561,26 +562,46 @@ mod tests {
             assert!(frame.boxes.iter().any(|b| b.item == item));
             (window, frame.camera.eye, frame.boxes.clone())
         };
-        let first = show(&mut a, 0., 160, 3);
-        let second = show(&mut b, 0.5, 192, 3);
+        let start = show(&mut a, 0., 160, 3, 0.);
+        let first = show(&mut a, 0., 160, 3, 0.5);
+        assert_ne!(start.2, first.2);
+        let mut b = open();
+        let second = show(&mut b, 0.5, 192, 3, 0.5);
         assert_ne!(first.0, second.0);
         assert_ne!(first.1, second.1);
         assert!(Arc::ptr_eq(&first.2, &second.2));
-        assert_eq!(group.prepared.lock().unwrap().version, 1);
+        {
+            let prepared = group.prepared.lock().unwrap();
+            assert_eq!((prepared.pose.advances, prepared.version), (2, 2));
+        }
         // One prepared mesh, two window-local revisions. Skip two versions.
-        show(&mut a, 0., 160, 4);
-        show(&mut a, 0., 160, 5);
+        show(&mut a, 0., 160, 4, 0.8);
+        show(&mut a, 0., 160, 5, 1.);
         assert!(Arc::ptr_eq(&second.2, &b.displayed.as_ref().unwrap().boxes));
         drop(a);
-        show(&mut b, 0.6, 192, 5);
-        assert_eq!(group.prepared.lock().unwrap().version, 3);
+        show(&mut b, 0.6, 192, 5, 1.);
+        {
+            let prepared = group.prepared.lock().unwrap();
+            assert_eq!((prepared.pose.advances, prepared.version), (4, 4));
+        }
         let allocated = allocations(|| {
-            let tile = Tile { group: 1, cluster: 1, item: 5, ..Default::default() };
+            let tile = Tile { group: 1, cluster: 2, item: 5, ..Default::default() };
             let pose = b.scene.pose;
             let idle = b.step(Batch::Spatial(&[tile]), 192, 128, &mut H::window(), pose);
             assert_eq!(idle, Step::Idle);
         });
         assert_eq!(allocated, 0);
+        // A host can hold the final image without keeping either worker or the pose alive.
+        let retired = Arc::downgrade(&group);
+        let image = b.lease().unwrap();
+        drop(b);
+        drop(group);
+        let start = Instant::now();
+        while retired.upgrade().is_some() {
+            assert!(start.elapsed() < PATIENCE, "observer group still retained");
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(image);
     }
 
     on_each_host!(a_coalesced_wake_cannot_strand_the_final_image);

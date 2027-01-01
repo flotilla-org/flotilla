@@ -74,7 +74,7 @@ impl Pin {
                 0.,
             );
         }
-        mesh.indices.extend(self.indices);
+        mesh.geometry.indices.extend(self.indices);
     }
 }
 
@@ -267,8 +267,8 @@ fn run(
         }
         if rebuild || anchor != view.anchor {
             blockers = None;
-            mesh.vertices.clear();
-            mesh.indices.clear();
+            mesh.geometry.vertices.clear();
+            mesh.geometry.indices.clear();
             anchor = view.anchor;
             if anchor.page != 0 {
                 let pose = anchor.pose(globe, &next.1).ok_or("invalid page anchor")?;
@@ -298,7 +298,7 @@ fn run(
                 d.poll(PollType::wait_indefinitely())?;
                 let (bounds, panels) = layout.as_ref().unwrap();
                 let map = maps.get(globe, lens, view, *bounds, panels).ok_or("all pick maps leased")?;
-                let mask = if solid && !mesh.indices.is_empty() {
+                let mask = if solid && !mesh.geometry.indices.is_empty() {
                     let camera = globe.camera(lens).matrix(width as f32 / height as f32);
                     if blockers.as_ref().is_some_and(|(previous, _)| *previous != camera) {
                         blockers = None;

@@ -13,7 +13,7 @@ use prism_shot_viewer::Desk;
 use prism_world::{
     gpu::{self, Slot, Stage},
     picture, Camera, Composition, Layer, LayerEncoder, LayerLayouts, Lens, Mesh, RendererOptions,
-    ShadowVolume, Sun, ViewRole,
+    Resolve, ShadowVolume, Sun, ViewRole,
 };
 use wgpu::*;
 
@@ -780,9 +780,12 @@ impl Layer for Scene {
         p.set_pipeline(&self.pipes.sky);
         p.draw(0..3, 0..1);
     }
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
+
+impl Resolve for Scene {
     fn display_linear_output(&self) -> bool {
         true
     }

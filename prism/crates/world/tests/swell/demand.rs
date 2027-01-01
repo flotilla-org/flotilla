@@ -57,7 +57,8 @@ fn replay(mut observe: impl FnMut(u64, [bool; 2], &Mesh, &Mesh)) {
             let mesh = &shared.output.mesh;
             let baseline = &continuous.output.mesh;
             assert!(
-                mesh.vertices == baseline.vertices && mesh.indices == baseline.indices,
+                mesh.geometry.vertices == baseline.geometry.vertices
+                    && mesh.geometry.indices == baseline.geometry.indices,
                 "surface at {tick}"
             );
             for (count, draw) in views.iter_mut().zip(due) {
