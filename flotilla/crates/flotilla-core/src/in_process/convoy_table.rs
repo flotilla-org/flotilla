@@ -179,7 +179,7 @@ impl ConvoyTable {
             ("spec.issues".into(), json!(issues)),
             (PHASE.into(), json!(convoy.phase)),
             (MESSAGE.into(), json!(convoy.message())),
-            (READINESS.into(), json!(crews.readiness(convoy))),
+            (READINESS.into(), json!(crews.readiness(self.reads.as_ref(), convoy))),
             ("vessels.progress".into(), json!(progress(convoy))),
             ("change_requests".into(), json!(change_requests(convoy))),
             (ATTENTION.into(), json!(attention.is_some().then_some(Attention::NeedsYou))),

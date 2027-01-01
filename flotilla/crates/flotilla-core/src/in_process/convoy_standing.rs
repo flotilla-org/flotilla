@@ -1,17 +1,23 @@
 //! What a convoy's row says of how it stands: how ready its vessels are, how many are done, and
-//! whether it needs a person, with why. All of it is derived from the engine's records as the row
-//! is read, with each kind read once for the whole table.
+//! whether it needs a person, with why, as [`flotilla_projections::convoy_standing`] derives them
+//! from the engine's records. Vessels and sessions are read once for the whole table, and the
+//! checkouts held for a convoy that is not over by the index of who holds them.
 
 use std::collections::{BTreeMap, HashMap};
 
-use flotilla_protocol::{result_set::ReadinessState, AgentActivity, SubjectKind};
+use flotilla_projections::convoy_standing::{convoy_asks, convoy_surface, stall_reason, vessel_readiness, vessel_standing};
+use flotilla_protocol::{
+    result_set::{ReadinessState, SurfaceState},
+    HostName, ResourceRef, SubjectKind,
+};
 use flotilla_resources::{
+    checkout_records::{latest_launches, Launches},
+    convoy::{convoy_reference_context, engine::checkout_holder},
     convoy_reads::ConvoyRead,
     crew_sessions::{self, CrewSession},
     lifecycle_reads::LifecycleReads,
-    subject_relationship_conflicts,
     vessel_reads::{self, VesselRead},
-    CrewSource, CrewWorkPhase, LeafMaker, StallRung, StalledCondition, VesselPhase, VesselRequirement, WorkPhase,
+    VesselRequirement, WorkPhase,
 };
 
 /// Whether a convoy needs a person. A row that needs none holds nothing.
@@ -58,84 +64,51 @@ impl Crews {
     }
 
     /// How ready `convoy` is to work: as its least ready vessel. Nothing once it is over.
-    pub(super) fn readiness(&self, convoy: &ConvoyRead) -> Option<ReadinessState> {
+    pub(super) fn readiness(&self, reads: &dyn LifecycleReads, convoy: &ConvoyRead) -> Option<ReadinessState> {
         if convoy.is_over() {
             return None;
         }
+        let held = reads.checkouts().and_then(|checkouts| checkouts.launches(Launches::Held(&checkout_holder(convoy))));
+        let held = held.map(latest_launches);
+        let checkouts = match &held {
+            Ok(held) => Ok(held.iter().map(|(name, launch)| (name.as_str(), launch)).collect()),
+            Err(error) => Err(error.clone()),
+        };
         let vessels = self.vessels(convoy);
-        let launched =
-            |work: &str| vessels.values().filter(|vessel| vessel.work() == work).max_by_key(|vessel| vessel.launch.launch_number());
-        convoy.workflow().vessels.iter().map(|vessel| readiness(convoy, vessel, launched(&vessel.name))).max()
+        // Only the state is shown here, so what its blockers would name is not.
+        let (named, host) = (ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", convoy.name()), HostName::new(""));
+        let ready = |definition: &VesselRequirement| {
+            let vessel = launched(&vessels, &definition.name);
+            vessel_readiness(reads, (&named, &host), convoy, definition, vessel, &checkouts).state
+        };
+        convoy.workflow().vessels.iter().map(ready).max()
     }
 
     /// Why `convoy` needs a person; nothing while it needs none. The attentions the engine sends as
     /// messages, such as a teardown that keeps failing, are not here: no lifecycle record holds them.
     pub(super) fn attention(&self, reads: &dyn LifecycleReads, convoy: &ConvoyRead) -> Option<String> {
-        let conflicts = subject_relationship_conflicts(convoy);
-        if !conflicts.is_empty() {
-            let requests: Vec<_> = conflicts.iter().map(|subject| format!("!{}", subject.id)).collect();
-            return Some(format!("conflicting relationships for {}", requests.join(", ")));
-        }
-        let over = convoy.is_over();
-        if let Some(attention) = convoy.attention().filter(|attention| !over || !convoy.is_turn_delivery_attention(attention)) {
-            return Some(attention.reason.clone());
-        }
-        if over {
-            return None;
-        }
-        if let Some(hold) = convoy.turn_delivery_holds().into_iter().next() {
-            return Some(hold.reason);
-        }
-        if let Some(stall) = convoy.stalls().find(|stall| for_a_person(stall)) {
-            let why = convoy.stall_report(stall).unwrap_or(&stall.evidence);
-            return Some(stall.seat().map_or_else(|| why.to_owned(), |(_, role)| format!("{role}: {why}")));
-        }
-        let lost = self.vessels(convoy).into_values().find(|vessel| vessel.phase == VesselPhase::Lost);
-        if let Some(vessel) = lost {
-            return Some(vessel.message.clone().unwrap_or_else(|| format!("vessel {} is lost", vessel.work())));
-        }
+        let launch = &convoy.launch;
+        let context = convoy_reference_context(launch.repositories(), Some(&launch.project), None, &[], |_| None);
+        let asks = convoy_asks(convoy, |subject| subject.short(&context));
+        let vessels = self.vessels(convoy);
         let sessions = crew_sessions::crew(convoy, self.sessions.get(convoy.name()).into_iter().flatten());
-        sessions.values().filter_map(|session| asks(reads, session).map(|why| format!("{}: {why}", session.role()))).min()
+        let standing = |definition: &VesselRequirement| {
+            let sessions: Vec<_> = sessions.values().filter(|session| session.work() == Some(&definition.name)).collect();
+            vessel_standing(convoy, &definition.name, launched(&vessels, &definition.name), &sessions, |session| {
+                crew_sessions::agent_view(reads, session)?.live_activity()
+            })
+        };
+        let standings: Vec<_> = convoy.workflow().vessels.iter().map(standing).collect();
+        let surfaces: Vec<_> = standings.iter().map(|standing| standing.surface).collect();
+        let needs = convoy_surface(convoy, asks.is_some(), &surfaces) == SurfaceState::NeedsYou;
+        let of_a_vessel = || standings.into_iter().find_map(|standing| standing.why);
+        needs.then(|| asks.or_else(of_a_vessel).or_else(|| stall_reason(convoy, convoy.stalls())).unwrap_or_default())
     }
 }
 
-/// Whether `stall` has reached a person, past every rung that handles it.
-fn for_a_person(stall: &StalledCondition) -> bool {
-    stall.maker.is_none() || stall.rung == StallRung::Operator
-}
-
-/// What a running session asks of a person.
-fn asks(reads: &dyn LifecycleReads, session: &CrewSession) -> Option<String> {
-    let waits = || {
-        let agent = crew_sessions::agent_view(reads, session).filter(|_| session.is_running())?;
-        (agent.live_activity()? == AgentActivity::NeedsInput).then(|| "waits for an answer".to_owned())
-    };
-    session.attention_obstruction().or_else(|| session.refusals_needing_attention()).or_else(waits)
-}
-
-fn readiness(convoy: &ConvoyRead, wanted: &VesselRequirement, vessel: Option<&VesselRead>) -> ReadinessState {
-    let phase = convoy.work.get(&wanted.name).map_or(WorkPhase::Pending, |work| work.phase);
-    if phase.is_terminal() {
-        return if phase == WorkPhase::Failed { ReadinessState::Failed } else { ReadinessState::Ready };
-    }
-    let vessel = match vessel.map(|vessel| vessel.phase) {
-        Some(VesselPhase::Ready) => ReadinessState::Ready,
-        Some(VesselPhase::Failed) => ReadinessState::Failed,
-        Some(VesselPhase::Lost) => ReadinessState::Blocked,
-        None if matches!(phase, WorkPhase::Running | WorkPhase::Stalled) => ReadinessState::Ready,
-        _ => ReadinessState::Provisioning,
-    };
-    let started = |role: &str| convoy.seat(&wanted.name, role).is_some_and(|seat| seat.phase != CrewWorkPhase::Pending);
-    let waiting = wanted.eagerly_started_roles().iter().any(|role| {
-        wanted.crew.iter().any(|member| member.role == *role && matches!(member.source, CrewSource::Agent { .. })) && !started(role)
-    });
-    let state = if waiting || phase == WorkPhase::Pending { vessel.max(ReadinessState::Provisioning) } else { vessel };
-    let held = convoy.stalls().any(|stall| matches!(stall.maker, Some(LeafMaker::Controller { .. })));
-    if state == ReadinessState::Provisioning && held {
-        ReadinessState::Blocked
-    } else {
-        state
-    }
+/// The newest launch of work `work` among `vessels`.
+fn launched<'a>(vessels: &'a BTreeMap<String, VesselRead>, work: &str) -> Option<&'a VesselRead> {
+    vessels.values().filter(|vessel| vessel.work() == work).max_by_key(|vessel| vessel.launch.launch_number())
 }
 
 /// How many of `convoy`'s vessels have done their work, of how many: `1/2`.

@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::convoy_standing::HeldCheckout;
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutLaunch, CheckoutRecords, Launches},
@@ -80,13 +81,14 @@ impl HeldLaunch {
     pub(super) fn checkout_name(&self) -> &str {
         &self.checkout
     }
+}
 
-    pub(super) fn home(&self) -> &str {
+impl HeldCheckout for HeldLaunch {
+    fn home(&self) -> &str {
         &self.home
     }
 
-    /// Its reading, and the clone it is made from where it is a worktree; none once it is ready.
-    pub(super) fn unready(&self) -> Option<(&LifecycleReading, Option<&str>)> {
+    fn unready(&self) -> Option<(&LifecycleReading, Option<&str>)> {
         match &self.unready {
             Unready::Ready => None,
             Unready::Released(clone) => Some((&LifecycleReading::Released, clone.as_deref())),

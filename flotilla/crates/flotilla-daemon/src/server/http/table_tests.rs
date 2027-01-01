@@ -1288,6 +1288,21 @@ async fn a_convoys_row_says_how_it_stands() {
         admit_convoy(&daemon, convoy("finished", spec(vec![subject("org/a", 4), subject("org/b", 6)]), single_agent("coder"))).await;
     let launch = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &finished).unwrap().launch;
     keep_all(&daemon.convoy_engine_path(), &launch).await;
+    // Its vessel is ready, but not the checkout it works in.
+    let stuck = admit_convoy(&daemon, convoy("stuck", spec(vec![]), single_agent("coder"))).await;
+    let store = daemon.decided_store();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&store);
+    engine.vessels.ready(&engine.vessels.request(&stuck, "work", store.home()), "env");
+    let observed = flotilla_resources::ObservedCheckoutSpec {
+        r#ref: "main".into(),
+        path: "/work/stuck".into(),
+        repo_ref: flotilla_protocol::RepositoryKey("repo".into()),
+        host_ref: "local".into(),
+        is_main: false,
+    };
+    let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(stuck.clone());
+    let checkout = engine.checkouts.request("stuck", &flotilla_resources::CheckoutSpec::Observed(observed), Some(&holder));
+    engine.checkouts.finish(&checkout, flotilla_provisioning_testkit::Ending::GaveUp("no such branch"));
 
     let messages = messages(&served(&daemon), "/tables/convoys/rows?namespace=flotilla", false).await;
     let rows = messages.into_iter().flat_map(|message| if let Message::Rows { rows, .. } = message { rows } else { vec![] });
@@ -1295,6 +1310,7 @@ async fn a_convoys_row_says_how_it_stands() {
     let stands = |name: &str| ["readiness", "vessels.progress", "change_requests", "attention"].map(|field| rows[name][field].clone());
     assert_eq!(stands(&working), [json!("provisioning"), json!("0/1"), json!("!4, !5"), json!(null)]);
     assert_eq!(stands(&finished), [json!("ready"), json!("1/1"), json!("org/a!4, org/b!6"), json!(null)]);
+    assert_eq!(rows[&stuck]["readiness"], json!("failed"), "as its checkout's");
 }
 
 // Behaviour (#6081): each state a person watches is described with its values and their levels, by
