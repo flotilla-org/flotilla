@@ -216,7 +216,8 @@ async fn a_vessel_lost_mid_conversation_is_told_as_that_crews_lost_end() {
     assert!(daemon.vendor().vanish(&environment), "{environment} is the vendor's");
     let seen = told_during(&daemon, 10 * MINUTE).await;
     let [lost] = seen.as_slice() else { panic!("told once: {seen:?}") };
-    assert!(lost.body.starts_with("The end of this crew's conversation was lost with its vessel"), "{}", lost.body);
+    let told = format!("{} lost the end of its conversation\n\n", daemon.convoy(&convoy).expect("the convoy").launch.called());
+    assert!(lost.body.starts_with(&told) && lost.body.contains("was lost with its vessel"), "{}", lost.body);
     assert!(!lost.body.contains(SESSION_LOG_STORE) && !lost.body.contains("shipped to"), "no store is named: {}", lost.body);
     assert!(lost.sender.ends_with("/role:vessels"), "{lost:?}");
 }

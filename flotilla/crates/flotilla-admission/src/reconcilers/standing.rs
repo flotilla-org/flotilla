@@ -744,7 +744,7 @@ impl StandingReconciler {
             let fact = Fact::Refused { project: project.clone(), role: role.clone(), convoy: convoy.to_owned() };
             // The same refusal is one open attention; a person's acknowledgement answers the
             // refusals before it, and a later one tells them again.
-            self.attentions.raise(namespace, &Attention::new(fact, format!("AdmissionRefused: {reason}"), now)).await?;
+            self.attentions.raise(namespace, &Attention::new(fact, reason.clone(), now)).await?;
             return Ok(format!("admission refused ({refusals} consecutive refusals); waiting for {REFUSED_NEEDS}: {reason}"));
         };
         self.due_at(convoy, retry_at);
