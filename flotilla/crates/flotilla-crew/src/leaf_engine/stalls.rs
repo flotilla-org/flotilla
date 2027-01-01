@@ -2628,7 +2628,9 @@ impl super::LeafSubscriptionTable {
             let named = super::supervision::resolve_target(ladder.receivers, convoy, &mut condition.evidence, target, ladder.convoys)?;
             if matches!(named, Supervisor::Starting(_)) {
                 // Its launch comes up or fails, and the stall is judged again then: no later rung is
-                // told meanwhile, and a person has it.
+                // told meanwhile, and the person it would reach has it.
+                let next = ladder.policy[index..].iter().find_map(named_person);
+                person = sessions.as_deref().or(next).or(person);
                 unavailable_target = Some(target);
                 break;
             }
@@ -3019,6 +3021,7 @@ impl super::LeafSubscriptionTable {
             };
             // One told while a supervisor was on its way still waits for it.
             let awaited = ladder.as_ref().ok().and_then(|ladder| awaited_rung(&ladder.policy, convoy, &evidence));
+            let (reason, proposed_disposition) = awaited.map_or((None, None), |_| stall_evidence::declared(&evidence));
             let evidence = match stall_evidence::requested(&evidence).filter(|_| awaited.is_some()) {
                 Some(requested) => stall_evidence::unrouted(requested).to_owned(),
                 None => evidence,
@@ -3043,8 +3046,8 @@ impl super::LeafSubscriptionTable {
                     None => ladder.ok().map(|ladder| ladder.policy.len()),
                 },
                 supervision_exhausted: awaited.is_none(),
-                reason: None,
-                proposed_disposition: None,
+                reason,
+                proposed_disposition,
                 nudge_history: Vec::new(),
             };
             match note(&self.inner.convoy_engine, convoy, &NotePatch::SetStall { condition }) {

@@ -170,7 +170,7 @@ async fn told_of_conversations(daemon: &TestDaemon) -> Vec<PersonInboxItem> {
 }
 
 /// `convoy`'s coder's vessel's environment.
-async fn environment_of(daemon: &TestDaemon, convoy: &str) -> String {
+pub(crate) async fn environment_of(daemon: &TestDaemon, convoy: &str) -> String {
     let session = daemon.wait_row("the coder's session", "agent_session", "", |row| text(row, "convoy") == convoy).await;
     format!("env-{}", text(&session, "vessel").replace([':', '/', '#'], "-"))
 }

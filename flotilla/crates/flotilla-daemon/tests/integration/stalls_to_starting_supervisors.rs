@@ -15,6 +15,7 @@ use crate::{
     dummy_fleet::standing_governor,
     stalls_to_people::{self, LADDERED},
     standing_roles::declare_roles,
+    unsaved_conversations::environment_of,
 };
 
 const QUESTION: &str = "Which way?";
@@ -151,6 +152,23 @@ async fn starts_over_a_restart(named: Named, opened: bool) {
     goes_to(&fleet, &name, &governor(&fleet), STARTS_IN * 3).await;
 }
 
+/// The governor's running environment vanishes, and its agent is starting again in the same convoy
+/// when the crew stalls.
+async fn starts_again(named: Named) {
+    let fleet = fleet(named, &[crew("second", "worker"), SupervisionTarget::Operator]).await;
+    let second = stalls_to_people::start(&fleet, "second", "coder await-turns=100").await;
+    fleet.wait_convoy_named(&second, "the second supervisor runs", runs).await;
+    standing_governor(&fleet, CrewScript::Supervisor).await;
+    let governor = governor(&fleet);
+    fleet.wait_convoy_named(&governor, "the governor runs", runs).await;
+    let name = stalls_to_people::start(&fleet, "asks", "reporter ask=Which-way?").await;
+    fleet.wait_convoy_named(&name, "the crew works", runs).await;
+    let environment = environment_of(&fleet, &governor).await;
+    assert!(fleet.vendor().vanish(&environment), "{environment} vanishes");
+    stalls_to_people::worker_in(&fleet, &name, CrewWorkPhase::Stalled).await;
+    goes_to(&fleet, &name, &governor, STARTS_IN * 3).await;
+}
+
 /// How a governor that is starting never starts.
 #[derive(Debug, Clone, Copy)]
 enum Never {
@@ -208,6 +226,7 @@ for_each_form! {
     a_governor_that_starts_after_the_stall_takes_it: |named| starts_after_the_stall(named);
     a_governor_whose_convoy_opens_after_a_restart_takes_the_stall: |named| starts_over_a_restart(named, false);
     a_governor_starting_over_a_restart_takes_the_stall: |named| starts_over_a_restart(named, true);
+    a_governor_starting_again_in_its_convoy_takes_the_stall: |named| starts_again(named);
     a_stall_goes_to_the_next_rung_once_the_governors_launch_fails: |named| never_starts(named, Never::LaunchFails, false);
     a_stall_goes_to_the_next_rung_once_the_launch_fails_after_a_restart: |named| never_starts(named, Never::LaunchFails, true);
     a_stall_goes_to_the_next_rung_once_the_governors_convoy_ends: |named| never_starts(named, Never::ConvoyEnds, false);
@@ -222,4 +241,27 @@ async fn a_subscribed_governor_that_starts_after_the_stall_takes_it() {
 #[tokio::test(start_paused = true)]
 async fn a_subscribed_governor_starting_over_a_restart_takes_the_stall() {
     starts_over_a_restart(Named::Subscription, true).await;
+}
+
+// The person who has the stall while the governor starts is the one the ladder comes to after it.
+#[tokio::test(start_paused = true)]
+async fn the_next_person_has_the_stall_while_the_governor_starts() {
+    let person = |name: &str| SupervisionTarget::Address { address: format!("person:{name}") };
+    let fleet = fleet(Named::ProjectCrew, &[person("alice"), person("bob")]).await;
+    let mut project = fleet.get::<Project>(catalog::FLEET_PROJECT).await.expect("the project").spec;
+    for (role, name) in [("first", "alice"), ("last", "bob")] {
+        project.role_definitions.entry(role.into()).or_default().principal = Some(format!("person:{name}").into());
+    }
+    fleet.apply::<Project>(catalog::FLEET_PROJECT, project).await;
+    let name = stalls_to_people::start(&fleet, "asks", "reporter ask=Which-way?").await;
+    fleet.wait_convoy_named(&name, "the crew works", runs).await;
+    standing_governor(&fleet, CrewScript::Supervisor).await;
+    stalls_to_people::worker_in(&fleet, &name, CrewWorkPhase::Stalled).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(supervisor(&fleet, &name), None, "the stall waits for the governor");
+    fleet.vendor().refuse_provisioning(true);
+    tokio::time::sleep(STARTS_IN * 2).await;
+    let asked: Vec<_> = fleet.list::<Message>().await.into_iter().filter(|message| message.spec.body.contains(QUESTION)).collect();
+    let receivers: Vec<_> = asked.iter().map(|message| message.spec.receiver.as_str()).collect();
+    assert!(!receivers.is_empty() && receivers.iter().all(|receiver| receiver.ends_with("/role:first")), "{receivers:?}");
 }

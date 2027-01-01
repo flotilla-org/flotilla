@@ -3,7 +3,7 @@ use flotilla_messaging::{MessageReceiverSnapshot, Readiness};
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
-    ConvoyPhase, Project, ReadResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
+    stall_evidence, ConvoyPhase, Project, ReadResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
 };
 use flotilla_store::CascadeDeclarations;
 use std::{
@@ -235,23 +235,27 @@ pub(super) fn rungs(ladder: Ladder<'_, impl Borrow<ConvoyRead>>, convoy: &Convoy
     (rungs, awaited)
 }
 
-/// The rung of `policy` that a stall a person was told of with `evidence` still waits for: the one
-/// whose agent was starting, else, where the ladder ends at whoever operates and names no person, the
-/// first that had nobody. None for a ladder consumed.
-pub(super) fn awaited_rung(policy: &[SupervisionTarget], convoy: &ConvoyRead, evidence: &str) -> Option<usize> {
-    let mut absent = None;
-    for (index, target) in policy.iter().enumerate() {
-        if super::stalls::named_person(target).is_some() {
-            return None;
-        }
-        let Some((project, role)) = supervising_role(target, &convoy.launch.project) else { break };
-        if evidence.contains(&format!("; no live {role} for project {project} ({NOT_STARTED})")) {
-            return Some(index);
-        }
-        let missing = ["", " crew"].iter().any(|crew| evidence.contains(&format!("; no live {role}{crew} for project {project} (")));
-        absent = absent.or(missing.then_some(index));
+/// The rung of `policy` to climb from for a stall a person was told of in the words `told`, where it
+/// waits for a supervisor: one whose agent was starting, else, in a ladder that names no person, one
+/// that had nobody. The first rung, where the ladder no longer holds the one those words name. None
+/// for a ladder consumed.
+pub(super) fn awaited_rung(policy: &[SupervisionTarget], convoy: &ConvoyRead, told: &str) -> Option<usize> {
+    let evidence = stall_evidence::requested(told).unwrap_or(told);
+    let why = &evidence[stall_evidence::unrouted(evidence).len()..];
+    let said = |why_not: &str| {
+        let named = |target| {
+            supervising_role(target, &convoy.launch.project).is_some_and(|(project, role)| {
+                let says = |crew: &str| why.contains(&format!("; no live {role}{crew} for project {project} ({why_not}"));
+                says("") || says(" crew")
+            })
+        };
+        policy.iter().position(named).unwrap_or(0)
+    };
+    if why.contains(&format!("({NOT_STARTED})")) {
+        return Some(said(NOT_STARTED));
     }
-    absent
+    let names_person = policy.iter().any(|target| super::stalls::named_person(target).is_some());
+    (why.contains("; no live ") && !names_person).then(|| said(""))
 }
 
 /// The convoy holding a Project's standing role and, in it, the crew seat at `vessel`/`role`
@@ -527,7 +531,11 @@ impl super::LeafSubscriptionTable {
             };
             // Turn admission can queue for a role nobody holds yet, so whoever escalates keeps the
             // stall until the next can take it.
-            if starting || receivers.resolve(&receiver).map_err(|error| error.to_string())?.is_none() {
+            let bound = receivers.resolve(&receiver).map_err(|error| error.to_string())?.is_some();
+            if !bound && !starting && matches!(target, SupervisionTarget::Address { .. }) {
+                continue;
+            }
+            if starting || !bound {
                 return Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {
                     rung,
                     reason: format!("receiver `{receiver}` is not bound"),

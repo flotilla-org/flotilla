@@ -50,8 +50,7 @@ pub enum Readiness {
 impl Readiness {
     /// That of seat `role` of `work` in the open convoy `convoy`, whose agent's session is `session`.
     fn of(convoy: &ConvoyRead, work: &str, role: &str, session: Option<&CrewSession>) -> Self {
-        let state = session.map(CrewSession::state);
-        if state == Some(CrewState::Running) {
+        if session.is_some_and(CrewSession::is_running) {
             return Self::Ready;
         }
         let Some(seat) = convoy.seat(work, role) else { return Self::Absent };
@@ -61,7 +60,10 @@ impl Readiness {
         {
             return Self::Absent;
         }
-        match state {
+        // While its work is launched again, an ended session is an earlier launch's.
+        let launching = matches!(work_phase, Some(WorkPhase::Pending | WorkPhase::Ready | WorkPhase::Launching));
+        let current = session.filter(|session| !(launching && session.launch().reading().ended()));
+        match current.map(CrewSession::state) {
             Some(CrewState::Running | CrewState::Stopped | CrewState::Lost) => Self::Ready,
             Some(CrewState::Starting) => Self::Starting,
             Some(CrewState::Failed) => Self::Absent,
