@@ -685,7 +685,7 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
 
 /// How environment `env_ref` came to stop, where its provider says now that it is stopped; none
 /// where it runs or is gone, where nothing can tell, and for the host's own and SSH host environments.
-pub(super) async fn stopped_now(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
+async fn stopped_now(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
     if env_ref == state.host_direct_environment_name || state.ssh_host.contains_key(env_ref) {
         return None;
     }

@@ -1284,15 +1284,7 @@ async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { launch, ending, e
         // A host is no vessel to lose: the transcript is still there.
         return true;
     }
-    // One that is stopped and kept still has the transcript, which nothing reads again: its crew ended.
-    let gone = super::environments::backing_gone_now(state, environment).await;
-    let (left, why) = match gone {
-        Some(gone) => (unsaved::Left::Lost, gone),
-        None => match super::environments::stopped_now(state, environment).await {
-            Some(stopped) => (unsaved::Left::InStopped, stopped),
-            None => return false,
-        },
-    };
+    let Some(gone) = super::environments::backing_gone_now(state, environment).await else { return false };
     let Ending { session, convoy, role, .. } = ending;
     let working = match state.daemon.message_primitives().sessions().get(session) {
         Ok(found) => found.is_some_and(|found| {
@@ -1314,7 +1306,7 @@ async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { launch, ending, e
         return true;
     }
     let fact = Fact::ConversationEndLost { convoy: convoy.clone(), role: role.clone() };
-    let attention = Attention::new(fact, unsaved::end_lost(*saved, left, &why), flotilla_resources::clock::now());
+    let attention = Attention::new(fact, unsaved::end_lost(*saved, &gone), flotilla_resources::clock::now());
     match state.daemon.attentions().raise(&state.namespace, &attention).await {
         Ok(()) => {
             info!(%convoy, %role, "session log: the end of a conversation was lost with its vessel; a person is told");
