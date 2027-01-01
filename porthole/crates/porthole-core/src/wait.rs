@@ -1,6 +1,8 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::element::Stopped;
 
 /// Conditions that `wait` can block on.
 ///
@@ -92,9 +94,58 @@ pub struct WaitTimeout {
     pub elapsed_ms: u64,
 }
 
+/// Waits for `read` to find an element. A window often can't be read while it changes, so a
+/// failed read is not the end of the wait.
+pub async fn until_present<R: Future<Output = Result<bool, Stopped>>>(
+    mut read: impl FnMut() -> R,
+    deadline: Instant,
+) -> Result<WaitOutcome, WaitTimeout> {
+    let start = Instant::now();
+    loop {
+        let present = read().await.ok();
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        if present == Some(true) {
+            return Ok(WaitOutcome {
+                condition: "element".into(),
+                elapsed_ms,
+            });
+        }
+        if Instant::now() >= deadline {
+            return Err(WaitTimeout {
+                last_observed: LastObserved::Element { present },
+                elapsed_ms,
+            });
+        }
+        tokio::time::sleep(WAIT_SAMPLE_INTERVAL).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ErrorCode, PortholeError};
+
+    fn unreadable() -> Result<bool, Stopped> {
+        Err(PortholeError::new(ErrorCode::InternalError, "the window changed").into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_element_may_take_a_moment_and_the_window_be_unreadable_meanwhile() {
+        let mut reads = [Ok(false), unreadable(), Ok(true)].into_iter();
+        let deadline = Instant::now() + Duration::from_secs(3600);
+        let waited = until_present(|| std::future::ready(reads.next().unwrap()), deadline).await;
+        assert_eq!(waited.unwrap().condition, "element");
+        assert!(reads.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_runs_out_says_whether_the_window_could_be_read() {
+        for (read, present) in [(Ok(false), Some(false)), (unreadable(), None)] {
+            let mut read = Some(read);
+            let waited = until_present(|| std::future::ready(read.take().unwrap()), Instant::now()).await;
+            assert_eq!(waited.unwrap_err().last_observed, LastObserved::Element { present });
+        }
+    }
 
     #[test]
     fn stable_condition_uses_defaults() {
