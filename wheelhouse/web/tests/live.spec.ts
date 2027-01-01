@@ -294,7 +294,7 @@ test("a conversation that can't be read says why", async ({ page }) => {
   await expect(page.getByLabel("Message reviewer")).toBeHidden();
   talk.end();
   await expect.poll(() => talk.open.size).toBe(0);
-  await expect(page.locator(".conversation .follows")).toContainText("This session has ended.");
+  await expect(page.locator(".conversation .follows")).toContainText("This session has finished.");
   expect(talk.requests.filter((request) => request.before === undefined)).toHaveLength(3);
   // Its coder hasn't started.
   await page.getByRole("button", { name: "coder" }).click();
@@ -378,7 +378,7 @@ test("a saved conversation without its end says so", async ({ page }) => {
   await expect(page.getByText("Working…")).toBeHidden();
   talk.end();
   await follows(page, "finished");
-  await expect(page.locator(".conversation .follows")).toHaveText(/^This session has ended\.(Try again)?$/);
+  await expect(page.locator(".conversation .follows")).toHaveText(/^This session has finished\.(Try again)?$/);
   await expect(page.locator(".events")).toContainText("The north berth is clear.");
   await expect(page.getByRole("button", { name: "Try again" })).toBeHidden();
   // Longer than the first wait before a lost one is asked for again.

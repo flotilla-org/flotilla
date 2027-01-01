@@ -14,16 +14,12 @@ use crate::{
     EntityRef, MetadataValue, WorkspaceId,
 };
 
-/// How much of a message its workspace shows while it starts: a long one
-/// would leave how the start is going out of sight.
-const SHOWN_CHARS: usize = 1_500;
-
 /// What a workspace shows of its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartShown {
     /// The convoy it became.
     pub convoy: EntityRef,
-    /// What was asked for, as much as is shown of it.
+    /// What was asked for.
     pub message: String,
     pub heading: String,
     pub detail: String,
@@ -174,10 +170,7 @@ impl Sidebar {
             _ => ("Starting", progress(asking, &standing)),
         };
         let over = !asking && standing.outcome.is_some();
-        let message = match started.start.brief.char_indices().nth(SHOWN_CHARS) {
-            Some((end, _)) => format!("{}…", started.start.brief[..end].trim_end()),
-            None => started.start.brief.clone(),
-        };
+        let message = started.start.brief.clone();
         Some(StartShown { convoy: convoy.clone(), message, heading: heading.into(), detail, over })
     }
 

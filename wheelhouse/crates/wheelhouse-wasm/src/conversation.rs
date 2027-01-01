@@ -434,10 +434,9 @@ impl Conversation {
                 Some(why) => format!("{what} has ended. The crew failed: {}.", why.trim_end_matches('.')),
                 None => format!("{what} has ended. The crew failed."),
             },
-            Some(Outcome::Finished) => format!("{what} has finished."),
             Some(Outcome::Unsaid) => format!("{what} has ended. Flotilla didn't say how."),
             None if self.left.unsaid => format!("{what} has ended. Flotilla didn't say how."),
-            None => format!("{what} has ended."),
+            Some(Outcome::Finished) | None => format!("{what} has finished."),
         }
     }
 
@@ -456,7 +455,7 @@ impl Conversation {
                     says(Follows::Nobody, "This crew hasn't finished, but it isn't listed here, so its conversation can't be shown.")
                 }
                 (None, Reading::Read) => {
-                    says(Follows::Nobody, "This crew isn't listed any more. It may have ended some time ago, or the link may be wrong.")
+                    says(Follows::Nobody, "This crew isn't listed any more. It may have finished some time ago, or the link may be wrong.")
                 }
             };
         };
@@ -658,7 +657,7 @@ mod tests {
         open.ended(stream, None, not_closed, AT);
         let view = open.view(None);
         assert_eq!(view.follows, Follows::Finished, "though it is listed as running");
-        assert_eq!(view.says, "This session has ended.");
+        assert_eq!(view.says, "This session has finished.");
         open.retry(AT);
         assert_eq!(open.due(), None);
 
@@ -787,7 +786,7 @@ mod tests {
                 Follows::Nobody,
                 "This crew hasn't finished, but it isn't listed here, so its conversation can't be shown.",
             ),
-            (None, "c", Follows::Nobody, "This crew isn't listed any more. It may have ended some time ago, or the link may be wrong."),
+            (None, "c", Follows::Nobody, "This crew isn't listed any more. It may have finished some time ago, or the link may be wrong."),
         ] {
             let mut open = left(state);
             let asked = open.unread(ticket);
@@ -807,7 +806,7 @@ mod tests {
         open.opened(stream, AT);
         assert_eq!(open.view(None).follows, Follows::Live);
         open.staffed(None, true, AT);
-        assert_eq!(open.view(None).says, "This session has ended.");
+        assert_eq!(open.view(None).says, "This session has finished.");
         assert!(open.unread(Ticket { window: 0, request: 9 }).is_some(), "it is asked for again");
     }
 }
