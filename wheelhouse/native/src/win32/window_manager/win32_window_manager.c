@@ -109,7 +109,8 @@ w32_wm_read_window_facts(W32_WM_Window *window)
   facts->maximized = !!IsZoomed(window->hwnd);
   facts->minimized = !!IsIconic(window->hwnd);
   facts->shown = !!IsWindowVisible(window->hwnd);
-  facts->visible = facts->shown && !facts->minimized;
+  facts->visible = facts->shown && !facts->minimized &&
+                   !w32_wm_state->session_locked && !w32_wm_state->session_disconnected;
   facts->live_resize = w32_wm_resizing && facts->focused;
 }
 
@@ -748,6 +749,21 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         if(!wParam) { w32_wm_popups_hide_floating(); }
         else { wm_send_wakeup_event(); }
         result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
+      }break;
+      
+      case WM_WTSSESSION_CHANGE:
+      {
+        switch(wParam)
+        {
+          default:{}break;
+          case WTS_SESSION_LOCK:      {w32_wm_state->session_locked = 1;}break;
+          case WTS_SESSION_UNLOCK:    {w32_wm_state->session_locked = 0;}break;
+          case WTS_CONSOLE_DISCONNECT:
+          case WTS_REMOTE_DISCONNECT: {w32_wm_state->session_disconnected = 1;}break;
+          case WTS_CONSOLE_CONNECT:
+          case WTS_REMOTE_CONNECT:    {w32_wm_state->session_disconnected = 0;}break;
+        }
+        wm_send_wakeup_event();
       }break;
       
       case WM_SETCURSOR:
@@ -1391,6 +1407,7 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
                            w32_wm_state->hInstance,
                            0);
     DragAcceptFiles(hwnd, 1);
+    WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
     w32_wm_new_window_custom_border = 0;
     scratch_end(scratch);
   }
