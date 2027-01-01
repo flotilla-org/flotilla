@@ -357,6 +357,33 @@ read. `machine_memory` states the ceiling. No other module is refused this way: 
 vendor's capacity is the vendor's, and an environment in a
 [carried instance](#carried-instances) takes memory its parent environment holds.
 
+### Asking for room
+
+`POST /v1/providers/{provider}/can-take` says whether a provision would be taken now, without
+making or holding anything. Its body is the `size`, `devices` and `overcommit` of a provision
+request (a whole provision request is one too), and in `beside` the sizes and devices of any
+others the client means to put on the instance, which must fit together:
+
+```json
+{"size": {"cpus": 2, "memory_bytes": 6442450944}, "beside": [{"size": {"cpus": 1, "memory_bytes": 1073741824}}]}
+{"answer": "no", "dimensions": [{"key": {"resource": "memory"}, "answer": "no",
+ "reason": "box's machine has 4 GiB of memory free and this environment asks for 6 GiB: 2 environments hold 10 GiB of its 14 GiB"}]}
+```
+
+There is a dimension for each thing weighed, keyed as the quota keys it. The answer is `no` when
+any is `no`, else `unknown` when any is `unknown`, else `yes`.
+
+- **`yes` and `no`** for a machine's memory and for devices come from the accounting that admits
+  a provision, and a `no` has the reason the provision would be refused with. `lasting` marks a
+  `no` that no environment's end would change. A `yes` holds nothing, so another provision may
+  take the room first.
+- **At a vendor**, which admits for itself, the answer compares the request with the limits and
+  use its quota reports.
+- **`unknown`** is for what drydockd can't know: a vendor that reports no limits, one that did
+  not answer, a carried instance. A provision may be taken or refused.
+
+An older drydockd has no such route and answers 404.
+
 ### Devices
 
 An instance can lend the devices of its machine, such as a graphics card. Its offer
@@ -917,7 +944,7 @@ suspend/resume/pause/exec/export (POST) append their operation after `/{id}`.
 Provider-level prepare, credential, usage and quota stay directly under
 `/v1/providers/{provider}`. IDs such as `usage` and `quota` therefore remain opaque
 without colliding with provider-level operations. There are no route aliases.
-Hosts serve every route except the server-only credential and event extensions.
+Hosts serve every route except the server-only credential, can-take and event extensions.
 
 Absent optional fields are omitted from JSON; readers accept both a missing field
 and `null` as absent. Unknown object fields are ignored for additive compatibility. Unknown

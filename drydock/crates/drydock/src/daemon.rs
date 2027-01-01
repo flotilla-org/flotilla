@@ -28,6 +28,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+mod can_take;
 mod carried;
 mod devices;
 mod memory;
@@ -1203,6 +1204,9 @@ impl ProviderApi for Daemon {
             return self.carried_quota(p, link).await;
         }
         self.machine_quota(p).await
+    }
+    async fn can_take(&self, p: &str, request: &CanTakeRequest) -> Result<CanTake, Error> {
+        self.would_take(p, request).await
     }
     async fn usage(&self, p: &str, period: &Period) -> Result<Usage, Error> {
         self.runtime(p)?.usage(p, period).await

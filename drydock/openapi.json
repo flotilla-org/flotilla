@@ -538,6 +538,87 @@
         "x-drydock-server-only": true
       }
     },
+    "/v1/providers/{provider}/can-take": {
+      "post": {
+        "tags": [
+          "server"
+        ],
+        "operationId": "can_take",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "What a provision request asks for; a provision request itself is one",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanTakeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Whether it would be taken now, by each thing drydockd weighs; nothing is created or held",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanTake"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
     "/v1/providers/{provider}/credential": {
       "put": {
         "tags": [
@@ -3582,12 +3663,37 @@
   },
   "components": {
     "schemas": {
+      "Answer": {
+        "type": "string",
+        "enum": [
+          "yes",
+          "no",
+          "unknown"
+        ]
+      },
       "Attach": {
         "type": "string",
         "enum": [
           "provision",
           "running"
         ]
+      },
+      "Beside": {
+        "type": "object",
+        "required": [
+          "size"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceRequest"
+            }
+          },
+          "size": {
+            "$ref": "#/components/schemas/Size"
+          }
+        }
       },
       "BootstrapRoute": {
         "type": "string",
@@ -3602,6 +3708,69 @@
         "enum": [
           "dockerfile"
         ]
+      },
+      "CanTake": {
+        "type": "object",
+        "description": "Whether an instance would take an environment now. Nothing is created or\nheld, so a yes can be out of date by the time of the provision.",
+        "required": [
+          "answer",
+          "dimensions"
+        ],
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/Answer",
+            "description": "No when any dimension says no, else unknown when any is unknown."
+          },
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dimension"
+            },
+            "description": "Everything drydockd weighed. CPUs are ceilings and disk is not counted,\nso neither refuses a provision and neither is here."
+          }
+        }
+      },
+      "CanTakeRequest": {
+        "type": "object",
+        "description": "What a provision request asks an instance for, as far as drydockd weighs\nit. The fields are a provision request's own, so one of those can be sent\nas it is; nothing need be prepared.",
+        "required": [
+          "size"
+        ],
+        "properties": {
+          "beside": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Beside"
+            },
+            "description": "Environments the client means to have on this instance too, and has not\nprovisioned: room is wanted for them all together."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceRequest"
+            }
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The environment's label, when it is known: one that is there already is\nalways taken."
+          },
+          "overcommit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Overcommit"
+              }
+            ]
+          },
+          "size": {
+            "$ref": "#/components/schemas/Size"
+          }
+        }
       },
       "Capabilities": {
         "type": "object",
@@ -4051,6 +4220,39 @@
           }
         },
         "additionalProperties": false
+      },
+      "Dimension": {
+        "type": "object",
+        "required": [
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/Answer"
+          },
+          "key": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/QuotaKey",
+                "description": "What was weighed, keyed as the quota keys it; absent, the instance as a whole."
+              }
+            ]
+          },
+          "lasting": {
+            "type": "boolean",
+            "description": "A no that no environment's end would change: the instance has less than\nis asked for, or does not allow it."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, unless it is yes. A no has the words the provision's refusal has."
+          }
+        }
       },
       "Direction": {
         "type": "string",

@@ -131,7 +131,14 @@ async fn provision(client: &Client, provider: &str, label: &str, device: Value) 
     let mut device = device;
     device["name"] = json!(CARD);
     let request = request(provider, label, &prepared.id, json!([device]));
-    ProviderApi::provision(client, provider, &request).await.map(|made| made.into_inner()).map_err(|failure| reason(failure.error))
+    let told = client.can_take(provider, &CanTakeRequest::from(&request)).await.unwrap();
+    let card = told.dimensions.iter().find(|dimension| dimension.key.as_ref().is_some_and(|key| key.class.as_deref() == Some(CARD)));
+    let card = card.unwrap_or_else(|| panic!("the card is weighed: {told:?}")).clone();
+    let made = ProviderApi::provision(client, provider, &request).await;
+    let made = made.map(|made| made.into_inner()).map_err(|failure| reason(failure.error));
+    // #6076: what it would take is what it takes, and a refusal has the same words.
+    assert_eq!((card.answer, card.reason.as_ref()), made.as_ref().map_or_else(|why| (Answer::No, Some(why)), |_| (Answer::Yes, None)));
+    made
 }
 async fn row(client: &Client, provider: &str) -> (Option<f64>, Option<f64>) {
     let quota = client.quota(provider).await.unwrap();

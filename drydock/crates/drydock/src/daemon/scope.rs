@@ -137,6 +137,10 @@ impl ProviderApi for Scoped {
     async fn quota(&self, p: &str) -> Result<Quota, Error> {
         self.instance(p)?.quota(p).await
     }
+    async fn can_take(&self, p: &str, request: &CanTakeRequest) -> Result<CanTake, Error> {
+        let request = CanTakeRequest { caller: Some(self.caller.clone()), ..request.clone() };
+        self.instance(p)?.can_take(p, &request).await
+    }
     async fn usage(&self, p: &str, period: &Period) -> Result<Usage, Error> {
         self.instance(p)?.usage(p, period).await
     }

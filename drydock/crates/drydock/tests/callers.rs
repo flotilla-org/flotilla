@@ -77,6 +77,26 @@ async fn provision(client: &Client, provider: &str, label: &str, memory_bytes: u
     let request = request(client, provider, label, memory_bytes).await;
     Ok(ProviderApi::provision(client, provider, &request).await?.into_inner())
 }
+/// [`provision`], asked about first: drydockd's answer is what the provision
+/// then does, in the same words.
+async fn provision_as_told(client: &Client, provider: &str, label: &str, memory_bytes: u64) -> Result<Environment, ProvisionError> {
+    let ask = CanTakeRequest::from(&request(client, provider, label, memory_bytes).await);
+    let told = client.can_take(provider, &ask).await.unwrap();
+    let made = provision(client, provider, label, memory_bytes).await;
+    match &made {
+        Ok(_) => assert_eq!(told.answer, Answer::Yes, "{told:?}"),
+        Err(ProvisionError {
+            error: Error::Protocol(ProtocolError::QuotaExhausted { reason } | ProtocolError::Refused { reason }),
+            ..
+        }) => {
+            assert_eq!(told.answer, Answer::No, "{told:?}");
+            assert_eq!(told.dimensions[0].key.as_ref().unwrap().resource, ResourceKind::Memory);
+            assert_eq!(told.dimensions[0].reason.as_ref(), Some(reason));
+        }
+        Err(_) => assert_eq!(told.answer, Answer::Unknown, "{told:?}"),
+    }
+    made
+}
 async fn listed(client: &Client, provider: &str) -> Vec<String> {
     let mut ids: Vec<String> = client.list(provider).await.unwrap().into_iter().map(|e| e.id).collect();
     ids.sort();
@@ -329,6 +349,7 @@ struct Made {
     provider: &'static str,
     gib: u64,
 }
+// #6076: what drydockd says it would take is what it takes.
 // #4982: the environments on a machine never hold more than its memory, by
 // whichever instance they were made and whatever that instance believes the
 // machine has. A provision is refused exactly when it does not fit, naming
@@ -366,7 +387,7 @@ fn a_machines_memory_is_never_handed_out_twice(tc: hegel::TestCase) {
                 }
                 _ => {
                     let provider = names[provider];
-                    match provision(&client, provider, &format!("crew-{step}"), gib * GIB).await {
+                    match provision_as_told(&client, provider, &format!("crew-{step}"), gib * GIB).await {
                         Ok(row) => {
                             assert!(used + gib <= LIMIT || over.contains(&provider), "{gib} GiB beside {used}");
                             made.push(Made { id: row.id, provider, gib });
@@ -429,15 +450,15 @@ async fn a_whole_machine_is_one_environments() {
     let drydock = Drydock::start(&config, None).await;
     let client = drydock.local();
     // The size the module grants is the machine's own, more than the slice's.
-    let vessel = provision(&client, "box", "vessel", 16 * GIB).await.unwrap().id;
+    let vessel = provision_as_told(&client, "box", "vessel", 16 * GIB).await.unwrap().id;
     for provider in ["box", "rootless"] {
-        reason(provision(&client, provider, "beside", 1).await.unwrap_err().error);
+        reason(provision_as_told(&client, provider, "beside", 1).await.unwrap_err().error);
     }
     client.destroy("box", &vessel).await.unwrap();
-    let container = provision(&client, "rootless", "container", 1).await.unwrap().id;
-    reason(provision(&client, "box", "vessel", GIB).await.unwrap_err().error);
+    let container = provision_as_told(&client, "rootless", "container", 1).await.unwrap().id;
+    reason(provision_as_told(&client, "box", "vessel", GIB).await.unwrap_err().error);
     client.destroy("rootless", &container).await.unwrap();
-    provision(&client, "box", "vessel", GIB).await.unwrap();
+    provision_as_told(&client, "box", "vessel", GIB).await.unwrap();
 }
 
 // #4982: memory that cannot be read is said, never counted as none: a size
@@ -451,8 +472,8 @@ async fn memory_that_cannot_be_read_refuses_and_says_so() {
         + &provider("cloud", "reference", None, "unsized_environments=true");
     let drydock = Drydock::start(&config, None).await;
     let client = drydock.local();
-    let first = provision(&client, "box", "one", GIB).await.unwrap().id;
-    let said = reason(provision(&client, "rootless", "two", GIB).await.unwrap_err().error);
+    let first = provision_as_told(&client, "box", "one", GIB).await.unwrap().id;
+    let said = reason(provision_as_told(&client, "rootless", "two", GIB).await.unwrap_err().error);
     assert!(said.contains(&first), "{said}");
     let quota = client.quota("box").await.unwrap();
     assert!(quota.resources.iter().all(|row| row.in_use.is_none()), "{quota:?}");
@@ -463,9 +484,80 @@ async fn memory_that_cannot_be_read_refuses_and_says_so() {
     let fault = "fault={kind='unavailable', reason='the engine is down'}";
     let down = machine(10) + &provider("broken", "engine", Some("box"), &format!("{fault}, {}", limit(1000)));
     let drydock = Drydock::start(&down, None).await;
-    let failure = provision(&drydock.local(), "box", "one", GIB).await.unwrap_err();
+    let failure = provision_as_told(&drydock.local(), "box", "one", GIB).await.unwrap_err();
     assert_eq!(failure.left, Left::None);
     assert!(failure.error.to_string().contains("broken"), "{}", failure.error);
+}
+
+// #6076: a question holds nothing: however often it is asked, the provision
+// after it has the room. It counts what else its client means to put there,
+// and says of a refusal whether anything ending would change it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_holds_nothing_and_counts_its_clients_own() {
+    let drydock = Drydock::start(&machine(10), None).await;
+    let client = drydock.local();
+    let beside = |gibs: &[u64]| gibs.iter().map(|gib| Beside { size: size(gib * GIB), devices: vec![] }).collect::<Vec<_>>();
+    let ask = |gib: u64, others: &[u64]| CanTakeRequest {
+        label: None,
+        size: size(gib * GIB),
+        devices: vec![],
+        overcommit: None,
+        beside: beside(others),
+        caller: None,
+    };
+    let told = async |ask: CanTakeRequest| {
+        let told = client.can_take("box", &ask).await.unwrap();
+        (told.answer, told.dimensions[0].lasting)
+    };
+    for _ in 0..3 {
+        assert_eq!(told(ask(10, &[])).await, (Answer::Yes, false));
+    }
+    assert!(client.list("box").await.unwrap().is_empty());
+    assert_eq!(told(ask(6, &[4])).await, (Answer::Yes, false));
+    assert_eq!(told(ask(6, &[3, 2])).await, (Answer::No, true));
+    assert_eq!(told(ask(11, &[])).await, (Answer::No, true));
+    provision(&client, "rootless", "crew", 6 * GIB).await.unwrap();
+    assert_eq!(told(ask(6, &[])).await, (Answer::No, false));
+    assert_eq!(told(ask(2, &[2])).await, (Answer::Yes, false));
+    // One that is there has its room already.
+    let there = CanTakeRequest::from(&request(&client, "rootless", "crew", 6 * GIB).await);
+    assert_eq!(client.can_take("rootless", &there).await.unwrap().answer, Answer::Yes);
+    let refused = CanTakeRequest { overcommit: Some(Overcommit::Times(2.)), ..ask(1, &[]) };
+    assert_eq!(told(refused).await, (Answer::No, true));
+    assert!(matches!(client.can_take("absent", &ask(1, &[])).await, Err(Error::Protocol(ProtocolError::NotFound { .. }))));
+}
+
+// #6076: at a vendor the answer is the vendor's own figures, and where it
+// reports none, or none can be read, it is neither yes nor no.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vendors_room_is_what_it_reports_and_otherwise_unknown() {
+    let row = |resource: &str, region: &str, unit: &str, in_use: u64, limit: u64| {
+        format!("{{key={{resource='{resource}', region='{region}'}}, unit='{unit}', in_use={in_use}.0, limit={limit}.0}}")
+    };
+    let memory = |free: [u64; 2]| {
+        let [here, there] =
+            [("here", free[0]), ("there", free[1])].map(|(region, free)| row("memory", region, "By", (8 - free) * GIB, 8 * GIB));
+        format!("quota={{resources=[{here}, {there}]}}")
+    };
+    let cases = [
+        ("open", "agent=false".to_owned(), Answer::Unknown, None),
+        ("down", "fault={kind='unavailable', reason='the vendor is down'}".into(), Answer::Unknown, None),
+        ("few", "quota={concurrency_in_use=19, concurrency_limit=20}".into(), Answer::Yes, None),
+        ("many", "quota={concurrency_in_use=20, concurrency_limit=20}".into(), Answer::No, Some("20 of its 20")),
+        // One region with room is enough.
+        ("regions", memory([1, 6]), Answer::Yes, None),
+        ("full", memory([1, 2]), Answer::No, Some("2 GiB of memory free and 4 GiB")),
+    ];
+    let config: String = cases.iter().map(|(name, settings, ..)| provider(name, "reference", None, settings)).collect();
+    let drydock = Drydock::start(&config, None).await;
+    let client = drydock.local();
+    let ask: CanTakeRequest = serde_json::from_value(json!({"size": size(4 * GIB)})).unwrap();
+    for (name, _, answer, why) in cases {
+        let told = client.can_take(name, &ask).await.unwrap();
+        assert_eq!(told.answer, answer, "{name}: {told:?}");
+        let said = told.dimensions[0].reason.clone().unwrap_or_default();
+        assert!(said.contains(why.unwrap_or_default()) && said.is_empty() == (answer == Answer::Yes), "{name}: {told:?}");
+    }
 }
 
 // The audience is who may use drydockd, so one that names nobody, or names
