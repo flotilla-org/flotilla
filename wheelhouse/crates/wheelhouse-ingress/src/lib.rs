@@ -37,6 +37,12 @@ use wheelhouse_core::{
     EntityRef, WorkspaceId,
 };
 
+#[cfg(all(test, unix))]
+use std::{
+    sync::{Condvar, Mutex},
+    time::Duration,
+};
+
 pub type Wake = extern "C" fn();
 
 /// A fresh directory path for a test's socket: short, as macOS's temporary
@@ -49,12 +55,12 @@ fn socket_test_dir() -> std::path::PathBuf {
 /// What a test's threads publish, and a test waits on.
 #[cfg(all(test, unix))]
 #[derive(Default)]
-struct Seen<T>(std::sync::Mutex<T>, std::sync::Condvar);
+struct Seen<T>(Mutex<T>, Condvar);
 
 #[cfg(all(test, unix))]
 impl<T: Copy + std::fmt::Debug> Seen<T> {
     const fn new(value: T) -> Self {
-        Seen(std::sync::Mutex::new(value), std::sync::Condvar::new())
+        Seen(Mutex::new(value), Condvar::new())
     }
 
     fn get(&self) -> T {
@@ -67,7 +73,7 @@ impl<T: Copy + std::fmt::Debug> Seen<T> {
     }
 
     fn until(&self, what: &str, done: impl Fn(T) -> bool) {
-        let within = std::time::Duration::from_secs(10);
+        let within = Duration::from_secs(10);
         let (value, late) = self.1.wait_timeout_while(self.0.lock().unwrap(), within, |value| !done(*value)).unwrap();
         assert!(!late.timed_out(), "no {what}: {:?}", *value);
     }

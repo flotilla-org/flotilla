@@ -311,7 +311,11 @@ impl Talk {
                 };
                 // An idle from before the prompt, read after it, gives back a
                 // command that is yet to run.
-                let given_back = self.unsure.iter_mut().filter(|sent| sent.accepted);
+                let args = custom.value["args"].as_str().map(str::trim);
+                let same = |text: &str| {
+                    args.is_none_or(|args| text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim()) == args)
+                };
+                let given_back = self.unsure.iter_mut().filter(|sent| sent.accepted && same(&sent.text));
                 self.sent.iter_mut().chain(given_back).find(named).into_iter().for_each(|sent| sent.ran = true);
             }
             // An idle thread holds nothing it was given.
@@ -920,7 +924,8 @@ impl Talk {
         self.sent.iter().filter(|sent| sent.ran && sent.accepted).for_each(|sent| rich.withdraw_user_message(&sent.id));
         self.sent.retain(|sent| !(sent.ran && sent.accepted || rich.has_user_message(&sent.id)));
         self.sent.iter().for_each(|sent| rich.pend_user_message(&sent.id, &sent.text, sent.how));
-        let (arrived, unsure) = std::mem::take(&mut self.unsure).into_iter().partition(|sent| sent.ran || rich.has_user_message(&sent.id));
+        let (arrived, unsure) =
+            std::mem::take(&mut self.unsure).into_iter().partition(|sent| sent.ran && sent.accepted || rich.has_user_message(&sent.id));
         self.unsure = unsure;
         for Sent { text, .. } in arrived {
             let rest = self.draft.text().strip_prefix(text.as_str());

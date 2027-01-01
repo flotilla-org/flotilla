@@ -18,7 +18,7 @@
 //! choice; `stream`, which writes a long answer in small pieces; `uneven`, one of short
 //! and long lines; `/compact`, which it runs as its own command and never echoes;
 //! `/compact later`, taken with the thread idle and run only as the next control
-//! comes; and `exit`, which exits mid-run with 3. An answer of `slow` is refused after a second, and
+//! comes; `/compact refused`, shown as run and then refused; and `exit`, which exits mid-run with 3. An answer of `slow` is refused after a second, and
 //! task `cut`'s output fails after its first part.
 use std::collections::{HashMap, HashSet};
 use std::env::{args, current_exe, var};
@@ -269,6 +269,10 @@ impl Feeder {
             status(thread, "idle");
             self.compact_later = Some(thread.to_owned());
             return Reply::ok(id, json!({}));
+        }
+        if text == "/compact refused" {
+            compact(thread);
+            return Reply::refused(id, RefusalKind::Refused, "not now");
         }
         if text == "/compact" {
             compact(thread);

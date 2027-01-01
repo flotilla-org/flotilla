@@ -503,6 +503,17 @@ fn a_command_given_back_before_the_harness_runs_it_goes_once_it_has() {
 }
 
 #[test]
+fn a_command_shown_and_then_refused_comes_back_and_says_why() {
+    let served = served("--thread t1");
+    let mut viewer = Viewer::open(&served, 60, 24);
+    viewer.shows("idle");
+    viewer.sends("/compact refused");
+    viewer.shows("not now");
+    viewer.shows("▸ /compact");
+    assert_eq!(viewer.composer(), "> /compact refused");
+}
+
+#[test]
 fn a_prompt_queued_on_a_server_that_is_lost_comes_back() {
     let mut served = served("--thread t1");
     let mut viewer = Viewer::open(&served, 60, 24);
