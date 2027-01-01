@@ -1,6 +1,6 @@
 //! Whether an instance would take an environment, asked before any is
 //! provisioned.
-use crate::{Caller, DeviceRequest, Environment, MachineMemory, Overcommit, ProvisionRequest, QuotaKey, Size};
+use crate::{Caller, DeviceRequest, Environment, MachineMemory, Overcommit, ProvisionRequest, Size};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -75,17 +75,8 @@ pub enum Answer {
 /// held, so a yes can be out of date by the time of the provision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct CanTake {
-    /// No when any dimension says no, else unknown when any is unknown.
-    pub answer: Answer,
-    /// Everything drydockd weighed. CPUs are ceilings and disk is not counted,
-    /// so neither refuses a provision and neither is here.
-    pub dimensions: Vec<Dimension>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct Dimension {
-    /// What was weighed, keyed as the quota keys it; absent, the instance as a whole.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<QuotaKey>,
+    /// No when anything asked for is refused, else unknown when any of it is
+    /// not known.
     pub answer: Answer,
     /// Why, unless it is yes. A no has the words the provision's refusal has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,17 +85,26 @@ pub struct Dimension {
     /// is asked for, or does not allow it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lasting: bool,
+    /// Each thing a no is for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<RefusedDimension>,
 }
-impl From<Vec<Dimension>> for CanTake {
-    fn from(dimensions: Vec<Dimension>) -> Self {
-        let any = |answer| dimensions.iter().any(|dimension| dimension.answer == answer);
-        let answer = if any(Answer::No) {
-            Answer::No
-        } else if any(Answer::Unknown) {
-            Answer::Unknown
-        } else {
-            Answer::Yes
-        };
-        Self { answer, dimensions }
-    }
+/// One of the things asked of an instance that it has no room for, or does
+/// not allow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefusedDimension {
+    /// The instance asked.
+    pub provider: String,
+    /// What was refused: `memory`, `cpu`, `disk`, `environments`, or the name
+    /// of a device. Others may be added.
+    pub dimension: String,
+    /// How much was asked for, in bytes or a count; absent where no whole
+    /// number says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<u64>,
+    /// How much there was, as `asked` counts it; absent when it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<u64>,
+    /// For a person, such as `memory: 4 GiB free, 6 GiB asked`.
+    pub reason: String,
 }

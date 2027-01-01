@@ -362,16 +362,22 @@ vendor's capacity is the vendor's, and an environment in a
 `POST /v1/providers/{provider}/can-take` says whether a provision would be taken now, without
 making or holding anything. Its body is the `size`, `devices` and `overcommit` of a provision
 request (a whole provision request is one too), and in `beside` the sizes and devices of any
-others the client means to put on the instance, which must fit together:
+others the client means to put on the instance, which must fit together. With the `label` of an
+environment the client has there already, the answer is `yes` however full the instance is, as a
+provision of it is:
 
 ```json
 {"size": {"cpus": 2, "memory_bytes": 6442450944}, "beside": [{"size": {"cpus": 1, "memory_bytes": 1073741824}}]}
-{"answer": "no", "dimensions": [{"key": {"resource": "memory"}, "answer": "no",
- "reason": "box's machine has 4 GiB of memory free and this environment asks for 6 GiB: 2 environments hold 10 GiB of its 14 GiB"}]}
+{"answer": "no",
+ "reason": "box's machine has 4 GiB of memory free and this environment asks for 6 GiB: 2 environments hold 10 GiB of its 14 GiB",
+ "refusals": [{"provider": "box", "dimension": "memory", "asked": 6442450944, "free": 4294967296,
+  "reason": "memory: 4 GiB free, 6 GiB asked"}]}
 ```
 
-There is a dimension for each thing weighed, keyed as the quota keys it. The answer is `no` when
-any is `no`, else `unknown` when any is `unknown`, else `yes`.
+`refusals` has an item for each thing refused. Its `dimension` is `memory`, `cpu`, `disk`,
+`environments` or a device's name, and others may be added. `asked` and `free` are bytes or a count,
+each left out where there is no such number. The answer is `no` when anything is refused, else
+`unknown` when anything is not known, else `yes`.
 
 - **`yes` and `no`** for a machine's memory and for devices come from the accounting that admits
   a provision, and a `no` has the reason the provision would be refused with. `lasting` marks a

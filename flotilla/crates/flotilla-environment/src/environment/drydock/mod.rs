@@ -444,7 +444,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             self.api.can_take(&self.instance, &request).await
         };
         match asked.await {
-            Ok(told) => room(&told),
+            Ok(told) => room(told),
             Err(error) => Room::Unknown { reason: api_error(error) },
         }
     }
@@ -701,13 +701,12 @@ fn resource_observation(backing: &str, resources: &wire::Resources, at: Option<&
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
     wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: s.disk_bytes }
 }
-/// What drydockd said, with its reasons for all it said the same of.
-fn room(told: &wire::CanTake) -> Room {
-    let said = || told.dimensions.iter().filter(|dimension| dimension.answer == told.answer);
-    let reason = said().filter_map(|dimension| dimension.reason.as_deref()).collect::<Vec<_>>().join("; ");
+/// What drydockd said, in its words.
+fn room(told: wire::CanTake) -> Room {
+    let reason = told.reason.unwrap_or_default();
     match told.answer {
         wire::Answer::Yes => Room::Yes,
-        wire::Answer::No => Room::No { reason, lasting: said().any(|dimension| dimension.lasting) },
+        wire::Answer::No => Room::No { reason, lasting: told.lasting },
         wire::Answer::Unknown => Room::Unknown { reason },
     }
 }

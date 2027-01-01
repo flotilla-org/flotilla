@@ -90,8 +90,9 @@ async fn provision_as_told(client: &Client, provider: &str, label: &str, memory_
             ..
         }) => {
             assert_eq!(told.answer, Answer::No, "{told:?}");
-            assert_eq!(told.dimensions[0].key.as_ref().unwrap().resource, ResourceKind::Memory);
-            assert_eq!(told.dimensions[0].reason.as_ref(), Some(reason));
+            assert_eq!(told.reason.as_ref(), Some(reason));
+            let [refused] = &told.refusals[..] else { panic!("one refusal: {told:?}") };
+            assert_eq!((refused.provider.as_str(), refused.dimension.as_str()), (provider, "memory"));
         }
         Err(_) => assert_eq!(told.answer, Answer::Unknown, "{told:?}"),
     }
@@ -507,7 +508,7 @@ async fn a_question_holds_nothing_and_counts_its_clients_own() {
     };
     let told = async |ask: CanTakeRequest| {
         let told = client.can_take("box", &ask).await.unwrap();
-        (told.answer, told.dimensions[0].lasting)
+        (told.answer, told.lasting)
     };
     for _ in 0..3 {
         assert_eq!(told(ask(10, &[])).await, (Answer::Yes, false));
@@ -518,6 +519,10 @@ async fn a_question_holds_nothing_and_counts_its_clients_own() {
     assert_eq!(told(ask(11, &[])).await, (Answer::No, true));
     provision(&client, "rootless", "crew", 6 * GIB).await.unwrap();
     assert_eq!(told(ask(6, &[])).await, (Answer::No, false));
+    let full = serde_json::to_value(client.can_take("box", &ask(6, &[])).await.unwrap().refusals).unwrap();
+    let refusal =
+        json!({"provider": "box", "dimension": "memory", "asked": 6 * GIB, "free": 4 * GIB, "reason": "memory: 4 GiB free, 6 GiB asked"});
+    assert_eq!(full, json!([refusal]));
     assert_eq!(told(ask(2, &[2])).await, (Answer::Yes, false));
     // One that is there has its room already.
     let there = CanTakeRequest::from(&request(&client, "rootless", "crew", 6 * GIB).await);
@@ -555,7 +560,7 @@ async fn a_vendors_room_is_what_it_reports_and_otherwise_unknown() {
     for (name, _, answer, why) in cases {
         let told = client.can_take(name, &ask).await.unwrap();
         assert_eq!(told.answer, answer, "{name}: {told:?}");
-        let said = told.dimensions[0].reason.clone().unwrap_or_default();
+        let said = told.reason.clone().unwrap_or_default();
         assert!(said.contains(why.unwrap_or_default()) && said.is_empty() == (answer == Answer::Yes), "{name}: {told:?}");
     }
 }

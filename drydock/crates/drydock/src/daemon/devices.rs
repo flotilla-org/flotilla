@@ -7,7 +7,7 @@
 //! there, kept for as long as drydockd runs.
 use super::*;
 use crate::launch::refused;
-use can_take::{Refusal, Weighed, device_key, memory_key};
+use can_take::{MEMORY, Refusal};
 use memory::amount;
 
 #[derive(Default)]
@@ -59,12 +59,12 @@ impl Daemon {
     }
     /// Makes the choices `ask` leaves to the instance, or says which of the
     /// things it asks for the instance does not allow, and why.
-    pub(super) fn choose(&self, provider: &str, ask: &mut CanTakeRequest) -> Result<(), Box<(QuotaKey, Error)>> {
+    pub(super) fn choose(&self, provider: &str, ask: &mut CanTakeRequest) -> Result<(), Box<(String, Error)>> {
         let offer = self.declared(provider, &self.statuses());
         let over = |of: &str| refused(format!("{provider} does not let a request overcommit {of} that far"));
         ask.overcommit = match (ask.overcommit, offer.overcommit) {
             (Some(asked), allowed) if !allowed.is_some_and(|choice| choice.allows(asked)) => {
-                return Err(Box::new((memory_key(), over("its machine's memory"))));
+                return Err(Box::new((MEMORY.to_owned(), over("its machine's memory"))));
             }
             (asked, allowed) => asked.or(allowed.map(|choice| choice.default)),
         };
@@ -72,7 +72,7 @@ impl Daemon {
         let mut named = BTreeSet::new();
         for device in &mut ask.devices {
             let name = device.name.clone();
-            let not_allowed = |error| Box::new((device_key(&name), error));
+            let not_allowed = |error| Box::new((name.clone(), error));
             let Some(offered) = offer.devices.iter().find(|d| d.name == name) else {
                 let others: Vec<_> = offer.devices.iter().map(|d| d.name.as_str()).collect();
                 let others = if others.is_empty() { "none".into() } else { others.join(", ") };
@@ -106,12 +106,18 @@ impl Daemon {
         }
         Ok(())
     }
-    /// Whether `device` has room for what is asked of it beside `holders`, those
-    /// of them that are `beside` being the client's own, still to be made.
-    pub(super) fn device_fits(&self, provider: &str, device: &DeviceRequest, holders: &[GivenDevice], beside: &[GivenDevice]) -> Weighed {
-        let weighed = |refusal| Weighed { key: device_key(&device.name), refusal };
+    /// Why `device` has no room for what is asked of it beside `holders`, those of
+    /// them that are `beside` being the client's own, still to be made; none
+    /// where it has.
+    pub(super) fn device_refused(
+        &self,
+        provider: &str,
+        device: &DeviceRequest,
+        holders: &[GivenDevice],
+        beside: &[GivenDevice],
+    ) -> Option<Refusal> {
         if device.hold == Some(Hold::None) {
-            return weighed(None);
+            return None;
         }
         let root = self.root(provider).to_owned();
         let name = &device.name;
@@ -130,20 +136,26 @@ impl Daemon {
             (Some(asked), Some(total), Some(own)) => asked.saturating_add(own) > total,
             (Some(_), None, _) => false,
         };
-        let full = |free: &str, taken: &str| {
-            let reason = format!("{provider}'s {name} has {free} of memory free and this environment asks for {asks}: {holding} {taken}");
-            weighed(Some(Refusal { error: ProtocolError::QuotaExhausted { reason }, lasting }))
+        let full = |free: &str, held: &str| {
+            let reason = format!("{provider}'s {name} has {free} of memory free and this environment asks for {asks}: {holding} {held}");
+            Some(Refusal {
+                dimension: name.clone(),
+                error: ProtocolError::QuotaExhausted { reason },
+                asked: device.memory_bytes,
+                free: total.zip(taken).map(|(total, taken)| total.saturating_sub(taken)),
+                lasting,
+            })
         };
         match (device.memory_bytes, total, taken) {
             (_, _, None) => full("none", "all of it"),
-            (None, _, _) if held.is_empty() => weighed(None),
+            (None, _, _) if held.is_empty() => None,
             (Some(_), None, _) => {
                 let reason = format!(
                     "how much memory {provider}'s {name} has is not known yet: the first vessel given the whole device reads it, so until then ask for that, with no amount"
                 );
-                weighed(Some(Refusal { error: ProtocolError::Refused { reason }, lasting }))
+                Some(Refusal::not_allowed(name, ProtocolError::Refused { reason }, lasting))
             }
-            (Some(asked), Some(total), Some(taken)) if asked <= total.saturating_sub(taken) => weighed(None),
+            (Some(asked), Some(total), Some(taken)) if asked <= total.saturating_sub(taken) => None,
             (_, Some(total), Some(taken)) => {
                 full(&amount(total.saturating_sub(taken)), &format!("{} of its {}", amount(taken), amount(total)))
             }

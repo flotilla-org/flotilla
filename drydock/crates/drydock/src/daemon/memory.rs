@@ -8,7 +8,7 @@
 //! for any caller, holds its granted memory until it is destroyed. A
 //! provision under way holds its own until its environment can be listed.
 use super::*;
-use can_take::{Refusal, Weighed, Weighing, device_key, memory_key};
+use can_take::{MEMORY, Refusal, Weighing};
 
 #[derive(Default)]
 pub(super) struct Machines {
@@ -150,8 +150,8 @@ impl Daemon {
         let root = self.root(provider);
         let turn = self.machines.turn(root);
         let _turn = turn.lock().await;
-        let Weighing { weighed, aside } = self.weigh(provider, &request.into()).await?;
-        if let Some(refusal) = weighed.into_iter().find_map(|weighed| weighed.refusal) {
+        let Weighing { refusals, aside } = self.weigh(provider, &request.into()).await?;
+        if let Some(refusal) = refusals.into_iter().next() {
             return Err(refusal.error.into());
         }
         let name = Name { provider: provider.to_owned(), holder: request.holder() };
@@ -173,14 +173,12 @@ impl Daemon {
         // Set aside unweighed: the machine's other instances still count it.
         let overcommit = ask.overcommit.unwrap_or_default();
         let weighed_memory = machine.filter(|_| overcommit != Overcommit::Unbounded);
-        let memory = |refusal| machine.map(|_| Weighed { key: memory_key(), refusal });
         if weighed_memory.is_none() && ask.devices.iter().all(|device| device.hold == Some(Hold::None)) {
             let bytes = match machine {
                 Some(_) => own.machine_memory(provider).await?.held_by(&ask.size),
                 None => 0,
             };
-            let devices = ask.devices.iter().map(|device| Weighed { key: device_key(&device.name), refusal: None });
-            return Ok(Weighing { weighed: devices.chain(memory(None)).collect(), aside: Some(bytes) });
+            return Ok(Weighing { refusals: vec![], aside: Some(bytes) });
         }
         // Read before the lists: a provision that ends meanwhile is in both, never in neither.
         let mut under_way = self.machines.under_way(root);
@@ -225,11 +223,11 @@ impl Daemon {
         // The client's own still to come count as if they were there.
         let beside: Vec<GivenDevice> = ask.beside.iter().flat_map(|beside| asked_devices(&beside.devices)).collect();
         holders.extend(beside.iter().cloned());
-        let mut weighed: Vec<Weighed> = ask.devices.iter().map(|device| self.device_fits(provider, device, &holders, &beside)).collect();
-        let Some((limit, own_memory)) = memories else { return Ok(Weighing { weighed, aside: Some(0) }) };
+        let mut refusals: Vec<Refusal> =
+            ask.devices.iter().filter_map(|device| self.device_refused(provider, device, &holders, &beside)).collect();
+        let Some((limit, own_memory)) = memories else { return Ok(Weighing { refusals, aside: Some(0) }) };
         if weighed_memory.is_none() {
-            weighed.extend(memory(None));
-            return Ok(Weighing { weighed, aside: Some(own_memory.held_by(&ask.size)) });
+            return Ok(Weighing { refusals, aside: Some(own_memory.held_by(&ask.size)) });
         }
         let whole = own_memory.whole;
         let limit = overcommit.of(limit);
@@ -244,7 +242,7 @@ impl Daemon {
                 "the memory left on {provider}'s machine is not known: no memory limit can be read of environment {}",
                 unread.join(", ")
             );
-            Some(Refusal { error: ProtocolError::Refused { reason }, lasting: false })
+            Some(Refusal::not_allowed(MEMORY, ProtocolError::Refused { reason }, false))
         } else if !room {
             let asks = if whole { format!("the whole machine's {}", amount(asked)) } else { amount(asked) };
             let holding = if environments == 1 { "1 environment holds".to_owned() } else { format!("{environments} environments hold") };
@@ -254,12 +252,18 @@ impl Daemon {
                 amount(taken),
                 amount(limit)
             );
-            Some(Refusal { error: ProtocolError::QuotaExhausted { reason }, lasting: asked.saturating_add(coming) > limit })
+            Some(Refusal {
+                dimension: MEMORY.into(),
+                error: ProtocolError::QuotaExhausted { reason },
+                asked: Some(asked),
+                free: Some(free),
+                lasting: asked.saturating_add(coming) > limit,
+            })
         } else {
             None
         };
-        weighed.extend(memory(refusal));
-        Ok(Weighing { weighed, aside: Some(asked) })
+        refusals.extend(refusal);
+        Ok(Weighing { refusals, aside: Some(asked) })
     }
     /// What `provider`'s chain of parents ends at.
     pub(super) fn root<'a>(&'a self, provider: &'a str) -> &'a str {

@@ -401,13 +401,7 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanTake {
     pub answer: Answer,
-    /// Each thing drydockd weighed.
-    #[serde(default)]
-    pub dimensions: Vec<Dimension>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Dimension {
-    pub answer: Answer,
+    /// Why, unless it is yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// A no that no environment's end would change.

@@ -3713,20 +3713,30 @@
         "type": "object",
         "description": "Whether an instance would take an environment now. Nothing is created or\nheld, so a yes can be out of date by the time of the provision.",
         "required": [
-          "answer",
-          "dimensions"
+          "answer"
         ],
         "properties": {
           "answer": {
             "$ref": "#/components/schemas/Answer",
-            "description": "No when any dimension says no, else unknown when any is unknown."
+            "description": "No when anything asked for is refused, else unknown when any of it is\nnot known."
           },
-          "dimensions": {
+          "lasting": {
+            "type": "boolean",
+            "description": "A no that no environment's end would change: the instance has less than\nis asked for, or does not allow it."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, unless it is yes. A no has the words the provision's refusal has."
+          },
+          "refusals": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Dimension"
+              "$ref": "#/components/schemas/RefusedDimension"
             },
-            "description": "Everything drydockd weighed. CPUs are ceilings and disk is not counted,\nso neither refuses a provision and neither is here."
+            "description": "Each thing a no is for."
           }
         }
       },
@@ -4220,39 +4230,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "Dimension": {
-        "type": "object",
-        "required": [
-          "answer"
-        ],
-        "properties": {
-          "answer": {
-            "$ref": "#/components/schemas/Answer"
-          },
-          "key": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/QuotaKey",
-                "description": "What was weighed, keyed as the quota keys it; absent, the instance as a whole."
-              }
-            ]
-          },
-          "lasting": {
-            "type": "boolean",
-            "description": "A no that no environment's end would change: the instance has less than\nis asked for, or does not allow it."
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why, unless it is yes. A no has the words the provision's refusal has."
-          }
-        }
       },
       "Direction": {
         "type": "string",
@@ -7692,6 +7669,47 @@
           "service": {
             "$ref": "#/components/schemas/Service",
             "description": "Started through the parent vessel's agent, as a service."
+          }
+        }
+      },
+      "RefusedDimension": {
+        "type": "object",
+        "description": "One of the things asked of an instance that it has no room for, or does\nnot allow.",
+        "required": [
+          "provider",
+          "dimension",
+          "reason"
+        ],
+        "properties": {
+          "asked": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How much was asked for, in bytes or a count; absent where no whole\nnumber says it.",
+            "minimum": 0
+          },
+          "dimension": {
+            "type": "string",
+            "description": "What was refused: `memory`, `cpu`, `disk`, `environments`, or the name\nof a device. Others may be added."
+          },
+          "free": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How much there was, as `asked` counts it; absent when it is not known.",
+            "minimum": 0
+          },
+          "provider": {
+            "type": "string",
+            "description": "The instance asked."
+          },
+          "reason": {
+            "type": "string",
+            "description": "For a person, such as `memory: 4 GiB free, 6 GiB asked`."
           }
         }
       },
