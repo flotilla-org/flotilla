@@ -293,9 +293,9 @@ impl Vcs for DummyVcs {
 
     async fn clone_holds_unsaved(&self, target: &str, _merged_head: Option<&str>) -> Result<bool, String> {
         let path = Path::new(target);
-        let holds = self.recorded(path) && (self.dirty(path) || self.unpushed(path));
-        // Asked of the vessel, as Git is: one that does not run answers nothing.
-        Ok(self.runner.path_exists(path).await? && holds)
+        // Asked of the vessel, as Git is: one that is stopped refuses it.
+        self.run(&["test", "-d", target]).await?;
+        Ok(self.dirty(path) || self.unpushed(path))
     }
 
     async fn is_clean(&self) -> VcsCheck {

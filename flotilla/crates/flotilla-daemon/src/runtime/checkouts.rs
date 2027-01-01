@@ -364,6 +364,8 @@ pub(super) async fn look_at_what_crews_left<P: CheckoutProvider>(
     let reads = state.daemon.lifecycle_reads();
     let changes = (|| {
         let vessels = told(reads.vessels()?.changes(), |_| true);
+        let checkouts = told(reads.checkouts()?.changes(), |_| true);
+        let vessels = futures::stream::select(vessels, checkouts);
         Ok::<_, String>(futures::stream::select(vessels, crew_sessions::changes(&*reads)?.map(drop)))
     })();
     let changes = match changes {

@@ -850,7 +850,7 @@ pub trait Vcs: Send + Sync {
     }
 
     /// Whether the clone at `target` holds work [`Vcs::remove_clone`] would save, judged as it judges
-    /// it, and changing nothing.
+    /// it, and changing nothing. A clone that cannot be read, as one that is not there, is an error.
     async fn clone_holds_unsaved(&self, _target: &str, _merged_head: Option<&str>) -> Result<bool, String> {
         Err("clone inspection is unavailable".into())
     }
@@ -1670,9 +1670,6 @@ impl Vcs for FlotillaVcs {
 
     async fn clone_holds_unsaved(&self, target: &str, merged_head: Option<&str>) -> Result<bool, String> {
         let path = Path::new(target);
-        if !self.runner.path_exists(path).await? {
-            return Ok(false);
-        }
         let CloneHoldings { tips, nested } = self.clone_holdings(path).await?;
         if abandoned::unsaved(&*self.runner, path, &tips, merged_head, &nested).await?.any() {
             return Ok(true);
@@ -4014,6 +4011,58 @@ mod tests {
         assert_eq!(unsaved().await, Ok(false));
         assert_eq!(alone.remove_clone(published.to_str().unwrap(), &TEARDOWN).await, Ok(CheckoutRemoval::Removed));
         assert!(!published.exists());
+    }
+
+    // A vessel that dies while its clone is looked at kills the look's Git: that says nothing of the
+    // clone, whose unpushed branch is then not taken for none. Nor does a clone that is not found.
+    #[tokio::test]
+    async fn a_look_at_a_clone_that_is_cut_short_finds_nothing_out() {
+        struct KilledAtPeel;
+        #[async_trait]
+        impl CommandRunner for KilledAtPeel {
+            async fn run(
+                &self,
+                cmd: &str,
+                args: &[&str],
+                cwd: &Path,
+                label: &flotilla_provider_runtime::ChannelLabel,
+            ) -> Result<String, String> {
+                flotilla_provider_runtime::ProcessCommandRunner.run(cmd, args, cwd, label).await
+            }
+            async fn run_output(
+                &self,
+                cmd: &str,
+                args: &[&str],
+                cwd: &Path,
+                label: &flotilla_provider_runtime::ChannelLabel,
+            ) -> Result<CommandOutput, String> {
+                if args.contains(&"--verify") {
+                    return Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(137) });
+                }
+                flotilla_provider_runtime::ProcessCommandRunner.run_output(cmd, args, cwd, label).await
+            }
+            async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+                flotilla_provider_runtime::ProcessCommandRunner.exists(cmd, args).await
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote = dir.path().join("remote.git");
+        git(dir.path(), &["init", "--bare", "-b", "main", remote.to_str().expect("path")]);
+        let clone = dir.path().join("clone");
+        git(dir.path(), &["clone", remote.to_str().expect("path"), clone.to_str().expect("path")]);
+        let commit = |message: &str| {
+            git(&clone, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", message])
+        };
+        commit("initial");
+        git(&clone, &["push", "origin", "main"]);
+        git(&clone, &["switch", "-c", "side"]);
+        commit("unpushed");
+        git(&clone, &["switch", "main"]);
+        let whole = test_fl(dir.path(), Arc::new(flotilla_provider_runtime::ProcessCommandRunner), true);
+        let killed = test_fl(dir.path(), Arc::new(KilledAtPeel), true);
+        assert_eq!(whole.clone_holds_unsaved(clone.to_str().expect("path"), None).await, Ok(true));
+        killed.clone_holds_unsaved(clone.to_str().expect("path"), None).await.expect_err("cut short");
+        whole.clone_holds_unsaved(dir.path().join("none").to_str().expect("path"), None).await.expect_err("not there");
     }
 
     // #3340: adoption compares with the fetched base, not a stale local main.

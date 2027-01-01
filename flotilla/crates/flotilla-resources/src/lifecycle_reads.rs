@@ -14,7 +14,7 @@ pub enum RecordChange {
 }
 
 /// Why a request for a launch was not taken.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum RequestError {
     /// A record it was judged on moved before it was written, as an environment that ends while a
     /// checkout is requested in it. Nothing is wrong with the request: whoever asks reads that
@@ -30,8 +30,6 @@ impl std::fmt::Display for RequestError {
         }
     }
 }
-
-impl std::error::Error for RequestError {}
 
 impl From<String> for RequestError {
     fn from(why: String) -> Self {
