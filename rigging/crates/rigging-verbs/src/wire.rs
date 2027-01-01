@@ -27,6 +27,24 @@ pub struct Invocation {
 pub struct Invoked {
     pub invocation: String,
     pub outcomes: Vec<Outcome>,
+    /// The old names the call used, for its caller to stop using.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed: Vec<Renamed>,
+}
+
+/// An old name a call used, which still works for a while, and what it is called now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renamed {
+    /// What was renamed: `verb` or `parameter`.
+    pub kind: String,
+    pub name: String,
+    pub now: String,
+}
+
+impl fmt::Display for Renamed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the {} `{}` is now called `{}`; the old name will stop working", self.kind, self.name, self.now)
+    }
 }
 
 /// The `202` answer: the runs continue as the command `command`.

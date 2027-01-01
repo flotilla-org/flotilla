@@ -15,7 +15,7 @@ use flotilla_core::in_process::{
 use flotilla_projections::IssuePollingHealth;
 
 use flotilla_credentials::CredentialStore;
-use flotilla_protocol::HostSummary;
+use flotilla_protocol::{versions::Versions, HostSummary};
 use flotilla_resources::clone_records;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
@@ -519,6 +519,7 @@ async fn beat(
         agent_adapter_baseline: adapter_assessment.baseline,
         ready: !conditions.iter().any(HostCondition::blocks_readiness),
         daemon_generation: health.generation.clone(),
+        interface_versions: daemon.versions(),
         free_space,
         conditions,
     };
@@ -686,6 +687,7 @@ pub(super) struct HeartbeatReport {
     agent_adapter_baseline: BTreeSet<String>,
     ready: bool,
     daemon_generation: Option<String>,
+    interface_versions: Versions,
     free_space: FreeSpace,
     conditions: Vec<HostCondition>,
 }
@@ -701,6 +703,7 @@ impl HeartbeatReport {
             agent_adapter_baseline,
             ready,
             daemon_generation,
+            interface_versions,
             free_space,
             conditions,
         } = self;
@@ -711,6 +714,7 @@ impl HeartbeatReport {
             && *agent_adapter_baseline == other.agent_adapter_baseline
             && *ready == other.ready
             && *daemon_generation == other.daemon_generation
+            && *interface_versions == other.interface_versions
             // The figures change with every reading; only what the observation judges of them does.
             && free_space.below_floor() == other.free_space.below_floor()
             && conditions.len() == other.conditions.len()
@@ -733,7 +737,7 @@ impl HeartbeatReport {
             heartbeat_at,
             ready: self.ready,
             daemon_generation: self.daemon_generation.clone(),
-            interface_versions: Some(flotilla_protocol::versions::ranges()),
+            interface_versions: Some(self.interface_versions.to_string()),
             free_space: self.free_space,
             conditions: self.conditions.clone(),
         }

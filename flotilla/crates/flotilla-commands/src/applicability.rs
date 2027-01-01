@@ -83,7 +83,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::LinkIssuesToChangeRequest { .. }
         | CommandAction::ArchiveSession { .. }
         | CommandAction::ConvoyWorkForceComplete { .. }
-        | CommandAction::ConvoyPromiseVerdict { .. }
+        | CommandAction::ConvoySettlePromise { .. }
         | CommandAction::ConvoyLink { .. }
         | CommandAction::ConvoyUnlink { .. }
         | CommandAction::ConvoyRename { .. }
@@ -97,7 +97,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::CrewComplete { .. }
         | CommandAction::CrewFail { .. }
         | CommandAction::CrewStall { .. }
-        | CommandAction::CrewSupervise { .. }
+        | CommandAction::ConvoyResolveStall { .. }
         | CommandAction::ConvoyCreate { .. }
         | CommandAction::ConvoyStart { .. }
         | CommandAction::ConvoyPreview { .. }

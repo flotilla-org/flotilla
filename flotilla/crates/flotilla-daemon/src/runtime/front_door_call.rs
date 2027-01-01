@@ -16,7 +16,7 @@ use flotilla_core::owner_calls::{Called, HomeAnswer, NoAnswer, OwnerCalls};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall, UNREADABLE_COMMAND},
     result_set::{front_door_home, FLEET_HEADER},
-    versions::{Interface, VersionRange, HEADER, HOSTS_NAME_UNREADABLE},
+    versions::{Interface, VersionRange, Versions, HEADER, HOSTS_NAME_UNREADABLE},
 };
 use flotilla_schema::{reads::operation, Token};
 use futures::StreamExt;
@@ -59,16 +59,22 @@ impl OwnerCalls for FrontDoorCalls {
         let Some(daemon) = self.daemon.upgrade() else { return Called::Unreachable("the daemon is shutting down".into()) };
         let named = daemon.home_named(home).await;
         let theirs = daemon.home_hosts_versions(home).await;
-        if let Some(Err(refusal)) = theirs.map(|theirs| Interface::Hosts.agree(theirs, "this host", &named)) {
-            let refusal = refusal.to_string();
-            daemon.tell_incompatible(home, &refusal);
-            return Called::Incompatible(refusal);
-        }
+        let (versions, fleet) = (daemon.versions(), daemon.fleet_name());
+        let speaking = match theirs.map(|theirs| versions.agree(Interface::Hosts, theirs, "this host", &named)) {
+            Some(Ok(version)) => version,
+            // Every version this host may call reads what the oldest of them is sent.
+            None => versions.range(Interface::Hosts).oldest,
+            Some(Err(refusal)) => {
+                let refusal = refusal.to_string();
+                daemon.tell_incompatible(home, &refusal);
+                return Called::Incompatible(refusal);
+            }
+        };
         let door = match self.doors.door(home).await {
             Ok(door) => door,
             Err(reason) => return Called::Unreachable(reason),
         };
-        match run(&door, &call, daemon.fleet_name(), progress).await {
+        match run(&door, &call, speaking, &Caller { versions, fleet }, progress).await {
             Ok(Ran::Called(called)) => called,
             Ok(Ran::BadRequest { unreadable, message }) if unreadable || theirs.is_some_and(reads_badly) => {
                 debug!(%home, %message, "a home could not read a command");
@@ -86,10 +92,13 @@ impl OwnerCalls for FrontDoorCalls {
         let daemon = self.daemon.upgrade().ok_or_else(|| NoAnswer::Unreachable("the daemon is shutting down".into()))?;
         let named = daemon.home_named(home).await;
         if let Some(theirs) = daemon.home_hosts_versions(home).await {
-            Interface::Hosts.agree(theirs, "this host", &named).map_err(|refusal| NoAnswer::Incompatible(refusal.to_string()))?;
+            daemon
+                .versions()
+                .agree(Interface::Hosts, theirs, "this host", &named)
+                .map_err(|refusal| NoAnswer::Incompatible(refusal.to_string()))?;
         }
         let door = self.doors.door(home).await.map_err(NoAnswer::Unreachable)?;
-        let answer = get(&door, target, accept, daemon.fleet_name()).await;
+        let answer = get(&door, target, accept, &Caller { versions: daemon.versions(), fleet: daemon.fleet_name() }).await;
         answer.map_err(|(NoHead::NotOpened(reason) | NoHead::Unheard(reason))| {
             NoAnswer::Unreachable(format!("{}: {reason}", door_of(&named, home)))
         })
@@ -114,13 +123,18 @@ impl From<String> for NoHead {
     }
 }
 
-/// Sends `request` with `body` to the front door whose local endpoint is `door`, stating this
-/// host's `fleet`: the response, and the connection it comes over, which ends when dropped.
+/// What this host states of itself at a front door.
+struct Caller<'a> {
+    versions: Versions,
+    fleet: Option<&'a str>,
+}
+
+/// Sends `request` with `body` to the front door whose local endpoint is `door`, as `from`: the response, and the connection it comes over, which ends when dropped.
 async fn send(
     door: &Path,
     mut request: Builder,
     body: Vec<u8>,
-    fleet: Option<&str>,
+    from: &Caller<'_>,
 ) -> Result<(Response<Incoming>, AbortOnDropHandle<hyper::Result<()>>), NoHead> {
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
@@ -130,12 +144,12 @@ async fn send(
     for (name, value) in flotilla_tracing::inject() {
         request = request.header(name, value);
     }
-    if let Some(fleet) = fleet {
+    if let Some(fleet) = from.fleet {
         request = request.header(FLEET_HEADER, fleet);
     }
     let request = request
         .header(hyper::header::HOST, "flotilla.local")
-        .header(HEADER, Interface::Hosts.range().to_string())
+        .header(HEADER, from.versions.range(Interface::Hosts).to_string())
         .body(http_body_util::Full::new(Bytes::from(body)))
         .map_err(|error| error.to_string())?;
     // The home answers through another process (Tender): its answer is the runtime's own work.
@@ -144,10 +158,10 @@ async fn send(
     Ok((response, connection))
 }
 
-/// GETs `target` at the front door whose local endpoint is `door`, stating this host's `fleet`.
-async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Result<HomeAnswer, NoHead> {
+/// GETs `target` at the front door whose local endpoint is `door`, as `from`.
+async fn get(door: &Path, target: &str, accept: &str, from: &Caller<'_>) -> Result<HomeAnswer, NoHead> {
     let request = hyper::Request::get(target).header(hyper::header::ACCEPT, accept);
-    let (response, connection) = send(door, request, Vec::new(), fleet).await?;
+    let (response, connection) = send(door, request, Vec::new(), from).await?;
     let content_type = response.headers().get(hyper::header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
     Ok(HomeAnswer {
         status: response.status().as_u16(),
@@ -188,14 +202,21 @@ enum Ran {
     },
 }
 
-/// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
-/// following its progress until its outcome. `Err` is a call that was never answered.
-async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Ran, NoHead> {
+/// Makes `call` at the front door whose local endpoint is `door`, as `from`, in the version
+/// `speaking` of the hosts' interface, following its progress until its outcome. `Err` is a call
+/// that was never answered.
+async fn run(
+    door: &Path,
+    call: &CommandCall,
+    speaking: u32,
+    from: &Caller<'_>,
+    progress: &mut (dyn FnMut(CallEvent) + Send),
+) -> Result<Ran, NoHead> {
     let request = hyper::Request::post("/v1/commands")
         .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
         .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type());
     // Dropping the call closes the connection, which cancels the command.
-    let (response, _connection) = send(door, request, Encoding::Cbor.encode(call)?, fleet).await?;
+    let (response, _connection) = send(door, request, Interface::Hosts.speaking(speaking, || Encoding::Cbor.encode(call))?, from).await?;
     let status = response.status();
     let mut body = response.into_body();
     if !status.is_success() {
@@ -322,6 +343,8 @@ mod tests {
 
     use super::*;
 
+    const FROM: Caller<'_> = Caller { versions: Versions::BUILD, fleet: None };
+
     /// What a home answering `body`, a bad request, makes of a call.
     async fn answered(body: &str) -> Ran {
         let sockets = tempfile::Builder::new().prefix("fd-").tempdir_in("/tmp").expect("socket directory");
@@ -335,7 +358,7 @@ mod tests {
         });
         let action = CommandAction::ProjectRolesRead { project: "app".into() };
         let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
-        let Ok(ran) = run(&door, &call, None, &mut |_| {}).await else { panic!("no answer") };
+        let Ok(ran) = run(&door, &call, Interface::Hosts.range().current, &FROM, &mut |_| {}).await else { panic!("no answer") };
         home.await.expect("the home answered");
         ran
     }
@@ -362,7 +385,7 @@ mod tests {
         let door = directory.path().join("door.sock");
         let action = CommandAction::QueryBlob { digest: "any".into() };
         let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
-        assert!(matches!(run(&door, &call, None, &mut |_| {}).await, Err(NoHead::NotOpened(_))));
+        assert!(matches!(run(&door, &call, Interface::Hosts.range().current, &FROM, &mut |_| {}).await, Err(NoHead::NotOpened(_))));
 
         let listener = UnixListener::bind(&door).expect("a door");
         let home = async {
@@ -370,7 +393,7 @@ mod tests {
             assert!(stream.read(&mut [0; 1024]).await.expect("its request") > 0);
         };
         let mut progress = |_| {};
-        let (called, ()) = tokio::join!(run(&door, &call, None, &mut progress), home);
+        let (called, ()) = tokio::join!(run(&door, &call, Interface::Hosts.range().current, &FROM, &mut progress), home);
         assert!(matches!(called, Err(NoHead::Unheard(_))));
     }
 }

@@ -1,12 +1,16 @@
 //! The rows route's `where` (#4108): conditions in the `rigging-condition` language, checked
 //! against the served description. The SQLite source translates a condition to SQL; resource and
 //! derived sources evaluate it over each row, after pushing what the store indexes down.
-use super::{bad, Failure, KEY};
+use super::{
+    bad,
+    row::{Called, Shape},
+    Failure, KEY,
+};
 use flotilla_schema::{respell, where_operators, ColumnType, Filterable, Table, ADDRESS_DOMAIN};
 use flotilla_store::StoreQuery;
 use rigging_condition::{CheckError, Checked, Condition, Field, Literal, Operand, Path, Relop, Type, Value as Cell, Variable};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The columns a table's conditions may read. A resource kind's `metadata.labels`, inline CBOR
 /// in rows, is the one map: `"k" in metadata.labels` and `metadata.labels["k"]`.
@@ -72,7 +76,11 @@ pub(crate) struct Clause {
 /// Every `scope` and `where` parameter, checked, with each `bind.<variable>` bound. Parsing is
 /// lenient (any CEL spelling of a condition in the subset); the cursor binds the canonical text of
 /// their conjunction and the bound values.
-pub(crate) fn parse(params: &[(String, String)], table: &Table, fields: &Filterable) -> Result<Conditions, Failure> {
+///
+/// A condition reads a renamed column by either name, and a term on a removed column is left out.
+/// Each old name it gives is added to `old`.
+pub(super) fn parse(params: &[(String, String)], shape: &Shape, old: &mut BTreeSet<String>) -> Result<Conditions, Failure> {
+    let (table, fields) = (&shape.table, &shape.fields);
     let mut schema = fields.schema().clone();
     let (mut bindings, mut values) = (BTreeMap::new(), BTreeMap::new());
     for (name, value) in params.iter().filter_map(|(key, value)| Some((key.strip_prefix("bind.")?, value))) {
@@ -86,17 +94,15 @@ pub(crate) fn parse(params: &[(String, String)], table: &Table, fields: &Filtera
         schema.insert_variable(variable, ty()).map_err(|error| bad("invalid_request", format!("bind.{name}: {error}")))?;
         bindings.insert(name.to_owned(), value.clone());
     }
-    let terms = |parameter: &str| -> Result<Vec<Condition>, Failure> {
-        params
-            .iter()
-            .filter(|(name, _)| name == parameter)
-            .map(|(_, text)| {
-                let mut term =
-                    Condition::parse_lenient(text).map_err(|error| bad("invalid_filter", format!("{parameter} {text}: {error}")))?;
-                respell_conditions(&mut term, table, fields);
-                Ok(term)
-            })
-            .collect()
+    let mut terms = |parameter: &str| -> Result<Vec<Condition>, Failure> {
+        let mut terms = Vec::new();
+        for (_, text) in params.iter().filter(|(name, _)| name == parameter) {
+            let term = Condition::parse_lenient(text).map_err(|error| bad("invalid_filter", format!("{parameter} {text}: {error}")))?;
+            let Some(mut term) = renamed(term, shape, old) else { continue };
+            respell_conditions(&mut term, table, fields);
+            terms.push(term);
+        }
+        Ok(terms)
     };
     let (scope, clauses) = (terms("scope")?, terms("where")?);
     let check = |terms: Vec<Condition>| -> Result<Option<Checked<Condition>>, Failure> {
@@ -118,6 +124,53 @@ pub(crate) fn parse(params: &[(String, String)], table: &Table, fields: &Filtera
             .collect::<Result<_, Failure>>()?,
         bindings,
     })
+}
+
+/// `condition` with each column by the name it has now, and without the terms that name a removed
+/// one; none when nothing is left. Each old name is added to `old`.
+pub(super) fn renamed(condition: Condition, shape: &Shape, old: &mut BTreeSet<String>) -> Option<Condition> {
+    let mut condition = match condition {
+        Condition::And(terms) => {
+            let mut terms: Vec<_> = terms.into_iter().filter_map(|term| renamed(term, shape, old)).collect();
+            return if terms.len() > 1 { Some(Condition::And(terms)) } else { terms.pop() };
+        }
+        condition => condition,
+    };
+    name_now(&mut condition, shape, old).then_some(condition)
+}
+
+/// Names each column of `condition` as it is called now; false when it names a removed one.
+fn name_now(condition: &mut Condition, shape: &Shape, old: &mut BTreeSet<String>) -> bool {
+    let path = match condition {
+        // Every term is renamed, whether or not one before it is of a removed column.
+        Condition::And(terms) | Condition::Or(terms) => {
+            return terms.iter_mut().fold(true, |kept, term| name_now(term, shape, old) && kept);
+        }
+        Condition::Not(term) => return name_now(term, shape, old),
+        Condition::Has(path) => path,
+        Condition::Compare { field, .. }
+        | Condition::In { field, .. }
+        | Condition::Member { field, .. }
+        | Condition::Under { field, .. }
+        | Condition::Field(field) => &mut field.path,
+        _ => return true,
+    };
+    let name = path.segments().join(".");
+    match shape.called(&name) {
+        Called::Before(at) => {
+            // A column that cannot be filtered has no path, and is refused by its old name.
+            if let Some(now) = shape.fields.path(shape.name(shape.itself(at))) {
+                *path = now.clone();
+                old.insert(name);
+            }
+            true
+        }
+        Called::Removed => {
+            old.insert(name);
+            false
+        }
+        Called::Now(_) | Called::Unknown => true,
+    }
 }
 
 /// Puts the spelling rows hold in place of each literal compared with a column of conditions, a
@@ -181,9 +234,9 @@ fn only(condition: &Condition, fields: &Filterable) -> Option<String> {
 }
 
 /// The field a `values` parameter names, if the table can filter it.
-pub(crate) fn distinct_field(name: &str, table: &Table, fields: &Filterable) -> Result<String, Failure> {
+pub(crate) fn distinct_field(name: &str, table: &Table, fields: &Filterable) -> Result<(), Failure> {
     if fields.path(name).is_some() {
-        return Ok(name.to_owned());
+        return Ok(());
     }
     if table.key.iter().chain(&table.columns).any(|column| column.name == name) {
         Err(bad("unsupported_filter", format!("{name} cannot be filtered")))

@@ -35,7 +35,11 @@ impl Service for Harbour {
 
     async fn invoke(&self, verb: &str, invocation: &Invocation, _: &()) -> Result<Invoked, String> {
         self.invoked.lock().unwrap().push((verb.to_owned(), invocation.clone()));
-        Ok(Invoked { invocation: invocation.invocation.clone(), outcomes: vec![Outcome::done(invocation.subjects[0].clone(), None)] })
+        Ok(Invoked {
+            invocation: invocation.invocation.clone(),
+            outcomes: vec![Outcome::done(invocation.subjects[0].clone(), None)],
+            renamed: Vec::new(),
+        })
     }
 
     async fn read(&self, path: &str) -> Result<Vec<Value>, String> {

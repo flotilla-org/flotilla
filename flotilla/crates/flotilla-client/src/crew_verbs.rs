@@ -693,7 +693,8 @@ mod tests {
         let outcome = |status: &str, field: &str, text: Value| -> Outcome {
             serde_json::from_value(json!({"subject": "convoy:a", "status": status, field: text})).unwrap()
         };
-        let one = |outcome: Outcome| Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![outcome] });
+        let one =
+            |outcome: Outcome| Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![outcome], renamed: vec![] });
         let error = |message: &str| CommandValue::Error { message: message.into() };
         let done = outcome("done", "result", json!("r"));
         assert_eq!(read_outcome(&done), Ok(Some(&json!("r"))));
@@ -711,7 +712,7 @@ mod tests {
             assert_eq!(one(given), error(value));
         }
         assert_eq!(
-            Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![] }),
+            Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![], renamed: vec![] }),
             error("the daemon answered with no outcome")
         );
     }

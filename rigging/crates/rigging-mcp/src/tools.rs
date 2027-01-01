@@ -248,7 +248,8 @@ pub fn result(invoked: &Invoked) -> Value {
             }
         }
     };
-    let lines = invoked.outcomes.iter().map(line).collect::<Vec<_>>();
+    let renamed = invoked.renamed.iter().map(ToString::to_string);
+    let lines = invoked.outcomes.iter().map(line).chain(renamed).collect::<Vec<_>>();
     json!({
         "content": [{"type": "text", "text": lines.join("\n")}],
         "structuredContent": serde_json::to_value(invoked).unwrap_or_default(),

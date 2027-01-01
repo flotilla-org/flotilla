@@ -8,7 +8,16 @@ use crate::Message;
 /// (client↔daemon, peer↔peer). The receiver reads with `tokio::io::AsyncBufReadExt::read_line`
 /// or equivalent.
 pub async fn write_message_line(writer: &mut (impl AsyncWrite + Unpin), msg: &Message) -> Result<(), String> {
-    let json = serde_json::to_string(msg).map_err(|e| format!("failed to serialize message: {e}"))?;
+    write_line(writer, &message_line(msg)?).await
+}
+
+/// `msg` as the text of its line.
+pub fn message_line(msg: &Message) -> Result<String, String> {
+    serde_json::to_string(msg).map_err(|e| format!("failed to serialize message: {e}"))
+}
+
+/// Writes `json`, the text of one message, as a line.
+pub async fn write_line(writer: &mut (impl AsyncWrite + Unpin), json: &str) -> Result<(), String> {
     writer.write_all(json.as_bytes()).await.map_err(|e| format!("failed to write message: {e}"))?;
     writer.write_all(b"\n").await.map_err(|e| format!("failed to write newline: {e}"))?;
     writer.flush().await.map_err(|e| format!("failed to flush: {e}"))?;

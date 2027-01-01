@@ -2439,7 +2439,7 @@ dependencies = [
  "axum",
  "clap",
  "conversation-events",
- "crossterm 0.29.0",
+ "crossterm",
  "fearnought-client",
  "fearnought-tui",
  "futures-util",
@@ -2487,7 +2487,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "conversation-events",
- "crossterm 0.29.0",
+ "crossterm",
  "fearnought-client",
  "ratatui",
  "rich-text",
@@ -3754,6 +3754,7 @@ dependencies = [
  "rigging-http-serve",
  "rigging-http-wire",
  "rigging-mcp",
+ "rigging-old-names",
  "rigging-process",
  "rigging-relay-protocol",
  "rigging-replay-testkit",
@@ -4209,7 +4210,7 @@ dependencies = [
  "rigging-http-serve",
  "rigging-stream",
  "rigging-tls",
- "rustix 1.1.6",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -4920,6 +4921,7 @@ dependencies = [
  "indexmap",
  "percent-encoding",
  "rigging-alloc",
+ "rigging-old-names",
  "rigging-verbs",
  "serde",
  "serde_json",
@@ -5238,6 +5240,7 @@ dependencies = [
  "rigging-address",
  "rigging-alloc",
  "rigging-condition",
+ "rigging-old-names",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -9754,6 +9757,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-old-names"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "rigging-paths"
 version = "0.1.0"
 dependencies = [
@@ -9949,6 +9959,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "rigging-address",
+ "rigging-old-names",
  "rigging-verbs",
  "rigging-verbs-derive",
  "schemars",

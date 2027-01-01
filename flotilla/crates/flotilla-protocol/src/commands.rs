@@ -14,6 +14,7 @@ use crate::{
         HostListResponse, HostProvidersResponse, HostStatusResponse, PersonInboxResponse, ProjectListResponse, RepoProvidersResponse,
     },
     verbs::command,
+    versions::SETTLE_AND_RESOLVE,
     IssueRef, PlacementDecision, RepoIdentity,
 };
 
@@ -1287,7 +1288,8 @@ pub enum CommandAction {
     /// An operator keeps (or retracts) one promise by its label, with a
     /// reason: the engine's verdict edge (#3587 layer 6). Refused when the
     /// engine does not hold the convoy.
-    ConvoyPromiseVerdict {
+    #[shape(was("convoy_promise_verdict", SETTLE_AND_RESOLVE))]
+    ConvoySettlePromise {
         convoy: String,
         promise: String,
         keep: bool,
@@ -1410,7 +1412,8 @@ pub enum CommandAction {
         proposed_disposition: Option<StallProposedDisposition>,
         message: String,
     },
-    CrewSupervise {
+    #[shape(was("crew_supervise", SETTLE_AND_RESOLVE))]
+    ConvoyResolveStall {
         namespace: Option<String>,
         convoy: String,
         vessel: String,
@@ -1725,7 +1728,7 @@ impl CommandAction {
             Self::ArchiveSession { .. } => "command archive_session",
             Self::GenerateBranchName { .. } => "command generate_branch_name",
             Self::ConvoyWorkForceComplete { .. } => "command convoy_work_force_complete",
-            Self::ConvoyPromiseVerdict { .. } => "command convoy_promise_verdict",
+            Self::ConvoySettlePromise { .. } => "command convoy_settle_promise",
             Self::ConvoyLink { .. } => "command convoy_link",
             Self::ConvoyUnlink { .. } => "command convoy_unlink",
             Self::ConvoyRename { .. } => "command convoy_rename",
@@ -1740,7 +1743,7 @@ impl CommandAction {
             Self::CrewComplete { .. } => "command crew_complete",
             Self::CrewFail { .. } => "command crew_fail",
             Self::CrewStall { .. } => "command crew_stall",
-            Self::CrewSupervise { .. } => "command crew_supervise",
+            Self::ConvoyResolveStall { .. } => "command convoy_resolve_stall",
             Self::ConvoyCreate { .. } => "command convoy_create",
             Self::ConvoyStart { .. } => "command convoy_start",
             Self::ConvoyPreview { .. } => "command convoy_preview",
@@ -1877,8 +1880,8 @@ impl Command {
             CommandAction::ArchiveSession { .. } => "Archiving session...",
             CommandAction::GenerateBranchName { .. } => "Generating branch name...",
             CommandAction::ConvoyWorkForceComplete { .. } => "Force-completing work...",
-            CommandAction::ConvoyPromiseVerdict { keep: true, .. } => "Settling promise as kept...",
-            CommandAction::ConvoyPromiseVerdict { keep: false, .. } => "Settling promise as retracted...",
+            CommandAction::ConvoySettlePromise { keep: true, .. } => "Settling promise as kept...",
+            CommandAction::ConvoySettlePromise { keep: false, .. } => "Settling promise as retracted...",
             CommandAction::ConvoyLink { .. } => "Linking convoy subject...",
             CommandAction::ConvoyUnlink { .. } => "Unlinking convoy subject...",
             CommandAction::ConvoyRename { .. } => "Renaming convoy...",
@@ -1894,7 +1897,7 @@ impl Command {
             CommandAction::CrewComplete { .. } => "Forcing crew completion...",
             CommandAction::CrewFail { .. } => "Failing crew work...",
             CommandAction::CrewStall { .. } => "Stalling crew work...",
-            CommandAction::CrewSupervise { .. } => "Supervising crew work...",
+            CommandAction::ConvoyResolveStall { .. } => "Resolving stall...",
             CommandAction::ConvoyCreate { .. } => "Creating convoy...",
             CommandAction::ConvoyStart { .. } => "Starting convoy...",
             CommandAction::ConvoyPreview { .. } => "Previewing convoy start...",
@@ -2427,7 +2430,7 @@ mod tests {
                 })
                 .build(),
             Command::builder()
-                .action(CommandAction::ConvoyPromiseVerdict {
+                .action(CommandAction::ConvoySettlePromise {
                     convoy: "convoy-a".into(),
                     promise: "template/pr".into(),
                     keep: true,

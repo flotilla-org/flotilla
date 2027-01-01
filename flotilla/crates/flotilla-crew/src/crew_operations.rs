@@ -250,7 +250,7 @@ impl CrewOperations {
             .build();
         let value = self.crew.supervise(request, &self.catalog).await?;
         if !matches!(value, CommandValue::CrewEscalationRefused { .. }) {
-            self.crew.record_lifecycle_mutation(&namespace, &record, &format!("crew_supervise_{:?}", ruling.operation), caller);
+            self.crew.record_lifecycle_mutation(&namespace, &record, &format!("convoy_resolve_stall_{:?}", ruling.operation), caller);
         }
         Ok(value)
     }
@@ -354,7 +354,7 @@ impl CrewOperations {
             A::CrewStall { context, reason, proposed_disposition, message } => {
                 self.crew.stall(context, *reason, *proposed_disposition, message.clone()).await?;
             }
-            A::CrewSupervise { namespace, convoy, vessel, role, operation, message, actor_crew_id } => {
+            A::ConvoyResolveStall { namespace, convoy, vessel, role, operation, message, actor_crew_id } => {
                 let ruling = Ruling {
                     namespace: namespace.clone(),
                     convoy: convoy.clone(),
@@ -399,7 +399,7 @@ impl CrewOperations {
             A::ConvoyWorkForceComplete { convoy, work, message } => {
                 self.force_work(convoy, work, message.as_deref()).await?;
             }
-            A::ConvoyPromiseVerdict { convoy, promise, keep, reason } => {
+            A::ConvoySettlePromise { convoy, promise, keep, reason } => {
                 self.settle_promise(convoy, promise, *keep, reason, caller).await?;
             }
             _ => return Err("not a crew action".into()),

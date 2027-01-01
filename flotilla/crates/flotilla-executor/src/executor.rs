@@ -172,7 +172,7 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::OpenIssue { .. }
         | CommandAction::LinkIssuesToChangeRequest { .. }
         | CommandAction::ConvoyWorkForceComplete { .. }
-        | CommandAction::ConvoyPromiseVerdict { .. }
+        | CommandAction::ConvoySettlePromise { .. }
         | CommandAction::ConvoyLink { .. }
         | CommandAction::ConvoyUnlink { .. }
         | CommandAction::ConvoyRename { .. }
@@ -185,7 +185,7 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::CrewComplete { .. }
         | CommandAction::CrewFail { .. }
         | CommandAction::CrewStall { .. }
-        | CommandAction::CrewSupervise { .. }
+        | CommandAction::ConvoyResolveStall { .. }
         | CommandAction::CrewHandoff { .. }
         | CommandAction::CrewStart { .. }
         | CommandAction::ConvoyCreate { .. }

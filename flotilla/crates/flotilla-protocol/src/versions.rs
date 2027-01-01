@@ -5,6 +5,7 @@
 
 use std::{fmt, str::FromStr};
 
+use rigging_old_names::{speaking, Since};
 use serde::Serialize;
 
 /// The versions one side speaks of an interface, `oldest` to `current` inclusive.
@@ -90,6 +91,14 @@ pub const HOSTS_NAME_WHO_ASKED: u32 = 27;
 /// [`FleetHosts`](crate::QueryId::FleetHosts). An older one cannot read a request that names it.
 pub const CLIENT_READS_FLEET_HOSTS: u32 = 24;
 
+/// The versions from which the commands and verbs that settle a promise and resolve a stall have
+/// those names.
+pub const SETTLE_AND_RESOLVE: Since = &[("client", 25), ("hosts", 28), ("vessel", 24)];
+
+/// The versions from which the `convoys` table has no columns about the record that held a standing
+/// role before its convoy did.
+pub const CONVOY_ENSURE_GONE: Since = &[("client", 25), ("vessel", 24)];
+
 /// An interface between builds. Each declares its range here, and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
@@ -109,11 +118,11 @@ impl Interface {
     /// The versions this build speaks of the interface.
     pub const fn range(self) -> VersionRange {
         match self {
-            Interface::ClientSocket => VersionRange::new(23, CLIENT_READS_FLEET_HOSTS),
+            Interface::ClientSocket => VersionRange::new(23, 25),
             // The first versions whose builds read an artifact's address ending `about:<subject>`,
             // which this build writes.
-            Interface::Hosts => VersionRange::new(25, HOSTS_NAME_WHO_ASKED),
-            Interface::Vessel => VersionRange::new(23, 23),
+            Interface::Hosts => VersionRange::new(25, 28),
+            Interface::Vessel => VersionRange::new(23, 24),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),
         }
     }
@@ -131,32 +140,78 @@ impl Interface {
     /// The newest version this build and a side speaking `theirs` both speak. `us` and `them`
     /// name the two sides in the refusal.
     pub fn agree(self, theirs: VersionRange, us: &str, them: &str) -> Result<u32, Disagreement> {
-        let ours = self.range();
-        let newest = ours.current.min(theirs.current);
-        if newest >= ours.oldest.max(theirs.oldest) {
-            return Ok(newest);
-        }
-        Err(Disagreement { interface: self, ours, theirs, us: us.to_owned(), them: them.to_owned() })
+        Versions::BUILD.agree(self, theirs, us, them)
+    }
+
+    /// Runs `write`, in which what was renamed is written under the name a side speaking `version`
+    /// of this interface knows.
+    pub fn speaking<R>(self, version: u32, write: impl FnOnce() -> R) -> R {
+        speaking(self.name(), version, write)
+    }
+
+    /// The range of this interface among `ranges` as [`ranges`] writes them, if it is stated there.
+    pub fn stated_in(self, ranges: &str) -> Option<VersionRange> {
+        ranges.split(',').filter_map(|range| range.trim().split_once('=')).find(|(name, _)| *name == self.name())?.1.parse().ok()
     }
 }
 
 /// The HTTP header a request states its range of the interface it calls in, as `oldest-current`.
 pub const HEADER: &str = "flotilla-versions";
 
-impl Interface {
-    /// The newest version this build and a request stating `stated` in [`HEADER`] both speak.
+/// The versions one side speaks of every interface: a build's own, or those of a side that stands
+/// in for another build's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Versions([VersionRange; Interface::ALL.len()]);
+
+impl Versions {
+    /// What this build speaks.
+    pub const BUILD: Self = {
+        let mut ranges = [VersionRange::new(0, 0); Interface::ALL.len()];
+        let mut at = 0;
+        while at < ranges.len() {
+            ranges[Interface::ALL[at] as usize] = Interface::ALL[at].range();
+            at += 1;
+        }
+        Self(ranges)
+    };
+
+    /// These, with `range` for `interface`.
+    pub const fn with(mut self, interface: Interface, range: VersionRange) -> Self {
+        self.0[interface as usize] = range;
+        self
+    }
+
+    pub const fn range(&self, interface: Interface) -> VersionRange {
+        self.0[interface as usize]
+    }
+
+    /// The newest version of `interface` that this side and one speaking `theirs` both speak. `us`
+    /// and `them` name the two sides in the refusal.
+    pub fn agree(&self, interface: Interface, theirs: VersionRange, us: &str, them: &str) -> Result<u32, Disagreement> {
+        let ours = self.range(interface);
+        let newest = ours.current.min(theirs.current);
+        if newest >= ours.oldest.max(theirs.oldest) {
+            return Ok(newest);
+        }
+        Err(Disagreement { interface, ours, theirs, us: us.to_owned(), them: them.to_owned() })
+    }
+
+    /// The newest version this side and a request stating `stated` in [`HEADER`] both speak.
     /// A request stating no range is refused: nothing says which versions it speaks.
-    pub fn agree_header(self, stated: Option<&str>, us: &str, them: &str) -> Result<u32, String> {
-        let stated = stated.ok_or_else(|| format!("{them} states no {} interface version range ({HEADER})", self.name()))?;
+    pub fn agree_header(&self, interface: Interface, stated: Option<&str>, us: &str, them: &str) -> Result<u32, String> {
+        let stated = stated.ok_or_else(|| format!("{them} states no {} interface version range ({HEADER})", interface.name()))?;
         let theirs = stated.parse::<VersionRange>().map_err(|error| format!("{them}'s {HEADER}: {error}"))?;
-        self.agree(theirs, us, them).map_err(|refusal| refusal.to_string())
+        self.agree(interface, theirs, us, them).map_err(|refusal| refusal.to_string())
     }
 }
 
-impl Interface {
-    /// The range of this interface among `ranges` as [`ranges`] writes them, if it is stated there.
-    pub fn stated_in(self, ranges: &str) -> Option<VersionRange> {
-        ranges.split(',').filter_map(|range| range.trim().split_once('=')).find(|(name, _)| *name == self.name())?.1.parse().ok()
+/// Every interface's range, as `--version` reports them: `client=22-22, hosts=22-22, ...`.
+impl fmt::Display for Versions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, interface) in Interface::ALL.into_iter().enumerate() {
+            write!(f, "{}{}={}", if at == 0 { "" } else { ", " }, interface.name(), self.range(interface))?;
+        }
+        Ok(())
     }
 }
 
@@ -165,9 +220,9 @@ pub fn all() -> std::collections::BTreeMap<&'static str, VersionRange> {
     Interface::ALL.iter().map(|interface| (interface.name(), interface.range())).collect()
 }
 
-/// Every interface's range, as `--version` reports them: `client=22-22, hosts=22-22, ...`.
+/// Every interface's range this build speaks, as [`Versions`] writes them.
 pub fn ranges() -> String {
-    Interface::ALL.iter().map(|interface| format!("{}={}", interface.name(), interface.range())).collect::<Vec<_>>().join(", ")
+    Versions::BUILD.to_string()
 }
 
 /// Two sides of an interface speak no version in common.

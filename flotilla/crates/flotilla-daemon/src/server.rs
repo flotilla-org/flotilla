@@ -1171,7 +1171,7 @@ async fn handle_client_session_with_identity(
                 // stateful client loop (session_id used for cursor ownership).
                 // The reply carries this daemon's range even when no version is
                 // shared, so the client can name both ranges.
-                let range = Interface::ClientSocket.range();
+                let range = daemon.versions().range(Interface::ClientSocket);
                 if session
                     .write(Message::Hello {
                         protocol_version: range.current,
@@ -1189,8 +1189,12 @@ async fn handle_client_session_with_identity(
                     return;
                 }
                 let client = format!("client {node_id} (build {})", flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown"));
-                match Interface::ClientSocket.agree(VersionRange::from_hello(protocol_version, oldest_version), "this daemon", &client) {
-                    Ok(version) => debug!(version, %node_id, "agreed client socket version"),
+                let theirs = VersionRange::from_hello(protocol_version, oldest_version);
+                match daemon.versions().agree(Interface::ClientSocket, theirs, "this daemon", &client) {
+                    Ok(version) => {
+                        debug!(version, %node_id, "agreed client socket version");
+                        session.agreed(Interface::ClientSocket, version);
+                    }
                     Err(refusal) => {
                         warn!(%refusal, "refusing client");
                         return;

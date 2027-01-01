@@ -54,7 +54,7 @@ use axum::{
     Extension, Json, Router,
 };
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::versions::Interface;
+use flotilla_protocol::versions::{Interface, Versions};
 use futures::StreamExt;
 use tracing::Instrument;
 
@@ -551,7 +551,7 @@ async fn resource_api(
             return auth::refusal(StatusCode::FORBIDDEN, "replication reads are made by another host's flotillad");
         }
         let stated = request.headers().get(flotilla_protocol::versions::HEADER).and_then(|value| value.to_str().ok());
-        match Interface::Hosts.agree_header(stated, "this host", "the replicating host") {
+        match Versions::BUILD.agree_header(Interface::Hosts, stated, "this host", "the replicating host") {
             Ok(version) => tracing::debug!(version, "agreed hosts version for replication"),
             Err(refusal) => return auth::refusal(StatusCode::CONFLICT, &refusal),
         }

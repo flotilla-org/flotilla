@@ -44,7 +44,7 @@ fn a_verb_lists_as_the_example_tool() {
 // says for each subject why: the failing condition, the refusal or the failure.
 #[test]
 fn outcomes_read_back_as_the_result() {
-    let invoked = |outcomes: Vec<Outcome>| Invoked { invocation: "i".into(), outcomes };
+    let invoked = |outcomes: Vec<Outcome>| Invoked { invocation: "i".into(), outcomes, renamed: Vec::new() };
     let done = result(&invoked(vec![Outcome::done("convoy:a".into(), Some(json!("delivered")))]));
     assert_eq!((done["isError"].clone(), done["content"][0]["text"].clone()), (json!(false), json!("delivered")));
     let mixed = result(&invoked(vec![

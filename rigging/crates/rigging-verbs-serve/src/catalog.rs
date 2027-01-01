@@ -121,6 +121,8 @@ fn generated_label(name: &str) -> String {
 /// Every verb a service serves, by name.
 pub struct Catalog<S: Service> {
     entries: BTreeMap<&'static str, Entry<S>>,
+    /// The name each old name of a verb stands for.
+    former: BTreeMap<&'static str, &'static str>,
 }
 
 impl<S: Service> Catalog<S> {
@@ -203,11 +205,17 @@ impl<S: Service> Catalog<S> {
             let broken = (!problems.is_empty()).then(|| problems.join("; "));
             entries.insert(declaration.name, Entry { declaration, presentation, when, defaults, handler, broken });
         }
-        (Self { entries }, unmatched.into_iter().map(|entry| entry.verb).collect())
+        let former = |entry: &Entry<S>| {
+            let now = entry.declaration.name;
+            entry.declaration.was.iter().map(move |was| (was.name, now))
+        };
+        let former = entries.values().flat_map(former).collect();
+        (Self { entries, former }, unmatched.into_iter().map(|entry| entry.verb).collect())
     }
 
+    /// The verb `name`, or that was once called so.
     pub fn get(&self, name: &str) -> Option<&Entry<S>> {
-        self.entries.get(name)
+        self.entries.get(name).or_else(|| self.entries.get(self.former.get(name)?))
     }
 
     /// The verb `name`, for a call of it: refused when there is none, or it is broken.

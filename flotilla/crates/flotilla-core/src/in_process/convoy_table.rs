@@ -8,7 +8,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_address::Address;
-use flotilla_protocol::table::Row;
+use flotilla_protocol::{table::Row, versions::CONVOY_ENSURE_GONE};
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead, ConvoyReads},
     convoy_records::UnreadableLaunch,
@@ -16,7 +16,7 @@ use flotilla_resources::{
     standing::next_start,
     CrewSource, CrewWorkPhase, Project, Resource, WorkPhase,
 };
-use flotilla_schema::{ColumnType, Described, TableSet};
+use flotilla_schema::{shape::Was, ColumnType, Described, TableSet};
 use flotilla_store::{ConvoyIdentity, ConvoyName, CONVOYS};
 use serde_json::json;
 use tokio::sync::watch;
@@ -88,6 +88,8 @@ impl MemoryTable for ConvoyTable {
             Described::Role { column: TITLE, role: "caption" },
             Described::Role { column: ROLE, role: "caption" },
             Described::Role { column: MESSAGE, role: "badge" },
+            Described::Removed(Was { name: "ensured_from", since: CONVOY_ENSURE_GONE }),
+            Described::Removed(Was { name: "ensure_admission", since: CONVOY_ENSURE_GONE }),
             Described::Parent { column: PROJECT, table: Project::API_PATHS.plural, key: NAME },
         ]);
         set

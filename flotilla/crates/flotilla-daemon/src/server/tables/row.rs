@@ -2,7 +2,7 @@
 //! does with a row before anything is written — filter it, count it, order it.
 use super::{compare_numbers, filter, Weigh};
 use flotilla_protocol::table::Row;
-use flotilla_schema::{ColumnType, Filterable, Table, Timestamp};
+use flotilla_schema::{ColumnDef, ColumnType, Described, Filterable, Table, Timestamp};
 use rigging_alloc::held::HeapBytes;
 use rigging_condition::{Checked, Condition, Lookup, Path, Timestamp as Instant, Type, Value as Operand};
 use serde_json::{Number, Value};
@@ -158,8 +158,22 @@ pub(crate) struct Shape {
     pub(crate) table: Table,
     pub(crate) fields: Filterable,
     places: HashMap<String, usize>,
+    /// Columns under the names they had before, each with the place of the column it is now. Their
+    /// own places follow the table's.
+    former: Vec<(ColumnDef, usize)>,
     /// How the engine's store holds each column, for a table of its records.
     pub(super) plan: Option<super::decided::Plan>,
+}
+
+/// What a name a read gives is, in a table.
+pub(super) enum Called {
+    /// The column at this place.
+    Now(usize),
+    /// The column at this place, which is there under the name it had before.
+    Before(usize),
+    /// A column the table had.
+    Removed,
+    Unknown,
 }
 
 static SHAPES: Mutex<Vec<Weak<Shape>>> = Mutex::new(Vec::new());
@@ -178,7 +192,15 @@ impl Shape {
         for (at, column) in table.key.iter().chain(&table.columns).enumerate() {
             places.entry(column.name.clone()).or_insert(at);
         }
-        let shape = Arc::new(Self { fields: filter::fields(&table), places, table, plan });
+        let mut former = Vec::new();
+        for mark in &table.described {
+            let Described::Renamed { column, was } = mark else { continue };
+            let Some(at) = places.get(*column).copied() else { continue };
+            let mut old = table.key.iter().chain(&table.columns).nth(at).expect("a column's place").clone();
+            old.name = was.name.to_owned();
+            former.push((old, at));
+        }
+        let shape = Arc::new(Self { former, fields: filter::fields(&table), places, table, plan });
         shapes.push(Arc::downgrade(&shape));
         shape
     }
@@ -192,12 +214,35 @@ impl Shape {
         self.places.get(column).copied()
     }
 
-    pub(super) fn column(&self, at: usize) -> &flotilla_schema::ColumnDef {
+    /// The column a read may call `name`: one of the table's, or one under the name it had before.
+    pub(super) fn called(&self, name: &str) -> Called {
+        if let Some(at) = self.place(name) {
+            return Called::Now(at);
+        }
+        if let Some(at) = self.former.iter().position(|(column, _)| column.name == name) {
+            return Called::Before(self.len() + at);
+        }
+        let removed = self.table.described.iter().any(|mark| matches!(mark, Described::Removed(was) if was.name == name));
+        if removed {
+            Called::Removed
+        } else {
+            Called::Unknown
+        }
+    }
+
+    /// The table's own column that the one at `at` is.
+    pub(super) fn itself(&self, at: usize) -> usize {
+        at.checked_sub(self.len()).map_or(at, |former| self.former[former].1)
+    }
+
+    pub(super) fn column(&self, at: usize) -> &ColumnDef {
         let keys = self.table.key.len();
         if at < keys {
             &self.table.key[at]
-        } else {
+        } else if at < self.len() {
             &self.table.columns[at - keys]
+        } else {
+            &self.former[at - self.len()].0
         }
     }
 

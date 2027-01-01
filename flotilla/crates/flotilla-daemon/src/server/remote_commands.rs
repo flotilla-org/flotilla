@@ -43,7 +43,7 @@ fn command_subject(action: &CommandAction) -> String {
         | CommandAction::ConvoyResume { namespace, name, .. } => {
             format!("convoy:{}/{}", namespace.as_deref().unwrap_or("default"), name)
         }
-        CommandAction::CrewSupervise { namespace, convoy, .. } => {
+        CommandAction::ConvoyResolveStall { namespace, convoy, .. } => {
             format!("convoy:{}/{}", namespace.as_deref().unwrap_or("default"), convoy)
         }
         CommandAction::CrewComplete { context, .. }

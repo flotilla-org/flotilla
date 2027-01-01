@@ -6,13 +6,14 @@ use super::{
         summarised,
     },
     testing::{carrier, decoded, synced},
-    watch_tests::{at, item, newest, owner, read, runtime, Homes, WatchedItem, Watching, Write, HERE, THERE},
+    watch_tests::{at, item, newest, owner, read, runtime, Homes, WatchedItem, Watching, Write, HERE, ITEM_AFTER, ITEM_BEFORE, THERE},
     Message, Query, Resume, TableSource,
 };
 use flotilla_engine_store::stream::Service;
 use flotilla_provisioning_testkit::replicate_home;
 use flotilla_schema::{Kind, NewChange, Timestamp};
 use hegel::generators as gs;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 /// Every message of a watch of `source` that comes back with `resume`, through its `synced`.
@@ -287,6 +288,65 @@ fn a_log_is_carried_on_from() {
         assert_eq!((watching.resyncs.len(), watching.told.len(), watching.rows.len()), (0, 1100, 1101));
         watching.settle(&read(&source, &newest(10_000)).await).await;
     });
+}
+
+// Behaviour (#6004): a client whose watch names a renamed column keeps its table when the daemon comes
+// back as the build that renamed it: the column is under the name it asked for, by which it filters
+// and counts too, and the table says what the column is called now.
+#[test]
+fn a_watch_naming_a_renamed_column_keeps_its_table_across_a_restart() {
+    runtime().block_on(async {
+        let mut homes = Homes::described(ITEM_BEFORE);
+        homes.write(false, &[item("i0", "o0", "a"), item("i1", "o0", "b")]);
+        let wanted = [("columns", "team"), ("where", r#"team != "b""#), ("values", "team")];
+        let wanted = wanted.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let mut watching = Watching::open(&homes.table("watched_item"), &wanted).await;
+        let before = watching.rows.clone();
+        assert_eq!(before.values().map(|row| row["team"].clone()).collect::<Vec<_>>(), ["a"]);
+        watching.stop();
+        homes.update(ITEM_AFTER);
+        let source = homes.table("watched_item");
+        watching.back(&source).await;
+        assert_eq!(watching.rows, before);
+        let fresh = read(&source, &wanted).await;
+        assert_eq!(told(&fresh), json!([{"name": "team", "now": "group"}]));
+        homes.write(false, &[item("i1", "o0", "c")]);
+        watching.settle(&read(&source, &wanted).await).await;
+        assert_eq!(watching.rows.values().map(|row| row["team"].clone()).collect::<Vec<_>>(), ["a", "c"]);
+
+        let listed = source.describe().await.expect("described").schema.to_string();
+        assert!(!listed.contains("team"), "no description lists the old name: {listed}");
+    });
+}
+
+// Behaviour (#6004): a client whose watch names a removed column keeps the rest of its table, and is
+// told which column is gone; a condition on it is left out.
+#[test]
+fn a_watch_naming_a_removed_column_keeps_the_rest_of_its_table_across_a_restart() {
+    runtime().block_on(async {
+        let mut homes = Homes::described(ITEM_BEFORE);
+        homes.write(false, &[item("i0", "o0", "a"), item("i1", "o0", "b")]);
+        let wanted = [("columns", "group,colour"), ("where", r#"colour == "red" && group != "b""#), ("values", "colour,group")];
+        let wanted = wanted.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let mut watching = Watching::open(&homes.table("watched_item"), &wanted).await;
+        assert_eq!(watching.rows.values().map(|row| row["colour"].clone()).collect::<Vec<_>>(), ["red"]);
+        watching.stop();
+        homes.update(ITEM_AFTER);
+        let source = homes.table("watched_item");
+        watching.back(&source).await;
+        let rows: Vec<_> = watching.rows.values().map(|row| (row["group"].clone(), row.contains_key("colour"))).collect();
+        assert_eq!(rows, [(json!("a"), false)]);
+        assert_eq!(told(&read(&source, &wanted).await), json!([{"name": "colour"}]));
+        homes.write(false, &[item("i1", "o0", "c")]);
+        watching.settle(&read(&source, &wanted).await).await;
+        assert_eq!(watching.rows.len(), 2);
+    });
+}
+
+/// The old names a read's answer says it was asked for.
+fn told(answer: &[Message]) -> Value {
+    let Some(Message::Table { schema, .. }) = answer.first() else { panic!("a table first: {answer:?}") };
+    schema["oldNames"].clone()
 }
 
 // A resource kind's table is carried on from as well, by a daemon started again over the store.

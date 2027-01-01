@@ -432,6 +432,8 @@ fn report(invoked: &Invoked, format: OutputFormat) -> color_eyre::Result<()> {
             Err(not_done) => unfinished.push(format!("{}: {not_done}", outcome.subject)),
         }
     }
+    // Beside the results, which a script may read.
+    invoked.renamed.iter().for_each(|renamed| eprintln!("note: {renamed}"));
     match unfinished.as_slice() {
         [] => Ok(()),
         _ => Err(color_eyre::eyre::eyre!(unfinished.join("\n"))),
@@ -689,7 +691,8 @@ mod tests {
             (CommandValue::ConvoyBriefQueued { displaced: None, waiting: None }, "brief queued for turn end"),
         ] {
             let outcome = Outcome::done("convoy:fix".into(), Some(serde_json::to_value(&value).unwrap()));
-            let answered = Ask::resume("fix", "go", None, None).value(Invoked { invocation: "i".into(), outcomes: vec![outcome] });
+            let answered =
+                Ask::resume("fix", "go", None, None).value(Invoked { invocation: "i".into(), outcomes: vec![outcome], renamed: vec![] });
             assert_eq!(crate::cli::format_command_result(&answered), printed);
         }
     }
