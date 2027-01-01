@@ -22,13 +22,15 @@ use libc::{fcntl, ioctl, openpty, setsid, tcgetattr, termios, winsize, FD_CLOEXE
 struct InTerminal {
     keyboard: File,
     /// Held so the terminal outlives the program.
-    terminal: File,
+    _terminal: File,
     before: termios,
     child: Child,
     output: Receiver<Vec<u8>>,
     written: String,
 }
 
+/// A terminal's modes, asked at the keyboard's end: macOS takes the other from
+/// all who hold it once the program exits.
 fn modes(terminal: &File) -> termios {
     // SAFETY: termios is plain data, and the descriptor is this file's.
     unsafe {
@@ -56,7 +58,7 @@ impl InTerminal {
             assert!([master, slave].iter().all(|&end| fcntl(end, F_SETFD, FD_CLOEXEC) == 0));
             (File::from_raw_fd(master), File::from_raw_fd(slave))
         };
-        let before = modes(&terminal);
+        let before = modes(&master);
         let stream = || Stdio::from(terminal.try_clone().unwrap());
         command.stdin(stream()).stdout(stream()).stderr(stream()).env("TERM", "xterm-256color");
         // SAFETY: both calls are async-signal-safe, and make the child's
@@ -80,7 +82,7 @@ impl InTerminal {
                 }
             }
         });
-        InTerminal { keyboard: master, terminal, before, child, output, written: String::new() }
+        InTerminal { keyboard: master, _terminal: terminal, before, child, output, written: String::new() }
     }
 
     fn until(&mut self, text: &str) {
@@ -107,7 +109,7 @@ impl InTerminal {
         }
         assert!(self.written.rfind("\x1b[<1u") > self.written.rfind("\x1b[>1u"), "the keyboard's mode is left on");
         assert!(self.written.rfind("\x1b]7501;state=clear") > self.written.rfind("\x1b]7501;state=idle"), "its state is left on");
-        let (now, before) = (modes(&self.terminal), self.before);
+        let (now, before) = (modes(&self.keyboard), self.before);
         assert_eq!((now.c_lflag, now.c_iflag, now.c_oflag), (before.c_lflag, before.c_iflag, before.c_oflag));
         format!("{status} {}", self.written)
     }
