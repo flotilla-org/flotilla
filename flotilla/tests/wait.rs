@@ -19,7 +19,10 @@ use flotilla_dummy_fleet::{
 use flotilla_protocol::{table::Row, SessionOpen};
 use flotilla_resources::{ConvoyPhase, TASK_WORKFLOW};
 use serde_json::{json, Value};
-use tokio::time::Instant;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::Instant,
+};
 
 /// The conversation the agent's harness names.
 const CLAUDE: (&str, &str) = ("CLAUDE_CODE_SESSION_ID", "claude-1");
@@ -197,14 +200,64 @@ async fn a_wait_goes_on_over_a_restart_of_the_daemon() {
         desk.send("After.").await;
         desk
     };
-    let (waited, desk) = tokio::join!(wait(&daemon, &agent, &read, None), restart);
-    assert_eq!(news(waited)["text"], json!("After."));
+    // Judged as it ends, so a wait that ends early fails at once.
+    let waiting = async { assert_eq!(news(wait(&daemon, &agent, &read, None).await)["text"], json!("After.")) };
+    let ((), desk) = tokio::join!(waiting, restart);
 
     let Desk { daemon: serving, home: _home } = desk;
     let stopped = serving.stop().await;
     let away = wait(&daemon, &agent, &[], Some(Duration::from_secs(30))).await;
     assert!(away.as_ref().is_err_and(|why| why.contains("went away")), "{away:?}");
     drop(stopped);
+}
+
+// Behaviour (#6198): a daemon that restarts between two of the command's connections does not know
+// the session the first opened, and one that crashes leaves a call unanswered: either is waited out,
+// and what was read is said again until an answer comes. A stand-in answers, to end each call at
+// that point.
+#[tokio::test(start_paused = true)]
+async fn a_call_the_daemon_did_not_answer_is_made_again() {
+    let home = tempfile::Builder::new().prefix("fw").tempdir_in("/tmp").expect("a home");
+    let socket = home.path().join("d.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("the stand-in's socket");
+    let http = |status: &str, body: Value| {
+        let body = format!("{body}\n");
+        format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{body}", body.len())
+    };
+    let done = json!({ "invocation": "i", "outcomes": [{ "subject": "s", "status": "done", "result": { "events": [{ "text": "News." }], "more": false } }] });
+    let answers = [http("409 Conflict", json!({ "message": "not connected" })), String::new(), http("200 OK", done)];
+    let stand_in = async {
+        for answer in answers {
+            let (mut held, _) = listener.accept().await.expect("the session's stream");
+            assert!(request(&mut held).await.starts_with("POST /v1/session "));
+            let opened = http("200 OK", json!({ "session": "host:h/session:outside-1" }));
+            held.write_all(opened.as_bytes()).await.expect("opened");
+            let (mut call, _) = listener.accept().await.expect("the call");
+            let asked = request(&mut call).await;
+            assert!(asked.contains("m1") && asked.starts_with("POST /verbs/session.wait "), "{asked}");
+            call.write_all(answer.as_bytes()).await.expect("answered");
+            drop(call);
+            // The session's stream stays open until the command gives it up.
+            let _ = held.read_to_end(&mut Vec::new()).await;
+        }
+    };
+    let (daemon, agent, read) = (DaemonEndpoint::Local(socket.clone()), agent(), ["m1".to_owned()]);
+    let waiting = async { assert_eq!(news(wait(&daemon, &agent, &read, None).await)["text"], json!("News.")) };
+    tokio::join!(waiting, stand_in);
+}
+
+/// One request read whole from `stream`.
+async fn request(stream: &mut tokio::net::UnixStream) -> String {
+    let mut read = Vec::new();
+    loop {
+        stream.read_buf(&mut read).await.expect("a request");
+        let text = String::from_utf8_lossy(&read).into_owned();
+        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+        let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).expect("its length");
+        if body.len() >= length.parse().expect("a number") {
+            return text;
+        }
+    }
 }
 
 // Behaviour (#6198): whoever has no session of its own is refused with why, and what only a

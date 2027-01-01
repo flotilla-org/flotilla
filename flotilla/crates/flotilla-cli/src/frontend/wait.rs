@@ -123,7 +123,7 @@ pub async fn wait(daemon: &DaemonEndpoint, agent: &SessionOpen, received: &[Stri
 #[cfg(unix)]
 enum Ended {
     Refused(String),
-    /// The daemon stopped, or is not serving yet.
+    /// The daemon stopped, and may have started again since.
     Away(String),
 }
 
@@ -131,8 +131,8 @@ enum Ended {
 impl From<Failed> for Ended {
     fn from(failed: Failed) -> Self {
         match failed {
-            // 503: it is starting. 409: it does not know the session of a stream it has closed.
-            Failed::Unsent(why) | Failed::Unanswered(why) | Failed::Refused { status: 409 | 503, message: why } => Self::Away(why),
+            // 409: the session's stream is closed, as when the daemon restarted since it was opened.
+            Failed::Unsent(why) | Failed::Unanswered(why) | Failed::Refused { status: 409, message: why } => Self::Away(why),
             Failed::Refused { message, .. } | Failed::Unreadable(message) => Self::Refused(message),
         }
     }
