@@ -98,7 +98,12 @@ closes or the system shuts down.
   | `POST /v1/audience` | `SetAudience` | the live `Publication`, its audience replaced in place; 403 `denied` once another publisher has taken it over; 404 `unknown_publication` when the authority has no such publication; 410 `withdrawn` |
   | `GET /v1/trusted` | | the Trusted Group, as `TrustedMember`s |
   | `POST /v1/trusted` | `TrustedInstance` | adds or replaces a member |
-  | `POST /v1/trusted/remove` | `Untrust` | 404 unless a member |
+  | `POST /v1/trusted/remove` | `Untrust` | also takes out the `authorized_keys` line that approving its reply added; 404 `not_member` when there is neither; 503 `line_stays` when it is no longer trusted but the line can't be taken out |
+  | `POST /v1/invites` | `MakeInvite` | the `Invite`, whose `link` is the message (see [Joining by an invite](#joining-by-an-invite)) |
+  | `POST /v1/invites/open` | `OpenInvite` | this machine's `Reply`, with its `link` and `check` number; trusts nobody |
+  | `POST /v1/invites/confirm` | `ConfirmInvite` | the inviting `TrustedMember`, now trusted with its route; 409 `check_mismatch` |
+  | `POST /v1/replies/read` | `ReadReply` | what a `Reply` to an invite made here says, with the `check` number; changes nothing; 404 `unknown_invite` |
+  | `POST /v1/replies/approve` | `ApproveReply` | the `TrustedMember`, trusted and with its line, or neither; 409 `check_mismatch` |
   | `GET /v1/bindings` | | this machine's `BindingEntry`s |
   | `GET /v1/diagnostics` | | `Diagnostics`, with each member's `PeerStatus` |
   | `GET /v1/callers/<client socket>` | | `Caller` behind one open connection to a published endpoint (see [Who is calling](#who-is-calling)); 404 `unknown_caller` otherwise |
@@ -354,6 +359,9 @@ tender trust list | add <key> [ROUTE] | remove <fingerprint>
                                                # ROUTE: --socket S on this machine, or
                                                # --ssh DEST [--remote-tender CMD]
                                                # [--ssh-key FILE --ssh-host-key KEY]
+tender invite <address> [--name N] [--host-key KEY] [--part NAME=TEXT]...
+tender join <invite> [--name N] [--part NAME=TEXT]... | --check NUMBER
+tender approve <reply> [--check NUMBER] [--tender PATH]
 tender trust pair <ssh-destination> [--return DEST] [--expect-fingerprint FP] [--remote-tender CMD]
 tender service install [--tender PATH] | uninstall | status
 tender authorized-key <public key> [--name WHOSE] [--tender PATH]
@@ -373,6 +381,84 @@ The far side runs `tender` through a POSIX shell, as a Unix host's login
 shell is. From Windows each exchange is its own `ssh`, since OpenSSH for
 Windows keeps no master.
 
+### Joining by an invite
+
+A machine joins with one message each way and no login to the other side. One
+person has a machine in the fabric; the other has the machine that joins, with
+`tender serve` running.
+
+```text
+in the fabric     $ tender invite home.example          prints tender://invite/1/…
+                                                        → send it
+the new machine   $ tender join tender://invite/1/…     prints tender://reply/1/… and a check number
+                                                        ← send the reply back
+in the fabric     $ tender approve tender://reply/1/…   shows whose machine it says it is, its
+                                                        fingerprint and the check number
+```
+
+The two people then compare the check number by voice or in person, and each
+answers `y`. On the inviting side that trusts the new machine and adds its line
+to `~/.ssh/authorized_keys`. On the new machine it trusts the inviting one, with
+its route. It keeps dialing, so it connects whichever answers first.
+`tender join --check NUMBER` finishes later, or from a script, and
+`tender approve --check NUMBER` approves without asking.
+
+**What the messages hold.** Each is a link over one CBOR map in base64url, some
+300 characters long. If a chat wrapped it, put it in quotes.
+
+| | Invite | Reply |
+|---|---|---|
+| Name | what the inviting machine is called | whose machine it says it is |
+| Tender key | the inviting machine's | the new machine's |
+| SSH | `user@host:port` and its host key | the new machine's public key, for these routes alone |
+| Ties them | | the invite's SHA-256, and 16 random bytes |
+| `parts` | a caller's own | a caller's own |
+
+Neither holds a secret, so a leaked one gives nothing away. Neither proves
+anything either: whoever carries them can alter them. A message from another
+version of the format is refused by that name.
+
+**The check number** is what shows that nobody did. It is 24 digits of a SHA-256
+over every byte of both messages, so over all four keys. Each machine works it
+out from the message it made itself and the one it was given.
+
+- **An altered invite** leads the new machine to somebody else's. Its person
+  notices because the numbers differ, or because the reply is refused as an
+  answer to no invite made there. Until they say the numbers match, the new
+  machine trusts nobody and dials nobody.
+- **An altered reply, or a stranger's reply to a leaked invite,** shows the
+  approver another number than the one the new machine's person reads out.
+- **Finding a different key that shows the same number** takes some 2^80
+  hashes. The random bytes are made after the invite is opened, so nobody can
+  look for a matching pair of messages ahead, which would be far cheaper.
+- It only works if the number does not travel the way the messages did.
+  Someone who can alter the messages in a chat can alter a number there too.
+
+**Approving is both or neither.** The line goes in first, and is taken out, or
+what it replaced put back, if trusting fails. Approving again changes nothing.
+If the machine stops between the two, the line alone lets its key reach a Tender
+that refuses it, and approving again finishes.
+
+**Removing.** `tender trust remove <fingerprint>` undoes both and closes what
+the machine has open. The line ends in `tender:<fingerprint>@<start of this
+instance's own>`, which is how it is found. Lines without that are left alone.
+
+**A caller's own part.** `--part NAME=TEXT`, or `parts` in the API, carries what a
+program built on Tender needs, such as which fleet the invite is for: printable
+text, under a name of `a-z` and `-`. Tender covers it with the check number but
+never reads it, and only says that it is there. A program that shows it must keep
+it apart from the check number, as its sender could write another one in it. For
+the same reason a machine's name has at most 12 digits. A whole message is at most
+8 KiB.
+
+**Already trusted.** Confirming an invite gives the inviting machine the invite's
+route in place of one it had. Approving a reply keeps the route the new machine had.
+
+The daemon finds `authorized_keys` through `HOME`, and by default names this
+account and the host key in `/etc/ssh`. `state/joining.json` keeps the
+messages, and `state/ssh_key` is the key a machine joins with. The
+new machine needs `ssh-keygen`. Windows can join, but not yet invite.
+
 ### Over SSH
 
 There is one way to reach a member over SSH. The dialing daemon runs `ssh DEST
@@ -387,9 +473,10 @@ An ordinary login runs the command. A key that can only open Tender has it
 forced, whatever is asked for. The dialing side cannot tell which, and has no
 setting for it.
 
-**A key that can only open Tender.** On the machine to be reached, as the
-account its Tender runs as, `tender authorized-key` prints the line for
-`~/.ssh/authorized_keys`. It changes no file:
+**A key that can only open Tender.** Approving a reply adds the line for one (see
+[Joining by an invite](#joining-by-an-invite)). By hand, on the machine to be
+reached and as the account its Tender runs as, `tender authorized-key` prints the
+line for `~/.ssh/authorized_keys`. It changes no file:
 
 ```text
 $ tender authorized-key "$(cat ada.pub)" --name "Ada's Mac"
@@ -403,13 +490,14 @@ terminal, and TCP, socket, agent and X11 forwarding. The line names the
 
 sshd reads the line only as a connection starts. Removing it refuses the next
 connection and leaves one already open. `tender trust remove <fingerprint>` on
-the same machine closes that at once, so to shut a machine out, do both.
+the same machine closes that at once, and takes out a line that approving a reply
+added. A line added by hand has to be taken out too.
 
 **A route's own key.** `--ssh-key` and `--ssh-host-key` make a route depend on
 nothing in the person's ssh_config, agent or known hosts. Its destination is
 then `user@host` or `user@host:port`. Without them it is an ssh_config
-destination, as before. To join a machine by hand, with no login on the far
-side:
+destination, as before. To join a machine by hand rather than by an invite, with
+no login on the far side:
 
 ```sh
 # On the joining machine: its two public keys go to the far side.
