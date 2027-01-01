@@ -730,6 +730,13 @@ rd_user_setting(String8 name)
 }
 
 internal B32
+rd_user_setting_b32(String8 name)
+{
+  WheelhouseSettingQuery query = rd_setting_query_from_cfg(name, rd_user_cfg());
+  return (B32)rd_setting_read(&query, WHEELHOUSE_SETTING_SWITCH).on;
+}
+
+internal B32
 rd_setting_b32_from_name(String8 name)
 {
   WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
@@ -13220,7 +13227,8 @@ rd_frame_build(RD_Turn *turn)
     local_persist B32 last_mac_window_decorations = 0;
     local_persist B32 last_mac_native_menu_bar = 0;
     B32 mac_window_decorations = rd_setting_b32_from_name(str8_lit("mac_window_decorations"));
-    B32 mac_native_menu_bar = rd_setting_b32_from_name(str8_lit("mac_native_menu_bar"));
+    // The user's: no window may have the focus, and the Mac's bar is the app's.
+    B32 mac_native_menu_bar = rd_user_setting_b32(str8_lit("mac_native_menu_bar"));
     if(!initialized || last_mac_window_decorations != mac_window_decorations)
     {
       wm_set_preferred_window_decorations(mac_window_decorations);

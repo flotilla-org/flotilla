@@ -147,6 +147,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_arrange_diagnostics.c"
 #include "uishell/uishell_notices_diagnostics.c"
 #include "uishell/uishell_touch_diagnostics.c"
+#include "uishell/uishell_menu_diagnostics.c"
 #include "uishell/uishell_hosting_diagnostics.c"
 #include "uishell/uishell_remote_terminal_diagnostics.c"
 #include "uishell/uishell_shared_terminal_diagnostics.c"
@@ -652,6 +653,8 @@ entry_point(CmdLine *cmd_line)
         }
         if(cmd_line_has_flag(cmd_line, str8_lit("touch_diagnostics")))
         { abort_self(uishell_touch_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("menu_diagnostics")))
+        { abort_self(uishell_menu_diagnostics() ? 0 : 1); }
         if(run_scroll_diagnostics)
         {
           RD_WindowState *ws = rd_state->first_window_state;
@@ -775,6 +778,7 @@ entry_point(CmdLine *cmd_line)
                                     "--glass_diagnostics [--glass_expect_software:0|1]\nCheck that a menu draws as each glass level and cap says, that the renderer's cap is the expected one, and that old background keys load as glass, and exit.\n\n"
                                     "--arrange_diagnostics\nCheck that a panel's controls stay off its content, and that Arrange mode shows them without resizing a terminal, and exit.\n\n"
                                     "--touch_diagnostics\nCheck what fingers on a screen do to a window, and exit.\n\n"
+                                    "--menu_diagnostics [--menu_screenshots:DIR]\nCheck the menus and the title bar with keys, pointer and touch, write pictures of them into DIR, and exit.\n\n"
                                     "--popup_windows_diagnostics\nCheck that a menu past the window's edge shows in a popup window and takes clicks there (Windows), or is see-through and passes clicks on its shadow to what lies below (macOS), and exit.\n\n"
                                     "--jackstay_input_diagnostics\nCheck web address focus and global shortcut routing and exit.\n\n"
                                     "--scroll_region_diagnostics\nRun scroll layout and interaction checks and exit.\n\n"

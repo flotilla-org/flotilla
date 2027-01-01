@@ -1481,6 +1481,7 @@ internal String8 rd_device_setting(CFG_Node *user, String8 name);
 internal void rd_device_setting_write(CFG_Node *user, String8 name, String8 value);
 internal void rd_user_setting_differs(CFG_Node *user, String8 name, B32 differs);
 internal String8 rd_user_setting(String8 name);
+internal B32 rd_user_setting_b32(String8 name);
 internal void rd_shortcut_change(String8 command, CFG_Binding was, CFG_Binding now);
 internal void rd_key_map_refresh(void);
 internal U64 rd_setting_u64_from_name(String8 name);
