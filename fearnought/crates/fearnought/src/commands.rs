@@ -184,7 +184,7 @@ pub struct Stop {
 pub struct Answer {
     #[command(flatten)]
     target: Target,
-    /// A choice, such as approve or deny, or text: one for each thing asked, in order
+    /// A choice, such as approve or deny, or text: one for each required thing asked, then any optional ones, in order
     #[arg(required_unless_present = "dismiss")]
     answers: Vec<String>,
     /// Decline to answer
