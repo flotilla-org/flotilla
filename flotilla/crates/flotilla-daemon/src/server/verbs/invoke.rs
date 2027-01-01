@@ -48,9 +48,15 @@ pub(crate) const FIELD_LIMIT: usize = 4096;
 /// The way to the homes holding subjects this host does not.
 #[async_trait::async_trait]
 pub(crate) trait Homes: Send + Sync {
-    /// What `request` came to at `home`, run there for `caller`.
-    async fn invoke(&self, home: &str, caller: &CommandCaller, namespace: &str, verb: &str, request: Invocation)
-        -> Result<Invoked, NotRun>;
+    /// What `request` of `verb` came to at `home`, run there for `caller`.
+    async fn invoke(
+        &self,
+        home: &str,
+        caller: &CommandCaller,
+        namespace: &str,
+        verb: &VerbDeclaration,
+        request: Invocation,
+    ) -> Result<Invoked, NotRun>;
 
     /// The name of `home`'s host, for a refusal naming it.
     async fn name(&self, home: &str) -> String;
@@ -65,22 +71,6 @@ pub(crate) enum NotRun {
     Unreached(String),
     /// The call ended before the home answered, for this reason: it may have run the verb.
     Lost(String),
-}
-
-/// Shim `verbs-by-former-name`: a host, a vessel's `flotilla` or a running `flotilla mcp` from
-/// before flotilla-org/flotilla#5979 calls these verbs, and a parameter of one, by their former names.
-fn renamed(name: &str, mut request: Invocation) -> (&str, Invocation) {
-    let name = match name {
-        "convoy.supervise" => "convoy.resolve_stall",
-        "convoy.promise_verdict" => {
-            if let Some(ruling) = request.params.remove("ruling") {
-                request.params.insert("outcome".into(), ruling);
-            }
-            "convoy.settle_promise"
-        }
-        name => name,
-    };
-    (name, request)
 }
 
 /// Where an invocation came from: a client of this host, whose subjects homed elsewhere are
@@ -126,7 +116,14 @@ impl Verbs {
         name: &str,
         request: Invocation,
     ) -> Result<Invoked, Refusal> {
-        let (name, request) = renamed(name, request);
+        let (mut request, mut renamed) = (request, Vec::new());
+        let name = match self.catalog.get(name) {
+            Some(entry) => {
+                renamed = entry.renamed(name, &mut request.params);
+                entry.declaration.name
+            }
+            None => name,
+        };
         let subjects = bounded(serde_json::to_string(&request.subjects).unwrap_or_default());
         let params = bounded(serde_json::to_string(&request.params).unwrap_or_default());
         let (name_field, id_field) = (bounded(name.to_owned()), bounded(request.invocation.clone()));
@@ -146,6 +143,7 @@ impl Verbs {
         );
         let invoked =
             asking(caller.by.clone(), self.invoke_inner(arrival, caller, namespace, name, request)).instrument(span.clone()).await;
+        let invoked = invoked.map(|invoked| Invoked { renamed, ..invoked });
         span.in_scope(|| match &invoked {
             Ok(invoked) => {
                 let outcomes: Vec<_> = invoked.outcomes.iter().map(|outcome| Outcome { result: None, ..outcome.clone() }).collect();
@@ -200,7 +198,7 @@ impl Verbs {
         }
         let run = Run { arrival, caller, namespace, entry, params: &params, given: &given, invocation: &request.invocation };
         let outcomes = self.run(run, &addresses).await;
-        Ok(Invoked { invocation: request.invocation, outcomes })
+        Ok(Invoked { invocation: request.invocation, outcomes, renamed: Vec::new() })
     }
 
     async fn run(&self, run: Run<'_>, addresses: &[Address]) -> Vec<Outcome> {
@@ -287,7 +285,7 @@ impl Verbs {
             subjects: subjects.iter().map(ToString::to_string).collect(),
             params: run.given.clone(),
         };
-        let answered = self.homes.invoke(home, run.caller, run.namespace, run.entry.declaration.name, request).await;
+        let answered = self.homes.invoke(home, run.caller, run.namespace, &run.entry.declaration, request).await;
         let mut answers: BTreeMap<String, Outcome> = match &answered {
             Ok(invoked) => invoked.outcomes.iter().map(|outcome| (outcome.subject.clone(), outcome.clone())).collect(),
             Err(_) => BTreeMap::new(),

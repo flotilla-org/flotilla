@@ -79,6 +79,9 @@ pub struct Shape {
     /// How strongly a small control beside something is drawn while the
     /// pointer is elsewhere, from 0, not at all, to 1.
     pub controls: f32,
+    /// A strip of icons beside the work says what each is, until a person
+    /// narrows it.
+    pub strip_wide: bool,
     pub tabs: Tabs,
 }
 

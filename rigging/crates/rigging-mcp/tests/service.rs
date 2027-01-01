@@ -99,7 +99,7 @@ impl rigging_mcp::Service for Served {
                 Err(outcome) => outcomes.push(*outcome),
             }
         }
-        Ok(Invoked { invocation: request.invocation.clone(), outcomes })
+        Ok(Invoked { invocation: request.invocation.clone(), outcomes, renamed: Vec::new() })
     }
 
     async fn read(&self, path: &str) -> Result<Vec<Value>, String> {

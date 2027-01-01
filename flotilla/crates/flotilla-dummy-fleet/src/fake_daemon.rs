@@ -201,7 +201,8 @@ impl FakeDaemon {
             self.claims.lock().expect("claims").push(claims);
             let invocation: Invocation = serde_json::from_slice(body).expect("a verb invocation");
             let outcomes = invocation.subjects.iter().map(|subject| self.verb(verb, subject, &invocation.params)).collect();
-            let answer = serde_json::to_vec(&Invoked { invocation: invocation.invocation, outcomes }).expect("an answer");
+            let answer =
+                serde_json::to_vec(&Invoked { invocation: invocation.invocation, outcomes, renamed: Vec::new() }).expect("an answer");
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 answer.len()

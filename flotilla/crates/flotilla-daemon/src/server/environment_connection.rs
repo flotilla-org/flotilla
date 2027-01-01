@@ -3,7 +3,7 @@
 //! (#4967).
 use std::{collections::HashMap, sync::Arc};
 
-use flotilla_core::in_process::InProcessDaemon;
+use flotilla_core::in_process::{sides_heard::Side, InProcessDaemon};
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
     CallerCrew, EnvironmentId, Message, Request,
@@ -93,7 +93,7 @@ pub(super) async fn serve(
             return;
         }
     };
-    let range = Interface::Vessel.range();
+    let range = daemon.versions().range(Interface::Vessel);
     if session
         .write(Message::Hello {
             protocol_version: range.current,
@@ -111,8 +111,12 @@ pub(super) async fn serve(
         return;
     }
     let client = format!("vessel client (build {})", flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown"));
-    match Interface::Vessel.agree(versions, "this daemon", &client) {
-        Ok(version) => tracing::debug!(version, environment = %environment, "agreed vessel version"),
+    daemon.side_said(Side::Vessel(environment.as_str().to_owned()), Some(versions));
+    match daemon.versions().agree(Interface::Vessel, versions, "this daemon", &client) {
+        Ok(version) => {
+            tracing::debug!(version, environment = %environment, "agreed vessel version");
+            session.agreed(Interface::Vessel, version);
+        }
         Err(refusal) => {
             tracing::warn!(%refusal, environment = %environment, "refusing vessel client");
             return;
@@ -196,7 +200,7 @@ mod tests {
             }),
             execute(CommandAction::QueryCrewList { context: context.clone() }),
             execute(CommandAction::QueryExplainConvoy { namespace: None, name: "own-convoy".into() }),
-            execute(CommandAction::CrewSupervise {
+            execute(CommandAction::ConvoyResolveStall {
                 namespace: None,
                 convoy: "own-convoy".into(),
                 vessel: "work".into(),

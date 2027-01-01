@@ -318,15 +318,22 @@ uishell_tool_strip_drag_diagnostics(RD_WindowState *ws)
   Vec2F32 away = v2f32(-10000, -10000);
   uishell_tool_strip_drag_frame((UI_EventList){0}, away);
   uishell_tool_strip_drag_frame((UI_EventList){0}, away);
-  UIShell_StripViews views = uishell_store_strip_views(scratch.arena, workspace);
-  U64 index = views.count;
-  for(U64 i = 0; i < views.count; i++) { if(views.v[i].view == behind) { index = i; } }
+  const WheelhouseStrip *strip = uishell_store_strip(workspace);
+  String8 entry = str8_zero();
+  for(U64 i = 0; strip && i < strip->section_count; i++)
+  {
+    for(U64 j = 0; j < strip->sections[i].entry_count; j++)
+    {
+      const WheelhouseStripEntry *e = &strip->sections[i].entries[j];
+      if(rd_view_address_match(uishell_store_placed_view(workspace, uishell_sidebar_string(e->slot)), address)) { entry = push_str8_copy(scratch.arena, uishell_sidebar_string(e->key)); }
+    }
+  }
   UI_State *saved_ui = ui_state;
   ui_select_state(ws->ui);
-  Rng2F32 item = ui_box_from_key(ui_key_from_stringf(ui_key_zero(), "###tool_strip_item_%i_%I64u", UIShell_StripSection_Views, index))->rect;
+  Rng2F32 item = ui_box_from_key(uishell_tool_strip_entry_key(entry))->rect;
   Rng2F32 body = ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(to), "panel_box"))->rect;
   ui_select_state(saved_ui);
-  ok = ok && index < views.count && item.x1 > item.x0 && body.x1 > body.x0;
+  ok = ok && entry.size && item.x1 > item.x0 && body.x1 > body.x0;
   if(ok)
   {
     Vec2F32 at = center_2f32(item), past = v2f32(at.x + 30, at.y), target = center_2f32(body);

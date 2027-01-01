@@ -396,7 +396,7 @@ impl Writer {
         for (at, column) in columns.iter().enumerate() {
             let column = usize::from(*column);
             self.key(shape.name(column), at == 0);
-            self.field(&row.field(column)?)?;
+            self.field(&row.field(shape.itself(column))?)?;
         }
         self.close_map();
         Ok(())

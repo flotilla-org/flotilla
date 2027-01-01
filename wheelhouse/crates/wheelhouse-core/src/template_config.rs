@@ -57,6 +57,11 @@ pub fn parse_template_config_kdl(input: &str) -> Result<ExternalTemplateConfig, 
         .map(parse_kdl_visibility)
         .collect::<Result<Vec<_>, _>>()?;
     let tree = parse_kdl_tree(&document)?;
+    let mut strips = document.nodes().iter().filter(|node| node.name().value() == "strip");
+    let strip = strips.next().map(|node| crate::tool_strip::parse_kdl_strip(node, None)).transpose()?.unwrap_or_default();
+    if strips.next().is_some() {
+        return Err(TemplateConfigError::Validation("the default strip is declared twice".into()));
+    }
     let workspaces = document
         .nodes()
         .iter()
@@ -78,6 +83,7 @@ pub fn parse_template_config_kdl(input: &str) -> Result<ExternalTemplateConfig, 
         placements,
         visibility,
         workspaces,
+        strip,
         tree,
     };
     config.validate()?;
@@ -107,6 +113,10 @@ pub struct ExternalTemplateConfig {
     pub visibility: Vec<PlacementVisibility>,
     #[serde(default)]
     pub workspaces: Vec<WorkspaceDefinition>,
+    /// The tool strip of a workspace whose kind declares none, and what every
+    /// strip calls its layouts and its entries' states.
+    #[serde(default)]
+    pub strip: crate::tool_strip::StripDefinition,
     /// The sidebar's tree, drawn by rules.
     #[serde(default)]
     pub tree: TreeRules,
@@ -162,8 +172,9 @@ impl ExternalTemplateConfig {
                 return Err(TemplateConfigError::Validation(format!("workspace kind {} is declared twice", workspace.kind)));
             }
             crate::workspace_layout::validate(&workspace.kind, &workspace.slots, &workspace.layouts)?;
-            crate::tool_strip::validate(&workspace.kind, &workspace.strip)?;
+            crate::tool_strip::validate(Some(&workspace.kind), &workspace.strip)?;
         }
+        crate::tool_strip::validate(None, &self.strip)?;
         let mut names = BTreeSet::new();
         for template in &self.templates {
             if template.name.trim().is_empty() {
@@ -308,9 +319,12 @@ impl ExternalTemplateConfig {
             check_visibility(&placement.loops, &visibility_names)?;
         }
         for workspace in &self.workspaces {
-            for (_, loops) in workspace.strip.sections() {
-                check_visibility(loops, &visibility_names)?;
+            for item in workspace.strip.loops() {
+                check_visibility(std::slice::from_ref(item), &visibility_names)?;
             }
+        }
+        for item in self.strip.loops() {
+            check_visibility(std::slice::from_ref(item), &visibility_names)?;
         }
         let mut setter_names = BTreeSet::new();
         for setter in &self.sets {
@@ -626,9 +640,12 @@ impl TemplateConfigCatalog {
                 collect_visibility_names(&template.loops, &mut referenced_visibility);
             }
             for workspace in &layer.config.workspaces {
-                for (_, loops) in workspace.strip.sections() {
-                    collect_visibility_names(loops, &mut referenced_visibility);
+                for item in workspace.strip.loops() {
+                    collect_visibility_names(std::slice::from_ref(item), &mut referenced_visibility);
                 }
+            }
+            for item in layer.config.strip.loops() {
+                collect_visibility_names(std::slice::from_ref(item), &mut referenced_visibility);
             }
         }
         let mut seen_visibility = BTreeSet::new();
@@ -658,6 +675,12 @@ impl TemplateConfigCatalog {
             .filter(|layer| layer.applies_to(facts))
             .flat_map(|layer| &layer.config.workspaces)
             .find(|workspace| workspace.kind == kind && workspace.has_template())
+    }
+
+    /// The strip of a workspace whose kind declares none: the highest-ranked
+    /// layer's.
+    pub fn default_strip(&self) -> Option<&crate::tool_strip::StripDefinition> {
+        self.layers.iter().map(|layer| &layer.config.strip).find(|strip| !strip.is_empty())
     }
 
     /// That each section opens a workspace some layer has a template of.
@@ -779,9 +802,12 @@ impl TemplateConfigCatalog {
                 walk(&template.loops, &mut keys);
             }
             for workspace in &layer.config.workspaces {
-                for (_, loops) in workspace.strip.sections() {
-                    walk(loops, &mut keys);
+                for item in workspace.strip.loops() {
+                    walk(std::slice::from_ref(item), &mut keys);
                 }
+            }
+            for item in layer.config.strip.loops() {
+                walk(std::slice::from_ref(item), &mut keys);
             }
         }
         for policy in &self.visibility {
@@ -2358,6 +2384,8 @@ pub enum Presents {
     Icon,
     ShortLabel,
     MediumLabel,
+    /// What the tool strip says of it, where that isn't its status.
+    Says,
 }
 
 impl Presents {
@@ -2368,6 +2396,7 @@ impl Presents {
             Self::Icon => "icon",
             Self::ShortLabel => "short-label",
             Self::MediumLabel => "medium-label",
+            Self::Says => "says",
         }
     }
 }
@@ -2381,6 +2410,7 @@ impl std::str::FromStr for Presents {
             "icon" => Ok(Self::Icon),
             "short-label" => Ok(Self::ShortLabel),
             "medium-label" => Ok(Self::MediumLabel),
+            "says" => Ok(Self::Says),
             _ => Err(TemplateConfigError::Validation(format!("unsupported presents: {value:?}"))),
         }
     }
@@ -3750,6 +3780,7 @@ region "attention" root-template="r" form="full"
             placements: vec![],
             visibility: vec![],
             workspaces: vec![],
+            strip: Default::default(),
             tree: TreeRules::default(),
         };
         let catalog = TemplateConfigCatalog::from_layers(vec![

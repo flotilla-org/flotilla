@@ -151,99 +151,51 @@ changes nothing structural.
 
 ## Tool strip
 
-The tool strip is #122's workspace controls: a thin strip at the edge of the
-Workspace Region. From the start, sections are separated by clear dividers:
+The tool strip is one list, between the sidebar and the Workspace Region, of
+what the workspace has and where it goes (#122, #484). In order:
 
-1. **Subject**: its icon and status. Hovering shows its hover card; its own
-   commands are in its palette (below).
-2. **Layouts**: the layouts for this subject, the current one marked.
-3. **Views**: the subject's view-opening controls, and the Slots the current
-   layout doesn't place by itself. They stay in the strip once open, drawn
-   as toggled on (the look needs refining). A click on a closed view places it
-   in its default position; a drag places it where it is dropped. A click on
-   an open view makes it visible, for example by selecting its tab; later it
-   can also highlight it. Some views can be open more than once, such as a
-   terminal: for those, a drag or a double-click always opens another one.
-4. **Related workspaces**: parent and children (project, convoys, vessels,
-   the governor), each with its status. Hovering shows the workspace's hover
-   card; a click opens or switches to it.
-5. **Linked items**: the PR, issues, artifacts and, later, promises. A click
-   runs the item's default action, such as opening the PR in a Luchs Slot.
-   Hovering or right-clicking opens a small palette of its other actions.
+1. **Agents**: each once, with its state.
+2. **Views**: what the workspace can show, and what each says ("2 of 4"). One
+   that could have something is there while it has nothing, faint, so that it
+   doesn't move the others when it does.
+3. **Go to**: the project, the convoy or its vessels, change requests, issues.
+4. At the foot, **Layout**: the current one's name.
 
-Each section has a fixed area, which you resize by dragging the divider after
-it, so items don't jump around as views open and close or when you switch
-workspaces. A section stays in place even when it is empty. A section with more
-items than fit scrolls; later it could collapse its overflow into a "more"
-item.
+The core decides what is listed and what each entry says, from the templates
+([tool-strip.md](../core/sidebar-design/tool-strip.md)). Here is how it is drawn
+and what it does (`native/src/uishell/uishell_tool_strip.c`).
 
-The first cut has the subject, related workspaces, views and linked items. The
-layouts area fills in once a subject has more than one layout.
+- **Narrow and wide are the same list.** Wide, an entry is its icon, its name
+  and what it says, under its section's title. Narrow, it is its icon, with a
+  dot for its state or a number; a rule stands for a section. Its name, its
+  section and what it says are then in its tooltip, or on its card.
+- **Width.** Dragging the strip's edge widens it, and dragged small enough it
+  settles at narrow, as the sidebar's does; a double click gives it back to the
+  theme. *Widen or Narrow Tool Strip* switches between narrow and the last
+  width. Both are settings of this device (`tool_strip_wide` and
+  `tool_strip_width`); until a person sets one, the theme's `strip-wide`
+  says how it starts. It takes at most half of what it shares with the
+  workspace, and is narrow where that is too little. The entry at the top stays
+  there as the width changes.
+- **It scrolls as one.** Only *Layout* stays in place.
+- **Choosing an entry** does what it is: shows a View, selecting its tab or
+  putting it where the layout would; opens an agent's Tasks or Checklist beside
+  it; or takes an entity's primary action, which opens its workspace, its page
+  or its card. *Layout* opens a menu of the layouts and *Reset*.
+- **A View can be dragged** onto a panel, as its tab can.
+- **A right click** is an entry's menu: a View's is its panel's, an
+  entity's is its row's in the sidebar.
+- **The keyboard.** *Go to Tool Strip* puts the keys on the View in front. Up
+  and Down move, and show what pointing would; Return chooses, which gives the
+  keys back to the workspace; Shift+F10 opens the menu; Escape leaves.
+- **Colour** is the theme's, and is for what needs it: a state that waits on
+  the person, an agent at work, a change request that can merge or is failing.
+- **Whether it is there**: a workspace whose subject's kind declares a `strip`
+  always has it; another only while it holds something not on screen. *Toggle
+  Tool Strip* (`show_tool_strip`) hides it in every window.
 
-### The first cut
-
-Settled for #122 on 2026-10-23 (`native/src/uishell/uishell_tool_strip.c`):
-
-- **Where:** a column of icons, about 3.5 ems wide, between the sidebar and the
-  Workspace Region, and it stays while the sidebar is collapsed. It shows
-  when it holds something besides the View on screen: a View that isn't
-  showing, or a second layout. A workspace whose subject's kind declares a
-  `strip`, such as a convoy's, always keeps it. The core decides
-  (`tool_strip::shown`). *Toggle Tool Strip* (Window menu and palette) hides
-  it in every window: it is the user setting `show_tool_strip`.
-- **Dragging a View** from the strip onto a panel puts it there, as dragging
-  its tab does; a View not showing is shown where it lands.
-- **A View's menu**, on a right click of its icon, is its panel's. The button at
-  the strip's foot turns [Arrange mode](arrange-mode.md) on and off.
-- **Section sizes** are heights in items, fractions allowed, and global, in the
-  user settings `tool_strip_subject_size`, `_layouts_size`, `_views_size` and
-  `_related_size` (defaults 1, 2, 6 and 4). The linked items take the rest.
-  Dragging a divider resizes the section above it smoothly, following the
-  pointer; double-clicking it restores the default. A section with more items
-  than fit fades out its last visible item and scrolls by whole items.
-- **Icons only:** each item has a tooltip, or its hover card, which opens beside
-  the strip, level with the item.
-- **Subject:** drawn as its sidebar chip, by what its card presents (#447). A
-  click reveals its row in the sidebar, opening the sidebar if it's collapsed.
-- **Layouts:** a layout's `glyph`, else its name's first letter, with the
-  current one marked. A click shows that layout. The right-click menu has
-  *Show this layout*, *Show the default layout* and, for a rearranged current
-  layout, *Reset layout*. Later a layout's icon could default to a small
-  picture of its shape (its slots and their proportions).
-- **Views:** every slot of the workspace, in slot order, with an icon by role.
-  A placed View is drawn normally, and marked when its tab is selected; a click
-  selects its tab. An unplaced one is drawn weak, and a click shows it in the
-  panel its layout's matchers would give it (`WheelhouseNote.panel`). Closing
-  it from a panel it was alone in closes that panel too, collapsing the
-  layout (#445). Dragging
-  a View into place waits for creation drags into the Workspace Region, which
-  the docking checker refuses today. Repeatable views will be **view
-  factories**: a factory opens another View each time.
-- **Related workspaces and linked items** are what the subject kind's `strip`
-  lists (the core's `docs/core/sidebar-design/tool-strip.md`):
-  - vessel: its project, then its convoy;
-  - convoy: its project, then its vessels in plan order;
-  - project: its governors, then its convoys that haven't landed;
-  - no siblings.
-
-  The linked items are a convoy's PRs, then its issues. A vessel links none
-  until its convoy's PRs and issues reach it: they aren't its own facts, and a
-  strip loop can't follow the convoy to them. A project links none yet. Each
-  item is drawn as its entity's sidebar chip, whether or not the sidebar shows
-  one: the chip's icon, or a workspace's mark (`…`, `○`) while it is opening or
-  ended, in the chip's colour, so a subject is coloured by its status (#447).
-  A project's item is its icon, not its chip's overview glyph, since it opens
-  the project. A workspace not open yet is drawn weak. A click runs the item's primary
-  action, which opens a workspace or switches to it, or opens a URL. Its hover
-  card has the other actions. Whether ancestors and children need telling
-  apart (a vessel's project and convoy are above it, a convoy's vessels below)
-  is for trying out.
-- The tab strip's `+` keeps *Show …* until the strip has proved itself.
-
-The strip is designed to be orientation independent, so it can later go on any
-edge of its section of the Controlled Split. Once it works well, the tab strip's
-`+` retires; the tab strip itself is due some work anyway (easy to hide,
-especially with one View).
+Later: a View that opens another each time, such as another shell; and a
+picture of a layout's shape.
 
 ## Switching workspaces
 

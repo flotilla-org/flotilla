@@ -137,49 +137,14 @@ internal String8 uishell_store_slot_title(String8 key);
 // `panel` 0 shows it where its layout's matchers would (its home panel).
 internal void uishell_store_show_slot(CFG_Node *owner, RD_PanelID panel, String8 key);
 
-// The tool strip's Views section (uishell_workspace_store.c, "Tool strip"):
-// the workspace's slots in slot order, each with its View while placed.
-typedef struct UIShell_StripView UIShell_StripView;
-struct UIShell_StripView
-{
-  String8 key;
-  String8 role;
-  String8 presentation;
-  CFG_Node *view;
-};
-
-typedef struct UIShell_StripViews UIShell_StripViews;
-struct UIShell_StripViews
-{
-  UIShell_StripView *v;
-  U64 count;
-};
-
-internal UIShell_StripViews uishell_store_strip_views(Arena *arena, CFG_Node *owner);
+// The View of Slot `key` in a tab of `owner` or of one of its docks; nil
+// while it is in none.
+internal RD_ViewAddress uishell_store_placed_view(CFG_Node *owner, String8 key);
+// What the tool strip of `owner` lists, as the core last built it: borrowed
+// until the next call. 0 for no workspace.
+internal const WheelhouseStrip *uishell_store_strip(CFG_Node *owner);
 internal B32 uishell_store_strip_shown(CFG_Node *workspace);
 
-// The tool strip's related workspaces and linked items: what the subject
-// kind's `strip` lists, in order (docs/core/sidebar-design/tool-strip.md),
-// each with the icon and status a chip of it presents, whether or not the
-// sidebar shows one. Entities and text are copied into `arena`.
-typedef struct UIShell_StripEntry UIShell_StripEntry;
-struct UIShell_StripEntry
-{
-  WheelhouseEntity entity;
-  // WHEELHOUSE_STRIP_*.
-  U32 section;
-  String8 icon;
-  String8 status;
-};
-
-typedef struct UIShell_StripEntries UIShell_StripEntries;
-struct UIShell_StripEntries
-{
-  UIShell_StripEntry *v;
-  U64 count;
-};
-
-internal UIShell_StripEntries uishell_store_strip_entries(Arena *arena, CFG_Node *owner);
 // The subject of workspace `owner`, copied into `arena`; zero for none.
 internal WheelhouseEntity uishell_store_subject(Arena *arena, CFG_Node *owner);
 

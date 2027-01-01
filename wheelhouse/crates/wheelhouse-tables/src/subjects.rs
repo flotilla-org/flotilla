@@ -623,6 +623,18 @@ impl Subjects {
         Some(Crew { title: title.unwrap_or_default(), session, newest, sessions })
     }
 
+    pub(crate) fn parent_label(&self, subject: &Subject) -> Option<String> {
+        let rows = |subject: &Subject| self.rows_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row));
+        let parent = rows(subject).find_map(|read| read.parent.as_ref())?;
+        rows(parent).find_map(|read| read.label.clone())
+    }
+
+    pub(crate) fn change_requests(&self, subject: &Subject) -> Vec<String> {
+        let children = self.children_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row)?.subject.as_ref());
+        let requests = children.filter(|child| child.kind == CHANGE_REQUEST_KIND);
+        distinct(requests.filter_map(|request| Some(format!("#{}", number(request)?))))
+    }
+
     fn read_of(&self, (id, key): RowId) -> Option<&Read> {
         self.tables.iter().find(|t| t.id == id)?.read.get(&key)
     }

@@ -15,7 +15,7 @@ use ::drydock::{
     agent::stand_in::Gateway,
     daemon::{AgentBuilds, Daemon, HostOption, Seams},
 };
-use flotilla_discovery_api::{HostDetector, NoAnswer};
+use flotilla_discovery_api::{HostDetector, NoAnswer, ProviderCategory, ProviderDescriptor};
 use flotilla_environment::environment::{
     drydock::{api as dd, DrydockEnvironmentProvider, ProviderApi},
     EnvironmentProvisionError, EnvironmentTool, EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind,
@@ -915,6 +915,150 @@ async fn a_crew_starts_once_when_its_images_first_pull_is_slow() {
     assert_eq!(held(stand_in.provider.list_backings()).await.expect("inventory").len(), 1, "one environment");
     running.abort();
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// #6146: a drydockd older than its reports of room is replaced by a newer one while a crew waits, the
+// machine full, and flotillad runs on. The newer one is asked for them, so room another caller makes
+// there starts the crew.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_crew_hears_of_room_from_a_drydockd_updated_under_flotillad() {
+    let full = format!(", machine_memory={{limit_bytes={}}}", stand_in_size().memory_bytes);
+    let mut stand_in = stand_in_with(None, true, false, Some(&full)).await;
+    let (socket, behind) = (stand_in.root().join("drydockd.sock"), stand_in.root().join("behind.sock"));
+    let (drydock, path) = (stand_in.drydock.clone(), behind.clone());
+    let serving = tokio::spawn(async move { drydock.serve(&path, std::future::pending()).await.expect("drydock serves") });
+    let outside = ::drydock::client::Client::local(&behind).expect("another caller");
+    settled("drydock serves", || async { ::drydock::api::ProviderApi::hello(&outside).await.is_ok() }).await;
+    let theirs = held(made_by_another(&outside)).await;
+
+    let older = Drydockd::at(&socket, &behind, false);
+    let client = ::drydock::client::Client::local(&socket).expect("flotillad's client");
+    stand_in.restart_over(flotilla_drydock::api::provider_api(Arc::new(client)));
+    let environments = engine_environments(&stand_in.state.daemon);
+    let record = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").expect("its environment");
+    let refused = || older.refused.load(Ordering::SeqCst);
+    let (running, _backings) = controlling_environments(&stand_in);
+    come("the older drydockd knows no reports of room", || older.unknown.load(Ordering::SeqCst) > 0).await;
+    come("drydock has no room", || refused() > 0).await;
+    assert!(matches!(record().reading, LifecycleReading::InProgress), "{:?}", record().reading);
+
+    drop(older);
+    let newer = Drydockd::at(&socket, &behind, true);
+    come("the crew asks again as drydockd returns", || newer.refused.load(Ordering::SeqCst) > 0).await;
+    let asked = newer.refused.load(Ordering::SeqCst);
+    for _ in 0..5 {
+        pass().await;
+    }
+    assert_eq!(newer.refused.load(Ordering::SeqCst), asked, "and not again without a report");
+    assert!(matches!(record().reading, LifecycleReading::InProgress), "{:?}", record().reading);
+
+    held(::drydock::api::ProviderApi::destroy(&outside, "stand-in", &theirs)).await.expect("another caller's vessel ends");
+    come("the crew starts", || matches!(record().reading, LifecycleReading::Ready { .. })).await;
+    running.abort();
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+    serving.abort();
+}
+
+/// Waits, a bounded number of passes, until `holds`.
+async fn come(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if holds() {
+            return;
+        }
+        pass().await;
+    }
+    panic!("{what}");
+}
+
+/// Lets a second of virtual time pass, with real time for what comes over drydock's sockets
+/// unasked, which the paused clock does not wait for.
+async fn pass() {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10))).await.expect("a pause");
+}
+
+/// Fills the stand-in's machine with a vessel another caller makes, and gives its id.
+async fn made_by_another(drydock: &::drydock::client::Client) -> String {
+    use ::drydock::api::{ProviderApi, Provisioned};
+    let size = serde_json::json!({ "cpus": 1.0, "memory_bytes": stand_in_size().memory_bytes });
+    let prepare = serde_json::json!({ "image_digest": "sha256:i", "tools_digest": "sha256:t", "size": size });
+    let prepare = serde_json::from_value(prepare).expect("a prepare");
+    let prepared = ProviderApi::prepare(drydock, "stand-in", &prepare).await.expect("prepared");
+    let provision = serde_json::json!({ "label": "another", "prepared": prepared, "size": size, "egress": { "mode": "open" } });
+    let provision = serde_json::from_value(provision).expect("a provision");
+    match ProviderApi::provision(drydock, "stand-in", &provision).await.expect("provisioned") {
+        Provisioned::Created(made) | Provisioned::Existing(made) => made.id,
+    }
+}
+
+/// One drydockd at flotillad's socket, until it is dropped and its connections with it: the next
+/// serves the same machine, as the drydock behind them does.
+struct Drydockd {
+    /// The provisions it had no room for.
+    refused: Arc<std::sync::atomic::AtomicUsize>,
+    /// The askings for reports of room it did not know.
+    unknown: Arc<std::sync::atomic::AtomicUsize>,
+    _serving: tokio::task::JoinSet<()>,
+}
+
+impl Drydockd {
+    const ROOM: &'static [u8] = b"GET /v1/room ";
+    const PROVISION: &'static [u8] = b"POST /v1/providers/stand-in/environments ";
+
+    /// One that `reports_room`, or does not know that route, as before #6123.
+    fn at(socket: &Path, behind: &Path, reports_room: bool) -> Self {
+        let _ = fs::remove_file(socket);
+        let listener = tokio::net::UnixListener::bind(socket).expect("drydockd's socket");
+        let refused = Arc::<std::sync::atomic::AtomicUsize>::default();
+        let unknown = Arc::<std::sync::atomic::AtomicUsize>::default();
+        let (behind, counted) = (behind.to_owned(), (refused.clone(), unknown.clone()));
+        let mut serving = tokio::task::JoinSet::new();
+        serving.spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            while let Ok((caller, _)) = listener.accept().await {
+                let drydock = tokio::net::UnixStream::connect(&behind).await.expect("the drydock behind");
+                connections.spawn(Self::carry(caller, drydock, reports_room, counted.clone()));
+            }
+        });
+        Self { refused, unknown, _serving: serving }
+    }
+
+    /// Carries one connection, whose client writes a request's head at once, the last one answered.
+    async fn carry(
+        mut caller: tokio::net::UnixStream,
+        mut drydock: tokio::net::UnixStream,
+        reports_room: bool,
+        (refused, unknown): (Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicUsize>),
+    ) {
+        let (mut asked, mut answered) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+        let mut provisioning = false;
+        loop {
+            tokio::select! {
+                read = caller.read(&mut asked) => {
+                    let Ok(length @ 1..) = read else { return };
+                    let request = &mut asked[..length];
+                    if request.starts_with(Self::ROOM) && !reports_room {
+                        // A route of the same length that drydock does not know, refused in its words.
+                        request[..Self::ROOM.len()].copy_from_slice(b"GET /v1/none ");
+                        unknown.fetch_add(1, Ordering::SeqCst);
+                    }
+                    provisioning |= request.starts_with(Self::PROVISION);
+                    if drydock.write_all(request).await.is_err() {
+                        return;
+                    }
+                }
+                read = drydock.read(&mut answered) => {
+                    let Ok(length @ 1..) = read else { return };
+                    if std::mem::take(&mut provisioning) && !answered.starts_with(b"HTTP/1.1 2") {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if caller.write_all(&answered[..length]).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
 }
 
 // #5666: an answer that is lost, of the prepare or of the provision, is no failure of the crew.
@@ -1832,7 +1976,8 @@ fn controlling_environments(
         &DoorChanges::default(),
     )
     .expect("the Environment controller")
-    .telling(daemon.attentions(), NAMESPACE);
+    .telling(daemon.attentions(), NAMESPACE)
+    .hearing_room(super::super::hear_room(&stand_in.state));
     let (backings, observed) = tokio::sync::mpsc::channel(1);
     let running = tokio::spawn(async move { controller.run(observed).await.expect("the Environment controller runs") });
     (running, backings)
@@ -1915,10 +2060,13 @@ impl StandIn {
         self.provider = Arc::new(provider);
         let (sockets, crew_connections) = crew_sockets(self.temp.path());
         let last = &self.state;
+        let mut registry = ProviderRegistry::new();
+        let descriptor = ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, "stand-in");
+        registry.environment_providers.insert("stand-in", descriptor, self.provider.clone());
         let mut state = ControllerRuntimeState::new(
             Arc::clone(&last.daemon),
             Arc::clone(&last.config),
-            Arc::new(ProviderRegistry::new()),
+            Arc::new(registry),
             None,
             last.local_host_ref.clone(),
             last.host_direct_environment_name.clone(),
@@ -1926,8 +2074,6 @@ impl StandIn {
         .with_credential_store(Arc::clone(last.credential_store.as_ref().expect("a credential store")))
         .with_agent_material(Arc::clone(last.agent_material.as_ref().expect("agent material")))
         .with_environment_sockets(Some(sockets));
-        let address = self.spec.provider_address.clone().expect("a provider address");
-        state.environment_providers.insert(address, self.provider.clone()).expect("provider address");
         state.skill_trees = Arc::clone(&last.skill_trees);
         state.environment_tools = generation_tools(self.temp.path(), &self.refuse_tools, &self.generation);
         self.state = Arc::new(state);

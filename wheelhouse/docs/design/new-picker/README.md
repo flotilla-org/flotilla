@@ -3,6 +3,8 @@
 What `+` opens: a workspace whose one view chooses what to start in it. The
 sketches beside this page show its layout and behaviour; open them in a
 browser and click. The names, machines and percentages in them are made up.
+The same view is a part of [Home](../home.md): beside other views it stays after a
+start, and what it starts opens in a workspace of its own.
 
 | Sketch | Shows |
 |---|---|

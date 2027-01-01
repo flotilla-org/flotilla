@@ -121,6 +121,7 @@ async fn client_hello(
             let version =
                 interface.agree(daemon, &format!("this client (build {})", build_id()), &them).map_err(|refusal| refusal.to_string())?;
             debug!(version, %daemon, "agreed daemon socket version");
+            session.agreed(interface, version);
             Ok(AgreedDaemon { build_id: daemon_build.map(str::to_owned), version })
         }
         Some(Message::Response { response, .. }) => match *response {

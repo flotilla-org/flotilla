@@ -424,6 +424,10 @@ struct RD_ViewState
   void *user_data;
   U64 user_data_size;
   void (*release_user_data)(void *);
+  // How tall what it shows is, where the View says (rd_view_fit_height), and
+  // whether its panel is that tall, among others.
+  F32 fit_height;
+  B32 stacked;
   // Builds the View's part of its query row, after the field (a table's
   // find count and toggles), from user_data. The View sets it as it builds.
   void (*query_extras)(void *);
@@ -793,6 +797,8 @@ struct RD_WindowState
   F32 chrome_trailing_px; // pixel extent of the right zone (trailing buttons + window controls)
   // Whether the visible workspace shows its tool strip, as this frame began.
   B32 tool_strip_shown;
+  // The tool strip has the keys, as the menu bar may (rd_window_chrome_has_keys).
+  B32 tool_strip_focused;
 
   // rjf: menu bar state
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
@@ -1571,6 +1577,7 @@ internal WheelhouseText rd_setting_held_text(void *host, WheelhouseText key);
 // The nil state if nothing has asked for the View's yet: this makes none.
 internal RD_ViewState *rd_view_state_from_view__existing(RD_ViewAddress view);
 internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view);
+internal void rd_view_fit_height(RD_ViewAddress view, F32 height);
 // `vs`'s Renderer state, `size` bytes, allocated on first use and checked
 // against the size it was allocated with.
 internal void *rd_view_user_data(RD_ViewState *vs, U64 size);
@@ -1631,6 +1638,8 @@ internal void rd_store_view_paramf(String8 key, char *fmt, ...);
 internal String8 rd_push_window_title(Arena *arena);
 internal CFG_Node *rd_window_from_cfg(CFG_Node *cfg);
 internal RD_WindowState *rd_window_state_from_cfg__existing(CFG_Node *cfg);
+// The menu bar or the tool strip has the keys, not a panel.
+internal B32 rd_window_chrome_has_keys(RD_WindowState *ws);
 internal RD_WindowState *rd_window_state_from_cfg(CFG_Node *cfg);
 internal RD_SurfaceCacheNode *rd_window_surface_node_from_key(RD_WindowState *ws, U64 key, Vec2S32 size);
 internal RD_SurfaceCacheNode *rd_window_surface_node_lookup(RD_WindowState *ws, U64 key);

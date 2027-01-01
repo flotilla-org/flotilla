@@ -575,11 +575,8 @@ impl ClientHearer {
                 terminal_modes: parts.modes,
                 render_generation: render.generation,
                 cursor: parts.cursor,
-                dirty: match (render.full, ops.is_empty()) {
-                    (true, _) => DirtyState::Full,
-                    (false, true) => DirtyState::Clean,
-                    (false, false) => DirtyState::Partial,
-                },
+                // With no rows, something else changed: an image or the cursor.
+                dirty: if render.full { DirtyState::Full } else { DirtyState::Partial },
                 ops,
                 image_resources: parts.images.clone(),
                 image_placements: parts.placements.clone(),

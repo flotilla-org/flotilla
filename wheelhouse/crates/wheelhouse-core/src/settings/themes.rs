@@ -139,6 +139,7 @@ impl ThemeSet {
 pub(super) fn default_from(shape: &Shape, name: &str, want: Want) -> Option<Value<'static>> {
     let value = match name {
         "panel_ground" => Value::Switch(shape.ground),
+        "tool_strip_wide" => Value::Switch(shape.strip_wide),
         "panel_corner_radius" => Value::Amount(shape.corner),
         "panel_gap" => Value::Amount(shape.gap),
         "panel_border_px" => Value::Amount(shape.border),

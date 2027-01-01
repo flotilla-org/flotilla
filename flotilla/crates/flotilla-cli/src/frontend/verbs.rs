@@ -26,6 +26,7 @@ use flotilla_protocol::{
 use flotilla_protocol::{
     table,
     verbs::{unanswered, Invoked},
+    versions::Interface,
     PersonInboxItem, PersonInboxResponse,
 };
 #[cfg(any(unix, test))]
@@ -33,7 +34,7 @@ use serde_json::json;
 use serde_json::{Map, Value};
 
 #[cfg(unix)]
-use super::daemon_http::Failed;
+use super::daemon_http::{request_json, request_lines, Failed, Method};
 #[cfg(unix)]
 use crate::cli::args::MessageNoun;
 use crate::cli::args::{Cli, DomainCommand, MessageVerb, VerbSubCommand};
@@ -91,7 +92,7 @@ pub async fn listing(cli: &Cli) -> Result<Value, String> {
         return crew_verbs::verbs(crew_stream(cli).await?, &claims()).await;
     }
     let daemon = super::connection::answering(cli).await?;
-    super::daemon_http::request_json(&daemon, super::daemon_http::Method::GET, "/verbs", "verb list").await
+    request_json(&daemon, Method::GET, "/verbs", "verb list").await
 }
 
 /// `seat` with its convoy's project, as its own crew list reads it.
@@ -234,6 +235,12 @@ async fn operator_ask(cli: &Cli, mut ask: Ask) -> Result<CommandValue, String> {
             *message = address_among(&person_inbox(cli).await?.items, message)?;
         }
     }
+    if ask.renamed() {
+        let daemon = super::connection::answering(cli).await?;
+        let versions = request_json(&daemon, Method::GET, "/v1/hello", "the daemon's versions").await?;
+        let theirs = versions["versions"][Interface::ClientSocket.name()]["current"].as_u64().ok_or("the daemon states no version")?;
+        ask = ask.spoken_to(Interface::ClientSocket, u32::try_from(theirs).unwrap_or(u32::MAX));
+    }
     let call = ask.from(&Seat::default())?;
     Ok(ask.value(invoke(cli, call.verb, &call.invocation()).await?))
 }
@@ -247,7 +254,6 @@ pub async fn person_inbox(cli: &Cli) -> Result<PersonInboxResponse, String> {
 /// The waiting rows of the `inbox` table that `daemon` serves its caller.
 #[cfg(unix)]
 async fn inbox_at(daemon: &DaemonEndpoint) -> Result<PersonInboxResponse, String> {
-    use super::daemon_http::{request_json, request_lines, Method};
     let root = request_json(daemon, Method::GET, "/", "the daemon's root document").await?;
     let person = root["person"].as_str().ok_or("the daemon names no person for this caller")?;
     let waiting = format!("to == {} && state == \"waiting\"", json!(person));
@@ -432,6 +438,8 @@ fn report(invoked: &Invoked, format: OutputFormat) -> color_eyre::Result<()> {
             Err(not_done) => unfinished.push(format!("{}: {not_done}", outcome.subject)),
         }
     }
+    // Beside the results, which a script may read.
+    invoked.renamed.iter().for_each(|renamed| eprintln!("note: {renamed}"));
     match unfinished.as_slice() {
         [] => Ok(()),
         _ => Err(color_eyre::eyre::eyre!(unfinished.join("\n"))),
@@ -689,7 +697,8 @@ mod tests {
             (CommandValue::ConvoyBriefQueued { displaced: None, waiting: None }, "brief queued for turn end"),
         ] {
             let outcome = Outcome::done("convoy:fix".into(), Some(serde_json::to_value(&value).unwrap()));
-            let answered = Ask::resume("fix", "go", None, None).value(Invoked { invocation: "i".into(), outcomes: vec![outcome] });
+            let answered =
+                Ask::resume("fix", "go", None, None).value(Invoked { invocation: "i".into(), outcomes: vec![outcome], renamed: vec![] });
             assert_eq!(crate::cli::format_command_result(&answered), printed);
         }
     }

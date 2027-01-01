@@ -36,6 +36,7 @@ pub const PLACEMENT_OVERLAY: u32 = 9;
 pub const PLACEMENT_TILE: u32 = 10;
 pub const PLACEMENT_TAB: u32 = 11;
 pub const PLACEMENT_MARK: u32 = 12;
+pub const PLACEMENT_STRIP_ENTRY: u32 = 13;
 
 const STATES: [(u32, State); 5] = [
     (PLACEMENT_VISIBLE, State::Visible),
@@ -60,6 +61,7 @@ pub fn kind(code: u32) -> Option<Kind> {
         PLACEMENT_TILE => Kind::Tile,
         PLACEMENT_TAB => Kind::Tab,
         PLACEMENT_MARK => Kind::OverviewMark,
+        PLACEMENT_STRIP_ENTRY => Kind::StripEntry,
         _ => return None,
     })
 }
@@ -68,7 +70,7 @@ pub fn kind(code: u32) -> Option<Kind> {
 /// workspace's ID in `id`; a panel's owner in `owner` and `id`, and its key
 /// (or, when that is empty, `number`); a View's owner, key and instance; a
 /// section's region key in `key`, and a row's node key in `row`, beside
-/// their window's ID; a card's key or an overlay's name in `key`, beside its
+/// their window's ID; a card's or a tool strip entry's key, or an overlay's name, in `key`, beside its
 /// window's ID; a tile's workspace in `other`; a tab's View as a View's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct IdParts<'a> {
@@ -98,7 +100,7 @@ impl IdParts<'_> {
             PLACEMENT_PANEL | PLACEMENT_TAB_STRIP => self.owner().is_some(),
             PLACEMENT_VIEW | PLACEMENT_TAB => self.owner().is_some() && !self.key.is_empty(),
             PLACEMENT_ROW => !self.key.is_empty() && !self.row.is_empty(),
-            PLACEMENT_SECTION | PLACEMENT_CARD | PLACEMENT_OVERLAY | PLACEMENT_MARK => !self.key.is_empty(),
+            PLACEMENT_SECTION | PLACEMENT_CARD | PLACEMENT_OVERLAY | PLACEMENT_MARK | PLACEMENT_STRIP_ENTRY => !self.key.is_empty(),
             _ => false,
         }
     }
@@ -126,6 +128,7 @@ impl IdParts<'_> {
             PLACEMENT_CARD => format!("window/{id}/card/{key}"),
             PLACEMENT_OVERLAY => format!("window/{id}/overlay/{key}"),
             PLACEMENT_MARK => format!("window/{id}/overview/mark/{key}"),
+            PLACEMENT_STRIP_ENTRY => format!("window/{id}/strip/{key}"),
             PLACEMENT_TILE => format!("window/{id}/overview/tile/{}", WorkspaceId::from_bytes(self.other)),
             _ => return None,
         })

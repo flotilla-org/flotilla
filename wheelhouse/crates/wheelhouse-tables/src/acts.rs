@@ -210,7 +210,7 @@ const BOOLEAN: [&str; 2] = ["true", "false"];
 
 impl Described {
     /// Row `row`'s acts.
-    fn acts(&mut self, row: Key) -> Acts {
+    pub(crate) fn acts(&mut self, row: Key) -> Acts {
         let offered = PumpSource::row_actions(&mut self.source, row);
         let source = &self.source;
         let fields = source.row_fields(row).unwrap_or_default();

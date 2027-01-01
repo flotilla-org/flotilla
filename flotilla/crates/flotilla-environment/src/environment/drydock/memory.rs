@@ -2,6 +2,7 @@
 //! exposures, with observation streams the test hands in.
 use super::api::*;
 use async_trait::async_trait;
+use futures::stream::BoxStream;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -17,6 +18,10 @@ pub(crate) struct MemoryApi {
     pub cursors: Mutex<Vec<Option<String>>>,
     /// Whether it tells of a change in its declaration, as a drydockd before that did not.
     pub tells_declarations: std::sync::atomic::AtomicBool,
+    /// Tells of room, as a drydockd before that did not: none, and it does not know the question.
+    pub room: Mutex<Option<tokio::sync::broadcast::Sender<()>>>,
+    /// How often it was asked to.
+    pub asked_room: std::sync::atomic::AtomicU32,
     /// What each observe call returns; an empty queue answers a closed stream error.
     pub streams: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<ObservationStream>>,
     /// How many of the next outward exposures are made with their answer lost.
@@ -68,6 +73,8 @@ impl MemoryApi {
             egress: Default::default(),
             cursors: Default::default(),
             tells_declarations: true.into(),
+            room: Default::default(),
+            asked_room: Default::default(),
             streams: tokio::sync::Mutex::new(receiver),
             refuse_provision: Default::default(),
             lost_outwards: Default::default(),
@@ -190,6 +197,14 @@ impl ProviderApi for MemoryApi {
     async fn observe(&self, since: Option<&str>) -> ApiResult<ObservationStream> {
         self.cursors.lock().expect("cursors").push(since.map(str::to_owned));
         self.streams.lock().await.recv().await.ok_or_else(|| ApiError::Other("observation stream closed".into()))
+    }
+    async fn room(&self) -> ApiResult<BoxStream<'static, ApiResult<RoomFreed>>> {
+        self.asked_room.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let room = self.room.lock().expect("room").as_ref().map(|room| room.subscribe());
+        let room = room.ok_or_else(|| ApiError::not_found("unknown route"))?;
+        Ok(Box::pin(futures::stream::unfold(room, |mut room| async move {
+            room.recv().await.ok().map(|()| (Ok(RoomFreed { provider: "memory".into() }), room))
+        })))
     }
     async fn put_inward(&self, provider: &str, id: &str, name: &str, request: &InwardRequest) -> ApiResult<Inward> {
         self.environment(provider, id)?;

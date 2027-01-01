@@ -27,7 +27,8 @@ theme "Garden, tighter" based-on="Garden" {
   `corner`, `gap`, `row-padding` and `section-padding` in ems of the text,
   `border` in pixels, and `rounding`, from 0 to 1, for small things. `controls`,
   from 0 to 1, is how strongly small controls show while the pointer is
-  elsewhere.
+  elsewhere, and `strip-wide` is whether the strip of icons beside the work
+  starts wide, with each one's name.
 - **`tabs`** is `body`, `line`, `segmented` or `pill`.
 - **`glass`** is how floating surfaces are drawn, as the client's own setting
   says it.

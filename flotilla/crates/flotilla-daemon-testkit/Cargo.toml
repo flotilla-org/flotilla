@@ -39,6 +39,7 @@ flotilla-schema = {workspace = true}
 flotilla-session-log-shipper = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-transport = {workspace = true}
+tracing = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 async-trait = {workspace = true}
 futures = {workspace = true}

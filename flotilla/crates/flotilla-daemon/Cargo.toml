@@ -27,6 +27,7 @@ flotilla-state-machines = {workspace = true}
 flotilla-schema = {workspace = true}
 flotilla-verbs = {workspace = true}
 rigging-condition = {workspace = true}
+rigging-old-names = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-messaging = {workspace = true}
 flotilla-muster = {workspace = true}

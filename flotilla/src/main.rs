@@ -17,8 +17,8 @@ use cli::{
     query_installer_health, run_allocations_command, run_artifact_command, run_attach, run_complete, run_completions, run_control_command,
     run_daemon, run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_fleet_health, run_fleet_list,
     run_fleet_use, run_fleets, run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command,
-    run_memory_command, run_people, run_reconcile_command, run_resource_command, run_status, run_store_command, run_table_command, run_tui,
-    run_verb_command, run_wait, run_watch, run_web_command, while_input_is_open,
+    run_memory_command, run_old_names, run_people, run_reconcile_command, run_resource_command, run_status, run_store_command,
+    run_table_command, run_tui, run_verb_command, run_wait, run_watch, run_web_command, while_input_is_open,
 };
 
 // Parsing and dispatch run in sequence rather than nested: clap's derived
@@ -108,6 +108,7 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
             print!("{}", fleet_health::spread(result));
             Ok(())
         }
+        Some(SubCommand::Fleet { command: Some(FleetSubCommand::OldNames) }) => run_old_names(&cli, format).await,
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::List) }) => run_fleets(format).await,
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Use { name }) }) => run_fleet_use(&name, format).await,
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Status) }) => {

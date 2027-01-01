@@ -412,4 +412,6 @@ struct UIShell_ListRowSignal
   F32 along;
 };
 
+internal U32 uishell_change_along(void);
+
 #endif // UISHELL_PARTS_H

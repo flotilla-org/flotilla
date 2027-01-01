@@ -7,8 +7,14 @@ const FIRST: &str = "user_settings";
 pub(super) const DEFAULT: &str = FIRST;
 
 /// The commands it can hold, with what a person reads for each.
-pub(super) const COMMANDS: &[(&str, &str)] =
-    &[(FIRST, "Settings"), ("open_inbox", "Inbox"), ("new", "New"), ("toggle_overview", "Overview"), ("connect", "Connect to Your Fleet")];
+pub(super) const COMMANDS: &[(&str, &str)] = &[
+    (FIRST, "Settings"),
+    ("open_home", "Home"),
+    ("open_inbox", "Inbox"),
+    ("new", "New"),
+    ("toggle_overview", "Overview"),
+    ("connect", "Connect to Your Fleet"),
+];
 
 /// Every command a footer can hold.
 pub fn commands() -> impl Iterator<Item = &'static str> {

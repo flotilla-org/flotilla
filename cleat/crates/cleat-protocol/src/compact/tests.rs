@@ -380,7 +380,7 @@ fn what_did_not_change_is_not_sent_again() {
     let mut next = rich_packet();
     next.update.render_generation = 2;
     next.update.ops = Vec::new();
-    next.update.dirty = DirtyState::Clean;
+    next.update.dirty = DirtyState::Partial;
     let again = pipe.live(next.clone());
     assert!(again < 160 && again * 5 < first, "{again} bytes for nothing new, {first} for all of it");
     // What is gone is told, too.

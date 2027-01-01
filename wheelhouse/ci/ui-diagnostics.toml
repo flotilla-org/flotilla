@@ -204,6 +204,12 @@ flag = "page_parts"
 prefix = "page-parts"
 os = ["linux", "macos", "windows"]
 
+# The tool strip over a canned list, narrow and wide (docs/design/subject-workspaces.md, "Tool strip").
+[[diagnostic]]
+flag = "tool_strip"
+prefix = "tool-strip"
+os = ["linux", "macos", "windows"]
+
 # The picker's page over canned answers in flotilla's place (docs/design/new-picker/README.md).
 [[diagnostic]]
 flag = "picker_page"

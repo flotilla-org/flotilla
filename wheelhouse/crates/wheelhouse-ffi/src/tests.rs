@@ -240,7 +240,7 @@ workspace kind="vessel" {
   slot "shell" role="shell" kind="command" command="zsh"
   layout "agent" glyph="A" { tabs id="main" { slots role="agent"; }; }
   layout "all" { tabs id="main" { slots rest=true; }; }
-  strip { linked { for "issue" kind="issue" { match "flotilla.vessel" of="vessel"; order "display.label"; }; }; }
+  strip { section "Agents" { slots role="agent"; }; section "Linked" { for "issue" kind="issue" { match "flotilla.vessel" of="vessel"; order "display.label"; }; }; }
 }
 template "issue/compact" slot="compact" node-kind="entity" {
   field "label" key="display.label"
@@ -341,41 +341,42 @@ template "issue/compact" slot="compact" node-kind="entity" {
         assert_eq!(roles, [("primary".into(), 1, "agent".into()), ("t:shell".into(), 1, "shell".into())]);
         wheelhouse_slots_free(slots);
 
-        let subject = EntityView { provider: text(PROVIDER), kind: text("vessel"), id: text("worker") };
-        let strip = wheelhouse_strip_get(h, subject, &mut error);
-        let listed: Vec<(u32, String, String, String, u32)> = slice((*strip).entries, (*strip).count)
-            .unwrap()
+        let view = WheelhouseStripView {
+            slot: text("primary"),
+            kind: text("terminal"),
+            title: text("zsh"),
+            showing: 1,
+            focused: 1,
+            thread: ptr::null(),
+        };
+        let strip = &*wheelhouse_strip_get(h, id.into(), &view, 1, &mut error);
+        let sections = slice(strip.sections, strip.section_count).unwrap();
+        let titles: Vec<String> = sections.iter().map(|section| section.title.read().unwrap()).collect();
+        assert_eq!(titles, ["Agents", "Linked"]);
+        let agent = &*sections[0].entries;
+        assert_eq!(
+            (agent.name.read().unwrap(), agent.opens, agent.slot.read().unwrap()),
+            ("worker".into(), WHEELHOUSE_STRIP_OPENS_SLOT, "primary".into())
+        );
+        assert_eq!(agent.flags, WHEELHOUSE_STRIP_FOCUSED | WHEELHOUSE_STRIP_HAS_ENTITY);
+        let linked = slice(sections[1].entries, sections[1].entry_count).unwrap();
+        let listed: Vec<(String, String, String, u32, u32)> = linked
             .iter()
-            .map(|entry| {
-                let id = format!("{}/{}", entry.entity.kind.read().unwrap(), entry.entity.id.read().unwrap());
-                (entry.section, id, entry.icon.read().unwrap(), entry.status.read().unwrap(), entry.attention)
-            })
+            .map(|entry| (entry.name.read().unwrap(), entry.icon.read().unwrap(), entry.says.read().unwrap(), entry.flags, entry.opens))
             .collect();
+        let entity = WHEELHOUSE_STRIP_HAS_ENTITY;
         assert_eq!(
             listed,
             [
-                (WHEELHOUSE_STRIP_LINKED, "issue/i1".into(), "review".into(), "ci_failing".into(), 1),
-                (WHEELHOUSE_STRIP_LINKED, "issue/i2".into(), String::new(), String::new(), 0)
+                ("i1".into(), "review".into(), "Ci failing".into(), entity | WHEELHOUSE_STRIP_ATTENTION, WHEELHOUSE_STRIP_OPENS_ENTITY),
+                ("i2".into(), String::new(), "Issue".into(), entity, WHEELHOUSE_STRIP_OPENS_ENTITY)
             ]
         );
-        // Each entity's card presents what its entry does.
-        for entry in slice((*strip).entries, (*strip).count).unwrap() {
-            let card = wheelhouse_card_acquire(h, entry.entity, &mut error);
-            let mut c = MaybeUninit::uninit();
-            assert_eq!(wheelhouse_card(card, c.as_mut_ptr()), 1);
-            let c = c.assume_init();
-            assert_eq!(
-                (c.icon.read().unwrap(), c.status.read().unwrap(), c.attention),
-                (entry.icon.read().unwrap(), entry.status.read().unwrap(), entry.attention)
-            );
-            wheelhouse_card_release(card);
-        }
-        wheelhouse_strip_free(strip);
-        let missing = EntityView { provider: text(PROVIDER), kind: text("vessel"), id: text("nobody") };
-        let strip = wheelhouse_strip_get(h, missing, &mut error);
-        assert_eq!((*strip).count, 0);
-        wheelhouse_strip_free(strip);
-        assert!(wheelhouse_strip_get(ptr::null_mut(), subject, &mut error).is_null());
+        assert_eq!((strip.has_layout, strip.layout_name.read().unwrap(), strip.shown), (1, "All".into(), 1));
+        let missing = WorkspaceId::from_bytes([9; 16]);
+        assert_eq!((*wheelhouse_strip_get(h, missing.into(), ptr::null(), 0, &mut error)).section_count, 0);
+        assert!(error.is_null());
+        assert!(wheelhouse_strip_get(ptr::null_mut(), id.into(), ptr::null(), 0, &mut error).is_null());
         assert!(!error.is_null());
         wheelhouse_string_free(error);
         error = ptr::null_mut();

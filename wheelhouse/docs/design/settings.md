@@ -128,8 +128,8 @@ shortcuts {
 
 Some settings are only ever a device's: fonts, which are files on it; what may
 drive or read the app (`automation`, `accessibility`, the clipboard); the Mac's
-window furniture; `direct_cleat_attach`; the tool strip's section sizes. They
-are never read from the person's file; one found there is kept, and said to do
+window furniture; `direct_cleat_attach`; whether the tool strip is wide, and its width. They are
+never read from the person's file; one found there is kept, and said to do
 nothing.
 
 Any other can differ on one device. Changing a setting changes it everywhere,
@@ -184,8 +184,9 @@ changes.
 
 The shape is `panel_ground`, `panel_corner_radius`, `panel_gap`,
 `panel_border_px`, `rounded_corner_amount`, `tab_style`, `row_padding`,
-`section_padding` and `small_controls` when they aren't set. It is the window's theme's; a workspace with a theme of its own
-takes only its colors. Your own settings, and your own theme colors, win over
+`section_padding`, `small_controls` and `tool_strip_wide` when they aren't set.
+It is the window's theme's; a workspace with a theme of its own takes only its
+colors. Your own settings, and your own theme colors, win over
 any theme.
 
 Where no theme has a saved name, Default is drawn instead, light for a name that

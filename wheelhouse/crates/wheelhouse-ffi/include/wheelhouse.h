@@ -1414,11 +1414,32 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Not applied, and nothing changed; error_out says why.
 #define WHEELHOUSE_INTENT_REFUSED 2
 
-// The workspaces next to the subject's: ancestors, then children.
-#define WHEELHOUSE_STRIP_RELATED 0
+// Choosing the entry does nothing; `why` says why.
+#define WHEELHOUSE_STRIP_OPENS_NOTHING 0
 
-// Items the subject links to, such as its change requests and issues.
-#define WHEELHOUSE_STRIP_LINKED 1
+// It shows the View of `slot`.
+#define WHEELHOUSE_STRIP_OPENS_SLOT 1
+
+// It opens the state document `document` of the agent in `slot`.
+#define WHEELHOUSE_STRIP_OPENS_DOCUMENT 2
+
+// It takes its entity's primary action.
+#define WHEELHOUSE_STRIP_OPENS_ENTITY 3
+
+// It waits on the person.
+#define WHEELHOUSE_STRIP_ATTENTION 1
+
+// There is nothing in it yet, or it isn't on screen.
+#define WHEELHOUSE_STRIP_WEAK 2
+
+// Its View has the focus.
+#define WHEELHOUSE_STRIP_FOCUSED 4
+
+// `count` is how many are left of what it counts.
+#define WHEELHOUSE_STRIP_HAS_COUNT 8
+
+// `entity` is what its card and menu are of.
+#define WHEELHOUSE_STRIP_HAS_ENTITY 16
 
 // Being installed or registered.
 #define WHEELHOUSE_TENDER_PREPARING 0
@@ -3930,23 +3951,58 @@ typedef struct {
 } WheelhouseLevelMenuItem;
 
 typedef struct {
-  // WHEELHOUSE_STRIP_*.
-  uint32_t section;
-  WheelhouseEntity entity;
-  // What a chip of the entity presents, whether or not the sidebar shows
-  // one: its status, attention and icon (a symbolic name or a glyph), as
-  // a stream node's are; absent ones are empty.
-  WheelhouseText status;
-  uint32_t attention;
+  // Which entry of its strip it is, whatever it says now.
+  WheelhouseText key;
+  WheelhouseText name;
+  WheelhouseText says;
+  WheelhouseText why;
+  // A symbolic name or a glyph; empty for the one plain mark.
   WheelhouseText icon;
+  // Its state in its provider's word, to color it by.
+  WheelhouseText status;
+  // WHEELHOUSE_STRIP_ATTENTION and the others.
+  uint32_t flags;
+  uint32_t count;
+  WheelhouseEntity entity;
+  // WHEELHOUSE_STRIP_OPENS_*.
+  uint32_t opens;
+  WheelhouseText slot;
+  WheelhouseText document;
 } WheelhouseStripEntry;
 
-// A subject's strip, in section order, then in the order its loops list
-// them.
 typedef struct {
+  // Empty for one without.
+  WheelhouseText title;
   const WheelhouseStripEntry *entries;
-  size_t count;
+  size_t entry_count;
+} WheelhouseStripSection;
+
+typedef struct {
+  const WheelhouseStripSection *sections;
+  size_t section_count;
+  // Whether the workspace has layouts, which the foot of the strip names.
+  uint32_t has_layout;
+  WheelhouseText layout_title;
+  WheelhouseText layout_name;
+  // How the layout was changed; empty when a reset would do nothing.
+  WheelhouseText layout_says;
+  // Whether the workspace shows its strip.
+  uint32_t shown;
 } WheelhouseStrip;
+
+// A View in a tab of the workspace.
+typedef struct {
+  WheelhouseText slot;
+  WheelhouseText kind;
+  // Its tab's title.
+  WheelhouseText title;
+  // Its tab is the selected one.
+  uint32_t showing;
+  uint32_t focused;
+  // The agent's thread it has read, whose state documents the strip
+  // counts; NULL for none.
+  const WheelhouseRichText *thread;
+} WheelhouseStripView;
 
 // How setting up stands; its texts are good until the next call with the
 // handle.
@@ -3963,6 +4019,53 @@ typedef struct {
   WheelhouseText key;
   WheelhouseText fingerprint;
 } WheelhouseSuiteView;
+
+// An act a row offers: runs says wheelhouse_table_page_press runs it, else it
+// asks for something first, as wheelhouse_table_acts has it once the row is
+// selected.
+typedef struct {
+  WheelhouseText label;
+  uint32_t runs;
+} WheelhouseTablePageButton;
+
+// A row as a page shows it; a text it has nothing for is empty.
+typedef struct {
+  // Its subject.
+  WheelhouseText kind;
+  WheelhouseText address;
+  WheelhouseText title;
+  // Where it is, and its badges.
+  WheelhouseText detail;
+  WheelhouseText time;
+  WheelhouseText state;
+  // What it is at the front for.
+  const WheelhouseText *flags;
+  size_t flags_len;
+  // The change requests of its subject.
+  const WheelhouseText *related;
+  size_t related_len;
+  // What it offers, the likeliest last.
+  const WheelhouseTablePageButton *buttons;
+  size_t buttons_len;
+  // WHEELHOUSE_ACTING_*: the last one run on it, and why it failed.
+  uint32_t acting;
+  WheelhouseText reason;
+} WheelhouseTablePageRow;
+
+// A table that is part of a page.
+typedef struct {
+  // It shows cards, not rows.
+  uint32_t cards;
+  // What it is called; empty for nothing.
+  WheelhouseText title;
+  // The workspace template that shows all of it, and one row chosen; empty
+  // for the table itself and what the row is about.
+  WheelhouseText opens;
+  const WheelhouseTablePageRow *rows;
+  size_t rows_len;
+  // How many rows the table has.
+  uint64_t total;
+} WheelhouseTablePage;
 
 // A subject a row names: its kind and its address.
 typedef struct {
@@ -6082,9 +6185,11 @@ uint32_t wheelhouse_picker_unused_name(WheelhouseCore *h, WheelhouseText *out);
 // WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, flotilla would refuse
 // it, or has yet to say) or _INVALID. `wake` (if not NULL) is called from
 // another thread when flotilla refuses the start, so the host asks again.
+// With `stays` the workspace holds more than its picker, and keeps its name.
 uint32_t wheelhouse_picker_start(WheelhouseCore *h,
                                  WheelhouseWorkspaceId workspace,
                                  WheelhouseText message,
+                                 uint32_t stays,
                                  void (*wake)(void),
                                  uint64_t *request_out,
                                  char **error_out);
@@ -7052,25 +7157,15 @@ uint32_t wheelhouse_level_menu_choose(WheelhouseCore *h,
                                       uint64_t *request_out,
                                       char **error_out);
 
-// The strip of subject's workspace, as the sidebar's current facts give it:
-// empty for a subject not in the catalog or a kind without a strip. It
-// follows the catalog: read it again when the snapshot's revision moves.
-// Free it with wheelhouse_strip_free.
-WheelhouseStrip *wheelhouse_strip_get(WheelhouseCore *h,
-                                      WheelhouseEntity subject,
-                                      char **error_out);
-
-void wheelhouse_strip_free(WheelhouseStrip *strip);
-
-// Whether the workspace of `subject` (NULL: a workspace with none) shows
-// its tool strip, with `views_not_showing` of its Views not on screen and
-// `layouts` Workspace Layouts, the current one rearranged if `adjusted`.
-uint32_t wheelhouse_strip_shown(WheelhouseCore *h,
-                                const WheelhouseEntity *subject,
-                                size_t views_not_showing,
-                                size_t layouts,
-                                uint32_t adjusted,
-                                char **error_out);
+// The tool strip of `workspace`, whose tabs hold `views`: borrowed from the
+// core until the next call of this, so copy what is kept longer. Read it
+// every frame; it allocates nothing while nothing it is read from changes.
+// Empty for a workspace not registered. NULL on error.
+const WheelhouseStrip *wheelhouse_strip_get(WheelhouseCore *h,
+                                            WheelhouseWorkspaceId workspace,
+                                            const WheelhouseStripView *views,
+                                            size_t view_count,
+                                            char **error_out);
 
 // Starts setting up what Wheelhouse.app carries, when this executable is in
 // a bundle that carries it; NULL when it isn't. This process's PATH then
@@ -7109,6 +7204,25 @@ char *wheelhouse_suite_link_tools(const WheelhouseSuite *suite, uint32_t *linked
 // # Safety
 // `suite` is NULL or a live handle, never used again.
 void wheelhouse_suite_stop(WheelhouseSuite *suite);
+
+// Whether the table's link makes it part of a page.
+uint32_t wheelhouse_table_is_page(const WheelhouseTable *table);
+
+// What a page shows of a table that is part of one, in out, and returns
+// whether it is. Borrowed until the next wheelhouse_table_page on table.
+// provider (if not NULL) says what its subjects' change requests are. Read
+// each frame it is shown, after wheelhouse_table_frame: an idle one allocates
+// nothing.
+uint32_t wheelhouse_table_page(WheelhouseTable *table,
+                               const WheelhouseTablesProvider *provider,
+                               WheelhouseTablePage *out);
+
+// Runs button button of the row whose subject has address item, where it runs
+// as it is pressed; 0, and why in error_out, when it can't.
+uint32_t wheelhouse_table_page_press(WheelhouseTable *table,
+                                     WheelhouseText item,
+                                     size_t button,
+                                     char **error_out);
 
 // How many canned tables there are.
 size_t wheelhouse_table_count(void);

@@ -148,9 +148,26 @@ def native_checks(build):
         "open-table",
         _on_display(["{python}", "tools/test-open-table.py"]),
         LINUX,
-        srcs = ["tools/test-open-table.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl",
+        srcs = ["tools/test-open-table.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl",
                 "crates/wheelhouse-tables-http/tests/data/flotilla-tables.json"],
         env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
+    )
+    _run(
+        "home",
+        _on_display(["{python}", "tools/test-home.py"]),
+        LINUX,
+        srcs = ["tools/test-home.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
+        env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
+    )
+    _run(
+        "tool-strip",
+        _on_display(["{python}", "tools/test-tool-strip.py"]),
+        LINUX,
+        srcs = ["tools/test-tool-strip.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
+        env = app_env | {
+            "FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)",
+            "FEARNOUGHT": "$(location //fearnought:fearnought-bin-fearnought)",
+        },
     )
     _run("table-startup", _on_display(["{python}", "tools/test-table-startup.py"]), UNIX + WINDOWS,
          srcs = ["tools/test-table-startup.py"], env = app_env)
