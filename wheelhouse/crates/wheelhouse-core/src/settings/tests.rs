@@ -450,6 +450,26 @@ fn shortcuts_change_are_removed_and_are_put_back() {
 }
 
 #[test]
+fn settings_has_the_macs_own_shortcut_unless_a_person_gave_it_away() {
+    let all = |platform: Platform, text: Option<&str>| {
+        let mut you = You::new(platform);
+        you.load(text);
+        ["user_settings", "next_panel", "prev_panel"].map(|command| keys(&you, command).join(" "))
+    };
+    assert_eq!(
+        all(Platform::Mac, None),
+        ["super+comma", "super+shift+period", "super+shift+comma"].map(|keys| chord(keys).unwrap().to_string())
+    );
+    assert_eq!(all(Platform::Other, None), ["ctrl+alt+s", "ctrl+comma", "ctrl+shift+comma"].map(|keys| chord(keys).unwrap().to_string()));
+    let own = "shortcuts {\n    next_panel remove=\"main+comma\" add=\"main+j\"\n}\n";
+    assert_eq!(all(Platform::Mac, Some(own))[1], "super+j");
+    let mut you = You::new(Platform::Mac);
+    you.load(Some("shortcuts {\n    open add=\"main+comma\"\n}\n"));
+    let first = you.shortcuts().iter().find(|shortcut| Some(shortcut.chord) == chord("super+comma"));
+    assert_eq!(first.unwrap().command, "open");
+}
+
+#[test]
 fn unknown_settings_and_comments_are_kept() {
     let text = "// mine\nwarp_factor 9 level=\"high\" // fast\nanimations false // tired\n// next\nholodeck {\n    program \"beach\"\n}\nshortcuts {\n    // a note\n    engage add=\"main+shift+e\" hold=true\n}\n// end\n";
     let mut settings = loaded(text);

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rigging_question::{Kind, Question};
 use wheelhouse_core::settings::screen::{More, Screen, View, EVERY_COLOR};
-use wheelhouse_core::settings::{footer, Change, Kept, Page, Settings};
+use wheelhouse_core::settings::{footer, Change, Keep, Page, Settings};
 
 const PAGES: [Page; 8] = [Page::Theme, Page::Text, Page::Window, Page::Sidebar, Page::Terminal, Page::Keys, Page::Overview, Page::Privacy];
 const HEAD: &str = "// What you've changed in Wheelhouse. Anything not here has its default.\n";
@@ -38,11 +38,33 @@ impl App {
 
     fn change(&mut self, key: &str, change: Change) {
         let host = self.held.get(key).cloned().unwrap_or_default();
-        match self.settings.change(key, change, &host).unwrap() {
-            Kept::You => {}
-            Kept::Host(text) if text.is_empty() => drop(self.held.remove(key)),
-            Kept::Host(text) => drop(self.held.insert(key.to_owned(), text)),
+        let kept = self.settings.change(key, change, &host).unwrap();
+        self.keep(kept);
+    }
+
+    fn keep(&mut self, kept: Vec<Keep>) {
+        for Keep { key, value } in kept {
+            match value.is_empty() {
+                true => self.held.remove(&key),
+                false => self.held.insert(key, value),
+            };
         }
+    }
+
+    /// Saves what is seen as the theme `name`, and chooses it.
+    fn save_theme(&mut self, name: &str) {
+        let held = |key: &str| self.held.get(key).map_or("", String::as_str);
+        let (file, text) = self.settings.save_theme(name, held).unwrap();
+        self.settings.themes_mut().set_files(&[(&file, &text)]);
+        let kept = self.settings.choose_saved(name, held).unwrap();
+        self.keep(kept);
+        self.follow();
+    }
+
+    /// The window is drawn in the theme the person has.
+    fn follow(&mut self) {
+        let theme = self.held.get("theme").cloned().or_else(|| self.settings.text("theme")).unwrap();
+        self.settings.themes_mut().follow(&theme);
     }
 
     fn view(&self) -> View {
@@ -297,6 +319,97 @@ fn a_theme_saved_from_what_is_seen_looks_the_same() {
     assert_eq!(fresh.says("theme_color focus border"), says("#ff0000ff", "From the theme", None));
     assert_eq!(fresh.says("panel_gap"), says("0.125", "From the theme", None));
     assert_eq!(fresh.row("tab_style").0.value, "line");
+}
+
+#[test]
+fn saving_a_theme_chooses_it_and_moves_what_is_in_it() {
+    let accent = "theme_color focus border";
+    let mut app = App::with("tab_gap 0.1\n");
+    app.follow();
+    let blue = app.says(accent).0;
+    app.change(accent, Change::To("#ff4fa3ff"));
+    app.change("tab_style", Change::To("line"));
+    app.change("panel_gap", Change::OnlyHere);
+    app.change("panel_gap", Change::To("0.125"));
+    let seen = |app: &mut App| [accent, "tab_style", "panel_gap"].map(|key| app.says(key));
+    let before = seen(&mut app);
+    app.save_theme("Trial pink");
+    let theirs = |value: &str| says(value, "From the theme", None);
+    assert_eq!(app.row("theme").0.shown(), "Trial pink");
+    assert_eq!(seen(&mut app), [theirs("#ff4fa3ff"), theirs("line"), theirs("0.125")]);
+    assert_eq!(app.says("tab_gap").1, "You", "a theme has no say in it");
+    assert_eq!(app.held.keys().collect::<Vec<_>>(), ["theme"]);
+
+    // Another theme is as it is.
+    app.change("theme", Change::To("Solarized (Light)"));
+    app.follow();
+    assert_eq!(app.says(accent).1, "From the theme");
+    assert_ne!(app.says(accent).0, "#ff4fa3ff");
+    app.change("theme", Change::Undo);
+    app.follow();
+    assert_eq!((app.row("theme").0.shown(), app.says(accent)), ("Trial pink", theirs("#ff4fa3ff")));
+
+    // One Undo takes back the choice and all that moved with it.
+    let mut app = App::with("tab_gap 0.1\n");
+    app.follow();
+    app.change(accent, Change::To("#ff4fa3ff"));
+    app.change("tab_style", Change::To("line"));
+    app.change("panel_gap", Change::OnlyHere);
+    app.change("panel_gap", Change::To("0.125"));
+    app.save_theme("Trial pink");
+    app.change("theme", Change::Undo);
+    app.follow();
+    assert_eq!(app.row("theme").0.shown(), "Default (Dark)");
+    let values = |rows: [(String, String, Option<String>); 3]| rows.map(|(value, source, _)| (value, source));
+    assert_eq!(values(seen(&mut app)), values(before));
+    let (_, text) = app.restarted();
+    assert!(text.contains("#ff4fa3ff") && text.contains("tab_style \"line\""), "{text}");
+
+    // What was changed again since stays.
+    let mut app = App::default();
+    app.change(accent, Change::To("#ff4fa3ff"));
+    app.change("tab_style", Change::To("line"));
+    app.save_theme("Trial pink");
+    app.change(accent, Change::To("#00ff00ff"));
+    app.change("theme", Change::Undo);
+    app.follow();
+    assert_eq!((app.says(accent).0.as_str(), app.says("tab_style").0.as_str()), ("#00ff00ff", "line"));
+    app.change(accent, Change::To(""));
+    assert_eq!(app.says(accent).0, blue);
+    assert!(app.settings.choose_saved("No such theme", |_| "").is_err());
+}
+
+#[test]
+fn a_change_kept_on_this_device_leaves_the_others_as_they_were() {
+    let mut app = App::with("tab_gap 0.1\n");
+    // Nothing changed since it started: everywhere's stays.
+    app.change("tab_gap", Change::OnlyHere);
+    assert_eq!((app.settings.you().get("tab_gap"), app.held["tab_gap"].as_str()), (Some("0.1"), "0.1"));
+    app.change("tab_gap", Change::Undo);
+    app.change("tab_gap", Change::To("0.3"));
+    app.change("hover_cards_outside_sidebar", Change::To("true"));
+    let (gap, rail) = (app.says("tab_gap"), app.says("hover_cards_outside_sidebar"));
+    app.change("tab_gap", Change::OnlyHere);
+    app.change("hover_cards_outside_sidebar", Change::OnlyHere);
+    assert_eq!((app.settings.you().get("tab_gap"), app.settings.you().get("hover_cards_outside_sidebar")), (Some("0.1"), None));
+    assert_eq!(app.says("tab_gap"), says("0.3", "Only on this device", Some("0.3")));
+    assert_eq!(
+        (app.says("hover_cards_outside_sidebar").0.as_str(), app.says("hover_cards_outside_sidebar").1.as_str()),
+        ("true", "Only on this device")
+    );
+    // Undo takes it back whole.
+    app.change("tab_gap", Change::Undo);
+    app.change("hover_cards_outside_sidebar", Change::Undo);
+    assert_eq!((app.says("tab_gap").0, app.says("tab_gap").1), (gap.0, gap.1));
+    assert_eq!((app.says("hover_cards_outside_sidebar").0, app.says("hover_cards_outside_sidebar").1), (rail.0, rail.1));
+    assert_eq!(app.held, BTreeMap::new());
+    // Kept here, then the same as everywhere: what the others have.
+    app.change("tab_gap", Change::To("0.2"));
+    app.change("tab_gap", Change::OnlyHere);
+    let (mut app, text) = app.restarted();
+    assert!(text.contains("tab_gap 0.3\n"), "{text}");
+    app.change("tab_gap", Change::Everywhere);
+    assert_eq!(app.says("tab_gap").0, "0.3");
 }
 
 #[test]

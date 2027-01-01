@@ -144,6 +144,8 @@ struct UIShell_SettingsPageState
   U8 said[256];
   U64 said_size;
   B32 said_wrong;
+  // It is new, and scrolls into sight.
+  B32 said_shows;
 };
 
 #endif // UISHELL_VIEWS_H

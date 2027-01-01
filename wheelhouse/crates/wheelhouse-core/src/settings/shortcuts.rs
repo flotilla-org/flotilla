@@ -132,7 +132,7 @@ const fn not_on_mac(command: &'static str, chord: &'static str) -> DefaultShortc
 /// Never written to a person's file, so one added here reaches everyone.
 pub static DEFAULTS: &[DefaultShortcut] = &[
     everywhere("open", "main+o"),
-    everywhere("user_settings", "main+alt+s"),
+    by_platform("user_settings", "main+comma", "main+alt+s"),
     everywhere("new_project", "main+shift+n"),
     everywhere("open_project", "main+shift+o"),
     everywhere("save_project", "main+shift+s"),
@@ -150,7 +150,7 @@ pub static DEFAULTS: &[DefaultShortcut] = &[
     everywhere("new_panel_right", "main+p"),
     everywhere("new_panel_down", "main+minus"),
     everywhere("rotate_panel_columns", "main+2"),
-    everywhere("next_panel", "main+comma"),
+    by_platform("next_panel", "main+shift+period", "main+comma"),
     everywhere("prev_panel", "main+shift+comma"),
     everywhere("focus_panel_right", "main+alt+right"),
     everywhere("focus_panel_left", "main+alt+left"),

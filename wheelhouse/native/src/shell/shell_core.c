@@ -4142,32 +4142,50 @@ rd_setting_held(String8 key)
   return cfg_node_child_from_string(project, str8_skip(key, rd_project_key_prefix.size))->first->string;
 }
 
+// Saves what the core's last change left to the host.
+internal void
+rd_setting_keep(void)
+{
+  WheelhouseText k = {0}, v = {0};
+  for(U64 i = 0; wheelhouse_setting_keep(rd_state->settings, i, &k, &v); i += 1)
+  {
+    String8 key = str8((U8 *)k.data, k.len), value = str8((U8 *)v.data, v.len);
+    if(str8_match(rd_setting_held(key), value, 0)) { continue; }
+    if(str8_match(str8_prefix(key, rd_project_key_prefix.size), rd_project_key_prefix, 0))
+    {
+      CFG_Node *project = cfg_node_child_from_string(cfg_node_root(), str8_lit("project"));
+      String8 name = str8_skip(key, rd_project_key_prefix.size);
+      if(value.size == 0) { cfg_node_release(rd_state->cfg, cfg_node_child_from_string(project, name)); }
+      else if(project != &cfg_nil_node) { cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, project, name), value); }
+    }
+    else { rd_device_setting_write(rd_user_cfg(), key, value); }
+  }
+  rd_request_frame();
+}
+
+internal WheelhouseText
+rd_setting_held_text(void *host, WheelhouseText key)
+{
+  return rd_setting_text(rd_setting_held(str8((U8 *)key.data, key.len)));
+}
+
 // Every change to the user's or the project's settings: `change` is a
 // WHEELHOUSE_CHANGE_*. Returns whether `value` is one the setting can have.
 internal B32
 rd_setting_change(String8 key, U32 change, String8 value)
 {
-  Temp scratch = scratch_begin(0, 0);
-  WheelhouseText keep = {0};
-  // Both may be in the node this replaces.
-  key = push_str8_copy(scratch.arena, key);
-  String8 held = push_str8_copy(scratch.arena, rd_setting_held(key));
-  U32 kept = wheelhouse_setting_change(rd_state->settings, rd_setting_text(key), change, rd_setting_text(value), rd_setting_text(held), &keep);
-  if(kept == WHEELHOUSE_KEPT_HOST)
-  {
-    String8 text = str8((U8 *)keep.data, keep.len);
-    if(str8_match(str8_prefix(key, rd_project_key_prefix.size), rd_project_key_prefix, 0))
-    {
-      CFG_Node *project = cfg_node_child_from_string(cfg_node_root(), str8_lit("project"));
-      String8 name = str8_skip(key, rd_project_key_prefix.size);
-      if(text.size == 0) { cfg_node_release(rd_state->cfg, cfg_node_child_from_string(project, name)); }
-      else if(project != &cfg_nil_node) { cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, project, name), text); }
-    }
-    else { rd_device_setting_write(rd_user_cfg(), key, text); }
-  }
-  rd_request_frame();
-  scratch_end(scratch);
-  return kept != WHEELHOUSE_KEPT_NOWHERE;
+  B32 changed = wheelhouse_setting_change(rd_state->settings, rd_setting_text(key), change, rd_setting_text(value), rd_setting_text(rd_setting_held(key)));
+  rd_setting_keep();
+  return changed;
+}
+
+// Chooses the theme `name`, just saved from what is seen.
+internal B32
+rd_setting_choose_saved_theme(String8 name)
+{
+  B32 chosen = wheelhouse_setting_choose_saved_theme(rd_state->settings, rd_setting_held_text, 0, rd_setting_text(name));
+  rd_setting_keep();
+  return chosen;
 }
 
 // Gives this device its own value of one of the person's settings, starting

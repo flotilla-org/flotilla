@@ -1566,6 +1566,8 @@ internal B32 rd_cfg_setting_change(CFG_Node *cfg, String8 name, U32 change, Stri
 internal String8 rd_setting_key(CFG_Node *cfg, String8 name);
 internal String8 rd_setting_held(String8 key);
 internal B32 rd_setting_change(String8 key, U32 change, String8 value);
+internal B32 rd_setting_choose_saved_theme(String8 name);
+internal WheelhouseText rd_setting_held_text(void *host, WheelhouseText key);
 // The nil state if nothing has asked for the View's yet: this makes none.
 internal RD_ViewState *rd_view_state_from_view__existing(RD_ViewAddress view);
 internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view);

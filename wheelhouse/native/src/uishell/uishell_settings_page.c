@@ -13,13 +13,9 @@ struct UIShell_SettingsPage
   // The page beside the ways in to each: it scrolls by itself.
   UI_Box *content;
   F32 x0, x1, y;
+  // Where what saving a theme said is.
+  F32 said_y0, said_y1;
 };
-
-internal WheelhouseText
-uishell_settings_held(void *host, WheelhouseText key)
-{
-  return rd_setting_text(rd_setting_held(uishell_sidebar_string(key)));
-}
 
 // What the open project is called.
 internal String8
@@ -38,6 +34,7 @@ uishell_settings_say(UIShell_SettingsPageState *v, String8 text, B32 wrong)
   v->said_size = Min(text.size, sizeof(v->said));
   MemoryCopy(v->said, text.str, v->said_size);
   v->said_wrong = wrong;
+  v->said_shows = 1;
   rd_request_frame();
 }
 
@@ -418,19 +415,23 @@ uishell_settings_naming(UIShell_SettingsPage *p, UI_Box *card, F32 y, F32 w)
   if(field.escape) { v->naming = 0; rd_request_frame(); }
   if(!(go || field.enter) || v->name.size == 0) { return; }
   WheelhouseText file = {0}, text = {0};
-  if(!wheelhouse_settings_page_save_theme(v->core, rd_state->settings, uishell_settings_held, 0, uishell_sidebar_text(uishell_text_box_text(&v->name)), &file, &text))
+  if(!wheelhouse_settings_page_save_theme(v->core, rd_state->settings, rd_setting_held_text, 0, uishell_sidebar_text(uishell_text_box_text(&v->name)), &file, &text))
   {
     uishell_settings_say(v, uishell_sidebar_string(text), 1);
     return;
   }
   String8 folder = uishell_theme_files.folder, path = push_str8f(p->scratch, "%S/%S", folder, uishell_sidebar_string(file));
-  make_directory(folder);
-  if(!write_data_to_file_path(path, uishell_sidebar_string(text)))
+  if(!uishell_dashboard_make_directories(folder) || !uishell_replace_file(p->scratch, path, uishell_sidebar_string(text)))
   {
     uishell_settings_say(v, push_str8f(p->scratch, "%S couldn't be written.", path), 1);
     return;
   }
   uishell_themes_read();
+  if(!rd_setting_choose_saved_theme(uishell_text_box_text(&v->name)))
+  {
+    uishell_settings_say(v, push_str8f(p->scratch, "%S is saved, but can't be used.", path), 1);
+    return;
+  }
   uishell_settings_say(v, push_str8f(p->scratch, "Saved as %S.", path), 0);
   uishell_text_box_clear(&v->name);
   v->naming = 0;
@@ -554,7 +555,10 @@ uishell_settings_control(UIShell_SettingsPage *p, UI_Box *card, UIShell_Settings
     }break;
     case WHEELHOUSE_ASK_ACTION:
     {
-      UI_Parent(card) if(uishell_button_plain(l, r2f32p(x0, y, x1, y + h), uishell_sidebar_string(row->value), id, 0, 0)) { uishell_settings_act(p, row); }
+      B32 go = 0;
+      UI_Parent(card) { go = uishell_button_plain(l, r2f32p(x0, y, x1, y + h), uishell_sidebar_string(row->value), id, 0, 0); }
+      // Outside the card, as a text box's key is of where it is asked for.
+      if(go) { uishell_settings_act(p, row); }
     }break;
   }
   *source_x1 = s->stacked ? l->space_m + uishell_settings_source_width(l) : x0 - l->space_s;
@@ -603,7 +607,12 @@ uishell_settings_row(UIShell_SettingsPage *p, UI_Box *list, F32 top_y, F32 w, U6
     uishell_settings_naming(p, card, y + l->space_s, w);
     y += l->space_s + l->control_h;
   }
-  if(says) { y += l->space_s + uishell_text(l, card, v2f32(l->space_m, y + l->space_s), w - 2*l->space_m, str8(v->said, v->said_size), v->said_wrong ? l->refusal : l->muted, str8_lit("settings_said"), 0); }
+  if(says)
+  {
+    p->said_y0 = top_y + y;
+    y += l->space_s + uishell_text(l, card, v2f32(l->space_m, y + l->space_s), w - 2*l->space_m, str8(v->said, v->said_size), v->said_wrong ? l->refusal : l->muted, str8_lit("settings_said"), 0);
+    p->said_y1 = top_y + y + l->space_m;
+  }
   card->fixed_size.y = y + l->space_m;
   return top_y + card->fixed_size.y;
 }
@@ -643,13 +652,15 @@ uishell_settings_group(UIShell_SettingsPage *p, U64 first, U64 end)
   }
   UI_Box *card = uishell_card(l, p->content, r2f32p(p->x0, p->y, p->x1, p->y), l->surface_faint, push_str8f(p->scratch, "settings_%llu", (unsigned long long)first), 0);
   card->fixed_size.x = w;
-  F32 y = 0;
+  F32 y = 0, said_before = p->said_y1;
   for(U64 i = first; i < end; i += 1)
   {
     if(i != first) { UI_Parent(card) UI_Rect(r2f32p(0, y, w, y + 1)) UI_BackgroundColor(l->edge) { ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground, ui_key_zero()); } }
     y = uishell_settings_row(p, card, y, w, i);
   }
+  B32 said = p->said_y1 != said_before;
   card->fixed_size.y = y;
+  if(said) { p->said_y0 += p->y; p->said_y1 += p->y; }
   p->y += y;
 }
 
@@ -704,6 +715,8 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
   Temp scratch = scratch_begin(0, 0);
   UIShell_SettingsPage page = {.look = uishell_look(), .scratch = scratch.arena, .v = v}, *p = &page;
   UIShell_Look *l = &p->look;
+  // What is said in this frame is laid out in the next.
+  B32 shows = v->said_shows;
   // A zeroed box's cursor is nowhere: a text's starts at line and column 1.
   if(v->search.cursor.line == 0) { uishell_text_box_clear(&v->search); }
   if(v->name.cursor.line == 0) { uishell_text_box_clear(&v->name); }
@@ -711,7 +724,7 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
   p->root->background_color = l->on_ground ? l->ground : l->surface;
   if(v->open && uishell_menu_dismissed(&v->menu, p->root, &v->focus, str8_lit("settings"))) { v->open = UIShell_SettingsMenu_None; }
 
-  wheelhouse_settings_page_show(v->core, rd_state->settings, uishell_settings_held, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), &p->shown);
+  wheelhouse_settings_page_show(v->core, rd_state->settings, rd_setting_held_text, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), &p->shown);
   uishell_settings_menu(p);
 
   F32 pad = l->space_s, tabs_w = floor_f32(l->px*13);
@@ -758,6 +771,15 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
   p->y += l->space_l;
   UI_Parent(p->content) UI_PrefWidth(ui_px(1, 1)) UI_PrefHeight(ui_px(p->y, 1)) { ui_spacer(ui_px(p->y, 1)); }
   ui_signal_from_box(p->content);
+  if(shows && p->said_y1 > 0)
+  {
+    // Asked again until it stays: a page that has just grown scrolls only as
+    // far as it did before.
+    F32 *off = &p->content->view_off_target.y, was = *off;
+    *off = floor_f32(Min(Max(was, p->said_y1 - content_dim.y), p->said_y0));
+    v->said_shows = abs_f32(*off - was) >= 1;
+    rd_request_frame();
+  }
   uishell_page_end(l, p->root, &v->focus, dim.y);
   scratch_end(scratch);
 }

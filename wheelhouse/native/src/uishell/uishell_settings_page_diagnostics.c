@@ -152,6 +152,16 @@ uishell_settings_diag_says(String8 key, String8 source)
   return str8_match(ui_box_is_nil(box) ? str8_zero() : ui_box_display_string(box), source, 0);
 }
 
+// Whether what saving a theme said is in sight, and as it ought to be.
+internal B32
+uishell_settings_diag_said(UIShell_SettingsDiag *d, String8 end, B32 wrong)
+{
+  UI_Box *said = uishell_parts_diag_box(str8_lit("###settings_said_line_0"));
+  Rng2F32 r = said->rect, in = uishell_settings_diag_content()->rect;
+  return !ui_box_is_nil(said) && r.y0 >= in.y0 && r.y1 <= in.y1 && d->view.said_wrong == wrong &&
+         str8_match(str8_postfix(str8(d->view.said, d->view.said_size), end.size), end, 0);
+}
+
 #define SettingsCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL settings page: %s (line %d)\n", label, __LINE__); failures++; } \
                                              else { fprintf(stderr, "PASS settings page: %s\n", label); } } while(0)
 
@@ -173,7 +183,7 @@ uishell_settings_diag_every_page(UIShell_SettingsDiag *d, char *look)
     if(!ui_box_is_nil(tabs)) { cut += uishell_diag_labels_cut(&l, tabs, where); }
     U64 moved = 0, rows = 0;
     WheelhouseSettingsView shown = {0};
-    wheelhouse_settings_page_show(d->view.core, rd_state->settings, uishell_settings_held, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), &shown);
+    wheelhouse_settings_page_show(d->view.core, rd_state->settings, rd_setting_held_text, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), &shown);
     String8List keys = {0}, switches = {0};
     for(U64 r = 0; r < shown.row_count; r += 1)
     {
@@ -249,6 +259,13 @@ uishell_settings_page_diagnostics(RD_WindowState *ws)
   SettingsCheck(uishell_settings_diag_choose(d, str8_lit("Same as everywhere")) && uishell_settings_diag_says(gap, from_default) && !rd_device_setting(rd_user_cfg(), gap).size,
                 "and makes it the same as everywhere again");
 
+  String8 rail = str8_lit("hover_cards_outside_sidebar");
+  uishell_settings_diag_click(d, uishell_settings_diag_control(rail));
+  uishell_settings_diag_click(d, uishell_settings_diag_part(rail, "more"));
+  SettingsCheck(uishell_settings_diag_choose(d, here) && uishell_settings_diag_says(rail, here) && rd_setting_b32_from_name(rail), "a switch turned here and kept here stays on");
+  rd_setting_change(rail, WHEELHOUSE_CHANGE_EVERYWHERE, str8_zero());
+  SettingsCheck(!rd_setting_b32_from_name(rail), "and the others never had it");
+
   //- One of a few values.
   uishell_settings_diag_open(d, "theme");
   uishell_settings_diag_click(d, uishell_settings_diag_part(str8_lit("tab_style"), "chip"));
@@ -272,8 +289,87 @@ uishell_settings_page_diagnostics(RD_WindowState *ws)
     uishell_settings_diag_click(d, uishell_settings_diag_part(accent, "undo_link"));
     SettingsCheck(uishell_settings_diag_says(accent, str8_lit("From the theme")), "and Undo gives the theme's back");
     uishell_settings_diag_click(d, uishell_settings_diag_part(str8_lit("every_color"), "button"));
-    wheelhouse_settings_page_show(d->view.core, rd_state->settings, uishell_settings_held, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), &shown);
+    wheelhouse_settings_page_show(d->view.core, rd_state->settings, rd_setting_held_text, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), &shown);
     SettingsCheck(shown.row_count > 30, "Every color shows them all");
+  }
+
+  //- Saving what is seen as a theme, in a short pane.
+  {
+    Temp scratch = scratch_begin(0, 0);
+    rd_setting_change(theme, WHEELHOUSE_CHANGE_TO, str8_lit("Default (Light)"));
+    String8 accent = str8_lit("theme_color focus border"), pink = str8_lit("#ff4fa3ff"), name = str8_lit("Trial pink"), from_theme = str8_lit("From the theme");
+    String8 was = push_str8_copy(scratch.arena, rd_user_setting(theme)), base = OS_WINDOWS ? get_process_info()->binary_path : str8_lit("/tmp");
+    String8 home = push_str8f(scratch.arena, "%S/wheelhouse-settings-page-%I64u", base, now_time_us());
+    String8 *data_path = &get_process_info()->user_program_data_path, saved_data_path = *data_path;
+    rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, pink);
+    d->dim = v2f32(1100, 300);
+    uishell_settings_diag_open(d, "theme");
+    uishell_settings_diag_click(d, uishell_settings_diag_part(accent, "swatch"));
+    uishell_settings_diag_click(d, uishell_parts_diag_box(str8_lit("###setting_theme_color focus border_digits_text_line_0")));
+    uishell_settings_diag_click(d, uishell_settings_diag_part(str8_lit("save_theme"), "button"));
+    uishell_settings_diag_event(d, &(UI_Event){.kind = UI_EventKind_Text, .string = name});
+    uishell_settings_diag_frames(d, 2);
+    SettingsCheck(str8_match(uishell_text_box_text(&d->view.name), name, 0) && uishell_settings_diag_says(accent, yours), "Save... takes the keys from a color's digits");
+
+    // A file where the folder's parent ought to be.
+    UI_Event enter = {.kind = UI_EventKind_Press, .key = WM_Key_Return, .slot = UI_EventActionSlot_Accept};
+    write_data_to_file_path(home, str8_lit("in the way"));
+    *data_path = home;
+    uishell_themes_read();
+    uishell_settings_diag_event(d, &enter);
+    uishell_settings_diag_frames(d, 3);
+    SettingsCheck(uishell_settings_diag_said(d, str8_lit("couldn't be written."), 1), "what went wrong is in sight");
+    SettingsCheck(str8_match(rd_user_setting(theme), was, 0) && uishell_settings_diag_says(accent, yours), "and nothing changed");
+
+    // Neither the folder nor those above it are there.
+    delete_file_at_path(home);
+    *data_path = push_str8f(scratch.arena, "%S/a/b", home);
+    uishell_themes_read();
+    String8 file = push_str8f(scratch.arena, "%S/trial_pink.kdl", uishell_theme_files.folder);
+    uishell_settings_diag_event(d, &enter);
+    uishell_settings_diag_frames(d, 3);
+    SettingsCheck(file_path_exists(file) && uishell_settings_diag_said(d, str8_lit("trial_pink.kdl."), 0), "a saved theme's folder is made, and that it is saved is in sight");
+    SettingsCheck(str8_match(rd_user_setting(theme), name, 0) && uishell_settings_diag_says(accent, from_theme), "it is the theme, and has what was changed");
+    if(uishell_settings_diag_screenshots_dir.size)
+    {
+      char *sides[] = {"light", "dark"};
+      for EachElement(t, sides)
+      {
+        if(t == 1)
+        {
+          rd_setting_change(theme, WHEELHOUSE_CHANGE_TO, str8_lit("Default (Dark)"));
+          rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, pink);
+          uishell_settings_diag_open(d, "theme");
+          uishell_settings_diag_click(d, uishell_settings_diag_part(str8_lit("save_theme"), "button"));
+          uishell_settings_diag_event(d, &(UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("Trial pink dark")});
+          uishell_settings_diag_event(d, &enter);
+        }
+        d->dim = v2f32(1100, 900);
+        uishell_settings_diag_frames(d, 40);
+        UI_Box *content = uishell_settings_diag_content();
+        content->view_off.y = content->view_off_target.y = 0;
+        uishell_settings_diag_frames(d, 3);
+        SettingsCheck(uishell_diag_screenshot(r2f32p(0, 0, d->dim.x, d->dim.y), ui_state->root, push_str8f(scratch.arena, "%S/saved-%s-wide.ppm", uishell_settings_diag_screenshots_dir, sides[t])), "saved");
+      }
+      rd_setting_change(theme, WHEELHOUSE_CHANGE_UNDO, str8_zero());
+      rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, str8_zero());
+      delete_file_at_path(push_str8f(scratch.arena, "%S/trial_pink_dark.kdl", uishell_theme_files.folder));
+      uishell_themes_read();
+      rd_setting_change(theme, WHEELHOUSE_CHANGE_EVERYWHERE, str8_zero());
+      rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, pink);
+      uishell_settings_diag_open(d, "theme");
+      rd_setting_choose_saved_theme(name);
+      uishell_settings_diag_frames(d, 3);
+    }
+    uishell_settings_diag_click(d, uishell_settings_diag_part(theme, "undo_link"));
+    SettingsCheck(str8_match(rd_user_setting(theme), was, 0) && uishell_settings_diag_says(accent, yours), "one Undo takes back the theme and what moved into it");
+    rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, str8_zero());
+    delete_file_at_path(file);
+    for(String8 folder = uishell_theme_files.folder; folder.size >= home.size; folder = str8_chop_last_slash(folder)) { remove((char *)push_str8_copy(scratch.arena, folder).str); }
+    *data_path = saved_data_path;
+    uishell_themes_read();
+    d->dim = v2f32(1100, 900);
+    scratch_end(scratch);
   }
 
   //- A search over every page.
@@ -291,7 +387,7 @@ uishell_settings_page_diagnostics(RD_WindowState *ws)
     {
       Temp scratch = scratch_begin(0, 0);
       rd_setting_change(theme, WHEELHOUSE_CHANGE_TO, str8_cstring(looks[t].theme));
-      rd_setting_change(str8_lit("card_rail"), WHEELHOUSE_CHANGE_TO, str8_zero());
+      rd_setting_change(str8_lit("hover_cards_outside_sidebar"), WHEELHOUSE_CHANGE_TO, str8_zero());
       rd_setting_change(str8_lit("tab_height"), WHEELHOUSE_CHANGE_TO, str8_lit("3.4"));
       rd_setting_change(str8_lit("row_padding"), WHEELHOUSE_CHANGE_ONLY_HERE, str8_zero());
       d->dim = v2f32(widths[w], w == 0 ? 1000 : 900);

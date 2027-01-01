@@ -20,7 +20,7 @@ mod you;
 
 use crate::FastHashMap;
 use change::Undos;
-pub use change::{Change, Kept, NotOfItsType};
+pub use change::{Change, Keep, NotOfItsType};
 use number::{read_amount, read_count, read_switch};
 pub use rigging_theme::Name as ThemeName;
 use rigging_theme::Shape;

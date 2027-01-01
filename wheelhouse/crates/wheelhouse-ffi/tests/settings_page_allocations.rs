@@ -46,8 +46,7 @@ fn settings_allocates_only_when_what_it_shows_changes() {
     unsafe {
         wheelhouse_settings_page_open(page, text("sidebar"));
         show(page, settings, 1);
-        let mut keep = text("");
-        wheelhouse_setting_change(settings, text("tab_gap"), WHEELHOUSE_CHANGE_TO, text("0.1"), text(""), &mut keep);
+        wheelhouse_setting_change(settings, text("tab_gap"), WHEELHOUSE_CHANGE_TO, text("0.1"), text(""));
         let view = show(page, settings, 1);
         let rows = std::slice::from_raw_parts(view.rows, view.row_count);
         let gap = rows.iter().find(|row| read(&row.key) == "tab_gap").unwrap();

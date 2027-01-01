@@ -1154,16 +1154,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_CHANGE_EVERYWHERE 4
 
-// Nothing changed: the value isn't of the setting's type.
-#define WHEELHOUSE_KEPT_NOWHERE 0
-
-// The person's settings have it.
-#define WHEELHOUSE_KEPT_YOU 1
-
-// The host is to save `keep` as this device's own value, or the project's;
-// empty for none.
-#define WHEELHOUSE_KEPT_HOST 2
-
 // The modifiers held with a shortcut's key.
 #define WHEELHOUSE_MODIFIER_CTRL 1
 
@@ -3502,6 +3492,10 @@ typedef struct {
   WheelhouseText message;
 } WheelhouseSettingValue;
 
+// What the host holds for the setting `key`: this device's own value, or the
+// project's. It must live as long as the call that asked.
+typedef WheelhouseText (*WheelhouseSettingsHeld)(void *host, WheelhouseText key);
+
 // A command and the keys that run it.
 typedef struct {
   WheelhouseText command;
@@ -3554,10 +3548,6 @@ typedef struct {
   WheelhouseText tags;
   float linear[4];
 } WheelhouseDrawnColor;
-
-// What the host holds for the setting `key`: this device's own value, or the
-// project's. It must live as long as the call that asked.
-typedef WheelhouseText (*WheelhouseSettingsHeld)(void *host, WheelhouseText key);
 
 typedef struct {
   // What wheelhouse_settings_page_open takes.
@@ -6578,14 +6568,32 @@ WheelhouseText wheelhouse_setting_yours(const WheelhouseSettings *h, WheelhouseT
 
 // Changes a setting: the user's by its name, the project's as
 // `project.<name>`, or a theme color as `theme_color <tags>`. `host` is what
-// the host holds for it now. Returns a WHEELHOUSE_KEPT_NOWHERE to _HOST;
-// `keep` lives until the next change.
+// the host holds for it now. Returns 0, and nothing changes, for a value that
+// isn't of the setting's type; else the host saves what
+// wheelhouse_setting_keep gives.
 uint32_t wheelhouse_setting_change(WheelhouseSettings *h,
                                    WheelhouseText key,
                                    uint32_t change,
                                    WheelhouseText value,
-                                   WheelhouseText host,
-                                   WheelhouseText *keep);
+                                   WheelhouseText host);
+
+// Chooses the theme `name`, just saved from what is seen: what the person
+// changed that is now in it is no longer theirs, and one
+// WHEELHOUSE_CHANGE_UNDO of `theme` takes back both. Returns 0, and nothing
+// changes, where there is no such theme; else the host saves what
+// wheelhouse_setting_keep gives.
+uint32_t wheelhouse_setting_choose_saved_theme(WheelhouseSettings *h,
+                                               WheelhouseSettingsHeld held,
+                                               void *host,
+                                               WheelhouseText name);
+
+// The `index`th thing the host saves after the last change: `value`, empty
+// for none, as what it holds itself for `key`, this device's own value or the
+// project's. Returns 0 past the last. Both live until the next change.
+uint32_t wheelhouse_setting_keep(const WheelhouseSettings *h,
+                                 size_t index,
+                                 WheelhouseText *key,
+                                 WheelhouseText *value);
 
 // The setting that keeps the commands at the sidebar's foot.
 WheelhouseText wheelhouse_footer_setting(void);

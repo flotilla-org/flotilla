@@ -85,9 +85,9 @@ fn a_file_reads_as_it_does_in_the_browser() {
         }
         assert!(!shortcuts.iter().any(|(command, ..)| command == "search_backwards"));
         // The mistake in it keeps it from being written.
-        let mut keep = text("");
-        let kept = wheelhouse_setting_change(h, text("tab_style"), WHEELHOUSE_CHANGE_TO, text("body"), text(""), &mut keep);
-        assert_eq!(kept, WHEELHOUSE_KEPT_YOU);
+        assert_eq!(wheelhouse_setting_change(h, text("tab_style"), WHEELHOUSE_CHANGE_TO, text("body"), text("")), 1);
+        let (mut key, mut value) = (text(""), text(""));
+        assert_eq!(wheelhouse_setting_keep(h, 0, &mut key, &mut value), 0);
         assert_eq!((wheelhouse_you_unsaved(h), save(h, Some(FILE))), (1, None));
         wheelhouse_settings_free(h);
     }

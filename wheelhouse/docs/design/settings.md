@@ -41,7 +41,7 @@ An empty value is no value.
 
 ## The pages
 
-Settings is a tab, opened from the sidebar's foot, the menu and Cmd+Alt+S
+Settings is a tab, opened from the sidebar's foot, the menu and Cmd+comma
 (Ctrl+Alt+S elsewhere). Its pages are arranged by whose they are: You, then the
 project. A fleet has nothing to set yet, so none is there. Under You are Theme,
 Text, Window and panels, Sidebar and tabs, Terminal, Keys, Overview, and Privacy
@@ -78,7 +78,14 @@ setting's name, `project.<name>` for a project's, or `theme_color <tags>`, and
 
 It applies at once. Undo takes back the setting's last change since Wheelhouse
 started, a whole drag at once. Where there was none, it takes away what the
-person or this device has. A value that isn't of the setting's type changes
+person or this device has.
+
+"Only on this device" keeps a change to this device. Where the person changed
+the setting since Wheelhouse started, theirs goes back to what it was before its
+last change, and this device has the new value. Otherwise this device starts
+from theirs, which stays. Undo takes back all of it.
+
+A value that isn't of the setting's type changes
 nothing.
 
 ## You
@@ -164,8 +171,15 @@ saved; a mistake in one is a notice that names its line.
 On the Theme page, choosing a theme changes the app, which is the preview. A
 color changed there is kept as yours, `theme_color` in your file, over whichever
 theme you use; what a theme works out from its background, text and accent
-follows yours. "Save as a theme" writes the colors and shape you see as a file
-in the themes folder. It doesn't switch to it.
+follows yours.
+
+"Save as a theme" writes the colors and shape you see as a file in the themes
+folder, which it makes where there is none, and chooses that theme. Your own
+colors and shape settings are then the theme's: they leave your file, and this
+device's own, so the next theme you choose is as it is
+(`Settings::choose_saved`). One Undo of the theme takes back the choice and
+gives them back, but for one you changed again since. If the file can't be
+written, nothing changes.
 
 The shape is `panel_ground`, `panel_corner_radius`, `panel_gap`,
 `panel_border_px`, `rounded_corner_amount`, `tab_style`, `row_padding`,

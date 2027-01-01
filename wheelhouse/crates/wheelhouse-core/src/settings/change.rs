@@ -5,7 +5,8 @@ use rigging_theme::{same_tags, Resolved, Shape, Tabs};
 use super::number::read_amount;
 use super::you::want_of;
 use super::{
-    find, own_default, parse, resolve, source_of, themes, value_text, Kind, Level, Part, Query, Setting, Settings, Value, Written, LEVELS,
+    find, listed, own_default, parse, resolve, source_of, themes, value_text, Kind, Level, Part, Query, Setting, Settings, Value, Written,
+    LEVELS,
 };
 use crate::FastHashMap;
 
@@ -18,6 +19,7 @@ pub(super) enum Subject<'a> {
     Color(&'a str),
 }
 
+const THEME: &str = "theme";
 pub(super) const PROJECT: &str = "project.";
 pub(super) const COLOR: &str = "theme_color ";
 
@@ -51,14 +53,12 @@ pub enum Change<'a> {
     Everywhere,
 }
 
-/// What the host has to do about a change.
+/// What the host has to save after a change, as what it holds itself for
+/// `key`: this device's own value, or the project's. Empty is nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Kept {
-    /// Nothing: it is with what the person changed.
-    You,
-    /// Save this as what it holds for the setting itself, this device's or
-    /// the project's; empty for nothing.
-    Host(String),
+pub struct Keep {
+    pub key: String,
+    pub value: String,
 }
 
 /// The value isn't of the setting's type, so nothing changed.
@@ -70,6 +70,14 @@ pub struct NotOfItsType;
 struct Before {
     you: Option<String>,
     host: String,
+    /// What a saved theme took over as it was chosen, by key.
+    moved: Vec<(String, Before)>,
+}
+
+impl Before {
+    fn of(you: Option<String>, host: &str) -> Self {
+        Self { you, host: host.to_owned(), moved: vec![] }
+    }
 }
 
 /// What can be undone since Wheelhouse started: each setting's last change.
@@ -80,6 +88,10 @@ pub(super) struct Undos {
     latest: String,
     /// Moves with each change.
     pub moved: u64,
+}
+
+fn keep(key: &str, value: Option<String>) -> Vec<Keep> {
+    value.into_iter().map(|value| Keep { key: key.to_owned(), value }).collect()
 }
 
 /// `#rrggbbaa`.
@@ -98,25 +110,26 @@ impl Settings {
     }
 
     /// Changes what `key` names. `host` is what the host holds for it: this
-    /// device's own value, or the project's.
-    pub fn change(&mut self, key: &str, change: Change, host: &str) -> Result<Kept, NotOfItsType> {
+    /// device's own value, or the project's. Returns what the host has to
+    /// save.
+    pub fn change(&mut self, key: &str, change: Change, host: &str) -> Result<Vec<Keep>, NotOfItsType> {
         let subject = Subject::of(key);
-        let was = Before { you: self.yours(subject), host: host.to_owned() };
+        let was = Before::of(self.yours(subject), host);
         let kept = match change {
             Change::To(value) | Change::Along(value) => self.give(subject, value, host)?,
-            Change::OnlyHere => Kept::Host(self.text(key).unwrap_or_default()),
-            Change::Everywhere => Kept::Host(String::new()),
-            Change::Undo => match self.undos.before.remove(key) {
-                Some(before) => self.give_back(subject, before, host),
-                None => self.give(subject, "", host)?,
-            },
+            Change::OnlyHere => Some(self.only_here(key)),
+            Change::Everywhere => Some(String::new()),
+            Change::Undo => {
+                self.undos.latest.clear();
+                self.undos.moved += 1;
+                return match self.undos.before.remove(key) {
+                    Some(before) => Ok(self.give_back(key, before)),
+                    None => Ok(keep(key, self.give(subject, "", host)?)),
+                };
+            }
         };
         self.undos.moved += 1;
-        let now = Before { you: self.yours(subject), host: if let Kept::Host(host) = &kept { host.clone() } else { was.host.clone() } };
-        if change == Change::Undo {
-            self.undos.latest.clear();
-            return Ok(kept);
-        }
+        let now = Before::of(self.yours(subject), kept.as_deref().unwrap_or(host));
         let part_of_it = matches!(change, Change::Along(_)) && self.undos.latest == key && self.undos.before.contains_key(key);
         if !part_of_it && was != now {
             self.undos.before.insert(key.to_owned(), was);
@@ -125,20 +138,34 @@ impl Settings {
             self.undos.before.remove(key);
         }
         key.clone_into(&mut self.undos.latest);
-        Ok(kept)
+        Ok(keep(key, kept))
     }
 
-    fn give(&mut self, subject: Subject, value: &str, host: &str) -> Result<Kept, NotOfItsType> {
+    /// What this device gets for a value of its own. Where the person has
+    /// just changed it, the change moves here and theirs is as it was.
+    fn only_here(&mut self, key: &str) -> String {
+        let value = self.text(key).unwrap_or_default();
+        if let Some(before) = self.undos.before.get(key) {
+            if before.you.as_deref() != self.you.get(key) {
+                self.you.set(key, before.you.as_deref());
+            }
+        }
+        value
+    }
+
+    /// Gives `subject` a value; what the host has to hold for it, where it is
+    /// not with what the person changed.
+    fn give(&mut self, subject: Subject, value: &str, host: &str) -> Result<Option<String>, NotOfItsType> {
         match subject {
             Subject::User(name) => match self.write(name, value, !host.is_empty()) {
-                Written::You => Ok(Kept::You),
-                Written::Device => Ok(Kept::Host(value.to_owned())),
+                Written::You => Ok(None),
+                Written::Device => Ok(Some(value.to_owned())),
                 Written::Nowhere => Err(NotOfItsType),
             },
             Subject::Project(name) => {
                 let setting = find(Level::Project.name(), name);
                 let reads = value.is_empty() || setting.is_none_or(|setting| parse(want_of(setting), value).is_some());
-                reads.then(|| Kept::Host(value.to_owned())).ok_or(NotOfItsType)
+                reads.then(|| Some(value.to_owned())).ok_or(NotOfItsType)
             }
             Subject::Color(tags) => {
                 let color = rigging_theme::parse(value);
@@ -146,22 +173,58 @@ impl Settings {
                     return Err(NotOfItsType);
                 }
                 self.you.set_color(tags, color);
-                Ok(Kept::You)
+                Ok(None)
             }
         }
     }
 
-    fn give_back(&mut self, subject: Subject, before: Before, host: &str) -> Kept {
+    fn give_back(&mut self, key: &str, before: Before) -> Vec<Keep> {
+        let subject = Subject::of(key);
         match subject {
             Subject::User(name) => self.you.set(name, before.you.as_deref()),
             Subject::Color(tags) => self.you.set_color(tags, before.you.as_deref().and_then(rigging_theme::parse)),
             Subject::Project(_) => {}
         }
-        if before.host == host {
-            Kept::You
-        } else {
-            Kept::Host(before.host)
+        let mut kept = match subject {
+            Subject::Color(_) => vec![],
+            _ => keep(key, Some(before.host)),
+        };
+        for (key, before) in before.moved {
+            // One changed again since stays as it is now.
+            if !self.undos.before.contains_key(&key) {
+                kept.extend(self.give_back(&key, before));
+            }
         }
+        kept
+    }
+
+    /// Chooses the theme `name`, which [`Settings::save_theme`] wrote: the
+    /// colors and the shape in it are the theme's now, and no longer the
+    /// person's or this device's own. Undoing the theme's change gives them
+    /// back.
+    pub fn choose_saved<'h>(&mut self, name: &str, host: impl Fn(&str) -> &'h str) -> Result<Vec<Keep>, NotOfItsType> {
+        let label = self.themes.named(name.trim()).ok_or(NotOfItsType)?.label.clone();
+        let was = Before::of(self.yours(Subject::User(THEME)), host(THEME));
+        let mut kept = keep(THEME, self.give(Subject::User(THEME), &label, host(THEME))?);
+        let colors = self.you.colors().iter().map(|(tags, _)| format!("{COLOR}{tags}"));
+        let shape =
+            listed(Level::You.name()).filter(|setting| themes::default_from(&self.themes.shape, setting.name, want_of(setting)).is_some());
+        let keys: Vec<_> = colors.chain(shape.map(|setting| setting.name.to_owned())).collect();
+        let mut moved = vec![];
+        for key in keys {
+            let subject = Subject::of(&key);
+            let before = Before::of(self.yours(subject), host(&key));
+            if before.you.is_none() && before.host.is_empty() {
+                continue;
+            }
+            kept.extend(self.give_back(&key, Before::of(None, "")));
+            self.undos.before.remove(&key);
+            moved.push((key, before));
+        }
+        self.undos.before.insert(THEME.to_owned(), Before { moved, ..was });
+        self.undos.latest.clear();
+        self.undos.moved += 1;
+        Ok(kept)
     }
 
     /// What undoing `key`'s last change would give it: what it had before it,
