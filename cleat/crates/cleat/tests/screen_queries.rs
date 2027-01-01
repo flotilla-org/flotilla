@@ -360,6 +360,190 @@ fn a_send_guarded_on_an_empty_composer_is_refused_after_only_the_cursor_moved() 
     assert_eq!(composer().as_deref(), Some("   "));
 }
 
+/// A child that writes `parts` one at a time, each when it has read a byte, and the first at
+/// once. `await_part` returns when Cleat has read all of the part and what came before it.
+#[cfg(feature = "ghostty-vt")]
+struct Replay {
+    steps: std::sync::mpsc::Receiver<String>,
+}
+#[cfg(feature = "ghostty-vt")]
+impl Replay {
+    fn start(f: &Fixture, recognizer: &str, size: TerminalSize, parts: &[String]) -> Self {
+        use std::io::BufRead;
+        let path = |name: &str| f.temp.path().join(name).display().to_string();
+        for (index, part) in parts.iter().enumerate() {
+            std::fs::write(path(&format!("part-{index}")), part).unwrap();
+        }
+        nix::unistd::mkfifo(path("steps").as_str(), nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR).unwrap();
+        let (step, steps) = std::sync::mpsc::channel();
+        let fifo = path("steps");
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(std::fs::File::open(fifo).unwrap()).lines() {
+                let _ = step.send(line.unwrap());
+            }
+        });
+        // `go` is the test's byte. The answer to a cursor-position query, which ends in `R`, says
+        // that Cleat has read all before it; the recording's own queries are answered before that.
+        let script = format!(
+            "stty raw -echo; exec 3>'{}'; until_byte() {{ while [ \"$(dd bs=1 count=1 2>/dev/null)\" != \"$1\" ]; do :; done; }}; \
+             i=0; while [ $i -lt {} ]; do [ $i = 0 ] || until_byte G; cat '{}'$i; printf '\\033[6n'; until_byte R; echo $i >&3; i=$((i+1)); done; \
+             sleep 120",
+            path("steps"),
+            parts.len(),
+            path("part-")
+        );
+        f.service
+            .create_with_options(
+                Some("screen".into()),
+                Some(VtEngineKind::Ghostty),
+                None,
+                Some(script),
+                cleat::session::SessionStartOptions {
+                    initial_size: size,
+                    tags: vec![format!("recognizer:{recognizer}")],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let replay = Self { steps };
+        replay.await_part(0);
+        replay
+    }
+    fn await_part(&self, index: usize) {
+        assert_eq!(self.steps.recv_timeout(Duration::from_secs(20)), Ok(index.to_string()));
+    }
+    fn next(&self, f: &Fixture, index: usize) {
+        f.service.send_keys("screen", b"G").unwrap();
+        self.await_part(index);
+    }
+}
+
+/// The composer's value and first row, as `inspect --screen` gives them.
+#[cfg(feature = "ghostty-vt")]
+fn composer(f: &Fixture) -> (Option<String>, Option<u64>) {
+    let output = f.cli(&["inspect", "screen", "--screen", "--select", "composer"]);
+    let screen: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let node = &screen["nodes"][0];
+    (node["attributes"]["value"].as_str().map(str::to_owned), node["bounds"]["row"].as_u64())
+}
+
+/// When the screen last changed other than by animation or typing, as an observing client
+/// that connects now is told.
+#[cfg(feature = "ghostty-vt")]
+fn output_changed_at(f: &Fixture) -> Option<u64> {
+    let (wake, woken) = std::sync::mpsc::channel();
+    let wake = std::sync::Arc::new(move || {
+        let _ = wake.send(());
+    });
+    let opener = Box::new(cleat_client::transport::Socket(cleat::session::session_socket_path(f.temp.path(), "screen")));
+    let connection = cleat_client::connection::Connection::open_observing(opener, Vec::new(), wake);
+    let changed = loop {
+        let known = connection.read(|client| {
+            client.observations().sessions.get("screen").filter(|known| known.whole).map(|known| known.session.output_changed_at_unix_ms)
+        });
+        if let Some(changed) = known {
+            break changed;
+        }
+        woken.recv_timeout(Duration::from_secs(20)).expect("the session is observed");
+    };
+    connection.shutdown();
+    changed
+}
+
+/// A recording's output, one string for each write, with the markers between them.
+#[cfg(feature = "ghostty-vt")]
+fn recorded(cast: &str) -> Vec<(bool, String)> {
+    let events = cast.lines().skip(1).map(|line| serde_json::from_str::<Value>(line).unwrap());
+    events
+        .filter(|event| event[1] == "o" || event[1] == "m")
+        .map(|event| (event[1] == "m", event[2].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+// flotilla-org/flotilla#6092: Codex sends some frames as several writes, the drawing in one of
+// its own while the cursor is hidden. Cleat reads each of the recorded writes by itself here.
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn a_frame_read_in_parts_keeps_the_last_reading_and_is_not_output() {
+    // Cleat ends a batch that is open for a second, so a look that took as long says nothing.
+    const BATCH_ENDS: Duration = Duration::from_secs(1);
+    let writes: Vec<String> = recorded(include_str!("../../../recognizers/fixtures/codex/codex-80x24.cast"))
+        .into_iter()
+        .filter(|(marker, _)| !marker)
+        .map(|(_, output)| output)
+        .collect();
+    // The frame that changes the seconds on the working line, which its second write draws.
+    let drawn = (1..writes.len() - 1)
+        .find(|&at| {
+            writes[at - 1] == "\x1b[?2026h\x1b[?25l" && writes[at].contains("\x1b[11;13H") && writes[at + 1].starts_with("\x1b[?25h")
+        })
+        .unwrap();
+    assert_eq!(writes[drawn + 1..drawn + 3].concat(), "\x1b[?25h\x1b[?2026l");
+    let parts = [writes[..drawn - 1].concat(), writes[drawn - 1..=drawn].concat(), writes[drawn + 1..drawn + 3].concat()];
+    let completed_in_time = (0..5).any(|_| {
+        let f = Fixture::new();
+        let replay = Replay::start(&f, "codex", TerminalSize { cols: 80, rows: 24 }, &parts);
+        let (before, output) = (composer(&f), output_changed_at(&f));
+        assert_eq!(before.0.as_deref(), Some(""));
+        let opened = Instant::now();
+        replay.next(&f, 1);
+        let during = composer(&f);
+        let refused = f.cli(&["send", "screen", "--submit", "--if", "composer[value='']", "GR"]);
+        assert_eq!(refused.status.code(), Some(1), "a reading of an older screen admits nothing");
+        replay.next(&f, 2);
+        let in_time = opened.elapsed() < BATCH_ENDS;
+        if in_time {
+            assert_eq!(during, before);
+            assert!(String::from_utf8_lossy(&refused.stderr).contains("not-matched"), "{refused:?}");
+            assert_eq!(output_changed_at(&f), output, "a tick of the working line is not output");
+        }
+        assert_eq!(composer(&f), before);
+        let sent = f.cli(&["send", "screen", "--no-enter", "--if", "composer[value='']", "x"]);
+        assert!(sent.status.success(), "{sent:?}");
+        in_time
+    });
+    assert!(completed_in_time, "no frame was completed in time");
+}
+
+// flotilla-org/flotilla#6093: the program has not drawn anything since, and the recorded draft
+// is where the new size put it.
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn an_attach_at_another_size_has_the_screen_recognized_again() {
+    let events = recorded(include_str!("../../../recognizers/fixtures/codex/codex-80x24.cast"));
+    let drawn: String =
+        events.iter().take_while(|event| **event != (true, "draft".into())).filter(|(marker, _)| !marker).map(|(_, o)| &**o).collect();
+    let f = Fixture::new();
+    Replay::start(&f, "codex", TerminalSize { cols: 80, rows: 24 }, &[drawn]);
+    let draft = "Describe the throwaway file.";
+    assert_eq!(composer(&f), (Some(draft.into()), Some(18)));
+    // Fewer rows move it up, and fewer columns wrap it.
+    for (cols, rows, shown) in [(80, 20, (draft, 17)), (20, 20, ("Describe the throw\nay file.", 13))] {
+        let mut stream = UnixStream::connect(cleat::session::session_socket_path(f.temp.path(), "screen")).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let body = json!({
+            "cols": cols,
+            "rows": rows,
+            "capabilities": {"color_level": "sixteen", "kitty_keyboard": false},
+            "take": true
+        })
+        .to_string();
+        write!(
+            stream,
+            "POST /sessions/screen/attach HTTP/1.1\r\nHost: cleat\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: cleat-attach/1\r\n\
+             x-cleat-output-context: {{\"version\":1,\"context\":{{\"kind\":\"external\"}}}}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 101");
+        assert_eq!(composer(&f), (Some(shown.0.into()), Some(shown.1)), "{cols}x{rows}");
+    }
+    let refused = f.cli(&["send", "screen", "--no-enter", "--if", &format!("composer[value='{draft}']"), "x"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not-matched"), "{refused:?}");
+}
+
 // #352: public CLI selectors observe the Codex composer in a replayed session,
 // and the empty-composer wait matches the recorded empty checkpoint.
 #[cfg(feature = "ghostty-vt")]
