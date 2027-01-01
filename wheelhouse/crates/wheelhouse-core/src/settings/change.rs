@@ -275,7 +275,7 @@ impl Settings {
         }
         let themes = self.themes.themes();
         if !themes.is_free(name) {
-            return Err(format!("There is already a theme \"{name}\"."));
+            return Err(format!("There is already a theme or a theme file called \"{name}\"."));
         }
         let seen = |name| self.seen(Subject::User(name), host(name)).map(|(value, _)| value_text(&value)).unwrap_or_default();
         let amount = |name| read_amount(&seen(name)).unwrap_or_default();
@@ -292,7 +292,7 @@ impl Settings {
         };
         let colors: Vec<_> = self.you.colors().iter().map(|(tags, value)| (tags.as_str(), *value)).collect();
         let text = themes.write(name, &self.themes.followed().label, &colors, &shape).expect("a theme that is listed");
-        Ok((format!("{}.kdl", rigging_theme::code_of(name)), text))
+        Ok((rigging_theme::file_of(name), text))
     }
 
     /// What a setting is, and where that comes from, with what the host holds

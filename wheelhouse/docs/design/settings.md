@@ -178,8 +178,9 @@ folder, which it makes where there is none, and chooses that theme. Your own
 colors and shape settings are then the theme's: they leave your file, and this
 device's own, so the next theme you choose is as it is
 (`Settings::choose_saved`). One Undo of the theme takes back the choice and
-gives them back, but for one you changed again since. If the file can't be
-written, nothing changes.
+gives them back, but for one you changed again since. A name whose
+file is there already is refused, and if the file can't be written, nothing
+changes.
 
 The shape is `panel_ground`, `panel_corner_radius`, `panel_gap`,
 `panel_border_px`, `rounded_corner_amount`, `tab_style`, `row_padding`,

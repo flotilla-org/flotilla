@@ -147,6 +147,11 @@ pub fn code_of(label: &str) -> String {
     words.map(str::to_lowercase).collect::<Vec<_>>().join("_")
 }
 
+/// The name of the file a theme called `name` is saved in.
+pub fn file_of(name: &str) -> String {
+    format!("{}.kdl", code_of(name))
+}
+
 impl Themes {
     /// Reads a person's files, each by its name, in place of those there were.
     /// False where they are the same ones. A theme can't have the name of one
@@ -296,10 +301,13 @@ impl Themes {
         Some(Resolved { colors: found, shape: file::shape(&line), glass })
     }
 
-    /// Whether a new theme can be called `name`.
+    /// Whether a new theme can be called `name`: no theme is, nor the file it
+    /// would be saved in ([`file_of`]), whatever that holds.
     pub fn is_free(&self, name: &str) -> bool {
-        let code = code_of(name);
-        !code.is_empty() && !self.themes().any(|(_, theme)| code_of(&theme.name) == code)
+        let (code, file) = (code_of(name), file_of(name));
+        // A Mac or Windows takes names that differ only in case as one.
+        let has_file = self.files.iter().any(|own| !own.built_in && own.name.to_lowercase() == file);
+        !code.is_empty() && !has_file && !self.themes().any(|(_, theme)| code_of(&theme.name) == code)
     }
 
     /// A file with one theme, `new`: the side `name` with a person's own

@@ -153,6 +153,10 @@ fn a_theme_saved_with_a_persons_changes_draws_as_it_did() {
     }
     assert!(themes.write("New", "Nothing", &[], &themes.resolve("Mine (Dark)", &[]).unwrap().shape).is_none());
     assert!(themes.is_free("New") && !themes.is_free("mine") && !themes.is_free("default") && !themes.is_free(" "));
+    // A file is another theme's whatever it is called, or can't be read yet.
+    let mut themes = Themes::default();
+    themes.set_files(&[("Pink.kdl", "theme \"Rose\" based-on=\"Default\""), ("half_done.kdl", "theme \"")]);
+    assert!(themes.is_free("Blue") && !themes.is_free("rose") && !themes.is_free("Pink") && !themes.is_free("Half done"));
 }
 
 #[test]

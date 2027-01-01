@@ -311,7 +311,11 @@ fn a_theme_saved_from_what_is_seen_looks_the_same() {
     let (file, text) = app.settings.save_theme(" My own ", held).unwrap();
     assert_eq!(file, "my_own.kdl");
     assert_eq!(app.settings.themes_mut().set_files(&[(&file, &text)]).as_deref(), Some(""));
-    assert_eq!(app.settings.save_theme("my own", held), Err("There is already a theme \"my own\".".to_owned()));
+    let taken = |name: &str| Err(format!("There is already a theme or a theme file called \"{name}\"."));
+    assert_eq!(app.settings.save_theme("my own", held), taken("my own"));
+    let mut other = App::default();
+    other.settings.themes_mut().set_files(&[("Pink.kdl", "theme \"Rose\" based-on=\"Default\"")]);
+    assert_eq!(other.settings.save_theme("Pink", held), taken("Pink"));
     assert!(app.settings.save_theme("  ", held).is_err());
     let mut fresh = App::default();
     fresh.settings.themes_mut().set_files(&[(&file, &text)]);
