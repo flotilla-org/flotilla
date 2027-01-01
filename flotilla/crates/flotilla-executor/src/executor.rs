@@ -221,6 +221,7 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::QueryBlob { .. }
         | CommandAction::QueryCrewCapabilities { .. }
         | CommandAction::QuerySessionHanded { .. }
+        | CommandAction::QueryDrydockRoom { .. }
         | CommandAction::QueryMessageContacts { .. }
         | CommandAction::QueryCrewList { .. }
         | CommandAction::QueryDaemonLogs { .. }

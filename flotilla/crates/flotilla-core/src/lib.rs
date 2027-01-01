@@ -5,6 +5,7 @@
 pub mod command_target;
 pub mod conversations;
 pub mod convert;
+mod drydock_rooms;
 pub mod host_identity;
 pub mod in_process;
 pub mod model;

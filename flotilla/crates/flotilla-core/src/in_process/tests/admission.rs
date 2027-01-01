@@ -514,6 +514,7 @@ fn placement_tiebreak_reserves_scarce_platforms_for_named_needs() {
             host_ready: true,
             image_cost: ImageAcquisitionCost::Held,
             sleeping_until: None,
+            room: None,
         };
         let no_need = BTreeSet::new();
         assert_eq!(PlacementTieBreak { needs: &no_need, now }.reserved(&candidate), platform.is_reserved(), "{platform}");

@@ -598,6 +598,13 @@ impl DummyEnvironmentProvider {
         *self.exiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = saying.map(str::to_owned);
     }
 
+    /// Which backing has any of `devices`, each given to one at a time.
+    fn device_holder(&self, devices: &[String]) -> Option<String> {
+        let handles = self.handles();
+        let holder = handles.values().find(|held| held.held() && devices.iter().any(|device| held.devices().contains(device)))?;
+        Some(format!("{} holds {}", holder.id, devices.join(" ")))
+    }
+
     /// While set, the vendor refuses to realise any new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.refusing.store(refuse, Ordering::Release);
@@ -668,6 +675,12 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     fn offered_devices(&self) -> Option<Vec<String>> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(|| self.behaviour.devices.clone())
     }
+    async fn room(&self, ask: &super::RoomAsk) -> super::Room {
+        match self.device_holder(&ask.vessel.devices) {
+            Some(holder) => super::Room::No { reason: holder, lasting: false },
+            None => super::Room::Yes,
+        }
+    }
     fn inventory_is_shared(&self) -> bool {
         self.class == DummyEnvironmentClass::CloudSandbox
     }
@@ -736,9 +749,8 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         environment.insert("FLOTILLA_ENVIRONMENT_ID".into(), id.to_string());
         environment.insert("HOME".into(), DUMMY_HOME.into());
         if self.class == DummyEnvironmentClass::CloudSandbox && !opts.devices.is_empty() {
-            let holder = self.handles().values().find(|held| opts.devices.iter().any(|device| held.devices().contains(device))).cloned();
-            if let Some(holder) = holder {
-                return Err(super::EnvironmentProvisionError::Held(format!("{} holds {}", holder.id, opts.devices.join(" "))));
+            if let Some(holder) = self.device_holder(&opts.devices) {
+                return Err(super::EnvironmentProvisionError::Held(holder));
             }
             environment.insert(DUMMY_DEVICES_ENV.into(), opts.devices.join(" "));
         }

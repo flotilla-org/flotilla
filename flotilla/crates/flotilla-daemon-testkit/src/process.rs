@@ -225,6 +225,10 @@ impl EnvironmentProvider for Vendor {
         self.0.drydock()
     }
 
+    async fn room(&self, ask: &flotilla_protocol::provider::RoomAsk) -> flotilla_protocol::provider::Room {
+        self.1.run(self.0.room(ask)).await
+    }
+
     async fn detect_readiness(&self) -> ProviderReadiness {
         self.1.run(self.0.detect_readiness()).await
     }

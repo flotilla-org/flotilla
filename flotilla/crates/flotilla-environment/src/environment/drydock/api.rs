@@ -19,6 +19,11 @@ pub trait ProviderApi: Send + Sync {
     async fn provider(&self, provider: &str) -> ApiResult<ProviderDeclaration>;
     async fn prepare(&self, provider: &str, request: &PrepareRequest) -> ApiResult<Prepared>;
     async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned, ProvisionError>;
+    /// Whether a provision asking for this would be taken now; nothing is made or held. Not found at
+    /// a drydockd older than the question.
+    async fn can_take(&self, _provider: &str, _request: &CanTakeRequest) -> ApiResult<CanTake> {
+        Err(ApiError::not_found("unknown route"))
+    }
     async fn list(&self, provider: &str) -> ApiResult<Vec<Environment>>;
     async fn inspect(&self, provider: &str, id: &str) -> ApiResult<Environment>;
     async fn destroy(&self, provider: &str, id: &str) -> ApiResult<()>;
@@ -369,6 +374,45 @@ pub struct ProvisionRequest {
     pub mounts: Vec<Mount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DeviceRequest>,
+}
+/// What a provision would ask for, as far as drydockd weighs it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanTakeRequest {
+    pub size: Size,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceRequest>,
+    /// Vessels to come on the same instance, for which there must be room as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Beside>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Beside {
+    pub size: Size,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceRequest>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Yes,
+    No,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanTake {
+    pub answer: Answer,
+    /// Each thing drydockd weighed.
+    #[serde(default)]
+    pub dimensions: Vec<Dimension>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dimension {
+    pub answer: Answer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// A no that no environment's end would change.
+    #[serde(default)]
+    pub lasting: bool,
 }
 /// A provision's environment: created by it, or one its label already named.
 #[derive(Debug, Clone, PartialEq)]

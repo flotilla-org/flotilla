@@ -87,6 +87,13 @@ async fn an_inventory_handle_describes_what_drydock_declares() {
     assert_eq!(fresh.capabilities().unwrap().workspace_root, fixture.workspace);
 }
 
+// #6076: a drydockd older than the question does not know the route: neither a yes nor a no.
+#[tokio::test]
+async fn an_older_drydockd_does_not_say_whether_it_has_room() {
+    let room = Fixture::new().provider().room(&RoomAsk::default()).await;
+    assert!(matches!(&room, Room::Unknown { reason } if reason.contains("unknown route")), "{room:?}");
+}
+
 // Prepare asks drydock directly, with no readiness read first, and reports drydock's refusal.
 #[tokio::test]
 async fn prepare_reports_drydocks_refusal() {

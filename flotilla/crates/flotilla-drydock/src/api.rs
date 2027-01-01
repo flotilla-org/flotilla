@@ -109,6 +109,9 @@ impl flotilla::ProviderApi for DrydockApi {
             drydock::api::Provisioned::Existing(environment) => flotilla::Provisioned::Existing(convert(&environment)?),
         })
     }
+    async fn can_take(&self, provider: &str, request: &flotilla::CanTakeRequest) -> ApiResult<flotilla::CanTake> {
+        convert(&across(self.0.can_take(provider, &to_drydock(request)?)).await.map_err(api_error)?)
+    }
     async fn list(&self, provider: &str) -> ApiResult<Vec<flotilla::Environment>> {
         convert(&across(self.0.list(provider)).await.map_err(api_error)?)
     }

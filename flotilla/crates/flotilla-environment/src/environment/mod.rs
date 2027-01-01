@@ -38,7 +38,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_protocol::{DaemonHostPath, EnvironmentId, ExecutionEnvironmentPath, ImageId};
+use flotilla_protocol::{
+    provider::{Room, RoomAsk},
+    DaemonHostPath, EnvironmentId, ExecutionEnvironmentPath, ImageId,
+};
 use serde::{Deserialize, Serialize};
 
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
@@ -602,6 +605,11 @@ pub trait EnvironmentProvider: Send + Sync {
     /// this controlling host before returning Ready. Unknown fails closed.
     async fn detect_readiness(&self) -> ProviderReadiness {
         ProviderReadiness::default()
+    }
+    /// Whether this instance would make the vessel asked about now. Nothing is made or held, so the
+    /// provision may still come to another answer.
+    async fn room(&self, _ask: &RoomAsk) -> Room {
+        Room::Unknown { reason: "this provider does not say what it has room for".into() }
     }
 
     /// Compatibility with unlabelled preceding-generation stored inputs only.
