@@ -211,8 +211,9 @@ async fn a_wait_goes_on_over_a_restart_of_the_daemon() {
     drop(stopped);
 }
 
-// Behaviour (#6198): a daemon that restarts between two of the command's connections does not know
-// the session the first opened, and one that crashes leaves a call unanswered: either is waited out,
+// Behaviour (#6198): a daemon that is stopping answers that it is unavailable, one that restarted
+// between two of the command's connections does not know the session the first opened, and one that
+// crashes leaves a call unanswered: each is waited out,
 // and what was read is said again until an answer comes. A stand-in answers, to end each call at
 // that point.
 #[tokio::test(start_paused = true)]
@@ -225,7 +226,8 @@ async fn a_call_the_daemon_did_not_answer_is_made_again() {
         format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{body}", body.len())
     };
     let done = json!({ "invocation": "i", "outcomes": [{ "subject": "s", "status": "done", "result": { "events": [{ "text": "News." }], "more": false } }] });
-    let answers = [http("409 Conflict", json!({ "message": "not connected" })), String::new(), http("200 OK", done)];
+    let stopping = http("503 Service Unavailable", json!({ "message": "the daemon is unavailable" }));
+    let answers = [stopping, http("409 Conflict", json!({ "message": "not connected" })), String::new(), http("200 OK", done)];
     let stand_in = async {
         for answer in answers {
             let (mut held, _) = listener.accept().await.expect("the session's stream");

@@ -131,8 +131,8 @@ enum Ended {
 impl From<Failed> for Ended {
     fn from(failed: Failed) -> Self {
         match failed {
-            // 409: the session's stream is closed, as when the daemon restarted since it was opened.
-            Failed::Unsent(why) | Failed::Unanswered(why) | Failed::Refused { status: 409, message: why } => Self::Away(why),
+            // 503: it is stopping. 409: the session's stream is closed, as when the daemon restarted since it was opened.
+            Failed::Unsent(why) | Failed::Unanswered(why) | Failed::Refused { status: 409 | 503, message: why } => Self::Away(why),
             Failed::Refused { message, .. } | Failed::Unreadable(message) => Self::Refused(message),
         }
     }
