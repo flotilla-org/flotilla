@@ -41,7 +41,7 @@ Give the element a size.
 | `onScroll(command)` | move this view through the history: a `ViewportCommand`, as JSON |
 | `onResize(size)` | the grid there is room for. The session may have another: it is drawn whatever its size |
 | `onOpen(url)` | the user opened a link, with Ctrl-click or Cmd-click. Without this it opens in a new tab. Only `http` and `https` links open |
-| `receive(bytes)` | the packet frames of one attachment to a session, cut anywhere. It throws when they make no sense: make a new terminal for a new attachment |
+| `receive(bytes)` | the daemon's messages for one attachment to a session, cut anywhere. It throws when they make no sense: make a new terminal for a new attachment |
 | `update(act)` | has `act` do something to the wasm side's `Terminal`, then draws it |
 | `zoom`, `fit()` | 1 is the font's own size; the whole of a large grid, until `zoom` is set |
 | `setFont(font)`, `focus()`, `selectedText`, `destroy()` | |

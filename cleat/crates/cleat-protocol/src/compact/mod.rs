@@ -353,7 +353,13 @@ impl DaemonCodec {
 /// be on two threads.
 pub fn client() -> (ClientSpeaker, ClientHearer) {
     let hosts = Arc::<Mutex<Hosts>>::default();
-    (ClientSpeaker { hosts: Arc::clone(&hosts) }, ClientHearer { hosts, channels: HashMap::new() })
+    (ClientSpeaker { hosts: Arc::clone(&hosts) }, ClientHearer { hosts, channels: HashMap::new(), overhears: false })
+}
+
+/// Reads what a daemon said to another client, such as a recording of it.
+/// Every channel counts as open.
+pub fn overhear() -> ClientHearer {
+    ClientHearer { hosts: Arc::default(), channels: HashMap::new(), overhears: true }
 }
 
 /// Which host of a session a change is meant for.
@@ -378,6 +384,7 @@ pub struct ClientSpeaker {
 pub struct ClientHearer {
     hosts: Arc<Mutex<Hosts>>,
     channels: HashMap<u32, Read>,
+    overhears: bool,
 }
 
 #[derive(Debug, Default)]
@@ -428,7 +435,7 @@ impl ClientHearer {
     /// What is known of a channel. None when the client has closed it: it then
     /// has no use for the frame, nor for the styles that came with it.
     fn open(&mut self, channel: u32) -> Option<&mut Read> {
-        if lock(&self.hosts).channels.contains_key(&channel) {
+        if self.overhears || lock(&self.hosts).channels.contains_key(&channel) {
             return Some(self.channels.entry(channel).or_default());
         }
         self.channels.remove(&channel);

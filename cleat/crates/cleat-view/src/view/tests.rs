@@ -1,4 +1,5 @@
 use cleat_protocol::{
+    compact::DaemonCodec,
     image_backing::RetainedImage,
     image_delivery::{ImageTransfer, RenderBundle},
     provider::{
@@ -381,8 +382,9 @@ fn an_image_is_drawn_at_this_views_scale() {
     let bundle = RenderBundle::live(update, vec![image]);
     let mut delivery = ImageTransfer::negotiated(3, bundle, &mut Default::default(), true).unwrap().local_files(false);
     let mut bytes = Vec::new();
-    while let Some(frame) = delivery.next(3).unwrap() {
-        frame.write(&mut bytes).unwrap();
+    let mut daemon = DaemonCodec::default();
+    while let Some(message) = delivery.next(3) {
+        bytes.extend(daemon.encode(&message).unwrap());
     }
     let mut view = view_of(screen(&[""]));
     for piece in bytes.chunks(7) {

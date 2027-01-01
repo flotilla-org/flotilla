@@ -4189,6 +4189,7 @@ rust_binary(
     edition = "2021",
     features = [
         "local-images",
+        "packets",
     ],
     env = {
         "CARGO_CRATE_NAME": "record_view",
@@ -4208,7 +4209,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\"))",
     ],
     deps = [
         "//cleat:cleat-protocol",
@@ -8904,7 +8905,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\"))",
     ],
     deps = [
         "//cleat:cleat-protocol--no-local-images",

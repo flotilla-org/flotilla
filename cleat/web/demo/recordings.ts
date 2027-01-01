@@ -2,7 +2,7 @@
 
 const files = import.meta.glob<string>("../recordings/*.bin.gz", { query: "?url", import: "default", eager: true });
 
-/** One of the daemon's packet frames, and when it came, in milliseconds. */
+/** One of the daemon's messages, and when it came, in milliseconds. */
 export interface Chunk {
   at: number;
   bytes: Uint8Array;
