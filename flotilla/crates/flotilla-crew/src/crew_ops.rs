@@ -2779,6 +2779,23 @@ impl CrewService {
         off_frame(|| self.publish_crew_turn(request, *turn).instrument(tracing::info_span!("crew_turn.publish"))).await
     }
 
+    /// Delivers `request` to a crew, whose vessel is resumed first where it is suspended.
+    pub async fn tell_crew(&self, request: &CrewTurnIntent) -> Result<CrewTurnAdmission, String> {
+        self.leaf_subscriptions.deliver(request).await
+    }
+
+    /// Whether the turn `request` was sent before, whether or not its convoy has ended since.
+    pub async fn crew_was_told(&self, request: &CrewTurnIntent) -> Result<bool, String> {
+        let convoy = self.convoy(&request.convoy)?;
+        let project = convoy.launch.project.as_str();
+        let seat = Party::Seat { project: project.to_owned(), convoy: request.convoy.clone(), role: request.role.clone() };
+        let inbox = self.party_inbox(&request.namespace, &seat, project).await?;
+        let sender = self.party_inbox(&request.namespace, &request.sender, project).await?;
+        let intent = turn_intent(request, sender, inbox);
+        let name = turn_record_name(request, &intent);
+        Ok(self.admitted_message(&intent, &name).await.map_err(|error| error.to_string())?.is_some())
+    }
+
     /// Who a turn addresses: a receiver taken as addressed, a managed subscriber's crew member,
     /// or the request's own convoy crew member.
     async fn turn_receiver(&self, request: &CrewTurnIntent) -> Result<TurnReceiver, String> {

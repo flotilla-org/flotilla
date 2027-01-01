@@ -202,15 +202,14 @@ impl DrydockEnvironmentProvider {
             // Attach sockets are drydock's exposures, never this runner's forwards.
             Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)))
         });
-        let power = DrydockPower::new(
+        let switch = Arc::new(power::Switch::new(
             self.api.clone(),
             self.instance.clone(),
             environment.id.clone(),
             &declared.declaration.capabilities,
             self.resume_tokens.clone(),
-            agent.clone(),
-        )
-        .map(Arc::new);
+        ));
+        let power = DrydockPower::new(Arc::clone(&switch), &declared.declaration.capabilities, agent.clone()).map(Arc::new);
         let watched = id.clone();
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
@@ -234,6 +233,7 @@ impl DrydockEnvironmentProvider {
             exposures,
             created_for_setup: std::sync::atomic::AtomicBool::new(false),
             agent,
+            switch,
             power,
             report,
             resources_unstated: Default::default(),
@@ -790,6 +790,8 @@ struct DrydockEnvironment {
     exposures: exposures::Exposures,
     /// The vessel's agent, for a handle provisioned or adopted.
     agent: Option<Arc<AgentRunner>>,
+    /// Stops and starts it, where the module does.
+    switch: Arc<power::Switch>,
     /// Suspend and resume, where the module keeps memory.
     power: Option<Arc<DrydockPower>>,
     /// Where the agent's latest connection went: recorded and shown, never decided on.
@@ -944,6 +946,20 @@ impl ProvisionedEnvironment for DrydockEnvironment {
             (false, Some(error)) => Err(exposures::not_ready(&error).within("egress capture is not working")),
             (false, None) => Err(VesselError::Unanswered("egress capture is not working yet".into())),
         }
+    }
+    async fn start(&self) -> Result<(), String> {
+        self.switch.resume().await
+    }
+    async fn stop(&self) -> Result<(), String> {
+        self.switch.suspend().await?;
+        // The connection does not outlive the stop; the next use connects again.
+        if let Some(agent) = &self.agent {
+            agent.disconnect().await;
+        }
+        Ok(())
+    }
+    fn removal_command(&self) -> Option<String> {
+        Some(format!("drydock destroy {} {}", self.instance, self.backing))
     }
     async fn destroy(&self) -> Result<(), String> {
         destroyed(self.api.destroy(&self.instance, &self.backing).await)?;

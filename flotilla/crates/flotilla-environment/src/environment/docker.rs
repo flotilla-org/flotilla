@@ -975,6 +975,18 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
         Some(Arc::new(DockerEnvironmentRunner::new(self.container_name.clone(), self.inner.runner.clone())))
     }
 
+    async fn start(&self) -> Result<(), String> {
+        look(self.inner.runner.as_ref(), &["start", &self.backing_id]).await.map(drop)
+    }
+
+    async fn stop(&self) -> Result<(), String> {
+        look(self.inner.runner.as_ref(), &["stop", &self.backing_id]).await.map(drop)
+    }
+
+    fn removal_command(&self) -> Option<String> {
+        Some(format!("docker rm -f {}", self.container_name))
+    }
+
     async fn destroy(&self) -> Result<(), String> {
         self.inner.destroy(&self.backing_id).await
     }

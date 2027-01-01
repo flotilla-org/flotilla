@@ -17,8 +17,8 @@
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
 //! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
 //! started it for what it holds. It is looked at again after another grace, and reclaimed at the first
-//! such look that finds it stopped. One whose crew went on in no other vessel may hold work nobody could
-//! look at, and is kept. Once its record is archived nothing says how it ended, and it is
+//! such look that finds it stopped. One that held a checkout of its crew's own may hold work nobody could
+//! look at, and is kept until a look finds none, whether or not that crew went on in another. Once its record is archived nothing says how it ended, and it is
 //! reclaimed as any other.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
@@ -45,7 +45,7 @@ pub enum Leftover {
     /// Nothing at all: it was replaced and holds nothing its crew still needs, or a look found nothing in
     /// it. It goes at once.
     Nothing,
-    /// Work nobody could look at, of a crew that went on in no other vessel: it is kept.
+    /// Work that exists nowhere else, or that nobody could look at: it is kept.
     Unseen,
 }
 

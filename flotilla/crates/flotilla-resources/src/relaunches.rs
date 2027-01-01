@@ -17,6 +17,8 @@
 //! released (when live) and replaced; one serving the current crew launch is kept, or, once it
 //! failed, waits for the standing role to relaunch it.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
@@ -212,13 +214,29 @@ pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, S
     Ok(made.found.is_empty() && made.unreadable.is_empty())
 }
 
-/// What a crew's vessel held when it was lost under it, where that crew never went on in another: work
-/// in it may exist nowhere else, and nobody looked.
+/// What a crew's vessel held when it was lost under it: work in it may exist nowhere else, and nobody
+/// looked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftUnseen {
+    /// The latest vessel launch of its work its crew went on in; none where it has gone on in no other.
+    pub went_on: Option<VesselRecord>,
+    /// The roles of the crew that ran in it.
+    pub crew: BTreeSet<String>,
     pub checkouts: Vec<LostCheckout>,
     /// When the vessel was lost, and why where its home recorded it.
     pub loss: VesselLoss,
+}
+
+impl LeftUnseen {
+    /// Whether every convoy with a checkout in it has ended: no crew is left to hear of it.
+    pub fn over(&self) -> bool {
+        self.checkouts.iter().all(|checkout| checkout.over)
+    }
+
+    /// Whether no crew comes back to it: it went on in another vessel, or its convoy has ended.
+    pub fn abandoned(&self) -> bool {
+        self.went_on.is_some() || self.over()
+    }
 }
 
 /// A convoy's checkout that was in a lost vessel.
@@ -236,21 +254,27 @@ pub fn stopped(environment: &str) -> String {
     format!("environment {environment} stopped")
 }
 
-/// What was left unseen in this home's environment `environment`; none where it was not lost, where no
-/// crew worked in a checkout of its own there, and where a later launch of its work ran.
+/// What was left unseen in this home's environment `environment`; none where it was not lost, and where no
+/// crew worked in a checkout of its own there.
 pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Option<LeftUnseen>, String> {
     let Some(lost) = reads.environments()?.get(environment, None)? else { return Ok(None) };
     let LifecycleReading::Lost { reason } = lost.reading else { return Ok(None) };
     let Some(vessel) = lost.vessel else { return Ok(None) };
     let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(None) };
-    for later in work_launches(reads, &launch)?.iter().filter(|other| requested(other) > requested(&launch)) {
+    let crew: BTreeSet<_> = launches_in(reads, environment)?.iter().map(|session| session.role().to_owned()).collect();
+    if crew.is_empty() {
+        return Ok(None);
+    }
+    let mut later = work_launches(reads, &launch)?;
+    later.retain(|other| requested(other) > requested(&launch));
+    later.sort_by_key(requested);
+    let mut went_on = None;
+    for later in later.into_iter().rev() {
         let held = reads.environments()?.held(&later.name)?;
         if later.reading.is_ready() || held.iter().any(|environment| environment.home == later.home && environment.launch.is_some()) {
-            return Ok(None);
+            went_on = Some(later);
+            break;
         }
-    }
-    if launches_in(reads, environment)?.is_empty() {
-        return Ok(None);
     }
     let made = reads.checkouts()?.in_environment(environment, None)?;
     if let Some(unread) = made.unreadable.first() {
@@ -269,7 +293,7 @@ pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Opti
         checkouts.push(LostCheckout { convoy, over, record });
     }
     let loss = VesselLoss { at: launch.since, reason };
-    Ok((!checkouts.is_empty()).then_some(LeftUnseen { checkouts, loss }))
+    Ok((!checkouts.is_empty()).then_some(LeftUnseen { went_on, crew, checkouts, loss }))
 }
 
 /// Whether a later one of its work's `launches` runs in the place of `launch`, whose environment is
