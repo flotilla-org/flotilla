@@ -807,6 +807,8 @@ struct RD_WindowState
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
   B32 menu_bar_focused;
   B32 menu_button_had_keys;
+  // The last frame ended with a key that may open a menu.
+  B32 key_may_open_menu;
   // The main menu to open once their list is: one past its index, or 0.
   U64 menu_requested;
 
@@ -1185,6 +1187,11 @@ struct RD_State
   UIShell_CmdPack *first_cmd_pack;
   UIShell_CmdPack *last_cmd_pack;
   Arena *cmds_arenas[2];
+
+  // Input that waits for a menu (rd_input_waits_for_menu), for the next
+  // frame: the lists take turns, as that frame may hold some of it again.
+  Arena *held_arenas[2];
+  WM_EventList held_events;
   UIShell_CmdList cmds[2];
   U64 cmds_gen;
   Arena *cmd_output_arena;

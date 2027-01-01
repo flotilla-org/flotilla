@@ -33,13 +33,13 @@ uishell_menu_diag_key(UIShell_MenuDiagnostic *d, WM_EventList *events, WM_Key ke
   WM_EventKind kinds[] = {WM_EventKind_Press, WM_EventKind_Text, WM_EventKind_Release};
   for EachElement(i, kinds)
   {
-    B32 letter = WM_Key_A <= key && key <= WM_Key_Z;
-    if(kinds[i] == WM_EventKind_Text && !letter) { continue; }
+    U32 letter = wm_codepoint_from_modifiers_and_key(modifiers, key);
+    if(kinds[i] == WM_EventKind_Text && letter == 0) { continue; }
     WM_Event *event = wm_event_list_push_new(d->arena, events, kinds[i]);
     event->window = d->ws->os;
     event->modifiers = modifiers;
     event->timestamp_us = now_time_us();
-    if(kinds[i] == WM_EventKind_Text) { event->character = 'a' + (key - WM_Key_A); event->source_key = key; }
+    if(kinds[i] == WM_EventKind_Text) { event->character = letter; event->source_key = key; }
     else { event->key = key; }
   }
 }
@@ -156,6 +156,7 @@ uishell_menu_diagnostics(void)
     uishell_menu_diag_held(d, "a menu closed at once", closes, ArrayCount(closes), 0);
     WM_Key letter[] = {WM_Key_E, WM_Key_Down};
     uishell_menu_diag_held(d, "a menu's letter, then Down", letter, ArrayCount(letter), 0);
+    MenuCheck(ws->ui->menus[1].open, "a menu's letter opens it");
     WM_Key none[] = {WM_Key_Left, WM_Key_Return, WM_Key_Right, WM_Key_Return, WM_Key_Down};
     uishell_menu_diag_held(d, "a Return that opens no menu", none, ArrayCount(none), 1);
   }

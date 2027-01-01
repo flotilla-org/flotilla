@@ -12358,6 +12358,7 @@ rd_init(CmdLine *cmdln)
   for(U64 idx = 0; idx < ArrayCount(rd_state->cmds_arenas); idx += 1)
   {
     rd_state->cmds_arenas[idx] = arena_alloc();
+    rd_state->held_arenas[idx] = arena_alloc();
   }
   rd_state->cmd_output_arena = arena_alloc();
   rd_state->popup_arena = arena_alloc();
@@ -12778,6 +12779,49 @@ uishell_route_content_activation(RD_WindowState *ws, WM_Event *event, B32 allow_
   return uishell_jackstay_event(uishell_regs()->view,event);
 }
 
+// What can hold input back, in the order it came (flotilla#6169): a menu takes
+// the keys only from the build after the one that opens it.
+internal B32
+rd_event_is_input(WM_Event *event)
+{
+  switch(event->kind)
+  {
+    case WM_EventKind_Press:
+    case WM_EventKind_Release:
+    case WM_EventKind_Text:
+    case WM_EventKind_MouseMove:
+    case WM_EventKind_Scroll:
+    case WM_EventKind_Magnify:
+    case WM_EventKind_FileDrop:
+    case WM_EventKind_MenuCommand: { return 1; }
+    default: { return 0; }
+  }
+}
+
+// Whether a menu that an earlier frame's key opened or closed is still to
+// take the keys, or give them back.
+internal B32
+rd_input_waits_for_menu(RD_WindowState *ws)
+{
+  return ui_menus_unsettled(ws->ui) || (ws->key_may_open_menu && rd_state->cmds[0].count != 0);
+}
+
+// Whether what the UI does with `event` may open or close a menu. A menu's
+// own arrows don't, and a held one may repeat faster than frames come.
+internal B32
+rd_key_may_open_menu(Arena *arena, RD_WindowState *ws, WM_Event *event)
+{
+  B32 chrome = rd_window_chrome_has_keys(ws);
+  if(event->kind == WM_EventKind_Text) { return chrome; }
+  if(event->kind != WM_EventKind_Press || event->key == WM_Key_LeftMouseButton ||
+     event->key == WM_Key_MiddleMouseButton || event->key == WM_Key_RightMouseButton) { return 0; }
+  if(!chrome && rd_state->alt_menu_bar_enabled && event->modifiers == WM_Modifier_Alt) { return 1; }
+  if(!chrome) { return str8_match(cfg_command_from_menu_or_binding(arena, rd_state->key_map, event), str8_lit("accept"), 0); }
+  B32 in_menu = ws->ui->menus[0].open;
+  return !(event->key == WM_Key_Tab || (in_menu ? event->key == WM_Key_Up || event->key == WM_Key_Down
+                                                : event->key == WM_Key_Left || event->key == WM_Key_Right));
+}
+
 // Closes a window state whose config is gone or untouched, with its sidebar
 // (the core) and native window.
 internal void
@@ -12785,6 +12829,11 @@ rd_window_state_release(RD_WindowState *ws)
 {
   U64 slot_idx = u64_djb2_hash_from_str8(str8_struct(&ws->cfg_id))%rd_state->window_state_slots_count;
   rd_drag_kill_from_window(ws->cfg_id);
+  for(WM_Event *event = rd_state->held_events.first, *next = 0; event != 0; event = next)
+  {
+    next = event->next;
+    if(wm_window_match(event->window, ws->os)) { wm_eat_event(&rd_state->held_events, event); }
+  }
   uishell_sidebar_release(ws->sidebar);
   if(ws->arrange) { wheelhouse_arrange_free(ws->arrange); }
   if(ws->touch) { wheelhouse_touch_free(ws->touch); }
@@ -13250,6 +13299,17 @@ rd_frame_build(RD_Turn *turn)
   {
     wm_event_list_concat_in_place(&events, &rd_state->frame_replay.wm_events);
     uishell_touch_events(rd_frame_arena(), &events);
+    if(rd_state->held_events.count != 0)
+    {
+      WM_EventList arrived = events;
+      events = rd_state->held_events;
+      MemoryZeroStruct(&rd_state->held_events);
+      wm_event_list_concat_in_place(&events, &arrived);
+      Swap(Arena *, rd_state->held_arenas[0], rd_state->held_arenas[1]);
+      arena_clear(rd_state->held_arenas[0]);
+    }
+    for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
+    { ws->key_may_open_menu = rd_input_waits_for_menu(ws); }
     for(WM_Event *event = events.first, *next = 0;
         event != 0;
         event = next)
@@ -13257,6 +13317,17 @@ rd_frame_build(RD_Turn *turn)
     {
       next = event->next;
       RD_WindowState *ws = rd_window_state_from_os_handle(event->window);
+      if(ws != 0 && ws != &rd_nil_window_state && ws->key_may_open_menu && rd_event_is_input(event))
+      {
+        WM_EventList one = {.first = event, .last = event, .count = 1};
+        wm_eat_event(&events, event);
+        event->next = event->prev = 0;
+        WM_EventList copy = wm_event_list_copy(rd_state->held_arenas[0], &one);
+        copy.first->string = push_str8_copy(rd_state->held_arenas[0], event->string);
+        wm_event_list_concat_in_place(&rd_state->held_events, &copy);
+        rd_request_frame();
+        continue;
+      }
       if(ws != 0 && ws != rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window)))
       {
         Temp scratch = scratch_begin(0, 0);
@@ -13304,6 +13375,8 @@ rd_frame_build(RD_Turn *turn)
                                             (event->kind == WM_EventKind_Press ||
                                              event->kind == WM_EventKind_Release ||
                                              event->kind == WM_EventKind_Text));
+      if(ws != 0 && ws != &rd_nil_window_state && !terminal_claims_keyboard_input && !card_took_event)
+      { ws->key_may_open_menu |= rd_key_may_open_menu(scratch.arena, ws, event); }
       B32 take = card_took_event;
       if(!take) { take = uishell_arrange_event(scratch.arena, ws, event, allow_text_hotkeys); }
       // Capture release is reserved ahead of configurable editing bindings.
@@ -13375,8 +13448,10 @@ rd_frame_build(RD_Turn *turn)
           rd_request_frame();
           ws->menu_bar_focused = !ws->menu_bar_focused_on_press;
           ws->menu_bar_focus_press_started = 0;
+          // The button has them from the next build.
+          ws->key_may_open_menu = 1;
         }
-        else if(event->kind == WM_EventKind_Press && event->key == WM_Key_Esc && ws->menu_bar_focused && !ui_any_ctx_menu_is_open())
+        else if(event->kind == WM_EventKind_Press && event->key == WM_Key_Esc && ws->menu_bar_focused && !ws->ui->menus[0].open)
         {
           take = 1;
           rd_request_frame();
