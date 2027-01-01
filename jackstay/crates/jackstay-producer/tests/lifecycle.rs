@@ -22,11 +22,13 @@ fn connect(stream: local::Stream, affordances: bool) -> Result<Connected, handsh
             id: VIDEO,
             required: true,
             write: false,
+            form: None,
         },
         Selected {
             id: INPUT,
             required: true,
             write: true,
+            form: None,
         },
     ];
     if affordances {
@@ -34,6 +36,7 @@ fn connect(stream: local::Stream, affordances: bool) -> Result<Connected, handsh
             id: AFFORDANCES,
             required: true,
             write: false,
+            form: None,
         });
     }
     handshake::connect(stream)?.select(&selection, Mode::Cooperative)
@@ -146,6 +149,7 @@ fn a_source_without_input_offers_no_input_track() {
                 id: VIDEO,
                 required: true,
                 write: false,
+                form: None,
             }],
             Mode::Cooperative,
         )
@@ -790,6 +794,7 @@ fn on_demand_source_sleeps_between_connections_and_stops_while_parked() {
                     id: AFFORDANCES,
                     required: true,
                     write: false,
+                    form: None,
                 }],
                 Mode::Cooperative,
             )
@@ -842,6 +847,7 @@ fn on_demand_successor_cannot_erase_a_pending_close() {
                 id: AFFORDANCES,
                 required: true,
                 write: false,
+                form: None,
             }],
             Mode::Cooperative,
         )

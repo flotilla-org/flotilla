@@ -23,6 +23,9 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from jackstay_abi import ABI_VERSION, TrackAdmission, TrackOffer, TrackSelection  # noqa: E402
 
 class Geometry(C.Structure):
     _fields_ = [("revision", C.c_uint64), ("width", C.c_double), ("height", C.c_double)]
@@ -32,12 +35,6 @@ class Event(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("kind", "action", "key_kind", "modifiers")] + [("press", C.c_uint64), ("geometry_revision", C.c_uint64), ("button", C.c_uint32), ("scroll_unit", C.c_uint32)] + [(name, C.c_double) for name in ("x", "y", "pointer_x", "pointer_y")] + [("key", C.c_char * 64), ("text", C.c_void_p), ("text_len", C.c_size_t)] + [(name, C.c_uint32) for name in ("scroll_phase", "scroll_momentum_phase", "scroll_inverted_from_device")]
 class Status(C.Structure):
     _fields_ = [("kind", C.c_uint32), ("result", C.c_int32), ("sequence", C.c_uint64), ("epoch", C.c_uint64), ("reason", C.c_uint32), ("clean", C.c_uint32), ("geometry", Geometry)]
-class TrackOffer(C.Structure):
-    _fields_ = [("id", C.c_uint64), ("kind", C.c_char_p), ("label", C.c_char_p), ("descriptor", C.c_void_p), ("descriptor_len", C.c_size_t), ("direction", C.c_uint32), ("reserved", C.c_uint32), ("audio", C.c_uint32 * 4)]
-class TrackSelection(C.Structure):
-    _fields_ = [("id", C.c_uint64), ("required", C.c_uint32), ("write", C.c_uint32)]
-class TrackAdmission(C.Structure):
-    _fields_ = [("id", C.c_uint64), ("result", C.c_uint32), ("reserved", C.c_uint32)]
 
 class Client:
     def __init__(self, library, path):
@@ -242,8 +239,8 @@ class PublisherInput(unittest.TestCase):
         }.items():
             fn = getattr(cls.lib, name); fn.argtypes = args
             fn.restype = None if name.endswith(("close", "destroy")) else C.c_int32
-        assert (C.sizeof(Config), C.sizeof(Event), C.sizeof(Status), C.sizeof(TrackOffer)) == (56, 168, 56, 64)
-        assert cls.lib.ft_abi_version() == 21
+        assert (C.sizeof(Config), C.sizeof(Event), C.sizeof(Status)) == (56, 168, 56)
+        assert cls.lib.ft_abi_version() == ABI_VERSION
         cls.temp = tempfile.TemporaryDirectory(prefix="ks-input-", dir="/tmp")
         cls.folder = Path(cls.temp.name)
         profiles = {}

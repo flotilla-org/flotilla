@@ -46,6 +46,7 @@ fn connect(path: &str) -> (CpuSetupClient, ArenaConsumer) {
         id: VIDEO,
         required: true,
         write: false,
+        form: None,
     };
     let connected = handshake::connect(common::connect(path))
         .unwrap()

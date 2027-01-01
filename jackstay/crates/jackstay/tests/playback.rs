@@ -77,6 +77,7 @@ fn select(id: u64) -> Selected {
         id,
         required: true,
         write: false,
+        form: None,
     }
 }
 
@@ -111,6 +112,7 @@ fn offer_carries_the_descriptor_and_settings_floor_the_depth() {
                 id: 7,
                 required: false,
                 write: true,
+                form: None,
             }],
             Mode::Cooperative,
         )
@@ -571,6 +573,7 @@ fn a_track_added_after_attach_is_selected_late_without_disturbing_others() {
         id: 3,
         required: false,
         write: true,
+        form: None,
     };
     assert_eq!(tracks.select(writing).unwrap().admission.refusal, Some(Refusal::NotWritable));
     let server = serve(server.join().unwrap());

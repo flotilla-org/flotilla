@@ -7,7 +7,10 @@ use std::{
 };
 
 use jackstay::{
-    handshake::{self, Admission, Bytes, Direction, Kind, Offer, Refusal, Selected, Track},
+    handshake::{
+        self, Admission, Bytes, Direction, Form, Kind, Offer, Refusal, Selected, Track,
+        video::{self, Format},
+    },
     input::{self, Config, Event, Mode, Operation, Outcome, Status, Target},
     local::Stream,
     model::ClockDomain,
@@ -47,17 +50,41 @@ fn offer() -> Offer {
 }
 
 fn select(id: u64, required: bool, write: bool) -> Selected {
-    Selected { id, required, write }
+    Selected {
+        id,
+        required,
+        write,
+        form: None,
+    }
+}
+
+fn select_video(id: u64, form: Form) -> Selected {
+    Selected {
+        form: Some(form),
+        ..select(id, true, false)
+    }
 }
 
 fn admitted(id: u64) -> Admission {
-    Admission { id, refusal: None }
+    Admission {
+        id,
+        refusal: None,
+        form: None,
+    }
+}
+
+fn admitted_video(id: u64, form: Form) -> Admission {
+    Admission {
+        form: Some(form),
+        ..admitted(id)
+    }
 }
 
 fn refused(id: u64, refusal: Refusal) -> Admission {
     Admission {
         id,
         refusal: Some(refusal),
+        form: None,
     }
 }
 
@@ -105,7 +132,7 @@ fn exercise_input_roundtrip() {
     let selection = [select(1, true, false), select(2, true, true), select(3, false, false)];
     let (accepted, connected) = exchange(offer(), Some(target.clone()), &selection);
     let (mut accepted, mut connected) = (accepted.unwrap(), connected.unwrap());
-    let expected = vec![admitted(1), admitted(2), admitted(3)];
+    let expected = vec![admitted_video(1, Form::Cpu), admitted(2), admitted(3)];
     assert_eq!((&accepted.admissions, &connected.admissions), (&expected, &expected));
     assert!(connected.input_error.is_none());
     assert!(accepted.affordances.is_some() && connected.affordances.is_some());
@@ -265,7 +292,7 @@ fn relaying_input_hands_both_ends_of_the_raw_channel() {
     let selection = [select(1, true, false), select(2, true, true)];
     let connected = handshake::connect(peer).unwrap().select_relaying_input(&selection).unwrap();
     let accepted = worker.join().unwrap().unwrap();
-    assert_eq!(accepted.admissions, vec![admitted(1), admitted(2)]);
+    assert_eq!(accepted.admissions, vec![admitted_video(1, Form::Cpu), admitted(2)]);
     assert!(accepted.input.is_none() && connected.input.is_none() && connected.input_error.is_none());
     let (host_channel, peer_channel) = (accepted.input_channel.unwrap(), connected.input_channel.unwrap());
 
@@ -312,4 +339,142 @@ fn relaying_input_keeps_the_write_rule() {
     let accepted = worker.join().unwrap().unwrap();
     assert_eq!(accepted.admissions[1], refused(2, Refusal::Unavailable));
     assert!(accepted.input_channel.is_none() && connected.input_channel.is_none());
+}
+
+const LUID: [u8; 8] = [0xe5, 0x9f, 0, 0, 0, 0, 0, 0];
+
+/// D3D11 on one adapter, then CPU.
+fn d3d11_then_cpu() -> video::Descriptor {
+    video::Descriptor {
+        forms: vec![
+            video::Offered {
+                formats: vec![Format::Bgra8],
+                adapter: Some(LUID),
+                ..video::Offered::new(Form::D3d11)
+            },
+            video::Offered::new(Form::Cpu),
+        ],
+    }
+}
+
+/// Video 1 with `descriptor`'s forms, and affordances 3.
+fn video_offer(descriptor: &video::Descriptor) -> Offer {
+    let mut offer = offer();
+    offer.tracks[0].descriptor = descriptor.encode();
+    offer.tracks.remove(1);
+    offer
+}
+
+#[test]
+fn a_video_track_without_forms_serves_cpu_frames() {
+    let (accepted, connected) = exchange(offer(), None, &[select(1, true, false)]);
+    let (accepted, connected) = (accepted.unwrap(), connected.unwrap());
+    assert_eq!(accepted.admissions, vec![admitted_video(1, Form::Cpu)]);
+    assert_eq!(connected.admissions, vec![admitted_video(1, Form::Cpu)]);
+    assert_eq!(accepted.video_form, Some(Form::Cpu));
+    let (host, peer) = pair();
+    let worker = thread::spawn(move || handshake::accept(host, &offer(), None, &[]));
+    let offered = handshake::connect(peer).unwrap();
+    assert_eq!(
+        video::Descriptor::decode(&offered.offer().tracks[0].descriptor).unwrap(),
+        video::Descriptor::default()
+    );
+    drop(offered);
+    assert!(worker.join().unwrap().is_err());
+}
+
+#[test]
+fn the_consumer_selects_one_offered_form_and_both_sides_know_it() {
+    let offer = video_offer(&d3d11_then_cpu());
+    let (host, peer) = pair();
+    let worker = thread::spawn({
+        let offer = offer.clone();
+        move || handshake::accept(host, &offer, None, &[])
+    });
+    let offered = handshake::connect(peer).unwrap();
+    let descriptor = video::Descriptor::decode(&offered.offer().tracks[0].descriptor).unwrap();
+    assert_eq!(descriptor, d3d11_then_cpu());
+    assert_eq!(descriptor.form(Form::D3d11).unwrap().adapter, Some(LUID));
+    let connected = offered
+        .select(&[select_video(1, Form::D3d11), select(3, false, false)], Mode::Cooperative)
+        .unwrap();
+    let accepted = worker.join().unwrap().unwrap();
+    let expected = vec![admitted_video(1, Form::D3d11), admitted(3)];
+    assert_eq!((&accepted.admissions, &connected.admissions), (&expected, &expected));
+    assert_eq!(accepted.video_form, Some(Form::D3d11));
+
+    // No form selects CPU frames, which this track offers too.
+    let (accepted, connected) = exchange(offer, None, &[select(1, true, false)]);
+    assert_eq!(connected.unwrap().admissions[0].form, Some(Form::Cpu));
+    assert_eq!(accepted.unwrap().video_form, Some(Form::Cpu));
+}
+
+#[test]
+fn a_form_the_track_does_not_offer_is_unavailable() {
+    let only_d3d11 = video::Descriptor {
+        forms: vec![d3d11_then_cpu().forms.remove(0)],
+    };
+    // Optional: reported, and no video continues.
+    let selection = [
+        Selected {
+            required: false,
+            ..select_video(1, Form::Dmabuf)
+        },
+        select(3, false, false),
+    ];
+    let (accepted, connected) = exchange(video_offer(&only_d3d11), None, &selection);
+    let (accepted, connected) = (accepted.unwrap(), connected.unwrap());
+    assert_eq!(connected.admissions, vec![refused(1, Refusal::Unavailable), admitted(3)]);
+    assert_eq!(accepted.video_form, None);
+
+    // CPU, by naming no form, is not offered here either.
+    let (accepted, connected) = exchange(video_offer(&only_d3d11), None, &[select(1, true, false)]);
+    assert!(matches!(
+        connected,
+        Err(handshake::Error::Refused {
+            id: 1,
+            refusal: Refusal::Unavailable
+        })
+    ));
+    assert!(matches!(accepted, Err(handshake::Error::Refused { id: 1, .. })));
+}
+
+#[test]
+fn a_form_on_a_track_that_is_not_video_fails_the_selection() {
+    let selection = [Selected {
+        form: Some(Form::Cpu),
+        ..select(3, false, false)
+    }];
+    let (accepted, connected) = exchange(offer(), None, &selection);
+    assert!(matches!(accepted, Err(handshake::Error::Protocol(_))));
+    assert!(connected.is_err());
+}
+
+#[test]
+fn hosts_offer_only_complete_known_forms() {
+    let invalid = [
+        video::Descriptor { forms: vec![] },
+        video::Descriptor {
+            forms: vec![video::Offered::new(Form::D3d11)],
+        },
+        video::Descriptor {
+            forms: vec![video::Offered::new(Form::Cpu), video::Offered::new(Form::Cpu)],
+        },
+        video::Descriptor {
+            forms: vec![video::Offered::new(Form::Cpu); video::MAX_FORMS + 1],
+        },
+    ];
+    for descriptor in invalid {
+        let (host, _peer) = pair();
+        let result = handshake::accept(host, &video_offer(&descriptor), None, &[]);
+        assert!(matches!(result, Err(handshake::Error::Protocol("invalid offer"))), "{descriptor:?}");
+    }
+    // Video flows only from the source.
+    let mut offer = video_offer(&d3d11_then_cpu());
+    offer.tracks[0].direction = Direction::Both;
+    let (host, _peer) = pair();
+    assert!(matches!(
+        handshake::accept(host, &offer, None, &[]),
+        Err(handshake::Error::Protocol("invalid offer"))
+    ));
 }

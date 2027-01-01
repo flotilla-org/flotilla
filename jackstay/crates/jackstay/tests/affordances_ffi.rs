@@ -166,6 +166,7 @@ fn c_handshake_snapshot_verb_and_destroy() {
             id: 3,
             required: 1,
             write: 0,
+            ..Default::default()
         };
         let mut admission = FtTrackAdmission::default();
         let mut input = ptr::null_mut();

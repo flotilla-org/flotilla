@@ -7,13 +7,14 @@
 extern "C" {
 #endif
 
-/* Handshake v3 on one host-selected Local Endpoint connection, before CPU
+/* Handshake v3 on one host-selected Local Endpoint connection, before media
  * setup on the same connection. The source offers its tracks, the consumer
  * selects some as optional or required (requesting to write tracks that flow
  * toward the source; input always requests it), and the host admits them.
  * Admitted input and affordances tracks each get their own channel; an
- * admitted video track is carried by this connection's CPU setup, which keeps
- * the consumer's kernel identity. A required refusal closes setup on both
+ * admitted video track is carried by this connection, which continues into
+ * the setup of the video form selected (CPU setup for FT_VIDEO_FORM_CPU) and
+ * keeps the consumer's kernel identity. A required refusal closes setup on both
  * sides (FT_STATUS_UNSUPPORTED); optional refusals are reported per track.
  * Admitted video and playback tracks share one doorbell (jackstay_audio.h),
  * and each playback track maps a read-only ring. Offers, selections,
@@ -40,9 +41,46 @@ extern "C" {
 #define FT_TRACK_REFUSED_UNAVAILABLE 2u /* withheld, e.g. input without authority */
 #define FT_TRACK_REFUSED_NOT_WRITABLE 3u /* write requested on a from-source track */
 
+/* Video forms: how a video track's frames reach a consumer
+ * (docs/design/native-video-tracks.md). NONE on a selection asks for CPU
+ * frames; on an admission it means the track is not admitted video. */
+#define FT_VIDEO_FORM_NONE 0u
+#define FT_VIDEO_FORM_CPU 1u
+#define FT_VIDEO_FORM_D3D11 2u
+#define FT_VIDEO_FORM_IOSURFACE 3u
+#define FT_VIDEO_FORM_DMABUF 4u
+
+#define FT_VIDEO_FORMAT_BGRA8 (1u << 0)
+#define FT_VIDEO_FORMAT_RGBA8 (1u << 1)
+
+#define FT_VIDEO_MAX_FORMS 8u
+
+/* One offered form. formats is FT_VIDEO_FORMAT_* bits, zero when the form's
+ * own setup settles the format (as CPU setup does). adapter is the D3D11
+ * adapter's LUID, required for D3D11 and zero otherwise; render_node is the
+ * DRM render node's dev_t, required for dmabuf and zero otherwise. */
+typedef struct ft_video_form {
+  uint32_t form; /* FT_VIDEO_FORM_*, not NONE */
+  uint32_t formats;
+  uint8_t adapter[8];
+  uint64_t render_node;
+} ft_video_form;
+
+/* A video track's forms, in the producer's order of preference, each at most
+ * once. On an offer the caller writes, zero forms offers CPU frames only, as
+ * video did before forms. A consumer sees only the forms this library knows:
+ * CPU-only arrives as the one form FT_VIDEO_FORM_CPU, and zero forms means the
+ * track offers none this library can import. */
+typedef struct ft_video_descriptor {
+  uint32_t form_count;
+  uint32_t reserved;
+  ft_video_form forms[FT_VIDEO_MAX_FORMS];
+} ft_video_descriptor;
+
 /* Track ids are stable and never reused within a publication. Strings are
  * NUL-terminated UTF-8. Only app kinds have (opaque) descriptor bytes; a
- * playback track is described by audio, which other kinds leave zero. */
+ * playback track is described by audio and a video track by video (since
+ * ABI 0.22), which other kinds leave zero. */
 typedef struct ft_track_offer {
   uint64_t id;
   const char *kind;
@@ -52,18 +90,27 @@ typedef struct ft_track_offer {
   uint32_t direction; /* FT_TRACK_FROM_SOURCE, _TO_SOURCE or _BOTH */
   uint32_t reserved;
   ft_audio_descriptor audio;
+  ft_video_descriptor video;
 } ft_track_offer;
 
+/* form is video only: one of the track's offered FT_VIDEO_FORM_* values, or
+ * NONE for CPU frames. A form the track does not offer is refused
+ * UNAVAILABLE; a form on another kind fails the selection. */
 typedef struct ft_track_selection {
   uint64_t id;
   uint32_t required; /* 0 or 1 */
   uint32_t write;    /* 0 or 1 */
+  uint32_t form;
+  uint32_t reserved;
 } ft_track_selection;
 
+/* form is an admitted video track's FT_VIDEO_FORM_* value, NONE otherwise.
+ * It is the form selected, except from a host that predates forms, which
+ * serves FT_VIDEO_FORM_CPU. */
 typedef struct ft_track_admission {
   uint64_t id;
   uint32_t result; /* FT_TRACK_ADMITTED or FT_TRACK_REFUSED_* */
-  uint32_t reserved;
+  uint32_t form;
 } ft_track_admission;
 
 #define FT_TRACK_NOTICE_ADDED 1u
@@ -87,8 +134,9 @@ typedef struct ft_tracks ft_tracks;
  * target stays live until return; its executor keeps pumping. out_admissions
  * holds track_count entries and receives *out_admission_count of them in
  * selection order. On success the same connection returns in *connection:
- * serve CPU setup on it with ft_cpu_producer_serve_local when a video track
- * was admitted, which rings the doorbell's video bit. After basic checks
+ * serve the admitted video form's setup on it when a video track was
+ * admitted: for FT_VIDEO_FORM_CPU, ft_cpu_producer_serve_local, which rings
+ * the doorbell's video bit. After basic checks
  * the connection is consumed on failure. Returned servers own workers; they
  * are not proof of input admission. *out_notices, NULL to decline, sends
  * notices and serves late selections; it also holds the playback doorbell,
@@ -112,8 +160,9 @@ ft_status ft_handshake_offer_describe(const ft_handshake_offer *offer, const cha
                                       size_t *out_track_count);
 /* input_mode is one FT_INPUT_MODE_* value, or 0 when no input track is
  * selected. out_admissions receives count entries in selection order. On
- * success the media connection is in *out_connection, ready for
- * ft_acquisition_cpu_connection_create_local. *out_input_status is EMPTY
+ * success the media connection is in *out_connection, ready for the
+ * admitted video form's setup (ft_acquisition_cpu_connection_create_local
+ * for FT_VIDEO_FORM_CPU). *out_input_status is EMPTY
  * without input, OK with an admitted client, or an optional input's clean
  * admission rejection (e.g. DRAINING when busy). After basic checks *offer is
  * consumed and nulled on every outcome; no handles escape a failure. Media and

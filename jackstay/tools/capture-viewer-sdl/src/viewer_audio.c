@@ -204,7 +204,7 @@ void viewer_playback_poll(viewer_playback *p) {
     }
     if (notice.type != FT_TRACK_NOTICE_ADDED || !viewer_playback_offered(p, &notice.track)) continue;
     /* A late selection, answered by the serving host. */
-    ft_track_selection selection = {notice.track.id, 0, 0};
+    ft_track_selection selection = {.id = notice.track.id};
     ft_track_admission admission;
     ft_playback_doorbell *doorbell = NULL;
     uint32_t position;

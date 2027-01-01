@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
   }
   // The v3 track handshake: video only.
   ft_local_connection *connection = 0;
-  ft_track_offer video = {1, FT_TRACK_KIND_VIDEO, "default", 0, 0, FT_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}};
+  ft_track_offer video = {.id = 1, .kind = FT_TRACK_KIND_VIDEO, .label = "default", .direction = FT_TRACK_FROM_SOURCE};
   ft_track_admission admission;
   size_t admitted = 0;
   ft_affordances_producer *affordances = 0;

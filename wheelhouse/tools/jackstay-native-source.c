@@ -53,8 +53,8 @@ int main(int argc, char **argv)
   // The v3 track handshake: video, and input this source authorizes.
   ft_local_connection *connection = NULL;
   ft_track_offer tracks[2] = {
-      {1, FT_TRACK_KIND_VIDEO, "default", NULL, 0, FT_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}},
-      {2, FT_TRACK_KIND_INPUT, "default", NULL, 0, FT_TRACK_TO_SOURCE, 0, {{0}, 0, 0}}};
+      {.id = 1, .kind = FT_TRACK_KIND_VIDEO, .label = "default", .direction = FT_TRACK_FROM_SOURCE},
+      {.id = 2, .kind = FT_TRACK_KIND_INPUT, .label = "default", .direction = FT_TRACK_TO_SOURCE}};
   ft_track_admission admissions[2];
   size_t admitted = 0;
   ft_affordances_producer *affordances = NULL;

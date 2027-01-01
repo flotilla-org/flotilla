@@ -104,6 +104,7 @@ fn select_video(stream: UnixStream, track_id: u64) -> std::result::Result<UnixSt
         id: video,
         required: true,
         write: false,
+        form: None,
     }];
     // No input track is selected, so the input mode is never used.
     Ok(offered.select(&selection, crate::input::Mode::Cooperative)?.media)

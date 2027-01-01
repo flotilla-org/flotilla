@@ -43,11 +43,11 @@ pub fn connect(fd: *i32, request: Request) !Connected {
         const kind = std.mem.span(track.kind);
         if (video == null and std.mem.eql(u8, kind, c.FT_TRACK_KIND_VIDEO)) {
             video = track.id;
-            selections[selected] = .{ .id = track.id, .required = 1, .write = 0 };
+            selections[selected] = .{ .id = track.id, .required = 1, .write = 0, .form = c.FT_VIDEO_FORM_CPU, .reserved = 0 };
             selected += 1;
         } else if (request != .observe and !input_offered and std.mem.eql(u8, kind, c.FT_TRACK_KIND_INPUT)) {
             input_offered = true;
-            selections[selected] = .{ .id = track.id, .required = @intFromBool(request == .required), .write = 1 };
+            selections[selected] = .{ .id = track.id, .required = @intFromBool(request == .required), .write = 1, .form = c.FT_VIDEO_FORM_NONE, .reserved = 0 };
             selected += 1;
         }
     }

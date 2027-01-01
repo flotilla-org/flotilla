@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audio_tone_analysis as tone  # noqa: E402
 import test_audio_probes as probes  # noqa: E402
+from jackstay_abi import AudioFormat, TrackAdmission, TrackNotice, TrackOffer, TrackSelection  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,18 +33,6 @@ DISCONTINUITY, RECONFIGURATION, GAP = 1, 2, 4
 SAMPLE_S16, SAMPLE_F32 = 2, 4
 
 
-class AudioFormat(C.Structure):
-    _fields_ = [("rate", C.c_uint32), ("channels", C.c_uint16), ("layout", C.c_uint8), ("sample", C.c_uint8)]
-class AudioDescriptor(C.Structure):
-    _fields_ = [("format", AudioFormat), ("block_frames", C.c_uint32), ("blocks", C.c_uint32)]
-class TrackOffer(C.Structure):
-    _fields_ = [("id", C.c_uint64), ("kind", C.c_char_p), ("label", C.c_char_p), ("descriptor", C.c_void_p), ("descriptor_len", C.c_size_t), ("direction", C.c_uint32), ("reserved", C.c_uint32), ("audio", AudioDescriptor)]
-class TrackSelection(C.Structure):
-    _fields_ = [("id", C.c_uint64), ("required", C.c_uint32), ("write", C.c_uint32)]
-class TrackAdmission(C.Structure):
-    _fields_ = [("id", C.c_uint64), ("result", C.c_uint32), ("reserved", C.c_uint32)]
-class TrackNotice(C.Structure):
-    _fields_ = [("type", C.c_uint32), ("reserved", C.c_uint32), ("track", TrackOffer)]
 class AudioBlock(C.Structure):
     _fields_ = [("cursor", C.c_uint64), ("sample_position", C.c_uint64), ("host_time_ns", C.c_uint64), ("samples", C.c_void_p), ("samples_len", C.c_size_t), ("format", AudioFormat), ("frames", C.c_uint32), ("generation", C.c_uint32), ("flags", C.c_uint32), ("reserved", C.c_uint32)]
 
@@ -133,7 +122,7 @@ class PublishedAudio(unittest.TestCase):
             fn = getattr(cls.lib, name)
             fn.argtypes = args
             fn.restype = None if name.endswith("destroy") else C.c_int32
-        assert C.sizeof(TrackOffer) == 64 and C.sizeof(AudioBlock) == 64
+        assert C.sizeof(AudioBlock) == 64
 
     def publish(self, profile, **env):
         """Runs `profile` with a Jackstay target to the end, read by a consumer."""
