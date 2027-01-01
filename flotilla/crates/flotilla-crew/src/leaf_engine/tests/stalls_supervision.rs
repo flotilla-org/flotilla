@@ -618,6 +618,27 @@ async fn unavailable_governor_recovers_in_one_pass() {
     }
 }
 
+// A stall told to a person waits, after a restart, for whom its text says was missing or starting,
+// though the ladder may have changed since; one whose ladder came to a person does not.
+#[tokio::test(start_paused = true)]
+async fn a_told_stall_climbs_again_from_the_rung_it_waits_for() {
+    use super::super::supervision::awaited_rung;
+    let case = project_supervision_case(&[]).await;
+    let convoy = case.convoy();
+    let to = |address: &str| SupervisionTarget::Address { address: address.into() };
+    let awaited = |policy: &[SupervisionTarget], evidence: &str| awaited_rung(policy, &convoy, evidence);
+    let starting = "idle; no live governor for project fleet (its agent has not started)";
+    let missing = "idle; no live governor for project wheelhouse (no matching convoy in replica view)";
+    let ladder = [to("wheelhouse/lead"), to("fleet/governor"), to("fleet/chief")];
+    assert_eq!(awaited(&ladder, starting), Some(1));
+    assert_eq!(awaited(&ladder[2..], starting), Some(0), "the governor's rung is gone");
+    assert_eq!(awaited(&ladder, missing), Some(0), "the rung is another project's governor now");
+    assert_eq!(awaited(&ladder, "idle"), None);
+    let person = [to("fleet/governor"), to("person:alice")];
+    assert_eq!(awaited(&person, starting), Some(0));
+    assert_eq!(awaited(&person, missing), None, "the person's rung was reached");
+}
+
 // A governor retry after an explicit escalation must not revisit the Bosun
 // rung that the supervisor already consumed, even across a restart.
 #[tokio::test(start_paused = true)]
