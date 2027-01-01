@@ -1,137 +1,111 @@
 # The tool strip
 
-A subject's workspace has a **tool strip**: a thin column at the edge of the
-workspace with the subject, its layouts, its views, the workspaces next to it
-and the items it links to. The host draws it; the core says what goes in the
-two sections that come from the catalog rather than from the workspace
-itself. This document describes those sections and how a host reads them.
-The design was settled for wheelhouse#122; the strip as a whole is described
-in Wheelhouse's `docs/design/subject-workspaces.md`.
-
-Status: implemented in the core (`tool_strip.rs`, `state.rs`) and the C
-interface (ABI 15).
-
-## In short
-
-- A kind's `workspace` declaration takes a `strip` block with two sections,
-  `related` and `linked`. Each is a list of `for` loops, as in a placement.
-- The loops run with the subject bound by its kind's name, so they can follow
-  the subject's own references forwards (`in=… of="convoy"`) or match the
-  entities that point back at it (`match … of="convoy"`).
-- The host reads a subject's strip as a list of entities, each with its
-  section and what a chip of it presents (its icon, status and attention), so
-  it draws an entry as its chip without finding the entity in the sidebar.
-  The rest (label, hover card, actions, whether it has a live workspace)
-  comes from that entity's detail.
+Every workspace can have a **tool strip** beside it: one list of its agents,
+what it can show and where it goes, with its layout at the foot. The core
+decides the sections, the entries, their order, names, states and counts
+(`tool_strip.rs`, `sidebar/strip.rs`), so that each frontend lists the same
+things; a frontend draws them, narrow or wide.
+[Subject workspaces](../../design/subject-workspaces.md#tool-strip) says how
+Wheelhouse draws it and what its entries do. Designed in wheelhouse#122 and
+wheelhouse#484.
 
 ## Declaring a strip
+
+The sections and their titles are the templates', as what a sidebar's row shows
+is. A kind's `workspace` block has a `strip`:
 
 ```kdl
 workspace kind="convoy" {
   strip {
-    related {
-      for "project" kind="project" in="flotilla.project" of="convoy";
-      for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; order "display.label"; };
+    section "Agents" {
+      slots role="agent" entity-kind="session";
+      for "session" kind="session" { match "subject.parent" of="convoy"; match "subject.state" value="Live"; };
     };
-    linked {
-      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; order "subject.number" natural=true; };
-      for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
+    section "Views" {
+      document "tasks";
+      slots role="files" icon="folder";
+      slots rest=true;
+    };
+    section "Go to" {
+      for "project" kind="project" in="subject.parent" of="convoy";
+      for "cr" kind="cr" { match "subject.parent" of="convoy"; };
     };
   }
 }
 ```
 
-- **related** lists the workspaces next to the subject's: by convention its
-  ancestors first, then its children. Siblings are one hop away, through the
-  parent, and aren't listed.
-- **linked** lists what the subject links to: change requests, issues,
-  artifacts.
-- A loop is a [placement loop](placement-model.md) that only selects and
-  orders: `kind=`, `match`, `in=`/`of=`, `order` and `visibility`. It nests no
-  loops and takes no `field`, `apply-template`, `layout`, `default-collapsed`
-  or `tier`, since a strip would ignore them.
-- The subject is bound by its kind's name (`convoy` above), so a loop can't
-  use that name for itself.
-- A section lists its loops' matches in loop order, each loop in its own
-  order. An entity two loops match, in one section or both, is listed once,
-  where it first appears.
+A section lists its items in order, and isn't there when it has no entries:
 
-A strip is part of the kind's template, like its slots and layouts: the
-highest-ranked layer whose declaration has children supplies all three, so a
-layer that declares only a strip replaces the lower layers' slots and layouts
-too.
+- **`slots`** lists the workspace's [slots](workspace-layouts.md), shown or not,
+  that a matcher takes, as a panel's `accepts` does. Each slot goes to the
+  first that names it, else to the first `rest=true`. `title` and `icon` are for
+  a View of the subject's own, which would otherwise be called by its slot.
+- **`for`** lists entities. It is a [placement loop](placement-model.md) that
+  only selects and orders: `kind=`, `match`, `in=`/`of=`, `order` and
+  `visibility`. The subject is bound by its kind's name, so it can follow the
+  subject's own references or match what points back at it.
+- **`document`** lists a state document of the agent in front, such as its
+  tasks, whether or not it has one.
 
-## What a strip lists
+An entity is listed once: an agent with a slot is its slot's entry, and no
+loop lists it again. The subject itself is never listed.
 
-The loops match by the sidebar's rules: a visibility policy applies, ended
-subjects are left out (unless retained for an open workspace), a join on a provider's entity stays within that provider, and the
-subject itself is never listed.
+A `strip` at the top level is for every workspace whose kind declares none, and
+for one with no subject. It also says, for every strip:
 
-The strip follows the catalog. Read it again when the snapshot's revision
-moves.
+- `layout "Layout"`: the title of the layout's entry.
+- `word "NeedsInput" text="Waiting" attention=true`: how a state or a kind
+  reads, and whether it waits on the person. One with no word is read from its
+  own: `checks_pending` is "Checks pending".
 
-An ended subject whose workspace is still open keeps its strip: the facts its
-loops read are among those its workspace's record keeps, so the strip is the
-same after a restart.
+With no template at all, a strip lists the workspace's slots.
 
-## How an entry presents
+A strip is part of its kind's template, like its slots and layouts: the
+highest-ranked layer whose declaration has children supplies all three.
 
-The sidebar may never place an entity its strip lists: a convoy's vessels
-under a collapsed row, a PR it shows only as a count, a kind it hides. So
-the core gives each entry what a chip of the entity would present, by the
-same rules and template as the chip:
+## What an entry says
 
-- **The template** is the one the sidebar gives the entity's kind: the one
-  the first loop over that kind (`kind=` with `apply-template`) whose
-  constant matches (`match … value=`) the entity's facts meet applies, in
-  the placements, then in the templates, depth first. Matches on an
-  enclosing loop's binding (`of=`) are left out: they depend on where the
-  entity is placed. A kind no loop
-  applies one to takes its compact template (`<kind>/compact`), as an entity
-  placed without one does.
-- **What it presents** is what that template's `presents` fields give for
-  the entity's facts: its icon (the producer's `presentation.icon`, else
-  the template's `icon-override`, else none), its status (`subject.state` in
-  the shipped chip templates; a change request's readiness,
-  `change_request.readiness`, for its) and its attention (`status.attention`).
+- **An entity**, and an agent's slot: its label, and its state. That is what its
+  template presents as `says` (a session's is what it is doing), else its
+  `status`, else its kind. Having ended outranks both. Its icon is its
+  template's too: the producer's `presentation.icon`, else the template's
+  `icon-override`.
+- **Another slot**: its item's title, else its slot's name or, for a View a
+  person opened, its tab's. It says "Not shown" while it isn't in a tab.
+- **A document**: its View's name, and how much is done: "2 of 4", with a count
+  of what is left. Without any it is faint, and says which: "None yet"; "Not
+  reported", for an agent in a terminal, which can't say; "No agent"; or "Not
+  read yet".
 
-A state-specific icon (a draft or merged PR, a closed issue) is the
-provider publishing another `presentation.icon`; a new symbolic name is one
-entry in the host's list. The strip has no icon or tone settings of its own.
+What kinds of View are called, and their icons, is `data/views.kdl`. An icon is
+a symbolic name or a glyph. A kind nobody has heard of still has a name, and
+no icon: a frontend draws one plain mark for all of them.
+
+The agent in front is the one with the keys or whose document has them, else
+the first on screen, else the first.
 
 ## Host interface
 
-- `wheelhouse_strip_get(h, subject)` returns an `WheelhouseStrip`: an array of
-  `WheelhouseStripEntry`, each with its section (`WHEELHOUSE_STRIP_RELATED` or
-  `_LINKED`), entity, and presented `status`, `attention` and `icon` (empty
-  when absent). Free it with `wheelhouse_strip_free`. A subject not in
-  the catalog, or a kind without a strip, gives an empty list.
-- For an entry's label and hover card, ask for its card
-  (`wheelhouse_card_acquire`). Its primary action is the card's: open its
-  URL, focus its workspace or open one. The card says whether its workspace
-  is live (`has_workspace`) or being opened (`opening`), and presents the
-  same `status`, `attention` and `icon` as the entry, so the subject's own
-  item and the hover card draw the same icon as the chip.
+`wheelhouse_strip_get(h, workspace, views, count)` takes the Views the host has
+in tabs, each with its slot, kind, title, whether it is on screen and has the
+keys, and the documents its thread has been read to have. It returns sections
+of entries. It is borrowed until the next call, and allocates nothing while
+nothing it is read from changes, so a host reads it every frame.
 
-- `wheelhouse_strip_shown(h, subject, views_not_showing, layouts, adjusted)` says
-  whether a workspace shows its strip at all: always when its subject's kind
-  declares a `strip` (before the catalog has the subject, too), otherwise
-  only when a View isn't showing, there is a second layout, or the current
-  one has been rearranged (its *Reset layout* is only here).
+An entry has:
 
-The other sections of the strip come from the workspace:
+- `key`: which entry it is, whatever it says now.
+- `name`, `says`, `icon`, `count`, and `why` where what it says needs
+  explaining.
+- `status`, its provider's own word, to colour it by.
+- flags: waiting on the person, faint, and having the keys.
+- `entity`, whose card and menu it has (`wheelhouse_card_acquire`).
+- what choosing it does: show a slot, open an agent's document, or take the
+  entity's own primary action.
 
-- **Layouts** are `wheelhouse_layouts_get`. A layout may declare a `glyph`,
-  1 to 8 characters, for where there is only room for a symbol.
-- **Views** are the workspace's slots (`wheelhouse_slots_get`), placed or not.
-  Each unplaced slot's UNPLACED note names the tab panel showing it puts it
-  in (`WheelhouseNote.panel`): the first whose template matcher takes it,
-  ignoring `hide`, else the first tab panel.
+`shown` says whether the workspace shows its strip at all: always when its
+kind declares one, otherwise only when a View isn't showing, there is a second
+layout, or the current one has been rearranged or resized.
 
-## Later
-
-- **Repeatable views**, called view factories: a template slot that opens a
-  new View each time, such as another shell.
-- **A layout's shape as its icon**: a miniature of its panels in their
-  proportions, which needs each layout's panel tree, not only the current
-  one's.
+An ended subject whose workspace is still open keeps its strip, after a
+restart too: its record keeps the facts the loops read.

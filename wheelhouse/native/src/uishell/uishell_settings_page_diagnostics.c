@@ -302,6 +302,7 @@ uishell_settings_page_diagnostics(RD_WindowState *ws)
     String8 home = push_str8f(scratch.arena, "%S/wheelhouse-settings-page-%I64u", base, now_time_us());
     String8 *data_path = &get_process_info()->user_program_data_path, saved_data_path = *data_path;
     rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, pink);
+    rd_setting_change(UISHELL_TOOL_STRIP_WIDE, WHEELHOUSE_CHANGE_TO, str8_lit("1"));
     d->dim = v2f32(1100, 300);
     uishell_settings_diag_open(d, "theme");
     uishell_settings_diag_click(d, uishell_settings_diag_part(accent, "swatch"));
@@ -330,6 +331,7 @@ uishell_settings_page_diagnostics(RD_WindowState *ws)
     uishell_settings_diag_frames(d, 3);
     SettingsCheck(file_path_exists(file) && uishell_settings_diag_said(d, str8_lit("trial_pink.kdl."), 0), "a saved theme's folder is made, and that it is saved is in sight");
     SettingsCheck(str8_match(rd_user_setting(theme), name, 0) && uishell_settings_diag_says(accent, from_theme), "it is the theme, and has what was changed");
+    SettingsCheck(rd_setting_b32_from_name(UISHELL_TOOL_STRIP_WIDE) && rd_setting_held(UISHELL_TOOL_STRIP_WIDE).size == 0, "the tool strip is still wide, and by the theme now");
     if(uishell_settings_diag_screenshots_dir.size)
     {
       char *sides[] = {"light", "dark"};
@@ -357,12 +359,16 @@ uishell_settings_page_diagnostics(RD_WindowState *ws)
       uishell_themes_read();
       rd_setting_change(theme, WHEELHOUSE_CHANGE_EVERYWHERE, str8_zero());
       rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, pink);
+      rd_setting_change(UISHELL_TOOL_STRIP_WIDE, WHEELHOUSE_CHANGE_TO, str8_lit("1"));
       uishell_settings_diag_open(d, "theme");
       rd_setting_choose_saved_theme(name);
       uishell_settings_diag_frames(d, 3);
     }
     uishell_settings_diag_click(d, uishell_settings_diag_part(theme, "undo_link"));
     SettingsCheck(str8_match(rd_user_setting(theme), was, 0) && uishell_settings_diag_says(accent, yours), "one Undo takes back the theme and what moved into it");
+    SettingsCheck(rd_setting_held(UISHELL_TOOL_STRIP_WIDE).size != 0, "and the wide tool strip is this device's own again");
+    rd_setting_change(UISHELL_TOOL_STRIP_WIDE, WHEELHOUSE_CHANGE_TO, str8_zero());
+    SettingsCheck(!rd_setting_b32_from_name(UISHELL_TOOL_STRIP_WIDE), "which the theme before it doesn't make wide");
     rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, str8_zero());
     delete_file_at_path(file);
     for(String8 folder = uishell_theme_files.folder; folder.size >= home.size; folder = str8_chop_last_slash(folder)) { remove((char *)push_str8_copy(scratch.arena, folder).str); }

@@ -98,7 +98,7 @@ pub(crate) async fn worker_in(fleet: &TestDaemon, name: &str, phase: CrewWorkPha
 /// Tells convoy `name`'s stalled worker to carry on, without touching the message about it.
 pub(crate) async fn resume(fleet: &TestDaemon, name: &str) {
     let resumed = fleet
-        .execute(CommandAction::CrewSupervise {
+        .execute(CommandAction::ConvoyResolveStall {
             namespace: Some(NAMESPACE.into()),
             convoy: name.into(),
             vessel: "work".into(),

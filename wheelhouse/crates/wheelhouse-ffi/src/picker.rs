@@ -501,11 +501,13 @@ pub unsafe extern "C" fn wheelhouse_picker_unused_name(h: *mut WheelhouseCore, o
 /// WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, flotilla would refuse
 /// it, or has yet to say) or _INVALID. `wake` (if not NULL) is called from
 /// another thread when flotilla refuses the start, so the host asks again.
+/// With `stays` the workspace holds more than its picker, and keeps its name.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_start(
     h: *mut WheelhouseCore,
     workspace: WorkspaceIdView,
     message: Text,
+    stays: u32,
     wake: Option<extern "C" fn()>,
     request_out: *mut u64,
     error_out: *mut *mut c_char,
@@ -523,7 +525,7 @@ pub unsafe extern "C" fn wheelhouse_picker_start(
                 wake();
             }
         };
-        Ok(stream::apply_reporting(h, Intent::StartConvoy { workspace, start }, request_out, report))
+        Ok(stream::apply_reporting(h, Intent::StartConvoy { workspace, start, stays: stays != 0 }, request_out, report))
     });
     stream::receipt(result, error_out)
 }

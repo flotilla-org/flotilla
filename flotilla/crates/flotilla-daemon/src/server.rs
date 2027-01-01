@@ -4,6 +4,7 @@ mod client_connection;
 mod environment_connection;
 pub mod environment_sockets;
 mod http;
+mod old_names;
 mod people;
 pub mod remote_commands;
 mod request_dispatch;
@@ -27,7 +28,7 @@ use std::{
 
 use flotilla_agent::SharedAgentStateStore;
 use flotilla_config::{ConfigStore, DaemonConfig};
-use flotilla_core::in_process::{decided, InProcessDaemon};
+use flotilla_core::in_process::{decided, sides_heard::Side, InProcessDaemon};
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
@@ -1171,7 +1172,7 @@ async fn handle_client_session_with_identity(
                 // stateful client loop (session_id used for cursor ownership).
                 // The reply carries this daemon's range even when no version is
                 // shared, so the client can name both ranges.
-                let range = Interface::ClientSocket.range();
+                let range = daemon.versions().range(Interface::ClientSocket);
                 if session
                     .write(Message::Hello {
                         protocol_version: range.current,
@@ -1189,8 +1190,17 @@ async fn handle_client_session_with_identity(
                     return;
                 }
                 let client = format!("client {node_id} (build {})", flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown"));
-                match Interface::ClientSocket.agree(VersionRange::from_hello(protocol_version, oldest_version), "this daemon", &client) {
-                    Ok(version) => debug!(version, %node_id, "agreed client socket version"),
+                let theirs = VersionRange::from_hello(protocol_version, oldest_version);
+                let build = flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown");
+                // Another machine's client comes through the bridge it runs here over ssh.
+                let bridged = caller.process.as_ref().is_some_and(|process| process.argv.iter().any(|arg| arg == "daemon-bridge"));
+                let side = if bridged { Side::Outside(format!("build {build}, over ssh")) } else { Side::Client(format!("build {build}")) };
+                daemon.side_said(side, Some(theirs));
+                match daemon.versions().agree(Interface::ClientSocket, theirs, "this daemon", &client) {
+                    Ok(version) => {
+                        debug!(version, %node_id, "agreed client socket version");
+                        session.agreed(Interface::ClientSocket, version);
+                    }
                     Err(refusal) => {
                         warn!(%refusal, "refusing client");
                         return;

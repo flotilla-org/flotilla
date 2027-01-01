@@ -640,7 +640,7 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_and_is_co
 
     let failed = standing
         .fleet
-        .execute(CommandAction::CrewSupervise {
+        .execute(CommandAction::ConvoyResolveStall {
             namespace: Some(NAMESPACE.into()),
             convoy: convoy.clone(),
             vessel: "coder".into(),

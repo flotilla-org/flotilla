@@ -12,7 +12,7 @@ mod verb;
 mod web;
 
 pub(crate) use daemon::{run_daemon, run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop};
-pub(crate) use fleet::{query_installer_health, run_fleet_health, run_fleet_list, run_fleet_use, run_fleets};
+pub(crate) use fleet::{query_installer_health, run_fleet_health, run_fleet_list, run_fleet_use, run_fleets, run_old_names};
 pub(crate) use flotilla_cli::frontend::allocations::run_allocations_command;
 pub(crate) use flotilla_cli::frontend::attach::{run_attach, while_input_is_open};
 pub(crate) use flotilla_cli::frontend::hooks::{run_complete, run_completions, run_hook, run_hooks_command};

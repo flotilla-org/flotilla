@@ -25,6 +25,7 @@ struct Screen(PacketRenderCache);
 impl Screen {
     fn show(&mut self, message: DaemonMessage) -> (Vec<TerminalRenderRow>, TerminalCursor) {
         let DaemonMessage::Render { packet, .. } = message else { panic!("not a frame: {message:?}") };
+        assert_ne!(packet.update.dirty, DirtyState::Clean);
         self.0.store(RenderBundle { packet, images: Vec::new() });
         let mut update = self.0.since(0).unwrap().packet.update;
         let mut rows = update.ops.remove(0).rows;

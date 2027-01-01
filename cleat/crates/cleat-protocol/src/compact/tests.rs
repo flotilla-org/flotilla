@@ -348,6 +348,7 @@ struct Pipe {
     daemon: DaemonCodec,
     speaker: ClientSpeaker,
     hearer: ClientHearer,
+    shown: ShownReader,
     buffer: Vec<u8>,
 }
 
@@ -355,7 +356,7 @@ impl Pipe {
     fn open() -> Self {
         let (mut speaker, hearer) = client();
         speaker.encode(&from_client()[0]).unwrap();
-        let mut pipe = Self { daemon: DaemonCodec::default(), speaker, hearer, buffer: Vec::new() };
+        let mut pipe = Self { daemon: DaemonCodec::default(), speaker, hearer, shown: ShownReader::default(), buffer: Vec::new() };
         pipe.send(&DaemonMessage::Opened { channel: 3, epoch: 1 });
         pipe
     }
@@ -364,7 +365,13 @@ impl Pipe {
         let bytes = self.daemon.encode(message).unwrap();
         let len = bytes.len();
         self.buffer.extend(bytes);
+        let mut copy = self.buffer.clone();
         same(&self.hearer.take(&mut self.buffer).unwrap().unwrap().unwrap(), message);
+        match (self.shown.take(&mut copy).unwrap(), message) {
+            (Some(shown), _) => same(&shown, message),
+            (None, DaemonMessage::Render { .. } | DaemonMessage::ViewRender { .. } | DaemonMessage::Image { .. }) => panic!("not shown"),
+            (None, _) => {}
+        }
         len
     }
 
@@ -380,7 +387,7 @@ fn what_did_not_change_is_not_sent_again() {
     let mut next = rich_packet();
     next.update.render_generation = 2;
     next.update.ops = Vec::new();
-    next.update.dirty = DirtyState::Clean;
+    next.update.dirty = DirtyState::Partial;
     let again = pipe.live(next.clone());
     assert!(again < 160 && again * 5 < first, "{again} bytes for nothing new, {first} for all of it");
     // What is gone is told, too.

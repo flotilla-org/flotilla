@@ -4,6 +4,9 @@
 #ifndef UISHELL_DISPATCH_H
 #define UISHELL_DISPATCH_H
 
+// The window made because the user file had none to restore (uishell_main.c).
+global CFG_ID uishell_opened_afresh;
+
 // Which of a bucket's top-level nodes a file holds. The user file holds this
 // device's settings; its windows are the Dashboard's Presentation State,
 // in its own file (uishell_dashboard.c).
@@ -235,6 +238,7 @@ uishell_dispatch_config_command(String8 name)
         F32 line_height_guess = 11.f * (monitor_dpi / 96.f);
         F32 num_lines_in_monitor_height = monitor_dim.y / line_height_guess;
         String8 reset_cmd = num_lines_in_monitor_height < 100 ? str8_lit("reset_to_compact_panels") : str8_lit("reset_to_default_panels");
+        uishell_opened_afresh = new_window->id;
         UIShell_RegsScope(.window = new_window->id)
         {
           uishell_push_cmd_current(reset_cmd);
@@ -557,6 +561,10 @@ uishell_dispatch_viewer_command(String8 name)
   else if(str8_match(name, str8_lit("open_table_workspace"), 0))
   {
     uishell_table_open_workspace(cfg_node_from_id(uishell_regs()->window), uishell_regs()->string);
+  }
+  else if(str8_match(name, str8_lit("open_home"), 0))
+  {
+    uishell_template_open(cfg_node_from_id(uishell_regs()->window), str8_lit("home"), str8_zero(), str8_zero(), str8_zero());
   }
   else if(str8_match(name, str8_lit("open_inbox"), 0))
   {

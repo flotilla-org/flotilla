@@ -54,7 +54,10 @@ pub mod decided;
 pub mod github_readers;
 pub mod local_host;
 pub mod memory_tables;
+pub mod sides_heard;
 mod vessel_table;
+use sides_heard::{Side, SidesHeard};
+
 use flotilla_executor::executor_actions;
 use flotilla_muster::People;
 use flotilla_projections::projections_actions;
@@ -89,6 +92,7 @@ mod merge_check;
 mod repository_discovery;
 mod standing_sets;
 use flotilla_change_request::ChangeRequestTracker;
+use flotilla_protocol::versions::{Interface, VersionRange, Versions};
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
     CliListRow, Command, CommandAction, CommandCaller, CommandValue, ConvoyExplanation, CrewCommandContext, DaemonEvent, EnvironmentId,
@@ -877,6 +881,8 @@ pub struct DaemonState {
     owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
     /// The fleet `daemon.toml` names, once the runtime reads it (#4980).
     fleet_name: std::sync::OnceLock<String>,
+    /// The versions this daemon speaks, where those are not this build's.
+    versions: std::sync::OnceLock<Versions>,
     /// The blobs this host holds, read for another host, once the runtime installs its store.
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
     /// The providers this host serves, once the runtime has composed them.
@@ -919,6 +925,7 @@ pub struct DaemonState {
     #[cfg(test)]
     change_request_observation_source: Arc<ProviderChangeRequestObservationSource>,
     host_registry: flotilla_projections::host_registry::HostRegistry,
+    sides_heard: SidesHeard,
     /// The other homes linked now, for whatever waits on a home's route.
     linked_homes: tokio::sync::watch::Sender<std::collections::BTreeSet<NodeId>>,
     /// The homes the fleet's designation lists, while every one of them is known.
@@ -1901,6 +1908,7 @@ impl InProcessDaemon {
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
             ),
+            sides_heard: SidesHeard::new(flotilla_resources::clock::now()),
             linked_homes: tokio::sync::watch::Sender::new(Default::default()),
             fleet_homes,
             own_instance: std::sync::Mutex::default(),
@@ -1982,6 +1990,7 @@ impl InProcessDaemon {
             message_publisher: std::sync::OnceLock::new(),
             owner_calls: std::sync::OnceLock::new(),
             fleet_name: std::sync::OnceLock::new(),
+            versions: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
             served_providers: std::sync::OnceLock::new(),
             session_logs: std::sync::OnceLock::new(),
@@ -3310,11 +3319,11 @@ impl InProcessDaemon {
             | flotilla_protocol::CommandAction::QueryExplainConvoy { namespace, name } => {
                 (namespace.clone().unwrap_or(self.provisioning_namespace().await), name.as_str())
             }
-            flotilla_protocol::CommandAction::CrewSupervise { namespace, convoy, .. } => {
+            flotilla_protocol::CommandAction::ConvoyResolveStall { namespace, convoy, .. } => {
                 (namespace.clone().unwrap_or(self.provisioning_namespace().await), convoy.as_str())
             }
             flotilla_protocol::CommandAction::ConvoyWorkForceComplete { convoy, .. }
-            | flotilla_protocol::CommandAction::ConvoyPromiseVerdict { convoy, .. } => {
+            | flotilla_protocol::CommandAction::ConvoySettlePromise { convoy, .. } => {
                 (self.provisioning_namespace().await, convoy.as_str())
             }
             flotilla_protocol::CommandAction::CrewPromise { context, .. }
@@ -5279,6 +5288,35 @@ impl InProcessDaemon {
             }))
     }
 
+    /// The version of the host-to-host interface this daemon writes to `home` in. Where it does not
+    /// know what `home` speaks, the oldest it may call: every later one reads that.
+    pub async fn hosts_version_spoken_to(&self, home: &str) -> u32 {
+        let (interface, ours) = (Interface::Hosts, self.versions());
+        let agreed = self.home_hosts_versions(home).await.and_then(|theirs| ours.agree(interface, theirs, "this host", home).ok());
+        agreed.unwrap_or(ours.range(interface).oldest)
+    }
+
+    /// What each vessel and client that called this daemon said it speaks.
+    pub fn sides_heard(&self) -> &SidesHeard {
+        &self.sides_heard
+    }
+
+    /// Notes that `side` called, saying it `speaks` these versions of the interface it calls in, or saying nothing.
+    pub fn side_said(&self, side: Side, speaks: Option<VersionRange>) {
+        self.sides_heard.heard(side, speaks, flotilla_resources::clock::now());
+    }
+
+    /// The versions this daemon speaks of each interface: those its Host record and its sockets'
+    /// greetings state, and it agrees on its command calls.
+    pub fn versions(&self) -> Versions {
+        self.versions.get().copied().unwrap_or(Versions::BUILD)
+    }
+
+    /// Has this daemon speak `versions`, as one of a build that speaks them does. Called before it serves or calls anyone.
+    pub fn speak(&self, versions: Versions) {
+        self.versions.set(versions).expect("a daemon's versions are set once");
+    }
+
     /// The range of the host-to-host interface `home`'s daemon declares in its Host record, when
     /// that record is held here and states one.
     pub async fn home_hosts_versions(&self, home: &str) -> Option<flotilla_protocol::versions::VersionRange> {
@@ -6055,14 +6093,14 @@ impl InProcessDaemon {
             | CommandAction::CrewComplete { .. }
             | CommandAction::CrewFail { .. }
             | CommandAction::CrewStall { .. }
-            | CommandAction::CrewSupervise { .. }
+            | CommandAction::ConvoyResolveStall { .. }
             | CommandAction::ConvoyLink { .. }
             | CommandAction::ConvoyUnlink { .. }
             | CommandAction::ConvoyRename { .. }
             | CommandAction::ConvoyAbandon { .. }
             | CommandAction::ConvoyEnd { .. }
             | CommandAction::ConvoyWorkForceComplete { .. }
-            | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_command(id, command, caller),
+            | CommandAction::ConvoySettlePromise { .. } => return self.accept_crew_command(id, command, caller),
             CommandAction::ConvoyStart { .. } => {
                 return boxed_action!(admission.execute_action_convoy_start(id, &command));
             }

@@ -2,6 +2,7 @@
 
 use std::{borrow::Cow, fmt, mem};
 
+use rigging_old_names::{used, Kind, Was};
 use serde::{
     de::{
         value::{MapDeserializer, SeqDeserializer},
@@ -72,7 +73,7 @@ impl Seed<'_> {
     fn text<'de, T: AsRef<str>, E: Error>(self, text: T, keep: impl FnOnce(T) -> Cow<'de, str>) -> Result<Cell<'de>, E> {
         match self.body {
             Body::Text | Body::Uuid | Body::Time | Body::Any => Ok(Cell::Text(keep(text))),
-            Body::Choice(choice @ Choice { tagging: Tagging::Outside, .. }) => match position(&choice, text.as_ref()) {
+            Body::Choice(choice @ Choice { tagging: Tagging::Outside, .. }) => match position(self.name, &choice, text.as_ref()) {
                 Ok((index, Variant { payload: Payload::Nothing, .. })) => Ok(Cell::Choice(index, Vec::new())),
                 Ok(_) => Err(E::invalid_type(Unexpected::UnitVariant, &"a variant with a value")),
                 Err(refused) => self.foreign(Cell::Text(keep(text))).ok_or_else(|| E::custom(refused)),
@@ -236,14 +237,14 @@ impl<'de> Visitor<'de> for Seed<'_> {
             Body::Choice(choice @ Choice { tagging: Tagging::Apart { tag, content }, .. }) => apart(self, &choice, tag, content, map),
             Body::Choice(choice) => {
                 let name = map.next_key::<String>()?.ok_or_else(|| A::Error::invalid_type(Unexpected::Map, &self))?;
-                let (index, variant) = match position(&choice, &name) {
+                let (index, variant) = match position(self.name, &choice, &name) {
                     Ok(found) => found,
                     Err(refused) => {
                         let value = map.next_value_seed(self.part(ANY))?;
                         return self.foreign(Cell::Map(vec![(Cell::Text(name.into()), value)])).ok_or_else(|| A::Error::custom(refused));
                     }
                 };
-                let cells = map.next_value_seed(Content { seed: self, payload: variant.payload })?;
+                let cells = map.next_value_seed(Content { seed: self, variant })?;
                 match map.next_key::<IgnoredAny>()? {
                     Some(_) => Err(A::Error::custom("expected one variant, found more")),
                     None => Ok(Cell::Choice(index, cells)),
@@ -264,8 +265,18 @@ fn kept<'de>(fields: impl Iterator<Item = (String, Cell<'de>)>) -> Cell<'de> {
     Cell::Map(fields.map(|(key, cell)| (Cell::Text(key.into()), cell)).collect())
 }
 
-fn position(choice: &Choice, name: &str) -> Result<(usize, &'static Variant), Refused> {
-    choice.variants.iter().enumerate().find(|(_, variant)| variant.name == name).ok_or_else(|| {
+/// Counts a name read that is one of `was`.
+fn count(kind: Kind, of: &str, was: &[Was], name: &str) {
+    if was.iter().any(|was| was.name == name) {
+        used(kind, of, name);
+    }
+}
+
+/// The variant `name` of `choice`, which is the type `of`.
+fn position(of: &str, choice: &Choice, name: &str) -> Result<(usize, &'static Variant), Refused> {
+    let called = |variant: &Variant| variant.name == name || variant.was.iter().any(|was| was.name == name);
+    let found = choice.variants.iter().enumerate().find(|(_, variant)| called(variant));
+    found.inspect(|(_, variant)| count(Kind::Variant, of, variant.was, name)).ok_or_else(|| {
         let names = choice.variants.iter().map(|variant| format!("`{}`", variant.name)).collect::<Vec<_>>().join(", ");
         Refused::new(format!("unknown variant `{name}`, expected one of {names}"))
     })
@@ -282,23 +293,25 @@ fn entries<'de, A: MapAccess<'de>>(key: Seed<'_>, value: Seed<'_>, mut map: A) -
 /// A variant's payload standing alone, as the variant's cells.
 struct Content<'n> {
     seed: Seed<'n>,
-    payload: Payload,
+    variant: &'static Variant,
 }
 
 impl<'de> DeserializeSeed<'de> for Content<'_> {
     type Value = Vec<Cell<'de>>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Vec<Cell<'de>>, D::Error> {
-        match self.payload {
+        match self.variant.payload {
             Payload::Nothing => match self.seed.part(ANY).deserialize(deserializer)? {
                 Cell::Null => Ok(Vec::new()),
                 _ => Err(D::Error::custom("expected a variant without a value")),
             },
             Payload::One(shape) => Ok(vec![self.seed.part(shape).deserialize(deserializer)?]),
-            Payload::Record(fields) => match (Seed { body: Body::Record(fields), only: None, ..self.seed }).deserialize(deserializer)? {
-                Cell::Record(cells) => Ok(cells),
-                other => Err(D::Error::custom(Refused::found("a record", &other))),
-            },
+            Payload::Record(fields) => {
+                match (Seed { name: self.variant.name, body: Body::Record(fields), only: None, ..self.seed }).deserialize(deserializer)? {
+                    Cell::Record(cells) => Ok(cells),
+                    other => Err(D::Error::custom(Refused::found("a record", &other))),
+                }
+            }
         }
     }
 }
@@ -321,8 +334,8 @@ fn apart<'de, A: MapAccess<'de>>(
             if cells.is_some() || early.is_some() {
                 return Err(A::Error::duplicate_field(content));
             }
-            match name.as_deref().and_then(|name| position(choice, name).ok()) {
-                Some((_, variant)) => cells = Some(map.next_value_seed(Content { seed, payload: variant.payload })?),
+            match name.as_deref().and_then(|name| position(seed.name, choice, name).ok()) {
+                Some((_, variant)) => cells = Some(map.next_value_seed(Content { seed, variant })?),
                 None => early = Some(map.next_value_seed(seed.part(ANY))?),
             }
         } else if seed.unnamed == Unnamed::Kept {
@@ -332,7 +345,7 @@ fn apart<'de, A: MapAccess<'de>>(
         }
     }
     let name = name.ok_or_else(|| A::Error::missing_field(tag))?;
-    let (index, variant) = match position(choice, &name) {
+    let (index, variant) = match position(seed.name, choice, &name) {
         Ok(found) => found,
         Err(refused) => {
             let whole = [Some((tag.to_owned(), Cell::Text(name.into()))), early.map(|cell| (content.to_owned(), cell))];
@@ -341,7 +354,7 @@ fn apart<'de, A: MapAccess<'de>>(
     };
     let mut cells = match (cells, early) {
         (Some(cells), _) => cells,
-        (None, Some(cell)) => Content { seed, payload: variant.payload }.deserialize(cell).map_err(A::Error::custom)?,
+        (None, Some(cell)) => Content { seed, variant }.deserialize(cell).map_err(A::Error::custom)?,
         (None, None) => match variant.payload {
             Payload::Nothing => Vec::new(),
             Payload::One(Shape { body: Body::Optional(_), .. }) => vec![Cell::Null],
@@ -463,13 +476,14 @@ impl<'de> Open<'_, 'de> {
         for (at, level) in self.levels.iter_mut().enumerate() {
             match &level.part {
                 Part::Record(fields) => {
-                    let named = |index: &usize| fields.get(*index).is_some_and(|field| !field.flatten && field.name == key);
+                    let named = |index: &usize| fields.get(*index).is_some_and(|field| field.called(key));
                     let Some(index) = Some(level.next).filter(named).or_else(|| (0..fields.len()).find(named)) else { continue };
                     if level.cells[index] != Cell::Missing {
                         return Err(duplicate(key));
                     }
                     level.next = index + 1;
-                    let unwanted = self.seed.only.is_some_and(|only| only != key);
+                    count(Kind::Field, level.name, fields[index].was, key);
+                    let unwanted = self.seed.only.is_some_and(|only| only != fields[index].name);
                     return Ok(if unwanted { Place::Ignored } else { Place::Field(at, index, &fields[index]) });
                 }
                 Part::Choice(_, tag, chosen) if *tag == key => {
@@ -486,8 +500,9 @@ impl<'de> Open<'_, 'de> {
     /// The choice at `level` is the variant `name`: its payload's fields may follow.
     fn name(&mut self, level: usize, name: Cell<'de>) -> Result<(), Refused> {
         let Cell::Text(name) = name else { return Err(Refused::found("a variant's name", &name)) };
+        let of = self.levels[level].name;
         let Part::Choice(choice, tag, chosen) = &mut self.levels[level].part else { return Ok(()) };
-        let (index, variant) = match position(choice, &name) {
+        let (index, variant) = match position(of, choice, &name) {
             Ok(found) => found,
             Err(refused) if self.seed.only.is_some() => {
                 self.levels[level].part = Part::Later(refused);

@@ -231,7 +231,8 @@ uishell_picker_diag_event(UIShell_PickerDiag *d, UI_Event *event)
   dr_set_raster_scale(d->scale);
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(d->font_size)
   {
-    UIShell_PickerMake make = uishell_picker_page(&d->view, d->core, d->workspace, d->dim, 0, &start);
+    F32 height = 0;
+    UIShell_PickerMake make = uishell_picker_page(&d->view, d->core, d->workspace, d->dim, 0, &start, &height);
     if(make) { d->make = make; }
   }
   d->starts += start;

@@ -135,7 +135,7 @@ workspace kind="harbours" name="Harbours" {
 }
 ```
 
-- `kind` is a View kind from `data/views.kdl`; `link` is what it opens and may
+- `kind` is a View kind that `data/views.kdl` gives `slot=true`; `link` is what it opens and may
   name facts in braces. `scope` narrows its rows ([how](following-panels.md#narrowing-a-table-by-one)). A fact
   in a `scope` is written as a quoted string.
 - `sets "<variable>" from="<output>"` sets a variable from one of the kind's
@@ -154,7 +154,8 @@ template and whose ID is what it is opened on, `{id}` in the template, or else
 the template's own name. So it is a subject's workspace in every way: its slots
 are a baseline, edits are kept over it, there is one for each template and ID, and
 closing it keeps the edits for the next time. Its name is the `name` given when
-opened, else the template's.
+opened, else the template's. The [inbox](inbox.md) and [Home](../../design/home.md)
+are opened this way.
 
 ## Panels and matchers
 

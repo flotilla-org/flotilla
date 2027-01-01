@@ -93,7 +93,8 @@ impl PacketRenderCache {
                     ..Default::default()
                 })
                 .collect();
-            update.dirty = if update.ops.is_empty() { DirtyState::Clean } else { DirtyState::Partial };
+            // A newer frame without rows changed something else, such as an image.
+            update.dirty = if update.render_generation <= generation { DirtyState::Clean } else { DirtyState::Partial };
         }
         Some(bundle)
     }
@@ -104,6 +105,16 @@ impl PacketRenderCache {
 
     pub fn latest(&self) -> Option<&RenderBundle> {
         self.latest.as_ref()
+    }
+
+    /// The grid as it now is, by row.
+    pub fn rows(&self) -> &[TerminalRenderRow] {
+        &self.rows
+    }
+
+    /// Whether a row has been written since `generation`.
+    pub fn row_changed(&self, row: usize, generation: u64) -> bool {
+        self.row_generations.get(row).is_some_and(|changed| *changed > generation)
     }
 
     /// Whether catching up from `generation` replaces the whole visible grid.
@@ -166,7 +177,7 @@ impl Shown {
             rows: vec![row],
             ..Default::default()
         }));
-        update.dirty = if update.ops.is_empty() { DirtyState::Clean } else { DirtyState::Partial };
+        update.dirty = DirtyState::Partial;
     }
 
     fn content(&self, at: usize, row: &TerminalRenderRow) -> u64 {
@@ -280,6 +291,18 @@ mod tests {
             reader.store(RenderBundle::live(update, Vec::new()));
             assert_eq!(text(&reader), wanted);
         }
+    }
+
+    #[test]
+    fn a_newer_frame_with_the_same_rows_is_a_change() {
+        let mut cache = PacketRenderCache::default();
+        for (generation, ops) in [(1, whole("abc").ops), (2, Vec::new())] {
+            let update = TerminalRenderUpdate { render_generation: generation, ops, ..whole("abc") };
+            cache.store(RenderBundle::live(update, Vec::new()));
+        }
+        let since = |generation| cache.since(generation).unwrap().packet.update;
+        assert!(since(1).ops.is_empty());
+        assert_eq!((since(1).dirty, since(2).dirty), (DirtyState::Partial, DirtyState::Clean));
     }
 
     #[test]

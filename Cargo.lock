@@ -1355,6 +1355,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "cleat-view"
+version = "0.1.0"
+dependencies = [
+ "cleat-protocol",
+]
+
+[[package]]
+name = "cleat-view-wasm"
+version = "0.1.0"
+dependencies = [
+ "cleat-protocol",
+ "cleat-view",
+ "console_error_panic_hook",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "tsify",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "cleat-view-wasm-host"
+version = "0.1.0"
+dependencies = [
+ "cleat-view-wasm",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3261,6 +3290,7 @@ dependencies = [
  "flotilla-transport",
  "libc",
  "rigging-http-wire",
+ "rigging-old-names",
  "rigging-process",
  "rigging-stream",
  "serde_json",
@@ -3774,6 +3804,7 @@ dependencies = [
  "rigging-http-serve",
  "rigging-http-wire",
  "rigging-mcp",
+ "rigging-old-names",
  "rigging-process",
  "rigging-relay-protocol",
  "rigging-replay-testkit",
@@ -3868,6 +3899,7 @@ dependencies = [
  "tender-types",
  "tokio",
  "toml 0.8.23",
+ "tracing",
  "uuid",
 ]
 
@@ -4940,6 +4972,7 @@ dependencies = [
  "indexmap",
  "percent-encoding",
  "rigging-alloc",
+ "rigging-old-names",
  "rigging-verbs",
  "serde",
  "serde_json",
@@ -5258,6 +5291,7 @@ dependencies = [
  "rigging-address",
  "rigging-alloc",
  "rigging-condition",
+ "rigging-old-names",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -9816,6 +9850,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-old-names"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "rigging-paths"
 version = "0.1.0"
 dependencies = [
@@ -10015,6 +10056,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "rigging-address",
+ "rigging-old-names",
  "rigging-verbs",
  "rigging-verbs-derive",
  "schemars",

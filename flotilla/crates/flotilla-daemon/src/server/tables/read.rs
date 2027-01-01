@@ -147,9 +147,10 @@ impl Query {
         let all = clauses.iter().all(|kept| *kept);
         let mut values = Vec::new();
         for (field, at) in self.distinct.iter().enumerate() {
-            let name = shape.name(usize::from(*at));
+            let at = shape.itself(usize::from(*at));
+            let name = shape.name(at);
             if self.clauses.iter().zip(&clauses).all(|(clause, kept)| *kept || clause.only.as_deref() == Some(name)) {
-                values.push((field as u16, super::encode::plain_text(&row.field(usize::from(*at))?)?));
+                values.push((field as u16, super::encode::plain_text(&row.field(at)?)?));
             }
         }
         Ok(Judged { kept: all, counts: Some(Contribution { all, values }) })

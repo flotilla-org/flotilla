@@ -6,7 +6,8 @@
 //! `invocation`, `idempotent`, `set`, `result = "kind"` and the service's own keys; each named
 //! field is a parameter, described by its doc comment, typed by its Rust type through `Param`, and
 //! refined by `#[param(text)]`, `#[param(options("a", "b"))]`, `#[param(subject = "kind")]` and
-//! `#[param(default = "...")]`. A kind is an address kind's token, any publisher's, so one that
+//! `#[param(default = "...")]`. `was("name", SINCE)` on either gives it a name it had before, and the
+//! constant that says which versions brought the present one. A kind is an address kind's token, any publisher's, so one that
 //! cannot be a kind does not compile.
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -38,6 +39,21 @@ struct VerbAttrs {
     idempotent: bool,
     set: bool,
     result: Option<LitStr>,
+    was: Vec<TokenStream>,
+}
+
+/// `was("name", SINCE)`, or `was(CONST)` of a `Was` that a caller of the verb also reads.
+fn was(meta: &ParseNestedMeta<'_>, root: &TokenStream) -> syn::Result<TokenStream> {
+    let content;
+    syn::parenthesized!(content in meta.input);
+    if !content.peek(LitStr) {
+        let declared = content.parse::<syn::Path>()?;
+        return Ok(quote!(#declared));
+    }
+    let name = content.parse::<LitStr>()?;
+    content.parse::<syn::Token![,]>()?;
+    let since = content.parse::<syn::Path>()?;
+    Ok(quote!(#root::Was { name: #name, since: #since }))
 }
 
 fn verb_attrs<T: Terms>(input: &DeriveInput, terms: &mut T) -> syn::Result<VerbAttrs> {
@@ -50,6 +66,7 @@ fn verb_attrs<T: Terms>(input: &DeriveInput, terms: &mut T) -> syn::Result<VerbA
     }
     let (mut name, mut subject, mut effect, mut invocation, mut idempotent, mut set, mut result) =
         (None, None, None, false, false, false, None);
+    let mut former = Vec::new();
     let root = terms.root();
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("name") {
@@ -72,8 +89,10 @@ fn verb_attrs<T: Terms>(input: &DeriveInput, terms: &mut T) -> syn::Result<VerbA
             set = true;
         } else if meta.path.is_ident("result") {
             result = Some(meta.value()?.parse::<LitStr>()?);
+        } else if meta.path.is_ident("was") {
+            former.push(was(&meta, &root)?);
         } else if !terms.read(&meta)? {
-            return Err(meta.error(format!("#[verb] accepts name, subject, effect, invocation, idempotent, set, result, {}", T::KEYS)));
+            return Err(meta.error(format!("#[verb] accepts name, was, subject, effect, invocation, idempotent, set, result, {}", T::KEYS)));
         }
         Ok(())
     })?;
@@ -87,12 +106,13 @@ fn verb_attrs<T: Terms>(input: &DeriveInput, terms: &mut T) -> syn::Result<VerbA
             "a verb's name is `<subject kind>.<verb>`, or `<result kind>.<verb>` for a create verb",
         ));
     }
-    Ok(VerbAttrs { name, subject, effect: effect.ok_or_else(|| missing("effect"))?, invocation, idempotent, set, result })
+    Ok(VerbAttrs { name, subject, effect: effect.ok_or_else(|| missing("effect"))?, invocation, idempotent, set, result, was: former })
 }
 
 fn param(field: &syn::Field, root: &TokenStream) -> syn::Result<TokenStream> {
     let name = field.ident.as_ref().expect("named field").unraw().to_string();
     let ty = &field.ty;
+    let mut former = Vec::new();
     let (mut text, mut options, mut subject, mut default) = (false, Vec::<LitStr>::new(), None::<LitStr>, None::<LitStr>);
     for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("param")) {
         attr.parse_nested_meta(|meta| {
@@ -106,8 +126,10 @@ fn param(field: &syn::Field, root: &TokenStream) -> syn::Result<TokenStream> {
                 subject = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("default") {
                 default = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("was") {
+                former.push(was(&meta, root)?);
             } else {
-                return Err(meta.error("#[param] accepts text, options, subject and default"));
+                return Err(meta.error("#[param] accepts text, options, subject, default and was"));
             }
             Ok(())
         })?;
@@ -150,6 +172,7 @@ fn param(field: &syn::Field, root: &TokenStream) -> syn::Result<TokenStream> {
     };
     Ok(quote!(#root::ParamDeclaration {
         name: #name,
+        was: &[#(#former),*],
         help: #help,
         ty: #ty_tokens,
         required: #required,
@@ -185,7 +208,7 @@ pub fn expand<T: Terms>(input: &DeriveInput, mut terms: T) -> syn::Result<TokenS
     };
     let ident = &input.ident;
     let (implementation, ty, clause) = input.generics.split_for_impl();
-    let VerbAttrs { name, subject, effect, invocation, idempotent, set, result } = attrs;
+    let VerbAttrs { name, subject, effect, invocation, idempotent, set, result, was } = attrs;
     let (service, terms) = (terms.service(input)?, terms.terms());
     let subject = kind_path(&subject, &root);
     let result = match result {
@@ -202,6 +225,7 @@ pub fn expand<T: Terms>(input: &DeriveInput, mut terms: T) -> syn::Result<TokenS
             fn declaration() -> #root::VerbDeclaration<<#service as #root::Service>::Terms> {
                 #root::VerbDeclaration {
                     name: #name,
+                    was: &[#(#was),*],
                     subject: #subject,
                     effect: #effect,
                     invocation: #invocation,

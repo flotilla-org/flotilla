@@ -1,93 +1,234 @@
-//! A subject's tool strip (docs/core/sidebar-design/tool-strip.md): the related
-//! workspaces and linked items its kind's `strip` lists. Each entry is an
-//! entity, with what a chip of it presents; its label, hover card and
-//! actions are its detail (wheelhouse_card_acquire).
+//! A workspace's tool strip (docs/core/sidebar-design/tool-strip.md): its
+//! sections and entries as the core gives them, kept until something they
+//! are read from changes.
 use super::*;
-use wheelhouse_core::tool_strip::{self, StripEntry, StripSection};
+use ::rich_text::Typed;
+use conversation_events::{ChecklistStatus, TaskStatus};
+use wheelhouse_core::tool_strip::{DocumentTally, Opens, ShownView, Strip, StripEntry};
 
-/// The workspaces next to the subject's: ancestors, then children.
-pub const WHEELHOUSE_STRIP_RELATED: u32 = 0;
-/// Items the subject links to, such as its change requests and issues.
-pub const WHEELHOUSE_STRIP_LINKED: u32 = 1;
+use crate::rich_text::WheelhouseRichText;
+
+/// Choosing the entry does nothing; `why` says why.
+pub const WHEELHOUSE_STRIP_OPENS_NOTHING: u32 = 0;
+/// It shows the View of `slot`.
+pub const WHEELHOUSE_STRIP_OPENS_SLOT: u32 = 1;
+/// It opens the state document `document` of the agent in `slot`.
+pub const WHEELHOUSE_STRIP_OPENS_DOCUMENT: u32 = 2;
+/// It takes its entity's primary action.
+pub const WHEELHOUSE_STRIP_OPENS_ENTITY: u32 = 3;
+
+/// It waits on the person.
+pub const WHEELHOUSE_STRIP_ATTENTION: u32 = 1;
+/// There is nothing in it yet, or it isn't on screen.
+pub const WHEELHOUSE_STRIP_WEAK: u32 = 2;
+/// Its View has the focus.
+pub const WHEELHOUSE_STRIP_FOCUSED: u32 = 4;
+/// `count` is how many are left of what it counts.
+pub const WHEELHOUSE_STRIP_HAS_COUNT: u32 = 8;
+/// `entity` is what its card and menu are of.
+pub const WHEELHOUSE_STRIP_HAS_ENTITY: u32 = 16;
+
+/// A View in a tab of the workspace.
+#[repr(C)]
+pub struct WheelhouseStripView {
+    pub slot: Text,
+    pub kind: Text,
+    /// Its tab's title.
+    pub title: Text,
+    /// Its tab is the selected one.
+    pub showing: u32,
+    pub focused: u32,
+    /// The agent's thread it has read, whose state documents the strip
+    /// counts; NULL for none.
+    pub thread: *const WheelhouseRichText,
+}
 
 #[repr(C)]
 pub struct WheelhouseStripEntry {
-    /// WHEELHOUSE_STRIP_*.
-    pub section: u32,
-    pub entity: EntityView,
-    /// What a chip of the entity presents, whether or not the sidebar shows
-    /// one: its status, attention and icon (a symbolic name or a glyph), as
-    /// a stream node's are; absent ones are empty.
-    pub status: Text,
-    pub attention: u32,
+    /// Which entry of its strip it is, whatever it says now.
+    pub key: Text,
+    pub name: Text,
+    pub says: Text,
+    pub why: Text,
+    /// A symbolic name or a glyph; empty for the one plain mark.
     pub icon: Text,
+    /// Its state in its provider's word, to color it by.
+    pub status: Text,
+    /// WHEELHOUSE_STRIP_ATTENTION and the others.
+    pub flags: u32,
+    pub count: u32,
+    pub entity: EntityView,
+    /// WHEELHOUSE_STRIP_OPENS_*.
+    pub opens: u32,
+    pub slot: Text,
+    pub document: Text,
 }
 
-/// A subject's strip, in section order, then in the order its loops list
-/// them.
+#[repr(C)]
+pub struct WheelhouseStripSection {
+    /// Empty for one without.
+    pub title: Text,
+    pub entries: *const WheelhouseStripEntry,
+    pub entry_count: usize,
+}
+
 #[repr(C)]
 pub struct WheelhouseStrip {
-    pub entries: *const WheelhouseStripEntry,
-    pub count: usize,
+    pub sections: *const WheelhouseStripSection,
+    pub section_count: usize,
+    /// Whether the workspace has layouts, which the foot of the strip names.
+    pub has_layout: u32,
+    pub layout_title: Text,
+    pub layout_name: Text,
+    /// How the layout was changed; empty when a reset would do nothing.
+    pub layout_says: Text,
+    /// Whether the workspace shows its strip.
+    pub shown: u32,
 }
-type StripKeep = (Vec<StripEntry>, Vec<WheelhouseStripEntry>);
 
-/// The strip of subject's workspace, as the sidebar's current facts give it:
-/// empty for a subject not in the catalog or a kind without a strip. It
-/// follows the catalog: read it again when the snapshot's revision moves.
-/// Free it with wheelhouse_strip_free.
+/// What a WheelhouseStrip points into, and what it was read from.
+pub(crate) struct StripCache {
+    value: WheelhouseStrip,
+    workspace: WorkspaceId,
+    stamp: u64,
+    views: Vec<(ShownView, ThreadRead)>,
+    _strip: Strip,
+    _sections: Vec<WheelhouseStripSection>,
+    _entries: Vec<Vec<WheelhouseStripEntry>>,
+}
+
+/// Which thread a View had read, and how far.
+type ThreadRead = Option<(usize, u64)>;
+
+unsafe fn thread_read(view: &WheelhouseStripView) -> ThreadRead {
+    view.thread.as_ref().map(|thread| (view.thread as usize, thread.rich.conversation_documents_revision()))
+}
+
+impl StripCache {
+    unsafe fn holds(&self, workspace: WorkspaceId, stamp: u64, views: &[WheelhouseStripView]) -> Result<bool, String> {
+        if (self.workspace, self.stamp) != (workspace, stamp) || self.views.len() != views.len() {
+            return Ok(false);
+        }
+        for ((kept, read), view) in self.views.iter().zip(views) {
+            let same = (kept.slot.as_str(), kept.kind.as_str(), kept.title.as_str())
+                == (view.slot.borrow()?, view.kind.borrow()?, view.title.borrow()?)
+                && (kept.showing, kept.focused) == (view.showing != 0, view.focused != 0)
+                && *read == thread_read(view);
+            if !same {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn tallies(thread: &WheelhouseRichText) -> Vec<DocumentTally> {
+    let tally = |key: &str, done: usize, of: usize| DocumentTally { key: key.to_owned(), done: done as u32, of: of as u32 };
+    (thread.rich.conversation_documents().into_iter())
+        .filter_map(|document| match document.typed() {
+            Typed::Checklist(items) => {
+                let done = items.iter().filter(|item| item.status == ChecklistStatus::Completed).count();
+                Some(tally(&document.key, done, items.len()))
+            }
+            Typed::Tasks(tasks) => {
+                let over = |status| matches!(status, TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled);
+                Some(tally(&document.key, tasks.iter().filter(|task| over(task.status)).count(), tasks.len()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn entry_view(entry: &StripEntry) -> WheelhouseStripEntry {
+    let optional = |value: &Option<String>| Text::borrowed(value.as_deref().unwrap_or(""));
+    let (opens, slot, document) = match &entry.opens {
+        Opens::Nothing => (WHEELHOUSE_STRIP_OPENS_NOTHING, "", ""),
+        Opens::Slot(slot) => (WHEELHOUSE_STRIP_OPENS_SLOT, slot.as_str(), ""),
+        Opens::Document { host, key } => (WHEELHOUSE_STRIP_OPENS_DOCUMENT, host.as_str(), key.as_str()),
+        Opens::Entity => (WHEELHOUSE_STRIP_OPENS_ENTITY, "", ""),
+    };
+    let flags = [
+        (entry.attention, WHEELHOUSE_STRIP_ATTENTION),
+        (entry.weak, WHEELHOUSE_STRIP_WEAK),
+        (entry.focused, WHEELHOUSE_STRIP_FOCUSED),
+        (entry.count.is_some(), WHEELHOUSE_STRIP_HAS_COUNT),
+        (entry.entity.is_some(), WHEELHOUSE_STRIP_HAS_ENTITY),
+    ];
+    WheelhouseStripEntry {
+        key: Text::borrowed(&entry.key),
+        name: Text::borrowed(&entry.name),
+        says: Text::borrowed(&entry.says),
+        why: Text::borrowed(&entry.why),
+        icon: optional(&entry.icon),
+        status: optional(&entry.status),
+        flags: flags.iter().filter(|(set, _)| *set).fold(0, |flags, (_, flag)| flags | flag),
+        count: entry.count.unwrap_or(0),
+        entity: entry.entity.as_ref().map_or_else(EntityView::empty, EntityView::of),
+        opens,
+        slot: Text::borrowed(slot),
+        document: Text::borrowed(document),
+    }
+}
+
+/// The tool strip of `workspace`, whose tabs hold `views`: borrowed from the
+/// core until the next call of this, so copy what is kept longer. Read it
+/// every frame; it allocates nothing while nothing it is read from changes.
+/// Empty for a workspace not registered. NULL on error.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_strip_get(
     h: *mut WheelhouseCore,
-    subject: EntityView,
+    workspace: WorkspaceIdView,
+    views: *const WheelhouseStripView,
+    view_count: usize,
     error_out: *mut *mut c_char,
-) -> *mut WheelhouseStrip {
+) -> *const WheelhouseStrip {
     run(h, error_out, |h| {
-        let subject = subject.read()?;
-        let listed = h.sidebar.strip(&subject);
-        let text = |value: &Option<String>| Text::borrowed(value.as_deref().unwrap_or(""));
-        let entries: Vec<WheelhouseStripEntry> = listed
-            .iter()
-            .map(|entry| WheelhouseStripEntry {
-                section: match entry.section {
-                    StripSection::Related => WHEELHOUSE_STRIP_RELATED,
-                    StripSection::Linked => WHEELHOUSE_STRIP_LINKED,
-                },
-                entity: EntityView::of(&entry.entity),
-                status: text(&entry.presented.status),
-                attention: entry.presented.attention as u32,
-                icon: text(&entry.presented.icon),
-            })
-            .collect();
-        let value = WheelhouseStrip { entries: entries.as_ptr(), count: entries.len() };
-        Ok(give(value, (listed, entries)))
-    })
-    .unwrap_or(ptr::null_mut())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_strip_free(strip: *mut WheelhouseStrip) {
-    take::<_, StripKeep>(strip)
-}
-
-/// Whether the workspace of `subject` (NULL: a workspace with none) shows
-/// its tool strip, with `views_not_showing` of its Views not on screen and
-/// `layouts` Workspace Layouts, the current one rearranged if `adjusted`.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_strip_shown(
-    h: *mut WheelhouseCore,
-    subject: *const EntityView,
-    views_not_showing: usize,
-    layouts: usize,
-    adjusted: u32,
-    error_out: *mut *mut c_char,
-) -> u32 {
-    run(h, error_out, |h| {
-        let declared = match subject.as_ref() {
-            Some(subject) => h.sidebar.strip_declared(&subject.read()?),
+        let workspace = WorkspaceId::from(workspace);
+        let views = slice(views, view_count)?;
+        let stamp = h.sidebar.semantic_stamp();
+        let held = match &h.strip {
+            Some(cache) => cache.holds(workspace, stamp, views)?,
             None => false,
         };
-        Ok(tool_strip::shown(declared, views_not_showing, layouts, adjusted != 0) as u32)
+        if !held {
+            let mut kept = Vec::with_capacity(views.len());
+            for view in views {
+                let shown = ShownView {
+                    slot: view.slot.read()?,
+                    kind: view.kind.read()?,
+                    title: view.title.read()?,
+                    showing: view.showing != 0,
+                    focused: view.focused != 0,
+                    documents: view.thread.as_ref().map(tallies),
+                };
+                kept.push((shown, thread_read(view)));
+            }
+            let shown: Vec<ShownView> = kept.iter().map(|(view, _)| view.clone()).collect();
+            let strip = h.sidebar.strip(workspace, &shown);
+            let entries: Vec<Vec<WheelhouseStripEntry>> =
+                strip.sections.iter().map(|section| section.entries.iter().map(entry_view).collect()).collect();
+            let sections: Vec<WheelhouseStripSection> = (strip.sections.iter().zip(&entries))
+                .map(|(section, entries)| WheelhouseStripSection {
+                    title: Text::borrowed(&section.title),
+                    entries: entries.as_ptr(),
+                    entry_count: entries.len(),
+                })
+                .collect();
+            let layout = |text: fn(&wheelhouse_core::tool_strip::StripLayout) -> &String| {
+                Text::borrowed(strip.layout.as_ref().map_or("", |layout| text(layout)))
+            };
+            let value = WheelhouseStrip {
+                sections: sections.as_ptr(),
+                section_count: sections.len(),
+                has_layout: strip.layout.is_some() as u32,
+                layout_title: layout(|layout| &layout.title),
+                layout_name: layout(|layout| &layout.name),
+                layout_says: layout(|layout| &layout.says),
+                shown: strip.shown as u32,
+            };
+            h.strip = Some(StripCache { value, workspace, stamp, views: kept, _strip: strip, _sections: sections, _entries: entries });
+        }
+        Ok(&h.strip.as_ref().expect("just built").value as *const WheelhouseStrip)
     })
-    .unwrap_or(0)
+    .unwrap_or(ptr::null())
 }

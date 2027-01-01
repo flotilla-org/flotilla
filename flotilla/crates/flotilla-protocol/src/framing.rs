@@ -2,13 +2,14 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::Message;
 
-/// Write a `Message` as a JSON line (JSON text + newline + flush).
-///
-/// This is the canonical framing used on all flotilla wire connections
-/// (client↔daemon, peer↔peer). The receiver reads with `tokio::io::AsyncBufReadExt::read_line`
-/// or equivalent.
-pub async fn write_message_line(writer: &mut (impl AsyncWrite + Unpin), msg: &Message) -> Result<(), String> {
-    let json = serde_json::to_string(msg).map_err(|e| format!("failed to serialize message: {e}"))?;
+/// `msg` as the text of its line.
+pub fn message_line(msg: &Message) -> Result<String, String> {
+    serde_json::to_string(msg).map_err(|e| format!("failed to serialize message: {e}"))
+}
+
+/// Writes `json`, the text of one message, as a line: the framing of every flotilla connection, read
+/// with `tokio::io::AsyncBufReadExt::read_line` or its like.
+pub async fn write_line(writer: &mut (impl AsyncWrite + Unpin), json: &str) -> Result<(), String> {
     writer.write_all(json.as_bytes()).await.map_err(|e| format!("failed to write message: {e}"))?;
     writer.write_all(b"\n").await.map_err(|e| format!("failed to write newline: {e}"))?;
     writer.flush().await.map_err(|e| format!("failed to flush: {e}"))?;
@@ -21,7 +22,7 @@ mod tests {
     use crate::{Message, Request};
 
     #[tokio::test]
-    async fn write_message_line_produces_valid_json_line() {
+    async fn a_message_is_written_as_a_valid_json_line() {
         let msg = Message::Hello {
             protocol_version: 1,
             oldest_version: None,
@@ -33,7 +34,7 @@ mod tests {
             crew_claims: Default::default(),
         };
         let mut buf = Vec::new();
-        write_message_line(&mut buf, &msg).await.expect("write should succeed");
+        write_line(&mut buf, &message_line(&msg).expect("text")).await.expect("write should succeed");
 
         let output = String::from_utf8(buf).expect("valid utf-8");
         assert!(output.ends_with('\n'), "should end with newline");
@@ -50,10 +51,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_message_line_request() {
+    async fn a_request_is_written_as_a_line() {
         let msg = Message::Request { id: 42, request: Request::ListRepos };
         let mut buf = Vec::new();
-        write_message_line(&mut buf, &msg).await.expect("write should succeed");
+        write_line(&mut buf, &message_line(&msg).expect("text")).await.expect("write should succeed");
 
         let output = String::from_utf8(buf).expect("valid utf-8");
         let parsed: Message = serde_json::from_str(output.trim_end()).expect("valid JSON");

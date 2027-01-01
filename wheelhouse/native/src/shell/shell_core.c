@@ -2173,6 +2173,12 @@ rd_window_from_cfg(CFG_Node *cfg)
   return result;
 }
 
+internal B32
+rd_window_chrome_has_keys(RD_WindowState *ws)
+{
+  return ws->menu_bar_focused || ws->tool_strip_focused;
+}
+
 internal RD_WindowState *
 rd_window_state_from_cfg__existing(CFG_Node *cfg)
 {
@@ -4024,6 +4030,8 @@ rd_view_setting_f32_from_view(RD_ViewAddress view, String8 name)
   return rd_view_setting_read(view, name, WHEELHOUSE_SETTING_AMOUNT).amount;
 }
 
+internal String8 uishell_store_page_param(Arena *arena, String8 url, String8 name);
+
 internal String8
 rd_view_label_from_cfg(CFG_Node *view)
 {
@@ -4035,8 +4043,14 @@ rd_view_label_from_cfg(CFG_Node *view)
   // more than a Rich Text View's blank title.
   String8 live = uishell_jackstay_title(address);
   if(live.size) { return live; }
+  // A part of a page is named for what it is, not for the page.
+  if(str8_match(view->string, str8_lit("table"), 0))
+  {
+    String8 titled = uishell_store_page_param(rd_frame_arena(), rd_expr_from_cfg(view), str8_lit("title"));
+    if(titled.size) { return titled; }
+  }
   String8 entity = cfg_node_child_from_string(view, str8_lit("entity_label"))->first->string;
-  if(entity.size) { return entity; }
+  if(entity.size) { return str8_match(view->string, str8_lit("picker"), 0) ? str8_lit("Start something") : entity; }
   String8 own = rd_label_from_cfg(view);
   if(own.size) { return own; }
   // A state document's or a task output's View says which it shows (#700).
@@ -5094,14 +5108,10 @@ uishell_controlled_split_control_rect(UIShell_ControlledSplit *split, Rng2F32 re
   return result;
 }
 
-// The tool strip at the workspace's left edge (uishell_tool_strip.c): shown
-// when the core's rule says the window's visible workspace has a use for it,
-// unless the user's setting hides it in every window (rd_window_frame).
-internal F32
-uishell_tool_strip_width_px(RD_WindowState *ws, F32 font_size)
-{
-  return ws->tool_strip_shown ? ceil_f32(font_size*3.5f) : 0.f;
-}
+// uishell_tool_strip.c
+internal F32 uishell_tool_strip_width_px(RD_WindowState *ws, F32 font_size, F32 room);
+internal B32 uishell_tool_strip_edge_drag(RD_WindowState *ws, F32 font_size);
+internal B32 uishell_tool_strip_edge_ui(RD_WindowState *ws, Rng2F32 rect);
 
 // The strip, between the sidebar and the workspace; empty when it's hidden.
 internal Rng2F32
@@ -5110,7 +5120,7 @@ uishell_tool_strip_rect(UIShell_ControlledSplit *split, Rng2F32 rect)
   F32 control_width = uishell_controlled_split_control_width_px(split, rect);
   F32 x0 = rect.x0 + (control_width != 0 ? control_width + 1.f : 0.f);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
-  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(ws, rd_font_size())), rect.y1);
+  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(ws, rd_font_size(), rect.x1 - x0)), rect.y1);
 }
 
 internal Rng2F32
@@ -5598,6 +5608,89 @@ rd_panel_tree_hold_room(RD_PanelTree tree, WheelhouseHeldRoom *held, U64 count)
   }
 }
 
+// Says how tall what `view` shows is. In a workspace, stacked with others, its
+// panel is that tall where there is room (rd_panel_tree_fit).
+internal void
+rd_view_fit_height(RD_ViewAddress view, F32 height)
+{
+  RD_ViewState *vs = rd_view_state_from_view(view);
+  if(vs->fit_height != height) { vs->fit_height = height; rd_request_frame(); }
+}
+
+// The height `panel` fits at, 0 where what it shows doesn't say.
+internal F32
+rd_panel_node_fit_height(RD_PanelNode *panel, F32 inset)
+{
+  if(panel->first == &rd_nil_panel_node)
+  {
+    F32 height = panel->tabs.count == 1 ? rd_view_state_from_view(panel->selected_tab)->fit_height : 0;
+    return height > 0 ? height + 2*inset : 0;
+  }
+  F32 height = 0;
+  for(RD_PanelNode *c = panel->first; c != &rd_nil_panel_node; c = c->next)
+  {
+    if(c->pct_of_parent <= 0) { continue; }
+    F32 one = rd_panel_node_fit_height(c, inset);
+    if(one <= 0) { return 0; }
+    height = panel->split_axis == Axis2_Y ? height + one : Max(height, one);
+  }
+  return height;
+}
+
+// Gives each panel of a column that fits what it shows that height. The rest
+// share what is left, and keep at least the share of the column they were
+// given; those that fit then give up the room of the tallest first.
+internal void
+rd_panel_tree_fit(Arena *arena, RD_PanelTree tree, Rng2F32 area, F32 inset)
+{
+  for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
+  {
+    if(p->first == &rd_nil_panel_node)
+    {
+      if(p->tabs.count) { rd_view_state_from_view(p->selected_tab)->stacked = p->fitted; }
+      continue;
+    }
+    F32 height = dim_2f32(rd_target_rect_from_panel_node(area, tree.root, p)).y;
+    if(p->split_axis != Axis2_Y || height <= 0)
+    {
+      for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next) { c->fitted = p->fitted; }
+      continue;
+    }
+    F32 *wants = push_array(arena, F32, p->child_count);
+    F32 kept = 0, most = 0, room = height;
+    U64 i = 0, left = 0;
+    for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next, i += 1)
+    {
+      wants[i] = c->pct_of_parent > 0 ? rd_panel_node_fit_height(c, inset) : 0;
+      if(wants[i] > 0) { left += 1; }
+      else { kept += c->pct_of_parent; }
+    }
+    if(!left) { continue; }
+    room -= kept*height;
+    // What each may take at most: the same for all that want more.
+    for(B32 settled = 0; !settled;)
+    {
+      settled = 1;
+      most = left ? room/left : 0;
+      for(i = 0; i < p->child_count; i += 1)
+      {
+        if(wants[i] <= 0 || wants[i] > most) { continue; }
+        room -= wants[i];
+        wants[i] = -wants[i];
+        left -= 1;
+        settled = 0;
+      }
+    }
+    F32 rest = kept > 0 ? (kept*height + (left ? 0 : Max(room, 0)))/(kept*height) : 1;
+    i = 0;
+    for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next, i += 1)
+    {
+      c->fitted = wants[i] != 0;
+      c->pct_of_parent = c->fitted ? (wants[i] < 0 ? -wants[i] : most)/height : c->pct_of_parent*rest;
+    }
+  }
+}
+
 // Shows the drag in flight on `mount`'s arrangement, if there is one: its
 // arrangement and panel tree become copies of the drag's. Everything that
 // lays panels out calls this before reading weights. Commands copy the live
@@ -5963,7 +6056,7 @@ rd_dock_geometry_from_mount(UIShell_WorkspaceMount *mount)
     else if(kind == RD_DockHostKind_WorkspaceRegion)
     {
       if(control_width != 0) { result.area.x0 += control_width+1.f; }
-      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(ws, font_size));
+      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(ws, font_size, dim_2f32(result.area).x));
     }
     // Any other host has no rendered body to measure. Zero-minimum Views
     // remain accepted; constrained Views require a rendered allocation.
@@ -6061,6 +6154,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_row_menu.c"
 #include "uishell/uishell_table_variables.c"
 #include "uishell/uishell_template.c"
+#include "uishell/uishell_table_page.c"
 #include "uishell/uishell_section_table.c"
 #include "uishell/uishell_arrange.c"
 #include "uishell/uishell_touch.c"
@@ -6257,6 +6351,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 {
   rd_boundary_resize_show(scratch.arena, mount);
   uishell_follow_make_room(scratch.arena, mount, content_rect);
+  F32 fit_inset = rd_panel_area_inset_px(mount->owner, mount->panel_tree.root->first == &rd_nil_panel_node, ui_top_font_size());
+  if(mount->owner.kind == RD_PanelOwnerKind_Workspace) { rd_panel_tree_fit(scratch.arena, mount->panel_tree, content_rect, fit_inset); }
   RD_PanelTree panel_tree = mount->panel_tree;
   U64 panel_count = rd_panel_leaf_count(&panel_tree);
   // Lazy measurement handles drags started by a View during this build and
@@ -6273,6 +6369,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
   {
     laid_out_tree = rd_panel_tree_from_arrangement(scratch.arena, mount->owner, rd_state->boundary_resize.base);
     rd_panel_tree_hold_room(laid_out_tree, mount->held, mount->held_count);
+    rd_panel_tree_fit(scratch.arena, laid_out_tree, laid_out_area, fit_inset);
   }
   // One panel filling the workspace is shown as if it were the only one.
   if(!is_preview && ws->arrange_state.filled && mount->owner.kind == RD_PanelOwnerKind_Workspace)
@@ -6437,6 +6534,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         {
           max_child = rd_panel_node_boundary_partner(panel, min_child);
           if(max_child == &rd_nil_panel_node) { continue; }
+          // One beside a panel as tall as what it shows has nothing to size.
+          if(split_axis == Axis2_Y && (min_child->fitted || max_child->fitted)) { continue; }
         }
         Rng2F32 boundary_rect = rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child);
         
@@ -6894,7 +6993,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
       {
         if(panel->first != &rd_nil_panel_node) {continue;}
         B32 panel_is_focused = (window_is_focused &&
-                                !ws->menu_bar_focused &&
+                                !rd_window_chrome_has_keys(ws) &&
                                 !query_is_open &&
                                 !ui_any_ctx_menu_is_open() &&
                                 panel_tree.focused == panel &&
@@ -7055,7 +7154,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //////////////////////////
           //- rjf: panel not selected? -> darken
           //
-          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab))
+          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab) &&
+             // Nor the parts of a page: they are read together.
+             !(panel->tabs.count && rd_view_state_from_view(panel->selected_tab)->fit_height > 0))
           {
             // uishell: dim non-Active panels: a scrim in front (built before
             // panel_box, and siblings paint in reverse), non-clickable. Each part
@@ -8659,6 +8760,7 @@ rd_window_frame(void)
     // the panel layout.
     content_rect.y0 = top_bar_rect.y1;
     B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
+    control_split_is_changing |= uishell_tool_strip_edge_drag(ws, rd_font_size());
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
     B32 sidebar_shown = dim_2f32(control_surface_rect).x > control_surface_border && dim_2f32(control_surface_rect).y > control_surface_border;
@@ -9171,7 +9273,7 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part build all floating views
     //
-    ui_state->edit_menu_focus = ui_any_ctx_menu_is_open() || ws->menu_bar_focused;
+    ui_state->edit_menu_focus = ui_any_ctx_menu_is_open() || rd_window_chrome_has_keys(ws);
     ProfScope("build all floating views")
       RD_Font(RD_FontSlot_Code)
       UI_TagF("floating")
@@ -9880,6 +9982,7 @@ rd_window_frame(void)
     // The boundary first: the first box under the pointer takes a press, and
     // the sidebar's rows and the tool strip's buttons run under its edges.
     control_split_is_changing |= uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
+    control_split_is_changing |= uishell_tool_strip_edge_ui(ws, uishell_tool_strip_rect(&root_controlled_split, content_rect));
     UI_TagF(on_ground ? "ground" : "")
     {
       uishell_control_surface_ui(control_surface_rect, &root_controlled_split);
@@ -12590,7 +12693,7 @@ uishell_route_content_activation(RD_WindowState *ws, WM_Event *event, B32 allow_
 {
   if(!ws || ws == &rd_nil_window_state ||
      (!wm_window_match(event->window, wm_window_zero()) && !wm_window_match(event->window, ws->os)) ||
-     rd_state->popup_active || ws->query_is_active || ws->menu_bar_focused) { return 0; }
+     rd_state->popup_active || ws->query_is_active || rd_window_chrome_has_keys(ws)) { return 0; }
   if(uishell_jackstay_release_event(uishell_regs()->view,event)) { return 1; }
   if(event->kind == WM_EventKind_Press && event->key > WM_Key_Null && event->key < WM_Key_COUNT)
   {
@@ -13128,7 +13231,7 @@ rd_frame_build(RD_Turn *turn)
                                        ws != &rd_nil_window_state &&
                                        !rd_state->popup_active &&
                                        !ws->query_is_active &&
-                                       !ws->menu_bar_focused &&
+                                       !rd_window_chrome_has_keys(ws) &&
                                        !ui_text_field_focus_in(ws->ui) &&
                                        str8_match(focused_view->string, str8_lit("terminal"), 0) &&
                                        !uishell_follow_page_has_keys(uishell_regs()->view));
@@ -13168,6 +13271,15 @@ rd_frame_build(RD_Turn *turn)
       {
         take = uishell_route_command_activation(scratch.arena, ws, event,
                                                 terminal_input_is_focused, allow_text_hotkeys);
+      }
+
+      // The tool strip gives the keys back with Escape, or a press anywhere else.
+      if(ws && ws != &rd_nil_window_state && ws->tool_strip_focused && event->kind == WM_EventKind_Press && !ws->ui->ctx_menu_open)
+      {
+        B32 escape = !take && event->key == WM_Key_Esc;
+        B32 elsewhere = event->key == WM_Key_LeftMouseButton && ws->sidebar && !contains_2f32(ws->sidebar->strip_rect, event->pos);
+        if(escape || elsewhere) { ws->tool_strip_focused = 0; rd_request_frame(); }
+        take = take || escape;
       }
 
       //- try menu bar operations

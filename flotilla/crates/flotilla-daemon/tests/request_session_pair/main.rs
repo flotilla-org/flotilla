@@ -1285,7 +1285,7 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
             vessel: Some("work".into()),
             role: Some("coder".into()),
         }),
-        ("supervise", |launch| CommandAction::CrewSupervise {
+        ("supervise", |launch| CommandAction::ConvoyResolveStall {
             namespace: Some("flotilla".into()),
             convoy: launch.into(),
             vessel: "work".into(),
@@ -3250,7 +3250,7 @@ async fn supervise_stall_from_governor(topology: &InMemoryRequestTopology, a: &I
             .client
             .execute(
                 Command::builder()
-                    .action(CommandAction::CrewSupervise {
+                    .action(CommandAction::ConvoyResolveStall {
                         namespace: Some("flotilla".into()),
                         convoy: source.clone(),
                         vessel: "work".into(),

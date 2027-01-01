@@ -162,7 +162,9 @@ internal B32 uishell_ambient_capture(void);
 #endif
 #include "uishell/uishell_table_diagnostics.c"
 #include "uishell/uishell_rich_text_diagnostics.c"
+#include "uishell/uishell_page_still_diagnostics.c"
 #include "uishell/uishell_parts_diagnostics.c"
+#include "uishell/uishell_tool_strip_diagnostics.c"
 #include "uishell/uishell_picker_page_diagnostics.c"
 #include "uishell/uishell_connect_diagnostics.c"
 #include "uishell/uishell_settings_page_diagnostics.c"
@@ -194,6 +196,30 @@ struct UIShell_Turn
 global UIShell_Turn uishell_turn_state;
 global B32 uishell_turn_running;  // on the stack, not waiting for events
 global B32 uishell_live_frame_due; // asked for while one ran
+
+// With nothing to restore it opens to Home, in place of the workspace a new
+// window begins with. Otherwise Wheelhouse.app with no fleet says how to connect
+// one, as Home does itself.
+internal void
+uishell_open_afresh(void)
+{
+  local_persist B32 opened = 0;
+  if(opened || !uishell_sidebar_live || rd_state->frame_diagnostic || !rd_state->user_path.size) { return; }
+  CFG_Node *window = cfg_node_from_id(uishell_opened_afresh);
+  RD_WindowState *ws = window != &cfg_nil_node ? rd_window_state_from_cfg__existing(window) : &rd_nil_window_state;
+  if(uishell_opened_afresh && ws == &rd_nil_window_state) { return; }
+  opened = 1;
+  if(!uishell_opened_afresh)
+  {
+    if(uishell_suite.handle && uishell_subscriptions.first == 0) { uishell_cmd("connect"); }
+    return;
+  }
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_WorkspaceId first = uishell_workspace_id_from_cfg(uishell_workspace_mount_from_window(scratch.arena, window).owner_cfg);
+  uishell_template_open(window, str8_lit("home"), str8_zero(), str8_zero(), str8_zero());
+  if(ws->root_controlled_split_selected_workspace_id != uishell_workspace_cfg_id_from_id(first)) { uishell_workspace_close(window, first, 0); }
+  scratch_end(scratch);
+}
 
 // The one way into a frame: begins one, takes its events, and builds it when
 // it is due. Answers when to call next; it never waits itself.
@@ -228,6 +254,7 @@ uishell_turn(UIShell_Turn *turn, WM_EventList *events)
     {
       uishell_sidebar_poll_live();
       uishell_picker_tick();
+      uishell_open_afresh();
       uishell_jackstay_tick(1,0);
       uishell_overview_benchmark_begin();
       uishell_terminal_retire_gestures(0);
@@ -498,7 +525,6 @@ entry_point(CmdLine *cmd_line)
       if(cmd_line_has_flag(cmd_line, str8_lit("flotilla_subscription")))
       { uishell_subscription_ensure(str8_lit("flotilla"), cmd_line_string(cmd_line, str8_lit("flotilla_subscription"))); }
       if(uishell_sidebar_live) { uishell_subscriptions_go_live(); }
-      if(uishell_suite.handle && uishell_subscriptions.first == 0) { uishell_cmd("connect"); }
 #if OS_MAC || OS_LINUX
       if(cmd_line_has_flag(cmd_line, str8_lit("managed_content_diagnostics")))
       { rd_state->frame_diagnostic = uishell_managed_content_diagnostics; }
@@ -550,6 +576,7 @@ entry_point(CmdLine *cmd_line)
         rd_state->frame_diagnostic = uishell_page_parts_diagnostics;
         uishell_parts_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("page_parts_screenshots"));
       }
+      if(cmd_line_has_flag(cmd_line, str8_lit("tool_strip_diagnostics"))) { rd_state->frame_diagnostic = uishell_tool_strip_diagnostics; }
       if(cmd_line_has_flag(cmd_line, str8_lit("picker_page_diagnostics")))
       {
         rd_state->frame_diagnostic = uishell_picker_page_diagnostics;
@@ -749,6 +776,7 @@ entry_point(CmdLine *cmd_line)
                                     "--rich_text_queue_diagnostics [--rich_text_screenshot:PATH]\nCheck prompts steering a running turn and queued behind it (#864), write the View to a PPM at PATH, and exit.\n\n"
                                     "--agent_view_screenshots:DIR\nWrite the Agent View as PPMs into DIR: a conversation, wide and narrow, the composer with one line and with many, and the completion popup; then the same in the light theme. Fails if the conversation is not evenly spaced.\n\n"
                                     "--notices_diagnostics [--notices_screenshots:DIR]\nCheck the notices' count and list and the sidebar's footer, write each state into DIR, and exit.\n\n"
+                                    "--tool_strip_diagnostics\nCheck that the tool strip's names fit and its entries stay where they are, narrow and wide, light and dark, and exit.\n\n"
                                     "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--picker_page_diagnostics [--picker_page_screenshots:DIR]\nCheck the picker's page over canned answers, write each of its states light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--settings_page_diagnostics [--settings_page_screenshots:DIR]\nCheck each of Settings' pages, light and dark at a narrow and a wide pane, write some of them into DIR, and exit.\n\n"

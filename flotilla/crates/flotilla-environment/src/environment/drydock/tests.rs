@@ -123,6 +123,82 @@ async fn an_older_drydockd_does_not_say_whether_it_has_room() {
     assert!(matches!(&room, Room::Unknown { reason } if reason.contains("unknown route")), "{room:?}");
 }
 
+/// An observation stream that stands until the sender goes, as the connection to one drydockd does.
+fn connection() -> (tokio::sync::oneshot::Sender<()>, wire::ObservationStream) {
+    let (stands, gone) = tokio::sync::oneshot::channel::<()>();
+    (stands, Box::pin(futures::stream::once(gone).filter_map(|_| async { None })))
+}
+
+// #6146: a drydockd replaced under a running flotillad is asked anew what it reports of room, whether
+// the one before it knew the question or not, and a waiting crew tries again as it returns. One
+// that does not know is not asked again until then.
+#[tokio::test(start_paused = true)]
+async fn each_connection_to_drydockd_asks_it_for_reports_of_room_again() {
+    let (api, streams) = MemoryApi::new("memory", "/agent.sock".into());
+    let provider = DrydockEnvironmentProvider::new(api.clone(), Arc::new(MemoryLink(MemoryAgent::new())), "memory".into(), "memory".into());
+    let mut reports = provider.room_reports().unwrap();
+    let mut told = async || {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        std::iter::from_fn(|| reports.try_recv().ok()).count()
+    };
+    let asked = || api.asked_room.load(std::sync::atomic::Ordering::Relaxed);
+
+    let (older, stream) = connection();
+    streams.send(stream).await.ok().unwrap();
+    told().await;
+    let before = asked();
+    assert_eq!((told().await, asked()), (0, before), "one that does not know is left alone");
+
+    let room = tokio::sync::broadcast::Sender::new(1);
+    *api.room.lock().unwrap() = Some(room.clone());
+    drop(older);
+    let (newer, stream) = connection();
+    streams.send(stream).await.ok().unwrap();
+    assert_eq!(told().await, 1, "a newer one has returned");
+    room.send(()).expect("it was asked for its reports");
+    assert_eq!(told().await, 1, "and its report is heard");
+
+    *api.room.lock().unwrap() = None;
+    drop((room, newer));
+    let (_older, stream) = connection();
+    streams.send(stream).await.ok().unwrap();
+    assert!(told().await > 0, "an older one has returned");
+    let before = asked();
+    assert_eq!((told().await, asked()), (0, before), "and is left alone");
+}
+
+// #6146: a drydockd that stated nothing of a vessel's resources may be replaced by one that does.
+#[tokio::test(start_paused = true)]
+async fn each_connection_to_drydockd_asks_it_for_a_vessels_resources_again() {
+    let (api, streams) = MemoryApi::new("memory", "/agent.sock".into());
+    let provider = DrydockEnvironmentProvider::new(api.clone(), Arc::new(MemoryLink(MemoryAgent::new())), "memory".into(), "memory".into());
+    let (older, stream) = connection();
+    streams.send(stream).await.ok().unwrap();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let request = wire::ProvisionRequest {
+        label: "crew".into(),
+        prepared: prepared.get::<Prepared>(&provider.owner).unwrap().prepared.clone(),
+        size: wire::Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
+        egress: wire::EgressRequest::Open,
+        ssh_public_key: None,
+        mounts: Vec::new(),
+        devices: Vec::new(),
+    };
+    api.provision("memory", &request).await.unwrap();
+    let handle = provider.list().await.unwrap().remove(0);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(handle.observe().await.runtime, None);
+
+    let stated = wire::Resources { memory_bytes: Some(7), ..Default::default() };
+    api.environments.lock().unwrap().values_mut().for_each(|backing| backing.resources = Some(stated.clone()));
+    assert_eq!(handle.resources().await, None, "the same drydockd is not asked again");
+    drop(older);
+    let (_newer, stream) = connection();
+    streams.send(stream).await.ok().unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(handle.resources().await.and_then(|resources| resources.memory_usage_bytes), Some(7));
+}
+
 // Prepare asks drydock directly, with no readiness read first, and reports drydock's refusal.
 #[tokio::test]
 async fn prepare_reports_drydocks_refusal() {

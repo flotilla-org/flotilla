@@ -80,7 +80,6 @@ impl Catalog {
         self.0.callable(name)
     }
 
-    #[cfg(test)]
     pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.0.entries()
     }

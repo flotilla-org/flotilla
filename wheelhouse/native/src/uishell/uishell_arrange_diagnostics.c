@@ -218,10 +218,17 @@ uishell_arrange_diagnostics(void)
   rd_fixture_view(d->right, str8_lit("text"), str8_zero(), 0);
   uishell_arrange_diag_frames(d, 6);
   {
-    UIShell_StripViews views = uishell_store_strip_views(scratch.arena, workspace);
-    U64 index = 0;
-    for(U64 i = 0; i < views.count; i += 1) { if(views.v[i].view == rd_cfg_from_view(d->terminal)) { index = i; } }
-    char *name = (char *)push_str8f(scratch.arena, "###tool_strip_item_%i_%I64u", UIShell_StripSection_Views, index).str;
+    const WheelhouseStrip *strip = uishell_store_strip(workspace);
+    String8 entry = str8_zero();
+    for(U64 i = 0; strip && i < strip->section_count; i += 1)
+    {
+      for(U64 j = 0; j < strip->sections[i].entry_count; j += 1)
+      {
+        const WheelhouseStripEntry *e = &strip->sections[i].entries[j];
+        if(rd_view_address_match(uishell_store_placed_view(workspace, uishell_sidebar_string(e->slot)), d->terminal)) { entry = uishell_sidebar_string(e->key); }
+      }
+    }
+    char *name = (char *)push_str8f(scratch.arena, "###tool_strip_entry_%S", entry).str;
     Vec2F32 at = center_2f32(uishell_arrange_diag_box(d, ui_key_zero(), name)->rect);
     uishell_arrange_diag_button(d, UI_EventKind_Press, WM_Key_RightMouseButton, at);
     uishell_arrange_diag_button(d, UI_EventKind_Release, WM_Key_RightMouseButton, at);

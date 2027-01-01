@@ -175,9 +175,10 @@ Without it a spatial presentation keeps its groups in a flat view.
 A subject's workspace (a vessel, convoy or project) always opens, without an
 opening recipe. Its Slots are drawn through a Slot Host, which shows a placeholder
 for each kind of content until it resolves, and arranged by a Workspace Layout
-(#416). The Tool Strip, at the Workspace Region's left edge, shows the subject, its
-layouts, its views, related workspaces and linked items (#122; **Toggle Tool
-Strip** hides it). Nothing here is platform-specific; subjects come from a
+(#416). The Tool Strip, at the Workspace Region's left edge, lists its agents,
+its views and where it goes, with its layout at the foot (#484). Drag its edge, or
+use **Widen or Narrow Tool Strip**, for names beside the icons; **Go to Tool
+Strip** gives it the keyboard, and **Toggle Tool Strip** hides it. Nothing here is platform-specific; subjects come from a
 provider such as Flotilla. See [subject workspaces](docs/design/subject-workspaces.md).
 
 ## Remote crew terminals

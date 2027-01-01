@@ -61,6 +61,7 @@ pub mod source;
 pub mod stream;
 pub mod strip;
 pub mod suite;
+pub mod table_page;
 pub mod tables;
 pub mod tables_provider;
 pub mod text;
@@ -201,6 +202,8 @@ pub struct WheelhouseCore {
     start_failures: Arc<Mutex<Vec<(WorkspaceId, String)>>>,
     /// What wheelhouse_locals_get last lent out.
     locals: Option<locals::LocalsCache>,
+    /// What wheelhouse_strip_get last lent out.
+    strip: Option<strip::StripCache>,
 }
 impl Handle for WheelhouseCore {
     const NAME: &'static str = "sidebar";
@@ -312,7 +315,7 @@ unsafe fn provider(provider: Text) -> Result<String, String> {
 /// was built against.
 #[no_mangle]
 pub extern "C" fn wheelhouse_abi_version() -> u32 {
-    28
+    29
 }
 /// A sidebar configured with a template catalog (KDL), or NULL with an
 /// error.
@@ -343,6 +346,7 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             pickers: Default::default(),
             start_failures: Default::default(),
             locals: None,
+            strip: None,
         })),
         Err(message) => {
             if !error_out.is_null() {

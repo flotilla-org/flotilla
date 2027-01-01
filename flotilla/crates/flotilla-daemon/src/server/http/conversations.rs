@@ -15,7 +15,7 @@ use flotilla_core::{
     in_process::InProcessDaemon,
     owner_calls::NoAnswer,
 };
-use flotilla_protocol::versions::{Interface, HEADER};
+use flotilla_protocol::versions::{Interface, Versions, HEADER};
 use futures::{stream, StreamExt};
 use rigging_http_wire::{self as wire, Encoding};
 use std::{collections::HashMap, io};
@@ -43,7 +43,7 @@ pub(super) async fn events(
     }
     if matches!(caller, CallerAuth::Host(_)) {
         let stated = headers.get(HEADER).and_then(|value| value.to_str().ok());
-        if let Err(refusal) = Interface::Hosts.agree_header(stated, "this host", "the calling host") {
+        if let Err(refusal) = Versions::BUILD.agree_header(Interface::Hosts, stated, "this host", "the calling host") {
             return refuse(StatusCode::CONFLICT, "unavailable", &refusal);
         }
         if let Some(refusal) = fleet_refusal(state.daemon.as_deref(), &headers, "the calling host") {

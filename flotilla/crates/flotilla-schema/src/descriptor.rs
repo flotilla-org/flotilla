@@ -3,6 +3,7 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use rigging_alloc::held::{self, HeapBytes};
+use rigging_old_names::{Kind as OldKind, OldName, Was};
 
 use crate::{code::Code, value::KindCode, OpenKind};
 
@@ -202,6 +203,12 @@ pub enum Described {
     /// The kind keeps it, readable by name, but a listing serves neither its row nor the rows of
     /// the kind's other tables that belong to it.
     Retired { column: &'static str, state: &'static str },
+    /// The column `column` was called `was.name` before. A read asking for the old name is answered
+    /// under it; no description lists it.
+    Renamed { column: &'static str, was: Was },
+    /// The table had a column `was.name`, which no longer exists. A read asking for it is answered
+    /// without it, and told so.
+    Removed(Was),
 }
 
 /// When a [`Described::Command`] can be reached: while the column `state` holds one of
@@ -364,6 +371,18 @@ pub struct Expansion {
 }
 
 impl Table {
+    /// The old column names a read of it still takes.
+    pub fn old_names(&self) -> impl Iterator<Item = OldName> + '_ {
+        self.described.iter().filter_map(|mark| {
+            let (now, was) = match *mark {
+                Described::Renamed { column, was } => (Some(column.to_owned()), was),
+                Described::Removed(was) => (None, was),
+                _ => return None,
+            };
+            Some(OldName { kind: OldKind::Column, of: self.name.clone(), name: was.name, now, since: was.since })
+        })
+    }
+
     /// The key columns inherited from ancestors.
     pub fn parent_key(&self) -> &[ColumnDef] {
         &self.key[..self.key.len() - self.own_key]

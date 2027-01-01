@@ -22,6 +22,8 @@ use crate::{Align, Random};
 
 /// How often a table with relative dates redraws, to keep them current.
 const RELATIVE_DATES: Duration = Duration::from_secs(1);
+/// As that, for one that is part of a page: a minute is the least they say.
+const PAGE_DATES: Duration = Duration::from_secs(60);
 
 /// A table's link, taken apart from its server: the table and the rows'
 /// scope.
@@ -83,7 +85,9 @@ impl Link {
     /// name variables ([`Table::bind`](crate::Table::bind)). `rows=list` lays it out
     /// as a list, with a `tab={field}:{label}:{value}` for each view of it
     /// and a `sort` of its fields, `-` before one that descends, and what to
-    /// say when it is `empty`.
+    /// say when it is `empty`. A `limit` makes it part of a page, of that many
+    /// rows, and `rows=cards` one of cards, all of them without a limit, with a `title` and what it `opens`
+    /// ([`Table::page`](crate::Table::page)).
     pub fn read(link: &str, reader: Option<&str>) -> Option<Link> {
         let (link, query) = link.split_once('?').unwrap_or((link, ""));
         let (_, table) = link.rsplit_once("/tables/")?;
@@ -109,7 +113,13 @@ impl Link {
                     wheres.push(format!("{value} == {}", serde_json::json!(reader?)));
                     own = true;
                 }
-                "rows" => listed = value == "list",
+                "rows" => {
+                    listed = value == "list" || value == "cards";
+                    list.cards = value == "cards";
+                }
+                "limit" => list.limit = value.parse().ok()?,
+                "title" => list.title = value,
+                "opens" => list.opens = value,
                 "empty" => list.empty = value,
                 "tab" => list.tabs.push(Tab::parse(&value)?),
                 "sort" => list.sort.extend(value.split(',').map(|field| match field.strip_prefix('-') {
@@ -225,7 +235,13 @@ impl Described {
         self.serve();
         let options = FormatOptions::default();
         let relative = self.source.columns().iter().any(|c| options.relative_dates(c.role()));
-        ((relative && self.source.row_count() != 0).then_some(RELATIVE_DATES), changed)
+        let redraws = match &self.list {
+            // Cards say no time.
+            Some(list) if list.cards => None,
+            Some(list) if list.is_page() => Some(PAGE_DATES),
+            _ => Some(RELATIVE_DATES),
+        };
+        (redraws.filter(|_| relative && self.source.row_count() != 0), changed)
     }
 
     /// Asks for what the source asks: after what came, and after a View Spec

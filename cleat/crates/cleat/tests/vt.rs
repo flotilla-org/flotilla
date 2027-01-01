@@ -1,8 +1,8 @@
 use cleat::vt::{passthrough::PassthroughVtEngine, ClientCapabilities, ColorLevel, VtEngine};
 #[cfg(feature = "ghostty-vt")]
 use cleat_protocol::provider::{
-    DirtyState, TerminalRenderUpdateOpKind, TerminalStyleColorTag, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
-    TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
+    DirtyState, TerminalRenderUpdateOpKind, TerminalRgb, TerminalStyleColorTag, TerminalViewportKind, ViewportCommand,
+    ViewportCommandOutcome, TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
 };
 #[cfg(feature = "ghostty-vt")]
 use cleat_protocol::vt::{MouseReportFormat, MouseTrackingMode};
@@ -401,6 +401,19 @@ fn vt_ghostty_render_update_full_exposes_rows_and_structured_style() {
     assert_eq!(cell.style.resolved_fg.b, 30);
     assert_eq!(cell.style.fg_color.tag, TerminalStyleColorTag::Rgb);
     assert!(cell.style.has_text);
+}
+
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn vt_ghostty_render_update_gives_a_palette_underline_its_colour() {
+    let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new(20, 1);
+
+    engine.feed(b"\x1b]4;5;rgb:0a/14/1e\x1b\\\x1b[4;58;5;5mX").expect("feed an underline in a palette colour");
+
+    let update = engine.render_update(DirtyState::Full).expect("render update");
+    let underline = &update.ops[0].rows[0].cells[0].style.underline_color;
+    assert_eq!((underline.tag, underline.palette_index), (TerminalStyleColorTag::Palette, 5));
+    assert_eq!(underline.rgb, Some(TerminalRgb { r: 10, g: 20, b: 30 }));
 }
 
 #[cfg(feature = "ghostty-vt")]

@@ -904,7 +904,8 @@ stall. flotillad asks drydockd again when room appears, never on a timer: when a
 through that drydockd is released, or when drydockd reports room
 ([`/v1/room`](../../drydock/README.md#machine-memory)), as it does when any caller's environment ends. A
 drydockd from before that route reports none, so a vessel waiting on it is woken only by the daemon's
-own releases. A size the machine could never hold fails the vessel at once, with drydockd's reason.
+own releases. Each new connection to a drydockd asks it again, and wakes the waiting vessels, so one
+updated under a running daemon is heard from then on. A size the machine could never hold fails the vessel at once, with drydockd's reason.
 
 Waiting vessels have no order among themselves, and a waiting vessel keeps its lease, so it counts
 towards `max_vessels` ([Docker vessel cap](#docker-vessel-cap)) while it waits.
