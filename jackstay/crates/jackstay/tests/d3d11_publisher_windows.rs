@@ -196,6 +196,85 @@ fn borrowed_frames_serve_d3d11_and_mirror_into_cpu_only_while_a_cpu_consumer_is_
 }
 
 #[test]
+fn a_mirror_copy_dropped_while_its_arena_is_replaced_reaches_the_cpu_consumer_once_primed() {
+    use jackstay::{
+        model::ColorSpace,
+        native::{NativeStreamParams, arena::ArenaNativeBackend, windows::D3d11FrameBackend},
+    };
+    let device = device();
+    // Room for one D3D11 pool or one mirror arena of the larger size, never
+    // a mirror of both sizes at once.
+    let bound = D3d11FrameBackend::new(Arc::clone(&device))
+        .pool_allocation_upper_bound(
+            &NativeStreamParams {
+                width: 256,
+                height: 256,
+                pixel_format: PixelFormat::Bgra8Unorm,
+                color_space: ColorSpace::Srgb,
+                modifier: 0,
+            },
+            6,
+        )
+        .unwrap();
+    let arena = CaptureArena {
+        memory_budget: bound + 16 * 4096,
+        ..CaptureArena::default()
+    };
+    let publisher = D3d11Publisher::new(Arc::clone(&device), &arena, PublicationPreference::D3d11, (256, 256)).unwrap();
+    assert!(matches!(publisher.mode(), PublicationMode::D3d11 { .. }), "{:?}", publisher.mode());
+    let publisher = Arc::new(Mutex::new(publisher));
+    let video: Arc<dyn Video> = publisher.clone();
+    let mut cpu = CpuConsumer::attach(&video);
+    // A pump turn: the new consumer's prime finds nothing published yet.
+    video.prime().unwrap();
+    let first = pattern(256, 256, 1);
+    assert!(matches!(
+        publisher.lock().unwrap().publish(&frame(&device, 256, 256, 1), 1).unwrap(),
+        Published::Published
+    ));
+    // A held frame keeps the old mirror arena, so its replacement pauses for
+    // capacity and the resized frame's copy is dropped.
+    let deadline = Instant::now() + TIMEOUT;
+    let held = loop {
+        assert!(Instant::now() < deadline, "no first CPU frame");
+        match cpu.consumer.acquire_latest(0).unwrap() {
+            AcquireOutcome::Frame(frame) if frame.bytes() == first => break frame,
+            AcquireOutcome::Reconfiguration => {
+                cpu.setup.install_configuration(&mut cpu.consumer).unwrap();
+            }
+            _ => thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    assert!(matches!(
+        publisher.lock().unwrap().publish(&frame(&device, 256, 192, 2), 2).unwrap(),
+        Published::Published
+    ));
+    // The source is now static: it publishes nothing more. Once the old
+    // arena is released, the pump's prime copies the resized frame.
+    drop(held);
+    cpu.consumer.relinquish_configuration();
+    let second = pattern(256, 192, 2);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        assert!(Instant::now() < deadline, "the resized frame never reached the CPU consumer");
+        video.prime().unwrap();
+        match cpu.consumer.acquire_latest(0).unwrap() {
+            AcquireOutcome::Frame(frame) if (frame.descriptor().width, frame.descriptor().height) == (256, 192) => {
+                assert_eq!(frame.bytes(), second);
+                break;
+            }
+            AcquireOutcome::Reconfiguration => {
+                cpu.setup.install_configuration(&mut cpu.consumer).unwrap();
+            }
+            AcquireOutcome::Closed => panic!("CPU arena closed"),
+            _ => {}
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    cpu.detach();
+}
+
+#[test]
 fn a_cpu_publisher_offers_and_serves_cpu_only() {
     let device = device();
     let publisher = D3d11Publisher::new(Arc::clone(&device), &CaptureArena::default(), PublicationPreference::Cpu, (8, 8)).unwrap();

@@ -455,6 +455,87 @@ fn a_replacement_paused_for_capacity_publishes_a_static_window_once_capacity_fre
     drop(reader.until_uniform(&producer, &mut consumer, RED, (200, 90)));
 }
 
+/// Wait for a uniform `rgb` frame of `size` in the CPU mirror and keep it.
+fn mirror_frame(
+    mirror: &Mutex<jackstay::acquisition::arena::ArenaProducer>,
+    consumer: &mut ArenaConsumer,
+    rgb: [u8; 3],
+    size: (u32, u32),
+    what: &str,
+) -> FrameLease {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "no {what} mirror frame");
+        match consumer.acquire_latest(0).unwrap() {
+            AcquireOutcome::Frame(frame) => {
+                let descriptor = frame.descriptor();
+                if (descriptor.width, descriptor.height) == size && frame.bytes().as_chunks::<4>().0.iter().all(|pixel| *pixel == bgra(rgb))
+                {
+                    return frame;
+                }
+            }
+            AcquireOutcome::Reconfiguration => {
+                mirror.lock().unwrap().configure_consumer(consumer).unwrap();
+            }
+            AcquireOutcome::Closed => panic!("mirror closed"),
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "needs an interactive desktop; creates and captures its own window"]
+fn a_mirror_copy_dropped_for_capacity_reaches_a_static_windows_cpu_consumer() {
+    use jackstay::{
+        model::{ColorSpace, PixelFormat},
+        native::{NativeStreamParams, arena::ArenaNativeBackend, windows::D3d11FrameBackend},
+    };
+    let window = TestWindow::open(256, 256, RED);
+    // Room for one D3D11 pool or one mirror arena of the larger size, never
+    // a mirror of both sizes at once.
+    let device = Arc::new(D3d11Device::new(AdapterSelection::Default).unwrap());
+    let bound = D3d11FrameBackend::new(device)
+        .pool_allocation_upper_bound(
+            &NativeStreamParams {
+                width: 256,
+                height: 256,
+                pixel_format: PixelFormat::Bgra8Unorm,
+                color_space: ColorSpace::Srgb,
+                modifier: 0,
+            },
+            6,
+        )
+        .unwrap();
+    let capture = start(
+        &window,
+        CapturePolicy {
+            cursor: false,
+            arena: jackstay::native::windows::capture::CaptureArena {
+                memory_budget: bound + 16 * 4096,
+                ..Default::default()
+            },
+            ..CapturePolicy::default()
+        },
+    );
+    let status = wait(&capture, "first frame", |status| status.frames_published > 0);
+    assert!(matches!(status.mode, PublicationMode::D3d11 { .. }), "{:?}", status.mode);
+    let (_, video) = capture.video().unwrap();
+    let mirror = Arc::clone(video.cpu().producer());
+    let mut consumer = ArenaConsumer::from_grant(mirror.lock().unwrap().attach(1).unwrap()).unwrap();
+    let _demand = video.cpu().demand();
+    // A held frame keeps the old mirror arena: its replacement pauses for
+    // capacity, and the resized frame's copy is dropped.
+    let held = mirror_frame(&mirror, &mut consumer, RED, (256, 256), "primed");
+    window.resize(256, 192);
+    wait(&capture, "the resized D3D11 frame", |status| status.size == (256, 192));
+    // The window is now static: WGC sends no further frames.
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    consumer.relinquish_configuration();
+    drop(mirror_frame(&mirror, &mut consumer, RED, (256, 192), "resized"));
+}
+
 #[test]
 #[ignore = "needs an interactive desktop; creates and captures its own window"]
 fn a_failed_start_leaves_the_item_reusable() {

@@ -882,36 +882,38 @@ fn on_demand_successor_cannot_erase_a_pending_close() {
 
 // Native video tracks: CPU frames ring video's doorbell bit, and a replaced
 // publication reaches attached consumers as an `updated` video notice.
+/// A CPU publication offering explicit BGRA8 (unlike the default's empty
+/// descriptor), standing in for a new device's forms.
+struct Bgra(jackstay::acquisition::mirror::CpuMirror);
+impl jackstay::acquisition::video::Video for Bgra {
+    fn descriptor(&self) -> jackstay::handshake::video::Descriptor {
+        use jackstay::handshake::{
+            Form,
+            video::{Descriptor, Format, Offered},
+        };
+        Descriptor {
+            forms: vec![Offered {
+                formats: vec![Format::Bgra8],
+                ..Offered::new(Form::Cpu)
+            }],
+        }
+    }
+    fn serve(
+        &self,
+        media: local::Stream,
+        form: jackstay::handshake::Form,
+        bell: Option<jackstay::audio::VideoBell>,
+    ) -> Result<(), jackstay::acquisition::video::ServeError> {
+        jackstay::acquisition::video::Video::serve(&self.0, media, form, bell)
+    }
+}
+
 #[test]
 fn cpu_frames_ring_the_doorbell_and_a_replaced_video_is_announced() {
     use jackstay::{
         acquisition::{arena::ArenaProducer, mirror::CpuMirror, video::Video},
-        handshake::{
-            Form, Notice,
-            video::{Descriptor, Format, Offered},
-        },
+        handshake::{Form, Notice, video::Descriptor},
     };
-    /// A CPU publication offering explicit BGRA8 (unlike the default's empty
-    /// descriptor), standing in for a new device's forms.
-    struct Bgra(CpuMirror);
-    impl Video for Bgra {
-        fn descriptor(&self) -> Descriptor {
-            Descriptor {
-                forms: vec![Offered {
-                    formats: vec![Format::Bgra8],
-                    ..Offered::new(Form::Cpu)
-                }],
-            }
-        }
-        fn serve(
-            &self,
-            media: local::Stream,
-            form: Form,
-            bell: Option<jackstay::audio::VideoBell>,
-        ) -> Result<(), jackstay::acquisition::video::ServeError> {
-            Video::serve(&self.0, media, form, bell)
-        }
-    }
     let ep = endpoint("doorbell");
     let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Default::default()))
         .start()
@@ -943,5 +945,47 @@ fn cpu_frames_ring_the_doorbell_and_a_replaced_video_is_announced() {
     drop(c.input);
     drop(consumer);
     drop(setup);
+    source.stop().unwrap();
+}
+
+#[test]
+fn a_video_replaced_during_a_handshake_is_announced_once_it_completes() {
+    use jackstay::{
+        acquisition::{arena::ArenaProducer, mirror::CpuMirror, video::Video},
+        handshake::{Notice, video::Descriptor},
+    };
+    let ep = endpoint("replaced-mid-handshake");
+    let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Default::default()))
+        .start()
+        .unwrap();
+    // The offer arrives with the first publication's forms; the video is
+    // replaced before this consumer selects.
+    let offered = handshake::connect(local::connect(&ep).unwrap().into_stream()).unwrap();
+    let replacement = Arc::new(Bgra(CpuMirror::always(Arc::new(Mutex::new(ArenaProducer::new(config()).unwrap())))));
+    source.replace_video(replacement.clone());
+    let selection = [
+        Selected {
+            id: VIDEO,
+            required: true,
+            write: false,
+            form: None,
+        },
+        Selected {
+            id: INPUT,
+            required: true,
+            write: true,
+            form: None,
+        },
+    ];
+    let mut c = offered.select(&selection, Mode::Cooperative).unwrap();
+    let notice = c.tracks.next(HANG).unwrap().expect("an updated notice for the replacement");
+    let Notice::Updated { track } = notice else {
+        panic!("expected an update, got {notice:?}")
+    };
+    assert_eq!(track.id, VIDEO);
+    assert_eq!(Descriptor::decode(&track.descriptor).unwrap(), replacement.descriptor());
+    // Announced once.
+    assert!(c.tracks.next(Duration::from_millis(200)).unwrap().is_none());
+    drop(c);
     source.stop().unwrap();
 }

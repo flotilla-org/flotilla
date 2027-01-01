@@ -39,8 +39,8 @@ enum { LARGE_WIDTH = WIDTH * 3 / 2, LARGE_HEIGHT = HEIGHT * 2 };
 static void checked(js_status status) { if (status != JS_STATUS_OK) { fprintf(stderr, "reference source status=%d\n", status); exit(1); } }
 /* Offer video 1 and input 2. A NULL target withholds input authority. */
 static void offer_tracks(js_local_connection **connection, js_input_target *target, js_input_server **input) {
-  js_track_offer tracks[2] = {{1, JS_TRACK_KIND_VIDEO, "default", NULL, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}},
-                              {2, JS_TRACK_KIND_INPUT, "default", NULL, 0, JS_TRACK_TO_SOURCE, 0, {{0}, 0, 0}}};
+  js_track_offer tracks[2] = {{.id = 1, .kind = JS_TRACK_KIND_VIDEO, .label = "default", .direction = JS_TRACK_FROM_SOURCE},
+                              {.id = 2, .kind = JS_TRACK_KIND_INPUT, .label = "default", .direction = JS_TRACK_TO_SOURCE}};
   js_track_admission admissions[2]; size_t count = 0; js_affordances_producer *affordances = NULL;
   checked(js_handshake_accept_local(connection, "reference input source", JS_CLOCK_DOMAIN_HOST_TIME, tracks, 2, NULL, 0,
                                     target, admissions, &count, input, &affordances, NULL));

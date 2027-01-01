@@ -50,8 +50,8 @@ int main(int argc, char **argv) {
   check(js_local_listener_create(&endpoint, &listener));
   puts("ready"); fflush(stdout);
   check(js_local_listener_accept(listener, &local));
-  js_track_offer tracks[2] = {{1, JS_TRACK_KIND_VIDEO, "default", NULL, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}},
-                              {2, JS_TRACK_KIND_PLAYBACK, "tone", NULL, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}}};
+  js_track_offer tracks[2] = {{.id = 1, .kind = JS_TRACK_KIND_VIDEO, .label = "default", .direction = JS_TRACK_FROM_SOURCE},
+                              {.id = 2, .kind = JS_TRACK_KIND_PLAYBACK, .label = "tone", .direction = JS_TRACK_FROM_SOURCE}};
   check(js_playback_writer_descriptor(writer, &tracks[1].audio));
   js_track_admission admissions[2]; size_t count = 0;
   check(js_handshake_accept_local(&local, "audio fixture", JS_CLOCK_DOMAIN_HOST_TIME, tracks, late ? 1 : 2,

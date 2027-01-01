@@ -208,7 +208,7 @@ pub struct Admission {
     /// None when admitted.
     pub refusal: Option<Refusal>,
     /// An admitted video track's form: the one selected. Hosts from before
-    /// forms send none, and serve CPU frames.
+    /// forms send none, and serve CPU frames; a consumer reads that as `cpu`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Form>,
 }
@@ -626,11 +626,11 @@ impl Offered {
         self.handshake.write(&Selection {
             tracks: selection.to_vec(),
         })?;
-        let admitted: Admitted = self.handshake.read()?;
+        let mut admitted: Admitted = self.handshake.read()?;
         if admitted.tracks.len() != selection.len() || admitted.tracks.iter().zip(selection).any(|(a, s)| a.id != s.id) {
             return Err(Error::Protocol("admission does not answer the selection"));
         }
-        let video_form = video_form(&self.offer, selection, &admitted.tracks)?;
+        let video_form = video_form(&self.offer, selection, &mut admitted.tracks)?;
         if let Some((_, a)) = selection
             .iter()
             .zip(&admitted.tracks)
@@ -702,15 +702,19 @@ impl Offered {
 }
 
 /// The admitted video track's form as the consumer sees it. A host names the
-/// form it serves; one that predates forms names none and serves CPU frames.
-/// A host naming a form on another kind, a refused track, or a form other
-/// than the one selected breaks the protocol.
-fn video_form(offer: &Offer, selection: &[Selected], admissions: &[Admission]) -> Result<Option<Form>, Error> {
+/// form it serves; one that predates forms names none and serves CPU frames,
+/// and its admission is given the `cpu` it would have echoed, so C and Rust
+/// consumers read the same. A host naming a form on another kind, a refused
+/// track, or a form other than the one selected breaks the protocol.
+fn video_form(offer: &Offer, selection: &[Selected], admissions: &mut [Admission]) -> Result<Option<Form>, Error> {
     let mut admitted = None;
     for (s, a) in selection.iter().zip(admissions) {
         let video = offer.tracks.iter().any(|t| t.id == a.id && t.kind == Kind::Video);
         match (video && a.refusal.is_none(), a.form) {
-            (true, None) => admitted = Some(Form::Cpu),
+            (true, None) => {
+                a.form = Some(Form::Cpu);
+                admitted = Some(Form::Cpu);
+            }
             (true, Some(form)) if form == s.form.unwrap_or(Form::Cpu) => admitted = Some(form),
             (false, None) => {}
             _ => return Err(Error::Protocol("admission names a form that was not selected")),
@@ -900,24 +904,32 @@ mod tests {
             tracks: vec![OldAdmission { id: 1, refusal: None }],
         };
         let bytes = flotilla_cbor::encode_message(&old, &LIMITS).unwrap();
-        let admitted: Admitted = flotilla_cbor::decode_message(&bytes, &LIMITS).unwrap();
+        let mut admitted: Admitted = flotilla_cbor::decode_message(&bytes, &LIMITS).unwrap();
         assert_eq!(admitted.tracks, vec![admission(1, None, None)]);
         let selection = [selected(1, Some(Form::D3d11))];
-        assert_eq!(video_form(&offer(), &selection, &admitted.tracks).unwrap(), Some(Form::Cpu));
+        assert_eq!(video_form(&offer(), &selection, &mut admitted.tracks).unwrap(), Some(Form::Cpu));
+        assert_eq!(
+            admitted.tracks,
+            vec![admission(1, None, Some(Form::Cpu))],
+            "the admission reads cpu too"
+        );
     }
 
     #[test]
     fn an_echo_must_answer_the_selection() {
         let offer = offer();
         let video = [selected(1, Some(Form::D3d11))];
-        let echo = |form| video_form(&offer, &video, &[admission(1, None, form)]);
+        let echo = |form| video_form(&offer, &video, &mut [admission(1, None, form)]);
         assert_eq!(echo(Some(Form::D3d11)).unwrap(), Some(Form::D3d11));
         assert!(matches!(echo(Some(Form::Cpu)), Err(Error::Protocol(_))), "another form");
         // No form on a refused track or on another kind.
         let refused = [admission(1, Some(Refusal::Unavailable), Some(Form::D3d11))];
-        assert!(video_form(&offer, &video, &refused).is_err());
+        assert!(video_form(&offer, &video, &mut { refused }).is_err());
         let other = [admission(3, None, Some(Form::Cpu))];
-        assert!(video_form(&offer, &[selected(3, None)], &other).is_err());
-        assert_eq!(video_form(&offer, &[selected(3, None)], &[admission(3, None, None)]).unwrap(), None);
+        assert!(video_form(&offer, &[selected(3, None)], &mut { other }).is_err());
+        assert_eq!(
+            video_form(&offer, &[selected(3, None)], &mut [admission(3, None, None)]).unwrap(),
+            None
+        );
     }
 }

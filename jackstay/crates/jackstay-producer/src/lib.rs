@@ -3,7 +3,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -159,6 +159,7 @@ impl<P: Producer> Builder<P> {
         let video: Arc<RwLock<Arc<dyn Video>>> = Arc::new(RwLock::new(
             self.video.unwrap_or_else(|| Arc::new(CpuMirror::always(arena.clone()))),
         ));
+        let generation = Arc::new(AtomicU64::new(0));
         let target = Target::new(self.input).map_err(|e| io::Error::other(format!("{e:?}")))?;
         let listener = Arc::new(Listener::bind(&self.endpoint).map_err(io::Error::other)?);
         let stop = Arc::new(AtomicBool::new(false));
@@ -172,6 +173,7 @@ impl<P: Producer> Builder<P> {
         let timeout = self.handshake_timeout;
         let input_track = self.input_track.clone();
         let current = video.clone();
+        let current_generation = generation.clone();
         let track = |id, kind, direction, label: &str| Track {
             id,
             kind,
@@ -229,7 +231,11 @@ impl<P: Producer> Builder<P> {
                 let t = t.clone();
                 // The offer carries the current publication's forms; this
                 // peer serves that publication even if it is replaced meanwhile.
-                let video = current.read().unwrap().clone();
+                let (video, offered) = {
+                    let video = current.read().unwrap();
+                    (video.clone(), current_generation.load(Ordering::Acquire))
+                };
+                let (current, current_generation) = (current.clone(), current_generation.clone());
                 let mut offer = Offer::clone(&offer);
                 if let Some(track) = offer.tracks.iter_mut().find(|track| track.id == VIDEO) {
                     track.descriptor = video.descriptor().encode();
@@ -247,12 +253,23 @@ impl<P: Producer> Builder<P> {
                         if let (InputTrack::Relay(relay), Some(channel)) = (&input_track, accepted.input_channel.take()) {
                             relay(channel);
                         }
-                        *shared.lock().unwrap() = Some(Channels {
+                        let mut guard = shared.lock().unwrap();
+                        let channels = guard.insert(Channels {
                             input: accepted.input,
                             affordances: accepted.affordances,
                             notices: Some(accepted.notices),
                             sent: std::collections::BTreeMap::new(),
+                            announced: offered,
                         });
+                        // A replacement between the offer and now skipped
+                        // this peer, which had no channels yet: catch it up.
+                        let (video_now, generation) = {
+                            let video = current.read().unwrap();
+                            (video.clone(), current_generation.load(Ordering::Acquire))
+                        };
+                        channels.announce(generation, &video_now.descriptor().encode());
+                        drop(video_now);
+                        drop(guard);
                         if let Some(form) = accepted.video_form {
                             let _ = video.serve(accepted.media, form, accepted.video_bell);
                         }
@@ -293,6 +310,7 @@ impl<P: Producer> Builder<P> {
         Ok(Source {
             arena: source_arena,
             video,
+            generation,
             peers: source_peers,
             listener,
             stop,
@@ -307,6 +325,30 @@ struct Channels {
     /// The incarnation's tracks channel, for video updates.
     notices: Option<Notices>,
     sent: std::collections::BTreeMap<jackstay::affordances::Domain, Snapshot>,
+    /// The video generation this consumer was last told of: offered, or
+    /// announced in an `updated` notice.
+    announced: u64,
+}
+impl Channels {
+    /// Tell this consumer of video `generation`, once, unless it already
+    /// knows it or a later one. A tracks channel that fails to take the
+    /// notice is dropped: the consumer is left to its media stream.
+    fn announce(&mut self, generation: u64, descriptor: &jackstay::handshake::Bytes) {
+        if generation <= self.announced {
+            return;
+        }
+        self.announced = generation;
+        let Some(notices) = self.notices.as_mut() else {
+            return;
+        };
+        let Some(mut track) = notices.tracks().iter().find(|track| track.id == VIDEO).cloned() else {
+            return;
+        };
+        track.descriptor = descriptor.clone();
+        if notices.update(track).is_err() {
+            self.notices = None;
+        }
+    }
 }
 struct Peer {
     shutdown: ShutdownHandle,
@@ -336,6 +378,8 @@ fn callback<T>(f: impl FnOnce() -> T) -> io::Result<T> {
 pub struct Source {
     arena: Arc<Mutex<ArenaProducer>>,
     video: Arc<RwLock<Arc<dyn Video>>>,
+    /// Counts replacements, so a peer mid-handshake learns of one.
+    generation: Arc<AtomicU64>,
     peers: Arc<Mutex<Peers>>,
     listener: Arc<Listener>,
     stop: Arc<AtomicBool>,
@@ -354,23 +398,22 @@ impl Source {
     /// Every attached consumer gets an `updated` notice for the video track
     /// with the new descriptor; its admitted form keeps serving the old
     /// publication until that ends (stop it to close those consumers), and
-    /// it reconnects to select from the new one. A consumer whose tracks
-    /// channel fails to take the notice is left to its media stream.
+    /// it reconnects to select from the new one. A consumer still in its
+    /// handshake gets the notice once that completes. A consumer whose
+    /// tracks channel fails to take the notice is left to its media stream.
     pub fn replace_video(&self, video: Arc<dyn Video>) {
         let descriptor = video.descriptor().encode();
-        *self.video.write().unwrap() = video;
+        let generation = {
+            let mut current = self.video.write().unwrap();
+            *current = video;
+            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        };
         let guard = self.peers.lock().unwrap();
         for peer in &guard.workers {
-            let mut channels = peer.channels.lock().unwrap();
-            let Some(notices) = channels.as_mut().and_then(|c| c.notices.as_mut()) else {
-                continue;
-            };
-            let Some(mut track) = notices.tracks().iter().find(|track| track.id == VIDEO).cloned() else {
-                continue;
-            };
-            track.descriptor = descriptor.clone();
-            if notices.update(track).is_err() {
-                channels.as_mut().expect("checked above").notices = None;
+            // A peer still in its handshake has no channels: it catches up
+            // once they are installed.
+            if let Some(channels) = peer.channels.lock().unwrap().as_mut() {
+                channels.announce(generation, &descriptor);
             }
         }
     }
@@ -731,6 +774,7 @@ mod tests {
         let mut source = Source {
             arena,
             video: Arc::new(RwLock::new(video)),
+            generation: Default::default(),
             peers: Default::default(),
             listener,
             stop,

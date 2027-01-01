@@ -72,8 +72,8 @@ int main(int argc, char **argv) {
   js_local_connection *connection = NULL;
   checked(js_local_connection_adopt(&media_fd, &connection));
   /* Offer video 1 and input 2. A NULL target withholds input authority. */
-  js_track_offer tracks[2] = {{1, JS_TRACK_KIND_VIDEO, "default", NULL, 0, JS_TRACK_FROM_SOURCE, 0},
-                              {2, JS_TRACK_KIND_INPUT, "default", NULL, 0, JS_TRACK_TO_SOURCE, 0}};
+  js_track_offer tracks[2] = {{.id = 1, .kind = JS_TRACK_KIND_VIDEO, .label = "default", .direction = JS_TRACK_FROM_SOURCE},
+                              {.id = 2, .kind = JS_TRACK_KIND_INPUT, .label = "default", .direction = JS_TRACK_TO_SOURCE}};
   js_track_admission admissions[2]; size_t admitted = 0; js_affordances_producer *affordances = NULL;
   checked(js_handshake_accept_local(&connection, "reference input source", JS_CLOCK_DOMAIN_HOST_TIME, tracks, 2, NULL, 0,
                                     observe_only ? NULL : target, admissions, &admitted, &input_server, &affordances, NULL));
