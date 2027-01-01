@@ -854,10 +854,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
     /// drydockd, which may be another build, is asked again.
     async fn observe(&self) -> ProviderObservation {
         let connection = self.watch.connection();
-        let cached = self.watch.state.read().expect("observation lock").clone();
-        // A snapshot may have been collected before this handle was created.
-        // Confirm snapshot-derived absence directly before declaring work lost.
-        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: Some(GoneCause::MissingOnList) }));
+        let cached = self.watch.reported();
         let inspected = match cached.is_none() || self.may_state_resources(connection) {
             true => Some(self.api.inspect(&self.instance, &self.backing).await),
             false => None,
@@ -874,9 +871,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         }
         let state = match (cached, inspected) {
             (Some(state), _) => state,
-            (None, Some(Ok(environment))) => observation(environment.state),
-            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: Some(GoneCause::MissingOnList) },
-            (None, Some(Err(error))) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
+            (None, Some(inspected)) => inspected_state(inspected),
             (None, None) => unreachable!("an uncached state is inspected"),
         };
         // Running backing plus a ready agent is the readiness contract. An agent
@@ -888,6 +883,16 @@ impl ProvisionedEnvironment for DrydockEnvironment {
             }
         }
         ProviderObservation { runtime, ..ProviderObservation::new(state) }
+    }
+    async fn ended(&self) {
+        let has_ended = || async {
+            let state = match self.watch.reported() {
+                Some(state) => state,
+                None => inspected_state(self.api.inspect(&self.instance, &self.backing).await),
+            };
+            matches!(state, ObservationState::Stopped { .. } | ObservationState::Gone { .. })
+        };
+        super::until_ended(self.watch.changes(), &self.id, has_ended).await
     }
     async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         let output = self.agent().run_command("env", &["-0"]).await?.into_result("env")?;
@@ -950,6 +955,14 @@ impl ProvisionedEnvironment for DrydockEnvironment {
     }
 }
 
+/// The state an inspect of a backing says it is in.
+fn inspected_state(inspected: Result<wire::Environment, ApiError>) -> ObservationState {
+    match inspected {
+        Ok(environment) => observation(environment.state),
+        Err(error) if error.is_not_found() => ObservationState::Gone { cause: Some(GoneCause::MissingOnList) },
+        Err(error) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
+    }
+}
 fn observation(o: wire::Observation) -> ObservationState {
     match o {
         wire::Observation::Running => ObservationState::Running,

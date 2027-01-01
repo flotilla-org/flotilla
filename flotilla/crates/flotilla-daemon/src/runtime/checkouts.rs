@@ -42,7 +42,7 @@ use futures::StreamExt;
 use tracing::{debug, error, info, warn};
 
 use super::{
-    environments::not_removed,
+    environments::{asked_of, not_removed},
     ports::{finish_clone_delivery, unauthorised_clone, RoutingCheckoutRuntime},
     role_consumer::{Handled, RoleRequests},
     tasks::{environments_named, pass_on_changes, told},
@@ -146,14 +146,14 @@ impl CheckoutProvider for EngineCheckoutProvider {
     }
 
     async fn remove(&self, environment: &str, removal: &CheckoutRemoval, owner: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String> {
-        match self.routing.remove_checkout_in(environment, removal, owner).await {
+        match asked_of(&self.routing.state, environment, self.routing.remove_checkout_in(environment, removal, owner)).await {
             Ok(removed) => Ok(removed),
             Err(error) => Err(not_removed(&self.routing.state, environment, error).await),
         }
     }
 
     async fn holds_unsaved(&self, environment: &str, path: &str, owner: &RemovalOwner) -> Result<bool, String> {
-        self.routing.clone_holds_unsaved_in(environment, path, owner).await
+        asked_of(&self.routing.state, environment, self.routing.clone_holds_unsaved_in(environment, path, owner)).await
     }
 
     async fn protect(&self, environment: &str, clone_path: &str, target: &str, reason: &str) -> Result<(), String> {

@@ -47,6 +47,8 @@ pub enum Cause {
     ConversationEndLost { role: Read },
     /// An ended convoy's checkout went with its vessel before it was removed.
     CheckoutLost { checkout: Read },
+    /// An ended convoy's checkout is kept with the vessel that stopped under its crew.
+    CheckoutKept { checkout: Read },
     /// A crew session ended, or its daemon restarted, with messages it could not confirm. What it is
     /// about is where the store holds which session each was typed into.
     Unconfirmed { session: Read, messages: Vec<Read> },
@@ -66,7 +68,8 @@ impl Cause {
             Cause::AgentUnreachable { .. }
             | Cause::ConversationsUnsaved { .. }
             | Cause::ConversationEndLost { .. }
-            | Cause::CheckoutLost { .. } => VESSELS,
+            | Cause::CheckoutLost { .. }
+            | Cause::CheckoutKept { .. } => VESSELS,
         }
     }
 
@@ -79,7 +82,7 @@ impl Cause {
             Cause::DeliveryHeld { role } | Cause::AccountLimit { role } | Cause::ConversationEndLost { role } => role,
             Cause::Unconfirmed { session, .. } => session,
             Cause::ConversationsUnsaved { host } => host,
-            Cause::CheckoutLost { checkout } => checkout,
+            Cause::CheckoutLost { checkout } | Cause::CheckoutKept { checkout } => checkout,
             Cause::Untaken { message } => message,
         }
     }
@@ -220,6 +223,11 @@ mod tests {
             ),
             (
                 Cause::CheckoutLost { checkout: read("host:kiwi/checkout:demo-work") },
+                "fleet:lab/role:vessels",
+                "host:kiwi/checkout:demo-work",
+            ),
+            (
+                Cause::CheckoutKept { checkout: read("host:kiwi/checkout:demo-work") },
                 "fleet:lab/role:vessels",
                 "host:kiwi/checkout:demo-work",
             ),

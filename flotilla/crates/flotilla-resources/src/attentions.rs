@@ -130,6 +130,9 @@ pub enum Fact {
     /// An ended convoy's checkout, by its record name at the host that held it, went with its vessel
     /// before it was removed. Nothing brings it back, so it stands until a person acknowledges it.
     CheckoutLost { convoy: String, host: String, checkout: String },
+    /// An ended convoy's checkout, by its record name at the host that holds it, is kept with the vessel
+    /// that stopped under its crew: nobody could look at it, or it holds work that exists nowhere else.
+    CheckoutKept { convoy: String, host: String, checkout: String },
 }
 
 impl Fact {
@@ -143,7 +146,8 @@ impl Fact {
             Fact::AgentUnreachable { .. }
             | Fact::ConversationsUnsaved { .. }
             | Fact::ConversationEndLost { .. }
-            | Fact::CheckoutLost { .. } => Sender::Vessels,
+            | Fact::CheckoutLost { .. }
+            | Fact::CheckoutKept { .. } => Sender::Vessels,
         }
     }
 
@@ -167,7 +171,9 @@ impl Fact {
             | Fact::AccountLimit { convoy, role }
             | Fact::ConversationEndLost { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
             Fact::ConversationsUnsaved { host } => Subject::Host { host: host.clone() },
-            Fact::CheckoutLost { host, checkout, .. } => Subject::Checkout { host: host.clone(), checkout: checkout.clone() },
+            Fact::CheckoutLost { host, checkout, .. } | Fact::CheckoutKept { host, checkout, .. } => {
+                Subject::Checkout { host: host.clone(), checkout: checkout.clone() }
+            }
         }
     }
 
@@ -185,6 +191,7 @@ impl Fact {
             | Fact::AccountLimit { convoy, .. }
             | Fact::ConversationEndLost { convoy, .. }
             | Fact::CheckoutLost { convoy, .. }
+            | Fact::CheckoutKept { convoy, .. }
             | Fact::VesselFailed { convoy, .. }
             | Fact::AgentUnreachable { convoy, .. } => Some(convoy),
             Fact::ConversationsUnsaved { .. } => None,
@@ -260,7 +267,7 @@ impl Attention {
             Fact::Drift { .. } | Fact::ConversationsUnsaved { .. } => (None, ""),
             Fact::Hold { .. } => (convoy.map(ConvoyRecord::called), HELD),
             Fact::Refused { .. } => (convoy.map(ConvoyRecord::called), REFUSED),
-            Fact::ReclaimRefused { .. } => (convoy.map(ConvoyRecord::called), NOT_RECLAIMED),
+            Fact::ReclaimRefused { .. } | Fact::CheckoutKept { .. } => (convoy.map(ConvoyRecord::called), NOT_RECLAIMED),
             Fact::CheckoutLost { .. } => (convoy.map(ConvoyRecord::called), CHECKOUT_LOST),
             Fact::CredentialRefresh { .. } => (convoy.map(ConvoyRecord::called), CREDENTIALS_FAILING),
             Fact::VesselFailed { .. } => (convoy.map(ConvoyRecord::called), FAILED),

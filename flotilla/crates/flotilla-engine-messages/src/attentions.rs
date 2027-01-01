@@ -322,6 +322,9 @@ impl MessagePrimitives {
             Fact::CheckoutLost { host, checkout, .. } => {
                 Cause::CheckoutLost { checkout: Read { address: checkout_address(host, checkout)?, revision: held.revision } }
             }
+            Fact::CheckoutKept { host, checkout, .. } => {
+                Cause::CheckoutKept { checkout: Read { address: checkout_address(host, checkout)?, revision: held.revision } }
+            }
             Fact::Drift { project, role, .. } => {
                 Cause::Drift { role: Read { address: standing_role(project, role)?, revision: held.revision.clone() }, convoy: held }
             }
