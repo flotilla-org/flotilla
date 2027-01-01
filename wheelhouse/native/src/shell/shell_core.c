@@ -10514,6 +10514,8 @@ rd_window_frame(void)
           if(!ui_box_is_nil(anchor_box)) { anchor = anchor_box->rect; }
           else if(ui_key_match(ws->ui->ctx_menu_anchor_key, ui_key_zero()))
           { anchor.p0 = ws->ui->ctx_menu_anchor_off; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
+          // What it was opened on is gone, and it stays where that was.
+          else { anchor.p0 = ws->ui->ctx_menu_anchor_box_last_pos; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
         }
         wm_window_popup_place(ws->popups[i].os, 1, requested, anchor, adjust);
         {

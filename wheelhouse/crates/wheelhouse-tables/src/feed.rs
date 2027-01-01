@@ -55,6 +55,11 @@ impl ServerVerbs {
         ServerVerbs { verbs, catalogue: 0, refused: false }
     }
 
+    /// The verbs have come, or the server offers none.
+    pub(crate) fn read(&self) -> bool {
+        self.refused || self.verbs.catalogue(|_| ()).is_some()
+    }
+
     pub(crate) fn holds(slot: Slot) -> bool {
         ServerVerbs::TABLES.iter().any(|(held, _)| *held == slot)
     }

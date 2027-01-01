@@ -45,10 +45,12 @@ struct UIShell_Acts
   UIShell_PageFocus *focus;
   WheelhouseCore *core;
   // What runs its acts: a table, on its selected row, or else a row's menu,
-  // with the provider of its fleet's tables, for `window`.
+  // with the provider of its fleet's tables or, `in_table`, the row's table,
+  // for `window`.
   WheelhouseTable *table;
   WheelhouseRowMenu *row;
   WheelhouseTablesProvider *provider;
+  B32 in_table;
   U64 window;
   String8 item;
   // What the form's title says it acts on, where nothing beside it does.
