@@ -311,13 +311,18 @@ pub struct CaptureStatus {
 /// CPU publication: the only arena, or a D3D11 publication's mirror.
 struct Cpu {
     writer: MirrorWriter,
-    /// Free staging textures. A readback in flight owns one (and a row
-    /// buffer), so overlapping frames never share them.
+    /// Free staging textures of the newest frame size. A readback in flight
+    /// owns one (and a row buffer), so overlapping frames never share them.
     staging: Vec<(u32, u32, ID3D11Texture2D)>,
     /// A mirror's newest published timestamp: an older copy is never
     /// published after a newer one. (A CPU-only publication uses the
     /// engine's.)
     last_timestamp: u64,
+    /// A mirror's copy of the newest published frame was dropped (its arena
+    /// was being replaced, or had no free slot): the watcher copies the
+    /// newest D3D11 frame until one publishes, since a static window sends
+    /// no other.
+    missed: bool,
 }
 
 enum Publisher {
@@ -414,6 +419,7 @@ impl Publisher {
                 writer: MirrorWriter::new(mirror, size, PixelFormat::Bgra8Unorm, ColorSpace::Srgb),
                 staging: Vec::new(),
                 last_timestamp: 0,
+                missed: false,
             })
         };
         if let Some(reason) = cpu_reason {
@@ -537,6 +543,7 @@ impl Publisher {
         }
         if !mirror.writer.ready_for(frame.size()).map_err(arena_failure)? {
             mirror.writer.drop_frame();
+            mirror.missed = true;
             return Ok(None);
         }
         mirror.queue(device, frame, timestamp_ns).map(Some)
@@ -546,6 +553,9 @@ impl Publisher {
 impl Cpu {
     fn queue(&mut self, device: &D3d11Device, frame: &D3d11CapturedFrame, timestamp_ns: u64) -> Result<Readback> {
         let (width, height) = frame.size();
+        // Only the current size is kept: a resize frees the others, so
+        // interactive resizing does not pile up staging textures.
+        self.staging.retain(|(w, h, _)| (*w, *h) == (width, height));
         let staging = match self.staging.iter().position(|(w, h, _)| (*w, *h) == (width, height)) {
             Some(index) => self.staging.swap_remove(index),
             None => {
@@ -1166,13 +1176,18 @@ fn finish_mirror(mirror: &mut Cpu, readback: Readback, mapped: Result<()>) -> Re
             Err(error)
         }
         Ok(()) if timestamp_ns != 0 && timestamp_ns <= mirror.last_timestamp => {
+            // The mirror already holds this frame or a newer one. A newer
+            // frame that D3D11 dropped is its deferral's to copy.
             mirror.abandon(readback);
+            mirror.missed = false;
             Ok(())
         }
         Ok(()) => {
-            if matches!(mirror.finish(readback)?, Staged::Published) {
+            let published = matches!(mirror.finish(readback)?, Staged::Published);
+            if published {
                 mirror.last_timestamp = timestamp_ns;
             }
+            mirror.missed = !published;
             Ok(())
         }
     }
@@ -1201,8 +1216,9 @@ fn mirror_now(engine: &mut Engine, frame: &D3d11CapturedFrame, timestamp_ns: u64
     finish_mirror(engine.publisher.cpu_mut(), readback, mapped)
 }
 
-/// A CPU consumer has begun on a D3D11 publication whose content may not
-/// change again: copy the newest published frame into the mirror once.
+/// Copy the newest published frame into the mirror when a CPU consumer has
+/// just begun, or while the mirror's last copy was dropped: the content may
+/// not change again.
 fn prime_mirror(shared: &Shared, inner: &mut Inner) {
     if inner.status.state != CaptureState::Running || inner.lost.is_some() {
         return;
@@ -1210,10 +1226,16 @@ fn prime_mirror(shared: &Shared, inner: &mut Inner) {
     let Some(engine) = inner.engine.as_mut() else {
         return;
     };
-    let Publisher::D3d11 { producer, mirror } = &engine.publisher else {
+    let Publisher::D3d11 { producer, mirror } = &mut engine.publisher else {
         return;
     };
-    if !mirror.writer.mirror().take_prime() {
+    let primed = mirror.writer.mirror().take_prime();
+    if !mirror.writer.wanted() {
+        // Nobody to catch up: the next consumer primes.
+        mirror.missed = false;
+        return;
+    }
+    if !primed && !mirror.missed {
         return;
     }
     let latest = lock(producer)
