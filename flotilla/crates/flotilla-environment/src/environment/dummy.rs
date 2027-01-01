@@ -76,8 +76,8 @@ const DUMMY_CREW_PATH: &str = "/usr/local/bin/flotilla-dummy-crew";
 /// The directories a dummy image holds, a workspace not among them.
 const IMAGE_DIRECTORIES: [&str; 5] = [DUMMY_HOME, "/opt", "/run", "/tmp", "/var/lib"];
 
-/// `$0` of the agent exit-receipt batch script run by `flotilla_agent::process`.
-const EXIT_RECEIPT_BATCH: &str = "flotilla-agent-exits";
+/// `$0` of the script that reads an agent's exit receipt, run by `flotilla_agent::process`.
+const EXIT_RECEIPT: &str = "flotilla-agent-exit";
 
 /// `$0` of the checkout-removal script run by `flotilla_vcs::vcs::remove_checkout_tree`.
 const REMOVE_CHECKOUT_TREE: &str = "flotilla-remove-checkout";
@@ -1647,23 +1647,8 @@ impl DummyCommandRunner {
                 succeeded(stdout)
             }
             "sh" | "bash" => match args {
-                // The agent exit-receipt batch (flotilla_agent::process): one
-                // `index\tvalue` line per path, `-` for an absent receipt.
-                ["-c", _, EXIT_RECEIPT_BATCH, paths @ ..] => {
-                    let files = self.files();
-                    let lines = paths.iter().enumerate().map(|(index, path)| {
-                        let value = files.get(Path::new(path)).map_or("-", |content| {
-                            let content = content.trim();
-                            if !content.is_empty() && content.bytes().all(|byte| byte.is_ascii_digit()) {
-                                content
-                            } else {
-                                "E"
-                            }
-                        });
-                        format!("{index}\t{value}\n")
-                    });
-                    succeeded(lines.collect::<String>())
-                }
+                // What the receipt holds, and nothing for an absent one.
+                ["-c", _, EXIT_RECEIPT, path] => succeeded(self.files().get(Path::new(path)).cloned().unwrap_or_default()),
                 #[cfg(unix)]
                 ["-c", script, "fearnought", dir, _program] => self.fearnought(script, Path::new(dir)),
                 // What a forge credential's delivery asks once its Git helper is written.
@@ -2113,11 +2098,10 @@ mod tests {
         runner.run("rm", &["-rf", "/home/crew"], root, &ChannelLabel::Default).await.expect("remove");
         assert!(!runner.path_exists(Path::new("/home/crew/.config/brief.md")).await.expect("removed"));
         runner.write_file(Path::new("/receipts/b"), "3\n").await.expect("receipt");
-        let receipts = runner
-            .run("sh", &["-c", "script", EXIT_RECEIPT_BATCH, "/receipts/a", "/receipts/b"], root, &ChannelLabel::Default)
-            .await
-            .expect("receipt batch");
-        assert_eq!(receipts, "0\t-\n1\t3\n");
+        for (path, held) in [("/receipts/a", ""), ("/receipts/b", "3\n")] {
+            let receipt = runner.run("sh", &["-c", "script", EXIT_RECEIPT, path], root, &ChannelLabel::Default).await;
+            assert_eq!(receipt.as_deref(), Ok(held));
+        }
         let git = runner.run_output("git", &["--version"], root, &ChannelLabel::Default).await.expect("spawned");
         assert_eq!(git.exit_code, Some(127));
         assert!(!CommandRunner::exists(&runner, "claude", &["--version"]).await);
