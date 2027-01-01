@@ -99,7 +99,7 @@ impl Rebuilt {
     }
 }
 
-/// Logs why `launch` starts a new thread although its crew left one: the only record of it.
+/// Logs why `launch` starts a new thread although its crew left one.
 pub(super) fn log_fresh_thread(launch: &str, harness: &str, conversation: Option<&MemoryKey>, reason: &str) {
     let conversation = conversation.map(|key| tracing::field::display(key.conversation()));
     warn!(%launch, conversation, %harness, %reason, "the launch starts a new thread, not its crew's earlier one");

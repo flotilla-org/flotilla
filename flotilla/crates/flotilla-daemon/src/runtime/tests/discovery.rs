@@ -313,7 +313,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     for source in [request.source.clone(), agent] {
         let unowned = TerminalLaunchRequest { vessel: None, source, ..request.clone() };
         let error = terminal.ensure_session(&requested(&unowned), &starting(&unowned), &[]).await.expect_err("missing vessel");
-        assert!(error.contains("requires a session vessel identity"), "{error}");
+        assert!(error.message.contains("requires a session vessel identity"), "{error:?}");
     }
     let launch = engine(&daemon).terminals.request(&request);
     let session = engine(&daemon).terminals.record(&launch);

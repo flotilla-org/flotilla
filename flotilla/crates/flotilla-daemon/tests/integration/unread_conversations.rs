@@ -86,7 +86,9 @@ impl Store {
         let left = |reads: usize| (reads != STAYS && reads > 0).then(|| reads - 1);
         match self.reads.try_update(Ordering::SeqCst, Ordering::SeqCst, left) {
             Ok(_) => Ok(()),
-            Err(_) => self.answers().inspect_err(|_| drop(self.refused.fetch_add(1, Ordering::SeqCst))),
+            Err(_) => self.answers().inspect_err(|_| {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+            }),
         }
     }
 

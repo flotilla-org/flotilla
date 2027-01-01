@@ -700,11 +700,6 @@ fn judgement_of<K: LifecycleKind>(
     })
 }
 
-/// The judgement of `held`, a `K` read in place, as its [`View`] carries it.
-pub(crate) fn judgement_in_place<K: LiveKind>(read: &Reading, held: &Record<K::Request, impl HeldRecord>) -> Result<Judgement, ReadError> {
-    judgement_of::<K>(read, &state_in_place::<K>(held)?, || held.identity())
-}
-
 /// What a launch in `state` waits on, where it waits: an uncounted try's cause stands on a launch with
 /// no counted failure.
 pub(crate) fn waiting(state: &LifecycleState) -> Option<String> {
@@ -714,7 +709,7 @@ pub(crate) fn waiting(state: &LifecycleState) -> Option<String> {
     }
 }
 
-/// The judgement of `held`, and what it waits on ([`waiting`]).
+/// The judgement of `held`, a `K` read in place, as its [`View`] carries it, and what it waits on ([`waiting`]).
 pub(crate) fn judgement_and_wait<K: LiveKind>(
     read: &Reading,
     held: &Record<K::Request, impl HeldRecord>,
