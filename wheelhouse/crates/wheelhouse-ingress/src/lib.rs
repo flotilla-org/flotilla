@@ -45,6 +45,33 @@ pub type Wake = extern "C" fn();
 fn socket_test_dir() -> std::path::PathBuf {
     format!("/tmp/wh-{}", &uuid::Uuid::new_v4().to_string()[..8]).into()
 }
+
+/// What a test's threads publish, and a test waits on.
+#[cfg(all(test, unix))]
+#[derive(Default)]
+struct Seen<T>(std::sync::Mutex<T>, std::sync::Condvar);
+
+#[cfg(all(test, unix))]
+impl<T: Copy + std::fmt::Debug> Seen<T> {
+    const fn new(value: T) -> Self {
+        Seen(std::sync::Mutex::new(value), std::sync::Condvar::new())
+    }
+
+    fn get(&self) -> T {
+        *self.0.lock().unwrap()
+    }
+
+    fn publish(&self, change: impl FnOnce(&mut T)) {
+        change(&mut self.0.lock().unwrap());
+        self.1.notify_all();
+    }
+
+    fn until(&self, what: &str, done: impl Fn(T) -> bool) {
+        let within = std::time::Duration::from_secs(10);
+        let (value, late) = self.1.wait_timeout_while(self.0.lock().unwrap(), within, |value| !done(*value)).unwrap();
+        assert!(!late.timed_out(), "no {what}: {:?}", *value);
+    }
+}
 #[repr(C)]
 pub struct Text {
     pub data: *const u8,
@@ -489,7 +516,7 @@ mod transport {
     struct Shared {
         queue: mpsc::SyncSender<Pending>,
         wake: Wake,
-        /// Told when a patch first arrives; see `ticks` in start.
+        /// Told when a patch first arrives; see [`ticks`].
         published: Arc<Notify>,
         draining: watch::Receiver<bool>,
     }
@@ -614,6 +641,18 @@ mod transport {
     pub fn caller_pid(_: &axum::http::Extensions) -> Option<i32> {
         None
     }
+    const TICK: Duration = Duration::from_millis(250);
+
+    /// Facts expire on the UI's ticks. Every instance listens, so an endpoint
+    /// nobody has published to stays idle.
+    async fn ticks(published: &Notify, wake: Wake) {
+        published.notified().await;
+        loop {
+            sleep(TICK).await;
+            wake();
+        }
+    }
+
     impl Ingress {
         pub fn start(path: PathBuf, wake: Wake, recording: Option<(PathBuf, u64, usize)>) -> Result<Self, String> {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -655,16 +694,7 @@ mod transport {
                         let server = listener.serve(app, identify, std::future::pending());
                         #[cfg(windows)]
                         let server = axum::serve(listener, app);
-                        // Facts expire on the UI's ticks. Every instance listens,
-                        // so an endpoint nobody has published to stays idle.
-                        let ticks = async {
-                            published.notified().await;
-                            loop {
-                                tokio::time::sleep(Duration::from_millis(250)).await;
-                                wake();
-                            }
-                        };
-                        tokio::select! { _ = server => {}, _ = stop => {}, _ = ticks => {} }
+                        tokio::select! { _ = server => {}, _ = stop => {}, _ = ticks(&published, wake) => {} }
                     });
                 })
                 .map_err(|e| e.to_string())?;
@@ -694,6 +724,8 @@ mod transport {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[cfg(unix)]
+        use crate::Seen;
         #[tokio::test]
         async fn a_patch_reaches_the_host_as_sent_before_http_acknowledgement() {
             extern "C" fn wake() {}
@@ -821,6 +853,23 @@ mod transport {
         }
         // Every instance listens now, so one nobody publishes to must not
         // wake the UI; facts expire on the ticks once a producer has published.
+        #[tokio::test(start_paused = true)]
+        async fn the_ticks_begin_once_a_producer_publishes() {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static WAKES: AtomicU32 = AtomicU32::new(0);
+            extern "C" fn wake() {
+                WAKES.fetch_add(1, Ordering::SeqCst);
+            }
+            let published = Arc::new(Notify::new());
+            let notified = published.clone();
+            let ticking = tokio::spawn(async move { ticks(&notified, wake).await });
+            sleep(Duration::from_secs(3600)).await;
+            assert_eq!(WAKES.load(Ordering::SeqCst), 0, "an idle endpoint woke the UI");
+            published.notify_one();
+            sleep(TICK * 3 + TICK / 2).await;
+            assert_eq!(WAKES.load(Ordering::SeqCst), 3);
+            ticking.abort();
+        }
         #[cfg(unix)]
         #[test]
         fn the_ui_is_woken_only_once_a_producer_publishes() {
@@ -828,29 +877,23 @@ mod transport {
                 fs,
                 io::Write,
                 os::unix::{fs::DirBuilderExt, net::UnixStream},
-                sync::atomic::{AtomicU32, Ordering},
-                time::Instant,
             };
-            static WAKES: AtomicU32 = AtomicU32::new(0);
+            static WAKES: Seen<u32> = Seen::new(0);
             extern "C" fn wake() {
-                WAKES.fetch_add(1, Ordering::SeqCst);
+                WAKES.publish(|wakes| *wakes += 1);
             }
             let dir = crate::socket_test_dir();
             fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
             let path = dir.join("socket");
             let server = Ingress::start(path.clone(), wake, None).unwrap();
-            thread::sleep(Duration::from_millis(700));
-            assert_eq!(WAKES.load(Ordering::SeqCst), 0, "an idle endpoint woke the UI");
+            assert!(healthy(&path));
+            assert_eq!(WAKES.get(), 0, "an endpoint nobody publishes to woke the UI");
             let mut stream = UnixStream::connect(&path).unwrap();
             let body = br#"{"type":"metadata-patch"}"#;
             write!(stream, "POST /v1/metadata/patch HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
             stream.write_all(body).unwrap();
             // Nothing polls, so the request waits; its wake and then the ticks follow.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while WAKES.load(Ordering::SeqCst) < 3 {
-                assert!(Instant::now() < deadline, "{} wakes", WAKES.load(Ordering::SeqCst));
-                thread::sleep(Duration::from_millis(50));
-            }
+            WAKES.until("ticks", |wakes| wakes >= 3);
             drop(stream);
             drop(server);
             fs::remove_dir_all(&dir).unwrap();
@@ -916,15 +959,14 @@ mod transport {
         #[test]
         fn a_stale_socket_is_reclaimed() {
             let (dir, path) = private_socket();
-            // std leaves the socket file behind, as a killed process does. A
-            // child forked elsewhere in the suite may hold it until its exec.
-            drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while std::os::unix::net::UnixStream::connect(&path).is_ok() {
-                assert!(std::time::Instant::now() < deadline, "the socket stayed live");
-                thread::sleep(Duration::from_millis(10));
-            }
-            assert!(path.exists());
+            // Its file stays, as a killed process leaves it. It never listens:
+            // a child forked elsewhere in the suite holds it until its exec,
+            // and would keep one that did live.
+            let socket = tokio::net::UnixSocket::new_stream().unwrap();
+            socket.bind(&path).unwrap();
+            drop(socket);
+            let refused = std::os::unix::net::UnixStream::connect(&path).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
             let server = Ingress::start(path.clone(), noop, None).unwrap();
             assert!(healthy(&path));
             drop(server);
