@@ -11,8 +11,8 @@ use flotilla_dummy_fleet::{
 };
 use flotilla_protocol::{CommandAction, CommandValue, FleetHostRow, PersonInboxItem};
 use flotilla_resources::{
-    convoy::engine::role_inbox, convoy_reads::ConvoyRead, crew_role_address, ConvoyPhase, CrewWorkPhase, Project, Resource,
-    SupervisionTarget, WorkflowTemplate,
+    convoy::engine::role_inbox, convoy_reads::ConvoyRead, crew_role_address, ConvoyPhase, CrewWorkPhase, Host, Project, Resource,
+    ResourceObject, SupervisionTarget, WorkflowTemplate,
 };
 use serde_json::json;
 
@@ -210,12 +210,27 @@ async fn stopped_controllers(fleet: &TestDaemon) -> Vec<String> {
     serde_json::from_value(row["stopped_controllers"].clone()).unwrap_or_default()
 }
 
-// Behaviour: a controller that has given up, here the manifests' for want of its directory, is named
-// with its error by this host's row of the fleet, which `fleet check` exits by, and by the host list.
+/// Binds `fleet`'s charter to a directory no host can name, and starts it again: its manifest
+/// controller fails at each try. It starts once without, for the id the binding names.
+async fn with_an_unusable_charter(fleet: TestDaemon) -> TestDaemon {
+    let host = fleet.wait("this host", |_: &ResourceObject<Host>| true).await.metadata.name;
+    let config = fleet.config_dir().join("daemon.toml");
+    let stopped = fleet.stop().await;
+    let mut document = std::fs::read_to_string(&config).expect("daemon.toml").parse::<toml::Table>().expect("TOML");
+    let manifests = format!(
+        "[manifests]\ndir = \"/nonexistent/charter\"\nsource = \"charter\"\nreconciler_root = \"{host}\"\n\n\
+         [manifests.binding]\nkind = \"local_directory\"\ndirectory = \"relative/charter\"\n"
+    );
+    document.extend(manifests.parse::<toml::Table>().expect("TOML"));
+    std::fs::write(&config, toml::to_string(&document).expect("TOML")).expect("daemon.toml");
+    stopped.start().await
+}
+
+// Behaviour: a controller that has given up is named with its error by this host's row of the
+// fleet, which `fleet check` exits by, and by the host list.
 #[tokio::test(start_paused = true)]
 async fn a_controller_that_has_given_up_is_named_by_the_fleet_check_and_the_host_list() {
-    let settings = "[manifests]\ndir = \"/nonexistent/charter\"\nsource = \"charter\"\nreconciler_root = \"dummy-load\"\n";
-    let fleet = TestDaemon::builder().settings(settings).start().await;
+    let fleet = with_an_unusable_charter(TestDaemon::builder().start().await).await;
     tokio::time::sleep(Duration::from_secs(120)).await;
     let stopped = stopped_controllers(&fleet).await;
     assert!(matches!(stopped.as_slice(), [one] if one.contains("manifest controller")), "{stopped:?}: {:#?}", fleet_row(&fleet).await);
