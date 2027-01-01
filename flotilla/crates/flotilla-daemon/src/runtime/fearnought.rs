@@ -76,6 +76,7 @@ use super::{
     agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
+    environments::{asked_of, not_removed},
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     given_turns::{newest, Again, Unshown},
@@ -1189,12 +1190,18 @@ impl FeederProvider for FearnoughtServers {
     }
 
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String> {
-        delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
-        self.forget_runs(record);
-        if let Err(error) = self.clean(record).await {
-            warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+        let stopping = async {
+            delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
+            self.forget_runs(record);
+            if let Err(error) = self.clean(record).await {
+                warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+            }
+            self.stop_if_idle(record).await
+        };
+        match asked_of(&self.state, &record.environment, stopping).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &record.environment, error).await),
         }
-        self.stop_if_idle(record).await
     }
 }
 
