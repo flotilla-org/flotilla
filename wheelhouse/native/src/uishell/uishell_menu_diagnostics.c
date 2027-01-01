@@ -425,6 +425,8 @@ uishell_menu_diagnostics(void)
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   RD_FrameReplay saved_replay = rd_state->frame_replay;
   rd_state->frame_replay.fixed_dt = 1.f;
+  // The edges menus flip at are the window's, wherever it is on the screen.
+  rd_cfg_setting_write(rd_user_cfg(), str8_lit("popup_windows"), str8_lit("0"));
   uishell_menu_diag_frames(d, 3);
   CFG_Node *workspace = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
   ws->root_controlled_split_initialized = 1;
