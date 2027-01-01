@@ -242,6 +242,7 @@ TEST_RUN_ENV = {
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
         "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
     },
+    "flotilla-drydock": DRYDOCK_AGENT,
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
     "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},

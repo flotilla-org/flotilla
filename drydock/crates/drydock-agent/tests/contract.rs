@@ -854,7 +854,7 @@ async fn hello_without_platform_gets_the_prepared_platforms_build() {
     let error = Client::connect_current(
         || std::future::ready(host.take().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionRefused))),
         &Platform::new("linux", "amd64"),
-        b"linux amd64 build",
+        &b"linux amd64 build"[..],
         Duration::from_millis(500),
     )
     .await
@@ -875,7 +875,7 @@ async fn a_second_host_uses_the_agent_the_first_one_chose() {
     // An upgrade needs an installed executable to back up; without one it is refused.
     let h = harness_with(false, "", |guest, dir| Agent::new(guest, sha256(build), install(&dir.join("agent"), build))).await;
     let platform = Platform::current();
-    let deciding = Client::connect_current(|| h.dial.connect(), &platform, build, Duration::from_secs(5)).await.unwrap();
+    let deciding = Client::connect_current(|| h.dial.connect(), &platform, &build[..], Duration::from_secs(5)).await.unwrap();
     let second = Client::connect_running(h.dial.connect().await.unwrap(), &platform).await.unwrap();
     second.configure(Configuration::default()).await.unwrap();
     assert_eq!(second.hello(), deciding.hello());
