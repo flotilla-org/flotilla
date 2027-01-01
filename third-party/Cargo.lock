@@ -1298,6 +1298,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "crossterm"
 version = "0.29.0"
+source = "git+https://github.com/flotilla-org/crossterm?rev=145d75ef1883717b02e83ba6f57ca208c1e0b56d#145d75ef1883717b02e83ba6f57ca208c1e0b56d"
 dependencies = [
  "bitflags 2.13.2",
  "crossterm_winapi",
