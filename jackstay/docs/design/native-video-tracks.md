@@ -94,9 +94,9 @@ as now. No request names a process.
 ## One incarnation, one doorbell, one clock
 
 Native forms join the incarnation's doorbell. The arena rings video's bit on
-new frames, reconfiguration and closure, whatever the form. That removes the
-separate native wake that #132 describes. The offer's clock applies to native
-frames as it does to CPU frames: producers stamp host time at publish.
+new frames, reconfiguration and closure, whatever the form. The offer's clock
+applies to native frames as it does to CPU frames: producers stamp host time at
+publish.
 Reconfiguration (resize, format change, device loss) stays inside the form's
 own setup (`configuration` on D3D11, the `ConfigurationDescriptor` on XPC),
 signalled through the doorbell.
@@ -182,7 +182,7 @@ trait Rendezvous {
 ```
 
 - **The first implementation is `portholed`.** It already holds a launchd
-  `MachServices` name, the one `XpcAttachServer::start_named` serves.
+  `MachServices` name, the one `XpcArenaServer::start_named` serves.
   - A producer registers its anonymous listener under its Local Endpoint's
     scope and name.
   - Registration lasts until the producer's connection to `portholed` drops.
@@ -284,7 +284,7 @@ display server. The differences:
   Each takes the admitted connection rather than opening its own. Their
   per-form `describe` and `attach` calls lose their standalone forms once the
   ported consumers no longer use them.
-- `JS_ABI_VERSION_MINOR` moves (from 21 today).
+- `JS_ABI_VERSION_MINOR` moves (from 23 today).
 
 ## Users to move
 
