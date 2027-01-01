@@ -80,6 +80,8 @@ members = [
     "flotilla/crates/flotilla-manifest",
     "flotilla/crates/flotilla-mcp",
     "flotilla/crates/flotilla-messaging",
+    "flotilla/crates/flotilla-muster",
+    "flotilla/crates/flotilla-people",
     "flotilla/crates/flotilla-observation",
     "flotilla/crates/flotilla-orchestration-testkit",
     "flotilla/crates/flotilla-paths",
@@ -293,6 +295,8 @@ flotilla-log-testkit = {path = "flotilla/crates/flotilla-log-testkit"}
 flotilla-manifest = {path = "flotilla/crates/flotilla-manifest"}
 flotilla-mcp = {path = "flotilla/crates/flotilla-mcp"}
 flotilla-messaging = {path = "flotilla/crates/flotilla-messaging"}
+flotilla-muster = {path = "flotilla/crates/flotilla-muster"}
+flotilla-people = {path = "flotilla/crates/flotilla-people"}
 flotilla-observation = {path = "flotilla/crates/flotilla-observation"}
 flotilla-orchestration-testkit = {path = "flotilla/crates/flotilla-orchestration-testkit"}
 flotilla-paths = {path = "flotilla/crates/flotilla-paths"}
@@ -384,6 +388,8 @@ memchr = "2"
 minijinja = "2"
 miniz_oxide = "0.9"
 mio = "1"
+muster = {path = "rigging/crates/muster"}
+muster-sqlite = {path = "rigging/crates/muster-sqlite"}
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
 netlink-sys = {version = "0.9", default-features = false}

@@ -114,7 +114,18 @@ impl FrontDoorPublisher {
             }
         }
         let audience = match audience {
-            Ok(Ok(members)) => members,
+            Ok(Ok(mut members)) => {
+                // Only until the roster is back: they may give it, and nothing else.
+                if self.members.takes_back().await.unwrap_or(false) {
+                    match control.trusted().await {
+                        Ok(trusted) => members.extend(trusted.into_iter().map(|member| member.fingerprint)),
+                        Err(error) => {
+                            warn!(%error, "this host's Tender did not list whom it trusts, so nobody new can give the fleet's people back")
+                        }
+                    }
+                }
+                members
+            }
             Ok(Err(none)) => {
                 let held =
                     |entry: &PublicationEntry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn;

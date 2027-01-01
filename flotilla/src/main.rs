@@ -17,7 +17,7 @@ use cli::{
     query_installer_health, run_allocations_command, run_artifact_command, run_attach, run_complete, run_completions, run_control_command,
     run_daemon, run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_fleet_health, run_fleet_list,
     run_fleet_use, run_fleets, run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command,
-    run_memory_command, run_reconcile_command, run_resource_command, run_status, run_store_command, run_table_command, run_tui,
+    run_memory_command, run_people, run_reconcile_command, run_resource_command, run_status, run_store_command, run_table_command, run_tui,
     run_verb_command, run_wait, run_watch, run_web_command, while_input_is_open,
 };
 
@@ -166,6 +166,7 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         Some(SubCommand::Web { command }) => run_web_command(&cli, command).await,
         Some(SubCommand::Table(args)) => run_table_command(&cli, args).await,
         Some(SubCommand::Mcp(args)) => run_mcp_command(&cli, args),
+        Some(SubCommand::People(args)) => run_people(&cli, args),
         Some(SubCommand::Tui(_)) => run_tui(),
         Some(SubCommand::Resource { command }) => run_resource_command(&cli, command, format),
         Some(SubCommand::Manifest { command }) => run_manifest_command(&cli, command, format).await,
@@ -197,9 +198,9 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
 /// Completion offers nothing where another command would refuse.
 async fn find_fleet(cli: &mut Cli, command: &SubCommand) -> Result<()> {
     if !command.acts_on_a_fleet() {
-        // The dashboard's process reads the same arguments and finds it.
-        let dashboard = matches!(command, SubCommand::View(_) | SubCommand::Tui(_));
-        return match cli.fleet.as_ref().filter(|_| !dashboard) {
+        // The dashboard's process reads the same arguments and finds it, and flotilla-people is told it.
+        let finds_it = matches!(command, SubCommand::View(_) | SubCommand::Tui(_) | SubCommand::People(_));
+        return match cli.fleet.as_ref().filter(|_| !finds_it) {
             Some(fleet) => Err(color_eyre::eyre::eyre!("this command acts on this machine, not on a fleet; drop --fleet {fleet}")),
             None => Ok(()),
         };

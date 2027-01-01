@@ -250,7 +250,8 @@ impl MessagePrimitives {
         Ok(held.into_iter().filter(|held| held.sender == sender && &held.subject == subject).collect())
     }
 
-    /// `person`'s role in `project`, on the project's declaration read by its name.
+    /// The role in `project` of the person records say as `person`, on the project's declaration read
+    /// by its name.
     pub(crate) async fn person_inbox(
         &self,
         namespace: &str,
@@ -262,16 +263,19 @@ impl MessagePrimitives {
             Some(project) => self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?,
             None => None,
         };
+        let person = person.map(|person| self.person_names().recorded(person));
         // The roles the project's own charter declares the person holds.
         let held = declared
             .into_iter()
             .flat_map(|declared| declared.spec.role_definitions)
             .filter(|(_, definition)| {
-                person.is_some() && definition.holder().as_deref().and_then(flotilla_resources::person_name) == person
+                let holder = definition.holder();
+                let holder = holder.as_deref().and_then(flotilla_resources::person_name).map(|holder| self.person_named(holder));
+                person.is_some() && holder == person
             })
             .map(|(role, _)| role)
             .collect();
-        roles.person_role(person, project, held)
+        roles.person_role(person.as_deref(), project, held)
     }
 
     /// The engine's attention for a fact, as a person reads it, and their inbox, read from the
@@ -294,7 +298,7 @@ impl MessagePrimitives {
         };
         let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
         let person = match fact {
-            Fact::Stalled { person: Some(person), .. } => flotilla_resources::person_name(person).map(str::to_owned),
+            Fact::Stalled { person: Some(person), .. } => flotilla_resources::person_name(person).map(|person| self.person_named(person)),
             _ => convoy.convoy.launch.dispatcher(),
         };
         let inbox = self.person_inbox(namespace, roles, person.as_deref(), Some(&convoy.convoy.launch.project)).await?;

@@ -91,9 +91,9 @@ fn first_lines(body: &str) -> String {
 /// Whether `holder`, an inbox's holder, is the configured person's. The fleet's operator role,
 /// which no charter declares anyone holds, is held by the one person consumer at the roll, so it
 /// is every configured person's.
-fn holds(person: &str, holder: Option<&str>) -> bool {
+fn holds(person: &str, holder: Option<&str>, named: &dyn Fn(&str) -> String) -> bool {
     match holder {
-        Some(holder) => holder == person || holder == flotilla_resources::OPERATOR_ROLE,
+        Some(holder) => named(holder) == named(person) || holder == flotilla_resources::OPERATOR_ROLE,
         None => false,
     }
 }
@@ -189,8 +189,8 @@ impl Topic {
 
     /// Pushes each of this person's waiting Messages not pushed before, and forgets those that
     /// wait no more. A push that fails is left unrecorded, so the next change pushes it.
-    async fn push(&mut self, http: &dyn HttpClient, waiting: &[Waiting], prefix: Option<&str>) {
-        let mine: Vec<&Waiting> = waiting.iter().filter(|waiting| holds(&self.person, waiting.holder.as_deref())).collect();
+    async fn push(&mut self, http: &dyn HttpClient, waiting: &[Waiting], prefix: Option<&str>, named: &(dyn Fn(&str) -> String + Sync)) {
+        let mine: Vec<&Waiting> = waiting.iter().filter(|waiting| holds(&self.person, waiting.holder.as_deref(), named)).collect();
         let still: BTreeSet<&str> = mine.iter().map(|waiting| waiting.address.as_str()).collect();
         let before = self.sent.len();
         self.sent.retain(|address| still.contains(address.as_str()));
@@ -326,8 +326,10 @@ impl Notifier {
         };
         let fleet = fleet(&self.daemon.resource_reads()).await;
         let prefix = link_prefix(self.link_prefix.as_deref(), fleet.as_deref());
+        let primitives = Arc::clone(&self.primitives);
+        let named = move |name: &str| primitives.person_named(name);
         for topic in &mut self.topics {
-            topic.push(&*self.http, &waiting, prefix.as_deref()).await;
+            topic.push(&*self.http, &waiting, prefix.as_deref(), &named).await;
         }
     }
 }
@@ -378,10 +380,10 @@ mod tests {
 
     #[test]
     fn a_person_holds_their_own_roles_and_the_fleet_operator() {
-        assert!(holds("robert", Some("robert")));
-        assert!(holds("robert", Some("operator")));
-        assert!(!holds("robert", Some("alice")));
-        assert!(!holds("robert", None));
+        assert!(holds("robert", Some("robert"), &str::to_owned));
+        assert!(holds("robert", Some("operator"), &str::to_owned));
+        assert!(!holds("robert", Some("alice"), &str::to_owned));
+        assert!(!holds("robert", None, &str::to_owned));
     }
 
     /// ntfy as its JSON publishing API answers: each publish recorded, or refused while `down`.
@@ -434,9 +436,9 @@ mod tests {
         let ntfy = Ntfy::default();
         let first = waiting("fleet:lab/role:operator/message:a", "operator");
         let others = waiting("project:p/role:owner/message:b", "alice");
-        topic(dir.path()).push(&ntfy, &[first.clone(), others.clone()], PREFIX).await;
+        topic(dir.path()).push(&ntfy, &[first.clone(), others.clone()], PREFIX, &str::to_owned).await;
         let mut restarted = topic(dir.path());
-        restarted.push(&ntfy, &[first.clone(), others.clone()], PREFIX).await;
+        restarted.push(&ntfy, &[first.clone(), others.clone()], PREFIX, &str::to_owned).await;
         let published = ntfy.published.lock().expect("published").clone();
         assert_eq!(
             published,
@@ -452,7 +454,7 @@ mod tests {
         );
         // Answered, it waits no more; a replacing Message pushes once more.
         let replacing = waiting("fleet:lab/role:operator/message:c", "operator");
-        restarted.push(&ntfy, std::slice::from_ref(&replacing), PREFIX).await;
+        restarted.push(&ntfy, std::slice::from_ref(&replacing), PREFIX, &str::to_owned).await;
         assert_eq!(restarted.sent, BTreeSet::from([replacing.address.clone()]));
         assert_eq!(ntfy.published.lock().expect("published").len(), 2);
     }
@@ -465,10 +467,10 @@ mod tests {
         let mut topic = topic(dir.path());
         let first = waiting("fleet:lab/role:operator/message:a", "robert");
         ntfy.down.store(true, std::sync::atomic::Ordering::SeqCst);
-        topic.push(&ntfy, std::slice::from_ref(&first), PREFIX).await;
+        topic.push(&ntfy, std::slice::from_ref(&first), PREFIX, &str::to_owned).await;
         assert!(topic.sent.is_empty(), "a refused push is not recorded");
         ntfy.down.store(false, std::sync::atomic::Ordering::SeqCst);
-        topic.push(&ntfy, std::slice::from_ref(&first), PREFIX).await;
+        topic.push(&ntfy, std::slice::from_ref(&first), PREFIX, &str::to_owned).await;
         assert_eq!(ntfy.published.lock().expect("published").len(), 1);
     }
 
@@ -477,7 +479,7 @@ mod tests {
     async fn an_unnamed_fleets_push_has_no_link() {
         let dir = tempfile::tempdir().expect("tempdir");
         let ntfy = Ntfy::default();
-        topic(dir.path()).push(&ntfy, &[waiting("message:a", "robert")], None).await;
+        topic(dir.path()).push(&ntfy, &[waiting("message:a", "robert")], None, &str::to_owned).await;
         let published = ntfy.published.lock().expect("published");
         assert_eq!((published.len(), &published[0].1.click), (1, &None));
         assert!(serde_json::to_value(&published[0].1).expect("JSON").get("click").is_none());

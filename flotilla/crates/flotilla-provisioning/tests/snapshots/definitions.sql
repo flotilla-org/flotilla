@@ -454,6 +454,7 @@ CREATE TABLE "fleet_designation" (
   "image_cache_repository" TEXT,
   "image_cache_pull_credential" TEXT,
   "image_cache_push_credential" TEXT,
+  "roster" TEXT,
   CHECK (CASE WHEN "image_cache_repository" IS NOT NULL
       THEN "image_cache_pull_credential" IS NOT NULL
       AND "image_cache_push_credential" IS NOT NULL
@@ -480,6 +481,13 @@ CREATE TABLE "fleet_designation_people_instances" (
   PRIMARY KEY ("fleet_designation", "people_key", "value"),
   FOREIGN KEY ("fleet_designation", "people_key") REFERENCES "fleet_designation_people" ("fleet_designation", "key") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE "fleet_designation_names_before" (
+  "fleet_designation" INTEGER NOT NULL,
+  "key" TEXT NOT NULL,
+  "value" TEXT NOT NULL,
+  PRIMARY KEY ("fleet_designation", "key"),
+  FOREIGN KEY ("fleet_designation") REFERENCES "fleet_designation" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE VIEW "fleet_designation_view" AS SELECT
   "fleet_designation"."id",
   "fleet_designation"."version",
@@ -487,7 +495,8 @@ CREATE VIEW "fleet_designation_view" AS SELECT
   "fleet_designation"."project",
   "fleet_designation"."image_cache_repository",
   "fleet_designation"."image_cache_pull_credential",
-  "fleet_designation"."image_cache_push_credential"
+  "fleet_designation"."image_cache_push_credential",
+  "fleet_designation"."roster"
 FROM "fleet_designation";
 CREATE VIEW "fleet_designation_homes_view" AS SELECT
   "fleet_designation_homes"."fleet_designation",
@@ -502,6 +511,11 @@ CREATE VIEW "fleet_designation_people_instances_view" AS SELECT
   "fleet_designation_people_instances"."people_key",
   "fleet_designation_people_instances"."value"
 FROM "fleet_designation_people_instances";
+CREATE VIEW "fleet_designation_names_before_view" AS SELECT
+  "fleet_designation_names_before"."fleet_designation",
+  "fleet_designation_names_before"."key",
+  "fleet_designation_names_before"."value"
+FROM "fleet_designation_names_before";
 CREATE TABLE "forge" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

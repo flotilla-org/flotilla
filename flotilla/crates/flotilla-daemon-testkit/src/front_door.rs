@@ -12,7 +12,7 @@ use flotilla_daemon::{
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
         account_caller, build_remote_command_router, connection_preface, home_account_caller, main_socket_caller, person_caller,
-        refuse_main_socket, speaks_http, MainHttp, MainSocketCaller, RemoteCommandRouter,
+        refuse_client_session, refuse_main_socket, speaks_http, MainHttp, MainSocketCaller, RemoteCommandRouter, GIVES_BACK_ONLY,
     },
 };
 use flotilla_transport::message::MessageSession;
@@ -33,6 +33,7 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
         MainSocketCaller::Person(person) => person_caller(person),
         MainSocketCaller::Host(host) => home_account_caller(&daemon, host).await,
         MainSocketCaller::Local => account_caller(&daemon).await,
+        MainSocketCaller::GivingBack(_) => return refuse_client_session(session, GIVES_BACK_ONLY.to_owned()).await,
     };
     flotilla_daemon::server::handle_client_session_with_caller(
         session,
