@@ -30,6 +30,9 @@ pub(super) struct Hub {
     told: Told,
     /// Ticks as what the instance declares may have changed.
     declared: tokio::sync::watch::Sender<()>,
+    /// How many streams drydockd has answered with. Each may be another drydockd's, which knows
+    /// other questions than the last.
+    connections: tokio::sync::watch::Sender<u64>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Hub {
@@ -40,7 +43,13 @@ impl Drop for Hub {
 #[derive(Clone)]
 pub(super) struct Watch {
     pub state: State,
-    _hub: Arc<Hub>,
+    hub: Arc<Hub>,
+}
+impl Watch {
+    /// Which connection to drydockd this is: what one refused to answer, the next may.
+    pub fn connection(&self) -> u64 {
+        *self.hub.connections.borrow()
+    }
 }
 impl Hub {
     /// Each watched environment whose state the stream reports anew.
@@ -52,12 +61,16 @@ impl Hub {
     pub fn declarations(&self) -> tokio::sync::watch::Receiver<()> {
         self.declared.subscribe()
     }
+    /// Changes as each connection to drydockd is made.
+    pub fn connections(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.connections.subscribe()
+    }
     pub fn watch(self: &Arc<Self>, backing: String, environment: EnvironmentId) -> Watch {
         let mut states = self.states.write().expect("observation states");
         states.retain(|_, watched| watched.state.strong_count() > 0);
         let state = states.get(&backing).and_then(|watched| watched.state.upgrade()).unwrap_or_else(|| Arc::new(RwLock::new(None)));
         states.insert(backing, Watched { environment, state: Arc::downgrade(&state) });
-        Watch { state, _hub: self.clone() }
+        Watch { state, hub: self.clone() }
     }
     pub fn start(api: Arc<dyn ProviderApi>, provider: String) -> Arc<Self> {
         let states = States::default();
@@ -66,10 +79,13 @@ impl Hub {
         let telling = told.clone();
         let declared = tokio::sync::watch::Sender::new(());
         let declaring = declared.clone();
+        let connections = tokio::sync::watch::Sender::new(0);
+        let connected = connections.clone();
         let task = tokio::spawn(async move {
             let mut cursor = None;
             loop {
                 if let Ok(mut records) = api.observe(cursor.as_deref()).await {
+                    connected.send_modify(|connections| *connections += 1);
                     declaring.send_replace(());
                     let tells = api.hello().await.is_ok_and(|hello| hello.tells_declarations);
                     // One for the whole stream: no record it yields puts the next asking off.
@@ -120,7 +136,7 @@ impl Hub {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         });
-        Arc::new(Self { states, told, declared, task })
+        Arc::new(Self { states, told, declared, connections, task })
     }
 }
 fn snapshot_state(
