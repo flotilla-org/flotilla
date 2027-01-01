@@ -373,7 +373,9 @@ async fn a_private_charter_is_fetched_with_a_minted_token() {
 
     assert_eq!(fleet.holds(&daemon, TOKEN), Vec::<String>::new());
     assert!(!logs.text().contains(TOKEN), "a token was logged");
+    // The branch is fetched all along, so a fetch may be under way.
     let files = fleet.token_files();
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!files.is_empty() && files.iter().all(|file| !file.exists()), "token files outlived their fetches: {files:?}");
 }
 
