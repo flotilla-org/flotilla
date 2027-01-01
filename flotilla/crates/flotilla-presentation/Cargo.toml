@@ -4,11 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "Verb presentation and view files: their types, their schema, and reading them back once baked"
 
-# Light: a crate declaring verbs takes it through flotilla-verbs, so it reaches no other flotilla
-# crate but the CBOR profile, and parses no YAML; flotilla-presentation-bake does that at build time.
+# Light: a crate declaring verbs takes it through flotilla-verbs, so beyond the
+# entries' types (rigging-verbs-serve) it reaches only the CBOR profile, and parses no YAML; flotilla-presentation-bake does that at build time.
 license = "Apache-2.0 OR MIT"
 [dependencies]
 flotilla-cbor = {workspace = true}
+rigging-verbs-serve = {workspace = true}
 schemars = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}

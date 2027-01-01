@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use flotilla_address::{Address, Kind, Reference};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
-    verbs::{unanswered, Invocation, Invoked, Outcome, Status},
+    verbs::{read_outcome, unanswered, Invocation, Invoked, Status},
     CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, SessionCall, SessionOpen, SessionOpened,
     StallProposedDisposition, StallReason, CREW_CLAIMS_HEADER, SESSION_HEADER, SESSION_STREAM_PATH,
 };
@@ -355,33 +355,6 @@ pub fn response(invoked: Invoked) -> Result<Response, String> {
     serde_json::from_value(result).map_err(|error| format!("the daemon's answer is not a response: {error}"))
 }
 
-/// Why an outcome is not done.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NotDone {
-    /// What became of it: `not applicable`, `refused` or `failed`.
-    pub status: &'static str,
-    pub why: String,
-}
-
-impl std::fmt::Display for NotDone {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}: {}", self.status, self.why)
-    }
-}
-
-/// `outcome`'s result when it is done, else why it is not: what every client reads an outcome by.
-pub fn read_outcome(outcome: &Outcome) -> Result<Option<&Value>, NotDone> {
-    let why = |given: &Option<String>, status: &'static str| NotDone { status, why: given.as_deref().unwrap_or(status).to_owned() };
-    match outcome.status {
-        Status::Done => Ok(outcome.result.as_ref()),
-        Status::NotApplicable => {
-            Err(NotDone { status: "not applicable", why: format!("`{}` does not hold", outcome.condition.as_deref().unwrap_or_default()) })
-        }
-        Status::Refused => Err(why(&outcome.reason, "refused")),
-        Status::Failed => Err(why(&outcome.error, "failed")),
-    }
-}
-
 /// The result of the one outcome, when it is done; else why not, in the daemon's own words.
 fn done(invoked: Invoked) -> Result<Option<Value>, String> {
     let outcome = invoked.outcomes.first().ok_or("the daemon answered with no outcome")?;
@@ -665,6 +638,8 @@ fn next_chunk(body: &[u8]) -> Option<(&[u8], &[u8])> {
 
 #[cfg(test)]
 mod tests {
+    use flotilla_protocol::verbs::Outcome;
+
     use super::*;
 
     fn seat() -> Seat {

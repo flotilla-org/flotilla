@@ -1,0 +1,20 @@
+[package]
+name = "rigging-verbs-derive"
+version = "0.1.0"
+publish = false
+description = "#[derive(Verb)]: a verb's declaration for rigging-verbs-serve"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = {workspace = true}
+quote = {workspace = true}
+rigging-verbs-codegen = {workspace = true}
+syn = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"
