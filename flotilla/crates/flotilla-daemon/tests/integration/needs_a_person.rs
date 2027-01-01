@@ -264,18 +264,25 @@ async fn a_message_answers_no_prompt_in(mut fleet: TestDaemon, how: Messaged, re
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
     let turns = fleet.counts().turns_received;
-    let before = stays_told(&fleet, &what).await;
+    let before = stays_told(&fleet, &format!("{what}: before the message")).await;
     crew.messaged(&fleet, how).await;
     let by_answer = matches!(how, Messaged::Answered);
     if by_answer {
         // The answer took the entry; the prompt it did not answer is told again.
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
-    let after = stays_told(&fleet, &what).await;
+    let after = stays_told(&fleet, &format!("{what}: after the message")).await;
     assert_eq!(before == after, !by_answer, "{what}: {before} {after}");
     fleet = fleet.restart().await;
-    assert_eq!(stays_told(&fleet, &what).await, after, "{what}: the same entry after a restart");
+    assert_eq!(stays_told(&fleet, &format!("{what}: after a restart")).await, after, "{what}: the same entry after a restart");
     assert_eq!(fleet.counts().turns_received, turns, "{what}: nothing is typed at the prompt");
+
+    // Nor was any entry, one replaced at once included, ever without what is asked.
+    let bodies: Vec<_> =
+        fleet.rows("message", "").await.iter().filter_map(|row| Some(row.get("body")?["tx"].as_str()?.to_owned())).collect();
+    let told: Vec<_> = bodies.iter().filter(|body| body.starts_with("NeedsInput")).collect();
+    assert!(!told.is_empty(), "{what}: {bodies:#?}");
+    assert!(told.iter().all(|body| body.contains("asks permission for Bash: touch asked.txt")), "{what}: {told:#?}");
 
     crew.fire(&fleet, lines[answered + 1..].iter().copied()).await;
     nobody_is_needed(&fleet, &what).await;

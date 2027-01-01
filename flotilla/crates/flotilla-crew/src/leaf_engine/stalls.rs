@@ -1700,7 +1700,8 @@ impl ReconcilerWake {
                             }
                             // A daemon that restarted since knows only that it asks: what it asked
                             // is in the stall noted then.
-                            let asked = session.and_then(CrewSession::permission_asked);
+                            let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
+                            let asked = session.and_then(|session| session.permission_asked_now(reads));
                             let noted = convoy.notes.stalls.about(Some((vessel, role)));
                             let noted = noted.and_then(|stall| stall_evidence::asked(&stall.evidence)?);
                             Err((stall_evidence::needs_input(asked.as_deref().or(noted)), evidence_source))
@@ -1943,9 +1944,11 @@ impl ReconcilerWake {
             Some(StallCause { leaves, maker, evidence, source, .. }) => (leaves, Some(maker), evidence, source),
             None => (Vec::new(), None, empty_row_evidence(convoy), StallEvidenceSource::LeafEngine),
         };
-        let prior = held.filter(|prior| prior.leaves == leaves && prior.maker == maker);
-        // Another prompt is another stall: a person who set the last one aside has not seen it (#6051).
-        let begun = prior.filter(|prior| stall_evidence::asked(&evidence).is_none() || !prior.at_prompt() || same_prompt(prior, &evidence));
+        // Another prompt is another stall, told anew: whoever was told of the last one, or set it
+        // aside, has not seen it (#6051).
+        let another =
+            |prior: &StalledCondition| prior.at_prompt() && stall_evidence::asked(&evidence).is_some() && !same_prompt(prior, &evidence);
+        let prior = held.filter(|prior| prior.leaves == leaves && prior.maker == maker && !another(prior));
         let nudge_history = obligations
             .iter()
             .find(|obligation| Some(&obligation.maker) == maker.as_ref() && obligation.leaves == leaves)
@@ -1956,7 +1959,7 @@ impl ReconcilerWake {
             evidence,
             source,
             cause: None,
-            began_at: begun.map_or(now, |stalled| stalled.began_at),
+            began_at: prior.map_or(now, |stalled| stalled.began_at),
             rung: StallRung::Operator,
             supervisor: None,
             supervision_message: None,
