@@ -73,10 +73,9 @@ impl Daemon {
         let mut serve = command(binary);
         serve.arg("--runtime-root").arg(self.root.path()).args(["--server", "default", "serve", "--replace"]);
         serve.envs(environment.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let process = serve.spawn().unwrap();
-        let socket = self.layout().daemon_dir().join(format!("s.{}", process.id()));
-        self.processes.push(process);
-        wait_for("the process", || UnixStream::connect(&socket).ok());
+        self.processes.push(serve.spawn().unwrap());
+        let process = self.processes.last().unwrap().id().to_string();
+        wait_for("the process", || (std::fs::read_to_string(self.layout().daemon_pid_path()).ok()? == process).then_some(()));
     }
 
     fn layout(&self) -> RuntimeLayout {
