@@ -98,7 +98,8 @@ async fn a_crew_waits_for_its_own_runs_and_is_idle_once_none_is_left() {
 async fn a_crew_whose_harness_lists_nothing_is_idle_as_before() {
     let fleet = fleet().await;
     let crew = Crew::start(&fleet, "unlisted").await;
-    let unlisted = turns(recorded::SHELLS_END)[0].iter().map(|line| line.replace("\"background_tasks\"", "\"unlisted\"")).collect::<Vec<_>>();
+    let unlisted =
+        turns(recorded::SHELLS_END)[0].iter().map(|line| line.replace("\"background_tasks\"", "\"unlisted\"")).collect::<Vec<_>>();
     take(&fleet, &crew, &unlisted.iter().map(String::as_str).collect::<Vec<_>>()).await;
     assert_eq!(waits_for(&fleet, &crew).await, None);
     tokio::time::sleep(2 * MINUTE).await;
@@ -117,7 +118,10 @@ async fn a_crew_is_asked_to_look_at_runs_that_tell_nothing() {
     let waits = crew.member(&fleet).await.waiting_for.expect("what it waits for");
     tokio::time::sleep(15 * MINUTE).await;
     let asked = nudges(&fleet).await;
-    assert!(matches!(asked.as_slice(), [one] if one.contains(&format!("ended waiting for {waits}, and nothing"))), "{asked:#?}");
+    assert!(
+        matches!(asked.as_slice(), [one] if one.contains(&format!("Your last turn ended waiting for {}, and nothing", waits.replacen("its", "your", 1)))),
+        "{asked:#?}"
+    );
     assert!(person_inbox(&fleet).await.is_empty(), "no person is asked first");
 
     // It answers, and its turn ends with the watcher listed again.

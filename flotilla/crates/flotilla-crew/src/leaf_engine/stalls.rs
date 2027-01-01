@@ -2109,7 +2109,7 @@ impl ReconcilerWake {
                         let nudges = condition.nudge_history.len();
                         let runs =
                             session.and_then(CrewSession::own_runs).filter(|_| stall_evidence::waits_for_own_runs(&condition.evidence));
-                        let runs = runs.map(BackgroundRuns::describe);
+                        let runs = runs.map(BackgroundRuns::counted);
                         let delivered =
                             off_frame(|| self.deliver_stall_nudge(tick, convoy, vessel, role, leaf, nudges, &episode, runs)).await?;
                         match delivered {

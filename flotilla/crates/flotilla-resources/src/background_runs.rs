@@ -35,9 +35,14 @@ impl BackgroundRuns {
         }
     }
 
-    /// What the agent waits for, for a person: how many runs of its own, and since when.
+    /// How many runs of what kind, and since when the agent waits for them.
+    pub fn counted(&self) -> String {
+        format!("{} since {}", self.what, self.since.format("%Y-%m-%d %H:%M UTC"))
+    }
+
+    /// What the agent waits for, for a person.
     pub fn describe(&self) -> String {
-        format!("its own {} since {}", self.what, self.since.format("%Y-%m-%d %H:%M UTC"))
+        format!("its own {}", self.counted())
     }
 }
 
