@@ -360,6 +360,7 @@ impl DummyEnvironmentProvider {
             journal: self.journal.clone(),
             destroyed_count: Arc::clone(&self.destroyed_counter),
             observed_count: Arc::clone(&self.observed_counter),
+            changes: self.changes.clone(),
         }
     }
 
@@ -1002,6 +1003,8 @@ struct DummyEnvironment {
     runner: Arc<DummyCommandRunner>,
     commands: Arc<DaemonCommands>,
     agent: Arc<DummyAgentState>,
+    /// Its vendor's: see [`EnvironmentProvider::changes`].
+    changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
 }
 
 /// The way the daemon's commands reach a backing, which [fails](DummyEnvironmentProvider::fail_commands)
@@ -1533,6 +1536,10 @@ impl ProvisionedEnvironment for DummyEnvironment {
         };
         super::ProviderObservation { runtime: self.held().then(|| self.used(vendor)), ..super::ProviderObservation::new(state) }
     }
+    async fn ended(&self) {
+        let has_ended = || std::future::ready(self.vendor.load(Ordering::Acquire) != RUNNING || self.destroyed.load(Ordering::Acquire));
+        super::until_ended(self.changes.subscribe(), &self.id, has_ended).await
+    }
 
     async fn detect_readiness(&self) -> super::ProviderReadiness {
         super::ProviderReadiness::Ready
@@ -1944,7 +1951,7 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
         binary: &str,
         _args: &[&str],
         _scratch: &Path,
-    ) -> Result<CommandOutput, String> {
+    ) -> Result<CommandOutput, super::VesselError> {
         Ok(match binary {
             // The version the dummy connector declares its session log at.
             DUMMY_CREW_BINARY => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),

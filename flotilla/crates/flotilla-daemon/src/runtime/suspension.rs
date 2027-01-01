@@ -54,7 +54,7 @@ pub(super) async fn handle(state: &Arc<ControllerRuntimeState>, name: &str) -> R
 }
 
 /// The handle of environment `name` this home provisioned, while it holds it.
-async fn cached(state: &ControllerRuntimeState, name: &str) -> Option<Arc<dyn ProvisionedEnvironment>> {
+pub(super) async fn cached(state: &ControllerRuntimeState, name: &str) -> Option<Arc<dyn ProvisionedEnvironment>> {
     let id = EnvironmentId::new(name);
     state.provisioned_environments.lock().await.values().find(|active| active.handle.id() == &id).map(|active| active.handle.clone())
 }

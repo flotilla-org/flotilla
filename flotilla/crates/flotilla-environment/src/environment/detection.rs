@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use super::VesselError;
 use flotilla_provider_runtime::{carry_task, execution_context::ObservationContext, ChannelLabel, CommandOutput, CommandRunner};
 
 pub(super) const OBSERVATION_SCRIPT: &str = r#"
@@ -96,10 +97,20 @@ pub(super) async fn host_detection(
     binary: &str,
     args: &[&str],
     _scratch: &Path,
-) -> Result<CommandOutput, String> {
+) -> Result<CommandOutput, VesselError> {
     let root = format!("/tmp/flotilla-observation-{}", uuid::Uuid::new_v4());
     let command = observation_args(&root, context, binary, args);
-    run_with_cleanup(runner, "env", command, PathBuf::from("/"), "rm", vec!["-rf".into(), "--".into(), root], true).await
+    let cleanup = vec!["-rf".into(), "--".into(), root];
+    let output = run_with_cleanup(runner, "env", command, PathBuf::from("/"), "rm", cleanup, true).await?;
+    // How `ssh` ends when it does not reach the host.
+    if output.exit_code == Some(255) {
+        return Err(VesselError::Unanswered(format!("the host was not reached: {}", last_line(&output.stderr))));
+    }
+    Ok(output)
+}
+
+pub(super) fn last_line(text: &str) -> &str {
+    text.trim().lines().last().unwrap_or_default()
 }
 
 // The spawned owner is deliberately not aborted with a dropped JoinHandle:
@@ -113,7 +124,7 @@ pub(super) async fn run_with_cleanup(
     cleanup_command: &str,
     cleanup_args: Vec<String>,
     cleanup_always: bool,
-) -> Result<CommandOutput, String> {
+) -> Result<CommandOutput, VesselError> {
     let command = command.to_string();
     let cleanup_command = cleanup_command.to_string();
     tokio::spawn(carry_task(async move {
@@ -128,13 +139,19 @@ pub(super) async fn run_with_cleanup(
                 // Never include command output: a misbehaving harness can put
                 // inherited secrets or profile contents in diagnostics.
                 tracing::warn!("observation state cleanup failed or exceeded its deadline");
-                return Err("observation state cleanup failed or exceeded its deadline".into());
+                return Err(VesselError::Unanswered("observation state cleanup failed or exceeded its deadline".into()));
             }
         }
-        result.map_err(|_| "observation exceeded its deadline".to_string())?
+        let late = || VesselError::Unanswered("observation exceeded its deadline".into());
+        let output = result.map_err(|_| late())?.map_err(VesselError::Unanswered)?;
+        match output.exit_code {
+            // Stopped at the script's own deadline, or killed.
+            None | Some(137 | 143) => Err(late()),
+            Some(_) => Ok(output),
+        }
     }))
     .await
-    .map_err(|_| "observation owner failed".to_string())?
+    .map_err(|_| VesselError::Unanswered("observation owner failed".into()))?
 }
 
 #[cfg(all(test, unix))]

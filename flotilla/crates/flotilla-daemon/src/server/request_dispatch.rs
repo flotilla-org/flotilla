@@ -493,7 +493,7 @@ impl<'a> RequestDispatcher<'a> {
         } else {
             // Non-query commands: existing dispatch path
             let caller = self.asking_caller();
-            let start = matches!(command.action, CommandAction::ConvoyStart { .. });
+            let start = matches!(command.action, CommandAction::ConvoyStart { .. } | CommandAction::ConvoyCreate { .. });
             let execute = self.remote_command_router.dispatch_execute_for_caller_typed(command, Some(caller.clone()));
             match self.daemon.execute_keyed(request_key.as_deref(), Some(&caller), execute).await {
                 Ok(command_id) => {

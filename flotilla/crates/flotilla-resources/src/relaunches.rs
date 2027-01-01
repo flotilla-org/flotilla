@@ -20,7 +20,14 @@
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
-use crate::{lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
+use crate::{
+    checkout_records::{latest_launches, CheckoutHolder, CheckoutRecord},
+    convoy_reads,
+    crew_sessions::launches_in,
+    lifecycle_reads::LifecycleReads,
+    vessel_records::VesselRecord,
+    CheckoutSpec,
+};
 
 /// The name a work's crew launch `number` is told by: `<work>#<number>`.
 pub fn launch_name(work: &str, number: u32) -> String {
@@ -202,6 +209,63 @@ pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, S
     }
     let made = reads.checkouts()?.in_environment(environment, None)?;
     Ok(made.found.is_empty() && made.unreadable.is_empty())
+}
+
+/// What a crew's vessel held when it was lost under it, where that crew never went on in another: work
+/// in it may exist nowhere else, and nobody looked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftUnseen {
+    pub checkouts: Vec<LostCheckout>,
+    /// When the vessel was lost, and why where its home recorded it.
+    pub loss: VesselLoss,
+}
+
+/// A convoy's checkout that was in a lost vessel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostCheckout {
+    pub convoy: String,
+    /// Whether its convoy has ended: its crew goes on no more.
+    pub over: bool,
+    pub record: CheckoutRecord,
+}
+
+/// How environment `environment` is said to have ended where it stopped and its provider holds it still,
+/// before why it did.
+pub fn stopped(environment: &str) -> String {
+    format!("environment {environment} stopped")
+}
+
+/// What was left unseen in this home's environment `environment`; none where it was not lost, where no
+/// crew worked in a checkout of its own there, and where a later launch of its work ran.
+pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Option<LeftUnseen>, String> {
+    let Some(lost) = reads.environments()?.get(environment, None)? else { return Ok(None) };
+    let LifecycleReading::Lost { reason } = lost.reading else { return Ok(None) };
+    let Some(vessel) = lost.vessel else { return Ok(None) };
+    let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(None) };
+    for later in work_launches(reads, &launch)?.iter().filter(|other| requested(other) > requested(&launch)) {
+        if later.reading.is_ready() || reads.environments()?.held(&later.name)?.iter().any(|environment| environment.launch.is_some()) {
+            return Ok(None);
+        }
+    }
+    if launches_in(reads, environment)?.is_empty() {
+        return Ok(None);
+    }
+    let made = reads.checkouts()?.in_environment(environment, None)?;
+    if let Some(unread) = made.unreadable.first() {
+        return Err(format!("a checkout in it does not read: {unread}"));
+    }
+    let mut checkouts = Vec::new();
+    for record in latest_launches(made.found).into_values() {
+        // One adopted where it was found is not the crew's own.
+        if matches!(record.spec, CheckoutSpec::Observed(_)) {
+            continue;
+        }
+        let Some(CheckoutHolder::Convoy(convoy)) = record.holder.clone() else { continue };
+        let over = convoy_reads::is_over(reads, &convoy)?.unwrap_or(true);
+        checkouts.push(LostCheckout { convoy, over, record });
+    }
+    let loss = VesselLoss { at: launch.since, reason };
+    Ok((!checkouts.is_empty()).then_some(LeftUnseen { checkouts, loss }))
 }
 
 /// Whether a later one of its work's `launches` runs in `launch`'s place. Each home numbers its own

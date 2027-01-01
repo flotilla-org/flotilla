@@ -136,6 +136,7 @@ struct Composition {
     fearnought_server: Option<std::path::PathBuf>,
     test_feeder_probe: Option<watch::Receiver<ProbeAnswer>>,
     claude_code: Option<watch::Receiver<ProbeAnswer>>,
+    cleat: bool,
     opencode: bool,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
@@ -250,6 +251,9 @@ impl TestDaemon {
         /// Probe the host's PATH for Claude Code, whose roles can be placed there once it is found;
         /// nothing runs it.
         claude_code: Option<watch::Receiver<ProbeAnswer>>,
+        /// Put cleat on the host's PATH, which nothing runs: a vessel given the host's tools needs it there.
+        #[builder(default)]
+        cleat: bool,
         /// With `fearnought`, put OpenCode on the host's PATH, its feeder a stand-in.
         #[builder(default)]
         opencode: bool,
@@ -302,6 +306,7 @@ impl TestDaemon {
             fearnought_server,
             test_feeder_probe,
             claude_code,
+            cleat,
             opencode,
             tender: match tender_of {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
@@ -430,6 +435,9 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
         let server = composition.fearnought_server.clone();
         detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder, opencode_feeder, server }));
         detectors.extend(late.map(|answer| Box::new(PathProbe::test_feeder(answer)) as _));
+    }
+    if composition.cleat {
+        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(PathProbe::cleat()));
     }
     if let Some(answer) = composition.claude_code.clone() {
         Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(PathProbe::claude(answer)));
