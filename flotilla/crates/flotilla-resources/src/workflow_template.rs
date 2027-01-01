@@ -526,7 +526,7 @@ pub fn resolve_inputs(spec: &WorkflowTemplateSpec, given: &[(String, String)]) -
     (values, refusals)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::HasShape)]
 pub struct VesselRequirement {
     pub name: String,
     #[builder(default)]
@@ -543,11 +543,13 @@ pub struct VesselRequirement {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub credential_permissions: BTreeMap<String, BTreeMap<String, String>>,
+    #[shape(undescribed)]
     pub crew: Vec<CrewSpec>,
     /// The leg's capability needs (ADR 0062), such as `display:x11`. Image
     /// needs add shared layers to this vessel's composition by provides lookup.
     #[builder(default)]
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[shape(undescribed)]
     pub needs: BTreeSet<crate::CapabilityNeed>,
 }
 

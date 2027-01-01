@@ -28,9 +28,12 @@ mod frame;
 mod items;
 mod scan;
 
-use std::{fmt, io};
+use std::{fmt, io, marker::PhantomData};
 
-use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{
+    de::{DeserializeOwned, DeserializeSeed},
+    Deserialize, Deserializer, Serialize, Serializer,
+};
 
 pub use self::frame::{Framing, HEADER_LEN, MAGIC_LEN};
 pub use self::items::{array_head, map_head, Items};
@@ -233,10 +236,20 @@ pub fn from_slice<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<
     deserialize(bytes, limits)
 }
 
+/// Check, then give `seed` the value, which may borrow its text from `bytes`.
+pub fn from_slice_seed<'de, S: DeserializeSeed<'de>>(bytes: &'de [u8], limits: &Limits, seed: S) -> Result<S::Value, Error> {
+    check(bytes, limits)?;
+    deserialize_seed(bytes, limits, seed)
+}
+
 /// Deserialize bytes that have passed [`check`].
 fn deserialize<'de, T: Deserialize<'de>>(bytes: &'de [u8], limits: &Limits) -> Result<T, Error> {
+    deserialize_seed(bytes, limits, PhantomData)
+}
+
+fn deserialize_seed<'de, S: DeserializeSeed<'de>>(bytes: &'de [u8], limits: &Limits, seed: S) -> Result<S::Value, Error> {
     let mut deserializer = cbor2::de::Deserializer::from_slice_with_recursion_limit(bytes, limits.max_depth.saturating_add(1));
-    T::deserialize(&mut deserializer).map_err(|error| Error::from_de(error, limits))
+    seed.deserialize(&mut deserializer).map_err(|error| Error::from_de(error, limits))
 }
 
 /// Encode a message body, checking that it is a map of a known `type`.

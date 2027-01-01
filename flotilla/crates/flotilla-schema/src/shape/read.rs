@@ -43,20 +43,20 @@ pub fn read_field<'de, D: Deserializer<'de>>(shape: &'static Shape, name: &str, 
 
 /// What becomes of a field or variant the shape does not name.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Unnamed {
+pub(super) enum Unnamed {
     Ignored,
     Kept,
 }
 
 // Generic over the format alone. Not inlined, so that crates above share one copy of it.
 #[inline(never)]
-fn walk<'de, D: Deserializer<'de>>(seed: Seed<'_>, deserializer: D) -> Result<Cell<'de>, D::Error> {
+pub(super) fn walk<'de, D: Deserializer<'de>>(seed: Seed<'_>, deserializer: D) -> Result<Cell<'de>, D::Error> {
     seed.deserialize(deserializer)
 }
 
 /// Reads one value of `body`.
 #[derive(Clone, Copy)]
-struct Seed<'n> {
+pub(super) struct Seed<'n> {
     name: &'static str,
     body: Body,
     unnamed: Unnamed,
@@ -64,7 +64,7 @@ struct Seed<'n> {
     only: Option<&'n str>,
 }
 
-const TEXT: &Shape = &Shape { name: "a string", body: Body::Text, meaning: Meaning::Plain };
+pub(super) const TEXT: &Shape = &Shape { name: "a string", body: Body::Text, meaning: Meaning::Plain };
 const ANY: &Shape = &Shape { name: "any value", body: Body::Any, meaning: Meaning::Plain };
 
 impl Seed<'_> {
@@ -88,7 +88,7 @@ impl Seed<'_> {
         }
     }
 
-    fn new(shape: &Shape, unnamed: Unnamed) -> Self {
+    pub(super) fn new(shape: &Shape, unnamed: Unnamed) -> Self {
         Seed { name: shape.name, body: shape.body, unnamed, only: None }
     }
 
@@ -445,7 +445,9 @@ impl<'de> Open<'_, 'de> {
         match body {
             Body::Record(fields) => {
                 self.levels.push(level(Part::Record(fields), fields.len()));
-                fields.iter().find(|field| field.flatten).map_or(Ok(()), |field| self.enter(field.shape.name, field.shape.body))
+                // One not described yet has no fields to look for: what is its own is not named here.
+                let described = |field: &&Field| field.flatten && !matches!(field.shape.body, Body::Any);
+                fields.iter().find(described).map_or(Ok(()), |field| self.enter(field.shape.name, field.shape.body))
             }
             Body::Choice(choice @ Choice { tagging: Tagging::Beside { tag }, .. }) => {
                 self.levels.push(level(Part::Choice(choice, tag, None), 0));
@@ -592,11 +594,11 @@ impl<'de> Level<'de> {
     }
 }
 
-fn missing(key: &str) -> Refused {
+pub(super) fn missing(key: &str) -> Refused {
     Refused::new(format!("missing field `{key}`"))
 }
 
-fn duplicate(key: &str) -> Refused {
+pub(super) fn duplicate(key: &str) -> Refused {
     Refused::new(format!("duplicate field `{key}`"))
 }
 

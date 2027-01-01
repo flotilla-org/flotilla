@@ -7,7 +7,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_address::Address;
-use flotilla_schema::shape::{read, read_field, write, Body, Cell, Document, Format, Meaning, Refused, Shape, Shaped};
+use flotilla_schema::shape::{read, read_field, write, Body, Cell, Document, Format, HasShape, Meaning, Paths, Refused, Shape, Shaped};
 use flotilla_schema::Shaped;
 use serde_json::{json, Value};
 
@@ -269,4 +269,89 @@ fn an_authoring_surface_still_names_each_unknown_field() {
     assert_eq!(read.phase, Phase::Lost { attempts: 2 });
     unknown.sort();
     assert_eq!(unknown, ["phase.lost.atempts", "typo"]);
+}
+
+/// Described in part: enough to read some of its fields.
+#[derive(flotilla_schema::HasShape)]
+#[allow(dead_code)]
+struct Launch {
+    #[serde(default, rename = "ensure")]
+    standing: Option<Seated>,
+    seats: Vec<Seated>,
+    #[serde(default)]
+    pins: BTreeMap<String, Seated>,
+    #[shape(undescribed)]
+    rest: std::rc::Rc<()>,
+}
+
+#[derive(flotilla_schema::HasShape)]
+#[allow(dead_code)]
+struct Seated {
+    role: String,
+    #[serde(flatten)]
+    place: Place,
+}
+
+#[derive(flotilla_schema::HasShape)]
+#[allow(dead_code)]
+struct Place {
+    #[serde(default)]
+    host: Option<String>,
+}
+
+fn found(paths: &[&str], text: &str) -> Result<Vec<(usize, Option<String>, String)>, String> {
+    let mut all = Vec::new();
+    Paths::new(Launch::SHAPE, paths)
+        .map_err(|error| error.to_string())?
+        .read(&mut serde_json::Deserializer::from_str(text), &mut |path, key, cell| {
+            assert!(matches!(cell, Cell::Text(Cow::Borrowed(_))), "{cell:?} was copied");
+            all.push((path, key.map(str::to_owned), String::build(cell).expect("text")));
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(all)
+}
+
+#[test]
+fn several_fields_are_read_in_one_pass_at_any_depth() {
+    let text = r#"{"ensure": {"role": "governor"}, "later": 1, "rest": {"x": [2]},
+        "seats": [{"role": "coder", "host": "feta"}, {"role": "reviewer"}], "pins": {"work": {"role": "a", "host": "kiwi"}}}"#;
+    let one = |path: usize, key: Option<&str>, text: &str| (path, key.map(str::to_owned), text.to_owned());
+    assert_eq!(
+        found(&["seats.role", "ensure.role", "pins.host", "seats.host"], text),
+        Ok(vec![
+            one(1, None, "governor"),
+            one(0, None, "coder"),
+            one(3, None, "feta"),
+            one(0, None, "reviewer"),
+            one(2, Some("work"), "kiwi")
+        ])
+    );
+    // A field that may be left out is not handed over; one that must be written refuses the whole.
+    assert_eq!(found(&["ensure.role"], "{}"), Ok(Vec::new()));
+    assert_eq!(found(&["ensure.role"], r#"{"ensure": null}"#), Ok(Vec::new()));
+    let refused = |paths: &[&str], text: &str| found(paths, text).expect_err("refused");
+    assert!(refused(&["ensure.role"], r#"{"ensure": {}}"#).starts_with("missing field `role`"));
+    assert!(refused(&["seats.role"], "{}").starts_with("missing field `seats`"));
+    assert!(refused(&["ensure.role"], r#"{"ensure": {"role": "a", "role": "b"}}"#).starts_with("duplicate field `role`"));
+    // Slips in a path are found before anything is read.
+    assert_eq!(refused(&["ensure.rolle"], "{}"), "`ensure.rolle`: Seated has no field `rolle`");
+    assert_eq!(refused(&["rest.x"], "{}"), "`rest.x`: a value not described yet is not a record");
+    assert_eq!(refused(&["ensure.role", "ensure"], "{}"), "`ensure.role` lies within `ensure`");
+}
+
+// Contract: a part flattened in and not described yet is carried whole, beside what is described.
+#[test]
+fn a_flattened_part_not_described_is_kept_as_it_was_read() {
+    #[derive(flotilla_schema::HasShape)]
+    #[allow(dead_code)]
+    struct Role {
+        role: String,
+        #[serde(flatten)]
+        #[shape(undescribed)]
+        rest: std::rc::Rc<()>,
+    }
+    let value = json!({"role": "governor", "repositories": ["flotilla"]});
+    assert_eq!(serde_json::to_value(Document::read(Role::SHAPE, value.clone()).expect("reads")).expect("writes"), value);
+    let refused = Paths::new(Role::SHAPE, &["repositories"]).expect_err("its fields are not known").to_string();
+    assert_eq!(refused, "`repositories`: Role has no field `repositories`");
 }
