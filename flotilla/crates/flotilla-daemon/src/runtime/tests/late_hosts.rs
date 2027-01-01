@@ -404,22 +404,6 @@ async fn a_listed_ssh_host_that_is_down_is_not_retired() {
     running.runtime.shutdown().await;
 }
 
-// Behaviour (#6084): a machine that answers under a listed host's name with an ID of its own takes
-// that host's place: the one it replaced is retired once it has answered, and not before.
-#[tokio::test(start_paused = true)]
-async fn a_host_another_machine_replaced_is_retired_once_that_one_answers() {
-    let (running, boundary) = Running::start(Remote::Up).await;
-    running.until((true, false)).await;
-    boundary.set(Remote::Down);
-    fs::write(boundary.home.join(".local/state/flotilla/host-id"), "beaufort-two\n").expect("host id");
-    let running = running.restarted_with(&boundary, LISTED).await;
-    assert_eq!(running.published().await, (true, true));
-    boundary.set(Remote::Up);
-    wait_until_with_timeout(Duration::from_secs(300), || async { running.published().await == (false, false) }).await;
-    assert!(running.host("beaufort-two").await.is_some());
-    running.runtime.shutdown().await;
-}
-
 // Behaviour (#6084): a host put back while a convoy is still placed on it, closed meanwhile, is open
 // again once it answers.
 #[tokio::test(start_paused = true)]

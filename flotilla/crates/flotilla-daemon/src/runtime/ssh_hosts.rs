@@ -148,7 +148,7 @@ impl SshHostKeeper {
 
     /// Retires each SSH host this daemon published that `hosts.toml` no longer names: its seeded
     /// kind goes at once, and its Host once no crew is on it, until when it says it is closed to
-    /// them. Whether a later change may retire another. Nothing is retired where `hosts.toml` is
+    /// them. Whether one is kept so. Nothing is retired where `hosts.toml` is
     /// missing or was not read, which does not say a host was taken out. One that fails keeps no
     /// other from being retired.
     pub(super) async fn retire_unlisted(&self) -> Result<bool, String> {
@@ -161,15 +161,8 @@ impl SshHostKeeper {
             let here = |owner: &String| *owner == self.owner_host_id;
             matches!(&host.spec.connection, HostConnection::SshHost { owning_daemon, .. } if here(owning_daemon)) && host.status.is_some()
         });
+        let unlisted = published.filter(|host| !listed.iter().any(|ssh| ssh.is_host(&host.metadata.name, &host.spec.display_name)));
         let mut waiting = false;
-        let mut unlisted = Vec::new();
-        for host in published {
-            match listed.iter().find(|ssh| ssh.is_host(&host.metadata.name, &host.spec.display_name)) {
-                // Another machine may answer under its name, and it is then no longer listed.
-                Some(ssh) => waiting |= ssh.registered().is_none(),
-                None => unlisted.push(host),
-            }
-        }
         let mut failed = Vec::new();
         for host in unlisted {
             match self.retire(&host).await {
@@ -197,11 +190,12 @@ impl SshHostKeeper {
             .await
             .map_err(|error| error.to_string())??;
         if occupied {
-            if !host.status.as_ref().is_some_and(|status| status.conditions.iter().any(|held| held.reason == NOT_LISTED)) {
+            let told = host.status.as_ref().is_some_and(|status| status.conditions.iter().any(|held| held.reason == NOT_LISTED));
+            if !told {
+                let closed = HostStatusPatch::Unlisted(taken_out(name));
+                flotilla_store::observe_status(&*hosts, &self.namespace, id, &closed).await.map_err(|error| error.to_string())?;
                 info!(host = %id, %name, "an SSH host is no longer in hosts.toml; it is retired once the crews on it end");
             }
-            let closed = HostStatusPatch::Unlisted(taken_out(name));
-            flotilla_store::observe_status(&*hosts, &self.namespace, id, &closed).await.map_err(|error| error.to_string())?;
             return Ok(false);
         }
         match hosts.delete(&self.namespace, id).await {
@@ -212,8 +206,8 @@ impl SshHostKeeper {
         Ok(true)
     }
 
-    /// Retires what [`Self::retire_unlisted`] left, as its vessels end and as the listed hosts answer.
-    /// It ends once nothing is left that could be. A failed look is made again on
+    /// Retires what [`Self::retire_unlisted`] left, as the crews there end. It ends once
+    /// nothing is left. A failed look is made again on
     /// [`LOCAL_RETRY_BACKOFF`].
     pub(super) fn spawn_unlisted_retirement(self: Arc<Self>) -> JoinHandle<()> {
         tokio::spawn(attributed(caller("ssh host retirement"), async move {
@@ -227,7 +221,7 @@ impl SshHostKeeper {
                     return;
                 }
             };
-            let mut changes = futures::stream::select_all([vessels, convoys, self.hosts.changes()]).ready_chunks(64);
+            let mut changes = futures::stream::select_all([vessels, convoys]).ready_chunks(64);
             let mut failures = 0;
             loop {
                 failures = match self.retire_unlisted().await {
