@@ -8,6 +8,8 @@ const NEEDS_INPUT: &str = "NeedsInput";
 const AT_PROMPT: &str = "Waiting at a prompt";
 const IDLE: [&str; 2] = ["idle", "Went idle without finishing"];
 const NOT_NUDGED: [&str; 2] = ["nudge delivery failed: ", "Went idle, and could not be nudged: "];
+const OWN_RUNS: [&str; 2] = ["Waiting for ", "; whether they still get anywhere is not known"];
+const RUNS_NOT_NUDGED: &str = "; nudge delivery failed: ";
 const SESSION_ENDED: [&str; 2] = ["session dead: ", "Session ended: "];
 
 /// What evidence ends with once no supervisor took the stall: why it came to a person.
@@ -54,6 +56,33 @@ pub fn refuses_turns(why: &str) -> String {
 /// Why, where `evidence` is [`refuses_turns`]'s.
 pub fn refused(evidence: &str) -> Option<&str> {
     evidence.strip_prefix(REFUSES_TURNS)
+}
+
+/// The evidence of a crew that has long waited for runs of its own, `runs` as their list describes them
+/// (#6114).
+pub fn own_runs(runs: &str) -> String {
+    let [before, after] = OWN_RUNS;
+    format!("{before}{runs}{after}")
+}
+
+/// Whether `evidence` is [`own_runs`]'s.
+pub fn waits_for_own_runs(evidence: &str) -> bool {
+    let [before, after] = OWN_RUNS;
+    evidence.starts_with(before) && evidence.contains(after)
+}
+
+/// The evidence of a crew stalled with `evidence` whose nudge failed with `error`.
+pub fn not_nudged(evidence: &str, error: &str) -> String {
+    if waits_for_own_runs(evidence) {
+        format!("{evidence}{RUNS_NOT_NUDGED}{error}")
+    } else {
+        format!("{}{error}", NOT_NUDGED[0])
+    }
+}
+
+/// Whether `evidence` is [`not_nudged`]'s.
+pub fn nudge_failed(evidence: &str) -> bool {
+    evidence.starts_with(NOT_NUDGED[0]) || (waits_for_own_runs(evidence) && evidence.contains(RUNS_NOT_NUDGED))
 }
 
 /// Whether `evidence` says only that the crew went idle; that it could not be nudged is why a person
@@ -117,6 +146,13 @@ mod tests {
         assert_eq!(asked("NeedsInputs"), None);
         assert_eq!(refused(&refuses_turns("why")), Some("why"));
         assert_eq!(refused("idle"), None);
+        let runs = own_runs("its own 2 shells since 2027-01-01 00:36 UTC");
+        for (evidence, failed) in
+            [(runs.as_str(), false), (&not_nudged(&runs, "no socket"), true), (&not_nudged("idle", "no socket"), true)]
+        {
+            assert_eq!(nudge_failed(evidence), failed, "{evidence}");
+        }
+        assert!(waits_for_own_runs(&not_nudged(&runs, "no socket")) && !went_idle(&runs) && !waits_for_own_runs("Waiting at a prompt"));
     }
 
     // Behaviour (#6051): a prompt is the same one whoever could not take it, and however it is told; one
@@ -159,6 +195,10 @@ mod tests {
             ("idle", "Went idle without finishing"),
             ("nudge delivery failed: no socket", "Went idle, and could not be nudged: no socket"),
             ("session dead: exited", "Session ended: exited"),
+            (
+                "Waiting for its own 1 shell; whether they still get anywhere is not known",
+                "Waiting for its own 1 shell; whether they still get anywhere is not known",
+            ),
             ("Which file?\nThere are two.", "Which file?\nThere are two."),
         ] {
             for routing in ["", routing, "; supervisor delivery failed: closed"] {

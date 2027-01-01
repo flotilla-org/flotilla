@@ -36,13 +36,13 @@ mod recorded {
 }
 
 /// A crew at work that owes a turn, idle at its prompt.
-struct Crew {
-    convoy: String,
+pub(crate) struct Crew {
+    pub(crate) convoy: String,
     session: Row,
 }
 
 impl Crew {
-    async fn start(fleet: &TestDaemon, name: &str) -> Self {
+    pub(crate) async fn start(fleet: &TestDaemon, name: &str) -> Self {
         let convoy = start(fleet, name, "supervisor").await;
         let idle = |row: &Row| text(row, "convoy") == convoy && text(row, "activity") == "Idle" && !text(row, "thread_id").is_empty();
         let session = fleet.wait_row("the crew idle", "agent_session", "", idle).await;
@@ -80,7 +80,7 @@ impl Crew {
     }
 
     /// Itself, as `flotilla crew list` shows it.
-    async fn member(&self, fleet: &TestDaemon) -> CrewListMember {
+    pub(crate) async fn member(&self, fleet: &TestDaemon) -> CrewListMember {
         let CommandValue::CrewList(list) = fleet.execute(CommandAction::QueryCrewList { context: self.context() }).await else {
             panic!("a crew list")
         };
@@ -89,7 +89,7 @@ impl Crew {
 
     /// Fires `hooks`, lines of a recording, from its terminal, as of its own session: that the
     /// recorded one ended is no part of what the crew does.
-    async fn fire<'a>(&self, fleet: &TestDaemon, hooks: impl Iterator<Item = &'a str>) {
+    pub(crate) async fn fire<'a>(&self, fleet: &TestDaemon, hooks: impl Iterator<Item = &'a str>) {
         let terminal = crate::crew_terminal(fleet, &self.convoy, "worker").await;
         let terminal = AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: text(&terminal, "launch_of").to_owned() };
         for line in hooks {
@@ -109,7 +109,7 @@ impl Crew {
 }
 
 /// The stalled crews `flotilla crew stalls` lists.
-async fn stalled(fleet: &TestDaemon) -> Vec<CrewStallRow> {
+pub(crate) async fn stalled(fleet: &TestDaemon) -> Vec<CrewStallRow> {
     let CommandValue::CrewStalls(listed) = fleet.execute(CommandAction::QueryCrewStalls { full: true }).await else {
         panic!("the stalled crews")
     };

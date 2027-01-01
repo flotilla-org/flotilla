@@ -297,6 +297,11 @@ pub struct AgentHookEvent {
     /// among them: Claude Code's `Stop`. Absent on every other hook, and where the harness does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Vec<String>>,
+    /// What kind of run each of `background` is (#6114), in the harness's words: Claude Code's `shell`,
+    /// `monitor` and `subagent`. Empty with no `background`, and from an older hook client.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[builder(default)]
+    pub background_kinds: Vec<String>,
 }
 
 /// A helper agent an agent started, as its harness names it.

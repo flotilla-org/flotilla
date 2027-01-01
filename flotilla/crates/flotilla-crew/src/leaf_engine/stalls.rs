@@ -9,6 +9,7 @@ use flotilla_protocol::{arg::shell_quote, AgentActivity, Leaf, LeafAddress, Leaf
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::agent_activity::AgentActivityView;
 use flotilla_resources::attentions::{Attention, Fact, Sender, Subject};
+use flotilla_resources::background_runs::BackgroundRuns;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, record_name, subject_for},
@@ -300,6 +301,35 @@ pub(super) fn submitted_change_requests<'a>(
 /// Whether seat `vessel`/`role` is among `waiting`.
 fn waits_in(waiting: &Waiting, vessel: &str, role: &str) -> bool {
     waiting.get(vessel).is_some_and(|roles| roles.contains_key(role))
+}
+
+/// What the idle seats of a convoy wait for.
+#[derive(Default)]
+struct SeatWaits {
+    shown: Waiting,
+    /// The seats that wait for nothing but runs of their own, and have for as long as a turn may be silent
+    /// (#6114), each by work and role, with those runs.
+    overdue: BTreeMap<(String, String), String>,
+}
+
+impl SeatWaits {
+    fn of(&self, vessel: &str, role: &str) -> SeatWait<'_> {
+        match self.overdue.get(&(vessel.to_owned(), role.to_owned())) {
+            Some(runs) => SeatWait::Overdue(runs),
+            None if waits_in(&self.shown, vessel, role) => SeatWait::Held,
+            None => SeatWait::None,
+        }
+    }
+}
+
+/// How an idle seat that waits for something is judged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeatWait<'a> {
+    None,
+    /// It is not stalled meanwhile.
+    Held,
+    /// Nothing has told of its own runs, these, for too long.
+    Overdue(&'a str),
 }
 
 /// Where an agent's recorded activity came from, as stall evidence names it.
@@ -659,7 +689,7 @@ struct ConvoyCrew {
     sessions: BTreeMap<String, CrewSession>,
     vessels: BTreeMap<String, VesselRead>,
     obligations: Vec<NudgeObligation>,
-    waiting: Waiting,
+    waiting: SeatWaits,
     holding: bool,
 }
 
@@ -1175,23 +1205,24 @@ impl ReconcilerWake {
                 next.set(held.clone());
             }
         }
-        if convoy.notes.waiting != waiting {
-            self.note(convoy.name(), &NotePatch::SetWaiting { waiting })?;
+        if convoy.notes.waiting != waiting.shown {
+            self.note(convoy.name(), &NotePatch::SetWaiting { waiting: waiting.shown })?;
         }
         self.write_stall_status(tick, convoy, obligations, next).await
     }
 
     /// What each idle seat of the convoy waits for that will give it its next turn (#5617): the
-    /// checks running at the head of its change request, or a person's reply to what it sent them.
+    /// checks running at the head of its change request, a person's reply to what it sent them, or
+    /// the runs its agent left in the background, the end of each of which starts a turn (#6114).
     /// A seat whose agent works, needs input, was stopped by its harness, or declared a stall waits
-    /// for neither.
+    /// for none of them.
     async fn seats_waiting(
         &self,
         tick: StallTick<'_>,
         convoy: &ConvoyRead,
         sessions: &BTreeMap<String, CrewSession>,
-    ) -> Result<Waiting, String> {
-        let mut waiting = Waiting::new();
+    ) -> Result<SeatWaits, String> {
+        let mut waiting = SeatWaits::default();
         for session in sessions.values().filter(|session| session.is_running()) {
             let (Some(vessel), role) = (session.work(), session.role()) else { continue };
             let idle = self.agent_view(tick, session).is_some_and(|agent| {
@@ -1214,8 +1245,17 @@ impl ReconcilerWake {
                 Vec::new()
             });
             waits.extend(people.iter().map(|person| format!("a reply from {person}")));
+            if let Some(runs) = session.own_runs() {
+                // Their harness tells when one ends, but not that one hangs, or watches for what never comes.
+                let overdue_at = runs.since + TURN_INACTIVITY_BOUND;
+                if waits.is_empty() && tick.now >= overdue_at {
+                    waiting.overdue.insert((vessel.to_owned(), role.to_owned()), runs.describe());
+                }
+                tick.seat_due(Some(session), overdue_at);
+                waits.push(runs.describe());
+            }
             if !waits.is_empty() {
-                waiting.entry(vessel.to_owned()).or_default().insert(role.to_owned(), waits.join(", "));
+                waiting.shown.entry(vessel.to_owned()).or_default().insert(role.to_owned(), waits.join(", "));
             }
         }
         Ok(waiting)
@@ -1278,7 +1318,7 @@ impl ReconcilerWake {
         if holding {
             self.observe_turn_hook_health(tick, convoy, &selected_sessions).await?;
         }
-        let waiting = if holding { self.seats_waiting(tick, convoy, &selected_sessions).await? } else { Waiting::new() };
+        let waiting = if holding { self.seats_waiting(tick, convoy, &selected_sessions).await? } else { SeatWaits::default() };
         if self.clear_working_source_stall(tick, convoy, &selected_sessions, &waiting, &mut obligations).await? {
             return Ok(None);
         }
@@ -1339,7 +1379,7 @@ impl ReconcilerWake {
         tick: StallTick<'_>,
         convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
-        waiting: &Waiting,
+        waiting: &SeatWaits,
         obligations: &mut Vec<NudgeObligation>,
     ) -> Result<bool, String> {
         let StallTick { now, .. } = tick;
@@ -1348,7 +1388,7 @@ impl ReconcilerWake {
             .filter(|stalled| stalled.supervisor.is_some() && stalled.source != StallEvidenceSource::Crew)
             .filter_map(stalled_source_actor)
             .filter(|(vessel, role)| {
-                waits_in(waiting, vessel, role)
+                waiting.of(vessel, role) == SeatWait::Held
                     || selected_sessions.values().any(|session| {
                         session.seats(vessel, role)
                             && self.agent_view(tick, session).is_some_and(|agent| actor_is_working(&agent, obligations, vessel, role, now))
@@ -1375,7 +1415,7 @@ impl ReconcilerWake {
         convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
         selected_vessels: &BTreeMap<String, VesselRead>,
-        waiting: &Waiting,
+        waiting: &SeatWaits,
         obligations: &mut Vec<NudgeObligation>,
     ) -> Result<RowsVerdict<'a>, String> {
         let StallTick { namespace, now, rows, .. } = tick;
@@ -1436,7 +1476,7 @@ impl ReconcilerWake {
                         convoy,
                         selected_sessions,
                         selected_vessels,
-                        waits_in(waiting, vessel, role),
+                        waiting.of(vessel, role),
                         obligations,
                         &mut selected_checkouts,
                         &mut progress_changed,
@@ -1507,7 +1547,7 @@ impl ReconcilerWake {
         convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
         selected_vessels: &BTreeMap<String, VesselRead>,
-        waits: bool,
+        wait: SeatWait<'_>,
         obligations: &mut Vec<NudgeObligation>,
         selected_checkouts: &mut Option<BTreeMap<String, flotilla_resources::checkout_records::CheckoutRecord>>,
         progress_changed: &mut bool,
@@ -1611,7 +1651,7 @@ impl ReconcilerWake {
             }
             // What it waited for is over: the turn that follows has the idle grace to reach it, as
             // the reply to a delivered message does.
-            if !waits && waits_in(&convoy.notes.waiting, vessel, role) {
+            if wait == SeatWait::None && waits_in(&convoy.notes.waiting, vessel, role) {
                 obligation.reply_after = Some(now);
             }
             let quiet_since = agent.as_ref().and_then(AgentActivityView::quiet_since).map(|quiet| match obligation.reply_after {
@@ -1714,7 +1754,8 @@ impl ReconcilerWake {
                             // A pending message's delivery judges the seat again.
                             match quiet_since {
                                 _ if pending_message => return Ok(RowJudgement::Unknown),
-                                _ if waits => return Ok(RowJudgement::Waiting),
+                                _ if wait == SeatWait::Held => return Ok(RowJudgement::Waiting),
+                                _ if matches!(wait, SeatWait::Overdue(_)) => {}
                                 None => return Ok(RowJudgement::Unknown),
                                 Some(since) if now.signed_duration_since(since) < idle_grace => {
                                     tick.seat_due(session, since + idle_grace);
@@ -1722,7 +1763,11 @@ impl ReconcilerWake {
                                 }
                                 Some(_) => {}
                             }
-                            Err(("idle".into(), evidence_source))
+                            let evidence = match wait {
+                                SeatWait::Overdue(runs) => stall_evidence::own_runs(runs),
+                                SeatWait::None | SeatWait::Held => "idle".into(),
+                            };
+                            Err((evidence, evidence_source))
                         }
                     }
                     None => {
@@ -2023,8 +2068,8 @@ impl ReconcilerWake {
             if idle_at.is_some() && declared.is_none() && !resume_grace && !refuses {
                 let limit = nudge_policy(convoy, vessel, role).map_or(2, |policy| policy.max_per_episode) as usize;
                 let grace_seconds = idle_grace_seconds(convoy, vessel, role);
-                let delivery_failed = prior
-                    .is_some_and(|stalled| stalled.rung == StallRung::Operator && stalled.evidence.starts_with("nudge delivery failed:"));
+                let delivery_failed =
+                    prior.is_some_and(|stalled| stalled.rung == StallRung::Operator && stall_evidence::nudge_failed(&stalled.evidence));
                 let progress = obligations
                     .iter()
                     .find(|obligation| obligation.maker == row.maker && obligation.leaves == row.leaves)
@@ -2062,7 +2107,11 @@ impl ReconcilerWake {
                             None => off_frame(|| self.nudge_episode(namespace, convoy, vessel, role, &progress)).await?,
                         };
                         let nudges = condition.nudge_history.len();
-                        let delivered = off_frame(|| self.deliver_stall_nudge(tick, convoy, vessel, role, leaf, nudges, &episode)).await?;
+                        let runs =
+                            session.and_then(CrewSession::own_runs).filter(|_| stall_evidence::waits_for_own_runs(&condition.evidence));
+                        let runs = runs.map(BackgroundRuns::describe);
+                        let delivered =
+                            off_frame(|| self.deliver_stall_nudge(tick, convoy, vessel, role, leaf, nudges, &episode, runs)).await?;
                         match delivered {
                             Ok(_) => {
                                 condition.nudge_history.push(StallNudge { at: now, row: leaf.clone() });
@@ -2076,7 +2125,7 @@ impl ReconcilerWake {
                             }
                             Err(error) => {
                                 condition.rung = StallRung::Operator;
-                                condition.evidence = format!("nudge delivery failed: {error}");
+                                condition.evidence = stall_evidence::not_nudged(&condition.evidence, &error);
                                 self.tell_operator(tick, convoy, &condition, policy.iter().rev().find_map(named_person)).await;
                             }
                         }
@@ -2097,9 +2146,9 @@ impl ReconcilerWake {
             || (condition.rung == StallRung::Operator && !condition.nudge_history.is_empty())
             || (condition.rung == StallRung::Operator
                 && matches!(condition.maker, Some(LeafMaker::Actor { .. }))
-                && condition.evidence == "idle"
+                && (condition.evidence == "idle" || stall_evidence::waits_for_own_runs(&condition.evidence))
                 && condition.nudge_history.is_empty());
-        if needs_supervisor && !awaiting_resumed_turn && !condition.evidence.starts_with("nudge delivery failed:") {
+        if needs_supervisor && !awaiting_resumed_turn && !stall_evidence::nudge_failed(&condition.evidence) {
             let start = prior.and_then(|stalled| stalled.supervision_index.map(|index| index + 1)).unwrap_or(0);
             let keep_current =
                 prior.is_some_and(|stalled| stalled.supervisor.is_some()) && !matches!(condition.maker, Some(LeafMaker::Supervisor { .. }));
@@ -2206,8 +2255,8 @@ impl ReconcilerWake {
             .collect())
     }
 
-    /// Delivers a stall nudge to an idle actor, naming what it owes, in `episode`; the inner error
-    /// is a failed delivery.
+    /// Delivers a stall nudge to an idle actor, naming what it owes, in `episode`, and the runs of its own it
+    /// has waited too long for; the inner error is a failed delivery.
     #[allow(clippy::too_many_arguments)]
     async fn deliver_stall_nudge(
         &self,
@@ -2218,6 +2267,7 @@ impl ReconcilerWake {
         leaf: &Leaf,
         nudges: usize,
         episode: &str,
+        own_runs: Option<String>,
     ) -> Result<Result<(), String>, String> {
         let StallTick { namespace, .. } = tick;
         // The leaf's phrasing is the armability check; the nudge names what the seat owes.
@@ -2244,6 +2294,7 @@ impl ReconcilerWake {
                 "owed": { "vessel": owed_seat.0, "role": owed_seat.1 },
                 "unsubmitted": owed.unsubmitted,
                 "turn": owed.turn,
+                "own_runs": own_runs,
             }),
         );
         // A condition or reference that names nothing fails this delivery like any other.
