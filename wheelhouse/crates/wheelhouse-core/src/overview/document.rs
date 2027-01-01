@@ -2,8 +2,9 @@
 use super::items::{default_structure, OverviewItems, ITEM_ATTENTION, KIND, STATUS};
 use super::items::{CONVOY, COST, HOST, PROJECT, PRS, REVENUE, SPEND};
 use super::logical::{count, Cluster, Group, GroupKey, LogicalLayout};
-use super::profiles::{self, Catalog, Setting};
+use super::profiles::{self, Catalog};
 use super::scene::{Scene, SceneCluster, SceneGroup, SceneOptions, SceneRect, SceneTile, ViewMode};
+use crate::profiles::Setting;
 use crate::subject_source::subject_id;
 use crate::{EntityRef, PlacementKey, WorkspaceId};
 use binnacle_core::{AggregateValue, Condition, Value};

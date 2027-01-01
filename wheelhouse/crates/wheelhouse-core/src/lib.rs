@@ -40,6 +40,7 @@ pub mod picker;
 pub mod presentation;
 #[doc(hidden)]
 pub mod profile;
+pub mod profiles;
 pub mod records;
 pub mod replay;
 pub mod row_drop;
