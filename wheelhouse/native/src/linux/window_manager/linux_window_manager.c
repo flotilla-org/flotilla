@@ -266,7 +266,7 @@ lnx_wm_read_window_facts(LNX_WM_Window *w, Window focused_window)
   facts->maximized = w->maximized;
   facts->minimized = w->minimized;
   facts->shown = w->mapped || w->popup_mapped;
-  facts->visible = facts->shown && !facts->minimized;
+  facts->visible = facts->shown && !facts->minimized && !w->covered;
 }
 
 internal Window
@@ -726,6 +726,7 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
                KeyPressMask|
                KeyReleaseMask|
                StructureNotifyMask|
+               VisibilityChangeMask|
                PropertyChangeMask|
                FocusChangeMask);
   Atom protocols[] =
@@ -1694,7 +1695,18 @@ wm_get_events(Arena *arena, B32 wait)
         window->popup_origin_valid = 0;
         window->popup_bounds_valid = 0;
         window->mapped = evt.type == MapNotify;
+        window->covered = 0;
         if(!window->mapped) { lnx_wm_hide_owner_popups(window, 1); }
+        WM_Event *e = wm_event_list_push_new(arena, &evts, WM_EventKind_Wakeup);
+        e->window.u64[0] = (U64)window;
+      }break;
+
+      case VisibilityNotify:
+      {
+        LNX_WM_Window *window = lnx_window_from_x11window(evt.xvisibility.window);
+        B32 covered = evt.xvisibility.state == VisibilityFullyObscured;
+        if(window == 0 || window->popup_owner != 0 || window->covered == covered) { break; }
+        window->covered = covered;
         WM_Event *e = wm_event_list_push_new(arena, &evts, WM_EventKind_Wakeup);
         e->window.u64[0] = (U64)window;
       }break;

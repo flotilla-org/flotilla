@@ -238,6 +238,7 @@ way_wm_xdg_surface_configure(void *data, struct xdg_surface *xdg_surface, uint32
     }
   }
   w->activated = w->configure_activated;
+  w->suspended = w->configure_suspended;
   w->configured = 1;
   // The next frame is drawn at this size, so it answers this configure.
   xdg_surface_ack_configure(xdg_surface, serial);
@@ -246,12 +247,20 @@ way_wm_xdg_surface_configure(void *data, struct xdg_surface *xdg_surface, uint32
 
 read_only global struct xdg_surface_listener way_wm_xdg_surface_listener = {way_wm_xdg_surface_configure};
 
+// The version whose toplevels say when they are suspended, where the protocol
+// files this is built with have it.
+#if defined(XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION)
+# define WAY_WM_BASE_VERSION XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION
+#else
+# define WAY_WM_BASE_VERSION 3
+#endif
+
 internal void
 way_wm_toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height, struct wl_array *states)
 {
   WAY_WM_Window *w = (WAY_WM_Window *)data;
   w->configure_size = v2s32(width, height);
-  w->configure_maximized = w->configure_fullscreen = w->configure_activated = 0;
+  w->configure_maximized = w->configure_fullscreen = w->configure_activated = w->configure_suspended = 0;
   U32 *state = 0;
   wl_array_for_each(state, states)
   {
@@ -261,6 +270,9 @@ way_wm_toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t wid
       case XDG_TOPLEVEL_STATE_MAXIMIZED: {w->configure_maximized = 1;}break;
       case XDG_TOPLEVEL_STATE_FULLSCREEN:{w->configure_fullscreen = 1;}break;
       case XDG_TOPLEVEL_STATE_ACTIVATED: {w->configure_activated = 1;}break;
+#if defined(XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION)
+      case XDG_TOPLEVEL_STATE_SUSPENDED: {w->configure_suspended = 1;}break;
+#endif
     }
   }
 }
@@ -756,7 +768,7 @@ way_wm_registry_global(void *data, struct wl_registry *registry, uint32_t name, 
   }
   else if(str8_match(iface, str8_cstring((char *)xdg_wm_base_interface.name), 0))
   {
-    s->wm_base = (struct xdg_wm_base *)wl_registry_bind(registry, name, &xdg_wm_base_interface, Min(version, 3));
+    s->wm_base = (struct xdg_wm_base *)wl_registry_bind(registry, name, &xdg_wm_base_interface, Min(version, WAY_WM_BASE_VERSION));
     xdg_wm_base_add_listener(s->wm_base, &way_wm_wm_base_listener, 0);
   }
   else if(str8_match(iface, str8_cstring((char *)wl_seat_interface.name), 0) && s->seat == 0)
@@ -1160,7 +1172,8 @@ wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect)
 // Everything here is what the compositor last told us, so reading costs
 // nothing. Layout is in points, as on macOS; the backing scale turns them
 // into pixels. Wayland has no global positions: a window's rect starts at its
-// own origin. It doesn't tell a client it is minimized.
+// own origin. It doesn't tell a client it is minimized, but a newer
+// compositor says when nobody can see the window, whatever the reason.
 internal void
 way_wm_read_window_facts(WAY_WM_Window *w)
 {
@@ -1174,7 +1187,8 @@ way_wm_read_window_facts(WAY_WM_Window *w)
   facts->focused = w->activated;
   facts->fullscreen = w->fullscreen;
   facts->maximized = w->maximized;
-  facts->shown = facts->visible = w->configured;
+  facts->shown = w->configured;
+  facts->visible = facts->shown && !w->suspended;
 }
 
 internal void
