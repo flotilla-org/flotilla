@@ -290,21 +290,40 @@ including quarantined records, prevent reclamation.
 
 A vessel its provider stopped is replaced, and its container is reclaimed at the
 next pass once the replacement runs, if its crew worked in its host's checkouts
-and any session-log store the host ships to has their conversation. One that held
-a checkout of its own, or conversation lines no store is known to have, is left
-for the 10 minutes, since neither can be saved while it is stopped: start the
-container by hand in that time to recover them. It is then left alone, and
+and any session-log store the host ships to has their conversation. One with
+conversation lines no store is known to have is left for the 10 minutes, since
+they cannot be saved while it is stopped: start the container by hand in that
+time to recover them. It is then left alone, and
 looked at every 10 minutes: the first look that finds it stopped reclaims it, as
 does any once its record is archived, a week after it ended. On a host that ships session
 logs nowhere, a crew's conversation goes with its container, as at any teardown.
 
+A vessel that held a checkout of its crew's own is looked into first, once its crew
+went on in another or its convoy ended. The daemon starts it, looks at each
+checkout for work that exists nowhere else, and stops it again:
+
+- **None**: it is reclaimed as above, and nobody is told.
+- **Some, or it could not be looked at**: it is kept. The crew that went on is told
+  once where it is and what it holds, or a person where no crew can be told. It is
+  looked at again once someone starts it, or flotillad restarts. A drydock
+  vessel that cannot be suspended and resumed, or that keeps its crew's processes
+  while it is suspended, is not started, and is kept as one nobody could look at.
+
+The message names the command that drops the vessel with all it holds: `docker rm -f
+<container>`, or `drydock destroy <instance> <id>`. To save the work instead, start
+the vessel and push it: a later look finds nothing left and the vessel is
+reclaimed. A vessel whose crew went on, found running before anyone was told that it
+holds work, is stopped first, then looked at in the same way: to take anything else
+from it, such as conversation lines, use `docker cp` on the stopped container. Where
+another home's live vessel may have the same name, neither is touched. Any vessel still kept is reclaimed
+once its record is archived, a week after it ended.
+
 Whether a vessel stopped, is gone, or cannot be asked are told apart:
 
 - **Stopped**: its files are still there. While its crew runs, the vessel is replaced
-  as above, and the checkouts made in it end with it. Once its convoy has ended,
-  a vessel holding a checkout is kept however long it is stopped. A person is told
-  what could not be removed, and that the work in it is not known where nobody
-  has looked. Start the container, and the checkout is released as at any
+  as above, and the checkouts made in it end with it. Where its convoy ended first,
+  a person is told what could not be removed, and that the work in it is not known
+  where nobody has looked. Start the container, and the checkout is released as at any
   teardown: its unpushed work is saved where a clone on the host can hold it, or
   the vessel stays and the person is still asked.
 - **Gone**: its provider no longer holds it. Its checkouts end with it. A person is

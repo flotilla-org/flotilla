@@ -38,6 +38,8 @@ pub(crate) struct MemoryApi {
     /// Every prepare request, in order.
     pub prepares: Mutex<Vec<PrepareRequest>>,
     pub provisions: Mutex<Vec<ProvisionRequest>>,
+    /// Every suspend, and resume with its token, in order.
+    pub power: Mutex<Vec<String>>,
     pub agent_socket: std::path::PathBuf,
     /// The user it reports its environments' images declare.
     pub image_user: Mutex<Option<String>>,
@@ -84,6 +86,7 @@ impl MemoryApi {
             mounts_owner: Default::default(),
             prepares: Default::default(),
             provisions: Default::default(),
+            power: Default::default(),
             agent_socket,
             image_user: Mutex::new(Some("1234:1234".into())),
             next: Default::default(),
@@ -192,6 +195,16 @@ impl ProviderApi for MemoryApi {
     }
     async fn destroy(&self, _: &str, id: &str) -> ApiResult<()> {
         self.environments.lock().expect("environments").remove(id);
+        Ok(())
+    }
+    async fn suspend(&self, provider: &str, id: &str) -> ApiResult<ResumeToken> {
+        self.environment(provider, id)?;
+        self.power.lock().expect("power").push(format!("suspend {id}"));
+        Ok(ResumeToken { token: format!("token-of-{id}") })
+    }
+    async fn resume(&self, provider: &str, id: &str, token: &ResumeToken) -> ApiResult<()> {
+        self.environment(provider, id)?;
+        self.power.lock().expect("power").push(format!("resume {id} {}", token.token));
         Ok(())
     }
     async fn observe(&self, since: Option<&str>) -> ApiResult<ObservationStream> {
