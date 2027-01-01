@@ -588,24 +588,23 @@ struct SilentStore {
 }
 
 impl SilentStore {
-    /// A store that answers this at once was not what the pass waited for, so it wakes nobody: the
-    /// pass's own retry is paced.
+    /// A store that ends the question within this was not silent, so it was not what the pass waited
+    /// for, and waking the next would only make the same one again.
     const AT_ONCE: Duration = Duration::from_secs(2);
 
+    /// Asks `images` once, and has the next pass made as that question ends after a silence.
     fn follow(&mut self, images: &Arc<dyn LocalImageCache>) {
         if self.waiting.as_ref().is_some_and(|waiting| !waiting.is_finished()) {
             return;
         }
         let (images, wake) = (Arc::clone(images), Arc::clone(&self.wake));
         let waiting = async move {
-            if let Ok(Ok(_)) = tokio::time::timeout(Self::AT_ONCE, images.inventory()).await {
-                return;
+            let asked = tokio::time::Instant::now();
+            // An engine that restarts ends it with an error: it may answer now.
+            let _ = images.inventory().await;
+            if asked.elapsed() > Self::AT_ONCE {
+                wake.notify_one();
             }
-            // One asked is asked again in case the engine lost the question as it restarted.
-            while !matches!(tokio::time::timeout(Duration::from_secs(60), images.inventory()).await, Ok(Ok(_))) {
-                tokio::time::sleep(Self::AT_ONCE).await;
-            }
-            wake.notify_one();
         };
         self.waiting = Some(AbortOnDropHandle::new(tokio::spawn(flotilla_schema::reads::inherit(waiting))));
     }
@@ -616,9 +615,6 @@ impl SilentStore {
 pub(super) struct Probed {
     /// Something gave no answer, or was not written.
     pub(super) unsettled: bool,
-    /// A look at a kind gave no answer, which a start may wait for: it is made again soon, however
-    /// often it gave none.
-    pub(super) unanswered: bool,
     /// When the first of what it saw on the host, which tells of no change, stands no longer.
     pub(super) stands_until: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -735,6 +731,8 @@ pub(super) async fn observe_fulfilment_facts(
     // Until this pass has an answer it has none.
     listings.probed = Probed { unsettled: true, ..Probed::default() };
     let mut leaves = Probed::default();
+    // Whether a look at a kind gave no answer.
+    let mut silent = false;
     let hosts = listings.hosts.read(&*reads.hosts, namespace).await.map_err(|error| error.to_string())?;
     let all_kinds = listings.kinds.read(&*reads.kinds, namespace).await.map_err(|error| error.to_string())?;
     let mut kinds = Vec::new();
@@ -819,7 +817,7 @@ pub(super) async fn observe_fulfilment_facts(
                     _ => (flotilla_resources::clock::now(), BTreeMap::new()),
                 };
                 unanswered |= capabilities.values().any(|finding| finding.reason == CapabilityFinding::UNANSWERED);
-                leaves.unanswered |= unanswered;
+                silent |= unanswered;
                 if !capabilities.is_empty() && !unanswered {
                     leaves.seen(observed_at);
                 }
@@ -911,7 +909,7 @@ pub(super) async fn observe_fulfilment_facts(
         });
         match &observed {
             Some(observed) if observed.observed_at != UNFINISHED => leaves.seen(observed.observed_at),
-            _ => leaves.unanswered = true,
+            _ => silent = true,
         }
         if let Some(mut observed) = observed.or_else(|| known.0.cloned()) {
             for harness in observed.harnesses.values_mut() {
@@ -927,8 +925,8 @@ pub(super) async fn observe_fulfilment_facts(
             facts.insert(name, unknown_facts(UNFINISHED, VesselError::Unanswered("its host has not finished looking".into())));
         }
     }
-    leaves.unsettled |= leaves.unanswered;
-    if let Some(images) = probe.images.filter(|_| leaves.unanswered) {
+    leaves.unsettled |= silent;
+    if let Some(images) = probe.images.filter(|_| silent) {
         probe.listings.wake_when_answered(images);
     }
     probe.listings.probed = leaves;

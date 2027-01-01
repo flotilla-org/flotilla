@@ -299,7 +299,11 @@ impl AdmissionActions<'_> {
             {
                 Ok(placement) => placement,
                 Err(message) => {
-                    self.finish_admission(id, empty_identity, CommandValue::Error { message });
+                    let refused = match crate::placement_wait::cancelled() {
+                        true => CommandValue::Cancelled,
+                        false => CommandValue::Error { message },
+                    };
+                    self.finish_admission(id, empty_identity, refused);
                     return Ok(id);
                 }
             };

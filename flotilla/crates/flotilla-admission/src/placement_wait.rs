@@ -77,6 +77,11 @@ pub(crate) fn noted() -> bool {
     wants.ok().flatten().inspect(|wants| wants.store(true, Ordering::Relaxed)).is_some()
 }
 
+/// Whether whoever asked for this admission cancelled it, so that it was refused nothing.
+pub(crate) fn cancelled() -> bool {
+    WAITS.try_with(|waits| matches!(waits, Waits::Told(waiter) if waiter.cancelled.is_cancelled())).unwrap_or(false)
+}
+
 /// `awaited`, saying that `what` is waited for where that takes any time, unless whoever asked
 /// cancels first.
 pub(crate) async fn told<T>(awaited: impl Future<Output = T>, what: &str) -> Result<T, String> {

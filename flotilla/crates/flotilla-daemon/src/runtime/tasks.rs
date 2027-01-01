@@ -660,10 +660,6 @@ pub(super) fn spawn_sleep_inhibitor_task(
     })
 }
 
-/// The longest until a look a start may wait for is made again, where nothing tells that it would
-/// now be answered.
-const LOOKED_AGAIN_WITHIN: Duration = Duration::from_secs(15);
-
 /// Makes a fulfilment probe's `pass` now, after each of `changes` until they end, again on
 /// [`LOCAL_RETRY_BACKOFF`] while one leaves something unsettled, and once what one saw of the host
 /// stands no longer.
@@ -674,11 +670,10 @@ pub(super) async fn probe_on_changes<Pass: Future<Output = Probed>>(
 ) {
     let mut failures = 0;
     loop {
-        let Probed { unsettled, unanswered, stands_until } = pass().instrument(tracing::info_span!("periodic", task = name)).await;
+        let Probed { unsettled, stands_until } = pass().instrument(tracing::info_span!("periodic", task = name)).await;
         let wait = if unsettled {
             failures += 1;
-            let wait = LOCAL_RETRY_BACKOFF.delay(failures);
-            Some(if unanswered { wait.min(LOOKED_AGAIN_WITHIN) } else { wait })
+            Some(LOCAL_RETRY_BACKOFF.delay(failures))
         } else {
             failures = 0;
             stands_until.map(|until| until.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default())
@@ -912,7 +907,7 @@ impl LocalFulfilmentProbe {
             Ok(observation) => observation,
             Err(error) => {
                 warn!(%error, "local host is not ready for fulfilment probes");
-                return Probed { unsettled: true, unanswered: false, stands_until: None };
+                return Probed { unsettled: true, stands_until: None };
             }
         };
         let listings = &mut *listings.lock().await;
@@ -993,7 +988,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
     let providers = Arc::new(OnceLock::new());
     let listings = Arc::new(Mutex::new(ProbeListings::default()));
     const NAME: &str = "ssh fulfilment probe";
-    const UNANSWERED: Probed = Probed { unsettled: true, unanswered: false, stands_until: None };
+    const UNANSWERED: Probed = Probed { unsettled: true, stands_until: None };
     let changes = {
         let (daemon, namespace, hosts) = (Arc::clone(&daemon), namespace.clone(), Arc::clone(&hosts));
         async move {

@@ -734,9 +734,13 @@ impl StandingReconciler {
         let now = self.clock.now();
         let retry = {
             let mut refusals = locked(&self.refusals);
-            let previous = refusals.get(convoy).map(|refusal| &refusal.retry).filter(|_| !awaits_look);
-            let mut retry = ControllerRetry::retryable(previous, now, flotilla_resources::PROVISIONING_RETRY_BACKOFF);
-            if retry.attempts >= LOCAL_RETRY_LIMIT {
+            let previous = refusals.get(convoy).map(|refusal| &refusal.retry);
+            let counted = previous.filter(|_| !awaits_look);
+            let mut retry = ControllerRetry::retryable(counted, now, flotilla_resources::PROVISIONING_RETRY_BACKOFF);
+            if awaits_look {
+                // Neither a refusal more nor an end of those before it.
+                retry.attempts = previous.map_or(0, |retry| retry.attempts);
+            } else if retry.attempts >= LOCAL_RETRY_LIMIT {
                 retry.disposition = ControllerRetryDisposition::Terminal { needs: REFUSED_NEEDS.to_owned() };
             }
             let refusal = Refusal { wanted: wanted.clone(), dependencies, retry: retry.clone(), reason: reason.clone(), refused_at: now };
@@ -1673,7 +1677,20 @@ mod tests {
             fixture.clock.advance(ChronoDuration::seconds(30));
         }
         assert!(fixture.attentions().await.is_empty(), "nobody is asked to help");
+        // The refusals before and after one that awaits a look are counted together.
+        for refusal in 1..=LOCAL_RETRY_LIMIT {
+            fixture.admission.awaits_look.store(false, Ordering::SeqCst);
+            fixture.pass().await.expect_err("refused");
+            fixture.clock.advance(ChronoDuration::minutes(16));
+            if refusal == LOCAL_RETRY_LIMIT / 2 {
+                fixture.admission.awaits_look.store(true, Ordering::SeqCst);
+                fixture.pass().await.expect_err("no answer");
+                fixture.clock.advance(ChronoDuration::minutes(16));
+            }
+        }
+        assert_eq!(fixture.attentions().await.len(), 1, "a person is told at the limit");
         fixture.admission.refused.store(false, Ordering::SeqCst);
+        fixture.acknowledge().await;
         assert_eq!(fixture.pass().await.expect("started").len(), 1);
     }
 

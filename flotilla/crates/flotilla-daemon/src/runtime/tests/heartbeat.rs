@@ -1287,7 +1287,7 @@ async fn a_fulfilment_probe_looks_again_only_for_a_reason() {
     };
     let leave = |unsettled, stands: Option<i64>| {
         let stands_until = stands.map(|seconds| flotilla_resources::clock::now() + chrono::Duration::seconds(seconds));
-        *leaves.lock().expect("probed") = Probed { unsettled, unanswered: false, stands_until };
+        *leaves.lock().expect("probed") = Probed { unsettled, stands_until };
         change.send(()).expect("followed");
     };
     assert_eq!(within(24 * 3600).await, 1, "nothing changed");

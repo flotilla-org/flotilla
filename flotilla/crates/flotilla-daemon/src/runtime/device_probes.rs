@@ -65,7 +65,7 @@ impl DeviceProbes {
         let shown = |look: Look| match look {
             Ok(finding) if finding.is_awaited() => standing(finding),
             Ok(finding) => finding,
-            Err(held) => standing(not_observed("Held", &held)),
+            Err(held) => standing(not_observed(CapabilityFinding::HELD, &held)),
         };
         let answered = |look: &Look| !matches!(look, Ok(finding) if finding.is_awaited());
         let ended = {

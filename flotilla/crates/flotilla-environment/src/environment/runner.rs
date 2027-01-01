@@ -114,6 +114,9 @@ impl DockerEngine {
 /// How the Docker CLI and Buildx say that nothing answered at the endpoint.
 const NO_ENGINE: [&str; 3] = ["cannot connect to the docker daemon", "failed to connect to the docker api", "error during connect"];
 
+/// How they say that they did not reach it: nothing answered, or the account may not ask.
+const UNREACHED: [&str; 4] = [NO_ENGINE[0], NO_ENGINE[1], NO_ENGINE[2], "permission denied while trying to connect"];
+
 struct DockerEngineRunner {
     engine: DockerEngine,
     inner: Arc<dyn CommandRunner>,
@@ -190,7 +193,7 @@ impl DockerEnvironmentRunner {
 /// Whether a Docker command that failed saying `stderr` did not reach its engine.
 pub(super) fn docker_unreached(stderr: &str) -> bool {
     let said = stderr.to_ascii_lowercase();
-    NO_ENGINE.iter().chain(&["permission denied while trying to connect"]).any(|signal| said.contains(signal))
+    UNREACHED.iter().any(|signal| said.contains(signal))
 }
 
 /// Whether a failed look for an image that said `stderr` is Docker's answer that there is none.
@@ -223,9 +226,10 @@ pub(super) fn docker_said(stderr: &str) -> &str {
 fn exec_never_ran(output: &CommandOutput) -> bool {
     let (stdout, stderr) = (output.stdout.trim().to_lowercase(), output.stderr.trim());
     match output.exit_code {
-        Some(1) => ["Error response from daemon", "Cannot connect to the Docker daemon", "error during connect"]
-            .iter()
-            .any(|said| stderr.starts_with(said)),
+        Some(1) => {
+            let said = stderr.to_ascii_lowercase();
+            UNREACHED.iter().chain(&["error response from daemon"]).any(|signal| said.starts_with(signal))
+        }
         Some(126..=128) if stderr.is_empty() && !stdout.is_empty() => {
             // Runtimes name the program they could not execute: `exec: "gh": executable file not found in $PATH`.
             !(stdout.contains("exec: \"")

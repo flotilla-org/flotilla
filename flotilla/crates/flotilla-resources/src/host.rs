@@ -328,9 +328,13 @@ impl CapabilityFinding {
     /// The reason of a finding whose look is under way.
     pub const LOOKING: &str = "Looking";
 
+    /// The reason of a finding whose look waits for a device another vessel holds.
+    pub const HELD: &str = "Held";
+
     /// Whether nothing is known yet and its host looks again, so what needs it waits for that look.
     pub fn is_awaited(&self) -> bool {
-        self.value == ConditionValue::Unknown && [Self::UNANSWERED, Self::AWAITING_IMAGE, Self::LOOKING].contains(&self.reason.as_str())
+        self.value == ConditionValue::Unknown
+            && [Self::UNANSWERED, Self::AWAITING_IMAGE, Self::LOOKING, Self::HELD].contains(&self.reason.as_str())
     }
 }
 

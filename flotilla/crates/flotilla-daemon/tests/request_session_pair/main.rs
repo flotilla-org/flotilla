@@ -2809,7 +2809,7 @@ async fn await_look_then_cancel(
     assert!(waits_for.starts_with("waiting for host `remote-docker`") && waits_for.contains(what), "{waits_for}");
     daemon.cancel(command_id).await.expect("its command can be cancelled while it waits");
     let result = await_command_result(events, command_id).await;
-    assert!(matches!(result, CommandValue::Cancelled | CommandValue::Error { .. }), "{result:?}");
+    assert!(matches!(result, CommandValue::Cancelled), "{result:?}");
 }
 
 async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
