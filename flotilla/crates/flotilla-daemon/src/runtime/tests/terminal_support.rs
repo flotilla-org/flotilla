@@ -1,15 +1,12 @@
 use super::*;
+use flotilla_terminal::feed::SessionSight;
 
 pub(super) struct DeliveryProbePool {
     pub(super) inputs: StdMutex<Vec<String>>,
-    pub(super) activities: Vec<ScreenActivity>,
-    pub(super) observations: AtomicUsize,
     pub(super) deliveries: AtomicUsize,
     pub(super) lifecycle_changes: AtomicUsize,
     pub(super) retries: AtomicUsize,
-    pub(super) screens: Vec<String>,
     pub(super) submission_error: bool,
-    pub(super) working_after_delivery: bool,
     pub(super) recent_controller_input: AtomicBool,
     pub(super) controller_attached: AtomicBool,
     pub(super) draft: StdMutex<Option<String>>,
@@ -19,18 +16,13 @@ pub(super) struct DeliveryProbePool {
 }
 
 impl DeliveryProbePool {
-    pub(super) fn new(activities: Vec<ScreenActivity>) -> Self {
-        assert!(!activities.is_empty(), "delivery probe needs at least one activity state");
+    pub(super) fn new() -> Self {
         Self {
             inputs: StdMutex::new(Vec::new()),
-            activities,
-            observations: AtomicUsize::new(0),
             deliveries: AtomicUsize::new(0),
             lifecycle_changes: AtomicUsize::new(0),
             retries: AtomicUsize::new(0),
-            screens: Vec::new(),
             submission_error: false,
-            working_after_delivery: false,
             recent_controller_input: AtomicBool::new(false),
             controller_attached: AtomicBool::new(false),
             draft: StdMutex::new(None),
@@ -43,18 +35,19 @@ impl DeliveryProbePool {
 
 #[async_trait]
 impl TerminalPool for DeliveryProbePool {
+    async fn follow(&self, _: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        unreachable!("its session is shown through the crew's feed")
+    }
+
     fn tracks_session_liveness(&self) -> bool {
         true
     }
 
     async fn list_sessions(&self) -> Result<Vec<ProviderTerminalSession>, String> {
-        let observation = self.observations.fetch_add(1, Ordering::SeqCst);
-        let screen_activity = self.activities.get(observation).copied().unwrap_or_else(|| *self.activities.last().expect("activity state"));
         Ok(vec![ProviderTerminalSession {
             session_name: "agent".to_string(),
             status: TerminalStatus::Running,
             working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
-            screen_activity: Some(screen_activity),
             draft_set_aside: false,
         }])
     }
@@ -74,14 +67,6 @@ impl TerminalPool for DeliveryProbePool {
     async fn kill_session(&self, _session_name: &str) -> Result<(), String> {
         self.lifecycle_changes.fetch_add(1, Ordering::SeqCst);
         Ok(())
-    }
-
-    async fn capture_screen(&self, _: &str) -> Result<Option<String>, String> {
-        if self.working_after_delivery && self.deliveries.load(Ordering::SeqCst) > 0 {
-            return Ok(Some("• Working (1s • esc to interrupt)".into()));
-        }
-        let index = self.observations.load(Ordering::SeqCst).saturating_sub(1);
-        Ok(self.screens.get(index).or_else(|| self.screens.last()).cloned())
     }
 
     async fn deliver(&self, _session_name: &str, text: &str) -> Result<(), String> {
@@ -110,45 +95,6 @@ impl TerminalPool for DeliveryProbePool {
     }
 }
 
-// This fake stands in for the external PTY and harness: submission starts
-// a working turn, and the scenario explicitly ends it at the composer.
-pub(super) struct HooklessComposerPool {
-    pub(super) inner: FakeTerminalPool,
-    pub(super) submitted_screen: &'static str,
-}
-
-#[async_trait]
-impl TerminalPool for HooklessComposerPool {
-    async fn list_sessions(&self) -> Result<Vec<ProviderTerminalSession>, String> {
-        self.inner.list_sessions().await
-    }
-
-    async fn capture_screen(&self, id: &str) -> Result<Option<String>, String> {
-        self.inner.capture_screen(id).await
-    }
-
-    async fn deliver(&self, id: &str, text: &str) -> Result<(), String> {
-        self.inner.deliver(id, text).await?;
-        self.inner.set_captured_screen(id, self.submitted_screen).await;
-        Ok(())
-    }
-
-    async fn ensure_session(
-        &self,
-        _: &str,
-        _: &str,
-        _: &ExecutionEnvironmentPath,
-        _: &TerminalEnvVars,
-        _: &[TerminalSessionTag],
-    ) -> Result<(), String> {
-        unreachable!("scenario starts with a running crew")
-    }
-
-    async fn kill_session(&self, _: &str) -> Result<(), String> {
-        unreachable!("scenario never tears down its crew")
-    }
-}
-
 /// A pool that records each turn's key as cleat's keyed send does (cleat#411), holding keys a
 /// previous daemon's turns were accepted under, by when.
 pub(super) struct KeyedPool {
@@ -158,6 +104,10 @@ pub(super) struct KeyedPool {
 
 #[async_trait]
 impl TerminalPool for KeyedPool {
+    async fn follow(&self, find: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        self.inner.follow(find).await
+    }
+
     async fn list_sessions(&self) -> Result<Vec<ProviderTerminalSession>, String> {
         self.inner.list_sessions().await
     }
@@ -196,20 +146,13 @@ impl TerminalPool for KeyedPool {
     }
 }
 
-/// Reads crew session `name`'s screen as the terminal probe does, and records what it shows as
-/// this home's observation of its launch, as of now.
-pub(super) async fn refresh_message_test_attention(runtime: &TerminalControllerRuntime, name: &str) {
+/// Crew session `name` shows `sight`, at its first sight on a connection when `connected`: what
+/// follows it sees to that.
+pub(super) async fn look_after(runtime: &TerminalControllerRuntime, name: &str, sight: SessionSight, connected: bool) {
     let reads = runtime.state.daemon.lifecycle_reads();
-    let terminals = reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH).expect("terminal sessions");
-    let launch = terminals.get(name, None).expect("read launch").expect("attention holder");
-    let mut observation =
-        runtime.observe_attention(name, &launch, &Default::default()).await.expect("terminal observation").expect("observed attention");
-    if let Some(attention) = &mut observation.attention {
-        attention.as_of = flotilla_resources::clock::now();
-    }
-    terminals.observations().update(&launch.name, |held| {
-        held.observe(observation.attention, None, observation.occupancy);
-    });
+    let terminals = reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::FOLLOWING).expect("terminal sessions");
+    let launch = terminals.get(name, None).expect("read launch").expect("a launch");
+    runtime.look_after(&launch, name, &sight, connected, false).await;
 }
 
 // The vessel pool's process boundary exposes a Cleat endpoint; lifecycle behavior
@@ -218,6 +161,10 @@ pub(super) struct AttachableToolPool(pub(super) FakeTerminalPool);
 
 #[async_trait]
 impl TerminalPool for AttachableToolPool {
+    async fn follow(&self, find: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        self.0.follow(find).await
+    }
+
     fn tracks_session_liveness(&self) -> bool {
         true
     }
@@ -300,20 +247,16 @@ impl CommandRunner for ControllerCleatRunner {
         use flotilla_provider_runtime::CommandOutput;
         let start = args
             .iter()
-            .position(|arg| {
-                matches!(*arg, "list" | "capture" | "inspect" | "recognizer" | "send" | "clear-composer" | "restore-composer" | "wait")
-            })
+            .position(|arg| matches!(*arg, "list" | "inspect" | "recognizer" | "send" | "clear-composer" | "restore-composer" | "wait"))
             .expect("cleat operation in controlled client envelope");
         let args = &args[start..];
         let quiet = !self.probe.recent_controller_input.load(Ordering::SeqCst);
         let refusal = |reason: &str| Ok(CommandOutput { stdout: String::new(), stderr: reason.into(), exit_code: Some(1) });
         let stdout = match args[0] {
             "list" => {
-                self.probe.observations.fetch_add(1, Ordering::SeqCst);
                 serde_json::json!([{"id":"agent","status":if self.probe.controller_attached.load(Ordering::SeqCst) {"Attached"} else {"Detached"},
                     "draft_set_aside": self.set_aside.as_ref().is_some_and(|held| !held.lock().unwrap().is_empty())}]).to_string()
             }
-            "capture" => self.probe.capture_screen("agent").await?.unwrap_or_default(),
             "inspect" => {
                 let draft = self.probe.draft.lock().unwrap().clone().unwrap_or_default();
                 let recognizer = self

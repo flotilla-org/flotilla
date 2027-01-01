@@ -362,6 +362,7 @@ impl Client {
         if self.retry == Retry::UntilFailure {
             return self.give_up(reason);
         }
+        self.changed |= self.status.error.as_ref() != Some(&reason);
         self.status.error = Some(reason);
         let wait = if std::mem::take(&mut self.retry_now) { Duration::ZERO } else { self.backoff };
         self.phase = Phase::Waiting { until: now + wait };

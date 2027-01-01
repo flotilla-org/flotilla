@@ -474,6 +474,9 @@ struct MockTerminalPool {
 
 #[async_trait]
 impl TerminalPool for MockTerminalPool {
+    async fn follow(&self, _find: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        unreachable!("nothing here follows terminals")
+    }
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {
         Ok(vec![TerminalSession::builder()
             .session_name("existing-session".into())
