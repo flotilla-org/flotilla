@@ -2695,8 +2695,8 @@ impl super::LeafSubscriptionTable {
         if stall_evidence::refused(&condition.evidence).is_some() {
             return true;
         }
-        // A list of what waits on a person shows a message's first line: why the crew stopped.
-        let reason = format!("{}\n\n{}", condition.evidence.trim(), stall_supervision_brief(convoy, condition));
+        // Why the crew stopped, first; that no supervisor took it is in the request below.
+        let reason = format!("{}\n\n{}", stall_evidence::in_words(&condition.evidence), stall_supervision_brief(convoy, condition));
         let told = self.tell_person(namespace, convoy, condition, person, reason).await;
         if let Err(error) = &told {
             tracing::warn!(convoy = %convoy.name(), seat = ?condition.seat(), %error, "a stall could not be told to a person");
@@ -2912,7 +2912,11 @@ impl super::LeafSubscriptionTable {
             });
             // A prompt is what the crew's hooks told of, not its own report: its answer ends it (#6005).
             let (evidence, source) = match stall_evidence::asked(&attention.reason) {
-                Some(asked) => (stall_evidence::needs_input(asked), StallEvidenceSource::Hook),
+                // Whole, as the request gives it: judged again, it is told in the same message.
+                Some(asked) => {
+                    let evidence = stall_evidence::requested(&attention.reason);
+                    (evidence.map_or_else(|| stall_evidence::needs_input(asked), str::to_owned), StallEvidenceSource::Hook)
+                }
                 None => (attention.reason, StallEvidenceSource::Crew),
             };
             let condition = StalledCondition {

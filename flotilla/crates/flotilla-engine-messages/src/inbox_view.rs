@@ -28,7 +28,7 @@ use flotilla_engine_store::{
 use flotilla_protocol::table::Row;
 use flotilla_resources::{
     convoy::engine::{convoy_records, launch_address},
-    convoy_records::ConvoyMemory,
+    convoy_records::{called, ConvoyMemory},
     engine_records::UnloggedRead,
     lifecycle_reads::LifecycleReads,
 };
@@ -261,6 +261,13 @@ pub struct Launch {
     seats: usize,
     /// What it works on, linked still.
     subjects: Vec<Address>,
+}
+
+impl Launch {
+    /// What people call it ([`called`]).
+    fn called(&self) -> Option<&str> {
+        called(self.title.as_deref(), self.role.as_deref())
+    }
 }
 
 /// The newest launch of `convoy` any home holds, of those that read.
@@ -569,8 +576,7 @@ fn work(crew: &Address, convoy: Option<&Address>, launch: Option<&Launch>) -> St
 /// The `place` of a message about `subject` in `convoy`, launched as `launch`.
 fn place(subject: Option<&Address>, convoy: Option<&Address>, launch: Option<&Launch>) -> Option<String> {
     let Some(convoy) = convoy else { return subject.map(|subject| subject.name().to_owned()) };
-    let name = launch.and_then(|launch| launch.title.as_ref().or(launch.role.as_ref()));
-    Some(with_crew(name.map_or_else(|| convoy.name(), String::as_str), subject, launch))
+    Some(with_crew(launch.and_then(Launch::called).unwrap_or_else(|| convoy.name()), subject, launch))
 }
 
 /// The convoy of launch record `name`, where `now` names it otherwise than `before` did.

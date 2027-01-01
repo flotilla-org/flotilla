@@ -32,14 +32,14 @@ guards = ["composer[value='']"]
 role = "composer"
 value = ""
 
-# Three spaces are typed here. Claude Code only moves the cursor, which does not re-run the
-# recognizer, so the box still reads empty: flotilla-org/flotilla#5917.
+# Three spaces are typed here. Claude Code draws nothing and only moves the cursor:
+# flotilla-org/flotilla#5917.
 [[marker]]
 name = "draft-space"
 state = "idle"
 [[marker.role]]
 role = "composer"
-value = ""
+value = "   "
 
 [[marker]]
 name = "draft-newline-caret-up"

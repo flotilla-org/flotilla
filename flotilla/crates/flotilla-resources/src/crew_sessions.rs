@@ -518,8 +518,7 @@ impl CrewSession {
 
     /// Whether a turn can be given to its agent now: it runs, and is known afresh to be idle.
     pub fn at_turn_boundary(&self, agent: Option<&AgentActivityView>, now: DateTime<Utc>) -> bool {
-        let stale = self.observation.attention.as_ref().is_some_and(|attention| attention.is_stale_at(now));
-        self.is_running() && self.is_idle(agent) && !stale
+        self.is_running() && self.is_idle(agent) && !self.observation.is_stale_at(now)
     }
 
     /// Why [`Self::attention`] says a person is needed, where the session itself says why: its launch

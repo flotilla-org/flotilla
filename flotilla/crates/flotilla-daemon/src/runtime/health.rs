@@ -21,7 +21,7 @@ use flotilla_resources::ResourceError;
 use flotilla_resources::{
     ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
     AGENT_ADAPTERS_CAPABILITY, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE,
-    HELD_CREDENTIALS_CAPABILITY,
+    FLEET_PEOPLE_CONDITION_TYPE, HELD_CREDENTIALS_CAPABILITY,
 };
 use flotilla_store::{kind_ports::KindKeyed, Listed};
 use serde_json::json;
@@ -208,6 +208,32 @@ impl RuntimeHealth {
             }
             None if failures.remove(FLEET_HOMES_CONDITION_TYPE).is_none() => return,
             None => {}
+        }
+        drop(failures);
+        self.heartbeat_now.notify_one();
+    }
+
+    /// Says which names of people, and where, nobody in the fleet answers to (#5370), or clears it.
+    pub(super) fn report_unknown_people(&self, unknown: &[String]) {
+        let mut failures = self.failures.lock().expect("runtime health lock poisoned");
+        let message = unknown.join("; ");
+        if failures.get(FLEET_PEOPLE_CONDITION_TYPE).map(|held| held.message.as_str()).unwrap_or_default() == message {
+            return;
+        }
+        if unknown.is_empty() {
+            failures.remove(FLEET_PEOPLE_CONDITION_TYPE);
+        } else {
+            warn!(%message, "a charter names someone who is not in the fleet");
+            let condition = HostCondition::builder()
+                .condition_type(FLEET_PEOPLE_CONDITION_TYPE)
+                .value(ConditionValue::False)
+                .reason("NobodyByThatName")
+                .message(message)
+                .observed_at(flotilla_resources::clock::now())
+                .blocks_readiness(false)
+                .blocks_forge_observation(false)
+                .build();
+            failures.insert(FLEET_PEOPLE_CONDITION_TYPE.to_string(), condition);
         }
         drop(failures);
         self.heartbeat_now.notify_one();

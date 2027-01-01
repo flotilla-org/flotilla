@@ -119,12 +119,16 @@ impl Observations for GateWorld {
 /// the fleet for a sender in none, sent as turn-rules. A person's own message is not
 /// dead-lettered to a person. The fleet's roles are learned on each sweep, the pass that drops
 /// messages; none is sent before the first.
-#[derive(Default)]
 struct DeadLetters {
+    keyed: Arc<keyed_reads::KeyedReads>,
     roles: std::sync::RwLock<Option<FleetRoles>>,
 }
 
 impl DeadLetters {
+    fn new(keyed: Arc<keyed_reads::KeyedReads>) -> Self {
+        Self { keyed, roles: std::sync::RwLock::default() }
+    }
+
     fn learn(&self, roles: &FleetRoles) {
         *self.roles.write().expect("dead letter roles") = Some(roles.clone());
     }
@@ -146,6 +150,10 @@ impl Supervision for DeadLetters {
         // Asked only after `supervisor` named one, so the roles are learned.
         let roles = self.roles.read().expect("dead letter roles");
         roles.as_ref().and_then(|roles| roles.address(TURN_RULES.name)).expect("turn-rules is a declared fleet role")
+    }
+    fn called(&self, inbox: &Address) -> Option<String> {
+        let called = self.keyed.lifecycle().and_then(|reads| keyed_reads::party_called(reads.as_ref(), inbox));
+        called.inspect_err(|error| tracing::debug!(%inbox, %error, "whom an undelivered message was to could not be read")).ok()
     }
 }
 
@@ -1041,6 +1049,8 @@ pub struct MessagePrimitives {
     home_reads: std::sync::OnceLock<Arc<dyn ports::HomeReads>>,
     /// How a home is named to a person, once installed.
     host_names: std::sync::OnceLock<HostNames>,
+    /// How the fleet names its people, once installed.
+    person_names: std::sync::OnceLock<Arc<dyn ports::PersonNames>>,
     /// The messages this host holds back from each session here, each with why, by session.
     held_back: Mutex<BTreeMap<String, BTreeMap<MessageRef, String>>>,
     /// The messages handed to each connected session flotilla did not start that it has not
@@ -1100,7 +1110,8 @@ impl MessagePrimitives {
         let log = flotilla_engine_store::MessageLog::new(store);
         let receipts = log.consumers();
         let world = Arc::new(GateWorld::new(Arc::clone(&clock)));
-        let dead_letters = Arc::new(DeadLetters::default());
+        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), kinds));
+        let dead_letters = Arc::new(DeadLetters::new(Arc::clone(&keyed)));
         let inbox = SqliteInbox::open(home, log, world.clone(), Arc::clone(&dead_letters) as Arc<dyn Supervision>)
             .map_err(|error| error.to_string())?;
         service.carry_receipts(<Resource<AgentSession> as StoredKind>::CODE, Arc::new(crews::needs_receipts));
@@ -1120,7 +1131,6 @@ impl MessagePrimitives {
         }));
         let changes =
             flotilla_engine_store::watch::SharedChanges::new(Arc::clone(&service), [<Resource<Message> as StoredKind>::CODE], "messages");
-        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), kinds));
         let observation_staleness = Arc::new(std::sync::OnceLock::new());
         Ok(Self {
             home: home.to_owned(),
@@ -1146,6 +1156,7 @@ impl MessagePrimitives {
             observation_staleness,
             home_reads: std::sync::OnceLock::new(),
             host_names: std::sync::OnceLock::new(),
+            person_names: std::sync::OnceLock::new(),
             held_back: Mutex::default(),
             handed: Mutex::default(),
             delivery: std::sync::OnceLock::new(),
@@ -1302,6 +1313,20 @@ impl MessagePrimitives {
         self.host_names.get().and_then(|names| names(home)).unwrap_or_else(|| home.to_owned())
     }
 
+    /// Installs how the fleet names its people; until then everyone is their name.
+    pub fn install_person_names(&self, names: Arc<dyn ports::PersonNames>) -> Result<(), String> {
+        self.person_names.set(names).map_err(|_| "the people's names are already installed".to_owned())
+    }
+
+    fn person_names(&self) -> Arc<dyn ports::PersonNames> {
+        self.person_names.get().map_or_else(|| Arc::new(ports::NamedByCharter) as Arc<dyn ports::PersonNames>, Arc::clone)
+    }
+
+    /// The person a charter means by `name`: as records say them, or `name` where nobody has it.
+    pub fn person_named(&self, name: &str) -> String {
+        self.person_names().typed(name).unwrap_or_else(|_| name.to_owned())
+    }
+
     /// Says why this host holds `messages` back from session `session` here, in place of what it
     /// held back from it before.
     pub fn hold_back(&self, session: &str, messages: BTreeMap<MessageRef, String>) {
@@ -1401,6 +1426,11 @@ impl MessagePrimitives {
         }
     }
 
+    /// The records a turn's framing reads, none read yet, naming people as the fleet does.
+    pub fn framing_records(&self, namespace: &str) -> FramingRecords {
+        FramingRecords::empty(namespace, self.person_names())
+    }
+
     /// `resources`, each with when it was created, in the old shape, each read on the records it
     /// names.
     pub async fn old_views(
@@ -1409,7 +1439,7 @@ impl MessagePrimitives {
         roles: &FleetRoles,
         resources: &[(CreatedAt, Resource<Message>)],
     ) -> Result<Vec<Result<ResourceObject<OldMessage>, String>>, ResourceError> {
-        let mut records = FramingRecords::empty(namespace);
+        let mut records = self.framing_records(namespace);
         let views = self
             .spell(&mut records, |records| {
                 resources.iter().map(|(created, resource)| old_view(resource, *created, namespace, roles, records)).collect()
@@ -3186,6 +3216,10 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     async fn end_questions(&self, namespace: &str, seats: &[String], reason: &str) -> Result<Vec<String>, String> {
         MessagePrimitives::end_questions(self, namespace, seats, reason).await
     }
+    fn person_named(&self, name: &str) -> String {
+        MessagePrimitives::person_named(self, name)
+    }
+
     async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
         MessagePrimitives::awaited_people(self, namespace, seat).await
     }

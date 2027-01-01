@@ -6,6 +6,7 @@ use flotilla_schema::By;
 
 use super::{ConvoyEnd, ConvoyNotes, ConvoyRecord, CrewNotes, Ending, SeatRecord, WorkFacts};
 use crate::{
+    attentions::{reason_of, Attention, Fact, Reclaiming},
     convoy::{
         admission::{AdmissionDocument, EarlierDispatcher},
         promises::{Promise, PromiseKind, PromiseSource, PromiseState, Submission, SubmissionVerdict},
@@ -332,4 +333,59 @@ fn the_notes_claim_what_dropping_them_frees() {
     let freed = before - live();
     drop(changes);
     assert!((claimed - freed).abs() * 10 <= freed, "claimed {claimed}, freed {freed}");
+}
+
+// Behaviour: whatever a person is told, its first line says in words what happened and to whom, by
+// the name people call the convoy, never its record's, and the reason reads back without it.
+#[test]
+fn a_person_is_told_whom_it_happened_to() {
+    let mut convoy = record(PromiseState::Open);
+    convoy.name = "convoy-c734df0d#217964".into();
+    let of = || "convoy-c734df0d#217964".to_owned();
+    let vessel = || "work".to_owned();
+    let (project, role) = (|| "flotilla".to_owned(), || "coder".to_owned());
+    let stalled = |role| Fact::Stalled { convoy: of(), role, person: None };
+    let told = |fact, reason: &str, convoy: &ConvoyRecord| {
+        let body = Attention::new(fact, reason, at(0)).told(Some(convoy));
+        assert_eq!(reason_of(&body), reason);
+        assert_eq!(reason_of(reason), reason);
+        body.strip_suffix(&format!("\n\n{reason}")).unwrap_or_else(|| panic!("{body}")).to_owned()
+    };
+    for (fact, reason, line) in [
+        (Fact::VesselFailed { convoy: of(), vessel: vessel() }, "no such image", "fixer failed"),
+        (stalled(Some(role())), "Which file?\n\nSupervise it.", "fixer stopped and needs you"),
+        (stalled(Some(role())), "Waiting at a prompt: Bash: ls", "fixer needs your input"),
+        (stalled(None), "full", "fixer stopped and needs you"),
+        (Fact::Hold { convoy: of() }, "why", "fixer couldn't be started again"),
+        (Fact::Refused { project: project(), role: role(), convoy: of() }, "why", "fixer couldn't start"),
+        (Fact::ReclaimRefused { convoy: of(), what: Reclaiming::Convoy }, "why", "fixer ended, but not all it used could be removed"),
+        (
+            Fact::CredentialRefresh { convoy: of(), vessel: vessel(), failures: BTreeMap::new() },
+            "github: why",
+            "fixer has credentials that can't be refreshed",
+        ),
+        (Fact::DeliveryHeld { session: "s".into(), convoy: of(), role: role() }, "why", "fixer isn't taking its messages"),
+        (Fact::AccountLimit { convoy: of(), role: role() }, "why", "fixer stopped at its account's usage limit"),
+        (Fact::AgentUnreachable { convoy: of(), vessel: vessel() }, "why", "fixer can't be reached in its vessel"),
+        (Fact::ConversationEndLost { convoy: of(), role: role() }, "why", "fixer lost the end of its conversation"),
+    ] {
+        assert_eq!(told(fact, reason, &convoy), line);
+    }
+
+    convoy.title = Some("Fix the parser".into());
+    convoy.seats = BTreeMap::from([(
+        "work".to_owned(),
+        BTreeMap::from([("coder".to_owned(), SeatRecord::default()), ("reviewer".to_owned(), SeatRecord::default())]),
+    )]);
+    assert_eq!(told(stalled(Some(role())), "idle", &convoy), "coder in Fix the parser stopped and needs you");
+    let failed = |convoy: &ConvoyRecord| told(Fact::VesselFailed { convoy: of(), vessel: vessel() }, "why", convoy);
+    assert_eq!(failed(&convoy), "Fix the parser failed");
+    convoy.title = Some("Fix the parser ".repeat(20));
+    let long = failed(&convoy);
+    assert!(long.starts_with("Fix the parser Fix") && long.ends_with("… failed") && long.chars().count() < 70, "{long}");
+    // A standing role's convoy that has not started: each project may have a governor.
+    (convoy.title, convoy.admission, convoy.stored_role) = (None, None, Some("governor".into()));
+    assert_eq!(failed(&convoy), "The flotilla governor failed");
+    convoy.stored_role = None;
+    assert_eq!(failed(&convoy), "A convoy of flotilla failed");
 }

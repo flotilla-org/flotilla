@@ -457,6 +457,17 @@ async fn a_vendor_refusing_to_provision_fails_its_convoy() {
     let reason = failed.message().unwrap_or_default();
     assert!(reason.contains("dummy vendor refuses to provision"), "the convoy names why its work failed: {reason}");
     assert_eq!((daemon.counts().environments_provisioned, daemon.counts().sessions_launched), (0, 0));
+
+    // The operator reads which convoy failed, by the name they gave it, and why below that.
+    let inbox = crate::person_push::person_inbox(&daemon).await;
+    let [told] = inbox.as_slice() else { panic!("one message: {inbox:#?}") };
+    let (first, why) = told.body.split_once('\n').expect("the reason below");
+    assert_eq!(first, format!("{} failed", failed.role()), "{told:?}");
+    assert!(!first.contains(&refused) && !first.contains(&failed.launch.launch_of), "no record name: {first}");
+    assert!(why.contains("dummy vendor refuses to provision") && !why.contains("failed: "), "{why}");
+    let row = daemon.wait_row("the message", "inbox", r#"to == "operator" && state == "waiting""#, |_| true).await;
+    assert_eq!(text(&row, "title"), first, "the inbox lists it by that line");
+
     daemon.vendor().refuse_provisioning(false);
     let accepted = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     daemon.wait_convoy_named(&accepted, "Landed", in_phase(ConvoyPhase::Landed)).await;

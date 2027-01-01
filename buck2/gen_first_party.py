@@ -52,6 +52,18 @@ _conpty_targets = open(os.path.join(ROOT, "cleat", "targets.bzl")).read()
 for _key, _name in (("package", "CONPTY_PACKAGE"), ("version", "CONPTY_VERSION"), ("sha256", "CONPTY_SHA256")):
     if f'{_name} = "{CONPTY_PIN[_key]}"' not in _conpty_targets:
         sys.exit(f"cleat/targets.bzl: {_name} must be cleat/tools/conpty.toml's {_key}, {CONPTY_PIN[_key]}")
+# flotilla/targets.bzl's tcmalloc is the one flotilla-heap's build.rs makes for Cargo.
+_heap = os.path.join(ROOT, "flotilla", "crates", "flotilla-heap")
+_heap_build = open(os.path.join(_heap, "build.rs"), encoding="utf-8").read()
+_heap_target = open(os.path.join(ROOT, "flotilla", "targets.bzl"), encoding="utf-8").read().partition("def _tcmalloc_target")[2].partition("\ndef ")[0]
+_heap_src = os.path.join(_heap, "gperftools", "src")
+if sorted(re.findall(r'"([\w/-]+\.cc)"', _heap_build)) != sorted(
+        os.path.relpath(f, _heap_src).replace(os.sep, "/") for f in globmod.glob(os.path.join(_heap_src, "**", "*.cc"), recursive=True)):
+    sys.exit("flotilla-heap's build.rs must compile every .cc file in gperftools/src, as flotilla/targets.bzl does")
+_heap_replaced = lambda text, opening: re.search(re.escape(opening) + r"\[([^\]]*)\]", text)[1]
+if (sorted(re.findall(r'\.define\("(\w+)", None\)', _heap_build)) != sorted(re.findall(r'"-D(\w+)"', _heap_target))
+        or _heap_replaced(_heap_build, "REPLACED: [&str; 9] = ") != _heap_replaced(_heap_target, "for function in ")):
+    sys.exit("flotilla/targets.bzl: tcmalloc-minimal must have the defines and functions of flotilla-heap's build.rs")
 TEST_ENV = {name: value for name, value in CARGO_ENV.items() if isinstance(value, str) and name != "LIBSQLITE3_FLAGS"}
 # The opt-levels Cargo's profiles give a member. The dev profile's go to its library alone and
 # apply in dev builds only, the release profile's to its library and programs in release builds
@@ -79,7 +91,10 @@ EXTRA_DEPS = {"cleat": {"ghostty-vt": ["//cleat/ghostty:ghostty-vt"]}}
 # Dependencies a crate has on one platform whatever its features, which its
 # build script provides under Cargo: on Windows, Cleat's bundled ConPTY, staged
 # beside every executable that links it (cleat/targets.bzl, ADR 0006).
-PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
+PLATFORM_DEPS = {
+    "cleat": {"windows": ["//cleat:conpty-runtime"]},
+    "flotilla-heap": {"linux": ["//flotilla:tcmalloc-minimal"]},
+}
 
 # Feature variants CI checks beside the tree's own resolution, as Cargo's
 # `--features` and `--no-default-features` runs did: each is a copy of the
@@ -149,6 +164,9 @@ VARIANTS = {
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
+# Crates whose build script only compiles C++, which a target in PLATFORM_DEPS does instead. The
+# prelude's wrapper of a build script's compiler needs Python 3.12, and releases build with 3.11.
+BUILDSCRIPT_BY_BUCK = {"flotilla-heap"}
 # Executables get the shared C libraries they link beside them, as Cargo's
 # build scripts stage them on Windows (ghostty-vt.dll, conpty.dll): the
 # prelude does so for a statically linked Rust executable only when asked.
@@ -274,6 +292,7 @@ BUILDSCRIPT_ENV = {
     "flotillad": BUILD_ID_ENV | {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
+    "flotilla-people": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,
     # The same for every commit, as most of flotilla is above this crate: `flotillad` puts the
     # commit in its place (`flotilla_resources::stdlib::initialize_tree_commit`).
@@ -283,7 +302,7 @@ BUILDSCRIPT_ENV = {
 # stamps the tools image of a release; without it the script reads the checked-in address.
 BUILDSCRIPT_ENV_IF_SET = {"drydock": {"DRYDOCK_TOOLS_IMAGE": ("drydock", "tools_image")}}
 # The binaries that share one build id (flotilla/crates/build_identity.rs).
-BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
+BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp", "flotilla-people"]
 
 # Sources of a crate whose directory is its project's root (flotilla), which
 # would otherwise take the whole project.
@@ -760,7 +779,7 @@ for pid, variant in jobs:
 """)
     pkg_flags = lint_flags(p) + check_cfg_flags(p)
     clippy_attr = '\n    clippy_configuration = ":clippy-toml",' if clippy_toml(proj) else ""
-    bs = next((t for t in p["targets"] if "custom-build" in t["kind"]), None)
+    bs = None if pkg in BUILDSCRIPT_BY_BUCK else next((t for t in p["targets"] if "custom-build" in t["kind"]), None)
     rustc_flags = []
     if bs:
         summary["build scripts"] += 1

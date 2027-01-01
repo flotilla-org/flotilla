@@ -10,6 +10,7 @@ use flotilla_engine_store::{
     stream::Service,
     views::{Subscription, ViewRead, Views},
 };
+use flotilla_muster::People;
 use flotilla_provisioning::engine::reads::unreadable_of;
 use flotilla_resources::{convoy::engine::seat_address, unreadable::UnreadableRecord};
 use flotilla_schema::{
@@ -51,15 +52,6 @@ pub(super) async fn blocking<T: Send + 'static>(
 
 fn views(service: &Service) -> Result<Views, String> {
     Views::of(&service.store()).map_err(|error| error.to_string())
-}
-
-/// `op` over the views of `service`'s log.
-async fn viewed<T: Send + 'static>(
-    service: &Arc<Service>,
-    op: impl FnOnce(&Views) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let service = Arc::clone(service);
-    off_runtime(move || op(&views(&service)?)).await?
 }
 
 /// The table of every record held here, of any kind and home, that this build cannot decode
@@ -126,35 +118,34 @@ fn owner<'a>(kinds: &'a KindRegistry, name: &str) -> Option<&'a TableSet> {
     kinds.iter().find(|set| set.tables.iter().any(|table| table.name == name) || set.log_projection().name == name)
 }
 
-pub(super) async fn list(service: &Arc<Service>) -> Result<Vec<Value>, String> {
-    viewed(service, |views| {
-        Ok(views
-            .kinds()
-            .iter()
-            .map(|set| {
-                let names: Vec<_> =
-                    set.tables.iter().map(|table| table.name.clone()).chain(std::iter::once(set.log_projection().name)).collect();
-                let facets: Vec<_> = set
-                    .tables
-                    .iter()
-                    .filter(|table| table.described.iter().any(|mark| matches!(mark, Described::Facet { .. })))
-                    .map(|table| &table.name)
-                    .collect();
-                // A table the machine declares a subject table, such as a convoy's subject links.
-                let subjects: Vec<_> = set.tables.iter().filter(|table| table.subject.is_some()).map(|table| &table.name).collect();
-                let mut kind = json!({"kind":set.kind,"root":set.tables[0].name,"tables":names});
-                if !facets.is_empty() {
-                    kind["facets"] = json!(facets);
-                }
-                if !subjects.is_empty() {
-                    kind["subjects"] = json!(subjects);
-                }
-                kind
-            })
-            .chain(std::iter::once(json!({"kind":unreadable_description().kind,"root":UNREADABLE,"tables":[UNREADABLE]})))
-            .collect())
-    })
-    .await
+/// Every kind with its tables. Blocking.
+pub(super) fn list(service: &Service) -> Result<Vec<Value>, String> {
+    let views = views(service)?;
+    Ok(views
+        .kinds()
+        .iter()
+        .map(|set| {
+            let names: Vec<_> =
+                set.tables.iter().map(|table| table.name.clone()).chain(std::iter::once(set.log_projection().name)).collect();
+            let facets: Vec<_> = set
+                .tables
+                .iter()
+                .filter(|table| table.described.iter().any(|mark| matches!(mark, Described::Facet { .. })))
+                .map(|table| &table.name)
+                .collect();
+            // A table the machine declares a subject table, such as a convoy's subject links.
+            let subjects: Vec<_> = set.tables.iter().filter(|table| table.subject.is_some()).map(|table| &table.name).collect();
+            let mut kind = json!({"kind":set.kind,"root":set.tables[0].name,"tables":names});
+            if !facets.is_empty() {
+                kind["facets"] = json!(facets);
+            }
+            if !subjects.is_empty() {
+                kind["subjects"] = json!(subjects);
+            }
+            kind
+        })
+        .chain(std::iter::once(json!({"kind":unreadable_description().kind,"root":UNREADABLE,"tables":[UNREADABLE]})))
+        .collect())
 }
 
 pub(super) fn home(namespace: &str, local: &str) -> String {
@@ -260,6 +251,8 @@ enum Column {
     Computed(&'static [Part]),
     /// Who made the record.
     MadeBy,
+    /// [`Column::MadeBy`], a person by the name they go by.
+    MadeByName,
     /// The address of the subject the row is about.
     Address,
     /// One that cannot be read, and why.
@@ -345,6 +338,7 @@ impl Plan {
             let column = match stored(source, name) {
                 Some((at, column)) => Column::Stored(at, As::of(column)),
                 None if table == 0 && *name == super::MADE_BY => Column::MadeBy,
+                None if table == 0 && *name == super::MADE_BY_NAME => Column::MadeByName,
                 None => match marked(kinds, set, source, name, &place, &mut joins) {
                     Some(column) => column,
                     None if *name == super::ADDRESS && subject.is_some() => Column::Address,
@@ -552,6 +546,7 @@ pub(super) struct State {
     views: ViewRead,
     kinds: Views,
     here: String,
+    people: Arc<People>,
 }
 
 /// A record by its kind, home and name.
@@ -797,13 +792,13 @@ fn target<'a>(cell: Cell<'a>, part: impl Fn(RecordName<'a>) -> Cow<'a, str>) -> 
 
 impl State {
     /// The store now. Blocking.
-    pub(super) fn now(service: &Service) -> Result<Self, String> {
+    pub(super) fn now(service: &Service, people: &Arc<People>) -> Result<Self, String> {
         let views = views(service)?;
         let kept = service.store().keep();
         // Read after the state is taken, so each record is either as this read holds it or written
         // since, which the write's own wake tells.
         let read = views.read().map_err(|error| error.to_string())?;
-        Ok(Self { kept, views: read, kinds: views, here: service.home().to_owned() })
+        Ok(Self { kept, views: read, kinds: views, here: service.home().to_owned(), people: Arc::clone(people) })
     }
 
     /// Each home's position.
@@ -1263,6 +1258,10 @@ impl Cells for HeldRow<'_> {
             Column::MadeBy => {
                 let by = self.held.made_by().map_err(|error| error.to_string())?;
                 by.shown().map_or(Field::Null, |by| Field::Text(by.to_owned().into()))
+            }
+            Column::MadeByName => {
+                let by = self.held.made_by().map_err(|error| error.to_string())?;
+                by.shown().map_or(Field::Null, |by| Field::Text(self.state.people.shown_address(by).into()))
             }
             Column::Computed(parts) => self.computed(parts)?.map_or(Field::Null, |text| Field::Text(text.into())),
             Column::Address => {

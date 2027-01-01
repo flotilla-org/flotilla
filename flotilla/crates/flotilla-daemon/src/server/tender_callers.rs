@@ -9,10 +9,12 @@
 use std::path::{Path, PathBuf};
 
 use flotilla_protocol::CallerHost;
-use flotilla_resources::FleetMember;
 use tokio::net::UnixStream;
 
-use crate::{fleet_members::FleetMembers, runtime::tender_link::TenderControl};
+use crate::{
+    fleet_members::{FleetMembers, Member},
+    runtime::tender_link::TenderControl,
+};
 
 /// The caller on one connection to the main socket.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,12 +25,22 @@ pub enum MainSocketCaller {
     Host(CallerHost),
     /// A person of the fleet, through one of their Tender instances.
     Person(CallerPerson),
+    /// An instance this host's Tender trusts, while this host has lost the roster that would say
+    /// whose it is. It may give that back, and nothing else ([`GIVES_BACK_ONLY`]).
+    GivingBack(CallerHost),
 }
+
+/// Why an instance that may only give the fleet's people back is refused anything else.
+pub const GIVES_BACK_ONLY: &str =
+    "this home has lost its fleet's roster, so it knows none of its people: `flotilla people sync` gives it back";
 
 /// A person of the fleet, and the instance, as this host's Tender names it, they call through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallerPerson {
+    /// What records say of them: their Muster id, or before the fleet's move their name.
     pub person: String,
+    /// What to call them.
+    pub name: String,
     pub via: CallerHost,
 }
 
@@ -38,7 +50,8 @@ impl MainSocketCaller {
         match self {
             Self::Local => None,
             Self::Host(host) => Some(format!("host:{}", host.name)),
-            Self::Person(person) => Some(format!("{} via {}", person.person, person.via.name)),
+            Self::Person(person) => Some(format!("{} via {}", person.name, person.via.name)),
+            Self::GivingBack(host) => Some(format!("not known via {}", host.name)),
         }
     }
 }
@@ -80,17 +93,16 @@ async fn named_caller(socket: &Path, tender: &Result<PathBuf, String>, members: 
         .await
         .map_err(|error| unnamed(format!("this host's Tender instance did not answer who it is ({error})")))?
         .ok_or_else(|| unnamed("this host's Tender instance names no caller there".to_owned()))?;
-    let designation = members.designation().await.map_err(unnamed)?.map_err(|none| unnamed(none.to_string()))?;
     let trusted =
         control.trusted().await.map_err(|error| unnamed(format!("this host's Tender instance did not list its members ({error})")))?;
     let named = trusted.into_iter().find(|member| member.fingerprint == caller.instance).map(|member| member.instance.name);
     let fingerprint = caller.instance.0;
-    let member = designation
-        .member(&fingerprint)
-        .ok_or_else(|| unnamed(format!("instance {fingerprint} is neither a home nor a person's instance of this fleet")))?;
+    let trusted = named.is_some();
     let instance = CallerHost { name: named.unwrap_or_else(|| fingerprint.clone()), instance: fingerprint.clone() };
-    Ok(match member {
-        FleetMember::Home => MainSocketCaller::Host(instance),
-        FleetMember::Person(person) => MainSocketCaller::Person(CallerPerson { person: person.to_owned(), via: instance }),
-    })
+    match members.member(&fingerprint).await {
+        Ok(Member::Home) => Ok(MainSocketCaller::Host(instance)),
+        Ok(Member::Person(person)) => Ok(MainSocketCaller::Person(CallerPerson { person: person.id, name: person.name, via: instance })),
+        Err(_) if trusted && members.takes_back().await.map_err(unnamed)? => Ok(MainSocketCaller::GivingBack(instance)),
+        Err(reason) => Err(unnamed(reason)),
+    }
 }

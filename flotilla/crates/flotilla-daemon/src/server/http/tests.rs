@@ -191,6 +191,7 @@ async fn the_parts_say_what_they_hold() {
         let report: flotilla_tracing::held::Report = serde_json::from_slice(&reply.body).expect("report");
         let part = report.parts.iter().find(|part| part.part == "a test's part").expect("the part");
         assert_eq!((part.bytes, part.items), (1_234, 2));
+        assert_eq!(report.heap.is_some(), cfg!(all(target_os = "linux", target_env = "gnu")), "{:?}", report.heap);
     }
     assert_eq!(daemon.call(CallerAuth::Anonymous, get("/v1/memory")).await.status, StatusCode::UNAUTHORIZED);
 }
@@ -1088,6 +1089,7 @@ async fn designate_fleet(daemon: &Incarnation, fleet: &str) {
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await

@@ -309,6 +309,7 @@ async fn registry_delivery_uses_the_deterministic_builder() {
                 }),
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await
@@ -370,6 +371,7 @@ async fn declare_image_cache(resources: &ResourceReads) {
                 }),
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await

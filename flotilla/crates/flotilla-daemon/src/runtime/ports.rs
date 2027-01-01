@@ -67,6 +67,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                             else { state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
                         .with_follow_cache(crate::resource_manifest::manifest_follow_cache(state.config.state_dir().as_path()))
                         .with_fleet(self.fleet.clone())
+                        .with_people(Arc::clone(state.daemon.fleet_people()))
                         .with_project_operations(state.daemon.clone());
                 let report = reconciler.reconcile_once().await?;
                 Ok(format!(

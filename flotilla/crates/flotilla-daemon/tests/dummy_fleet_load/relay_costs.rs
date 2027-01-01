@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::{
+    as_flotillad,
     edge_costs::{self, mb, Beside},
     edges::{
         github,
@@ -398,9 +399,13 @@ fn table(runs: &[(Run, edge_costs::Figures)]) -> String {
 ///
 /// `FLOTILLA_LOAD_RELAY_LOSE` names the changes whose events are lost, and
 /// `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` says for how long the relay is away.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[test]
 #[ignore = "measurement: 25 minutes of the dummy fleet"]
-async fn load_relay() {
+fn load_relay() {
+    as_flotillad(load_relay_run());
+}
+
+async fn load_relay_run() {
     if edge_costs::is_beside() {
         edge_costs::run_and_leave_figures().await;
         return;

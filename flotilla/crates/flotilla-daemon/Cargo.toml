@@ -13,6 +13,7 @@ skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-co
 rigging-alloc = {workspace = true, features = ["chrono"]}
 opentelemetry-otlp = {workspace = true, features = ["trace", "http-proto", "reqwest-blocking-client"]}
 flotilla-tracing = {workspace = true}
+flotilla-heap = {workspace = true}
 flotilla-cbor = {workspace = true}
 flotilla-admission = {workspace = true}
 flotilla-crew = {workspace = true}
@@ -28,6 +29,7 @@ flotilla-verbs = {workspace = true}
 rigging-condition = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-messaging = {workspace = true}
+flotilla-muster = {workspace = true}
 flotilla-executor = {workspace = true}
 flotilla-config = {workspace = true}
 flotilla-environment = {workspace = true}
@@ -109,6 +111,8 @@ flotilla-drydock = {workspace = true}
 libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
+flotilla-people = {workspace = true}
+rigging-stream = {workspace = true}
 flotilla-cli = {workspace = true}
 flotilla-relay-store-testkit = {workspace = true}
 binnacle-described = {workspace = true}

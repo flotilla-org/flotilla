@@ -180,7 +180,7 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 
 | Script | Under Cargo (coverage) | Under Buck |
 |---|---|---|
-| `flotilla`, `flotilla-tui`, `flotilla-table`, `flotilla-mcp`, `flotilla-vessel` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
+| `flotilla`, `flotilla-tui`, `flotilla-table`, `flotilla-mcp`, `flotilla-people`, `flotilla-vessel` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | all zeros for the commit, whatever `-c flotilla.tree_commit` says, so that a new commit rebuilds nothing above it: `flotillad` puts the real one in when it starts. `FLOTILLA_TREE_DIRECTORIES` from the generator |
 | `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY` from `-c flotilla.tree_dirty=true\|false` (`unknown` unstamped) |
 | `cleat` build profile | Cargo's `PROFILE` | `PROFILE`: `release` under `-c flotilla.release=true`, otherwise `debug` |
@@ -196,6 +196,11 @@ only `.exe` files on `PATH`, so a batch refusal there would never run: Cargo is 
 `CARGO` alone, and `GIT_DIR` names no repository, so any Git command fails. It is Python, not a shell script, because on Windows the prelude runs an
 `sh_binary` as a batch file, and cmd.exe cannot read a shell script. A script that needs another value
 from Cargo or Git takes it as a declared input, as those above do.
+
+`flotilla-heap`'s script only compiles C++ (tcmalloc), so Buck does not run it and builds
+`//flotilla:tcmalloc-minimal` instead (`BUILDSCRIPT_BY_BUCK` in the generator, which checks that the
+two agree). The prelude's wrapper of a build script's C compiler needs Python 3.12; fleet releases
+build on Debian 12, which has 3.11.
 
 ## Tests
 
