@@ -1342,7 +1342,9 @@ semantics = { settle = true, idempotent = true, wait_seconds = 120 }
 The values shown are the defaults.
 
 - `settle`: provision and resume return once drydockd observes the
-  environment running, and suspend and pause once it observes it stopped. The wait reads
+  environment running, and suspend and pause once it observes it stopped. Where the
+  provider declares `suspend_preserves_memory`, a stop that kept the disk only does
+  not settle a suspend. The wait reads
   drydockd's own observer and wakes on each event it logs. On an instance
   without a push way in it asks for one poll at once, and the observer
   watches the environment closely until the vendor says it has settled (see

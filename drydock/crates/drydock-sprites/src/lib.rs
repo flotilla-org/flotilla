@@ -572,6 +572,10 @@ fn cause(state: &mut Observation, stop_reason: Option<&Reason>) {
         *cause = Some(StopCause::PausedByProvider);
     }
 }
+/// Whether Sprites says it is deleting this Sprite.
+fn deleting(sprite: &Sprite) -> bool {
+    matches!(kit::observe(STATES, &sprite.status), Observation::Transitioning { phase: TransitionPhase::Destroying })
+}
 /// Sprites' own words on a row: its last error, why it is stopped, and how
 /// it last started or stopped, when it says.
 fn reason(v: &Sprite) -> Option<String> {
@@ -719,6 +723,11 @@ impl Provider for Sprites {
     /// read fails the list, which drydockd answers by keeping what it holds:
     /// a row's egress is enforced or advisory, with no unknown, so a row
     /// without its rules would report a change that did not happen.
+    ///
+    /// A Sprite being deleted is the exception: Sprites stops answering for
+    /// its rules (503 `sprite_unavailable`, 503 `cordoned`, then 404) while
+    /// it still lists it as `deleting` (recorded live on 2027-01-01). Its
+    /// row states no rules, and drydockd keeps those it holds.
     async fn list(&self, c: &Credentials) -> Result<Vec<Environment>> {
         let mut url = self.api.url(&["sprites"])?;
         url.query_pairs_mut().append_pair("max_results", &PAGE.to_string());
@@ -729,11 +738,19 @@ impl Provider for Sprites {
             if owner.as_ref().is_some_and(|owner| !sprite.labels.contains(owner)) {
                 return self.environment(sprite, None).map(Some);
             }
-            match self.api.get::<Policy>(self.sprite_url(&sprite.name, &["policy", "network"])?, c).await {
-                Ok(policy) => self.environment(sprite, Some(policy)).map(Some),
-                // Deleted since it was listed: it is gone, as the next list says.
+            if deleting(&sprite) {
+                return self.environment(sprite, None).map(Some);
+            }
+            let error = match self.api.get::<Policy>(self.sprite_url(&sprite.name, &["policy", "network"])?, c).await {
+                Ok(policy) => return self.environment(sprite, Some(policy)).map(Some),
+                Err(error) => error,
+            };
+            // Perhaps its deletion began after it was listed. Only the Sprite
+            // itself says so: its rules are 404 before it is.
+            match self.api.get::<Sprite>(self.sprite_url(&sprite.name, &[])?, c).await {
+                Ok(now) if deleting(&now) => self.environment(now, None).map(Some),
                 Err(ProtocolError::NotFound { .. }) => Ok(None),
-                Err(error) => Err(error),
+                _ => Err(error),
             }
         });
         let rows: Vec<Option<Environment>> = rows.buffered(POLICY_READS).try_collect().await?;
