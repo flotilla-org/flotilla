@@ -184,6 +184,7 @@ fn turn_inactivity_tracks_meaningful_evidence(tc: hegel::TestCase) {
             output_at: output.then_some(evidence),
             prompt_submit_at: None,
             prompts: 0,
+            prompts_done: 0,
             hook_at: hook.then_some(evidence),
         }),
     };

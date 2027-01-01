@@ -1811,41 +1811,100 @@ impl CommandAction {
         }
     }
 
-    /// Whether this action is a read-only query command.
+    /// Whether this is a query, which its home answers through `execute_query`, rather than a
+    /// command it runs. Each action is named, so a new one must say which it is.
     pub fn is_query(&self) -> bool {
-        matches!(
-            self,
-            CommandAction::QueryResolveRepository { .. }
-                | CommandAction::QueryRepoProviders { .. }
-                | CommandAction::QueryHostList {}
-                | CommandAction::QueryExplainProject { .. }
-                | CommandAction::QueryProjectList {}
-                | CommandAction::QueryCliList { .. }
-                | CommandAction::QueryHostStatus { .. }
-                | CommandAction::QueryHostProviders { .. }
-                | CommandAction::QueryFleetHealth {}
-                | CommandAction::QueryOldNames {}
-                | CommandAction::QueryFulfilmentList {}
-                | CommandAction::QueryImageBuild { .. }
-                | CommandAction::QueryDrydockRoom { .. }
-                | CommandAction::QueryFleetList { .. }
-                | CommandAction::QueryCrewStalls { .. }
-                | CommandAction::QueryBlob { .. }
-                | CommandAction::QueryCrewCapabilities { .. }
-                | CommandAction::QueryMessageContacts { .. }
-                | CommandAction::QueryCrewList { .. }
-                | CommandAction::QueryDaemonLogs { .. }
-                | CommandAction::QuerySessionLogs { .. }
-                | CommandAction::QuerySessionLog { .. }
-                | CommandAction::QueryExplainConvoy { .. }
-                | CommandAction::QueryDecisionDocument { .. }
-                | CommandAction::QueryResourceList { .. }
-                | CommandAction::QueryManifestRoots { .. }
-                | CommandAction::QueryResourceGet { .. }
-                | CommandAction::QueryIssues { .. }
-                | CommandAction::QueryIssueFetchByIds { .. }
-                | CommandAction::QueryIssueOpenInBrowser { .. }
-        )
+        match self {
+            Self::QueryIssues { .. }
+            | Self::QueryIssueFetchByIds { .. }
+            | Self::QueryIssueOpenInBrowser { .. }
+            | Self::QueryResolveRepository { .. }
+            | Self::QueryRepoProviders { .. }
+            | Self::QueryHostList { .. }
+            | Self::QueryProjectList { .. }
+            | Self::QueryExplainProject { .. }
+            | Self::QueryCliList { .. }
+            | Self::QueryHostStatus { .. }
+            | Self::QueryHostProviders { .. }
+            | Self::QueryFleetHealth { .. }
+            | Self::QueryOldNames { .. }
+            | Self::QueryFulfilmentList { .. }
+            | Self::QueryImageBuild { .. }
+            | Self::QueryFleetList { .. }
+            | Self::QueryCrewStalls { .. }
+            | Self::QueryBlob { .. }
+            | Self::QueryCrewCapabilities { .. }
+            | Self::QueryMessageContacts { .. }
+            | Self::QueryCrewList { .. }
+            | Self::QueryDaemonLogs { .. }
+            | Self::QuerySessionLogs { .. }
+            | Self::QuerySessionLog { .. }
+            | Self::QueryExplainConvoy { .. }
+            | Self::QueryDecisionDocument { .. }
+            | Self::QueryResourceList { .. }
+            | Self::QueryManifestRoots { .. }
+            | Self::QueryResourceGet { .. }
+            | Self::QuerySessionHanded { .. }
+            | Self::QueryDrydockRoom { .. } => true,
+            Self::Checkout { .. }
+            | Self::RemoveCheckout { .. }
+            | Self::FetchCheckoutStatus { .. }
+            | Self::OpenChangeRequest { .. }
+            | Self::CloseChangeRequest { .. }
+            | Self::MergeChangeRequest { .. }
+            | Self::OpenIssue { .. }
+            | Self::LinkIssuesToChangeRequest { .. }
+            | Self::ArchiveSession { .. }
+            | Self::GenerateBranchName { .. }
+            | Self::ConvoyWorkForceComplete { .. }
+            | Self::ConvoySettlePromise { .. }
+            | Self::ConvoyLink { .. }
+            | Self::ConvoyUnlink { .. }
+            | Self::ConvoyRename { .. }
+            | Self::ConvoyAbandon { .. }
+            | Self::ConvoyEnd { .. }
+            | Self::ConvoyRebind { .. }
+            | Self::ConvoyResume { .. }
+            | Self::ConvoyWithdrawPendingBrief { .. }
+            | Self::CrewHandoff { .. }
+            | Self::CrewStart { .. }
+            | Self::CrewPromise { .. }
+            | Self::CrewComplete { .. }
+            | Self::CrewFail { .. }
+            | Self::CrewStall { .. }
+            | Self::ConvoyResolveStall { .. }
+            | Self::ConvoyCreate { .. }
+            | Self::ConvoyStart { .. }
+            | Self::ConvoyPreview { .. }
+            | Self::WorkflowTemplateApply { .. }
+            | Self::ProjectAdd { .. }
+            | Self::ProjectApply { .. }
+            | Self::ProjectRegister { .. }
+            | Self::ProjectRefresh { .. }
+            | Self::ImageCheck { .. }
+            | Self::ImageBuildRetry { .. }
+            | Self::EnvironmentShell { .. }
+            | Self::TrackRepoPath { .. }
+            | Self::UntrackRepo { .. }
+            | Self::RepositoryRemoteRemove { .. }
+            | Self::Refresh { .. }
+            | Self::FleetPostInstall { .. }
+            | Self::FleetForgetHome { .. }
+            | Self::ResourceApply { .. }
+            | Self::ResourceManifestResolve { .. }
+            | Self::ConvoyRoll { .. }
+            | Self::ProjectRolesRead { .. }
+            | Self::HostAcceptAdapters { .. }
+            | Self::StandingRolesDeclare { .. }
+            | Self::ResourceReconcileNow { .. }
+            | Self::InvokeVerb { .. }
+            | Self::PersonInbox { .. }
+            | Self::PersonAcknowledge { .. }
+            | Self::PersonAnswer { .. }
+            | Self::ResourceStatusPatch { .. }
+            | Self::ResourceDelete { .. }
+            | Self::ResourceWatch { .. } => false,
+        }
     }
 }
 
