@@ -15,7 +15,8 @@ use wheelhouse_ingress::{AutomationIdParts, PlacementNode, PlacementProps};
 use super::*;
 use crate::fixture::{example, Row, Walk, Window};
 use crate::records::{
-    node_id, Props, CARD, MARK, OVERLAY, OWNER_WINDOW, OWNER_WORKSPACE, PANEL, ROW, SECTION, STRIP_ENTRY, TAB, TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
+    node_id, Props, CARD, MARK, OVERLAY, OWNER_WINDOW, OWNER_WORKSPACE, PANEL, ROW, SECTION, STRIP_ENTRY, TAB, TAB_STRIP, TILE, VIEW,
+    WINDOW, WORKSPACE,
 };
 use rigging_alloc::allocations;
 

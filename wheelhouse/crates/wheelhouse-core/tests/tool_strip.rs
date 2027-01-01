@@ -182,7 +182,17 @@ fn what_an_agent_cannot_report_is_not_called_empty() {
     open(&mut empty, convoy());
     assert_eq!(tasks(&empty, &[]), ("No agent".into(), true, true));
     assert_eq!(listed(&empty, &[])[0].0, "Views", "a convoy with no agents isn't one itself");
-    empty.feed(200, [patch(convoy(), &[("workspace.primary.state", text("ready")), ("workspace.primary.target", text("c")), ("action.primary.recipe", text("attach"))])]);
+    empty.feed(
+        200,
+        [patch(
+            convoy(),
+            &[
+                ("workspace.primary.state", text("ready")),
+                ("workspace.primary.target", text("c")),
+                ("action.primary.recipe", text("attach")),
+            ],
+        )],
+    );
     assert_eq!(entry(&empty, &[], "Agent").opens, Opens::Slot("primary".into()), "its own is named for what it is");
 }
 

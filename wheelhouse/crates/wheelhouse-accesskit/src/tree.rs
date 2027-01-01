@@ -10,8 +10,8 @@ use accesskit::{Action, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 
 use crate::names::{COMMANDS, COMMAND_PALETTE, EMPTY_PANEL, TABS, TOOL_STRIP, WORKSPACES};
 use crate::records::{
-    node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, MARK, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, STRIP_ENTRY, TAB, TAB_STRIP, TILE,
-    VIEW, WINDOW, WORKSPACE,
+    node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, MARK, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, STRIP_ENTRY, TAB,
+    TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
 };
 
 /// The palette's list of items, and an item in it: nodes the walk has no
