@@ -793,8 +793,13 @@ Admission places a drydock kind on the host whose flotillad advertises its
 drydockd. A kind whose drydockd or provider no host advertises is refused with
 that reason and never selected, unless a host says that it does not reach that
 drydockd now: a start that needs the kind then waits for it, and says so. A start
-already admitted waits for its drydockd in the same way, and `convoy explain` says so. When the provider declares `host_path` storage
-and its `storage_host` is the id of the host of a vessel's adopted worktree, the
+already admitted waits for its drydockd in the same way, and `convoy explain`
+says so. Its record names its instance and not that instance's drydockd, so where
+the instance is not registered here it waits while any drydockd this flotillad
+names is away, even if its own was taken out of `daemon.toml`. It fails once they
+all answer and none lists the instance; until then, abandon the convoy to end it.
+
+When the provider declares `host_path` storage and its `storage_host` is the id of the host of a vessel's adopted worktree, the
 vessel mounts that worktree and its main repository's `.git`, each at its own
 path, and runs its processes as the worktree's owner; otherwise it clones in the
 vessel. The id is what the `host-id` file under that host's state directory holds,
