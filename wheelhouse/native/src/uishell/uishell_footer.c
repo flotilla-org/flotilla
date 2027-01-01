@@ -8,60 +8,54 @@
 ////////////////////////////////
 //~ Shortcuts
 
-// The commands a person can put in the footer. The first is always there.
-read_only global String8 uishell_shortcut_commands[] =
+// The setting that keeps them, as saved. Which commands there are, and what
+// saves each change, is in the core (wheelhouse-core settings/footer.rs).
+internal WheelhouseText
+uishell_shortcuts_saved(void)
 {
-  str8_lit_comp("user_settings"),
-  str8_lit_comp("open_inbox"),
-  str8_lit_comp("new"),
-  str8_lit_comp("toggle_overview"),
-  str8_lit_comp("connect"),
-};
-
-typedef struct UIShell_Shortcuts UIShell_Shortcuts;
-struct UIShell_Shortcuts
-{
-  // Which of the commands, in the footer's order.
-  U64 v[ArrayCount(uishell_shortcut_commands)];
-  U64 count;
-};
-
-// Not saved: they are Settings alone again at the next launch.
-global UIShell_Shortcuts uishell_shortcuts = {.count = 1};
+  return rd_setting_text(rd_user_setting(uishell_sidebar_string(wheelhouse_footer_setting())));
+}
 
 internal U64
-uishell_shortcut_index(U64 command)
+uishell_shortcut_count(void)
 {
-  U64 i = 0;
-  while(i < uishell_shortcuts.count && uishell_shortcuts.v[i] != command) { i += 1; }
-  return i;
+  WheelhouseText saved = uishell_shortcuts_saved(), command;
+  U64 count = 0;
+  while(wheelhouse_footer_command(saved, count, &command)) { count += 1; }
+  return count;
 }
 
-internal void
-uishell_shortcut_add(U64 command)
+// The command at `index` of the footer; empty past the last.
+internal String8
+uishell_shortcut_at(U64 index)
 {
-  if(command >= ArrayCount(uishell_shortcut_commands) || uishell_shortcut_index(command) < uishell_shortcuts.count) { return; }
-  uishell_shortcuts.v[uishell_shortcuts.count++] = command;
+  WheelhouseText command = {0};
+  wheelhouse_footer_command(uishell_shortcuts_saved(), index, &command);
+  return uishell_sidebar_string(command);
 }
 
-// Moves a shortcut to `to`, those between closing up; past the end removes it.
-internal void
-uishell_shortcut_move(U64 command, U64 to)
+internal B32
+uishell_shortcut_shown(String8 command)
 {
-  U64 from = uishell_shortcut_index(command);
-  if(from >= uishell_shortcuts.count || (to >= uishell_shortcuts.count && command == 0)) { return; }
-  for(U64 i = from; i + 1 < uishell_shortcuts.count; i += 1) { uishell_shortcuts.v[i] = uishell_shortcuts.v[i+1]; }
-  uishell_shortcuts.count -= 1;
-  if(to > uishell_shortcuts.count) { return; }
-  for(U64 i = uishell_shortcuts.count; i > to; i -= 1) { uishell_shortcuts.v[i] = uishell_shortcuts.v[i-1]; }
-  uishell_shortcuts.v[to] = command;
-  uishell_shortcuts.count += 1;
+  for(U64 i = 0;; i += 1)
+  {
+    String8 at = uishell_shortcut_at(i);
+    if(at.size == 0 || str8_match(at, command, 0)) { return at.size != 0; }
+  }
+}
+
+// Puts `command` at `to` in the footer, or with -1 takes it out.
+internal void
+uishell_shortcut_put(String8 command, S64 to)
+{
+  WheelhouseText put = wheelhouse_footer_put(rd_state->settings, uishell_shortcuts_saved(), rd_setting_text(command), to);
+  rd_setting_change(uishell_sidebar_string(wheelhouse_footer_setting()), uishell_change_along(), uishell_sidebar_string(put));
 }
 
 internal UI_Key
-uishell_shortcut_key(UI_Box *footer, U64 command)
+uishell_shortcut_key(UI_Box *footer, String8 command)
 {
-  return ui_key_from_stringf(footer->key, "shortcut_%S", uishell_shortcut_commands[command]);
+  return ui_key_from_stringf(footer->key, "shortcut_%S", command);
 }
 
 ////////////////////////////////
@@ -203,13 +197,14 @@ uishell_footer_add_menu(UIShell_Look *l, UI_Key menu)
 {
   UI_CtxMenuCompact(menu) UI_PrefWidth(ui_px(floor_f32(l->px*14), 1)) UI_PrefHeight(ui_px(l->row_h, 1)) UI_TextPadding(l->space_s)
   {
-    for(U64 i = 0; i < ArrayCount(uishell_shortcut_commands); i += 1)
+    WheelhouseText offer = {0};
+    for(U64 i = 0; wheelhouse_footer_offers(i, &offer); i += 1)
     {
-      if(uishell_shortcut_index(i) < uishell_shortcuts.count) { continue; }
-      String8 command = uishell_shortcut_commands[i];
+      String8 command = uishell_sidebar_string(offer);
+      if(uishell_shortcut_shown(command)) { continue; }
       if(ui_clicked(uishell_sidebar_button(push_str8f(ui_build_arena(), "%S###add_shortcut_%S", rd_display_from_code_name(command), command))))
       {
-        uishell_shortcut_add(i);
+        uishell_shortcut_put(command, uishell_shortcut_count());
         ui_ctx_menu_close();
         rd_request_frame();
       }
@@ -223,13 +218,13 @@ internal F32
 uishell_footer_shortcuts_ui(UIShell_Look *l, UI_Box *footer, F32 x0, Rng1F32 y, B32 arranging)
 {
   F32 size = l->control_h, step = size + (arranging ? l->space_s : 0), gone = 0;
-  UIShell_Shortcuts shown = uishell_shortcuts;
-  for(U64 i = 0; i < shown.count; i += 1)
+  U64 count = uishell_shortcut_count();
+  for(U64 i = 0; i < count; i += 1)
   {
-    U64 command = shown.v[i];
-    String8 name = uishell_shortcut_commands[command];
+    String8 name = uishell_shortcut_at(i);
+    if(name.size == 0) { break; }
     Rng2F32 at = r2f32p(x0 + i*step, y.min, x0 + i*step + size, y.min + size);
-    if(arranging && command != 0)
+    if(arranging && !str8_match(name, str8_lit("user_settings"), 0))
     {
       // Built first, so it is over the icon and takes the press.
       F32 cross = floor_f32(l->px*0.9f);
@@ -242,19 +237,19 @@ uishell_footer_shortcuts_ui(UIShell_Look *l, UI_Box *footer, F32 x0, Rng1F32 y, 
         box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|
                                         UI_BoxFlag_DrawActiveEffects|UI_BoxFlag_DisableTextTrunc, "×###remove_shortcut_%S", name);
       }
-      if(ui_clicked(ui_signal_from_box(box))) { uishell_shortcut_move(command, max_U64); rd_request_frame(); gone = 1; }
+      if(ui_clicked(ui_signal_from_box(box))) { uishell_shortcut_put(name, -1); gone = 1; }
     }
-    UI_Signal sig = uishell_button_icon(l, at, rd_icon_kind_from_code_name(name), str8_zero(), rd_display_from_code_name(name), 0, uishell_shortcut_key(footer, command));
+    UI_Signal sig = uishell_button_icon(l, at, rd_icon_kind_from_code_name(name), str8_zero(), rd_display_from_code_name(name), 0, uishell_shortcut_key(footer, name));
     if(!arranging && ui_clicked(sig)) { uishell_cmd("run_command", .cmd_name = name); }
     if(arranging && !gone && ui_dragging(sig) && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT)
     {
       F32 along = (ui_mouse().x - footer->rect.x0 - x0)/step;
-      U64 to = (U64)Clamp(0.f, along, (F32)(shown.count - 1));
-      if(to != i) { uishell_shortcut_move(command, to); }
+      U64 to = (U64)Clamp(0.f, along, (F32)(count - 1));
+      if(to != i) { uishell_shortcut_put(name, (S64)to); }
       rd_request_frame();
     }
   }
-  return x0 + shown.count*step;
+  return x0 + count*step;
 }
 
 internal void
@@ -282,7 +277,7 @@ uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     // which stays where it is.
     WheelhouseNoticesShown *shown = &ws->notices;
     F32 count_x = dim.x - pad;
-    F32 room = dim.x - 2*pad - uishell_shortcuts.count*(l->control_h + (arranging ? l->space_s : 0));
+    F32 room = dim.x - 2*pad - uishell_shortcut_count()*(l->control_h + (arranging ? l->space_s : 0));
     // Arranging, what can be added comes before what there is to read.
     B32 brief = arranging || uishell_count_width(l, shown->count, 0) > room;
     // While the sidebar slides away the title bar has it already.
@@ -297,7 +292,8 @@ uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     {
       UI_Key menu = ui_key_from_string(root->key, str8_lit("add_shortcut_menu"));
       uishell_footer_add_menu(l, menu);
-      if(uishell_shortcuts.count < ArrayCount(uishell_shortcut_commands))
+      WheelhouseText more;
+      if(wheelhouse_footer_offers(uishell_shortcut_count(), &more))
       {
         // In words where there is room.
         F32 line_y = y.min + floor_f32((l->control_h - l->line)/2);

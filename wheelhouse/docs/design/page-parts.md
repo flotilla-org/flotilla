@@ -80,6 +80,7 @@ measurements.
 | Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
 | Tile | `uishell_tile` | A larger button: a title and one line under it, with a subtle edge, or the accent's when selected |
 | Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place. One the person picked is heavier and has an Undo. The source goes under the value on a narrow card. A row is as tall whatever it says |
+| Question | `uishell_settings_row`, in `uishell_settings_page.c` | A row of a card in Settings ([settings.md](settings.md#the-pages)): a label and help at the left; at the right where the value comes from, Undo while there is something to undo, what answers it by its kind (a switch, a slider with its amount, a choice's chip, a text box, a color's swatch, a button), and ⋯. Under one another on a narrow card. It is made of the parts here |
 | Menu of choices | `uishell_menu_from`, `uishell_menu_choices`, `uishell_menu_dismissed` | What a chip or a setting opens: its choices, each with a note; dimmed, one can still be chosen unless `refused`. It goes over what it is open from when there is more room there, and scrolls past that room. A choice, Escape or a press elsewhere closes it, and the keyboard goes back where it was |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
 | Notice | `uishell_notice` | Something to tell the person: its text, wrapped, then where it is from and when, and links to act on it. It is laid out at a width, or only measured |
@@ -102,7 +103,8 @@ for this, and use `uishell_page_focus` to move the keys to a box.
 
 Parts are built in the order they should draw: a menu that opens over a
 card is built before the card. `uishell_menu_choices` finds the box it is open
-from where the last frame had it, so it is built first of all.
+from where the last frame had it, so it is built first of all. That box may be
+in a part of the page that scrolls by itself.
 
 ## Holding still
 

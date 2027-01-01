@@ -1,76 +1,109 @@
-//! Every setting there is, by what keeps it, in the order lists show them. A
-//! user setting is part of "You" unless it says it belongs to the device.
-use super::{amount, code, color, colors, count, from_host, host_action, path, source, switch, text, Scope};
+//! Every setting there is, by what keeps it, in the order lists and pages show
+//! them. docs/design/settings.md, "The table".
+use super::Page::{Keys, Overview, Privacy, Project, Sidebar, Terminal, Text, Theme, Window};
+use super::{amount, code, color, colors, commands, count, from_host, host_action, path, runs, source, switch, text, Scope};
+
+/// What was a setting of the user's or the project's. One in someone's file
+/// stays there, and is not read.
+pub static REMOVED: &[&str] = &[
+    "cursor_scope_lines",
+    "cursor_scope_end_annotations",
+    "transient_tabs",
+    "tab_width",
+    "scrolling_animations",
+    "tooltip_animations",
+    "menu_animations",
+    "workspace_animations",
+    "animation_speed",
+    "smooth_ui_text",
+    "hint_ui_text",
+    "smooth_code_text",
+    "hint_code_text",
+    "cursor_trail",
+    "show_project_selector",
+    "popup_tooltips",
+    "popup_cards",
+    "overview_readable_tile_width",
+];
 
 pub static SCOPES: &[Scope] = &[
 Scope { name: "user", inherits: None, settings: &[
-    switch("animations", true).label("Animations").about("Enables animations."),
-    switch("scrolling_animations", true).label("Scrolling Animations").about("Enables scrolling animations.").shown_with("animations"),
-    switch("tooltip_animations", true).label("Tooltip Animations").about("Enables tooltip animations.").shown_with("animations"),
-    switch("menu_animations", true).label("Menu Animations").about("Enables menu animations.").shown_with("animations"),
-    switch("workspace_animations", true).label("Workspace Animations").about("Flies the view between workspaces and the overview. Off, or with the system's reduce motion, it cuts.").shown_with("animations"),
-    amount("animation_speed", 1.0, 0.1, 3.0).label("Animation Speed").about("Multiplies UI animation speed; lower is slower, useful for inspecting transitions.").shown_with("animations"),
-    count("font_size", Some(11), 6, 72).label("Text Size").about("The size of text in every window that has none of its own."),
-    amount("row_height", 3.0, 1.75, 5.0).label("Row Height").about("The height of rows in every window that has none of its own, in multiples of the text size."),
-    amount("tab_height", 3.0, 1.75, 5.0).label("Tab Height").about("The height of tabs in every window that has none of its own, in multiples of the text size."),
-    text("main_font", Some("")).on_device().label("UI Font").about("Path to the font used when displaying non-code UI elements. Empty uses the embedded default."),
-    text("code_font", Some("")).on_device().label("Code Font").about("Path to the font used when displaying code and terminal cells. Empty uses the embedded default."),
-    switch("deny_application_clipboard_writes", false).on_device().label("Deny Application Clipboard Writes").about("Discards clipboard writes and clears from focused local or remote terminal applications. Writes are allowed by default. Operator Copy remains available."),
-    text("terminal_fallback_fonts", Some("")).on_device().label("Terminal Fallback Fonts").about("Comma, semicolon, or newline separated font paths used as terminal glyph fallbacks before embedded terminal fallback fonts."),
-    text("theme", Some("Default (Dark)")).label("User Theme").about("The colors used throughout Wheelhouse, and the shape of the window: what Panel Ground, Panel Corner Radius, Panel Gap, Panel Border, Rounded Corner Amount, Tab Style, Row Padding and Section Padding are when they aren't set."),
-    colors("theme_colors").label("User Theme"),
-    switch("cursor_scope_lines", true).label("Cursor Scope Lines").about("Controls whether or not scopes containing the cursor in text views are drawn."),
-    switch("cursor_scope_end_annotations", true).label("Cursor Scope End Annotations").about("Controls whether or not ending annotations for scopes containing the cursor are drawn."),
-    switch("cursor_trail", true).label("Cursor Trail").about("Controls whether or not a movement trail of the cursor is drawn."),
-    switch("popup_windows", true).label("Popup Windows").about("Shows menus in windows of their own, so they can reach past the window's edges. Where that isn't supported, menus stay inside the window."),
-    switch("popup_tooltips", true).label("Popup Tooltips").about("Shows tooltips in windows of their own, so they can reach past the window's edges. Needs Popup Windows."),
-    switch("popup_cards", true).label("Popup Cards").about("Shows the sidebar's hover and floating cards in windows of their own, so they can reach past the window's edges. Needs Popup Windows."),
-    text("glass", Some("")).label("Glass").about("How floating surfaces (menus, hover cards, a View's bars) are drawn: off, opaque; tint, translucent; blur, translucent over a blur of what's behind; liquid, as blur for now. Empty follows the theme. A software renderer draws at most tint, reduce transparency at most tint and increase contrast off."),
-    switch("drop_shadows", true).label("Drop Shadows").about("Controls whether or not drop shadows are drawn."),
-    amount("rounded_corner_amount", 1.0, 0.0, 1.0).label("Rounded Corner Amount").about("Controls the degree to which UI corners are rounded."),
-    switch("mac_window_decorations", true).on_device().label("Native Window Decorations").about("Shows native traffic lights in custom window title bars."),
-    switch("mac_native_menu_bar", false).on_device().label("Native Menu Bar").about("Uses the macOS menu bar instead of the in-window menu."),
-    switch("compact_menu_bar", false).label("Compact Menu Bar").about("Collapses the in-window menu bar into a single drop-down button, freeing the title-bar row."),
-    switch("show_project_selector", false).label("Show Project Selector").about("Shows the project selector (project name) in the title bar."),
-    switch("direct_cleat_attach", true).on_device().label("Direct Cleat Attach").about("Opens a vessel's terminal straight onto its Cleat session when its provider offers one. Off, it opens through its attach command when there is one. Changing it reopens open terminals the other way."),
-    text("agent_opens_as", Some("automatic")).label("Agent Opens As").about("Which of an agent's Facets opening it shows: conversation, terminal, or automatic: its conversation, else its terminal. One the agent doesn't have opens as automatic would. Changing it reopens open agents."),
-    text("overview_view_mode", Some("rows")).label("Overview View Mode").about("How the overview lays out workspaces: rows, each group a strip that slides sideways, or grid, each group a block of tiles."),
-    text("overview_grid_packing", Some("shelves")).label("Overview Grid Packing").about("How the overview's grid packs its groups into the region: shelves, every tile one size, or treemap, a rectangle per group by how many workspaces it has."),
-    amount("overview_readable_tile_width", 160.0, 0.0, 2000.0).label("Overview Readable Tile Width").about("How wide, in points, a tile in the overview's grid needs to be to read. When the current workspace's tile would be narrower with the whole grid in view, the overview zooms in on it and pans."),
-    switch("show_tool_strip", true).label("Show Tool Strip").about("Shows the strip of icons at the workspace's left edge, when it holds something besides the View on screen: its subject, layouts, Views, related workspaces and linked items."),
-    text("view_dock_style", Some("sectioned")).label("View Dock Style").about("How a View Dock draws its sections: sectioned, one rounded shape with a rule between them; pills, a rounded shape each; or tabs, tab strips with the workspace's borders."),
-    amount("tool_strip_subject_size", 1.0, 0.0, 64.0).on_device().label("Tool Strip Subject Size").about("The height of the tool strip's subject section, in items."),
-    amount("tool_strip_layouts_size", 2.0, 0.0, 64.0).on_device().label("Tool Strip Layouts Size").about("The height of the tool strip's layouts section, in items; it scrolls past that."),
-    amount("tool_strip_views_size", 6.0, 0.0, 64.0).on_device().label("Tool Strip Views Size").about("The height of the tool strip's Views section, in items; it scrolls past that."),
-    amount("tool_strip_related_size", 4.0, 0.0, 64.0).on_device().label("Tool Strip Related Size").about("The height of the tool strip's related-workspaces section, in items; it scrolls past that. The linked items take the rest."),
-    text("automation", Some("full")).on_device().label("Automation").about("What local clients may do over the Automation Endpoint: off, observe or full. Off serves none of its routes, from the next frame, and tells terminals no address, from the next launch."),
-    text("accessibility", Some("on")).on_device().label("Accessibility").about("Whether assistive tools (screen readers, computer-use agents) may read and drive each window through the platform's accessibility API: on or off; any other value is off. Apart from Automation, which doesn't limit it. See docs/accessibility.md."),
-    text("automation_terminal_text", Some("off")).on_device().label("Automation Terminal Text").about("Whether automation clients may read a terminal's visible text: off or screen. Never its scrollback."),
-    switch("hover_cards_outside_sidebar", false).label("Hover Cards Outside Sidebar").about("Anchors hover cards beyond the sidebar edge instead of near the hovered row or chip."),
-    switch("overlay_scrollbars", true).label("Overlay Scroll Bars").about("Draws thin scroll bars that float over content and fade out when idle, instead of the classic gutter scroll bars."),
-    switch("panel_ground", false).label("Panel Ground").about("Draws the window behind the panels, the sidebar and the title bar in the theme's ground color, with no line between them. A panel alone in its workspace fills it, with no gap or rounded corners."),
-    text("welcome_background", Some("off")).label("Welcome Background").about("Mac Welcome and empty panels. Choose off, garden, eddy, spool, vesper or copper. Prefix a name with still: to pause motion."),
-    amount("panel_corner_radius", 0.0, 0.0, 2.0).label("Panel Corner Radius").about("How far panels' corners are rounded, in ems of their text."),
-    amount("row_padding", 0.0, 0.0, 1.0).label("Row Padding").about("Extra height for the sidebar's and menus' rows, in ems. Terminals, tables and code keep their own density."),
-    amount("section_padding", 0.0, 0.0, 2.0).label("Section Padding").about("Extra space around a page and the sidebar's groups, in ems."),
-    amount("small_controls", 0.5, 0.0, 1.0).label("Small Controls").about("How strongly the sidebar's small buttons, such as + and ⋯, show while the pointer is elsewhere. 0 hides them until it is there."),
-    amount("inactive_panel_dim", 0.3, 0.0, 0.8).label("Inactive Panel Dim").about("Fades panels other than the one with the keyboard toward their own background. 0 disables."),
-    amount("panel_gap", 0.0, 0.0, 1.0).label("Panel Gap").about("Space between adjacent panels, in ems. 0 = flush (panels share a single seam); a larger value separates them as cards."),
-    amount("panel_border_px", 1.0, 0.0, 4.0).label("Panel Border").about("Thickness of panel frame borders, in pixels (rounded down to whole pixels; values below 1 hide the borders)."),
-    amount("tab_gap", 0.4, 0.0, 1.0).label("Tab Gap").about("Space between adjacent tabs, in ems. 0 = flush; larger values expose the tab bar background between tabs."),
-    text("panel_actions", Some("auto")).label("Panel Actions").about("When the ⋯ menu button in a panel's tab strip shows: auto, while the panel has focus or the pointer is over its header; always."),
-    text("tab_style", Some("body")).label("Tab Style").about("How workspace panels draw their tabs: body, the selected tab opens into the panel; line, uppercase labels over an accent underline; segmented, the selected tab raised like a segmented control; pill, a soft fill behind the selected tab."),
-    text("sidebar_tab_style", Some("line")).label("Sidebar Tab Style").about("How sidebar section headers draw their tab lists: body, line or segmented."),
-    switch("tabs_in_title_bar", false).label("Tabs In Title Bar").about("Renders the main workspace's top-row panel tabs in the window title bar, alongside whatever menu form is shown."),
-    count("tab_width", Some(2), 1, 32).label("User Tab Width"),
-    switch("focus_menu_bar_with_alt", true).label("Focus Menu Bar With Alt").about("Mimics standard Windows behavior of focusing the menu bar using the Alt key."),
-    switch("use_native_file_system_dialog", false).label("Use Native File System Dialog").about("Uses the operating system's file system dialog box."),
-    switch("transient_tabs", true).label("Transient Tabs").about("When snapping to source code locations, opens new files in a transient tab if they are not already open."),
+    text("theme", Some("Default (Dark)")).on(Theme, "Themes").label("Theme").about("The colors used throughout Wheelhouse, and the shape of the window where you haven't set it."),
+    colors("theme_colors").on(Theme, "Colors").label("Colors"),
+    amount("panel_gap", 0.0, 0.0, 1.0).on(Theme, "Shape").label("Space between panels").about("In ems. 0 joins them with one line."),
+    amount("panel_border_px", 1.0, 0.0, 4.0).on(Theme, "Shape").label("Panel border").about("In whole pixels. 0 draws none."),
+    amount("panel_corner_radius", 0.0, 0.0, 2.0).on(Theme, "Shape").label("Panel corners").about("How far they are rounded, in ems."),
+    amount("rounded_corner_amount", 1.0, 0.0, 1.0).on(Theme, "Shape").label("Rounded corners").about("How round buttons, menus and other small things are."),
+    switch("panel_ground", false).on(Theme, "Shape").label("Panels on a ground").about("Draws the window behind the panels, the sidebar and the title bar in the theme's ground color, with no line between them."),
+    text("tab_style", Some("body")).on(Theme, "Shape").label("Tabs").about("How the selected tab is drawn.")
+        .choices(&[("body", "Opens into the panel"), ("line", "Underlined"), ("segmented", "Raised"), ("pill", "Soft fill")]),
+    amount("row_padding", 0.0, 0.0, 1.0).on(Theme, "Shape").label("Row spacing").about("Extra height for the sidebar's and menus' rows, in ems. Terminals, tables and code keep their own."),
+    amount("section_padding", 0.0, 0.0, 2.0).on(Theme, "Shape").label("Section spacing").about("Extra space around a page and the sidebar's groups, in ems."),
+    text("glass", Some("")).on(Theme, "Shape").label("Glass").about("How menus, hover cards and a View's bars are drawn. A software renderer, reduce transparency and increase contrast each allow less.")
+        .choices(&[("", "As the theme says"), ("off", "Off"), ("tint", "See-through"), ("blur", "Blurred"), ("liquid", "Liquid")]),
+    switch("drop_shadows", true).on(Theme, "Shape").label("Shadows").about("Under menus and other things that float."),
+
+    count("font_size", Some(11), 6, 72).on(Text, "Size").label("Text size").about("In every window that has none of its own."),
+    amount("row_height", 3.0, 1.75, 5.0).on(Text, "Size").label("Row height").about("In multiples of the text size, in every window that has none of its own."),
+    text("main_font", Some("")).on(Text, "Fonts").on_device().label("Interface font").about("The path of a font file. Empty uses the one that comes with Wheelhouse."),
+    text("code_font", Some("")).on(Text, "Fonts").on_device().label("Code font").about("The path of a font file for code and terminals. Empty uses the one that comes with Wheelhouse."),
+
+    switch("animations", true).on(Window, "Window").label("Animations").about("Off, everything moves at once. The system's reduce motion stops the flights between workspaces too."),
+    switch("mac_window_decorations", true).on(Window, "Window").on_device().label("Mac window buttons").about("Shows the Mac's own close, minimize and zoom buttons in the title bar."),
+    switch("mac_native_menu_bar", false).on(Window, "Window").on_device().label("Mac menu bar").about("Uses the Mac's menu bar instead of the one in the window."),
+    switch("compact_menu_bar", false).on(Window, "Window").label("Compact menu bar").about("One button that drops the menus down, which frees the title bar's row."),
+    switch("popup_windows", true).on(Window, "Window").label("Menus past the window's edge").about("Shows menus, tooltips and cards in windows of their own, where the system can."),
+    switch("overlay_scrollbars", true).on(Window, "Window").label("Thin scroll bars").about("They float over what they scroll and fade when idle."),
+    switch("use_native_file_system_dialog", false).on(Window, "Window").label("The system's file dialog").about("Opens and saves files with it, instead of Wheelhouse's own."),
+    amount("inactive_panel_dim", 0.3, 0.0, 0.8).on(Window, "Panels").label("Fade other panels").about("How far those without the keyboard fade toward their background."),
+    text("panel_actions", Some("auto")).on(Window, "Panels").label("Panel menu").about("When the ⋯ at the end of a panel's tabs shows.")
+        .choices(&[("auto", "In use or pointed at"), ("always", "Always")]),
+    text("welcome_background", Some("off")).on(Window, "Panels").label("Welcome background").about("Behind Welcome and empty panels, on a Mac.")
+        .choices(&[("off", "Off"), ("garden", "Garden"), ("still:garden", "Garden, still"), ("eddy", "Eddy"), ("still:eddy", "Eddy, still"), ("spool", "Spool"), ("still:spool", "Spool, still"),
+                   ("vesper", "Vesper"), ("still:vesper", "Vesper, still"), ("copper", "Copper"), ("still:copper", "Copper, still")]),
+
+    commands(super::footer::SETTING, super::footer::DEFAULT).on(Sidebar, "Sidebar").label("Footer shortcuts").about("The buttons at the sidebar's foot. Add, move and remove them there, while arranging.")
+        .choices(super::footer::COMMANDS),
+    amount("small_controls", 0.5, 0.0, 1.0).on(Sidebar, "Sidebar").label("Small buttons").about("How strongly + and ⋯ show until you point at them."),
+    switch("hover_cards_outside_sidebar", false).on(Sidebar, "Sidebar").label("Hover cards beside the sidebar").about("Off, they open over it."),
+    text("sidebar_tab_style", Some("line")).on(Sidebar, "Sidebar").label("Section tabs").about("How a sidebar section draws its tabs.")
+        .choices(&[("body", "Opens into the section"), ("line", "Underlined"), ("segmented", "Raised")]),
+    amount("tab_gap", 0.4, 0.0, 1.0).on(Sidebar, "Tabs").label("Space between tabs").about("In ems. 0 joins them."),
+    amount("tab_height", 3.0, 1.75, 5.0).on(Sidebar, "Tabs").label("Tab height").about("In multiples of the text size, in every window that has none of its own."),
+    switch("tabs_in_title_bar", false).on(Sidebar, "Tabs").label("Tabs in the title bar").about("The top row of panels."),
+    switch("show_tool_strip", true).on(Sidebar, "Tool strip").label("Tool strip").about("Icons at the workspace's left edge, when it holds something besides the View on screen."),
+    text("view_dock_style", Some("sectioned")).on(Sidebar, "Tool strip").label("Its sections").about("How a View Dock draws them.")
+        .choices(&[("sectioned", "One shape, with rules"), ("pills", "A shape each"), ("tabs", "Tab strips")]),
+    amount("tool_strip_subject_size", 1.0, 0.0, 64.0).on_device().label("Tool strip subject size").about("In items."),
+    amount("tool_strip_layouts_size", 2.0, 0.0, 64.0).on_device().label("Tool strip layouts size").about("In items; it scrolls past that."),
+    amount("tool_strip_views_size", 6.0, 0.0, 64.0).on_device().label("Tool strip Views size").about("In items; it scrolls past that."),
+    amount("tool_strip_related_size", 4.0, 0.0, 64.0).on_device().label("Tool strip related size").about("In items; it scrolls past that. The linked items take the rest."),
+
+    text("terminal_fallback_fonts", Some("")).on(Terminal, "Terminals").on_device().label("Fallback fonts").about("Paths of font files for what the code font lacks, with a comma between them."),
+    switch("direct_cleat_attach", true).on(Terminal, "Terminals").on_device().label("Attach straight to Cleat").about("Off, a vessel's terminal opens through its attach command when there is one. Changing it reopens open terminals."),
+    text("agent_opens_as", Some("automatic")).on(Terminal, "Agents").label("Agent opens as").about("What opening an agent shows. Changing it reopens open agents.")
+        .choices(&[("automatic", "Its conversation, else its terminal"), ("conversation", "Its conversation"), ("terminal", "Its terminal")]),
+
+    runs("keyboard_shortcuts", "open_palette", "Open commands").on(Keys, "Shortcuts").label("Keyboard shortcuts").about("Each command is listed with its keys, which are changed there."),
+    runs("default_shortcuts", "reset_to_default_bindings", "Put back").on(Keys, "Shortcuts").label("Default shortcuts").about("Takes back every shortcut you changed, added or removed."),
+    switch("focus_menu_bar_with_alt", true).on(Keys, "Menus").label("Alt goes to the menu bar").about("Pressing and releasing Alt moves the keyboard there, as on Windows."),
+
+    text("overview_view_mode", Some("rows")).on(Overview, "Layout").label("Overview layout").about("How it lays out the workspaces of a group.")
+        .choices(&[("rows", "A row that slides"), ("grid", "A block of tiles")]),
+    text("overview_grid_packing", Some("shelves")).on(Overview, "Layout").label("Blocks of tiles").about("How the grid fits its groups together.")
+        .choices(&[("shelves", "Tiles of one size"), ("treemap", "By how many workspaces")]),
+
+    text("automation", Some("full")).on(Privacy, "Other programs").on_device().label("Automation").about("What programs on this device may do with Wheelhouse. Terminals are told of a change at the next launch.")
+        .choices(&[("off", "Nothing"), ("observe", "Look"), ("full", "Look and act")]),
+    text("automation_terminal_text", Some("off")).on(Privacy, "Other programs").on_device().label("Terminals' text").about("Whether those programs may read what a terminal shows. Never what has scrolled away.")
+        .choices(&[("off", "No"), ("screen", "What is on screen")]),
+    text("accessibility", Some("on")).on(Privacy, "Other programs").on_device().label("Accessibility").about("Whether screen readers and other assistive tools may read and use the windows. Automation doesn't limit it.")
+        .choices(&[("on", "On"), ("off", "Off")]),
+    switch("deny_application_clipboard_writes", false).on(Privacy, "Clipboard").on_device().label("Keep terminal programs off the clipboard").about("Stops them writing or clearing it. Your own Copy still works."),
 ] },
 Scope { name: "project", inherits: None, settings: &[
-    text("name", None).label("Project Name"),
-    count("tab_width", Some(2), 1, 32).label("Project Tab Width"),
-    text("theme", Some("None")).label("Project Theme").about("The project's theme, which can override the user's theme."),
+    text("name", None).on(Project, "").label("Name").about("What Wheelhouse calls it."),
+    text("theme", Some("None")).on(Project, "").label("Theme").about("Used instead of yours in windows that use their project's."),
     colors("theme_colors").label("Project Theme").about("The project's theme colors, which can override the user's theme."),
 ] },
 Scope { name: "theme_color", inherits: None, settings: &[
@@ -79,10 +112,6 @@ Scope { name: "theme_color", inherits: None, settings: &[
 ] },
 Scope { name: "window", inherits: None, settings: &[
     text("label", None).label("Workspace Name").about("Name of the window-backed workspace."),
-    switch("smooth_ui_text", true).label("Smooth UI Text").about("Controls whether or not UI text is fully anti-aliased."),
-    switch("hint_ui_text", true).label("Hint UI Text").about("Controls whether or not UI text is hinted."),
-    switch("smooth_code_text", false).label("Smooth Code Text").about("Controls whether or not code text is fully anti-aliased."),
-    switch("hint_code_text", true).label("Hint Code Text").about("Controls whether or not code text is hinted."),
     count("font_size", Some(11), 6, 72).inherited().label("Window Font Size").about("Controls the window's default font size."),
     amount("row_height", 3.0, 1.75, 5.0).inherited().label("Window Row Height").about("Controls the window's default row height, in multiples of the font size."),
     amount("tab_height", 3.0, 1.75, 5.0).inherited().label("Tab Height").about("Controls the height of tabs, in multiples of the font size."),

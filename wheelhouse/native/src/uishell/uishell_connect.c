@@ -218,9 +218,10 @@ WH_VIEW_UI_FUNCTION_DEF(connect)
   scratch_end(scratch);
 }
 
-// The selected workspace's connecting screen, opened if it has none.
+// The selected workspace's tab of `kind`, a page there is one of, opened if it
+// has none.
 internal void
-uishell_connect_open(void)
+uishell_page_tab_open(String8 kind)
 {
   Temp scratch = scratch_begin(0, 0);
   CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
@@ -231,7 +232,7 @@ uishell_connect_open(void)
   {
     for(RD_ViewAddressNode *tab = panel->tabs.first; tab != 0; tab = tab->next)
     {
-      if(!str8_match(rd_cfg_from_view(tab->v)->string, str8_lit("connect"), 0)) { continue; }
+      if(!str8_match(rd_cfg_from_view(tab->v)->string, kind, 0)) { continue; }
       UIShell_RegsScope(.panel = panel->address, .view = tab->v, .tab = tab->v)
       {
         uishell_push_cmd_current(str8_lit("focus_tab"));
@@ -241,6 +242,6 @@ uishell_connect_open(void)
       return;
     }
   }
-  UIShell_RegsScope(.string = str8_lit("connect"), .expr = str8_zero()) { uishell_push_cmd_current(str8_lit("build_tab")); }
+  UIShell_RegsScope(.string = kind, .expr = str8_zero()) { uishell_push_cmd_current(str8_lit("build_tab")); }
   scratch_end(scratch);
 }

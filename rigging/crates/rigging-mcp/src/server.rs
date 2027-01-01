@@ -153,7 +153,7 @@ impl<S: Service> Server<S> {
             "ping" => Ok(json!({})),
             "tools/list" => self.list().await.map(|tools| {
                 let mut listed = tools.list();
-                listed.push(tables::tool(&self.service.about().tables));
+                listed.extend(self.service.about().tables.as_ref().map(tables::tool));
                 json!({ "tools": listed })
             }),
             "tools/call" => self.call(&params).await,
@@ -202,7 +202,7 @@ impl<S: Service> Server<S> {
             Ok(call) => call,
             Err(message) => return Ok(tools::error_result(&message)),
         };
-        if tool == tables::TOOL {
+        if tool == tables::TOOL && self.service.about().tables.is_some() {
             return Ok(match tables::read(&self.service, &arguments).await {
                 Ok(answer) => json!({
                     "content": [{"type": "text", "text": answer.to_string()}],

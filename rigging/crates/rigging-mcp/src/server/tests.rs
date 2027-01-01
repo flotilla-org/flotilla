@@ -18,7 +18,13 @@ impl Service for Harbour {
 
     fn about(&self) -> About {
         let tables = Help { description: "Read the harbour's tables.".into(), conditions: "`berth > 3`".into() };
-        About { name: "harbour-mcp".into(), title: "Harbour".into(), version: "1".into(), instructions: "Moor boats.".into(), tables }
+        About {
+            name: "harbour-mcp".into(),
+            title: "Harbour".into(),
+            version: "1".into(),
+            instructions: "Moor boats.".into(),
+            tables: Some(tables),
+        }
     }
 
     fn rules(&self) -> &dyn Rules {

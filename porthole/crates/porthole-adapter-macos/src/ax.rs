@@ -8,7 +8,7 @@
 #![cfg(target_os = "macos")]
 
 use core_foundation::{
-    base::TCFType,
+    base::{CFType, TCFType},
     string::{CFString, CFStringRef},
 };
 
@@ -219,6 +219,17 @@ pub(crate) unsafe fn copy_attribute_borrowed(ptr: AxElementRef, attribute: &str)
     } else {
         None
     }
+}
+
+/// A string attribute of a *borrowed* element; none if it is missing or not a string.
+///
+/// # Safety
+/// `ptr` must be a valid, live AXUIElementRef. It is not consumed or released.
+pub(crate) unsafe fn copy_string_borrowed(ptr: AxElementRef, attribute: &str) -> Option<String> {
+    let value = unsafe { copy_attribute_borrowed(ptr, attribute) }?;
+    // SAFETY: an attribute copy hands over one retain, which the CFType now owns.
+    let value = unsafe { CFType::wrap_under_create_rule(value) };
+    value.downcast::<CFString>().map(|text| text.to_string())
 }
 
 /// Perform an AX action on a *borrowed* (unowned) `AxElementRef`.

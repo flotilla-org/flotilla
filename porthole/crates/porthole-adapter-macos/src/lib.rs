@@ -3,8 +3,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-#[cfg(target_os = "macos")]
-use porthole_core::input::{ButtonSpec, KeyStrokeSpec};
 use porthole_core::{
     ErrorCode, PortholeError,
     adapter::{Adapter, LaunchOutcome, ProcessLaunchSpec, Screenshot, VideoCaptureFramePublisher},
@@ -14,6 +12,11 @@ use porthole_core::{
     permission::SystemPermissionStatus,
     surface::{PlatformSurfaceRef, SurfaceInfo},
     wait::{WaitCondition, WaitOutcome, WaitTimeout},
+};
+#[cfg(target_os = "macos")]
+use porthole_core::{
+    element::{Delivery, ElementAction, ElementTarget, ElementTree, Stopped},
+    input::{ButtonSpec, KeyStrokeSpec},
 };
 #[cfg(not(target_os = "macos"))]
 use porthole_core::{permission::SystemPermissionPromptOutcome, wait::LastObserved};
@@ -36,6 +39,8 @@ pub mod correlation;
 pub mod cursor;
 #[cfg(target_os = "macos")]
 pub mod display;
+#[cfg(target_os = "macos")]
+mod elements;
 #[cfg(target_os = "macos")]
 pub mod enumerate;
 #[cfg(target_os = "macos")]
@@ -81,6 +86,9 @@ pub struct MacOsAdapter {
     /// held button. Per process state only, released by `release_held`.
     #[cfg(target_os = "macos")]
     held: std::sync::Mutex<input::Held>,
+    /// Made on first use: xa11y refuses to start without the system permissions.
+    #[cfg(target_os = "macos")]
+    elements: Arc<std::sync::OnceLock<porthole_elements::Elements>>,
     _private: (),
 }
 
@@ -299,6 +307,18 @@ impl Adapter for MacOsAdapter {
         content_rect::content_rect(self, surface).await
     }
 
+    async fn elements(&self, surface: &SurfaceInfo) -> Result<ElementTree, Stopped> {
+        elements::tree(self, surface).await
+    }
+
+    fn check_selector(&self, selector: &str) -> Result<(), Stopped> {
+        porthole_elements::check_selector(selector)
+    }
+
+    async fn act_on_element(&self, surface: &SurfaceInfo, target: &ElementTarget, action: &ElementAction) -> Result<Delivery, Stopped> {
+        elements::act(self, surface, target, action).await
+    }
+
     fn capabilities(&self) -> Vec<&'static str> {
         vec![
             "launch_process",
@@ -325,6 +345,7 @@ impl Adapter for MacOsAdapter {
             "auto_dismiss",
             "system_permission_prompt",
             "content_rect",
+            "elements",
         ]
     }
 }

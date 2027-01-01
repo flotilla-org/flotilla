@@ -6,7 +6,7 @@ use std::{
 
 use xtask::{
     build::{BINARIES, buck_args},
-    macos_bundle::{parse_apple_development_identity, profile_name, validate_sign_identity},
+    macos_bundle::{SIGN_IDENTITY, has_identity, profile_name, validate_sign_identity},
 };
 
 fn workspace_root() -> PathBuf {
@@ -98,28 +98,21 @@ fn each_binary_is_built_by_buck_to_its_place() {
 }
 
 #[test]
-fn parses_first_apple_development_identity() {
+fn only_the_whole_name_of_an_identity_finds_it() {
     let output = r#"
-  1) ABCDEF1234567890 "Developer ID Application: Example Corp (1234567890)"
-  2) FEDCBA0987654321 "Apple Development: Alice Example (ABCDE12345)"
-  3) 1111111111111111 "Apple Development: Bob Example (ABCDE12345)"
-     3 valid identities found
+  1) ABCDEF1234567890 "Apple Development: Alice Example (ABCDE12345)"
+  2) FEDCBA0987654321 "Developer ID Application: Example Corp (1234567890)"
+     2 valid identities found
 "#;
-
-    assert_eq!(
-        parse_apple_development_identity(output).as_deref(),
-        Some("Apple Development: Alice Example (ABCDE12345)")
-    );
+    assert!(has_identity(output, "Developer ID Application: Example Corp (1234567890)"));
+    assert!(!has_identity(output, "Developer ID Application"));
+    assert!(!has_identity(output, SIGN_IDENTITY));
 }
 
 #[test]
-fn ignores_adhoc_and_non_apple_development_identities() {
-    let output = r#"
-  1) 0000000000000000 "-"
-  2) ABCDEF1234567890 "Developer ID Application: Example Corp (1234567890)"
-"#;
-
-    assert_eq!(parse_apple_development_identity(output), None);
+fn the_projects_identity_is_used_unless_another_is_named() {
+    assert_eq!(validate_sign_identity(None).unwrap(), SIGN_IDENTITY);
+    assert_eq!(validate_sign_identity(Some("Another")).unwrap(), "Another");
 }
 
 #[test]

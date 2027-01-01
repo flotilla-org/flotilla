@@ -38,6 +38,8 @@ impl<S: Service> Copy for Call<'_, S> {}
 pub enum Failure {
     /// The operation declined, as policy would: the subject's `refused` outcome.
     Refused(String),
+    /// [`Failure::Refused`], with what a program can act on beside the reason: the outcome's `detail`.
+    RefusedWith { reason: String, detail: Value },
     /// Something went wrong: the subject's `failed` outcome.
     Failed(String),
 }

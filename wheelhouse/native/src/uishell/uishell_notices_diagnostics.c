@@ -153,7 +153,6 @@ uishell_notices_diag_pictures(UIShell_NoticesDiagnostic *d, RD_PanelAddress pane
   UIShell_SidebarState *state = ws->sidebar;
   uishell_sidebar_section_titles(state);
   String8 key = push_str8_copy(scratch.arena, state->titles[0].key);
-  UIShell_Shortcuts shortcuts = uishell_shortcuts;
   for EachElement(t, themes) for EachElement(w, widths)
   {
     d->look = (char *)push_str8f(scratch.arena, "%s-%s", themes[t].name, widths[w].name).str;
@@ -199,14 +198,14 @@ uishell_notices_diag_pictures(UIShell_NoticesDiagnostic *d, RD_PanelAddress pane
 
     CFG_Node *view = uishell_sidebar_region_view(window, key);
     uishell_cmd("close_tab", .window = ws->cfg_id, .panel = rd_panel_from_cfg(view), .tab = rd_view_address_from_cfg(view));
-    uishell_shortcut_add(1);
-    uishell_shortcut_add(4);
+    uishell_shortcut_put(str8_lit("open_inbox"), 1);
+    uishell_shortcut_put(str8_lit("connect"), 2);
     uishell_arrange_diag_frames(&d->a, 4);
     uishell_arrange_diag_command(&d->a, "toggle_arrange", panel, text);
     uishell_notices_diag_picture(d, "5-arranging");
     uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->root, str8_lit("Bring back")));
     uishell_arrange_diag_command(&d->a, "toggle_arrange", panel, text);
-    uishell_shortcuts = shortcuts;
+    rd_setting_change(str8_lit("footer_shortcuts"), WHEELHOUSE_CHANGE_TO, str8_zero());
 
     uishell_notices_diag_sidebar(d, 0);
     uishell_notices_diag_picture(d, "6-hidden");
@@ -420,14 +419,14 @@ uishell_notices_diagnostics(void)
     uishell_notices_diag_click(d, uishell_notices_diag_text(d, footer, str8_lit("+ Add shortcut")));
     uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->ctx_menu_root, rd_display_from_code_name(str8_lit("connect"))));
     UI_Box *added = uishell_notices_diag_in(d, uishell_notices_diag_footer(d), "shortcut_connect");
-    NoticesCheck(uishell_shortcuts.count == 2 && !ui_box_is_nil(added), "a shortcut can be added");
+    NoticesCheck(uishell_shortcut_count() == 2 && !ui_box_is_nil(added), "a shortcut can be added");
     NoticesCheck(ui_box_is_nil(uishell_notices_diag_in(d, footer, "###remove_shortcut_user_settings")), "Settings has no ×");
     Rng2F32 first = uishell_notices_diag_in(d, uishell_notices_diag_footer(d), "shortcut_user_settings")->rect;
     uishell_arrange_diag_drag(&d->a, center_2f32(added->rect), center_2f32(first));
     uishell_arrange_diag_drop(&d->a);
-    NoticesCheck(uishell_shortcuts.v[1] == 0, "a shortcut can be dragged before another");
+    NoticesCheck(str8_match(uishell_shortcut_at(1), str8_lit("user_settings"), 0), "a shortcut can be dragged before another");
     uishell_notices_diag_click(d, uishell_notices_diag_in(d, uishell_notices_diag_footer(d), "###remove_shortcut_connect"));
-    NoticesCheck(uishell_shortcuts.count == 1 && uishell_shortcuts.v[0] == 0, "a shortcut can be removed");
+    NoticesCheck(uishell_shortcut_count() == 1 && str8_match(uishell_shortcut_at(0), str8_lit("user_settings"), 0), "a shortcut can be removed");
   }
   uishell_arrange_diag_command(&d->a, "toggle_arrange", panel, text);
 

@@ -47,14 +47,6 @@
 # define UISHELL_APP_INITIAL_LOAD(user_path, project_path) ((void)(user_path), (void)(project_path))
 #endif
 
-#if !defined(UISHELL_APP_OPEN_USER_COMMAND_NAME)
-# define UISHELL_APP_OPEN_USER_COMMAND_NAME() str8_zero()
-#endif
-
-#if !defined(UISHELL_APP_OPEN_PROJECT_COMMAND_NAME)
-# define UISHELL_APP_OPEN_PROJECT_COMMAND_NAME() str8_zero()
-#endif
-
 // Before each command an Automation Endpoint invocation pushed runs: 0
 // skips it. After it, the user errors it logged.
 #if !defined(UISHELL_APP_AUTOMATION_ADMIT)

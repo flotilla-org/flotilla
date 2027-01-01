@@ -9,10 +9,12 @@ and hands it over.
 
 `settings/table.rs` lists every setting under what keeps it: the user, the
 project, a window, a workspace, or a View of one kind. An entry has the
-setting's name, type, default, a slider's range, label, description, and the
-switch that must be on (or off) for lists to show it. A user's setting is part
-of "You", unless its entry says `on_device()`. To add a setting, add an
-entry. In C, read it with `rd_setting_b32_from_name`, `_u64_`, `_f32_` or
+setting's name, type, default, a slider's range, label, description, the page
+and group of Settings it is on, its choices where it has only a few values, and
+the switch that must be on (or off) for lists to show it. A user's setting is
+part of "You", unless its entry says `on_device()`. To add a setting, add an
+entry: that puts it on its page too. A user's or project's setting without a
+page is listed nowhere, and a test names those there are. In C, read it with `rd_setting_b32_from_name`, `_u64_`, `_f32_` or
 `rd_setting_from_name`, or a View's own with `wh_view_setting*`. Reading a
 setting as a type it isn't is a bug, and asserts.
 
@@ -37,6 +39,55 @@ until it has its own.
 
 An empty value is no value.
 
+## The pages
+
+Settings is a tab, opened from the sidebar's foot, the menu and Cmd+comma
+(Ctrl+Alt+S elsewhere). Its pages are arranged by whose they are: You, then the
+project. A fleet has nothing to set yet, so none is there. Under You are Theme,
+Text, Window and panels, Sidebar and tabs, Terminal, Keys, Overview, and Privacy
+and access. A search looks on every page.
+
+![The Theme page in the dark theme, at a wide pane](settings/theme-dark-wide.png)
+
+![Sidebar and tabs in the light theme, at a narrow pane, with a row's menu](settings/menu-light-narrow.png)
+
+What is on a page is the core's (`settings/screen.rs`): groups of questions, a
+type of `rigging-question` that any screen that asks things can use. A question
+has a name, a label, help, a kind, a value, its choices, where the value comes
+from, and what undoing gives. The page is made when it opens and when something
+on it changes, and an idle frame allocates nothing
+(`crates/wheelhouse-ffi/tests/settings_page_allocations.rs`).
+`native/src/uishell/uishell_settings_page.c` draws any question by its kind, so
+a new setting needs no drawing code. Only the themes' pictures, the color
+sliders and the name of a theme to save are drawn for one page.
+
+A window's, a workspace's and a View's own settings are in their lists
+([lists.md](lists.md)), as is an amount declared in C. The command
+`find_setting` lists yours by name.
+
+## Changing one
+
+`Settings::change` (`settings/change.rs`) is the one way: the pages, the lists
+and the commands all go through it, by `rd_setting_change` in C. It takes a
+setting's name, `project.<name>` for a project's, or `theme_color <tags>`, and
+
+- a value, or nothing to put it back to default;
+- another step of the change before it, as a drag or typing makes;
+- Undo;
+- "Only on this device", or "Same as everywhere".
+
+It applies at once. Undo takes back the setting's last change since Wheelhouse
+started, a whole drag at once. Where there was none, it takes away what the
+person or this device has.
+
+"Only on this device" keeps a change to this device. Where the person changed
+the setting since Wheelhouse started, theirs goes back to what it was before its
+last change, and this device has the new value. Otherwise this device starts
+from theirs, which stays. Undo takes back all of it.
+
+A value that isn't of the setting's type changes
+nothing.
+
 ## You
 
 What a person changed, the same on every device, is one KDL file. The core
@@ -47,7 +98,7 @@ and nothing else reads it.
 // What you've changed in Wheelhouse. Anything not here has its default.
 theme "Solarized (Light)"
 font_size 13
-workspace_animations false
+drop_shadows false
 theme_color "tab recessed" "#191919ff"
 
 shortcuts {
@@ -64,7 +115,8 @@ shortcuts {
   the default shortcuts.
 - `remove` takes a default away, on every platform even where its keys differ.
   A shortcut a person added wins over a default with the same keys.
-- Comments, layout and settings this build doesn't know are kept.
+- Comments, layout and settings this build doesn't know are kept. So are those
+  that were removed (`REMOVED` in `settings/table.rs`), and nothing is said.
 - A line that can't be read, or whose value isn't of its setting's type, is
   reported with its number and the rest is used. Until it is fixed nothing is
   written to the file; what is changed meanwhile lasts until Wheelhouse quits.
@@ -81,10 +133,20 @@ are never read from the person's file; one found there is kept, and said to do
 nothing.
 
 Any other can differ on one device. Changing a setting changes it everywhere,
-unless this device already differs, and then only here. A settings page says
-which: "You", "This device" or "Default", with "Only on this device" and "Same
-as everywhere" to go between them. A theme from a file of yours stays on the
+unless this device already differs, and then only here. Settings says which:
+"You", "Only on this device", "From the theme" or "Default". A row's ⋯ goes
+between them, with "Only on this device", "Same as everywhere" and "Put back to
+default". A theme from a file of yours stays on the
 device, which is the one sure to have it.
+
+### The footer's shortcuts
+
+`footer_shortcuts` has the commands in the sidebar's footer, in order. They are
+added, moved and removed in the footer itself, while arranging
+([notices.md](notices.md)). It is a setting like any other: in the file only
+when it differs from the default, Settings alone, and able to differ on one
+device. A command this build doesn't know stays in the file and isn't shown.
+Settings is always there.
 
 ### Where the native app keeps them
 
@@ -106,9 +168,23 @@ README has the format). Three come with the app. Your own are the `.kdl` files
 in the `themes` folder of Wheelhouse's app data, read again when one is
 saved; a mistake in one is a notice that names its line.
 
-The shape is what Panel Ground, Panel Corner Radius, Panel Gap, Panel Border,
-Rounded Corner Amount, Tab Style, Row Padding, Section Padding and Small Controls
-are when they aren't set. It is the window's theme's; a workspace with a theme of its own
+On the Theme page, choosing a theme changes the app, which is the preview. A
+color changed there is kept as yours, `theme_color` in your file, over whichever
+theme you use; what a theme works out from its background, text and accent
+follows yours.
+
+"Save as a theme" writes the colors and shape you see as a file in the themes
+folder, which it makes where there is none, and chooses that theme. Your own
+colors and shape settings are then the theme's: they leave your file, and this
+device's own, so the next theme you choose is as it is
+(`Settings::choose_saved`). One Undo of the theme takes back the choice and
+gives them back, but for one you changed again since. A name whose
+file is there already is refused, and if the file can't be written, nothing
+changes.
+
+The shape is `panel_ground`, `panel_corner_radius`, `panel_gap`,
+`panel_border_px`, `rounded_corner_amount`, `tab_style`, `row_padding`,
+`section_padding` and `small_controls` when they aren't set. It is the window's theme's; a workspace with a theme of its own
 takes only its colors. Your own settings, and your own theme colors, win over
 any theme.
 

@@ -87,7 +87,8 @@ polls. A diagnostic sets both (`RD_FrameReplay.notice_time`).
 [Arrange mode](arrange-mode.md) covers the sidebar. Its sections and its footer
 are outlined, the sections that were closed are listed above the footer with
 Bring back, beside New section, and the shortcuts are added, removed and
-dragged. Settings can't be removed.
+dragged. Settings can't be removed. They are saved as a setting of yours
+([settings.md](settings.md#the-footers-shortcuts)).
 
 ## Pictures
 

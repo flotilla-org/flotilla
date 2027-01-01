@@ -22,7 +22,7 @@ use crate::{
         capture_sessions as capture_sessions_route, close_focus as close_focus_route, content_rect as content_rect_route,
         events as events_route, info as info_route, input as input_route, launches as launches_route, place as place_route,
         pointer as pointer_route, publications as publications_route, replace as replace_route, screenshot as screenshot_route,
-        system_permissions as system_permissions_route, wait as wait_route,
+        system_permissions as system_permissions_route, verbs as verbs_route, wait as wait_route,
     },
     state::AppState,
 };
@@ -71,6 +71,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/launches", post(launches_route::post_launches))
         .route("/surfaces/search", post(attach_route::post_search))
         .route("/surfaces/track", post(attach_route::post_track))
+        .route("/verbs", get(verbs_route::get_verbs))
+        .route("/verbs/{name}", post(verbs_route::post_verb))
         .route("/surfaces/{id}/screenshot", post(screenshot_route::post_screenshot))
         .route("/surfaces/{id}/key", post(input_route::post_key))
         .route("/surfaces/{id}/text", post(input_route::post_text))

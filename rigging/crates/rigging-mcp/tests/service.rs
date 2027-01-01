@@ -68,7 +68,7 @@ impl rigging_mcp::Service for Served {
 
     fn about(&self) -> About {
         let tables = Help { description: "Read the harbour's tables.".into(), conditions: "`state == \"adrift\"`".into() };
-        About { name: "harbour".into(), title: "Harbour".into(), version: "1".into(), instructions: String::new(), tables }
+        About { name: "harbour".into(), title: "Harbour".into(), version: "1".into(), instructions: String::new(), tables: Some(tables) }
     }
 
     fn rules(&self) -> &dyn Rules {

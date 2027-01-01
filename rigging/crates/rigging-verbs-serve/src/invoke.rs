@@ -156,6 +156,7 @@ fn outcome<A: fmt::Display>(subject: &Subject<A>, ran: Result<Option<Value>, Fai
     match ran {
         Ok(result) => Outcome::done(subject, result),
         Err(Failure::Refused(reason)) => Outcome::refused(subject, reason),
+        Err(Failure::RefusedWith { reason, detail }) => Outcome::refused(subject, reason).with_detail(detail),
         Err(Failure::Failed(error)) => Outcome::failed(subject, error),
     }
 }

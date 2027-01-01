@@ -53,6 +53,8 @@ pub struct Outcome {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
 }
 
 /// Each type from the other, field by field.
@@ -74,7 +76,7 @@ macro_rules! both_ways {
 both_ways!(Invocation { invocation, subjects, params });
 both_ways!(Invoked { invocation, outcomes: each, renamed: each });
 both_ways!(Renamed { kind, name, now });
-both_ways!(Outcome { subject, status: Into::into, condition, reason, error, result });
+both_ways!(Outcome { subject, status: Into::into, condition, reason, error, result, detail });
 
 fn each<A, B: From<A>>(all: Vec<A>) -> Vec<B> {
     all.into_iter().map(B::from).collect()
@@ -135,7 +137,7 @@ mod tests {
                 }
             }
         }
-        let outcome = |status: &str| json!({"subject": "host:feta", "status": status, "condition": "c", "reason": "r", "error": "e", "result": {"a": [1]}});
+        let outcome = |status: &str| json!({"subject": "host:feta", "status": status, "condition": "c", "reason": "r", "error": "e", "result": {"a": [1]}, "detail": {"code": "x"}});
         for status in ["done", "not_applicable", "refused", "failed"] {
             same::<Outcome, wire::Outcome>(outcome(status));
         }

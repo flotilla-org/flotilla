@@ -177,6 +177,7 @@ path = "lib.rs"
 "webpki-roots" = {version = "=1.0.12"}
 "wgpu" = {version = "=31.0.1", default-features = false, features = ["dx12", "metal", "noop", "std", "vulkan", "wgsl"]}
 "worker-macros" = {version = "=0.9.0", features = ["queue"]}
+"xa11y-core" = {version = "=0.17.2", default-features = false, features = ["test-support"]}
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 "zeroize" = {version = "=1.9.2", features = ["derive"]}
 
@@ -246,6 +247,7 @@ path = "lib.rs"
 "objc2-foundation" = {version = "=0.2.2"}
 "objc2-io-surface" = {version = "=0.3.2"}
 "objc2-metal" = {version = "=0.3.2", default-features = false, features = ["MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLEvent", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface", "std"]}
+"xa11y-macos" = {version = "=0.17.2", default-features = false}
 
 [target."cfg(target_os = \"windows\")".dependencies]
 "windows" = {version = "=0.62.2", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Security_Authorization_AppCapabilityAccess", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Performance", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"]}
