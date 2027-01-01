@@ -61,7 +61,7 @@ impl Failure<'_> {
         let retry_after = self.retry_after;
         match self.status {
             401 => ProtocolError::CredentialRejected { reason },
-            402 => ProtocolError::QuotaExhausted { reason },
+            402 => ProtocolError::QuotaExhausted { reason, refusals: vec![] },
             403 => ProtocolError::Refused { reason: format!("permission denied; {reason}") },
             404 => ProtocolError::not_found(reason),
             429 => ProtocolError::RateLimited { reason, retry_after },

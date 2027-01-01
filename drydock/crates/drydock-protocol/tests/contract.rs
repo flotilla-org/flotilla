@@ -21,7 +21,7 @@ fn errors_round_trip() {
         let mut errors = vec![
             ProtocolError::Refused { reason: reason.clone() },
             ProtocolError::StorageFull { reason: reason.clone() },
-            ProtocolError::QuotaExhausted { reason: reason.clone() },
+            ProtocolError::QuotaExhausted { reason: reason.clone(), refusals: vec![] },
             ProtocolError::CredentialRejected { reason: reason.clone() },
             ProtocolError::Internal { reason: reason.clone(), provider_error: reason.clone() },
             ProtocolError::CommandFailed { reason: reason.clone(), exit_code: 7, output: Secret::new(reason.clone()) },
@@ -51,7 +51,7 @@ fn diagnostic_masking_preserves_error_contract() {
                 ProtocolError::Refused { reason: text.clone() },
                 ProtocolError::StorageFull { reason: text.clone() },
                 ProtocolError::CredentialRejected { reason: text.clone() },
-                ProtocolError::QuotaExhausted { reason: text.clone() },
+                ProtocolError::QuotaExhausted { reason: text.clone(), refusals: vec![] },
                 ProtocolError::RateLimited { reason: text.clone(), retry_after: Some(u64::MAX) },
                 ProtocolError::Unavailable { reason: text.clone(), retry_after: Some(0), provider_error: Some(text.clone()) },
                 ProtocolError::Internal { reason: text.clone(), provider_error: text.clone() },

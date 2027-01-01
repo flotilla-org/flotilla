@@ -270,6 +270,23 @@ impl<'a> WaitingWork<'a> {
     }
 }
 
+/// Which of `convoy`'s own `launches` wait for room (#6089): each live launch whose environment
+/// its provider had no room for, by its work, with the host and what the provider said.
+pub fn room_waits(
+    reads: &dyn crate::lifecycle_reads::LifecycleReads,
+    convoy: &ConvoyRead,
+    launches: &[VesselRecord],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut waits = BTreeMap::new();
+    for launch in launches.iter().filter(|launch| !launch.reading.ended() && launch.convoy_home == convoy.launch.home) {
+        let environments = reads.environments()?.held(&launch.name)?;
+        let why = environments.into_iter().filter(|held| held.home == launch.home).find_map(|held| held.room_wait);
+        let Some((why, decision)) = why.zip(crate::vessel_placement_decision(convoy, launch.work())) else { continue };
+        waits.insert(launch.work().to_owned(), format!("no room on host `{}`: {why}", decision.target_host.display_name));
+    }
+    Ok(waits)
+}
+
 impl std::fmt::Display for LeaseHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

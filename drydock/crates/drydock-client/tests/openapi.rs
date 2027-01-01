@@ -118,7 +118,7 @@ fn provision_failures_match_the_document() {
         ProtocolError::Refused { reason: "r".into() },
         ProtocolError::unavailable("r", Some(3)),
         ProtocolError::RateLimited { reason: "r".into(), retry_after: Some(2) },
-        ProtocolError::QuotaExhausted { reason: "r".into() },
+        ProtocolError::QuotaExhausted { reason: "r".into(), refusals: vec![] },
         ProtocolError::CredentialRejected { reason: "r".into() },
         ProtocolError::CommandFailed { reason: "r".into(), exit_code: 7, output: Secret::new("output") },
         ProtocolError::Internal { reason: "r".into(), provider_error: "detail".into() },

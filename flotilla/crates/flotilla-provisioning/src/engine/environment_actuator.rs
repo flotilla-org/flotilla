@@ -54,7 +54,7 @@ use crate::{
         Holder,
     },
 };
-use flotilla_resources::environment_records::LaunchFacts;
+use flotilla_resources::environment_records::{LaunchFacts, ROOM_WAIT};
 
 /// What is derived at launch for a vessel's environment, from the vessel and its convoy each time
 /// it is launched: env entries, for its credential grants and its crew's skills, and the devices
@@ -283,6 +283,11 @@ where
             // The backing is retained; another attempt adopts it.
             Err(EnvironmentProvisionError::RetryAdoption(message)) => {
                 return Err(tried_again(format!("adoption failed; backing retained for retry: {message}")))
+            }
+            // No room for it now (#6089): it waits, and is tried again once room opens.
+            Err(EnvironmentProvisionError::Held(message)) => {
+                let cause = Cause::new(CauseCategory::Transient, format!("{ROOM_WAIT}{message}"));
+                return Err(ProviderFailure::no_room(cause));
             }
             // The provider may still be making it. Asked again under the same name, on the kind's
             // backoff and within its failure limit, it answers with the one it made.

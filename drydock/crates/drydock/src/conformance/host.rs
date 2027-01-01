@@ -114,7 +114,7 @@ fn error_cases() -> Vec<ProtocolError> {
         ProtocolError::Refused { reason: "fixture".into() },
         ProtocolError::unavailable("fixture", Some(3)),
         ProtocolError::RateLimited { reason: "fixture".into(), retry_after: Some(7) },
-        ProtocolError::QuotaExhausted { reason: "fixture".into() },
+        ProtocolError::QuotaExhausted { reason: "fixture".into(), refusals: vec![] },
         ProtocolError::CredentialRejected { reason: "fixture".into() },
         ProtocolError::Internal { reason: "fixture".into(), provider_error: "vendor raw".into() },
         ProtocolError::not_found("fixture"),

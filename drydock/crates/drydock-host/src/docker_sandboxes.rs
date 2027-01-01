@@ -260,7 +260,7 @@ fn classify(f: &Failure) -> ProtocolError {
     let retry_after = f.retry_after.or_else(|| error.details.iter().find_map(|d| d.retry_delay.as_deref().and_then(seconds)));
     match f.status {
         _ if error.details.iter().any(|d| d.kind == "type.googleapis.com/google.rpc.QuotaFailure") => {
-            ProtocolError::QuotaExhausted { reason }
+            ProtocolError::QuotaExhausted { reason, refusals: vec![] }
         }
         // The sandbox changed between the read that gave its etag and the change.
         412 => ProtocolError::Unavailable { reason, retry_after, provider_error: None },
