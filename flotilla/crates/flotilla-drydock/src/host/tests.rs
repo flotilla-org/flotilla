@@ -468,7 +468,8 @@ async fn a_stopped_controller_leaves_nothing_forwarding() {
         #[async_trait]
         impl AgentConnector for Direct {
             async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
-                let connected = connect_current(|| self.0.open(&self.1), &platform_of(&self.2), b"current", Duration::from_secs(10)).await;
+                let connected =
+                    connect_current(|| self.0.open(&self.1), &platform_of(&self.2), &b"current"[..], Duration::from_secs(10)).await;
                 Ok(connected.map(|client| Arc::new(DrydockClient::new(client)) as Arc<dyn AgentClient>).map_err(|e| e.to_string())?)
             }
         }

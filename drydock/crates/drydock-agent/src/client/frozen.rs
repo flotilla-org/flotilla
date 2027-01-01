@@ -106,21 +106,10 @@ impl UpgradePath {
     /// any upload of it an earlier attempt left.
     pub(super) async fn put(&mut self, executable: Executable<'_>, build: &Build) -> io::Result<()> {
         let Build { sha256, length } = build;
-        let (uri, headers, start) = match self.state(sha256).await? {
-            Some((_, true)) => return Ok(()),
-            None => {
-                let mut headers = upload_headers(true, "application/octet-stream");
-                headers.push(("upload-length", length.to_string()));
-                (format!("/blobs/{sha256}"), headers, 0)
-            }
-            Some((offset, false)) => {
-                let mut headers = upload_headers(true, "application/partial-upload");
-                headers.push(("upload-offset", offset.to_string()));
-                (format!("/uploads/{sha256}"), headers, offset.min(*length))
-            }
+        let Some(Upload { method, uri, headers, offset }) = Upload::rest(sha256, *length, self.state(sha256).await?)? else {
+            return Ok(());
         };
-        let method = if uri.starts_with("/blobs/") { "PUT" } else { "PATCH" };
-        executable.send_from(start, true, |body| self.exchange(method, &uri, &headers, body)).await.map(drop)
+        executable.send_from(offset.min(*length), true, |body| self.exchange(method, &uri, &headers, body)).await.map(drop)
     }
     /// Activate the completed upload of `sha256`; the agent drains for up to
     /// `drain`, then re-execs. An agent from before the drain sends no body.

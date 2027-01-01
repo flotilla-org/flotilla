@@ -212,7 +212,7 @@ async fn supervised_tools_upgrade_and_restart_current_agent() {
     let client = drydock_agent::Client::connect_current(
         || async { Ok(Box::new(tokio::net::UnixStream::connect(&socket).await?) as drydock_transport::ByteStream) },
         &drydock_agent::Platform::current(),
-        &current,
+        &current[..],
         Duration::from_secs(15),
     )
     .await

@@ -56,6 +56,8 @@ impl UnixAgentConnector {
 #[async_trait]
 impl AgentConnector for UnixAgentConnector {
     async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
+        // Waiting for the agent does not bring a missing build.
+        self.executable.contents().await.map_err(|error| format!("current drydock agent: {error}"))?;
         let mut open = || Box::pin(async { Ok(Box::new(UnixStream::connect(&self.socket).await?) as ByteStream) }) as _;
         self.link.connect(&mut open, &self.platform, &self.executable, self.timeout).await.map_err(VesselError::from)
     }

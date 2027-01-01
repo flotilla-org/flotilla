@@ -15,6 +15,7 @@ use super::agent::{
 };
 #[cfg(unix)]
 use rigging_pinned_file::PinnedFile;
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::path::PathBuf;

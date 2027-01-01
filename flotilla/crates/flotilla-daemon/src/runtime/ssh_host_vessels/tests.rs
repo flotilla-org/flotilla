@@ -206,7 +206,7 @@ impl AgentConnector for LocalConnector {
                 Ok(stream)
             },
             &drydock_protocol::Platform::current(),
-            &self.build,
+            &self.build[..],
             Duration::from_secs(5),
         )
         .await

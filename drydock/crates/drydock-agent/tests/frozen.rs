@@ -82,7 +82,7 @@ async fn a_released_agent_is_upgraded_from_hello_through_confirm() {
     let (executable, socket, mut child) = vessel(dir.path(), &previous);
     let pid = child.id();
     drop(connect(&socket, "").await);
-    let client = Client::connect_current(|| dial(&socket), &Platform::current(), &current, Duration::from_secs(30)).await.unwrap();
+    let client = Client::connect_current(|| dial(&socket), &Platform::current(), &current[..], Duration::from_secs(30)).await.unwrap();
     assert!(client.is_compatible());
     assert_eq!(client.hello().fingerprint, sha256(&current));
     assert!(!client.hello().probation, "the candidate is confirmed");
@@ -93,7 +93,7 @@ async fn a_released_agent_is_upgraded_from_hello_through_confirm() {
     assert!(child.try_wait().unwrap().is_none());
     let boot = client.hello().boot_id.clone();
     drop(client);
-    let again = Client::connect_current(|| dial(&socket), &Platform::current(), &current, Duration::from_secs(10)).await.unwrap();
+    let again = Client::connect_current(|| dial(&socket), &Platform::current(), &current[..], Duration::from_secs(10)).await.unwrap();
     assert_eq!(again.hello().boot_id, boot, "a matching hello needs no upgrade");
     child.kill().await.unwrap();
     child.wait().await.unwrap();
@@ -229,7 +229,7 @@ async fn the_next_contact_resumes_a_partial_upload() {
     let _ = client.upload(&digest, current.len() as u64, std::io::Cursor::new(current[..half].to_vec())).await;
     assert_eq!(client.upload_offset(&digest).await.unwrap(), (half as u64, false));
     drop(client);
-    let upgraded = Client::connect_current(|| dial(&socket), &Platform::current(), &current, Duration::from_secs(30)).await.unwrap();
+    let upgraded = Client::connect_current(|| dial(&socket), &Platform::current(), &current[..], Duration::from_secs(30)).await.unwrap();
     assert_eq!(upgraded.hello().fingerprint, digest);
     assert_eq!(std::fs::read(&executable).unwrap(), current);
     child.kill().await.unwrap();

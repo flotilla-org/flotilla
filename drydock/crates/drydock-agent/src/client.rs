@@ -301,6 +301,34 @@ async fn decode<T: serde::de::DeserializeOwned>(response: http::Response<axum::b
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024).await.map_err(|e| link_error(format!("{method} {uri}"), e))?;
     serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{method} {uri}: malformed reply: {e}")))
 }
+/// A request that sends a blob, or the part of it from `offset` on.
+struct Upload {
+    method: &'static str,
+    uri: String,
+    headers: Vec<(&'static str, String)>,
+    offset: u64,
+}
+impl Upload {
+    fn creation(sha256: &str, length: Option<u64>, complete: bool) -> io::Result<Self> {
+        let mut headers = upload_headers(complete, "application/octet-stream");
+        headers.extend(length.map(|length| ("upload-length", length.to_string())));
+        Ok(Self { method: "PUT", uri: format!("/blobs/{}", digest(sha256)?), headers, offset: 0 })
+    }
+    fn append(sha256: &str, offset: u64, complete: bool) -> io::Result<Self> {
+        let mut headers = upload_headers(complete, "application/partial-upload");
+        headers.push(("upload-offset", offset.to_string()));
+        Ok(Self { method: "PATCH", uri: format!("/uploads/{}", digest(sha256)?), headers, offset })
+    }
+    /// What completes the blob of `length` bytes, given how much of it the agent holds and whether
+    /// that is all; None when it is.
+    fn rest(sha256: &str, length: u64, held: Option<(u64, bool)>) -> io::Result<Option<Self>> {
+        match held {
+            Some((_, true)) => Ok(None),
+            Some((offset, false)) => Self::append(sha256, offset, true).map(Some),
+            None => Self::creation(sha256, Some(length), true).map(Some),
+        }
+    }
+}
 /// A sha256 checked before it goes into a URL.
 fn digest(sha256: &str) -> io::Result<&str> {
     check_sha256(sha256).map_err(|e| crate::error::context("request", sha256, e))?;
@@ -829,13 +857,7 @@ impl Client {
         content: impl AsyncRead + Send + 'static,
         complete: bool,
     ) -> io::Result<(u64, bool)> {
-        self.send_creation(sha256, length, streamed(content), complete).await
-    }
-    async fn send_creation(&self, sha256: &str, length: Option<u64>, body: RequestBody, complete: bool) -> io::Result<(u64, bool)> {
-        let uri = format!("/blobs/{}", digest(sha256)?);
-        let mut headers = upload_headers(complete, "application/octet-stream");
-        headers.extend(length.map(|length| ("upload-length", length.to_string())));
-        Ok(progress(&self.link.send("PUT", &uri, &headers, body).await?))
+        self.send_upload(&Upload::creation(sha256, length, complete)?, streamed(content)).await
     }
     /// Upload append: continue the upload at exactly `offset` with `content`,
     /// which with `complete` is the rest of the blob.
@@ -846,13 +868,10 @@ impl Client {
         content: impl AsyncRead + Send + 'static,
         complete: bool,
     ) -> io::Result<(u64, bool)> {
-        self.send_append(sha256, offset, streamed(content), complete).await
+        self.send_upload(&Upload::append(sha256, offset, complete)?, streamed(content)).await
     }
-    async fn send_append(&self, sha256: &str, offset: u64, body: RequestBody, complete: bool) -> io::Result<(u64, bool)> {
-        let uri = format!("/uploads/{}", digest(sha256)?);
-        let mut headers = upload_headers(complete, "application/partial-upload");
-        headers.push(("upload-offset", offset.to_string()));
-        Ok(progress(&self.link.send("PATCH", &uri, &headers, body).await?))
+    async fn send_upload(&self, upload: &Upload, body: RequestBody) -> io::Result<(u64, bool)> {
+        Ok(progress(&self.link.send(upload.method, &upload.uri, &upload.headers, body).await?))
     }
     /// How many bytes of the upload named by `sha256` the agent holds, and
     /// whether it is complete; (0, false) when there is no such upload.
@@ -875,14 +894,10 @@ impl Client {
         R: AsyncRead + tokio::io::AsyncSeek + Send + Unpin + 'static,
     {
         use tokio::io::AsyncSeekExt;
-        match self.upload_state(sha256).await? {
-            Some((offset, true)) => Ok((offset, true)),
-            None => self.create_upload(sha256, Some(length), source, true).await,
-            Some((offset, false)) => {
-                source.seek(io::SeekFrom::Start(offset)).await?;
-                self.append_upload(sha256, offset, source, true).await
-            }
-        }
+        let state = self.upload_state(sha256).await?;
+        let Some(upload) = Upload::rest(sha256, length, state)? else { return Ok(state.unwrap_or_default()) };
+        source.seek(io::SeekFrom::Start(upload.offset)).await?;
+        self.send_upload(&upload, streamed(source)).await
     }
     /// Upload cancellation: discard an incomplete upload.
     pub async fn remove_upload(&self, sha256: &str) -> io::Result<()> {
@@ -972,15 +987,8 @@ impl Client {
         } else if self.blob_size(&sha256).await?.is_none() {
             // An earlier attempt may have left an incomplete upload of this
             // digest, which a fresh upload would be refused over (409 Conflict, "resume it").
-            match self.upload_state(&sha256).await? {
-                Some((_, true)) => {}
-                None => {
-                    executable.send_from(0, false, |body| self.send_creation(&sha256, Some(length), body, true)).await?;
-                }
-                Some((offset, false)) => {
-                    let start = offset.min(length);
-                    executable.send_from(start, false, |body| self.send_append(&sha256, offset, body, true)).await?;
-                }
+            if let Some(upload) = Upload::rest(&sha256, length, self.upload_state(&sha256).await?)? {
+                executable.send_from(upload.offset.min(length), false, |body| self.send_upload(&upload, body)).await?;
             }
         }
         Ok(sha256)

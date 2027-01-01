@@ -32,16 +32,6 @@ impl<'a> From<&'a [u8]> for Executable<'a> {
         Self::Bytes(bytes)
     }
 }
-impl<'a> From<&'a Vec<u8>> for Executable<'a> {
-    fn from(bytes: &'a Vec<u8>) -> Self {
-        Self::Bytes(bytes)
-    }
-}
-impl<'a, const N: usize> From<&'a [u8; N]> for Executable<'a> {
-    fn from(bytes: &'a [u8; N]) -> Self {
-        Self::Bytes(bytes)
-    }
-}
 
 /// What names a build to the agent.
 pub(super) struct Build {
