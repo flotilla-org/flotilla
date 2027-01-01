@@ -687,7 +687,7 @@ impl TransferHub {
                 Vec::new()
             }
         };
-        if let Err(err) = fs::write(session_dir.join(crate::hosting_epoch::EPOCH_FILE_NAME), format!("{}\n", pending.epoch)) {
+        if let Err(err) = crate::hosting_epoch::write(&session_dir, pending.epoch) {
             eprintln!("persist adopted epoch for {id}: {err}");
         }
         if let Err(err) = pending.hosted.actor.resume_adopted(tail) {
@@ -698,7 +698,7 @@ impl TransferHub {
             // The source could not move its directory; keep the layout
             // invariant that a live session has one, at the adopted epoch.
             let _ = fs::create_dir_all(&session_dir);
-            let _ = fs::write(session_dir.join(crate::hosting_epoch::EPOCH_FILE_NAME), format!("{}\n", pending.epoch));
+            let _ = crate::hosting_epoch::write(&session_dir, pending.epoch);
         }
         self.held.remove(id);
         self.note_epoch(id, pending.epoch);

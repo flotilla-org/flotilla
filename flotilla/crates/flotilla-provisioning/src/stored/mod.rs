@@ -93,7 +93,7 @@ pub trait Launches: LifecycleKind {
 }
 
 /// One second, in the engine's microseconds: the unit of an `AttemptPolicy`'s delays.
-const SECOND: i64 = 1_000_000;
+pub(crate) const SECOND: i64 = 1_000_000;
 
 /// The link of a record that is named and homed as another kind's is.
 const SAME_RECORD: &[(&str, &str)] = &[("resource.home", "resource.home"), ("resource.name", "resource.name")];

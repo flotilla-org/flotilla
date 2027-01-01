@@ -18,7 +18,8 @@
 //! - one of its own flights (realise, release, observe) finishing;
 //! - a [`BackingEvent`] its provider pushes, such as a container's death;
 //! - the earliest time a provider said a failed try could succeed ([`ProviderFailure::retry_at`]):
-//!   one deadline for the kind, never an interval;
+//!   one deadline for the kind, never an interval, unless what it had no room on, such as a disk,
+//!   tells nobody when it has room again;
 //! - a commit of a record it holds ([`Actuator::holdings`]): a kind that holds others, such as a
 //!   vessel its environment and checkouts, requests them and waits for each to be realised; once
 //!   it is realised, such a commit observes it again. Its realisation observes it once, so that
@@ -130,7 +131,7 @@ pub struct ProviderFailure {
     pub awaiting: Option<Box<Identity>>,
     /// The provider had no room for it (#6089): the try is not counted, and it is tried again once
     /// room opens, as [`Controller::hearing_room`] reports it or as this controller releases
-    /// another.
+    /// another, or at `retry_at` where nothing reports it.
     pub no_room: bool,
 }
 
@@ -570,9 +571,10 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     /// Each release under way, woken from its backoff when a record it depends on changes: a
     /// release refused while its Clone is not yet realised tries again once it is (#4853 D10).
     release_wakes: BTreeMap<String, Arc<tokio::sync::Notify>>,
-    /// The resources their provider had no room for: tried again once room opens, and by nothing
-    /// else. Held in memory: a restart tries each once more, and it waits again if still refused.
-    awaiting_room: BTreeSet<String>,
+    /// The resources their provider had no room for, each with when it is tried again all the same,
+    /// if its provider named a time: tried again once room opens or then, and by nothing else. Held
+    /// in memory: a restart tries each once more, and it waits again if still refused.
+    awaiting_room: BTreeMap<String, Option<Timestamp>>,
     /// How often room has opened, and that count as each try under way began: a try refused after
     /// room opened may have missed it, and is made again at once.
     room_opened: u64,
@@ -698,7 +700,7 @@ where
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
                 release_wakes: BTreeMap::new(),
-                awaiting_room: BTreeSet::new(),
+                awaiting_room: BTreeMap::new(),
                 room_opened: 0,
                 tried_at: BTreeMap::new(),
                 missed_room: BTreeSet::new(),
@@ -876,7 +878,7 @@ where
     /// Room may have opened: each resource that had none is tried again.
     async fn open_room(&mut self, runner: &mut Runner<Done>) {
         self.room_opened += 1;
-        for name in std::mem::take(&mut self.awaiting_room) {
+        for name in std::mem::take(&mut self.awaiting_room).into_keys() {
             self.recheck(runner, name).await;
         }
     }
@@ -983,7 +985,8 @@ where
             }
             let action = act(state, &judgement, &found, trigger, usable_again, spent);
             // One its provider had no room for waits for room, not for other news.
-            if action == Action::Realise && self.awaiting_room.contains(&name) && !usable_again {
+            let without_room = self.awaiting_room.get(&name).is_some_and(|until| until.is_none_or(|until| runner.now() < until));
+            if action == Action::Realise && without_room && !usable_again {
                 continue;
             }
             self.perform(runner, &name, resource.spec().clone(), action).await;
@@ -1285,7 +1288,10 @@ where
             self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
             info!(kind = K::NAME, name, cause = %cause.detail, "no room; tried again once room opens");
             if self.tried_at.get(name) == Some(&self.room_opened) {
-                self.awaiting_room.insert(name.to_owned());
+                self.awaiting_room.insert(name.to_owned(), retry_at);
+                if let Some(at) = retry_at {
+                    runner.retry_at(name, at);
+                }
             } else {
                 self.missed_room.insert(name.to_owned());
             }

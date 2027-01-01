@@ -3934,7 +3934,8 @@ fn service_pending_expects(
         let Ok(bounds) = crate::cast_reader::bounds(&cast_path) else {
             return true;
         };
-        if bounds.end > expect.last_checked_end {
+        // A write that failed is cut off again, so the end can move back too.
+        if bounds.end != expect.last_checked_end {
             expect.last_checked_end = bounds.end;
             match crate::cast_reader::read_output_since(&cast_path, expect.since_offset) {
                 Ok(events) => {
@@ -7481,7 +7482,19 @@ pub(crate) fn ensure_daemon_started(layout: &RuntimeLayout) -> Result<(), String
     // Longer than the public socket's path, whatever number the process gets.
     validate_session_socket_path(&layout.process_socket_path(9_999_999))?;
     spawn_daemon_process(layout.root(), layout.daemon_name(), false)?;
-    wait_for_socket(&layout.socket_path())
+    wait_for_socket(&layout.socket_path()).map_err(|err| match write_failure(&layout.daemon_dir()) {
+        // What a daemon that could not start says reaches nobody.
+        Some(cause) => format!("{err}: write in {}: {cause}", layout.daemon_dir().display()),
+        None => err,
+    })
+}
+
+/// Why nothing can be written in `directory`, such as a full disk, if so.
+fn write_failure(directory: &Path) -> Option<io::Error> {
+    let probe = directory.join(format!(".probe-{}", uuid::Uuid::new_v4()));
+    let written = fs::write(&probe, [0; 4096]);
+    let _ = fs::remove_file(probe);
+    written.err()
 }
 
 fn http_error_message(response: http_uds::HttpResponse) -> String {

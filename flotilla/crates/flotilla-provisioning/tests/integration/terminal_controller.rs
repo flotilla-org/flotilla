@@ -513,6 +513,28 @@ async fn a_launch_that_failed_for_now_is_tried_again_unasked() {
     assert_eq!(world.provider.asked().launches, vec![launch.clone(), launch]);
 }
 
+// Behaviour: a launch that meets a full disk, whichever way it failed, is no failed try however often
+// it is tried, and starts once there is room, which nothing announces.
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_meets_a_full_disk_goes_on_once_there_is_room() {
+    let full = "failed to start session: write hosting epoch: No space left on device (os error 28)";
+    for failure in [LaunchFailure::refused(full), LaunchFailure::failed(full)] {
+        let world = World::start(RecordingProvider::default(), true);
+        world.provider.asked().launch_error = Some(failure);
+        let (launch, _lease) = world.agent("v1");
+        // Far more than the kind's failure limit.
+        for tries in 1..=8 {
+            world.until("tried", |world| world.provider.asked().launches.len() >= tries).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(world.provider.asked().launches.len(), tries, "not at once");
+            assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "no room is no failure");
+            tokio::time::advance(Duration::from_secs(30)).await;
+        }
+        world.provider.asked().launch_error = None;
+        world.until("ready", |world| world.ready(&launch)).await;
+    }
+}
+
 // Behaviour: a launch that cannot start gives up at once, tried once; its holder renews it.
 #[tokio::test(start_paused = true)]
 async fn a_launch_that_cannot_start_gives_up() {
