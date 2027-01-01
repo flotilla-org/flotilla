@@ -429,6 +429,17 @@ what is left of its nudges. An
 observer that stops is raised as its own stall meanwhile. A crew whose harness needs input, or was stopped by its usage limit, is
 raised whatever its checks do.
 
+An idle crew also waits for the runs it left in the background (#6114): shells, watchers and
+helper agents, as Claude Code's `Stop` lists them in `background_tasks`. `flotilla crew list`
+says how many, of what kind, and since when the turn ended. While its process lives Claude
+Code starts a turn as soon as one ends, a killed one included, so the list stands until the
+next turn, and is dropped once the agent has gone. It does not show that a run gets
+anywhere: once a list has stood for the fifteen minutes that bound a silent turn (below),
+and the crew waits for nothing else, it is nudged to look at its runs, and then supervised
+as an idle crew is, in words that say what it waits for and that the rest is not known. The
+list is in memory: after a daemon restart the crew is idle until its next turn ends. So is a
+crew whose harness lists nothing, as Codex does not.
+
 Claude Code tells of a permission prompt with `PermissionRequest`, which names the helper
 agent that asks and its call (#6005). The daemon holds each open prompt in memory with
 its terminal: while one is open the crew needs input, whatever its main agent or its

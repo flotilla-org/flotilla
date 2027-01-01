@@ -319,7 +319,8 @@ pub struct ConvoyNotes {
     /// home's own.
     pub stalls: crate::Stalls,
     /// What each seat left idle waits for that will give it its next turn, by work, then role: its
-    /// change request's checks, or a person's reply. Such a seat is not stalled (#5617).
+    /// change request's checks, a person's reply, or runs of its own (#6114). Such a seat is not stalled
+    /// (#5617), unless its own runs are all it waits for and have told nothing for too long.
     pub waiting: Waiting,
     /// When the home last scanned the convoy's branches for subjects, which paces the next scan.
     pub branch_subject_scan_at: Option<DateTime<Utc>>,

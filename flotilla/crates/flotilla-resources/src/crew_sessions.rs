@@ -29,6 +29,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{
     agent_activity::{agent_attention, AgentActivityView},
+    background_runs::BackgroundRuns,
     convoy_reads::ConvoyRead,
     environment_records::EnvironmentRecord,
     feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED},
@@ -440,6 +441,12 @@ impl CrewSession {
     pub fn permission_asked_now(&self, reads: &dyn LifecycleReads) -> Option<String> {
         let now = self.is_running().then(|| observed(reads, self.here, &self.launch).asks.describe());
         now.flatten().or_else(|| self.permission_asked())
+    }
+
+    /// What its agent left running as its last turn ended, and has reported nothing of since, while it
+    /// runs itself (#6114): nothing tells of the runs of an agent that has gone.
+    pub fn own_runs(&self) -> Option<&BackgroundRuns> {
+        self.observation.own_runs.as_ref().filter(|_| self.is_running())
     }
 
     /// What holds its agent's screen while it runs, for a person: a permission prompt, or what keeps
