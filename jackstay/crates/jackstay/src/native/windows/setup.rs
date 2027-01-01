@@ -38,6 +38,7 @@ use crate::{
         },
         socket::{SocketError, read_framed, receive_objects, send_objects, write_framed},
     },
+    audio::VideoBell,
     local::{Access, Stream},
     native::arena::{NativeArenaGrant, NativeArenaProducer},
 };
@@ -171,6 +172,7 @@ const FENCE_ACCESS: Access = Access::Same;
 struct Session {
     producer: D3d11Producer,
     incarnation: Option<IncarnationId>,
+    bell: Option<VideoBell>,
 }
 
 type Native = (Vec<SharedTextureHandle>, SharedFenceHandle);
@@ -207,6 +209,9 @@ impl Session {
                     }));
                 }
                 let grant = producer.attach_process_handle(holding, peer.as_handle())?;
+                if let Some(bell) = self.bell.take() {
+                    grant.consumer.ring(bell);
+                }
                 self.incarnation = Some(grant.consumer.incarnation());
                 let native = NativeSetup {
                     pool_id: grant.pool_id,
@@ -327,11 +332,20 @@ fn send_native(stream: &mut Stream, (textures, fence): Native) -> Result<(), Set
 /// Serve D3D11 setup for one host-selected producer until EOF or error.
 /// Call only after the host's routing and authorization. Admission binds to
 /// the process the pipe reports as its peer; handles go to that process only.
-pub fn serve_d3d11(mut stream: Stream, producer: D3d11Producer) -> Result<(), SetupError> {
+pub fn serve_d3d11(stream: Stream, producer: D3d11Producer) -> Result<(), SetupError> {
+    serve_d3d11_with_doorbell(stream, producer, None)
+}
+
+/// [`serve_d3d11`] after a track handshake that admitted video in the `d3d11`
+/// form: the arena also rings the incarnation's doorbell,
+/// `handshake::Accepted::video_bell`, for new frames, reconfiguration and
+/// closure, as CPU setup does.
+pub fn serve_d3d11_with_doorbell(mut stream: Stream, producer: D3d11Producer, bell: Option<VideoBell>) -> Result<(), SetupError> {
     stream.set_nonblocking(false)?;
     let mut session = Session {
         producer,
         incarnation: None,
+        bell,
     };
     while let Some(request) = read_framed(&mut stream, &FRAMING)? {
         match session.reply(request, &stream) {

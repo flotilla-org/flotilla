@@ -25,6 +25,7 @@
 pub mod capture;
 pub mod setup;
 mod timeline;
+pub mod video;
 
 use std::{
     fmt,
@@ -102,6 +103,13 @@ impl AdapterLuid {
     #[must_use]
     pub fn from_luid(luid: LUID) -> Self {
         Self((u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart))
+    }
+
+    /// The LUID as a v3 video descriptor's `adapter` carries it: the C
+    /// `LUID` in memory, `LowPart` then `HighPart`, little-endian.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; 8] {
+        self.0.to_le_bytes()
     }
 
     #[must_use]

@@ -455,6 +455,87 @@ fn a_replacement_paused_for_capacity_publishes_a_static_window_once_capacity_fre
     drop(reader.until_uniform(&producer, &mut consumer, RED, (200, 90)));
 }
 
+/// Wait for a uniform `rgb` frame of `size` in the CPU mirror and keep it.
+fn mirror_frame(
+    mirror: &Mutex<jackstay::acquisition::arena::ArenaProducer>,
+    consumer: &mut ArenaConsumer,
+    rgb: [u8; 3],
+    size: (u32, u32),
+    what: &str,
+) -> FrameLease {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "no {what} mirror frame");
+        match consumer.acquire_latest(0).unwrap() {
+            AcquireOutcome::Frame(frame) => {
+                let descriptor = frame.descriptor();
+                if (descriptor.width, descriptor.height) == size && frame.bytes().as_chunks::<4>().0.iter().all(|pixel| *pixel == bgra(rgb))
+                {
+                    return frame;
+                }
+            }
+            AcquireOutcome::Reconfiguration => {
+                mirror.lock().unwrap().configure_consumer(consumer).unwrap();
+            }
+            AcquireOutcome::Closed => panic!("mirror closed"),
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "needs an interactive desktop; creates and captures its own window"]
+fn a_mirror_copy_dropped_for_capacity_reaches_a_static_windows_cpu_consumer() {
+    use jackstay::{
+        model::{ColorSpace, PixelFormat},
+        native::{NativeStreamParams, arena::ArenaNativeBackend, windows::D3d11FrameBackend},
+    };
+    let window = TestWindow::open(256, 256, RED);
+    // Room for one D3D11 pool or one mirror arena of the larger size, never
+    // a mirror of both sizes at once.
+    let device = Arc::new(D3d11Device::new(AdapterSelection::Default).unwrap());
+    let bound = D3d11FrameBackend::new(device)
+        .pool_allocation_upper_bound(
+            &NativeStreamParams {
+                width: 256,
+                height: 256,
+                pixel_format: PixelFormat::Bgra8Unorm,
+                color_space: ColorSpace::Srgb,
+                modifier: 0,
+            },
+            6,
+        )
+        .unwrap();
+    let capture = start(
+        &window,
+        CapturePolicy {
+            cursor: false,
+            arena: jackstay::native::windows::capture::CaptureArena {
+                memory_budget: bound + 16 * 4096,
+                ..Default::default()
+            },
+            ..CapturePolicy::default()
+        },
+    );
+    let status = wait(&capture, "first frame", |status| status.frames_published > 0);
+    assert!(matches!(status.mode, PublicationMode::D3d11 { .. }), "{:?}", status.mode);
+    let (_, video) = capture.video().unwrap();
+    let mirror = Arc::clone(video.cpu().producer());
+    let mut consumer = ArenaConsumer::from_grant(mirror.lock().unwrap().attach(1).unwrap()).unwrap();
+    let _demand = video.cpu().demand();
+    // A held frame keeps the old mirror arena: its replacement pauses for
+    // capacity, and the resized frame's copy is dropped.
+    let held = mirror_frame(&mirror, &mut consumer, RED, (256, 256), "primed");
+    window.resize(256, 192);
+    wait(&capture, "the resized D3D11 frame", |status| status.size == (256, 192));
+    // The window is now static: WGC sends no further frames.
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    consumer.relinquish_configuration();
+    drop(mirror_frame(&mirror, &mut consumer, RED, (256, 192), "resized"));
+}
+
 #[test]
 #[ignore = "needs an interactive desktop; creates and captures its own window"]
 fn a_failed_start_leaves_the_item_reusable() {
@@ -517,4 +598,69 @@ fn published_timestamps_never_go_backwards_under_rapid_repaints() {
         eprintln!("{publication:?}: {seen} frames with increasing timestamps; {:?}", capture.status());
         assert!(seen > 10);
     }
+}
+
+#[test]
+#[ignore = "needs an interactive desktop; creates and captures its own window"]
+fn a_d3d11_capture_mirrors_into_cpu_only_while_a_cpu_consumer_is_served() {
+    use jackstay::handshake::{Form, video::Format};
+    let window = TestWindow::open(160, 40, RED);
+    // The watcher's interval is far longer than the primed frame may take:
+    // a new CPU consumer wakes it.
+    let capture = start(
+        &window,
+        CapturePolicy {
+            cursor: false,
+            watch_interval: Duration::from_secs(60),
+            ..CapturePolicy::default()
+        },
+    );
+    let status = wait(&capture, "first frame", |status| status.frames_published > 0);
+    let PublicationMode::D3d11 { adapter } = &status.mode else {
+        panic!("expected D3D11 publication: {:?}", status.mode)
+    };
+    let (_, video) = capture.video().unwrap();
+    // D3D11 on the capture's adapter first, then the mirror.
+    let forms = video.descriptor().forms;
+    assert_eq!(
+        forms.iter().map(|offered| offered.form).collect::<Vec<_>>(),
+        [Form::D3d11, Form::Cpu]
+    );
+    assert_eq!(forms[0].adapter, Some(adapter.luid.to_bytes()));
+    assert!(forms.iter().all(|offered| offered.formats == [Format::Bgra8]));
+    assert!(!video.cpu().wanted(), "nothing is copied without a CPU consumer");
+
+    let mirror = video.cpu().producer().clone();
+    let mut consumer = ArenaConsumer::from_grant(mirror.lock().unwrap().attach(1).unwrap()).unwrap();
+    let demand = video.cpu().demand();
+    // The window does not repaint: the newest frame is copied for the new
+    // consumer, then every frame while it is served.
+    let until = |consumer: &mut ArenaConsumer, rgb: [u8; 3], what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5).min(TIMEOUT);
+        loop {
+            assert!(Instant::now() < deadline, "no {what} mirror frame");
+            match consumer.acquire_latest(0).unwrap() {
+                AcquireOutcome::Frame(frame) => {
+                    let descriptor = frame.descriptor();
+                    if (descriptor.width, descriptor.height) == (160, 40)
+                        && frame.bytes().as_chunks::<4>().0.iter().all(|pixel| *pixel == bgra(rgb))
+                    {
+                        assert_eq!(descriptor.stride, 160 * 4);
+                        return;
+                    }
+                }
+                AcquireOutcome::Reconfiguration => {
+                    mirror.lock().unwrap().configure_consumer(consumer).unwrap();
+                }
+                AcquireOutcome::Closed => panic!("mirror closed"),
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until(&mut consumer, RED, "primed red");
+    window.set_color(BLUE);
+    until(&mut consumer, BLUE, "blue");
+    drop(demand);
+    assert!(!video.cpu().wanted());
 }

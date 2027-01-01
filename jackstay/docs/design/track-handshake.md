@@ -67,7 +67,8 @@ A video track's descriptor lists the forms its frames can reach a consumer
 in, in the producer's order of preference: a CBOR map whose `forms` array
 holds maps with `form` (`cpu`, `d3d11`, `iosurface` or `dmabuf`), optional
 `formats` (`bgra8`, `rgba8`), and the facts a form needs: `adapter`, the
-8-byte LUID, for `d3d11`; `render_node`, a `dev_t`, for `dmabuf`. An empty
+8-byte LUID (the C `LUID` as it is laid out in memory: `LowPart` then
+`HighPart`, little-endian), for `d3d11`; `render_node`, a `dev_t`, for `dmabuf`. An empty
 descriptor offers `cpu` only, as every video track did before forms. A host
 offers one to eight forms, each once, flowing from the source; consumers skip
 forms, formats and keys they do not know. See

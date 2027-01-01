@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 pub mod arena;
+pub mod mirror;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod socket;
 
