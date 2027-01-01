@@ -90,8 +90,7 @@ the first on screen, else the first.
 in tabs, each with its slot, kind, title, whether it is on screen and has the
 keys, and the documents its thread has been read to have. It returns sections
 of entries. It is borrowed until the next call, and allocates nothing while
-nothing it is read from changes, so a host reads it every frame; `generation`
-moves when it is built again.
+nothing it is read from changes, so a host reads it every frame.
 
 An entry has:
 

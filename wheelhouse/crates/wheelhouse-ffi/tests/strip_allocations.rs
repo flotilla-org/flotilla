@@ -66,15 +66,15 @@ unsafe fn crew() -> (*mut WheelhouseCore, WorkspaceIdView) {
     (h, workspace)
 }
 
-/// One frame's read, as C walks it: what every entry says.
-unsafe fn frame(h: *mut WheelhouseCore, workspace: WorkspaceIdView, title: &str) -> (u64, usize) {
+/// One frame's read, as C walks it: how many entries it has.
+unsafe fn frame(h: *mut WheelhouseCore, workspace: WorkspaceIdView, title: &str) -> usize {
     let view =
         WheelhouseStripView { slot: text("u:1"), kind: text("terminal"), title: text(title), showing: 1, focused: 1, thread: ptr::null() };
     let mut error = ptr::null_mut();
     let strip = &*wheelhouse_strip_get(h, workspace, &view, 1, &mut error);
     assert!(error.is_null());
     let sections = std::slice::from_raw_parts(strip.sections, strip.section_count);
-    (strip.generation, sections.iter().map(|section| section.entry_count).sum())
+    sections.iter().map(|section| section.entry_count).sum()
 }
 
 #[test]
@@ -82,13 +82,13 @@ fn an_idle_frame_allocates_nothing() {
     unsafe {
         let (h, workspace) = crew();
         let first = frame(h, workspace, "zsh");
-        assert!(first.1 >= AGENTS, "{first:?}");
+        assert!(first >= AGENTS, "{first}");
         let idle = allocations(|| {
             for _ in 0..1000 {
                 assert_eq!(std::hint::black_box(frame(h, workspace, "zsh")), first);
             }
         });
-        eprintln!("1000 idle frames reading a strip of {} entries: {idle} allocations", first.1);
+        eprintln!("1000 idle frames reading a strip of {} entries: {idle} allocations", first);
         assert_eq!(idle, 0);
         wheelhouse_destroy(h);
     }
@@ -103,7 +103,7 @@ fn a_busy_frame_allocates_the_same_however_many_came_before() {
             let state = said(if n % 2 == 0 { "Working" } else { "NeedsInput" });
             apply(h, 2 + n, "session", "s1", &[("status.state", state)]);
             let mut entries = 0;
-            read_frame.push(allocations(|| entries = frame(h, workspace, "zsh").1));
+            read_frame.push(allocations(|| entries = frame(h, workspace, "zsh")));
             assert!(entries >= AGENTS);
         }
         let (min, max) = (read_frame.iter().min().unwrap(), read_frame.iter().max().unwrap());
@@ -121,7 +121,7 @@ fn a_strip_says_what_changed() {
         let before = frame(h, workspace, "zsh");
         apply(h, 2, "session", "s1", &[("card.badges", r#"{"type":"string-list","value":["NeedsInput"]}"#.to_owned())]);
         let after = frame(h, workspace, "zsh");
-        assert!(after.0 > before.0 && after.1 == before.1);
+        assert_eq!(after, before);
         let strip = &*wheelhouse_strip_get(h, workspace, ptr::null(), 0, ptr::null_mut());
         let agents = &*strip.sections;
         let entry = (0..agents.entry_count).map(|at| &*agents.entries.add(at)).find(|entry| read(entry.name) == "s1").unwrap();

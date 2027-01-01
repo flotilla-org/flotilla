@@ -3978,8 +3978,6 @@ typedef struct {
 } WheelhouseStripSection;
 
 typedef struct {
-  // Moves whenever any of it is built again.
-  uint64_t generation;
   const WheelhouseStripSection *sections;
   size_t section_count;
   // Whether the workspace has layouts, which the foot of the strip names.

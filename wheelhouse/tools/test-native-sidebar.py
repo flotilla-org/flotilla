@@ -95,7 +95,7 @@ class StripSection(C.Structure):
 
 
 class Strip(C.Structure):
-    _fields_ = [('generation', U64), ('sections', C.POINTER(StripSection)), ('section_count', Size), ('has_layout', U32),
+    _fields_ = [('sections', C.POINTER(StripSection)), ('section_count', Size), ('has_layout', U32),
                 ('layout_title', Text), ('layout_name', Text), ('layout_says', Text), ('shown', U32)]
 
 

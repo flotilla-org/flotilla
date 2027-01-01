@@ -74,8 +74,6 @@ pub struct WheelhouseStripSection {
 
 #[repr(C)]
 pub struct WheelhouseStrip {
-    /// Moves whenever any of it is built again.
-    pub generation: u64,
     pub sections: *const WheelhouseStripSection,
     pub section_count: usize,
     /// Whether the workspace has layouts, which the foot of the strip names.
@@ -220,7 +218,6 @@ pub unsafe extern "C" fn wheelhouse_strip_get(
                 Text::borrowed(strip.layout.as_ref().map_or("", |layout| text(layout)))
             };
             let value = WheelhouseStrip {
-                generation: h.strip.as_ref().map_or(0, |cache| cache.value.generation) + 1,
                 sections: sections.as_ptr(),
                 section_count: sections.len(),
                 has_layout: strip.layout.is_some() as u32,
