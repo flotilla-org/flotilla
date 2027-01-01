@@ -1267,7 +1267,7 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         service,
         &state.door_changes,
     )
-    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()).hearing_room(hear_room(state)))
     {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Environment", reported(controller.run_with(backings, rechecks))))),
         Err(error) => {
@@ -1275,6 +1275,28 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
             None
         }
     }
+}
+
+/// One message for each report from this host's environment providers that room may have opened
+/// (#6089). Reports still unread are one: the controller tries again once for them all.
+fn hear_room(state: &Arc<ControllerRuntimeState>) -> tokio::sync::mpsc::Receiver<()> {
+    let (heard, room) = tokio::sync::mpsc::channel(1);
+    for (_, provider) in state.current_local_registry().environment_providers.iter() {
+        let Some(mut reports) = provider.room_reports() else { continue };
+        let heard = heard.clone();
+        tokio::spawn(async move {
+            loop {
+                match reports.recv().await {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(())) = heard.try_send(()) {
+                    break;
+                }
+            }
+        });
+    }
+    room
 }
 
 /// The Clone controller (#3108): the single writer of this home's clone launches, cloning each

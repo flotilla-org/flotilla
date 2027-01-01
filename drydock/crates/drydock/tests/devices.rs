@@ -33,7 +33,7 @@ fn request(provider: &str, label: &str, prepared: &str, devices: Value) -> Provi
 }
 fn reason(error: Error) -> String {
     match error {
-        Error::Protocol(ProtocolError::QuotaExhausted { reason } | ProtocolError::Refused { reason }) => reason,
+        Error::Protocol(ProtocolError::QuotaExhausted { reason, .. } | ProtocolError::Refused { reason }) => reason,
         other => panic!("not a refusal: {other:?}"),
     }
 }

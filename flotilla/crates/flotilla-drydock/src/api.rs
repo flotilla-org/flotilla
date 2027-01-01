@@ -47,7 +47,7 @@ pub fn api_error(error: drydock::client::Error) -> ApiError {
                 ProtocolError::Unavailable { reason, .. } | ProtocolError::RateLimited { reason, .. } => {
                     (ProtocolErrorKind::Unavailable, reason.clone())
                 }
-                ProtocolError::QuotaExhausted { reason } => (ProtocolErrorKind::QuotaExhausted, reason.clone()),
+                ProtocolError::QuotaExhausted { reason, .. } => (ProtocolErrorKind::QuotaExhausted, reason.clone()),
                 // Deliberately coarse: the adapter acts only on these kinds. Any
                 // other error is reported by its description, never matched on.
                 _ => (ProtocolErrorKind::Other, String::new()),
@@ -124,6 +124,10 @@ impl flotilla::ProviderApi for DrydockApi {
     }
     async fn observe(&self, since: Option<&str>) -> ApiResult<flotilla::ObservationStream> {
         let records = across(self.0.observe(since)).await.map_err(api_error)?;
+        Ok(records.map(|record| record.map_err(api_error).and_then(|record| convert(&record))).boxed())
+    }
+    async fn room(&self) -> ApiResult<futures::stream::BoxStream<'static, ApiResult<flotilla::RoomFreed>>> {
+        let records = across(self.0.room()).await.map_err(api_error)?;
         Ok(records.map(|record| record.map_err(api_error).and_then(|record| convert(&record))).boxed())
     }
     async fn put_inward(&self, provider: &str, id: &str, name: &str, request: &flotilla::InwardRequest) -> ApiResult<flotilla::Inward> {

@@ -241,7 +241,7 @@ fn classify(f: &Failure) -> ProtocolError {
     let quota = code == "quota_exceeded" || code.starts_with("no_credit_") || code.ends_with("_limit_reached") || code == "daily_limit";
     match f.status {
         410 => ProtocolError::not_found(reason),
-        409 | 429 if quota => ProtocolError::QuotaExhausted { reason },
+        409 | 429 if quota => ProtocolError::QuotaExhausted { reason, refusals: vec![] },
         429 => ProtocolError::RateLimited { reason, retry_after },
         400..=499 if retry_after.is_some() && ![401, 402, 403, 404].contains(&f.status) => {
             ProtocolError::Unavailable { reason, retry_after, provider_error: None }

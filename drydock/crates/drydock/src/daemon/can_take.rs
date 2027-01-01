@@ -24,7 +24,7 @@ impl Refusal {
     pub(super) fn not_allowed(dimension: &str, error: ProtocolError, lasting: bool) -> Self {
         Self { dimension: dimension.to_owned(), error, asked: None, free: None, lasting }
     }
-    fn told(&self, provider: &str) -> RefusedDimension {
+    pub(super) fn told(&self, provider: &str) -> RefusedDimension {
         let Self { dimension, asked, free, .. } = self;
         let shown = |n| if dimension == ENVIRONMENTS { format!("{n}") } else { memory::amount(n) };
         let reason = match (asked, free) {
@@ -126,7 +126,10 @@ fn reported(provider: &str, quota: &Quota, ask: &CanTakeRequest) -> Option<Vec<R
         if in_use.saturating_add(wanted) > limit {
             refusals.push(Refusal {
                 dimension: ENVIRONMENTS.into(),
-                error: ProtocolError::QuotaExhausted { reason: format!("{provider} reports {in_use} of its {limit} environments in use") },
+                error: ProtocolError::QuotaExhausted {
+                    reason: format!("{provider} reports {in_use} of its {limit} environments in use"),
+                    refusals: vec![],
+                },
                 asked: Some(wanted),
                 free: Some(limit.saturating_sub(in_use)),
                 lasting: wanted > limit,
@@ -154,6 +157,7 @@ fn reported(provider: &str, quota: &Quota, ask: &CanTakeRequest) -> Option<Vec<R
             dimension: dimension.into(),
             error: ProtocolError::QuotaExhausted {
                 reason: format!("{provider} reports {} of {dimension} free and {} is asked for", words(free), words(asked)),
+                refusals: vec![],
             },
             asked: bytes(asked),
             free: bytes(free),
