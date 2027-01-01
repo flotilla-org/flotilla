@@ -25,9 +25,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::DateTime;
 use flotilla_engine_store::store::StoreError;
 use flotilla_engine_store::views::ResourceLog;
-use flotilla_resources::attentions::Reclaiming;
+use flotilla_protocol::LifecycleReading;
+use flotilla_resources::attentions::{Attention, Attentions, Fact, Reclaiming, Sender};
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
     clone_records::gave_up,
@@ -49,7 +51,7 @@ use tracing::warn;
 use super::{
     checkouts::spec_of,
     clone_actuator::{classify, environment_host_name, CloneFailure},
-    controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
+    controller::{cause_told, Actuator, Backing, Holding, ProviderFailure, Told, Usability},
     environment_actuator::{environment_realised, has_ended, live},
     launch_log::StagedFacts,
     reads::{failures_of, keyed, newest_found, ReadError, Reading, StoreReads, View},
@@ -532,6 +534,7 @@ pub struct CheckoutActuator<P> {
     home: String,
     staged: StagedFacts<CheckoutFacts>,
     validation: Arc<dyn BranchValidation>,
+    told: Option<Told>,
 }
 
 impl<P> CheckoutActuator<P> {
@@ -543,12 +546,18 @@ impl<P> CheckoutActuator<P> {
         home: impl Into<String>,
         staged: StagedFacts<CheckoutFacts>,
     ) -> Self {
-        Self { provider, inputs, records, reads, home: home.into(), staged, validation: Arc::new(NoBranchValidation) }
+        Self { provider, inputs, records, reads, home: home.into(), staged, validation: Arc::new(NoBranchValidation), told: None }
     }
 
     /// New branches are validated by `validation` before they are made.
     pub fn with_branch_validation(mut self, validation: Arc<dyn BranchValidation>) -> Self {
         self.validation = validation;
+        self
+    }
+
+    /// A person is told through `attentions` of an ended convoy's checkout that went with its vessel.
+    pub fn telling(mut self, attentions: Arc<dyn Attentions>, namespace: impl Into<String>) -> Self {
+        self.told = Some(Told { attentions, namespace: namespace.into() });
         self
     }
 }
@@ -853,7 +862,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
     }
 
     /// Releases launch `name`: removes it, saving first the work in it that exists nowhere else.
-    async fn release_as(&self, request: &CheckoutRequest) -> Result<(), Cause> {
+    async fn release_as(&self, name: &str, request: &CheckoutRequest, made: bool) -> Result<(), Cause> {
         let environment = &request.environment.name;
         if request.source == Source::Adopted {
             // Adopted where it was found: releasing it leaves it on disk.
@@ -862,6 +871,10 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let gone = self.reads.read(|read| gone_with_environment(read, request));
         if gone.map_err(|error| transient_cause(format!("read environment {environment}: {error}")))? {
             tracing::warn!(target: "flotilla::checkout", event = "CheckoutGone", home = %self.home, %environment, path = %request.path, "checkout released with its environment, which has ended; work in it that was not pushed is not saved");
+            // One never made held nothing.
+            if made {
+                self.tell_lost(name, request).await.map_err(transient_cause)?;
+            }
             return Ok(());
         }
         // Asked even when its path is gone: a removal that failed partway leaves its tree set
@@ -882,6 +895,46 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             }
         }
         Ok(())
+    }
+
+    /// Tells a person that checkout launch `name` went with its vessel, and what was last found of the
+    /// work in it. One whose convoy goes on is not told of: that crew works on in its next vessel.
+    async fn tell_lost(&self, name: &str, request: &CheckoutRequest) -> Result<(), String> {
+        let Some(told) = &self.told else { return Ok(()) };
+        let Some(CheckoutHolder::Convoy(convoy)) = request.holder.as_ref().and_then(super::checkouts::checkout_holder) else {
+            return Ok(());
+        };
+        let environment = &request.environment;
+        let read = self.reads.read(|read| {
+            if !convoy_holding(read, name, &self.home)?.ended {
+                return Ok(None);
+            }
+            let ended = keyed::<EnvironmentKind>(read, &environment.name, &environment.home)?;
+            Ok(Some(ended.and_then(|ended| match ended.judgement.reading() {
+                LifecycleReading::Lost { reason } => reason,
+                LifecycleReading::Failed { reason } => Some(reason),
+                _ => None,
+            })))
+        });
+        let Some(why) = read.map_err(|error| format!("read what became of checkout {name}: {error}"))? else { return Ok(()) };
+        let fact = Fact::CheckoutLost { convoy, host: self.home.clone(), checkout: launched(name).to_owned() };
+        let subject = fact.subject();
+        // What its removal was last refused for, while its vessel still had it: open, or acknowledged.
+        let open = told.attentions.open(&told.namespace, Some(Sender::Teardown), Some(&subject)).await?;
+        let refused = match open.into_iter().find(|open| open.subject == subject) {
+            Some(open) => Some(open.reason),
+            None => told.attentions.acknowledged(&told.namespace, Sender::Teardown, &subject, DateTime::UNIX_EPOCH).await?,
+        };
+        let why = why.unwrap_or_else(|| format!("environment {} ended, and its provider did not say why", environment.name));
+        let held = match refused {
+            Some(refused) => format!("When its removal last failed, this was told: {}", cause_told(&refused)),
+            None => "Whether it held work that was not pushed is not known.".to_owned(),
+        };
+        let reason = format!(
+            "{why}. The checkout at {} in it, on branch {}, went with it and can't be recovered.\n\n{held}",
+            request.path, request.branch
+        );
+        told.attentions.raise(&told.namespace, &Attention::new(fact, reason, flotilla_resources::clock::now())).await
     }
 
     /// Whose checkout `request` is, for its removal. A holder whose records cannot be read still
@@ -994,8 +1047,8 @@ where
         }
     }
 
-    async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Cause> {
-        self.release_as(request).await
+    async fn release(&self, name: &str, request: &CheckoutRequest, identity: Option<&str>) -> Result<(), Cause> {
+        self.release_as(name, request, identity.is_some()).await
     }
 
     fn followed(&self) -> Vec<KindCode> {

@@ -384,7 +384,7 @@ async fn teardown_begun_while_the_pass_lists_containers_is_not_a_loss() {
         observed_backings(&state),
         [BackingEvent {
             name: "env-wanted".to_string(),
-            observed: Backing::Absent { reason: Some("Docker container wanted-container is not running".to_string()) },
+            observed: Backing::Absent { reason: Some("Docker container wanted-container is gone".to_string()) },
         }],
         "only the environment still wanted is reported lost"
     );
@@ -424,7 +424,7 @@ async fn environment_readoption_marks_missing_container_lost() {
         observed_backings(&state),
         [BackingEvent {
             name: env_id.to_string(),
-            observed: Backing::Absent { reason: Some("Docker container missing-container is not running".to_string()) },
+            observed: Backing::Absent { reason: Some("Docker container missing-container is gone".to_string()) },
         }]
     );
     assert!(daemon.environment_registry_for_environment(&env_id).is_none());

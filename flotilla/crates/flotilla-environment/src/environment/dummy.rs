@@ -189,6 +189,8 @@ pub enum DummyVendorChange {
     Stopped { id: String },
     /// Its processes were killed for memory, and it stopped.
     KilledForMemory { id: String },
+    /// The vendor started it again.
+    Started { id: String },
     /// A command inside it changed its files.
     Files { id: String, change: DummyFileChange },
     /// Counts carried over from backings no longer held, added to those the other changes make.
@@ -380,12 +382,17 @@ impl DummyEnvironmentProvider {
             }
             DummyVendorChange::Stopped { id } => {
                 if let Some(handle) = held(&id) {
-                    handle.vendor.store(STOPPED, Ordering::Release);
+                    handle.set(STOPPED);
                 }
             }
             DummyVendorChange::KilledForMemory { id } => {
                 if let Some(handle) = held(&id) {
-                    handle.vendor.store(KILLED_FOR_MEMORY, Ordering::Release);
+                    handle.set(KILLED_FOR_MEMORY);
+                }
+            }
+            DummyVendorChange::Started { id } => {
+                if let Some(handle) = held(&id) {
+                    handle.set(RUNNING);
                 }
             }
             DummyVendorChange::Files { id, change } => {
@@ -524,10 +531,24 @@ impl DummyEnvironmentProvider {
         let Some(handle) = self.backing(environment) else { return false };
         let ended = handle.vendor.compare_exchange(RUNNING, state, Ordering::AcqRel, Ordering::Acquire).is_ok();
         if ended {
+            handle.set(state);
             self.record(change(handle.id.to_string()));
             self.changed(&handle.id);
         }
         ended
+    }
+
+    /// The vendor starts `environment`'s stopped backing again, with the files it held. False when it
+    /// holds no such backing, or one that runs.
+    pub fn start(&self, environment: &str) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        if handle.vendor.load(Ordering::Acquire) == RUNNING {
+            return false;
+        }
+        handle.set(RUNNING);
+        self.record(DummyVendorChange::Started { id: handle.id.to_string() });
+        self.changed(&handle.id);
+        true
     }
 
     /// The daemon's next `times` commands in `environment`'s backing that contain `naming` do not
@@ -966,6 +987,8 @@ enum Link {
     Up,
     /// Its vendor [dropped](DummyEnvironmentProvider::drop_link) it.
     Dropped,
+    /// The backing stopped: it holds its files, and runs nothing.
+    Stopped,
     /// The backing vanished.
     Gone,
 }
@@ -975,6 +998,7 @@ impl Link {
         match self {
             Link::Up => Ok(()),
             Link::Dropped => Err("operation was canceled".into()),
+            Link::Stopped => Err("the vessel is stopped: connection refused".into()),
             Link::Gone => Err("the vessel is gone: connection refused".into()),
         }
     }
@@ -1350,6 +1374,12 @@ impl super::VesselAgent for DummyVesselAgent {
 }
 
 impl DummyEnvironment {
+    /// Runs or stops it, and its link with it: nothing in a stopped backing answers the daemon.
+    fn set(&self, vendor: u8) {
+        self.vendor.store(vendor, Ordering::Release);
+        self.agent.link.send_replace(if vendor == RUNNING { Link::Up } else { Link::Stopped });
+    }
+
     /// The devices it was given, while the vendor holds it.
     fn devices(&self) -> Vec<String> {
         let given = self.environment.get(DUMMY_DEVICES_ENV).filter(|_| self.held());

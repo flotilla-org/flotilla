@@ -144,6 +144,10 @@ fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> 
         8 => Attention::new(Fact::ConversationsUnsaved { host: "home-a".into() }, reason, began_at),
         // The same seat again, from the sender of the two before.
         9 => Attention::new(Fact::ConversationEndLost { convoy: convoy(), role: "coder".into() }, reason, began_at),
+        // The same checkout as the failing reclaim's, from another sender.
+        10 => {
+            Attention::new(Fact::CheckoutLost { convoy: convoy(), host: "home-a".into(), checkout: "demo-work".into() }, reason, began_at)
+        }
         // About a checkout at its host: told through the convoy, but not a record under it.
         _ => Attention::new(
             Fact::ReclaimRefused { convoy: convoy(), what: Reclaiming::Checkout { host: "home-a".into(), checkout: "demo-work".into() } },
@@ -164,7 +168,7 @@ async fn episode_start() -> DateTime<Utc> {
     flotilla_resources::clock::now()
 }
 
-const FACTS: usize = 10;
+const FACTS: usize = 11;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
