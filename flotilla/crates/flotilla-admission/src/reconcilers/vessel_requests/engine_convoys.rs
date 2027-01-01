@@ -134,18 +134,17 @@ impl ConvoyWorks for EngineConvoyWorks {
                     standing: ConvoyStanding::Live,
                     works: Default::default(),
                     needing: Vec::new(),
-                    relaunches: None,
+                    relaunches: Default::default(),
+                    kept: false,
                 }));
             }
             Held::Absent => return Ok(None),
         };
-        // A standing convoy's relaunches, by work, from its record's seats.
-        let relaunches = convoy
-            .launch
-            .standing()
-            .then(|| convoy.launch.seats.keys().map(|work| (work.clone(), convoy.launch.relaunches(work))).collect());
+        // By work, from its record's seats.
+        let relaunches = convoy.launch.seats.keys().map(|work| (work.clone(), convoy.launch.relaunches(work))).collect();
         Ok(Some(ConvoyWorksRead {
             relaunches,
+            kept: convoy.launch.standing(),
             standing: standing(&convoy),
             works: convoy.workflow().vessels.iter().map(|requirement| requirement.name.clone()).collect(),
             needing: works(&convoy, &self.declared),

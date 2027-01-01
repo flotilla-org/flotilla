@@ -565,6 +565,10 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             devices: opts.devices.into_iter().map(|name| device_request(&offer, name, opts.device_use)).collect(),
         };
         let (mut created, mut environment) = self.provision_backing(&id, &request).await?;
+        // Nothing would answer in it.
+        if created && matches!(environment.state, wire::Observation::Stopped { .. } | wire::Observation::Gone { .. }) {
+            return Err(EnvironmentProvisionError::NotUp(format!("environment {} ended as it was made", environment.id)));
+        }
         // One found by its label may be listed without its mounts, which its inspect states.
         if !request.mounts.is_empty() && environment.mounts.is_none() {
             environment = self.api.inspect(&self.instance, &environment.id).await?;
@@ -607,10 +611,16 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             if !created || matches!(cause, EnvironmentProvisionError::Unanswered(_)) {
                 return Err(retained(cause));
             }
-            return match handle.destroy().await {
-                Ok(()) => Err(cause),
-                Err(cleanup) => Err(format!("{cause}; destroy failed: {cleanup}").into()),
+            // One that ended under it refused nothing: another may be up.
+            let ended = matches!(handle.observe().await.state, ObservationState::Stopped { .. } | ObservationState::Gone { .. });
+            let cause = match ended {
+                true => EnvironmentProvisionError::Went(format!("environment {} ended as it was set up: {cause}", handle.backing)),
+                false => cause,
             };
+            return Err(match handle.destroy().await {
+                Ok(()) => cause,
+                Err(cleanup) => cause.said(|cause| format!("{cause}; destroy failed: {cleanup}")),
+            });
         }
         self.hold(id, &handle).await;
         Ok(handle)

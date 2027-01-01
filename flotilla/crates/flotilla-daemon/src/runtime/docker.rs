@@ -13,7 +13,7 @@ use flotilla_discovery::{rerun_unanswered_detectors, run_provisioned_host_detect
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind,
-    EnvironmentVariableUpdate, VesselError, DAEMON_SOCKET_ENV,
+    EnvironmentVariableUpdate, ObservationState, StoppedCause, VesselError, DAEMON_SOCKET_ENV,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
@@ -25,6 +25,7 @@ use flotilla_resources::{
 use tracing::{info, warn};
 
 use super::credentials::stage_agent_environment;
+use super::environments::ending;
 use super::session_logs;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, DOCKER_PROVIDER_KIND};
@@ -40,8 +41,8 @@ impl DockerControllerRuntime {
         spec: &flotilla_resources::DockerEnvironmentSpec,
     ) -> Result<EnvironmentProvisioning, EnvironmentProvisionError> {
         let result = self.provision_contained(name, spec).await;
-        // RetryAdoption keeps the socket paired with the retained backing.
-        if matches!(result, Err(EnvironmentProvisionError::Failed(_))) {
+        // A retained backing keeps the socket it is paired with.
+        if matches!(result, Err(EnvironmentProvisionError::Failed(_) | EnvironmentProvisionError::Went(_))) {
             if let Some(sockets) = &self.state.environment_sockets {
                 sockets.remove(&EnvironmentId::new(name)).await?;
             }
@@ -321,11 +322,7 @@ impl DockerControllerRuntime {
             // Retained backing may still use staged credentials and harness homes.
             Err(error @ EnvironmentProvisionError::RetryAdoption(_)) => return Err(error),
             Err(error) => {
-                let cleanup_errors = forget_environment_state(self.state.credential_store.as_deref(), name).await;
-                if !cleanup_errors.is_empty() {
-                    return Err(format!("{error}; additionally failed to {}", cleanup_errors.join("; ")).into());
-                }
-                return Err(error);
+                return Err(discard_uncreated_environment(self.state.credential_store.as_deref(), name, error).await);
             }
         };
         let image_ref = handle.image().as_str().to_string();
@@ -549,26 +546,43 @@ pub(super) fn credential_permissions_from_environment(
         .map(Option::unwrap_or_default)
 }
 
+/// Discards an environment that failed set-up with `error`, by what its provider says of it now.
+/// One that ended meanwhile went, whatever the step made of that. One whose step got no answer, or
+/// that its provider cannot tell of, is kept as it is: asked again, its name finds it. So is one
+/// that was there before this set-up.
 pub(super) async fn discard_failed_environment(
     handle: &EnvironmentHandle,
     credential_store: Option<&CredentialStore>,
     environment_ref: &str,
-    error: impl Into<String>,
+    error: impl Into<VesselError>,
 ) -> EnvironmentProvisionError {
-    let error = error.into();
+    let error = match error.into() {
+        VesselError::Refused(error) => error,
+        unanswered @ VesselError::Unanswered(_) => return unanswered.into(),
+    };
+    let observed = handle.observe().await;
+    let error = match &observed.state {
+        ObservationState::Unknown { .. } => return EnvironmentProvisionError::Unanswered(error),
+        ObservationState::Running | ObservationState::Stopped { cause: Some(StoppedCause::SuspendedByRequest) } => {
+            EnvironmentProvisionError::Failed(error)
+        }
+        ObservationState::Stopped { .. } | ObservationState::Gone { .. } => {
+            let ended = ending(handle.id(), &observed.state, observed.runtime.unwrap_or_default());
+            EnvironmentProvisionError::Went(format!("{ended}, as it was set up: {error}"))
+        }
+    };
     if !handle.created_for_setup() {
-        return EnvironmentProvisionError::RetryAdoption(error);
+        return match error {
+            EnvironmentProvisionError::Failed(error) => EnvironmentProvisionError::RetryAdoption(error),
+            went => went,
+        };
     }
     let mut cleanup_errors = Vec::new();
     if let Err(cleanup_error) = handle.destroy().await {
         cleanup_errors.push(format!("destroy rejected environment: {cleanup_error}"));
     }
     cleanup_errors.extend(forget_environment_state(credential_store, environment_ref).await);
-    if cleanup_errors.is_empty() {
-        error.into()
-    } else {
-        format!("{error}; additionally failed to {}", cleanup_errors.join("; ")).into()
-    }
+    with_cleanup(error, cleanup_errors)
 }
 
 pub(super) async fn discard_uncreated_environment(
@@ -576,13 +590,14 @@ pub(super) async fn discard_uncreated_environment(
     environment_ref: &str,
     error: impl Into<EnvironmentProvisionError>,
 ) -> EnvironmentProvisionError {
-    let error = error.into();
-    let cleanup_errors = forget_environment_state(credential_store, environment_ref).await;
+    with_cleanup(error.into(), forget_environment_state(credential_store, environment_ref).await)
+}
+
+fn with_cleanup(error: EnvironmentProvisionError, cleanup_errors: Vec<String>) -> EnvironmentProvisionError {
     if cleanup_errors.is_empty() {
-        error
-    } else {
-        format!("{error}; additionally failed to {}", cleanup_errors.join("; ")).into()
+        return error;
     }
+    error.said(|error| format!("{error}; additionally failed to {}", cleanup_errors.join("; ")))
 }
 
 pub(super) async fn forget_environment_state(credential_store: Option<&CredentialStore>, environment_ref: &str) -> Vec<String> {

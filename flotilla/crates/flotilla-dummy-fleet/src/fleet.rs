@@ -610,6 +610,12 @@ impl DummyVendor {
         self.each().for_each(|vendor| vendor.refuse_provisioning(refuse));
     }
 
+    /// While set, every vendor gives no answer and the links to its backings are down, as while the
+    /// Docker daemon is; the backings and what runs in them carry on.
+    pub fn cut_off(&self, unreachable: bool) {
+        self.each().for_each(|vendor| vendor.cut_off(unreachable));
+    }
+
     /// The controller socket `environment`'s agent forwards its daemon endpoint to, once the
     /// daemon has asked for the forward.
     pub fn forward_target(&self, environment: &str) -> Option<PathBuf> {

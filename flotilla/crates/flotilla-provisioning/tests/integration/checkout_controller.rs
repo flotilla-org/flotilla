@@ -666,7 +666,7 @@ async fn a_holder_ending_lost_to_a_snapshot_is_judged_from_the_snapshot() {
 }
 
 fn gave_up_with(world: &World, launch: &str, cause: &str) -> bool {
-    matches!(world.reading(launch), Some(LifecycleReading::GaveUp { cause: given }) if given.contains(cause))
+    matches!(world.reading(launch), Some(LifecycleReading::GaveUp { cause: given, .. }) if given.contains(cause))
 }
 
 // Behaviour: a branch another live checkout of the repository already holds in the environment is

@@ -177,7 +177,7 @@ fn read_vessel(home: &EngineHome, launch: &str) -> VesselRead {
 /// its give-up when that has failed for good.
 fn failure(engine: &EngineFixture, launch: &str) -> String {
     match reading(engine, launch) {
-        LifecycleReading::Retrying { cause, .. } | LifecycleReading::GaveUp { cause } => cause,
+        LifecycleReading::Retrying { cause, .. } | LifecycleReading::GaveUp { cause, .. } => cause,
         other => panic!("expected a failure, read {other:?}"),
     }
 }

@@ -656,12 +656,20 @@ fn last_observed(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> flot
 /// names the cause, or else the cause its provider states and what is known beside it. A cause
 /// nothing states is said to be unknown.
 fn how_it_ended(state: &ControllerRuntimeState, env_id: &EnvironmentId, ended: &ObservationState) -> String {
+    ending(env_id, ended, last_observed(state, env_id))
+}
+
+/// How environment `env_id`, now `ended`, came to, given what was `observed` of its runtime.
+pub(super) fn ending(
+    env_id: &EnvironmentId,
+    ended: &ObservationState,
+    observed: flotilla_protocol::EnvironmentRuntimeObservation,
+) -> String {
     let (ended, cause) = match ended {
         ObservationState::Gone { cause } => (format!("environment {env_id} is gone"), cause.as_ref().map(|cause| format!("{cause:?}"))),
         ObservationState::Stopped { cause } => (relaunches::stopped(env_id.as_str()), cause.as_ref().map(|cause| format!("{cause:?}"))),
         ObservationState::Running | ObservationState::Unknown { .. } => (relaunches::stopped(env_id.as_str()), None),
     };
-    let observed = last_observed(state, env_id);
     let known = observed.ending();
     if observed.termination.is_none() && cause.is_none() && observed.out_of_memory == Some(true) {
         let known = known.unwrap_or_default();

@@ -701,7 +701,7 @@ async fn an_environment_whose_image_declares_no_crew_user_fails_naming_the_image
         let environments = engine_environments(daemon);
         let reading = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").map(|record| record.reading);
         settled("the launches are spent", || async { matches!(reading(), Some(LifecycleReading::Exhausted { .. })) }).await;
-        let Some(LifecycleReading::Exhausted { cause }) = reading() else { unreachable!() };
+        let Some(LifecycleReading::Exhausted { cause, .. }) = reading() else { unreachable!() };
         assert!(cause.contains(reason) && cause.contains(&stand_in_image()), "{declared:?}: {cause}");
         assert!(held(stand_in.provider.list_backings()).await.expect("inventory").is_empty(), "{declared:?}: nothing is left running");
         controller.abort();
@@ -855,7 +855,7 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
 
     for name in [name, earlier] {
         settled("the launch failed", || async { matches!(reading(name), Some(LifecycleReading::Exhausted { .. })) }).await;
-        let Some(LifecycleReading::Exhausted { cause }) = reading(name) else { unreachable!() };
+        let Some(LifecycleReading::Exhausted { cause, .. }) = reading(name) else { unreachable!() };
         assert!(cause.contains("guest platform unknown"), "{cause}");
     }
     let made = BTreeSet::from([name.to_owned(), earlier.to_owned()]);
@@ -1188,7 +1188,7 @@ async fn a_failed_pull_fails_once_and_lost_answers_end() {
         settled("the environment failed", || async { matches!(reading(), Some(LifecycleReading::Exhausted { .. })) }).await;
         // Past every backoff, nothing more is asked.
         tokio::time::sleep(Duration::from_secs(10)).await;
-        let Some(LifecycleReading::Exhausted { cause }) = reading() else { panic!("{:?}", reading()) };
+        let Some(LifecycleReading::Exhausted { cause, .. }) = reading() else { panic!("{:?}", reading()) };
         assert!(cause.contains(why), "{cause}");
         assert_eq!((wire.asked("prepare"), wire.asked("provision")), (asked, 0));
         running.abort();

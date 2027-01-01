@@ -791,6 +791,13 @@ fn protocol_errors_keep_the_kinds_the_adapter_acts_on() {
     );
     let missing = wire::Readiness::MissingCredential { reason: "no key".into() };
     assert_eq!(api_error(::drydock::client::Error::NotReady(missing.clone())), ApiError::NotReady(missing.to_string()));
+    // An engine that does not answer may answer yet.
+    let away = wire::Readiness::Unknown { reason: "connection refused".into() };
+    for error in [::drydock::client::Error::NotReady(away.clone()), ::drydock::client::Error::ReadinessTimeout(away)] {
+        let ApiError::Protocol { kind, description, .. } = api_error(error) else { panic!("not a protocol error") };
+        assert_eq!(kind, ProtocolErrorKind::Unavailable);
+        assert!(description.contains("connection refused"), "{description}");
+    }
 }
 
 /// A failed provision keeps what drydock says it left at the vendor.

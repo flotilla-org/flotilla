@@ -445,6 +445,18 @@ pub(super) fn declared_stall<'a>(convoy: &'a ConvoyRead, vessel: &str, role: &st
     convoy.notes.stalls.about(Some((vessel, role))).filter(|stall| stall.source == StallEvidenceSource::Crew)
 }
 
+/// The seat of work `work` that still owes its part, its agents' before its tools'.
+fn unsettled_seat<'a>(convoy: &'a ConvoyRead, work: &str) -> Option<&'a str> {
+    let crew = &convoy.workflow().vessels.iter().find(|vessel| vessel.name == work)?.crew;
+    let owes = |role: &str| {
+        let settled = |phase| matches!(phase, CrewWorkPhase::Done | CrewWorkPhase::Failed | CrewWorkPhase::HandedBack);
+        convoy.seat(work, role).is_some_and(|seat| !settled(seat.phase))
+    };
+    let owing = || crew.iter().filter(|member| owes(&member.role));
+    let agent = owing().find(|member| matches!(member.source, flotilla_resources::CrewSource::Agent { .. }));
+    agent.or_else(|| owing().next()).map(|member| member.role.as_str())
+}
+
 /// Whether the judge's open note on crew `role@vessel` is a stall it judged from what it observed
 /// (the seat idle), not one the crew declared.
 fn judged_stall(convoy: &ConvoyRead, vessel: &str, role: &str) -> bool {
@@ -999,6 +1011,7 @@ impl ReconcilerWake {
                 tracing::debug!(namespace, convoy = %convoy.name(), "skipping an obsolete or non-local convoy read");
                 continue;
             }
+            off_frame(|| self.stall_lost_works(tick, convoy)).await?;
             // A crew of its own is declaring a stall, which may wait on a slow send; the end of that
             // wakes the judge.
             let Some(_records) = self.subscriptions.inner.stall_records.try_hold(convoy.name()) else {
@@ -1115,6 +1128,36 @@ impl ReconcilerWake {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Stalls, once, a seat of each work of `convoy` no more vessels are asked for, for whoever
+    /// supervises it to have it tried again. The stall began as the last vessel was lost, so one noted
+    /// again after a start is known by it.
+    async fn stall_lost_works(&self, tick: StallTick<'_>, convoy: &ConvoyRead) -> Result<(), String> {
+        let lost = |read: &VesselRead| read.phase == flotilla_resources::VesselPhase::Lost;
+        if convoy.is_over() || !vessel_reads::crewed(convoy, &tick.inputs.vessels).values().any(lost) {
+            return Ok(());
+        }
+        let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
+        let launches = reads.vessels()?.of_convoy(convoy.name())?;
+        for (work, loss) in flotilla_resources::relaunches::given_up(reads, convoy, &launches)? {
+            let Some(role) = unsettled_seat(convoy, &work) else { continue };
+            self.subscriptions.restore_stalls(tick.namespace).await?;
+            let held = self.subscriptions.held_stalls(convoy);
+            if held.about(Some((&work, role))).is_some_and(|stall| stall.began_at >= loss.at) {
+                continue;
+            }
+            let stall = DeclaredStall {
+                role: role.to_owned(),
+                vessel: work,
+                at: loss.at,
+                reason: flotilla_protocol::StallReason::Infra,
+                proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::Resume),
+                message: loss.reason.unwrap_or_default(),
+            };
+            self.subscriptions.declare_stall(tick.namespace, convoy.name(), stall).await?;
+        }
+        Ok(())
     }
 
     /// The judged convoys' seats' messages: those `schedule` holds, read again for each seat

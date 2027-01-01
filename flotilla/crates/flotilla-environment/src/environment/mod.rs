@@ -554,6 +554,22 @@ pub enum EnvironmentProvisionError {
     NotUp(String),
     /// What it asks for is there, and others hold it now.
     Held(String),
+    /// The environment was made, and was removed or stopped before it was up, by nothing its set-up
+    /// did. It is never up: another may be.
+    Went(String),
+}
+impl EnvironmentProvisionError {
+    /// The same outcome, said as `say` says it.
+    pub fn said(self, say: impl FnOnce(String) -> String) -> Self {
+        match self {
+            Self::Failed(message) => Self::Failed(say(message)),
+            Self::RetryAdoption(message) => Self::RetryAdoption(say(message)),
+            Self::Unanswered(message) => Self::Unanswered(say(message)),
+            Self::NotUp(message) => Self::NotUp(say(message)),
+            Self::Held(message) => Self::Held(say(message)),
+            Self::Went(message) => Self::Went(say(message)),
+        }
+    }
 }
 impl std::fmt::Display for EnvironmentProvisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -562,7 +578,8 @@ impl std::fmt::Display for EnvironmentProvisionError {
             | Self::RetryAdoption(message)
             | Self::Unanswered(message)
             | Self::NotUp(message)
-            | Self::Held(message) => f.write_str(message),
+            | Self::Held(message)
+            | Self::Went(message) => f.write_str(message),
         }
     }
 }

@@ -467,7 +467,8 @@ impl DummyTerminalPool {
         environment: &TerminalEnvVars,
         account: Option<String>,
     ) -> Result<(), String> {
-        if self.fleet.sessions.is_destroyed(&self.environment) {
+        // One made again under the name has a backing of its own.
+        if self.fleet.sessions.is_destroyed(&self.environment) && self.fleet.vendor.runner(&self.environment).is_none() {
             return Err(format!("session {name} cannot start: environment {} is gone", self.environment));
         }
         let environment: TerminalEnvVars =

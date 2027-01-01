@@ -567,8 +567,7 @@ fn transient(message: impl Into<Text>) -> ProviderFailure {
 /// reconciler did; a transport or disk failure is tried again once something changes.
 fn creation_failure(message: String) -> ProviderFailure {
     match classify(&message) {
-        CloneFailure::Transport => ProviderFailure::new(Cause::new(CauseCategory::External, message), true),
-        CloneFailure::DiskFull => transient(message),
+        CloneFailure::Transport | CloneFailure::DiskFull => transient(message),
         CloneFailure::Misconfigured => ProviderFailure::new(Cause::new(CauseCategory::Misconfigured, message), false),
         CloneFailure::Refused | CloneFailure::Other => ProviderFailure::new(Cause::new(CauseCategory::Refused, message), false),
     }
