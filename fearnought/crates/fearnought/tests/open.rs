@@ -371,30 +371,46 @@ fn a_server_lost_and_back_goes_on_to_older_turns() {
 }
 
 /// `viewer` once it shows what the server now says, not what it kept: that
-/// another client has started a turn.
+/// another client has started a turn. It is started only once the viewer has
+/// its snapshot: one holding that turn as well would begin a turn later.
 fn read_anew(served: &Served, viewer: &mut Viewer) -> String {
+    viewer.until("its server back", |shown| !shown.contains("lost its server"));
     let mut other = Viewer::open(served, 60, 20);
     other.shows("idle");
     other.sends("hang");
     viewer.shows("working")
 }
 
-fn lost_and_back(at_start: bool) {
+/// A viewer of a long thread, paged back to where `text` shows.
+fn read_back_to(text: &str) -> (Served, Viewer) {
     // Its feeder is slower than the server, which refuses the thread until then.
-    // It has seen more than the new server will hold, so it reads anew.
-    let mut served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 1000")], &["--page", "3000"]);
+    let served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 1000")], &["--page", "3000"]);
+    // The viewer has seen more than the new server will hold, so it reads
+    // anew. With that turn in its snapshot, its pages start a turn later than
+    // the new server's will.
+    let mut other = Viewer::open(&served, 60, 20);
+    other.shows("answer 200");
+    other.sends("hello");
+    other.shows("echo: hello");
+    other.shows("idle");
     let mut viewer = Viewer::open(&served, 60, 20);
-    viewer.shows("answer 200");
-    viewer.sends("hello");
     viewer.shows("echo: hello");
-    viewer.types("half a thought");
     let deadline = Instant::now() + WITHIN;
-    while !viewer.draw().contains("question 120") {
-        assert!(Instant::now() < deadline, "never question 120:\n{}", viewer.draw());
+    while !viewer.draw().contains(text) {
+        assert!(Instant::now() < deadline, "never {text}:\n{}", viewer.draw());
         viewer.key(KeyCode::PageUp);
         viewer.screen.pump();
     }
-    let body = |shown: &str| unbarred(shown).into_iter().skip(1).take(16).collect::<Vec<_>>();
+    (served, viewer)
+}
+
+fn body(shown: &str) -> Vec<String> {
+    unbarred(shown).into_iter().skip(1).take(16).collect()
+}
+
+fn lost_and_back(at_start: bool) {
+    let (mut served, mut viewer) = read_back_to("question 120");
+    viewer.types("half a thought");
     let mut before = viewer.draw();
     served.kill();
     assert!(viewer.shows("lost its server").contains("half a thought"));
@@ -429,7 +445,31 @@ fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
     while viewer.row("line 38 ").is_none() {
         viewer.key(KeyCode::PageUp);
     }
-    let body = |shown: &str| unbarred(shown).into_iter().skip(1).take(16).collect::<Vec<_>>();
+    let before = viewer.draw();
+    served.kill();
+    viewer.shows("lost its server");
+    served.restart();
+    assert_eq!(body(&read_anew(&served, &mut viewer)), body(&before));
+}
+
+// The new pages reach back to question 122 exactly: until the next one nothing
+// is above it, not even the blank row read here.
+#[test]
+fn a_server_lost_and_back_keeps_the_blank_row_read_above_a_pages_first_turn() {
+    let (mut served, mut viewer) = read_back_to("question 122 ");
+    while viewer.row("question 122 ") != Some(2) {
+        if viewer.row("question 122 ").is_some_and(|row| row > 2) {
+            viewer.key(KeyCode::PageDown);
+        } else {
+            // A page of a screen a row taller, less one of this: a row up.
+            viewer.terminal.backend_mut().resize(60, 21);
+            viewer.draw();
+            viewer.key(KeyCode::PageUp);
+            viewer.terminal.backend_mut().resize(60, 20);
+            viewer.draw();
+            viewer.key(KeyCode::PageDown);
+        }
+    }
     let before = viewer.draw();
     served.kill();
     viewer.shows("lost its server");
