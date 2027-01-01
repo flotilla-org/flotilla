@@ -86,7 +86,6 @@ fn convoys_print_with_the_view_files_columns_and_sort() {
         "Role",
         "Phase",
         "Attention",
-        "Why",
         "Readiness",
         "Change",
         "requests",
@@ -95,6 +94,7 @@ fn convoys_print_with_the_view_files_columns_and_sort() {
         "Message",
         "Created",
         "Host",
+        "Why",
     ];
     assert_eq!(header, opened, "{text}");
     assert_eq!(names(&text), ROLES, "{text}");

@@ -26,6 +26,7 @@
 - **described:** columns with the role `identity` (an ID or version only programs read) are hidden by `default_layout`, and under a default view unless its order names them (`DescribedSource::under_view`).
 - **format/ratatui:** the role `path`: a path too wide for its cell loses its middle, and one under `InlineOptions::home` draws as `~`.
 - **ratatui/cli:** `--theme` in the shared flags, and `cli::theme`, which picks it, else the plain theme under `NO_COLOR`, else Catppuccin Mocha; `InlineOptions::colors` takes the terminal's `ColorSupport`.
+- **ratatui/cli:** `InlineOptions::null_glyph`: what an empty cell draws, `∅` unless the host says otherwise; its value and its text for copying and filters stay.
 
 - **surface/described:** a dropped connection goes on from the `position` the server last gave, so a table that moved while it was away sends only what changed ([flotilla#5913](https://github.com/flotilla-org/flotilla/issues/5913)). `Message::Values` gains `whole`: the list takes the place of the one held.
 

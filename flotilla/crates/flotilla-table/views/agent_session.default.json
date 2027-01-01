@@ -45,7 +45,7 @@
       "activity",
       "activity_since",
       "harness",
-      "project",
+      "project_name",
       "stop_notice",
       "state_since",
       "cwd"

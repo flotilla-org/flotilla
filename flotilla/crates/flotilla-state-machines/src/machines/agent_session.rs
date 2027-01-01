@@ -492,6 +492,10 @@ impl Machine for AgentSession {
         // Its own address begins at its home; messages to it name its project's convoy.
         Described::Joined { table: "convoy", on: Some("convoy"), columns: &[("project", "project"), ("convoy_name", "role")] },
         Described::Heading { column: "convoy_name", title: "Convoy" },
+        Described::Role { column: "project", role: "identity" },
+        Described::Heading { column: "project", title: "Project address" },
+        Described::Computed { column: "project_name", parts: &[Part::Field { field: "project", after: "project:", until: None }] },
+        Described::Heading { column: "project_name", title: "Project" },
         Described::Heading { column: "cwd", title: "Directory" },
         Described::Role { column: "cwd", role: "path" },
         Described::Heading { column: "state_since", title: "Since" },

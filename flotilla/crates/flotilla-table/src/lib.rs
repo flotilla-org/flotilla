@@ -305,6 +305,7 @@ fn show(
         theme: theme(flags.theme.as_deref(), variable("NO_COLOR").as_deref()).map_err(|error| eyre!("{error}"))?,
         colors: ColorSupport::from_colorterm(variable("COLORTERM").as_deref()),
         home: variable("HOME"),
+        null_glyph: Some(String::new()),
         ..InlineOptions::default()
     };
     let exit = run_inline(source, &layout, options)?;

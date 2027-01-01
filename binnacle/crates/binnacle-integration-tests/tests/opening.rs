@@ -212,6 +212,22 @@ fn a_size_from_a_view_or_a_drag_is_kept() {
     assert_eq!(now, edge - 30, "{}", line(&drawn[4], 0));
 }
 
+#[test]
+fn an_empty_cell_draws_what_the_host_chose() {
+    let draw = |null_glyph: Option<&str>| {
+        let mut source = notes(json!([{"id": "a", "note": null, "by": "Ada"}]));
+        let layout = source.default_layout();
+        let options = InlineOptions {
+            null_glyph: null_glyph.map(String::from),
+            ..InlineOptions::default()
+        };
+        line(&frames(&mut source, &layout, 40, vec![None], options)[0], 1)
+    };
+    assert!(draw(None).contains('∅'), "as every other host draws it");
+    let blank = draw(Some(""));
+    assert!(!blank.contains('∅') && blank.contains("Ada"), "{blank}");
+}
+
 /// The foreground of the first cell showing `text`.
 fn look(buffer: &Buffer, text: &str) -> (Color, Modifier) {
     let y = (0..buffer.area.height)

@@ -47,14 +47,14 @@
       "spec.role",
       "status.phase",
       "attention",
-      "attention.reason",
       "readiness",
       "change_requests",
       "vessels.progress",
       "spec.project_ref",
       "status.message",
       "metadata.creationTimestamp",
-      "host"
+      "host",
+      "attention.reason"
     ]
   }
 }

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use binnacle_cli::width::grapheme_width;
 use binnacle_core::{Axis, ChangeNotice, Effect, Grid, Key, Mode, Viewport};
-use binnacle_format::{Align, Timestamp, Value};
+use binnacle_format::{Align, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 use ratatui::backend::Backend;
 use ratatui::buffer::Buffer;
@@ -92,6 +92,9 @@ pub struct InlineOptions<'a, T> {
     pub colors: ColorSupport,
     /// This machine's home directory, which paths under it draw as `~`.
     pub home: Option<String>,
+    /// What an empty cell draws; [`NULL_GLYPH`](binnacle_format::NULL_GLYPH)
+    /// by default. Its value, and its text for copying and filters, stay.
+    pub null_glyph: Option<String>,
     /// How long to wait for input before the next frame.
     pub tick: Duration,
     /// Where relative times count from; now by default.
@@ -108,6 +111,7 @@ impl<T> Default for InlineOptions<'_, T> {
             theme: Theme::classic(),
             colors: ColorSupport::default(),
             home: None,
+            null_glyph: None,
             tick: Duration::from_millis(100),
             origin: None,
         }
@@ -264,6 +268,7 @@ fn run<T: CliTable, B: Backend>(
     let mut session = Session::new(source, layout, options.theme.clone(), origin);
     session.colors = options.colors;
     session.home = options.home.take();
+    session.null_glyph = options.null_glyph.take();
     let mut mouse = Mouse::default();
     let mut presentation = Presentation::Inline;
     let mut full = FullScreen::default();
@@ -765,11 +770,16 @@ struct View<'a, T> {
     origin: Timestamp,
     aligns: HashMap<Key, Align>,
     home: Option<&'a str>,
+    null_glyph: Option<&'a str>,
 }
 
 impl<T: CliTable> View<'_, T> {
     fn renderer(&self, col: Key) -> impl CellRenderer + '_ {
         self.values(col)
+            .options(FormatOptions {
+                null_glyph: self.null_glyph.map(String::from),
+                ..FormatOptions::default()
+            })
             .level(|row, col| self.source.level(row, col))
             .home(self.home.map(String::from))
     }
@@ -857,6 +867,7 @@ pub(super) struct Session {
     pub(super) theme: Theme,
     colors: ColorSupport,
     home: Option<String>,
+    null_glyph: Option<String>,
     origin: Timestamp,
     start: Instant,
     keymap: Keymap,
@@ -913,6 +924,7 @@ impl Session {
             theme,
             colors: ColorSupport::default(),
             home: None,
+            null_glyph: None,
             origin,
             start: Instant::now(),
             keymap: Keymap::preset(Preset::Chords),
@@ -1044,6 +1056,7 @@ impl Session {
                 origin: self.origin,
                 aligns: HashMap::new(),
                 home: self.home.as_deref(),
+                null_glyph: self.null_glyph.as_deref(),
             };
             let width = row_band_fit(&snapshot, &plain)
                 .filter(|_| !matches!(snapshot.mode(), Mode::ResizingBand { .. }))
@@ -1068,6 +1081,7 @@ impl Session {
             origin: self.origin,
             aligns: HashMap::new(),
             home: self.home.as_deref(),
+            null_glyph: self.null_glyph.as_deref(),
         };
         if (self.sizes).settle_columns(&mut self.grid, &plain, &shown) {
             self.bars = lay_out(
@@ -1100,6 +1114,7 @@ impl Session {
             origin: self.origin,
             aligns: cols.into_iter().zip(aligns).collect(),
             home: self.home.as_deref(),
+            null_glyph: self.null_glyph.as_deref(),
         };
         render_with(&snapshot, &view, &ctx, area, buf);
         let mut y = area.bottom();
