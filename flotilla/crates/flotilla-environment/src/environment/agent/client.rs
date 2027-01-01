@@ -174,6 +174,8 @@ pub trait AgentClient: Send + Sync {
     async fn remove_outward_forward(&self, id: &str) -> io::Result<()>;
     async fn put_inward_forward(&self, forward: InwardForward) -> io::Result<()>;
     async fn open_inward(&self, id: &str) -> io::Result<ByteStream>;
+    /// Waits until the connection to the agent has ended: the agent stopped, or nothing carries it.
+    async fn closed(&self);
     /// Give up the host endpoints this connection claimed, for the one that
     /// replaces it: they can be registered again as soon as this returns, even
     /// while a call on this connection goes on, and no more can be registered here.

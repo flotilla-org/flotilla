@@ -163,6 +163,23 @@ fn a_listed_feeder_is_read_once_it_has_declared() {
     assert_eq!(served.delete("/feeders/1").0, 200);
 }
 
+// Asked to wait for a feeder's exit, the server answers as it exits and not before, and at once
+// for one that has.
+#[test]
+fn a_feeders_exit_is_told_as_it_exits() {
+    let served = Served::start(&[], &[]);
+    let (_, added) = served.post("/feeders", json!({"argv": [test_feeder_path(), "--thread", "t1"], "until": "declared"}));
+    let exit = format!("/feeders/{}?until=exited", added["id"]);
+    thread::scope(|scope| {
+        let told = scope.spawn(|| served.get(&exit).1);
+        thread::sleep(Duration::from_millis(200));
+        assert!(!told.is_finished(), "told while it runs");
+        assert_eq!(served.delete(&format!("/feeders/{}", added["id"])).0, 200);
+        assert_eq!(told.join().expect("told")["why"], "it was stopped");
+    });
+    assert_eq!(served.get(&exit).1["state"], "exited");
+}
+
 // A feeder slow to start is listed starting with no thread; asked to wait,
 // the reply lists the thread it declared, which then takes a run at once.
 // One that exits first is listed exited, with what it said last.
@@ -549,6 +566,31 @@ async fn a_run_answered_after_the_wait_for_it_is_not_given_again() {
     assert_eq!(call(Method::GET, "/threads/t1/files?q=x", None).await.0, 200);
     let page = call(Method::GET, "/threads/t1/events?before=99999999999999999", None).await.1.to_string();
     assert_eq!(page.matches("echo: late").count(), 1, "{page}");
+}
+
+// A server told to stop does so though someone waits for a feeder's exit, which its stop brings.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_wait_for_a_feeders_exit_holds_up_no_stop() {
+    let dir = common::private_dir();
+    let (socket, control) = (dir.path().join("s.sock"), dir.path().join("c.sock"));
+    let feeder = vec![common::test_feeder_path(), "--thread".into(), "t1".into()];
+    let ((listening, listens), (stop, stopping)) = (oneshot::channel::<()>(), oneshot::channel::<()>());
+    let (bound, controlled) = (socket.clone(), control.clone());
+    let ready = move || drop(listening);
+    let stopping = async move { drop(stopping.await) };
+    let server = tokio::spawn(async move { serve(&bound, Some(&controlled), Options::default(), vec![feeder], ready, stopping).await });
+    let _ = listens.await;
+    let request = Request::new(Method::GET, "http://agent/feeders/1?until=exited".parse().unwrap());
+    let waiting = tokio::spawn(async move {
+        let client = ReqwestHttpClient::local(&control).unwrap();
+        client.execute(request, &ChannelLabel::Default).await.unwrap().status().as_u16()
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished(), "answered while it runs");
+    drop(stop);
+    assert_eq!(tokio::time::timeout(WITHIN, waiting).await.expect("answered").unwrap(), 503);
+    tokio::time::timeout(WITHIN, server).await.expect("stopped").unwrap().unwrap();
 }
 
 #[test]

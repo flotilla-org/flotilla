@@ -281,8 +281,9 @@ development or test daemons must use a separate Docker endpoint; different
 Flotilla config directories alone do not isolate container ownership.
 
 After startup restoration, the daemon inventories all containers labelled
-`flotilla.environment` every 60 seconds. This includes legacy containers without
-an owner label. A container absent from the local authoritative Environment store
+`flotilla.environment`: at once, as an Environment ends, 10 minutes after that
+(for a container made late), and as a found container's 10 minutes end. This
+includes legacy containers without an owner label. A container absent from the local authoritative Environment store
 for 10 minutes of successful observations is reclaimed by immutable container
 ID. Failed inventory or store reads reset the grace period. Existing records,
 including quarantined records, prevent reclamation.
@@ -315,7 +316,7 @@ alone. A home whose store was lost, or restored from another home's snapshot,
 no longer knows what it archived before, and leaves those environments: remove
 them with `drydock`.
 
-Inventory failures appear every retry in the canonical structured log with
+A failed inventory is retried with backoff until it succeeds. Failures appear every retry in the canonical structured log with
 `orphan environment sweep failed; will retry`, the host identity, and the error.
 A malformed inventory line stops the entire pass and resets the grace period;
 inspect those warnings when reclamation does not progress.
@@ -437,6 +438,11 @@ message is typed there. Only what shows that prompt answered ends it: its call's
 agent's `Stop` or `Interrupt` for its own, and a `Stop` whose `background_tasks` no longer
 lists the helper. The `permission_prompt` notification names no agent; alone, as for a
 sandboxed network request, it raises the crew until the next hook.
+
+No message answers a prompt (#6051). A resume leaves the crew's stall and its inbox entry as they
+are, and an answer to the entry has the prompt told again; an acknowledgement sets it aside. The
+prompts in memory do not outlast the daemon: after a restart the entry says what is asked, and the
+crew's session, which still needs input for its `PermissionRequest`, holds its messages back.
 
 A terminal that refuses ten turns in a row raises its crew too, whatever holds the
 screen: message delivery tells a person, and the stall judge lists the seat with the same

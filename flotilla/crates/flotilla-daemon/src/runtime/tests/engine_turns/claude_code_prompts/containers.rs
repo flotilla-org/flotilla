@@ -64,9 +64,9 @@ impl Container {
         Self { root, agent: MemoryAgent::in_container(run), launch, daemon: None }
     }
 
-    /// The daemon starts, as `restore` starts it: a first pass over its containers, then one each
-    /// `interval`, and delivery.
-    async fn start_daemon(&mut self, crew: &mut Playback, interval: Duration) {
+    /// The daemon starts, as `restore` starts it: a look at its containers, then one as each
+    /// changes, and delivery.
+    async fn start_daemon(&mut self, crew: &mut Playback) {
         let agent = Arc::clone(&self.agent);
         let docker = OneContainer { environment: Self::ENVIRONMENT, run: self.root.path().join("vessel/guest") };
         let provider = DockerEnvironmentProvider::new(Arc::new(docker))
@@ -94,7 +94,7 @@ impl Container {
             engine.profile.host_direct_environment_name(),
         );
         let state = Arc::new(state.with_environment_tools(EnvironmentToolProvisioner::new(Vec::new())));
-        let passes = spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into(), interval);
+        let passes = spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into());
         self.daemon = Some((Arc::clone(&state), passes));
         let delivery = MessageDelivery::new(state, Arc::clone(&engine.primitives), NAMESPACE.into(), RuntimeHealth::default());
         crew.start(delivery).await;
@@ -122,11 +122,10 @@ impl Drop for Container {
 }
 
 // A roll starts the daemon while a container's agent does not answer, before or after its session is
-// identified; or the agent goes away while the daemon runs. Once it answers, the next pass over the
-// containers, or its supervision's signal, has the waiting messages typed at once, and only once.
+// identified; or the agent goes away while the daemon runs. Once it answers, the next look at the
+// container, or its supervision's signal, has the waiting messages typed at once, and only once.
 #[tokio::test(start_paused = true)]
 async fn messages_wait_for_a_containers_agent_and_are_then_typed_once() {
-    const INTERVAL: Duration = Duration::from_secs(10 * 60);
     for (slow_at_start, identified) in [(true, false), (true, true), (false, true)] {
         let case = format!("slow at the start {slow_at_start}, identified {identified}");
         let mut crew = Playback::of("idle").await;
@@ -137,23 +136,22 @@ async fn messages_wait_for_a_containers_agent_and_are_then_typed_once() {
         if slow_at_start {
             container.agent.stop();
             crew.send_unseen(&["first", "second"]).await;
-            container.start_daemon(&mut crew, INTERVAL).await;
+            container.start_daemon(&mut crew).await;
             assert!(!container.serves_daemon(), "{case}");
         } else {
-            container.start_daemon(&mut crew, INTERVAL).await;
+            container.start_daemon(&mut crew).await;
             container.agent.stop();
             crew.send_unseen(&["first", "second"]).await;
         }
         tokio::time::sleep(HOLD).await;
         crew.assert_waiting(&["first", "second"], &case).await;
         container.agent.restart();
-        // Supervision looks for a lost agent at most a minute apart; one yet to answer waits for a pass.
-        let taken_up = if slow_at_start { INTERVAL - HOLD } else { Duration::from_secs(61) };
-        tokio::time::sleep(taken_up).await;
+        // One that does not answer is asked again at most a minute apart.
+        tokio::time::sleep(Duration::from_secs(61)).await;
         assert!(container.serves_daemon(), "{case}");
         crew.assert_taken_up(&["first", "second"], &case).await;
-        tokio::time::sleep(INTERVAL * 2).await;
-        assert_eq!(crew.typed().await.len(), 1, "{case}: no later pass types them again");
+        tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+        assert_eq!(crew.typed().await.len(), 1, "{case}: nothing later types them again");
     }
 }
 
@@ -161,10 +159,9 @@ async fn messages_wait_for_a_containers_agent_and_are_then_typed_once() {
 // container before its agent answers. What the first took is not known until then, so the next waits.
 #[tokio::test(start_paused = true)]
 async fn a_launch_beside_an_ended_ones_unread_transcript_is_not_typed_what_that_took_up() {
-    const INTERVAL: Duration = Duration::from_secs(10 * 60);
     let mut crew = Playback::of("absorbed_mid_turn").await;
     let mut container = Container::holding(&mut crew).await;
-    container.start_daemon(&mut crew, INTERVAL).await;
+    container.start_daemon(&mut crew).await;
     crew.play_through("PreToolUse").await;
     crew.send("taken-up", "Waiting message 1.").await;
     crew.play_through("enqueue").await;
@@ -173,14 +170,14 @@ async fn a_launch_beside_an_ended_ones_unread_transcript_is_not_typed_what_that_
     engine(&crew.crew.daemon).terminals.exited(&container.launch, "killed");
     tokio::time::sleep(Duration::from_secs(1)).await;
     container.agent.stop();
-    container.start_daemon(&mut crew, INTERVAL).await;
+    container.start_daemon(&mut crew).await;
     let next = crew.launch_in(Container::ENVIRONMENT, crew.session);
     tokio::time::sleep(HOLD).await;
     assert_eq!(crew.typed().await.len(), 1, "the next launch is not typed it");
     assert_eq!(crew.crew.phase("taken-up").await, Some(MessagePhase::Deliverable), "it waits");
 
     container.agent.restart();
-    tokio::time::sleep(INTERVAL).await;
+    tokio::time::sleep(Duration::from_secs(61)).await;
     assert_eq!(crew.received_by("taken-up").await, Some(container.launch.clone()));
     crew.crew.send("later", "person:operator", MessageRelation::Supervisor, "Another message.").await;
     crew.settle().await;

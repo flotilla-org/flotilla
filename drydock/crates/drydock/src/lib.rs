@@ -86,7 +86,7 @@ impl ToolDetector for PathDetector {
             .any(|path| executable(&path.join(tool)))
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HostStatus {
     pub loadable_modules: Vec<LoadableModule>,
     pub readiness: Readiness,
@@ -451,7 +451,7 @@ impl Supervisor {
     ) -> Result<Option<(Helper, Runs)>, String> {
         let HostConnection::Managed { command, .. } = &spec.connection else { return Ok(None) };
         while let Some(missing) = self.missing_runtime(spec).await {
-            status.send_replace(HostStatus::new(missing, 0));
+            tell(status, HostStatus::new(missing, 0));
             tokio::time::sleep(self.restart_delay).await;
         }
         masker.remember_credentials(&*self.credentials, spec.credentials.values()).await;
@@ -514,7 +514,7 @@ impl Supervisor {
         match self.program(&spec, &socket, &masker, status).await {
             Ok(started) => *program = started,
             Err(reason) => {
-                status.send_replace(HostStatus::new(Readiness::Unknown { reason }, generation));
+                tell(status, HostStatus::new(Readiness::Unknown { reason }, generation));
                 return std::future::pending().await;
             }
         }
@@ -525,7 +525,7 @@ impl Supervisor {
                 Some(program) => {
                     let failed = |readiness: Readiness| {
                         failure = Some(readiness.clone());
-                        status.send_replace(HostStatus::new(readiness, generation));
+                        tell(status, HostStatus::new(readiness, generation));
                     };
                     Some(self.next_run(&spec, program, &masker, failed).await)
                 }
@@ -598,7 +598,7 @@ impl Supervisor {
                 let readiness = match result {
                     Ok((loadable_modules, providers, refused)) => {
                         failure = None;
-                        status.send_replace(HostStatus { readiness: Readiness::Ready, loadable_modules, providers, refused, generation });
+                        tell(status, HostStatus { readiness: Readiness::Ready, loadable_modules, providers, refused, generation });
                         None
                     }
                     // A provider's refusal is that provider's readiness
@@ -623,7 +623,7 @@ impl Supervisor {
                     },
                 };
                 if let Some(readiness) = readiness {
-                    status.send_replace(HostStatus::new(readiness.clone(), generation));
+                    tell(status, HostStatus::new(readiness.clone(), generation));
                     // A transient credential failure must not reconfigure a live
                     // host: doing so could discard a module's in-memory state.
                     if matches!(readiness, Readiness::Unknown { .. } | Readiness::MissingTool { .. }) {
@@ -639,9 +639,20 @@ impl Supervisor {
                 }
             }
             let readiness = failure.clone().unwrap_or(Readiness::Unknown { reason: "host exited; restarting".into() });
-            status.send_replace(HostStatus::new(readiness, generation));
+            tell(status, HostStatus::new(readiness, generation));
         }
     }
+}
+/// Replaces a host's status, telling its readers only of one that differs: a pass over the host is
+/// made every second.
+fn tell(status: &watch::Sender<HostStatus>, now: HostStatus) {
+    status.send_if_modified(|held| {
+        let differs = *held != now;
+        if differs {
+            *held = now;
+        }
+        differs
+    });
 }
 /// Why a pass over a host failed: its configuration refused, or anything else.
 enum HostFailure {

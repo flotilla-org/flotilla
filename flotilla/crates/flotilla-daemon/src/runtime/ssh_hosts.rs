@@ -12,10 +12,19 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::{InProcessDaemon, SshEnvironment};
 use flotilla_credentials::CredentialStore;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId};
+use flotilla_resources::{
+    crew_sessions,
+    lifecycle_reads::{LifecycleReads, RecordChange},
+    LOCAL_RETRY_BACKOFF,
+};
 use flotilla_schema::reads::{attributed, caller};
 use futures::{stream::BoxStream, StreamExt};
-use tokio::{sync::watch, task::JoinHandle, time::MissedTickBehavior};
-use tracing::{info, warn, Instrument};
+use tokio::{
+    sync::{broadcast::error::RecvError, watch},
+    task::JoinHandle,
+    time::MissedTickBehavior,
+};
+use tracing::{error, info, warn, Instrument};
 
 use super::{
     discovery::{apply_ssh_host_observation, discover_ssh_host_profile, register_ssh_host_resources, SshHostProfile},
@@ -147,20 +156,109 @@ impl SshHostKeeper {
         if let Err(error) = self.daemon.look_at_ssh_environment(ssh).await {
             warn!(host = %ssh.config_key(), %error, "an SSH environment did not answer; its next heartbeat asks again");
         }
-        let Some(id) = ssh.registered() else { return };
-        let Some(profile) = self.publish(&id).await else { return };
-        // #3792: a removed vessel's agent goes with it, including one removed while this daemon was
-        // down.
-        let Some(vessels) = &self.vessels else { return };
-        let retired = async {
-            let reads = self.daemon.lifecycle_reads();
-            let live = VesselLiveness::read(reads.as_ref(), profile.environment_id.as_str())?;
-            vessels.retire_absent(&profile, &live).await
+        if let Some(id) = ssh.registered() {
+            self.publish(&id).await;
         }
-        .await;
-        if let Err(error) = retired {
-            warn!(host = %profile.provisioning.host_id, %error, "failed to retire removed vessels' agents");
+    }
+
+    /// Retires the agents of `ssh`'s vessels as they are removed: looked for as the host is taken
+    /// up, which finds those removed while this daemon was down, and after each change to a vessel
+    /// or a crew session that may take one away or bring one back. A failed look is made again on
+    /// [`LOCAL_RETRY_BACKOFF`].
+    pub(super) fn spawn_vessel_retirement(self: Arc<Self>, ssh: Arc<SshEnvironment>) -> Option<JoinHandle<()>> {
+        let vessels = self.vessels.clone()?;
+        Some(tokio::spawn(attributed(caller("ssh vessel retirement"), async move {
+            // Followed from before the first look, so none is missed between them.
+            let mut hosts = self.hosts.changes();
+            let mut changes = match Moved::follow(self.daemon.lifecycle_reads().as_ref()) {
+                Ok(changes) => changes.ready_chunks(64),
+                Err(error) => {
+                    error!(%error, "vessels cannot be followed; removed ones keep their agents on SSH hosts until the daemon restarts");
+                    return;
+                }
+            };
+            let mut failures = 0;
+            loop {
+                failures = match self.retire_removed(&ssh, &vessels).await {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        warn!(host = %ssh.config_key(), %error, failures, "failed to retire removed vessels' agents");
+                        failures + 1
+                    }
+                };
+                let retry = LOCAL_RETRY_BACKOFF.delay(failures);
+                let retry = tokio::time::sleep(retry);
+                tokio::pin!(retry);
+                loop {
+                    tokio::select! {
+                        taken_up = hosts.next() => match taken_up {
+                            Some(()) => break,
+                            None => return,
+                        },
+                        moved = changes.next() => {
+                            let Some(moved) = moved else { return };
+                            let Some(id) = ssh.registered() else { continue };
+                            if self.concerns(&vessels, id.as_str(), &moved).await {
+                                break;
+                            }
+                        }
+                        () = &mut retry, if failures > 0 => break,
+                    }
+                }
+            }
+        })))
+    }
+
+    async fn retire_removed(&self, ssh: &SshEnvironment, vessels: &SshHostVessels) -> Result<(), String> {
+        let Some(profile) = ssh.registered().and_then(|id| self.hosts.get(id.as_str())) else { return Ok(()) };
+        let reads = self.daemon.lifecycle_reads();
+        let live = VesselLiveness::read(reads.as_ref(), profile.environment_id.as_str())?;
+        vessels.retire_absent(&profile, &live).await
+    }
+
+    /// Whether any of `moved` may have taken a vessel of `environment` away, or brought back one
+    /// that was retired.
+    async fn concerns(&self, vessels: &SshHostVessels, environment: &str, moved: &[Moved]) -> bool {
+        let reads = self.daemon.lifecycle_reads();
+        for moved in moved {
+            match moved.vessel(reads.as_ref()) {
+                Ok(Some(None)) => {}
+                Ok(Some(Some(vessel))) if !vessels.is_retired(environment, &vessel).await => {}
+                // Gone, back again, or not known.
+                _ => return true,
+            }
         }
+        false
+    }
+}
+
+/// A change to what keeps a vessel's agent: its own record, or a session in it.
+enum Moved {
+    Vessel(RecordChange),
+    Session(RecordChange),
+}
+
+impl Moved {
+    fn follow(reads: &dyn LifecycleReads) -> Result<BoxStream<'static, Self>, String> {
+        let vessels = futures::stream::unfold(reads.vessels()?.changes(), |mut changes| async move {
+            match changes.recv().await {
+                Ok(change) => Some((Self::Vessel(change), changes)),
+                Err(RecvError::Lagged(_)) => Some((Self::Vessel(RecordChange::Rescanned), changes)),
+                Err(RecvError::Closed) => None,
+            }
+        });
+        Ok(futures::stream::select(vessels.boxed(), crew_sessions::changes(reads)?.map(Self::Session)).boxed())
+    }
+
+    /// The vessel, if any, of the record that changed; none where that record is gone, or may be.
+    fn vessel(&self, reads: &dyn LifecycleReads) -> Result<Option<Option<String>>, String> {
+        Ok(match self {
+            Self::Vessel(RecordChange::Changed { name, .. }) => reads.vessels()?.find(name)?.map(|_| Some(name.clone())),
+            Self::Session(RecordChange::Changed { name, home }) => {
+                crew_sessions::launch(reads, name, Some(home))?.map(|launch| launch.vessel().map(str::to_owned))
+            }
+            Self::Vessel(RecordChange::Rescanned) | Self::Session(RecordChange::Rescanned) => None,
+        })
     }
 }
 

@@ -41,7 +41,8 @@ over_both_providers!(
     a_crew_still_being_seated_as_the_daemon_restarts_waits_for_its_silent_vessel,
     a_vessels_memory_and_its_kill_for_it_are_explained,
     a_crews_unpushed_work_is_kept_when_its_vessel_goes,
-    a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers
+    a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers,
+    a_vessel_is_looked_at_only_as_it_changes
 );
 
 async fn realised(daemon: &TestDaemon) -> String {
@@ -588,4 +589,21 @@ async fn a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers(
         tokio::time::sleep(5 * MINUTE).await;
         assert_eq!(told_of_silence(&daemon).await, [""; 0], "restarted {restarted}: withdrawn once it answers");
     }
+}
+
+// Nothing asks after a vessel that nothing happened to, and one its provider stops is known to be
+// lost at once.
+async fn a_vessel_is_looked_at_only_as_it_changes(kind: &str) {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
+    daemon.dispatch(CrewMix::Coder, kind).await;
+    let vessel = realised(&daemon).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let observed = daemon.counts().environments_observed;
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    assert_eq!(daemon.counts().environments_observed, observed, "it did not change");
+
+    let stopped = tokio::time::Instant::now();
+    assert!(daemon.vendor().stop(&vessel));
+    daemon.wait_row("Lost", "environment", "", |row| text(row, "resource.name") == vessel && text(row, "ending") == "Lost").await;
+    assert!(stopped.elapsed() < Duration::from_secs(1), "known after {:?}", stopped.elapsed());
 }

@@ -15,7 +15,11 @@ use std::{
 use chrono::Utc;
 use flotilla_admission::reconcilers::standing::StandingSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
+use flotilla_protocol::{provider::ProviderReadiness, EnvironmentId, LifecycleReading};
 use flotilla_provisioning::engine::controller::Runner;
+use flotilla_provisioning::environment_orphans::{EnvironmentOrphanSweep, ORPHAN_GRACE};
+use flotilla_resources::engine_records::{Change, Happened};
+use flotilla_resources::environment_records::EnvironmentRecords;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::lifecycle_reads::RecordChange;
 
@@ -27,6 +31,7 @@ use flotilla_projections::aggregator_projection::AggregatorProjectionState;
 use flotilla_protocol::{DaemonEvent, QueryId};
 use flotilla_provisioning::checkout_runtime::sweep_host_empty_convoy_directories;
 
+use flotilla_charter::charter_heads::Reader;
 use flotilla_credentials::CredentialStore;
 use flotilla_discovery::registry::command_provider_registry;
 use flotilla_environment::environment::EnvironmentInput;
@@ -34,24 +39,27 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     attentions::Attentions,
     crew_changes::{self, CrewChange},
-    Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project,
-    ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
+    host_direct_environment_name, is_prepared_snapshot, relaunches, Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts,
+    FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project, ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff,
+    WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, PLACEMENT_SNAPSHOT_KIND,
 };
+use flotilla_store::kind_ports::KindKeyed;
 use flotilla_store::load_metrics::{attributed, caller, inherit};
 use flotilla_vcs::vcs::REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT;
 use futures::stream::{BoxStream, SelectAll};
 use futures::FutureExt;
 use futures::StreamExt;
 use tokio::{
-    sync::{broadcast, oneshot, watch, Mutex},
+    sync::{broadcast, oneshot, watch, Mutex, Notify},
     task::JoinHandle,
 };
 use tracing::{debug, error, info, warn, Instrument};
 
 use super::capability_images::{CapabilityImages, ImageFetches};
-use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings};
+use super::device_probes::DeviceProbes;
+use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings, Probed};
 use super::docker::{DockerControllerRuntime, SweptProvider};
-use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
+use super::environments::{look_at_environments, sample_vessel_resources, Looked};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
 use flotilla_provisioning::stored::launch_facts::EnvironmentLaunchFacts;
 use flotilla_resources::{
@@ -72,13 +80,21 @@ use crate::{
     supervisor::{supervise, ControllerSupervision},
 };
 
-pub(super) const MANIFEST_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
-
-/// How often the heads of the charter sources this host reads are fetched: the provider edge
-/// charter reconciliation wakes on.
+/// How often the branches this host's charters and manifests are read from are fetched: the
+/// provider edge their reconciliation wakes on, since a remote tells nothing.
 pub(super) const CHARTER_HEAD_POLL: Duration = Duration::from_secs(5);
 
-/// Fetches the followed charter heads every [`CHARTER_HEAD_POLL`].
+/// Watches the followed local charter directories.
+pub(super) fn spawn_charter_directory_watch_task(daemon: &InProcessDaemon) -> JoinHandle<()> {
+    let heads = Arc::clone(daemon.charter_heads());
+    tokio::spawn(async move {
+        heads
+            .watch_local(|head, error| warn!(%head, %error, "a charter source cannot be watched; its changes are not seen until it can"))
+            .await;
+    })
+}
+
+/// Fetches the followed charter branches every [`CHARTER_HEAD_POLL`].
 pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
     spawn_periodic_task("charter heads", CHARTER_HEAD_POLL, PeriodicTaskStart::AfterInterval, move || {
         let daemon = Arc::clone(&daemon);
@@ -91,7 +107,7 @@ pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> 
 /// watches end only with their store; ones it cannot make stop it, with the reason.
 pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("charter manifests"), async move {
-        let mut moved = daemon.charter_heads_moved();
+        let mut moves = daemon.charter_heads().moves(Reader::Projects);
         let reads = daemon.resource_reads();
         let watches = async {
             let projects = reads.listed::<flotilla_resources::Project>().watch(&namespace).await?;
@@ -116,10 +132,10 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                 tokio::select! {
                     // A home answers that may hold other than its projects' git last said (#5633).
                     () = daemon.standing_roles_due() => daemon.send_standing_roles_due().await,
-                    head = moved.recv() => match head {
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    },
+                    () = moves.next() => {
+                        moves.gathered().await;
+                        break;
+                    }
                     event = projects.next() => match event {
                         Some(Ok(event)) => {
                             daemon.project_home_seen(&namespace, project_name(&event)).await;
@@ -499,7 +515,6 @@ pub(super) fn spawn_manifest_reconciler_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     source: ManifestSource,
-    interval: Duration,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {
@@ -527,8 +542,9 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_follow_cache(follow_cache)
                     .with_fleet(fleet)
                     .with_people(Arc::clone(daemon.fleet_people()))
+                    .with_heads(Arc::clone(daemon.charter_heads()))
                     .with_project_operations(daemon)
-                    .run(interval)
+                    .run()
                     .await
             }
         })
@@ -644,7 +660,113 @@ pub(super) fn spawn_sleep_inhibitor_task(
     })
 }
 
-pub(super) const FULFILMENT_CHANGE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// Makes a fulfilment probe's `pass` now, after each of `changes` until they end, again on
+/// [`LOCAL_RETRY_BACKOFF`] while one leaves something unsettled, and once what one saw of the host
+/// stands no longer.
+pub(super) async fn probe_on_changes<Pass: Future<Output = Probed>>(
+    name: &'static str,
+    mut changes: BoxStream<'static, ()>,
+    mut pass: impl FnMut() -> Pass,
+) {
+    let mut failures = 0;
+    loop {
+        let Probed { unsettled, stands_until } = pass().instrument(tracing::info_span!("periodic", task = name)).await;
+        let wait = if unsettled {
+            failures += 1;
+            Some(LOCAL_RETRY_BACKOFF.delay(failures))
+        } else {
+            failures = 0;
+            stands_until.map(|until| until.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default())
+        };
+        tokio::select! {
+            change = changes.next() => {
+                if change.is_none() {
+                    return;
+                }
+                failures = 0;
+            }
+            () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
+        }
+    }
+}
+
+/// One item for each batch of changes to the records every fulfilment probe reads: the kinds, and
+/// which Hosts there are. A Host's own beats are none.
+pub(super) async fn probed_records(daemon: &InProcessDaemon, namespace: &str) -> SelectAll<BoxStream<'static, ()>> {
+    let reads = daemon.resource_reads();
+    let mut changes = SelectAll::new();
+    match reads.listed::<FulfilmentKind>().record_changes(namespace).await {
+        Ok(kinds) => changes.push(probed_kinds(kinds, reads.keyed(), namespace.to_owned())),
+        Err(error) => error!(%error, "watch fulfilment kinds failed; a changed one is probed late until the daemon restarts"),
+    }
+    match reads.listed::<Host>().record_changes(namespace).await {
+        Ok(hosts) => {
+            let come_or_gone = hosts.filter(|change| {
+                let beat = matches!(change, Ok(change) if matches!(change.what, Happened::Changed | Happened::Joined));
+                std::future::ready(!beat)
+            });
+            changes.push(come_or_gone.map(drop).boxed());
+        }
+        Err(error) => error!(%error, "watch hosts failed; a new one's kinds are probed late until the daemon restarts"),
+    }
+    changes
+}
+
+/// One item for each of `changes` to a kind a probe reads. The placement snapshot admission writes
+/// for each convoy is none.
+fn probed_kinds(
+    changes: BoxStream<'static, Result<Change, ResourceError>>,
+    kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
+    namespace: String,
+) -> BoxStream<'static, ()> {
+    // The snapshots seen written: a removed one is no longer there to be told by its labels.
+    let snapshots = BTreeSet::<(String, String)>::new();
+    futures::stream::unfold((changes, snapshots), move |(mut changes, mut snapshots)| {
+        let (kinds, namespace) = (Arc::clone(&kinds), namespace.clone());
+        async move {
+            // An error says some were missed.
+            while let Ok(change) = changes.next().await? {
+                let key = (change.name, change.home);
+                match change.what {
+                    // Only the paths it is shown with.
+                    Happened::Joined => continue,
+                    Happened::Created => {
+                        let written = kinds.get_read(&namespace, &key.0).await;
+                        if written.is_ok_and(|kind| is_prepared_snapshot(&kind.object.metadata.labels, PLACEMENT_SNAPSHOT_KIND)) {
+                            snapshots.insert(key);
+                            continue;
+                        }
+                    }
+                    Happened::Deleted if snapshots.remove(&key) => continue,
+                    Happened::Changed | Happened::Deleted => {}
+                }
+                break;
+            }
+            Some(((), (changes, snapshots)))
+        }
+    })
+    .boxed()
+}
+
+/// One item each time what an environment provider of this host declares may have changed, or the
+/// host's providers, pools or tools have.
+fn declarations(host: LocalHostReads) -> BoxStream<'static, ()> {
+    let of = |host: &LocalHost| -> SelectAll<_> {
+        host.registry.environment_providers.iter().filter_map(|(_, provider)| provider.declarations()).collect()
+    };
+    let declared = of(&host.borrow());
+    futures::stream::unfold((host, declared), move |(mut host, mut declared)| async move {
+        tokio::select! {
+            changed = host.changed() => {
+                changed.ok()?;
+                declared = of(&host.borrow_and_update());
+            }
+            Some(()) = declared.next() => {}
+        }
+        Some(((), (host, declared)))
+    })
+    .boxed()
+}
 
 /// Probe local fulfilment facts. Changed facts are published at once; a probe
 /// that only refreshes `observed_at` is kept in `observations` and writes nothing.
@@ -656,13 +778,13 @@ pub(super) fn spawn_local_fulfilment_probe_task(
     credentials: Option<Arc<CredentialStore>>,
     scratch: PathBuf,
     observations: HostObservations,
-    interval: Duration,
 ) -> JoinHandle<()> {
-    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, credentials, scratch, observations));
-    spawn_periodic_task("local fulfilment probe", interval, PeriodicTaskStart::Immediate, move || {
-        let probe = Arc::clone(&probe);
-        async move { probe.tick().await }
-    })
+    const NAME: &str = "local fulfilment probe";
+    tokio::spawn(attributed(caller(NAME), async move {
+        let probe = LocalFulfilmentProbe::new(daemon, namespace, host, credentials, scratch, observations);
+        let changes = probe.changes().await;
+        probe_on_changes(NAME, changes, || probe.tick()).await;
+    }))
 }
 
 /// One local fulfilment probe, and what its ticks keep between them.
@@ -679,6 +801,8 @@ pub(super) struct LocalFulfilmentProbe {
     listings: Mutex<ProbeListings>,
     /// Why what earlier runs' detections left was not cleared, as last logged.
     uncleared: StdMutex<Option<String>>,
+    /// Told as an image's fetch or a look at a device ends.
+    ended: Arc<Notify>,
 }
 
 impl LocalFulfilmentProbe {
@@ -701,12 +825,32 @@ impl LocalFulfilmentProbe {
             local_observation: StdMutex::default(),
             listings: Mutex::default(),
             uncleared: StdMutex::default(),
+            ended: Arc::default(),
         }
     }
 
+    /// Each change someone tells of to what a pass reads.
+    async fn changes(&self) -> BoxStream<'static, ()> {
+        let mut changes = probed_records(&self.daemon, &self.namespace).await;
+        changes.push(declarations(self.host.clone()));
+        changes.push(
+            futures::stream::unfold(Arc::clone(&self.ended), |ended| async move {
+                ended.notified().await;
+                Some(((), ended))
+            })
+            .boxed(),
+        );
+        // An image a kind's capabilities are looked for in is built or gives up.
+        match self.daemon.lifecycle_reads().image_builds() {
+            Ok(builds) => changes.push(told(builds.changes(), |_| true)),
+            Err(error) => error!(%error, "watch image builds failed; the fulfilment probe finds a built image late"),
+        }
+        changes.boxed()
+    }
+
     /// Has each provider take its detections as this host's and clear those of earlier runs. One
-    /// that cannot yet is asked again on the next tick.
-    async fn clear_earlier_runs(&self, host: &LocalHost) {
+    /// that cannot yet is asked again on the next pass; `false` says there is one.
+    async fn clear_earlier_runs(&self, host: &LocalHost) -> bool {
         let mut failures = Vec::new();
         for (_, provider) in host.registry.environment_providers.iter() {
             let Some(detection) = provider.detection() else { continue };
@@ -721,25 +865,30 @@ impl LocalFulfilmentProbe {
             warn!(%error, "failed to clear what an earlier run's detections left; will retry");
         }
         *last = failure;
+        last.is_none()
     }
 
-    pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings, .. } = self;
+    pub(super) async fn tick(&self) -> Probed {
+        let Self {
+            daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings, ended, ..
+        } = self;
         let host = Arc::clone(&host.borrow());
         // Before the first detection, which must carry this host's name.
-        self.clear_earlier_runs(&host).await;
+        let mut answered = self.clear_earlier_runs(&host).await;
         let (profile, providers) = (&host.profile, &host.registry);
         let capability_images = capability_images.get_or_init(|| CapabilityImages {
             daemon: Arc::clone(daemon),
             namespace: namespace.clone(),
             images: OnceLock::new(),
-            probes: Default::default(),
+            probes: DeviceProbes::new(Arc::clone(ended)),
             credentials: credentials.clone(),
         });
         if let Some(images) = &host.images {
-            capability_images.images.get_or_init(|| ImageFetches::new(Arc::clone(&images.cache)));
+            capability_images.images.get_or_init(|| ImageFetches::new(Arc::clone(&images.cache), Arc::clone(ended)));
         }
-        observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
+        let advertisements = super::discovery::observe_provider_advertisements(providers).await;
+        answered &= !advertisements.iter().any(|provider| matches!(provider.readiness, ProviderReadiness::Unknown { .. }));
+        observations.record_provider_advertisements(advertisements).await;
         // Image probes run with the scratch directory as their working directory.
         if let Err(error) = tokio::fs::create_dir_all(scratch).await {
             warn!(%error, scratch = %scratch.display(), "cannot create the fulfilment probe directory");
@@ -757,9 +906,10 @@ impl LocalFulfilmentProbe {
             Ok(observation) => observation,
             Err(error) => {
                 warn!(%error, "local host is not ready for fulfilment probes");
-                return;
+                return Probed { unsettled: true, stands_until: None };
             }
         };
+        let listings = &mut *listings.lock().await;
         match observe_fulfilment_facts(
             &FulfilmentReads::of(&daemon.resource_reads()),
             namespace,
@@ -777,7 +927,7 @@ impl LocalFulfilmentProbe {
                 harnesses: &harnesses,
                 pinned_harnesses: &Default::default(),
                 capabilities: &discovery.capabilities,
-                listings: &mut *listings.lock().await,
+                listings,
             },
             &mut model_probes,
         )
@@ -805,6 +955,7 @@ impl LocalFulfilmentProbe {
                         }
                         Err(error) => {
                             warn!(%error, "failed to publish observed fulfilment facts");
+                            answered = false;
                             false
                         }
                     }
@@ -815,6 +966,9 @@ impl LocalFulfilmentProbe {
             }
             Err(error) => warn!(%error, "failed to observe local fulfilment facts"),
         }
+        let mut probed = listings.probed.clone();
+        probed.unsettled |= !answered;
+        probed
     }
 }
 
@@ -828,7 +982,17 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
     // provider instance across observation passes.
     let providers = Arc::new(OnceLock::new());
     let listings = Arc::new(Mutex::new(ProbeListings::default()));
-    spawn_periodic_task("ssh fulfilment probe", FULFILMENT_CHANGE_CHECK_INTERVAL, PeriodicTaskStart::Immediate, move || {
+    const NAME: &str = "ssh fulfilment probe";
+    const UNANSWERED: Probed = Probed { unsettled: true, stands_until: None };
+    let changes = {
+        let (daemon, namespace, hosts) = (Arc::clone(&daemon), namespace.clone(), Arc::clone(&hosts));
+        async move {
+            let mut changes = probed_records(&daemon, &namespace).await;
+            changes.push(hosts.changes());
+            changes.boxed()
+        }
+    };
+    let pass = move || {
         let daemon = Arc::clone(&daemon);
         let namespace = namespace.clone();
         let ssh = environment.registered().and_then(|id| hosts.get(id.as_str()));
@@ -836,7 +1000,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
         let listings = Arc::clone(&listings);
         async move {
             // Its heartbeat takes it up once it answers.
-            let Some(ssh) = ssh else { return };
+            let Some(ssh) = ssh else { return Probed::default() };
             let providers = providers.get_or_init(|| command_provider_registry(&[EnvironmentInput::HostDirect], Arc::clone(&ssh.runner)));
             let hosts = daemon.resource_reads().keyed::<Host>();
             // As for the local host, probe ages come from this process's latest observation.
@@ -846,7 +1010,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 Ok(base) => base.join("probe-cwd"),
                 Err(error) => {
                     warn!(%error, "cannot select SSH probe directory");
-                    return;
+                    return UNANSWERED;
                 }
             };
             if let Err(error) = ssh
@@ -865,9 +1029,11 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 Err(error) => {
                     let error = error.for_environment(ssh.environment_id.as_str());
                     warn!(%error, "SSH host cannot be probed");
-                    return;
+                    return UNANSWERED;
                 }
             };
+            let listings = &mut *listings.lock().await;
+            let mut published = true;
             match observe_fulfilment_facts(
                 &FulfilmentReads::of(&daemon.resource_reads()),
                 &namespace,
@@ -886,7 +1052,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                     harnesses: &harnesses,
                     pinned_harnesses,
                     capabilities: &daemon.discovery_runtime().capabilities,
-                    listings: &mut *listings.lock().await,
+                    listings,
                 },
                 &mut model_probes,
             )
@@ -895,7 +1061,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 Ok(facts) => {
                     // As for the local host: facts published before write nothing, and facts are
                     // remembered only once the store holds them.
-                    let published = if !previous.is_empty() && FulfilmentFacts::same_observations(&facts, &previous) {
+                    published = if !previous.is_empty() && FulfilmentFacts::same_observations(&facts, &previous) {
                         true
                     } else {
                         match flotilla_store::observe_status(
@@ -919,8 +1085,12 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                 }
                 Err(error) => warn!(host = %ssh.provisioning.host_id, %error, "failed to observe SSH fulfilment facts"),
             }
+            let mut probed = listings.probed.clone();
+            probed.unsettled |= !published;
+            probed
         }
-    })
+    };
+    tokio::spawn(attributed(caller(NAME), async move { probe_on_changes(NAME, changes.await, pass).await }))
 }
 
 pub(super) fn spawn_heartbeat_task_with_credentials(
@@ -933,7 +1103,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
     interval: Duration,
 ) -> JoinHandle<()> {
     // Each tick publishes, and so does a condition that must not wait for one (a remote a clone
-    // could not reach), and so does a change to the credential declarations: the held set judges
+    // could not reach), a change in what the providers advertise, and a change to the credential declarations: the held set judges
     // only the declarations the host can list, so one applied after a publish is judged at once.
     tokio::spawn(attributed(caller("host heartbeat"), async move {
         let mut ticker = tokio::time::interval(interval);
@@ -958,6 +1128,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
             tokio::select! {
                 _ = ticker.tick() => {}
                 () = runtime_health.heartbeat_now.notified() => {}
+                () = runtime_health.host_observations.advertised.notified() => {}
                 event = declaration => {
                     if event.is_none() {
                         declarations = None;
@@ -1028,6 +1199,55 @@ pub(super) async fn pass_on_changes<T, Pass: Future<Output = Result<(), String>>
             () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
         }
     }
+}
+
+/// Makes a `pass` as [`pass_on_changes`] does after each change `follow` follows, and follows them
+/// anew once they end or cannot be followed, on [`LOCAL_RETRY_BACKOFF`]: a pass then takes afresh
+/// what went untold.
+pub(super) async fn pass_on_followed<Changes, Follow, Pass>(what: &str, follow: impl Fn() -> Follow, pass: impl Fn() -> Pass)
+where
+    Changes: futures::Stream + Unpin,
+    Follow: Future<Output = Result<Changes, String>>,
+    Pass: Future<Output = Result<(), String>>,
+{
+    let mut failures = 0;
+    loop {
+        let begun = tokio::time::Instant::now();
+        match follow().await {
+            Ok(changes) => pass_on_changes(what, changes, &pass).await,
+            Err(error) => {
+                warn!(%error, "{what}: its changes cannot be followed");
+                if let Err(error) = pass().await {
+                    warn!(%error, "{what} failed");
+                }
+            }
+        }
+        // One followed for a while was refused by no one.
+        failures = if begun.elapsed() > LOCAL_RETRY_BACKOFF.maximum { 1 } else { failures + 1 };
+        tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)).await;
+    }
+}
+
+/// What `changes` name, as `name` takes it from each, and none for each gap in them.
+fn named<T: Clone + Send + 'static, U: Send + 'static>(
+    changes: broadcast::Receiver<T>,
+    name: impl Fn(T) -> Option<U> + Send + 'static,
+) -> BoxStream<'static, Option<U>> {
+    futures::stream::unfold((changes, name), |(mut changes, name)| async move {
+        match changes.recv().await {
+            Ok(change) => Some((name(change), (changes, name))),
+            Err(broadcast::error::RecvError::Lagged(_)) => Some((None, (changes, name))),
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    })
+    .boxed()
+}
+
+/// The environments `messages` name, and none for each gap in them.
+pub(super) fn environments_named(
+    messages: impl IntoIterator<Item = broadcast::Receiver<EnvironmentId>>,
+) -> BoxStream<'static, Option<String>> {
+    futures::stream::select_all(messages.into_iter().map(|messages| named(messages, |environment| Some(environment.to_string())))).boxed()
 }
 
 /// Projects the host descriptions on each change of a Host record, or of the environments this host
@@ -1239,154 +1459,406 @@ pub(super) fn spawn_pending_supervisor_turn_task_with_watches(
     (task, ready_rx)
 }
 
-/// The provider-edge liveness poll of this home's provisioned environments, at once, which takes up
-/// those a daemon that starts finds running, and then every `interval`; and one environment's
-/// reconcile each time its provider's supervision restores its agent, which waits for no pass. A
-/// readiness signal missed by lagging runs the whole pass. One pass runs at a time.
-type ReadinessSignals = futures::stream::BoxStream<'static, Option<flotilla_protocol::EnvironmentId>>;
+/// How a look at a vessel that failed is made again.
+const VESSEL_LOOK_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::from_secs(2), maximum: Duration::from_secs(60) };
 
-/// Adds to `readiness` the signals of this host's providers not among `heard`.
-fn hear_new_providers(
-    state: &ControllerRuntimeState,
-    heard: &mut Vec<Arc<dyn flotilla_environment::environment::EnvironmentProvider>>,
-    readiness: &mut futures::stream::SelectAll<ReadinessSignals>,
-) {
-    for (_, provider) in state.current_local_registry().environment_providers.iter() {
-        if heard.iter().any(|held| Arc::ptr_eq(held, provider)) {
-            continue;
+/// What tells of the environments this host's providers run: their providers, and the end of each
+/// connection to a vessel's agent. Each names the environment that changed, or none where any may
+/// have.
+#[derive(Default)]
+struct EnvironmentSignals {
+    told: futures::stream::SelectAll<BoxStream<'static, Option<EnvironmentId>>>,
+    providers: Vec<Arc<dyn flotilla_environment::environment::EnvironmentProvider>>,
+    /// The backings whose agent's connections are followed.
+    agents: std::collections::HashSet<String>,
+}
+
+impl EnvironmentSignals {
+    /// Hears the providers found since the last call.
+    fn hear_providers(&mut self, state: &ControllerRuntimeState) {
+        for (_, provider) in state.current_local_registry().environment_providers.iter() {
+            if self.providers.iter().any(|held| Arc::ptr_eq(held, provider)) {
+                continue;
+            }
+            self.providers.push(Arc::clone(provider));
+            if let Some(changes) = provider.changes() {
+                self.told.push(named(changes, |environment| environment));
+            }
         }
-        heard.push(Arc::clone(provider));
-        let Some(receiver) = provider.agent_readiness() else { continue };
-        readiness.push(
-            futures::stream::unfold(receiver, |mut receiver| async move {
-                match receiver.recv().await {
-                    Ok(environment) => Some((Some(environment), receiver)),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((None, receiver)),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-                }
-            })
-            .boxed(),
-        );
+    }
+
+    /// Hears the agents connected to since the last call.
+    async fn hear_agents(&mut self, state: &ControllerRuntimeState) {
+        let held = state.provisioned_environments.lock().await;
+        self.agents.retain(|backing| held.contains_key(backing));
+        for (backing, active) in held.iter().filter(|(backing, _)| !self.agents.contains(*backing)).collect::<Vec<_>>() {
+            let Some(ended) = active.handle.agent().ended() else { continue };
+            self.agents.insert(backing.clone());
+            let id = active.handle.id().clone();
+            let ends = futures::stream::unfold(ended, |mut ended| async move { ended.changed().await.ok().map(|()| ((), ended)) });
+            self.told.push(ends.map(move |()| Some(id.clone())).boxed());
+        }
     }
 }
 
-pub(super) fn spawn_provisioned_environment_reconciliation_task(
-    state: Arc<ControllerRuntimeState>,
-    namespace: String,
-    interval: Duration,
-) -> JoinHandle<()> {
-    let mut changes = state.host_changes();
-    let mut readiness = futures::stream::SelectAll::new();
-    let mut heard = Vec::new();
-    hear_new_providers(&state, &mut heard, &mut readiness);
+/// Keeps each environment this host's providers run as its record says: looked at at the start, as
+/// its provider or the end of its agent's connection tells that it changed, and as its record says
+/// something no look has acted on. Any may have changed as a provider is found. A look that failed
+/// is made again on [`VESSEL_LOOK_BACKOFF`], at that environment alone.
+pub(super) fn spawn_provisioned_environment_reconciliation_task(state: Arc<ControllerRuntimeState>, namespace: String) -> JoinHandle<()> {
+    let mut providers = state.host_changes();
+    let mut signals = EnvironmentSignals::default();
+    signals.hear_providers(&state);
     tokio::spawn(attributed(caller("provisioned environments"), async move {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let pass = || {
-            reconcile_provisioned_environments(&state, &namespace)
-                .instrument(tracing::info_span!("periodic", task = "provisioned environments"))
+        let reads = state.daemon.lifecycle_reads();
+        let mut records = match reads.environments() {
+            Ok(environments) => environments.changes(),
+            Err(error) => {
+                error!(%error, "this host's environments cannot be read; none is taken up");
+                return;
+            }
         };
-        let restored = |environment: flotilla_protocol::EnvironmentId| {
-            let span = tracing::info_span!("agent_ready", environment = %environment);
+        let mut registered = state.environment_registered.subscribe();
+        let look = |only: Option<EnvironmentId>| {
+            let span = match &only {
+                Some(environment) => tracing::info_span!("vessel_look", %environment),
+                None => tracing::info_span!("periodic", task = "provisioned environments"),
+            };
             let (state, namespace) = (&state, &namespace);
-            async move { reconcile_agent_ready_environment(state, namespace, &environment).await }.instrument(span)
+            async move {
+                let looked = look_at_environments(state, namespace, only.as_ref()).await;
+                (only, looked)
+            }
+            .instrument(span)
         };
-        let mut passing = futures::stream::FuturesUnordered::new();
+        // One look at a time at everything, and at each environment.
         let mut looking = futures::stream::FuturesUnordered::new();
-        // Signals missed by lagging, which the next pass covers.
-        let mut missed = false;
+        let mut busy = BTreeMap::<Option<EnvironmentId>, bool>::from([(None, false)]);
+        looking.push(look(None));
+        // Those whose last look failed: how often in a row, and when the next is due.
+        let mut failures = BTreeMap::<Option<EnvironmentId>, (u32, Option<tokio::time::Instant>)>::new();
+        signals.hear_agents(&state).await;
         loop {
-            let reconciled = tokio::select! {
-                _ = ticker.tick(), if passing.is_empty() => {
-                    passing.push(pass());
+            let due = failures.iter().filter_map(|(key, (_, due))| Some(((*due)?, key.clone()))).min();
+            let retry = async {
+                let Some((due, key)) = due else { return std::future::pending().await };
+                tokio::time::sleep_until(due).await;
+                key
+            };
+            let wanted = tokio::select! {
+                Some(()) = providers.next() => {
+                    signals.hear_providers(&state);
+                    None
+                }
+                Some(told) = signals.told.next() => told,
+                Ok(()) = registered.changed() => {
+                    signals.hear_agents(&state).await;
                     continue;
                 }
-                // A provider found since the start may have environments to take up.
-                Some(()) = changes.next() => {
-                    hear_new_providers(&state, &mut heard, &mut readiness);
-                    match passing.is_empty() {
-                        true => passing.push(pass()),
-                        false => missed = true,
+                change = records.recv() => match change {
+                    Ok(RecordChange::Changed { name, .. }) => match unheeded(&state, &name) {
+                        // The barrier waits for a look at everything.
+                        true if *state.local_backing_observed.borrow() => Some(EnvironmentId::new(name)),
+                        true => None,
+                        false => continue,
+                    },
+                    Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+                retried = retry => retried,
+                Some((only, Looked { result, again })) = looking.next() => {
+                    if only.is_none() {
+                        state.daemon.finish_environment_adoption();
                     }
-                    continue;
-                }
-                Some(ready) = readiness.next() => {
-                    match ready {
-                        Some(environment) => looking.push(restored(environment)),
-                        None if passing.is_empty() => passing.push(pass()),
-                        None => missed = true,
+                    if let Err(error) = &result {
+                        warn!(%error, "failed to reconcile provisioned environment registrations");
                     }
-                    continue;
-                }
-                Some(looked) = looking.next() => looked,
-                Some(passed) = passing.next() => {
-                    state.daemon.finish_environment_adoption();
-                    if std::mem::take(&mut missed) {
-                        passing.push(pass());
+                    signals.hear_agents(&state).await;
+                    let mut failed = again.into_iter().map(|name| Some(EnvironmentId::new(name))).collect::<Vec<_>>();
+                    if only.is_none() && result.is_err() && (failed.is_empty() || !*state.local_backing_observed.borrow()) {
+                        failed.push(None);
                     }
-                    passed
+                    match &only {
+                        Some(_) => failures.retain(|key, _| *key != only || failed.contains(key)),
+                        None => failures.retain(|key, _| failed.contains(key)),
+                    }
+                    for key in failed {
+                        let (failed, due) = failures.entry(key).or_default();
+                        *failed += 1;
+                        *due = Some(tokio::time::Instant::now() + VESSEL_LOOK_BACKOFF.delay(*failed));
+                    }
+                    if !busy.remove(&only).unwrap_or(false) {
+                        continue;
+                    }
+                    only
                 }
             };
-            if let Err(error) = reconciled {
-                warn!(%error, "failed to reconcile provisioned environment registrations");
+            if let Some((_, due)) = failures.get_mut(&wanted) {
+                *due = None;
+            }
+            match busy.get_mut(&wanted) {
+                Some(asked) => *asked = true,
+                None => {
+                    busy.insert(wanted.clone(), false);
+                    looking.push(look(wanted));
+                }
             }
         }
     }))
 }
 
-pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
-    use flotilla_provisioning::environment_orphans::{EnvironmentOrphanSweep, ORPHAN_SWEEP_INTERVAL};
+/// Whether the record of environment `name`, held here, says something nothing but a look acts on:
+/// that it runs, while it is not registered here, or that this host's own environment failed.
+fn unheeded(state: &ControllerRuntimeState, name: &str) -> bool {
+    let reads = state.daemon.lifecycle_reads();
+    if !name.starts_with(&host_direct_environment_name("")) {
+        let ready = reads.environments().and_then(|environments| environments.ready(name, state.daemon.decided_store().home()));
+        return match ready {
+            Ok(ready) => ready && state.daemon.environment_registry_for_environment(&EnvironmentId::new(name)).is_none(),
+            Err(_) => !*state.local_backing_observed.borrow(),
+        };
+    }
+    match reads.environments().and_then(|environments| environments.get(name, None)) {
+        Ok(held) => held.is_some_and(|held| matches!(held.reading, LifecycleReading::Exhausted { .. })),
+        Err(_) => !*state.local_backing_observed.borrow(),
+    }
+}
 
+/// Samples what the vessels here use of their memory every `interval`.
+pub(super) fn spawn_vessel_resource_samples(state: Arc<ControllerRuntimeState>, interval: Duration) -> JoinHandle<()> {
+    spawn_periodic_task("vessel resources", interval, PeriodicTaskStart::Immediate, move || {
+        let state = Arc::clone(&state);
+        async move { sample_vessel_resources(&state).await }
+    })
+}
+
+/// Tells a person of the vessels whose agents have not answered for a while, as each look at one
+/// fails, and withdraws it as it answers again or its vessel ends.
+pub(super) fn spawn_agent_link_attentions(state: Arc<ControllerRuntimeState>, namespace: String) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("vessel agent attentions"), async move {
+        let reads = state.daemon.lifecycle_reads();
+        let vessels = match reads.vessels() {
+            Ok(vessels) => vessels.changes(),
+            Err(error) => {
+                error!(%error, "this host's vessels cannot be read; no one is told of one whose agent is silent");
+                return;
+            }
+        };
+        let ended = futures::stream::unfold(vessels, |mut vessels| async move {
+            match vessels.recv().await {
+                Ok(RecordChange::Changed { name, .. }) => Some((Some(name), vessels)),
+                Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => Some((None, vessels)),
+                Err(broadcast::error::RecvError::Closed) => None,
+            }
+        });
+        let changed = futures::stream::unfold((), |()| async {
+            state.agent_links.changed().await;
+            Some(((), ()))
+        });
+        // An SSH host's vessel is torn down with no look that says so.
+        let ended = ended.filter(|name| std::future::ready(name.as_deref().is_none_or(|name| state.agent_links.is_down(name)))).map(drop);
+        pass_on_changes("vessel agent attentions", std::pin::pin!(futures::stream::select(changed, ended)), || async {
+            state.agent_links.tell(state.daemon.attentions().as_ref(), reads.as_ref(), &namespace).await
+        })
+        .await;
+    }))
+}
+
+/// Reclaims what this host's providers run for no live environment: looked for at the start and as a
+/// provider is found, as an environment ends otherwise than by its release, which tears its backing
+/// down, a grace after any ends, for what was made late, and as a found one's grace ends or its
+/// replacement runs and its logs are saved. A failed look is tried again on [`LOCAL_RETRY_BACKOFF`].
+pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
     // Called only after StartupRestoration has completed. A retry of restoration
     // creates new sweeps, so neither startup nor daemon restarts inherit grace.
-    // Each provider has its own, over its own inventory: one that cannot answer
-    // stops no other's. Host adoption makes nothing to leave behind.
-    let sweeps = Arc::new(Mutex::new(Vec::<(SweptProvider, Mutex<EnvironmentOrphanSweep>)>::new()));
-    spawn_periodic_task("environment orphan sweep", ORPHAN_SWEEP_INTERVAL, PeriodicTaskStart::AfterInterval, move || {
-        let state = Arc::clone(&state);
-        let sweeps = Arc::clone(&sweeps);
-        async move {
-            let mut sweeps = sweeps.lock().await;
-            // A provider found since the last sweep has its own from now.
-            for (_, provider) in state.current_local_registry().environment_providers.iter() {
-                let swept = sweeps.iter().any(|(swept, _)| Arc::ptr_eq(&swept.provider, provider));
-                if swept || provider.legacy_input() == Some(EnvironmentInput::HostDirect) {
-                    continue;
-                }
-                let mut sweep = EnvironmentOrphanSweep::default();
-                sweep.mark_ready();
-                let runtime = DockerControllerRuntime { state: Arc::clone(&state) };
-                sweeps.push((SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep)));
+    tokio::spawn(attributed(caller("environment orphan sweep"), async move {
+        let reads = state.daemon.lifecycle_reads();
+        let environments = match reads.environments() {
+            Ok(environments) => environments,
+            Err(error) => {
+                error!(%error, "this host's environments cannot be read; what they leave behind is not reclaimed");
+                return;
             }
-            let reads = state.daemon.lifecycle_reads();
-            let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments, RecordSet::Vessels, RecordSet::Checkouts]);
-            kinds.push(EnvironmentLaunchFacts::CODE);
-            futures::future::join_all(sweeps.iter().map(|(swept, sweep)| async {
-                let result = match reads.environments() {
-                    Ok(environments) => {
-                        let ships_logs = state.session_log_stores.get().is_some_and(|stores| !stores.is_empty());
-                        // A log this host ships no copy of goes with its vessel, as at any teardown.
-                        let logs_saved =
-                            |environment: &str| !ships_logs || state.session_logs.get().is_some_and(|logs| logs.saved(environment));
-                        let replaced = |environment: &str| {
-                            Ok(logs_saved(environment) && flotilla_resources::relaunches::replaced(reads.as_ref(), environment)?)
-                        };
-                        sweep.lock().await.sweep(environments, &*swept.provider, swept, &replaced, tokio::time::Instant::now()).await
+        };
+        let here = state.daemon.decided_store().home().to_owned();
+        let mut providers = state.host_changes();
+        let mut changes = environments.changes();
+        let mut vessels = match reads.vessels() {
+            Ok(vessels) => told(vessels.changes(), |_| true),
+            Err(error) => {
+                error!(%error, "this host's vessels cannot be read; what a replaced one leaves is reclaimed only after its grace");
+                futures::stream::pending().boxed()
+            }
+        };
+        let mut logs = state.session_logs.get_or_init(Arc::default).ended();
+        let mut sweeps = OrphanSweeps::default();
+        let (mut failures, mut late) = (0, LateLook::default());
+        loop {
+            sweeps.hear(&state);
+            late.looked(tokio::time::Instant::now());
+            let swept = sweeps.pass(&state, environments).instrument(tracing::info_span!("periodic", task = "environment orphan sweep"));
+            failures = if swept.await { 0 } else { failures + 1 };
+            let retry = (failures > 0).then(|| tokio::time::Instant::now() + LOCAL_RETRY_BACKOFF.delay(failures));
+            loop {
+                let due = retry.or_else(|| sweeps.due()).into_iter().chain(late.due).min();
+                tokio::select! {
+                    Some(()) = providers.next() => break,
+                    Some(()) = vessels.next() => {
+                        if sweeps.freed(&state).await {
+                            break;
+                        }
                     }
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = result {
-                    let provider = swept.provider.kind().implementation;
-                    if refused_by(reads.as_ref(), &kinds, &error).is_some() {
-                        debug!(%error, %provider, "orphan environments are not swept while one's records do not read");
-                        return;
+                    Ok(()) = logs.changed() => {
+                        if sweeps.freed(&state).await {
+                            break;
+                        }
                     }
-                    warn!(%error, %provider, host = %state.local_host_ref, "orphan environment sweep failed; will retry");
+                    change = changes.recv() => {
+                        let (mut change, mut look) = (change, false);
+                        // One look covers every change that is already here.
+                        loop {
+                            look |= match change {
+                                Ok(RecordChange::Changed { home, .. }) if home != here => false,
+                                Ok(RecordChange::Changed { name, .. }) => match environments.ended(&name) {
+                                    Ok(false) => sweeps.waits_on(&name),
+                                    ended => {
+                                        late.ended(tokio::time::Instant::now());
+                                        ended.is_err() || sweeps.waits_on(&name) || !released(environments, &name)
+                                    }
+                                },
+                                Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                                    late.ended(tokio::time::Instant::now());
+                                    true
+                                }
+                                Err(broadcast::error::RecvError::Closed) => return,
+                            };
+                            change = match changes.try_recv() {
+                                Ok(change) => Ok(change),
+                                Err(broadcast::error::TryRecvError::Lagged(missed)) => Err(broadcast::error::RecvError::Lagged(missed)),
+                                Err(_) => break,
+                            };
+                        }
+                        if look {
+                            break;
+                        }
+                    }
+                    () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                        break;
+                    }
                 }
-            }))
-            .await;
+            }
         }
-    })
+    }))
+}
+
+/// Whether environment `name` was released: its backing was torn down first.
+fn released(environments: &dyn EnvironmentRecords, name: &str) -> bool {
+    environments.standing(name).is_ok_and(|held| held.is_some_and(|(reading, _)| reading == LifecycleReading::Released))
+}
+
+/// The look owed for what ended environments made late: due a grace after the first end it covers,
+/// and followed by another where one ended since, for which it may have come too early.
+#[derive(Default)]
+pub(super) struct LateLook {
+    pub(super) due: Option<tokio::time::Instant>,
+    last_end: Option<tokio::time::Instant>,
+}
+
+impl LateLook {
+    pub(super) fn ended(&mut self, now: tokio::time::Instant) {
+        self.last_end = Some(now);
+        self.due.get_or_insert(now + ORPHAN_GRACE);
+    }
+
+    /// Everything is looked at `now`.
+    pub(super) fn looked(&mut self, now: tokio::time::Instant) {
+        if self.due.is_some_and(|due| due <= now) {
+            self.due = self.last_end.map(|last| last + ORPHAN_GRACE).filter(|due| *due > now);
+        }
+    }
+}
+
+/// The environments whose crews' logs are saved; none where this host ships no logs, and what one
+/// left of a log goes with it, as at any teardown.
+struct SavedLogs(Option<BTreeSet<String>>);
+
+impl SavedLogs {
+    async fn of(state: &ControllerRuntimeState) -> Self {
+        if state.session_log_stores.get().is_none_or(|stores| stores.is_empty()) {
+            return Self(None);
+        }
+        Self(Some(state.session_logs.get_or_init(Arc::default).saved().await))
+    }
+
+    fn of_each_crew_in(&self, environment: &str) -> bool {
+        self.0.as_ref().is_none_or(|saved| saved.contains(environment))
+    }
+}
+
+/// The orphan sweep of each provider here, over its own inventory: one that cannot answer stops no
+/// other's. Host adoption makes nothing to leave behind.
+#[derive(Default)]
+struct OrphanSweeps(Vec<(SweptProvider, Mutex<EnvironmentOrphanSweep>)>);
+
+impl OrphanSweeps {
+    /// Gives each provider found since the last pass a sweep.
+    fn hear(&mut self, state: &Arc<ControllerRuntimeState>) {
+        for (_, provider) in state.current_local_registry().environment_providers.iter() {
+            let swept = self.0.iter().any(|(swept, _)| Arc::ptr_eq(&swept.provider, provider));
+            if swept || provider.legacy_input() == Some(EnvironmentInput::HostDirect) {
+                continue;
+            }
+            let mut sweep = EnvironmentOrphanSweep::default();
+            sweep.mark_ready();
+            let runtime = DockerControllerRuntime { state: Arc::clone(state) };
+            self.0.push((SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep)));
+        }
+    }
+
+    fn due(&mut self) -> Option<tokio::time::Instant> {
+        self.0.iter_mut().filter_map(|(_, sweep)| sweep.get_mut().due()).min()
+    }
+
+    fn waits_on(&mut self, environment: &str) -> bool {
+        self.0.iter_mut().any(|(_, sweep)| sweep.get_mut().waiting().any(|waiting| waiting == environment))
+    }
+
+    /// Whether one that waits out its grace need not any longer, as its replacement runs and its
+    /// logs are saved.
+    async fn freed(&mut self, state: &ControllerRuntimeState) -> bool {
+        let waiting: Vec<_> = self.0.iter_mut().flat_map(|(_, sweep)| sweep.get_mut().waiting().map(str::to_owned)).collect();
+        if waiting.is_empty() {
+            return false;
+        }
+        let saved = SavedLogs::of(state).await;
+        let reads = state.daemon.lifecycle_reads();
+        // One that cannot be read is told of by the sweep.
+        waiting
+            .iter()
+            .any(|environment| saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment).unwrap_or(true))
+    }
+
+    /// Sweeps each provider once; false where one is to be tried again.
+    async fn pass(&self, state: &ControllerRuntimeState, environments: &dyn EnvironmentRecords) -> bool {
+        let reads = state.daemon.lifecycle_reads();
+        let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments, RecordSet::Vessels, RecordSet::Checkouts]);
+        kinds.push(EnvironmentLaunchFacts::CODE);
+        let saved = SavedLogs::of(state).await;
+        let replaced = |environment: &str| Ok(saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment)?);
+        let swept = futures::future::join_all(self.0.iter().map(|(swept, sweep)| async {
+            let Err(error) = sweep.lock().await.sweep(environments, &*swept.provider, swept, &replaced, tokio::time::Instant::now()).await
+            else {
+                return true;
+            };
+            let provider = swept.provider.kind().implementation;
+            match refused_by(reads.as_ref(), &kinds, &error) {
+                Some(_) => debug!(%error, %provider, "orphan environments are not swept while one's records do not read"),
+                None => warn!(%error, %provider, host = %state.local_host_ref, "orphan environment sweep failed; will retry"),
+            }
+            false
+        }));
+        swept.await.into_iter().all(|swept| swept)
+    }
 }
 
 /// `R`'s changes as wakes each carrying `value`.

@@ -38,47 +38,99 @@ pub(super) fn environment_readiness(environment: &EnvironmentRecord) -> Environm
     }
 }
 
+#[cfg(test)]
 pub(super) async fn reconcile_provisioned_environments(state: &Arc<ControllerRuntimeState>, namespace: &str) -> Result<(), String> {
-    let reconciled = reconcile_environments(state, namespace, None).await;
-    let reads = state.daemon.lifecycle_reads();
-    if let Err(error) = state.agent_links.tell(state.daemon.attentions().as_ref(), reads.as_ref(), namespace).await {
-        warn!(%error, "whether a vessel's agent answers was not told");
-    }
-    reconciled
+    look_at_environments(state, namespace, None).await.result
 }
 
-/// Reconciles environment `env_id` alone, as its provider's supervision restored its agent: its
-/// host tools and daemon forward are delivered now. It observes no inventory for the barrier.
-pub(super) async fn reconcile_agent_ready_environment(
-    state: &Arc<ControllerRuntimeState>,
-    namespace: &str,
-    env_id: &EnvironmentId,
-) -> Result<(), String> {
-    reconcile_environments(state, namespace, Some(env_id)).await
+/// What a look at this home's environments came to.
+pub(super) struct Looked {
+    pub(super) result: Result<(), String>,
+    /// Those to look at again though nothing tells of them: their look failed, or something in them
+    /// did not answer it.
+    pub(super) again: BTreeSet<String>,
+}
+
+/// Looks at each of this home's environments, or at `only`, as something tells that it changed: one
+/// whose backing ended is lost, and one that runs has its registration, host tools and daemon
+/// forward. A look at one observes no inventory for the barrier.
+pub(super) async fn look_at_environments(state: &Arc<ControllerRuntimeState>, namespace: &str, only: Option<&EnvironmentId>) -> Looked {
+    let again = Again::default();
+    let result = reconcile_environments(state, namespace, only, &again).await;
+    let mut again = std::mem::take(&mut *again.lock());
+    match only {
+        // A look its release overtook found an agent silent that is gone.
+        Some(only) if state.daemon.lifecycle_reads().environments().is_ok_and(|held| held.ended(only.as_str()) == Ok(true)) => {
+            state.forget_agent(only);
+            again.clear();
+        }
+        Some(only) => again.extend(is_unanswered(state, only).then(|| only.to_string())),
+        None => {
+            let held = state.provisioned_environments.lock().await.values().map(|active| active.handle.id().clone()).collect::<Vec<_>>();
+            again.extend(held.iter().filter(|id| is_unanswered(state, id)).map(ToString::to_string));
+        }
+    }
+    Looked { result, again }
+}
+
+/// Whether environment `id`'s agent, or a tool in it, did not answer when last asked.
+fn is_unanswered(state: &ControllerRuntimeState, id: &EnvironmentId) -> bool {
+    state.agent_links.silent(id.as_str()).is_some()
+        || state.daemon.environment_manager().provisioned_environment(id).is_ok_and(|held| !held.env_bag.unanswered().is_empty())
+}
+
+/// The environments a look is to be followed by another at.
+#[derive(Clone, Default)]
+struct Again(Arc<std::sync::Mutex<BTreeSet<String>>>);
+
+impl Again {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn look(&self, environment: &str) {
+        self.lock().insert(environment.to_owned());
+    }
+}
+
+/// Records what each vessel this home holds uses of its memory. Nothing tells of that, and the last
+/// reading is all that is left of a vessel killed for it.
+pub(super) async fn sample_vessel_resources(state: &ControllerRuntimeState) {
+    let held = state.provisioned_environments.lock().await.values().map(|active| active.handle.clone()).collect::<Vec<_>>();
+    let sampled = held.iter().map(|handle| async move {
+        let Some(used) = handle.resources().await else { return };
+        if let Err(error) = record_environment_observation(state, handle.id(), &used).await {
+            warn!(environment = %handle.id(), %error, "cannot record the environment's runtime observation");
+        }
+    });
+    futures::future::join_all(sampled).await;
 }
 
 /// Has the controller try each host's own environment that failed once more: what failed it may be
 /// gone, and nothing else asks for it again (#3606).
-fn retry_failed_hosts(state: &ControllerRuntimeState, environments: &[EnvironmentRecord]) {
+fn retry_failed_hosts(state: &ControllerRuntimeState, environments: &[EnvironmentRecord], again: &Again) {
     for environment in environments {
         if environment.spec.host_direct.is_none() || !matches!(environment.reading, LifecycleReading::Exhausted { .. }) {
             continue;
         }
-        // The next pass asks again for one that is not taken now.
+        again.look(&environment.name);
+        // The next look asks again for one that is not taken now.
         if let Err(error) = state.environment_rechecks.try_send(environment.name.clone()) {
             warn!(environment = %environment.name, %error, "a failed host environment is not tried again this pass");
         }
     }
 }
 
-async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: &str, only: Option<&EnvironmentId>) -> Result<(), String> {
+async fn reconcile_environments(
+    state: &Arc<ControllerRuntimeState>,
+    namespace: &str,
+    only: Option<&EnvironmentId>,
+    again: &Again,
+) -> Result<(), String> {
     // This home's environments: the ones its providers realise.
-    let (mut candidates, whole) =
-        state.readable_environments().await.map_err(|error| format!("list environments for adoption: {error}"))?;
-    match only {
-        Some(only) => candidates.retain(|environment| environment.name == only.as_str()),
-        None => retry_failed_hosts(state, &candidates),
-    }
+    let (candidates, whole) =
+        state.readable_environments(only).await.map_err(|error| format!("list environments for adoption: {error}"))?;
+    retry_failed_hosts(state, &candidates, again);
     let local_host_id = CanonicalHostId::resolved(&state.local_host_ref);
     let mut environments = Vec::new();
     // One this build cannot read is not adopted, and while there is one the inventory-complete
@@ -93,11 +145,11 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
             continue;
         }
         running.insert(environment.name.clone());
-        let state = Arc::clone(state);
+        let (state, again) = (Arc::clone(state), again.clone());
         cloud_jobs.push((environment.name.clone(), async move {
             let look = state.environment_look(&EnvironmentId::new(&environment.name));
             let _looking = look.lock().await;
-            reconcile_cloud_environment(&state, &environment).await
+            reconcile_cloud_environment(&state, &environment).await.inspect_err(|_| again.look(&environment.name))
         }));
     }
     if only.is_none() {
@@ -106,8 +158,11 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
     // Start cloud work before any Docker inventory/SSH awaits. Dropping this
     // JoinSet aborts its coordinator, which in turn aborts its active jobs.
     let cloud_reconciliations = start_cloud_reconciliations(cloud_jobs, {
-        let state = Arc::clone(state);
-        move |name, reason| state.agent_silent(&EnvironmentId::new(name), reason)
+        let (state, again) = (Arc::clone(state), again.clone());
+        move |name, reason| {
+            state.agent_silent(&EnvironmentId::new(name), reason);
+            again.look(name);
+        }
     });
     for environment in candidates {
         let Some(spec) = environment.spec.docker.as_ref() else {
@@ -183,8 +238,14 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
                     reconcile_provisioned_environment(&state, environment, env_id.clone(), container_id, handle, receives_host_tools).await
                 };
                 match tokio::time::timeout(ENVIRONMENT_ADOPTION_TIMEOUT, looked).await {
-                    Ok(result) => result,
+                    Ok(result) => {
+                        if !matches!(result, Ok(None)) {
+                            again.look(env_id.as_str());
+                        }
+                        result
+                    }
                     Err(_) => {
+                        again.look(env_id.as_str());
                         let seconds = ENVIRONMENT_ADOPTION_TIMEOUT.as_secs();
                         state.agent_silent(&env_id, &look_timed_out());
                         Err(format!("environment {env_id} adoption timed out after {seconds}s; will retry"))
@@ -351,10 +412,12 @@ pub(super) async fn reconcile_provisioned_environment(
     if let Some(sockets) = state.environment_sockets.as_ref().filter(|_| receives_host_tools) {
         sockets.prepare(env_id.clone()).await?;
     }
+    let mut unserved = None;
     // Restores the forward a restarted flotillad lost, so running crews' HTTP hooks resume.
     if let Some(agent) = &agent {
         if let Err(error) = super::daemon_http::serve_daemon_http(state, &env_id, agent.as_ref()).await {
             warn!(environment = %env_id, %error, "daemon forward unavailable; will retry");
+            unserved = Some(format!("environment {env_id}: its daemon forward is unavailable: {error}"));
         }
     }
 
@@ -378,7 +441,8 @@ pub(super) async fn reconcile_provisioned_environment(
         find_unanswered_tools(state, &env_id).await;
     }
     Ok(agent_unready
-        .map(|reason| format!("environment {env_id}: its agent is not ready ({reason}); its host tools and daemon forward wait for it")))
+        .map(|reason| format!("environment {env_id}: its agent is not ready ({reason}); its host tools and daemon forward wait for it"))
+        .or(unserved))
 }
 
 /// Probes a running environment's interior and registers it, so its crew's sessions, messages and

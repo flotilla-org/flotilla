@@ -605,7 +605,7 @@ impl EnvironmentProvider for AdoptionEnvironmentProvider {
 /// agent its supervision restored.
 pub(super) struct SupervisingEnvironmentProvider {
     pub(super) handles: Vec<EnvironmentHandle>,
-    pub(super) readiness: tokio::sync::broadcast::Sender<EnvironmentId>,
+    pub(super) changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
 }
 
 #[async_trait]
@@ -636,8 +636,8 @@ impl EnvironmentProvider for SupervisingEnvironmentProvider {
         Err("not used".into())
     }
 
-    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
-        Some(self.readiness.subscribe())
+    fn changes(&self) -> Option<flotilla_environment::environment::EnvironmentChanges> {
+        Some(self.changes.subscribe())
     }
 }
 
@@ -934,17 +934,17 @@ pub(super) fn observed_backings(state: &ControllerRuntimeState) -> Vec<flotilla_
     observed
 }
 
-/// A registry whose Docker provider lists `handles` and signals restored agents on `readiness`.
+/// A registry whose Docker provider lists `handles` and tells of what changes on `changes`.
 pub(super) fn supervising_registry(
     handles: Vec<EnvironmentHandle>,
-    readiness: tokio::sync::broadcast::Sender<EnvironmentId>,
+    changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
 ) -> Arc<ProviderRegistry> {
     let mut registry = ProviderRegistry::new();
     register_host_adoption(&mut registry);
     registry.environment_providers.insert(
         "docker",
         ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, "docker"),
-        Arc::new(SupervisingEnvironmentProvider { handles, readiness }),
+        Arc::new(SupervisingEnvironmentProvider { handles, changes }),
     );
     Arc::new(registry)
 }

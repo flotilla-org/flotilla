@@ -4813,6 +4813,21 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Server only: what the event's provider declares changed, its readiness\nand the devices it lends included, or the provider came or went. It is\nabout no environment, so the event's `id` is empty. Live only, as an\nexposure's is: read the provider for what it declares now.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "declared"
+                ]
+              }
+            }
           }
         ]
       },
@@ -5257,6 +5272,10 @@
                 "description": "Server only: how drydockd's own publication through Tender stands;\nabsent when its configuration asks for none."
               }
             ]
+          },
+          "tells_declarations": {
+            "type": "boolean",
+            "description": "Server only: whether `/v1/events` carries [`EventKind::Declared`], so\nthat nobody has to ask again what a provider declares."
           }
         }
       },

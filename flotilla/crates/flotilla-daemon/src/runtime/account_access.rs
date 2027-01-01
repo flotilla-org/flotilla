@@ -415,7 +415,7 @@ fn still_launching(sessions: &[CrewSession]) -> StillLaunching {
 }
 
 /// Stop the running launches of `sessions`. Stopping a launch held here ends its process; the
-/// engine reads it ended at the next probe.
+/// engine reads a terminal's ended at the next probe, and is told of a feeder's.
 async fn stop_sessions(state: &Arc<ControllerRuntimeState>, sessions: &[CrewSession]) -> Result<(), String> {
     let reads = state.daemon.lifecycle_reads();
     for session in sessions {

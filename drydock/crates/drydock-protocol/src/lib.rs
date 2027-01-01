@@ -329,6 +329,10 @@ pub struct Hello {
     /// absent when its configuration asks for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<OwnPublication>,
+    /// Server only: whether `/v1/events` carries [`EventKind::Declared`], so
+    /// that nobody has to ask again what a provider declares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tells_declarations: bool,
 }
 /// The Tender publication drydockd serves its API under, as its last try left
 /// it. It tries when it starts and whenever Tender starts.
@@ -1695,6 +1699,11 @@ pub enum EventKind {
         #[serde(default)]
         filesystem: Filesystem,
     },
+    /// Server only: what the event's provider declares changed, its readiness
+    /// and the devices it lends included, or the provider came or went. It is
+    /// about no environment, so the event's `id` is empty. Live only, as an
+    /// exposure's is: read the provider for what it declares now.
+    Declared,
 }
 /// Hosts unable to replay emit a snapshot marking the gap. Inventory is complete
 /// only for providers absent from `unavailable_providers`.

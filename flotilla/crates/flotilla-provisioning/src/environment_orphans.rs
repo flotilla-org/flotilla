@@ -25,8 +25,9 @@ use tokio::time::Instant;
 
 use crate::reconcilers::EnvironmentRuntime;
 
-pub const ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-const ORPHAN_GRACE: Duration = Duration::from_secs(600);
+/// How long a backing is without a live environment before it is reclaimed. One made late, by a
+/// call its environment did not outlive, is made within it.
+pub const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 
 /// Whether an environment, by name, was replaced and holds nothing its crew still needs.
 pub type Replaced<'a> = &'a (dyn Fn(&str) -> Result<bool, String> + Send + Sync);
@@ -57,6 +58,17 @@ fn protected_environments(environments: &dyn EnvironmentRecords) -> Result<BTree
 impl EnvironmentOrphanSweep {
     pub fn mark_ready(&mut self) {
         self.readiness = StoreReadiness::Ready;
+    }
+
+    /// When the first backing found without a live environment has been so for the grace.
+    pub fn due(&self) -> Option<Instant> {
+        self.absent_since.values().min().map(|since| *since + ORPHAN_GRACE)
+    }
+
+    /// The environments whose backings wait out their grace: a change to one's record, or its
+    /// replacement, may end that.
+    pub fn waiting(&self) -> impl Iterator<Item = &str> {
+        self.absent_since.keys().map(|backing| backing.environment_id.as_str())
     }
 
     /// Those of a shared inventory's `backings` whose environments this home made.
