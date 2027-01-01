@@ -1006,6 +1006,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             })))
         });
         let Some(why) = read.map_err(|error| format!("read what became of checkout {name}: {error}"))? else { return Ok(()) };
+        if why.as_ref().is_some_and(|why| why.contains(&stopped(&environment.name))) {
+            return Ok(());
+        }
         let fact = Fact::CheckoutLost { convoy, host: self.home.clone(), checkout: launched(name).to_owned() };
         let subject = fact.subject();
         // What its removal was last refused for, while its vessel still had it: open, or acknowledged.
@@ -1014,9 +1017,6 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             Some(open) => Some(open.reason),
             None => told.attentions.acknowledged(&told.namespace, Sender::Teardown, &subject, DateTime::UNIX_EPOCH).await?,
         };
-        if why.as_ref().is_some_and(|why| why.contains(&stopped(&environment.name))) {
-            return Ok(());
-        }
         let why = why.unwrap_or_else(|| format!("environment {} ended, and its provider did not say why", environment.name));
         let held = match (refused, left) {
             (Some(refused), _) => format!("When its removal last failed, this was told: {}", cause_told(&refused)),

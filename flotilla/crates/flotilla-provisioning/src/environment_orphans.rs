@@ -490,9 +490,10 @@ mod tests {
         }
     }
 
-    // A replaced backing waits for no grace; one that cannot be told replaced waits it out.
+    // A backing that holds nothing waits for no grace. One that may hold work nobody saw, or whose records
+    // do not read, is kept past it.
     #[tokio::test(start_paused = true)]
-    async fn a_replaced_backing_is_reclaimed_without_its_grace() {
+    async fn a_backing_is_reclaimed_once_it_is_known_to_hold_nothing() {
         let backend = Authority::default();
         let docker = DockerBoundary::default();
         docker.backings.lock().expect("backings").push(backing("id"));
@@ -500,9 +501,14 @@ mod tests {
         sweep.mark_ready();
         let now = Instant::now();
         let unread = |_: &str| Err("a record does not read".to_owned());
-        assert!(sweep.sweep(&backend, &docker, &docker, &unread, now).await.is_err());
-        assert!(docker.destroyed.lock().expect("destroyed").is_empty());
-        sweep.sweep(&backend, &docker, &docker, &|_| Ok(true), now + Duration::from_secs(1)).await.expect("sweep");
+        for passes in 0..3 {
+            let now = now + ORPHAN_GRACE * passes;
+            assert!(sweep.sweep(&backend, &docker, &docker, &unread, now).await.is_err());
+            sweep.sweep(&backend, &docker, &docker, &|_| Ok(Leftover::Unseen), now).await.expect("kept");
+            assert!(docker.destroyed.lock().expect("destroyed").is_empty());
+        }
+        let later = now + ORPHAN_GRACE * 2 + Duration::from_secs(1);
+        sweep.sweep(&backend, &docker, &docker, &|_| Ok(Leftover::Nothing), later).await.expect("sweep");
         assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["id"]);
     }
 
