@@ -347,6 +347,7 @@ impl ReconcilerWake {
                             if changed {
                                 self.sync_rows_selected(&namespace, &convoys, Some(&selected)).await?;
                             }
+                            selected.iter().for_each(|convoy| schedule.seated(convoy));
                             self.seats_changed(&mut schedule, Some(selected)).await;
                         }
                         CrewChange::Observed { convoy, .. } => {

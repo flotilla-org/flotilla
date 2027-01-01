@@ -127,6 +127,13 @@ async fn deliver_review_fix(case: &Case) {
 /// `govern` vessel crewed by a governor at work; returns the launch. With `standing`, the launch
 /// holds it as a standing role.
 pub(super) async fn governor_at(home: &EngineHome, name: &str, standing: bool, generation: u64) -> String {
+    let (launch, vessel) = unseated_governor_at(home, name, standing, generation).await;
+    home.session(&vessel, "governor", &format!("{name}-{generation}-governor"), "env");
+    launch
+}
+
+/// [`governor_at`] before its crew starts: the launch, and its vessel.
+pub(super) async fn unseated_governor_at(home: &EngineHome, name: &str, standing: bool, generation: u64) -> (String, String) {
     let spec = ConvoySpec::builder()
         .workflow_ref("workflow".into())
         .project_ref("wheelhouse".into())
@@ -140,8 +147,7 @@ pub(super) async fn governor_at(home: &EngineHome, name: &str, standing: bool, g
         false => home.admit(name, spec, status).await,
     };
     let vessel = home.vessel(&launch, "govern", "env");
-    home.session(&vessel, "governor", &format!("{name}-{generation}-governor"), "env");
-    launch
+    (launch, vessel)
 }
 
 // #2560, #3108: the inactivity bound follows the newest tool or output this daemon saw, never
