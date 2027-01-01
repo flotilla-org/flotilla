@@ -895,6 +895,11 @@ Wire conventions chosen for this first protocol version:
   stated for the first time, or differs from the one stated before, emits
   `size_changed` with that size, not another running event; a size no longer
   stated emits nothing.
+- A `declared` event says that what its provider declares in `GET /v1/providers`
+  changed: its readiness, say, or the devices it lends. It names no environment
+  (`id` is empty) and is live only: read the provider once the stream is open, and
+  again at each such event. A server that sends them says `tells_declarations` in
+  `/v1/hello`; nothing has to poll it.
 - Retry hints are whole seconds. Modules do not retry. Capability flags govern
   optional suspend/resume, pause, export, exec, usage and quota operations.
   Pause stops an environment with its memory held where it runs, beside a

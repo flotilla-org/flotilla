@@ -62,7 +62,11 @@ impl Boundary {
             Remote::SlowClaude | Remote::Up => {}
         }
         let home = self.home.display();
-        Ok(vec!["-i".into(), format!("HOME={home}"), format!("PATH={home}/bin:/usr/bin:/bin"), "sh".into(), "-c".into(), command])
+        let mut words = vec!["-i".into(), format!("HOME={home}"), format!("PATH={home}/bin:/usr/bin:/bin")];
+        let run = self.home.join("run");
+        words.extend(run.is_dir().then(|| format!("XDG_RUNTIME_DIR={}", run.display())));
+        words.extend(["sh".into(), "-c".into(), command]);
+        Ok(words)
     }
 }
 
@@ -129,6 +133,10 @@ struct Running {
 
 impl Running {
     async fn start(remote: Remote) -> (Self, Arc<Boundary>) {
+        Self::start_with(remote, RuntimeOptions::default()).await
+    }
+
+    async fn start_with(remote: Remote, options: RuntimeOptions) -> (Self, Arc<Boundary>) {
         let temp = TempDir::new().expect("tempdir");
         let base = temp.path().join("config");
         fs::create_dir_all(&base).expect("config");
@@ -143,7 +151,7 @@ supplies = [{ name = "tools", path = ["~/bin"] }]
 "#;
         fs::write(base.join("hosts.toml"), hosts).expect("hosts");
         let config = Arc::new(ConfigStore::with_base(&base));
-        let boundary = Boundary::new(temp.path().join("remote-home"), remote);
+        let boundary = Boundary::new(temp.path().join("ssh"), remote);
         let mut discovery = git_process_discovery(false);
         discovery.runner = Arc::clone(&boundary) as Arc<dyn CommandRunner>;
         let all = flotilla_discovery::FactoryRegistry::default_all();
@@ -166,9 +174,8 @@ supplies = [{ name = "tools", path = ["~/bin"] }]
             &spec,
             None,
         );
-        let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, RuntimeOptions::default())
-            .await
-            .expect("startup waits for no host");
+        let runtime =
+            DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("startup waits for no host");
         (Self { daemon, runtime, _temp: temp }, boundary)
     }
 
@@ -218,6 +225,61 @@ async fn an_ssh_host_down_at_the_start_is_used_once_it_is_back() {
     boundary.set(Remote::Up);
     running.until((true, true)).await;
     wait_until_with_timeout(Duration::from_secs(300), || running.environment_ready(&environment)).await;
+    running.runtime.shutdown().await;
+}
+
+// Behaviour: the agents of an SSH host's vessels removed while this daemon, or the host, was
+// down are retired once the host is taken up, and one removed later as its last session goes. A
+// vessel a session still names keeps its agent.
+#[tokio::test(start_paused = true)]
+async fn a_removed_vessels_agent_on_an_ssh_host_is_retired_as_the_vessel_goes() {
+    use flotilla_provisioning::stored::terminal_session::TerminalSession;
+    use flotilla_provisioning_testkit::terminals::TerminalsFixture;
+    use flotilla_schema::{Kind, NewChange, Timestamp};
+    use flotilla_state_machines::Resource;
+
+    let sockets = TempDir::new().expect("tempdir");
+    let options = RuntimeOptions {
+        environment_sockets: Some(super::vessel_support::held_socket_service(sockets.path())),
+        ..RuntimeOptions::default()
+    };
+    let (running, boundary) = Running::start_with(Remote::Down, options).await;
+    let environment = EnvironmentId::new(flotilla_resources::host_direct_environment_name(REMOTE));
+    let run = boundary.home.join("run");
+    let bag = flotilla_discovery_api::EnvironmentBag::new()
+        .with(flotilla_discovery_api::EnvironmentAssertion::env_var("HOME", boundary.home.to_string_lossy()))
+        .with(flotilla_discovery_api::EnvironmentAssertion::env_var("XDG_RUNTIME_DIR", run.to_string_lossy()));
+    let marked = |vessel: &str| {
+        let key = super::ssh_host_vessels::VesselKey::new(&environment, vessel);
+        let paths = super::ssh_host_vessels::VesselPaths::new(&bag, &key).expect("paths");
+        fs::create_dir_all(&paths.state).expect("vessel");
+        let marker = serde_json::json!({ "environment": key.environment, "vessel": key.vessel });
+        fs::write(paths.state.join("vessel.json"), marker.to_string()).expect("marker");
+        paths.state
+    };
+    let (gone, held) = (marked("vessel-gone"), marked("vessel-held"));
+    fs::create_dir_all(&run).expect("runtime directory");
+    let service = running.daemon.decided_store();
+    let sessions = TerminalsFixture::over_service(&service);
+    let launch = sessions.request(&TerminalsFixture::agent("vessel-held", "coder", environment.as_str()));
+
+    boundary.set(Remote::Up);
+    wait_until_with_timeout(Duration::from_secs(300), || async { !gone.exists() }).await;
+    assert!(held.exists(), "its session still names it");
+
+    let ended = tokio::time::Instant::now();
+    service
+        .with_store(|store| {
+            let home = store.home().to_owned();
+            let mut write = store.write()?;
+            let id = write.resolve(Resource::<TerminalSession>::CODE, &launch, &home)?.expect("the session");
+            let loaded = write.load::<Resource<TerminalSession>>(id)?.expect("the session");
+            write.delete::<Resource<TerminalSession>>(loaded.stamp(), &NewChange::new("test", Timestamp(1)))?;
+            write.commit()
+        })
+        .expect("delete");
+    wait_until_with_timeout(Duration::from_secs(300), || async { !held.exists() }).await;
+    assert!(ended.elapsed() < Duration::from_secs(20), "told of it, not at the next heartbeat");
     running.runtime.shutdown().await;
 }
 

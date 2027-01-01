@@ -228,10 +228,16 @@ impl ControllerRuntimeState {
 
     /// This home's environments that have not ended and read, and whether every one of its
     /// environments reads: one that does not is judged by nobody, and costs the others nothing.
-    pub(super) async fn readable_environments(&self) -> Result<(Vec<EnvironmentRecord>, bool), String> {
+    /// Of `only`, where one is named, and then whether the others read is not said.
+    pub(super) async fn readable_environments(&self, only: Option<&EnvironmentId>) -> Result<(Vec<EnvironmentRecord>, bool), String> {
         let reads = self.daemon.lifecycle_reads();
+        let only = only.map(ToString::to_string);
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let (environments, here) = (reads.environments()?, reads.home()?);
+            if let Some(only) = only {
+                let held = environments.get(&only, None).ok().flatten().filter(|held| !held.reading.ended());
+                return Ok((held.into_iter().collect(), false));
+            }
             let unread = reads.unreadable(&environments.codes())?;
             Ok((environments.live_readable()?, unread.iter().all(|record| record.home != here)))
         }))

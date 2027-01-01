@@ -13,6 +13,8 @@ flotilla-provider-runtime = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-vcs = {workspace = true}
 async-trait.workspace = true
+# macOS keeps the workspace's shared Core Foundation feature set.
+notify = {workspace = true, features = ["macos_kqueue"]}
 chrono = {workspace = true, features = ["clock"]}
 serde.workspace = true
 serde.features = ["derive", "rc"]

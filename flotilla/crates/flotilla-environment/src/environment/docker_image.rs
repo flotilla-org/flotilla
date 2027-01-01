@@ -9,6 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::{stream::BoxStream, StreamExt as _};
 use tokio::sync::Mutex;
 
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
@@ -200,6 +201,22 @@ impl LocalImageCache for DockerImageCache {
     async fn inventory(&self) -> Result<BTreeSet<String>, String> {
         let output = self.run(&["image", "ls", "--all", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"], None).await?;
         Ok(output.split_whitespace().filter(|s| is_image_digest(s)).map(String::from).collect())
+    }
+    async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
+        // Reaching back covers what changes before the engine takes the request.
+        let args = ["events", "--since", "10s", "--filter", "type=image", "--format", "{{.Action}}"];
+        let lines = self.runner.stream_lines("docker", &args, Path::new("/"), &ChannelLabel::Default).await;
+        let lines = lines.map_err(|error| self.explain(error))?;
+        let changes = futures::stream::unfold(lines, |mut lines| async move {
+            match lines.next_line().await {
+                Ok(line) => line.map(|_| ((), lines)),
+                Err(error) => {
+                    tracing::warn!(%error, "the image store's events broke off");
+                    None
+                }
+            }
+        });
+        Ok(changes.boxed())
     }
     async fn remove(&self, digest: &str) -> Result<(), String> {
         validate_digest(digest)?;

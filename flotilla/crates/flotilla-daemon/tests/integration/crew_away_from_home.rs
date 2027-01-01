@@ -108,7 +108,12 @@ pub(crate) async fn crew_on(host: &TestDaemon, convoy: &str, role: &str) -> Crew
             text(row, "convoy") == convoy && text(row, "role") == role && !text(row, "thread_id").is_empty()
         })
         .await;
-    let crew_id = text(&session, "resource.name").to_owned();
+    crew_of(host, &session).await
+}
+
+/// The crew whose `agent_session` row on `host` is `session`.
+pub(crate) async fn crew_of(host: &TestDaemon, session: &Row) -> Crew {
+    let crew_id = text(session, "resource.name").to_owned();
     // What runs it is named as its session is; a crew in a terminal is told its terminal's name too.
     let named = |row: &Row| text(row, "resource.name") == crew_id;
     let terminal = host.rows("terminal_session", "").await.into_iter().find(named);
@@ -120,9 +125,9 @@ pub(crate) async fn crew_on(host: &TestDaemon, convoy: &str, role: &str) -> Crew
         host.vendor().forward_target(text(&runs, "environment")).unwrap_or_else(|| panic!("the crew's vessel runs on the host: {runs:?}"));
     let mut claims = BTreeMap::from([
         ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
-        ("FLOTILLA_CONVOY".to_string(), convoy.to_string()),
-        ("FLOTILLA_VESSEL".to_string(), text(&session, "vessel").to_owned()),
-        ("FLOTILLA_CREW_ROLE".to_string(), role.to_string()),
+        ("FLOTILLA_CONVOY".to_string(), text(session, "convoy").to_owned()),
+        ("FLOTILLA_VESSEL".to_string(), text(session, "vessel").to_owned()),
+        ("FLOTILLA_CREW_ROLE".to_string(), text(session, "role").to_owned()),
         ("FLOTILLA_CREW_ID".to_string(), crew_id),
     ]);
     if let Some(terminal) = terminal {

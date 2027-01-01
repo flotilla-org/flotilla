@@ -20,6 +20,7 @@ use flotilla_provider_runtime::{carry, ChannelLabel, CommandOutput, CommandRunne
 use flotilla_resources::PinUnpack;
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use tokio::{
     io::AsyncRead,
     net::{UnixListener, UnixStream},
@@ -74,6 +75,8 @@ impl AgentConnector for UnixAgentConnector {
 
 struct Connection {
     client: Option<Arc<dyn AgentClient>>,
+    /// See [`VesselAgent::ended`].
+    ended: watch::Sender<u64>,
     /// What the vessel's commands run with; none until this handle first connects or sets it.
     configuration: Option<Configuration>,
     /// The tag the agent gave `configuration`. It changes when the agent
@@ -95,6 +98,7 @@ impl Connection {
     fn abandon(&mut self) {
         if let Some(client) = self.client.take() {
             client.retire();
+            self.ended.send_modify(|ended| *ended += 1);
         }
     }
 
@@ -174,11 +178,12 @@ pub enum WritableBases {
 /// a guest. Host endpoints registered with drydock stay exclusively claimed.
 pub struct AgentRunner {
     connector: Arc<dyn AgentConnector>,
-    state: Mutex<Connection>,
+    state: Arc<Mutex<Connection>>,
+    ended: watch::Receiver<u64>,
     forwards: Mutex<BTreeMap<PathBuf, ForwardListener>>,
     host_directory: PathBuf,
     bases: WritableBases,
-    closed: std::sync::atomic::AtomicBool,
+    closed: watch::Sender<bool>,
     /// See [`VesselAgent::connection`].
     connection: std::sync::atomic::AtomicU64,
     user: std::sync::OnceLock<flotilla_resources::EnvironmentUser>,
@@ -224,19 +229,22 @@ impl Drop for ForwardListener {
 }
 impl AgentRunner {
     pub fn new(connector: Arc<dyn AgentConnector>, host_directory: PathBuf) -> Self {
+        let (ends, ended) = watch::channel(0);
         Self {
             connector,
-            state: Mutex::new(Connection {
+            ended,
+            state: Arc::new(Mutex::new(Connection {
                 client: None,
+                ended: ends,
                 configuration: None,
                 etag: None,
                 targets: BTreeMap::new(),
                 outward_forwards: BTreeMap::new(),
-            }),
+            })),
             forwards: Mutex::default(),
             host_directory,
             bases: WritableBases::Contained,
-            closed: std::sync::atomic::AtomicBool::new(false),
+            closed: watch::Sender::new(false),
             connection: Default::default(),
             user: Default::default(),
             owner: None,
@@ -292,14 +300,42 @@ impl AgentRunner {
         if let Some(client) = &state.client {
             return Ok(client.clone());
         }
-        let client = self.connector.connect().await?;
-        state.push(client.as_ref()).await?;
+        let mut closed = self.closed.subscribe();
+        // A connection being made holds the state, which closing the handle waits for.
+        let client = tokio::select! {
+            biased;
+            _ = closed.wait_for(|closed| *closed) => return Err("vessel agent handle is closed".into()),
+            client = async {
+                let client = self.connector.connect().await?;
+                state.push(client.as_ref()).await?;
+                Ok::<_, VesselError>(client)
+            } => client?,
+        };
         state.client = Some(client.clone());
+        self.abandon_as_it_ends(&client);
         // Numbered across runners: one made anew for the same agent is on another connection.
         static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let number = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.connection.store(number, std::sync::atomic::Ordering::Relaxed);
         Ok(client)
+    }
+
+    /// Lets `client` go once its connection has ended, so its end is counted whether or not anything
+    /// uses it.
+    fn abandon_as_it_ends(&self, client: &Arc<dyn AgentClient>) {
+        let (state, client, mut ended) = (Arc::downgrade(&self.state), Arc::clone(client), self.ended.clone());
+        ended.mark_unchanged();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = client.closed() => {}
+                _ = ended.changed() => return,
+            }
+            let Some(state) = state.upgrade() else { return };
+            let mut state = state.lock().await;
+            if state.client.as_ref().is_some_and(|held| Arc::ptr_eq(held, &client)) {
+                state.abandon();
+            }
+        });
     }
 
     /// Explicit health boundary, used by readiness and the supervisor watcher.
@@ -427,15 +463,15 @@ impl AgentRunner {
     /// Drop this handle's connection and its attach listeners for good.
     /// Teardown calls this before stopping the agent: a closed handle never
     /// connects again, so a caller still holding it cannot restart a retired
-    /// vessel's agent.
+    /// vessel's agent. A connection being made is given up.
     pub async fn close(&self) {
-        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.closed.send_replace(true);
         self.forwards.lock().await.clear();
         self.state.lock().await.abandon();
     }
 
     pub fn is_closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+        *self.closed.borrow()
     }
 
     async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), VesselError> {
@@ -702,6 +738,9 @@ impl VesselAgent for Arc<AgentRunner> {
     }
     async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         self.client().await?.has_artifact(sha256).await.map_err(failed(format_args!("look up artifact {sha256}")))
+    }
+    fn ended(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.ended.clone())
     }
     fn connection(&self) -> u64 {
         self.connection.load(std::sync::atomic::Ordering::Relaxed)

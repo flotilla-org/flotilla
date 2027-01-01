@@ -136,9 +136,12 @@ async fn a_run_superseded_by_an_earlier_one_leaves_while_that_one_runs() {
     let kept = (run_at(&there, &there.home(), ConvoyPhase::Active).await, there.home());
     tokio::time::advance(Duration::from_secs(1)).await;
     let here = host("here").await;
-    // One more write numbers this home's run apart from the other's: a checkout names its holder
-    // without its home, so the running run's would hold a namesake too.
-    standing_workflow(&here, "unused").await;
+    // More writes number this home's run apart from the other's, however each host's own fell in
+    // with them: a checkout names its holder without its home, so the running run's would hold a
+    // namesake too.
+    for unused in 0..8 {
+        standing_workflow(&here, &format!("unused-{unused}")).await;
+    }
     declare(&here, WORKFLOW).await;
     let later = (run_at(&here, &here.home(), ConvoyPhase::Active).await, here.home());
     assert_ne!(kept.0, later.0);

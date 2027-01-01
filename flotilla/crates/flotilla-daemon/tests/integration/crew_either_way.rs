@@ -23,7 +23,7 @@ use flotilla_resources::{
 use serde_json::json;
 
 use crate::{
-    crew_away_from_home::{convoy_address, crew_on},
+    crew_away_from_home::{convoy_address, crew_of, crew_on},
     fearnought::{servers_until, stop_feeder},
     message_delivery::operator_message,
     text,
@@ -220,12 +220,13 @@ async fn a_supervisors_old_crew_id_is_refused_once_its_session_is_launched_again
                 daemon.wait_row("the supervisor's feeder", "process", "", |row| text(row, "resource.name") == ruling.session).await;
             stop_feeder(listed[0].endpoint.as_ref().expect("a socket"), text(&feeder, "identity")).await;
         }
-        daemon
+        // The old session may still be listed beside it.
+        let again = daemon
             .wait_row("the supervisor launched again", "agent_session", "", |row| {
                 text(row, "convoy") == ruling.convoy && text(row, "resource.name") != ruling.session && !text(row, "thread_id").is_empty()
             })
             .await;
-        let new = crew_on(&daemon, &ruling.convoy, "worker").await;
+        let new = crew_of(&daemon, &again).await;
         new.done("project.explain", &fleet, json!({})).await;
         old.refused("project.explain", &fleet, json!({}), "claims disagree with placed crew identity").await;
     }

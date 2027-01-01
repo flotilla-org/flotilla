@@ -381,8 +381,6 @@ fn harness_options(resync: Duration) -> RuntimeOptions {
         namespace: NAMESPACE.into(),
         heartbeat_interval: Duration::from_secs(5),
         controller_resync_interval: resync,
-        // The dummy kinds are seeded after startup; observe them on the next pass.
-        fulfilment_probe_interval: Duration::from_secs(1),
         ..RuntimeOptions::default()
     }
 }

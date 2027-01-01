@@ -19,6 +19,7 @@ use flotilla_session_log_shipper::{
     read, spawn, ByteSource, Followed, Generation, Listed, ListedKind, Settings, Stream, StreamKey, VesselFiles, VesselTranscript,
 };
 use object_store::{memory::InMemory, ObjectStore};
+use tokio::sync::watch;
 
 const THREAD: &str = "0199a7f2-5c1d-7e30-8a4b-3f2e1d0c9b8a";
 const OTHER: &str = "0199a7f2-0000-7e30-8a4b-3f2e1d0c9b8a";
@@ -49,7 +50,7 @@ struct Tree {
 
 /// A vessel's files as its agent serves them.
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<Tree>>);
+struct Fake(Arc<Mutex<Tree>>, Arc<watch::Sender<()>>);
 
 impl Vessel for Fake {
     fn home(&self) -> PathBuf {
@@ -67,6 +68,7 @@ impl Vessel for Fake {
         let file = tree.files.get_mut(&path).unwrap();
         file.bytes.extend_from_slice(bytes);
         file.modified = modified;
+        self.1.send_replace(());
     }
 
     fn bytes(&self, path: &str) -> Vec<u8> {
@@ -113,8 +115,18 @@ impl VesselFiles for Fake {
         Ok(bytes.iter().skip(offset as usize).take(len).copied().collect())
     }
 
-    async fn follow(&self, _: &Path, _: u64) -> io::Result<Followed> {
-        panic!("a transcript that is shipped is not followed")
+    async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed> {
+        let state = (self.clone(), self.1.subscribe(), path.to_owned(), offset);
+        Ok(Box::pin(futures::stream::unfold(state, |(vessel, mut changed, path, sent)| async move {
+            loop {
+                let more = vessel.read_range(&path, sent, usize::MAX).await.ok()?;
+                if !more.is_empty() {
+                    let sent = sent + more.len() as u64;
+                    return Some((Ok(more), (vessel, changed, path, sent)));
+                }
+                changed.changed().await.ok()?;
+            }
+        })))
     }
 
     async fn read(&self, path: &Path, _limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -187,8 +199,8 @@ impl VesselFiles for HostDirect {
         self.agent.read_range(path, offset, len).await.map_err(io::Error::other)
     }
 
-    async fn follow(&self, _: &Path, _: u64) -> io::Result<Followed> {
-        panic!("a transcript that is shipped is not followed")
+    async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed> {
+        Ok(self.agent.follow_file(path, offset).await.map_err(io::Error::other)?)
     }
 
     async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -415,8 +427,8 @@ async fn a_directory_is_listed_again_only_once_it_changes(vessel: impl Vessel) {
     assert_eq!(look().await.0, Some((beside, 3)));
 }
 
-// Behaviour: a shipped rollout is polled where it is; when its session acts after a revert on
-// another day, the next poll ships the new rollout.
+// Behaviour: a shipped rollout is looked at where it is; when its session acts after a revert on
+// another day, the next look ships the new rollout.
 #[tokio::test(start_paused = true)]
 async fn a_thread_moved_to_another_day_is_shipped_from_there_once_its_session_acts() {
     let vessel = Fake::default();
@@ -425,7 +437,7 @@ async fn a_thread_moved_to_another_day_is_shipped_from_there_once_its_session_ac
     let first = rollout("11-47-05", "");
     vessel.write(&first, b"{\"n\":1}\n", false);
     let stream = Stream::open(store.clone(), key(), "agent-session", 1).await.unwrap();
-    // Any finished line is shipped at the poll that finds it.
+    // Any finished line is shipped at the look that finds it.
     let shipping = spawn(stream, Arc::new(source(&vessel, Arc::clone(&files))), Settings { chunk_bytes: 1, ..Settings::default() });
     let mut progress = shipping.progress();
     progress.wait_for(|progress| progress.bytes == 8).await.unwrap();
@@ -434,7 +446,7 @@ async fn a_thread_moved_to_another_day_is_shipped_from_there_once_its_session_ac
     vessel.write(&first, b"{\"n\":2}\n", false);
     progress.wait_for(|progress| progress.bytes == 16).await.unwrap();
     let day = vessel.home().join("sessions/2026/12/03");
-    assert!(files.lists.lock().unwrap().iter().all(|listed| *listed == day), "a poll searched");
+    assert!(files.lists.lock().unwrap().iter().all(|listed| *listed == day), "a look searched");
 
     vessel.write(&next_day(), b"{\"n\":3}\n", false);
     shipping.acted();

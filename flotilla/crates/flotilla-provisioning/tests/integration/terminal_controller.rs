@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_engine_store::stream::{CommitListener, Service};
 use flotilla_protocol::LifecycleReading;
-use flotilla_provisioning::terminal_orphans::sweep_terminal_orphans;
+use flotilla_provisioning::terminal_orphans::reclaim_terminal_orphans;
 use flotilla_provisioning::{
     engine::{
         controller::Controller,
@@ -126,7 +126,11 @@ impl TerminalProvider for RecordingProvider {
     async fn kill(&self, _: &TerminalRecord, session_id: &str) -> Result<(), String> {
         let mut asked = self.asked();
         asked.killed.push(session_id.into());
-        asked.unreachable_pool.clone().map_or(Ok(()), Err)
+        if let Some(unreachable) = asked.unreachable_pool.clone() {
+            return Err(unreachable);
+        }
+        asked.pool.retain(|session| session != session_id);
+        Ok(())
     }
 
     async fn remove_exit_receipt(&self, launch: &TerminalRecord) -> Result<(), String> {
@@ -696,18 +700,32 @@ async fn a_session_whose_kill_fails_is_kept_until_it_is_killed() {
     assert!(world.provider.asked().cleaned.contains(&launch));
 }
 
-// Behaviour: this home's terminal orphan sweep kills what its pool still runs under an ended
-// session's name, and leaves a session that is not one of its launches.
+// Behaviour: what a pool still runs under a session's name is killed as its launch ends, and at the
+// start where it ended before. A session that is not one of this home's launches is left, and so is
+// one whose session is launched again.
 #[tokio::test(start_paused = true)]
-async fn the_orphan_sweep_kills_what_runs_under_an_ended_sessions_name() {
-    let world = World::start(RecordingProvider::default(), true);
-    let (launch, lease) = world.running_agent("v1").await;
-    world.vessels.vessels.ready(&lease, "vessel-v1");
-    world.vessels.vessels.step(&lease, VesselStep::Released);
-    world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
-    let session = world.terminals.record(&launch).session_name().to_owned();
-    world.provider.asked().pool = vec![session.clone(), "someone-elses".into()];
-    let records = Arc::clone(&world.terminals.terminals) as Arc<dyn TerminalRecords>;
-    assert!(sweep_terminal_orphans(&*records, &world.provider).await.is_empty());
-    assert_eq!(world.provider.asked().killed.last(), Some(&session));
+async fn what_runs_under_an_ended_sessions_name_is_killed_as_it_ends() {
+    for started_after in [false, true] {
+        let world = World::start(RecordingProvider::default(), true);
+        let _following = world.terminals.terminals.follow(Arc::clone(&world.service)).expect("follow");
+        let sweep = || {
+            let records = Arc::clone(&world.terminals.terminals) as Arc<dyn TerminalRecords>;
+            let failed = |error: &str| panic!("{error}");
+            tokio::spawn(reclaim_terminal_orphans(records, Arc::clone(&world.provider), futures::stream::pending(), failed))
+        };
+        let running = (!started_after).then(sweep);
+        let (launch, lease) = world.running_agent("v1").await;
+        let session = world.terminals.record(&launch).session_name().to_owned();
+        world.provider.asked().pool = vec![session.clone(), "someone-elses".into()];
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        assert!(world.provider.asked().killed.is_empty(), "it runs");
+
+        world.vessels.vessels.ready(&lease, "vessel-v1");
+        world.vessels.vessels.step(&lease, VesselStep::Released);
+        world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
+        let running = running.unwrap_or_else(sweep);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(world.provider.asked().killed, [format!("pool-{launch}"), session], "started after: {started_after}");
+        running.abort();
+    }
 }

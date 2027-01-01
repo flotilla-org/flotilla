@@ -21,8 +21,8 @@ use flotilla_environment::{
     environment::{
         agent::{AgentRunner, UnixAgentConnector},
         host_direct::HostDirectEnvironmentProvider,
-        DirEntry, EntryKind, EnvironmentBacking, EnvironmentClass, EnvironmentDetection, EnvironmentHandle, EnvironmentInput,
-        EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool, FileFollow, PrepareOpts, PreparedEnvironment,
+        DirEntry, EntryKind, EnvironmentBacking, EnvironmentChanges, EnvironmentClass, EnvironmentDetection, EnvironmentHandle,
+        EnvironmentInput, EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool, FileFollow, PrepareOpts, PreparedEnvironment,
         ProviderCapabilities, ProviderKind, ProviderObservation, ProviderReadiness, ProvisionOpts, ProvisionedEnvironment,
         ProvisionedMount, VesselAgent, VesselError,
     },
@@ -264,6 +264,10 @@ impl EnvironmentProvider for Vendor {
 
     fn detection(&self) -> Option<&dyn EnvironmentDetection> {
         self.inner.detection()
+    }
+
+    fn changes(&self) -> Option<EnvironmentChanges> {
+        self.inner.changes()
     }
 
     async fn prepare(&self, spec: &EnvironmentSpec, opts: &PrepareOpts) -> Result<PreparedEnvironment, EnvironmentProvisionError> {

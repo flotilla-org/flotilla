@@ -553,6 +553,7 @@ impl Daemon {
                 })
                 .collect(),
             publication: self.published.borrow().clone(),
+            tells_declarations: true,
         }
     }
     /// Every configured provider, including those no host can serve, with the reason, and every carried one.
@@ -1399,6 +1400,35 @@ impl Daemon {
         let environment = client.inspect(p, id).await?;
         Ok(crate::shell::Session { reach, identity_file: self.key_for(&environment)? })
     }
+    /// Each provider whose declaration changes from now on, as it does.
+    fn declaration_changes(self) -> futures::stream::BoxStream<'static, String> {
+        let mut hosts: Vec<_> = self.hosts.iter().map(|host| host.handle.status.clone()).collect();
+        for host in &mut hosts {
+            host.mark_unchanged();
+        }
+        let by_name =
+            |providers: Vec<ProviderDeclaration>| providers.into_iter().map(|d| (d.provider.clone(), d)).collect::<BTreeMap<_, _>>();
+        let mut before = by_name(self.providers());
+        Box::pin(async_stream::stream! {
+            while !hosts.is_empty() {
+                let (changed, index, _) = futures::future::select_all(hosts.iter_mut().map(|host| Box::pin(host.changed()))).await;
+                if changed.is_err() {
+                    // Its supervision has ended, with the daemon.
+                    drop(hosts.swap_remove(index));
+                    continue;
+                }
+                let now = by_name(self.providers());
+                let names: BTreeSet<_> = before.keys().chain(now.keys()).cloned().collect();
+                for name in names {
+                    if before.get(&name) != now.get(&name) {
+                        yield name;
+                    }
+                }
+                before = now;
+            }
+            std::future::pending::<()>().await;
+        })
+    }
     fn observation_stream(&self, since: Option<&str>) -> crate::api::ObservationStream {
         use futures::{StreamExt, stream::BoxStream};
         let mut cursors: BTreeMap<usize, String> = since.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
@@ -1425,10 +1455,13 @@ impl Daemon {
             self.names().into_iter().map(|name| (name.clone(), self.host_index(&name).ok())).collect();
         let mut stopping = self.stopping.subscribe();
         let mut exposures = self.exposures.subscribe();
+        // Taken before the stream is handed out: whoever then reads what a provider declares is
+        // told of each change after that.
+        let mut declarations = self.clone().declaration_changes();
         Box::pin(async_stream::stream! {
             let mut streams=futures::stream::select_all(streams);
             loop {
-                enum Next<T> { Host(T), Exposure(Box<crate::exposures::Notice>), Skip, End }
+                enum Next<T> { Host(T), Exposure(Box<crate::exposures::Notice>), Declared(String), Skip, End }
                 let next=tokio::select! {
                     value=streams.next()=>value.map_or(Next::End, Next::Host),
                     notice=exposures.recv()=>match notice {
@@ -1436,6 +1469,7 @@ impl Daemon {
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>Next::Skip,
                         Err(tokio::sync::broadcast::error::RecvError::Closed)=>Next::End,
                     },
+                    provider=declarations.next()=>provider.map_or(Next::End, Next::Declared),
                     _=stopping.wait_for(|s|*s)=>Next::End,
                 };
                 let next=match next {
@@ -1446,6 +1480,14 @@ impl Daemon {
                         yield Ok(ObserveRecord::Event{event:Event{
                             cursor,id:notice.id,provider:notice.provider,label:Some(notice.label),caller:notice.caller,
                             timestamp:chrono::Utc::now().into(),timestamp_source:TimestampSource::Adaptor,event:notice.kind,vendor:None,observed:None,
+                        }});
+                        continue;
+                    }
+                    Next::Declared(provider)=>{
+                        let cursor=serde_json::to_string(&cursors).expect("cursor map serializes");
+                        yield Ok(ObserveRecord::Event{event:Event{
+                            cursor,id:String::new(),provider,label:None,caller:None,
+                            timestamp:chrono::Utc::now().into(),timestamp_source:TimestampSource::Adaptor,event:EventKind::Declared,vendor:None,observed:None,
                         }});
                         continue;
                     }

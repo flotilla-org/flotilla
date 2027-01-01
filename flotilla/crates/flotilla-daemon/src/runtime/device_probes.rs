@@ -20,10 +20,14 @@ use flotilla_resources::{
 use flotilla_store::PlacementImageSourceStoreExt;
 use futures::future::BoxFuture;
 use sha2::Digest;
-use tokio_util::task::AbortOnDropHandle;
+use tokio::sync::Notify;
 use tracing::warn;
 
-use super::{capability_images::CapabilityImages, discovery::recent, docker::drydock_image_pull_auth};
+use super::{
+    capability_images::{CapabilityImages, Underway},
+    discovery::recent,
+    docker::drydock_image_pull_auth,
+};
 use crate::fulfilment_probe::{finding_of, in_time, not_observed};
 
 /// What a look found, or who holds the device it was refused for.
@@ -32,14 +36,22 @@ type Look = Result<CapabilityFinding, String>;
 /// The looks at devices under way and the last of each, by kind and capability. A look outlives
 /// the pass that began it.
 #[derive(Default)]
-pub(super) struct DeviceProbes(Mutex<BTreeMap<(String, String), Probe>>);
+pub(super) struct DeviceProbes {
+    probes: Mutex<BTreeMap<(String, String), Probe>>,
+    /// Told as each look ends.
+    ended: Arc<Notify>,
+}
 
 enum Probe {
-    Looking(AbortOnDropHandle<Look>),
+    Looking(Underway<Look>),
     Looked { at: DateTime<Utc>, look: Look },
 }
 
 impl DeviceProbes {
+    pub(super) fn new(ended: Arc<Notify>) -> Self {
+        Self { probes: Mutex::default(), ended }
+    }
+
     /// The finding of the last look of `key`, begun again by `start` once it is no longer recent.
     /// While a look is under way, or refused because the device is held, what `stood` before does.
     async fn finding(
@@ -52,31 +64,33 @@ impl DeviceProbes {
         let looking = || standing(not_observed("Looking", "the device is being looked at"));
         let shown = |look: Look| look.unwrap_or_else(|held| standing(not_observed("Held", &held)));
         let ended = {
-            let mut probes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut probes = self.probes.lock().unwrap_or_else(PoisonError::into_inner);
             match probes.remove(&key) {
-                Some(Probe::Looking(look)) if !look.is_finished() => {
-                    probes.insert(key, Probe::Looking(look));
-                    return looking();
-                }
                 Some(Probe::Looked { at, look }) if recent(at) => {
                     probes.insert(key, Probe::Looked { at, look: look.clone() });
                     return shown(look);
                 }
-                Some(Probe::Looking(look)) => Some(look),
+                Some(Probe::Looking(mut look)) => match look.ended() {
+                    Some(ended) => Some(ended),
+                    None => {
+                        probes.insert(key, Probe::Looking(look));
+                        return looking();
+                    }
+                },
                 _ => None,
             }
         };
         let (probe, finding) = match ended {
             Some(look) => {
-                let look = look.await.unwrap_or_else(|error| Ok(not_observed("NotObserved", &error.to_string())));
+                let look = look.unwrap_or_else(|error| Ok(not_observed("NotObserved", &error)));
                 (Probe::Looked { at: clock::now(), look: look.clone() }, shown(look))
             }
             None => match start.await {
-                Ok(look) => (Probe::Looking(AbortOnDropHandle::new(tokio::spawn(look))), looking()),
+                Ok(look) => (Probe::Looking(Underway::begin(look, &self.ended)), looking()),
                 Err(unmet) => return unmet,
             },
         };
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(key, probe);
+        self.probes.lock().unwrap_or_else(PoisonError::into_inner).insert(key, probe);
         finding
     }
 }

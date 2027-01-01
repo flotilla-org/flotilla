@@ -3,7 +3,7 @@
 //! Held composed digest costs nothing to start). Composed images are built
 //! and delivered by the ImageBuild reconciler's build service; providers pull
 //! `repository@digest` with the fleet pull credential, or run a single-host
-//! local build's image ID directly.
+//! local build's image ID directly. The store says when what it holds changes.
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
