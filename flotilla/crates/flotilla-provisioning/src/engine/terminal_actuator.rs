@@ -12,8 +12,8 @@
 //!   environment's adoption after a restart, that environment's agent) stays requested, its try
 //!   counted as no failure; this home's taking an environment up, or its agent's answer
 //!   ([`retry_on_adoption`]), asks for the next try once nothing is missing. One that met a full
-//!   disk stays requested too, its try not counted, and is tried again every [`ROOM_RETRY`]:
-//!   nothing says when a disk has room again. One that failed on
+//!   disk stays requested too, its try not counted, and is tried again as its controller hears of
+//!   room. One that failed on
 //!   something else that may pass, such as a refused store write, is a counted try, made again on
 //!   the kind's backoff.
 //! - **Usable** only while its environment is realised and, for an agent whose brief is an
@@ -74,7 +74,6 @@ use crate::stored::{
     environment::EnvironmentKind,
     terminal_facts::TerminalLaunchFacts,
     terminal_session::{Launch, TerminalSessionKind, TerminalSessionRequest},
-    SECOND,
 };
 
 /// Whether a launch's pool session runs, as its pool reports it.
@@ -114,12 +113,9 @@ pub enum AfterFailure {
     /// It waits, its try not counted, on something that may yet arrive on this host and asks for
     /// the next try when it does, such as its environment's adoption or its agent.
     Wait,
-    /// A disk was full: it is tried again, its try not counted, until there is room.
+    /// A disk was full: it waits, its try not counted, until its controller hears of room.
     NoRoom,
 }
-
-/// How long after a launch met a full disk it is tried again.
-const ROOM_RETRY: i64 = 30 * SECOND;
 
 impl LaunchFailure {
     /// A launch refused for good, unless `message` says a disk was full.
@@ -174,12 +170,6 @@ pub enum TerminalSight {
 pub(super) fn tried_again(message: String) -> ProviderFailure {
     let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
     ProviderFailure { retry_at: Some(now), ..ProviderFailure::new(transient(message), true) }
-}
-
-/// A launch that met a full disk, as `message` says.
-pub(super) fn no_room(message: String) -> ProviderFailure {
-    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
-    ProviderFailure { retry_at: Some(now.saturating_add(ROOM_RETRY)), ..ProviderFailure::no_room(transient(message)) }
 }
 
 /// This host's terminal pools and agent harnesses, as the TerminalSession controller uses them.
@@ -374,7 +364,7 @@ where
             }
             Err(LaunchFailure { message, next: AfterFailure::Wait }) => Err(waits(message)),
             Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
-            Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(no_room(message)),
+            Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(ProviderFailure::no_room(transient(message))),
             // The launch gives up: its holder renews it once what failed is fixed.
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 self.briefs.arrived(name);

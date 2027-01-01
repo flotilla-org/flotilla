@@ -52,7 +52,7 @@ use super::{
     environment_actuator::{environment_realised, has_ended},
     launch_log::StagedFacts,
     reads::{ReadError, Reading, StoreReads},
-    terminal_actuator::{environment_teardown, no_room, tried_again, AfterFailure, LaunchFailure},
+    terminal_actuator::{environment_teardown, tried_again, AfterFailure, LaunchFailure},
     terminals::{holder_vessel, stored_agent},
 };
 use crate::stored::{
@@ -163,7 +163,7 @@ where
                 Err(ProviderFailure::awaiting(transient(message), request.environment.identity()))
             }
             Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
-            Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(no_room(message)),
+            Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(ProviderFailure::no_room(transient(message))),
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }

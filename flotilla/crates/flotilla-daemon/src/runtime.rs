@@ -1055,8 +1055,8 @@ fn spawn_controller_loops(
     state.daemon.install_memory_table(Arc::clone(&state.unadopted) as Arc<dyn flotilla_core::in_process::memory_tables::MemoryTable>);
     // Before the controllers that launch crews, which rebuild their homes from its stores.
     controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), session_log_stores));
-    let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
-    let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
+    let terminal = spawn_terminal_controller(&state, provisioning, &runtime_health, &mut controllers);
+    let feeders = spawn_feeder_controller(&state, provisioning, &runtime_health, &mut controllers);
     controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state)));
     controllers.extend(terminal);
     controllers.extend(feeders);
@@ -1304,6 +1304,21 @@ fn hear_room(state: &Arc<ControllerRuntimeState>) -> tokio::sync::mpsc::Receiver
     room
 }
 
+/// One message for each of this host's heartbeats, which read its free disk again: a launch that met a
+/// full disk is tried again then (#6153). Heartbeats still unread are one.
+fn hear_disk_room(health: &RuntimeHealth) -> tokio::sync::mpsc::Receiver<()> {
+    let (heard, room) = tokio::sync::mpsc::channel(1);
+    let mut heartbeats = health.heartbeats.subscribe();
+    tokio::spawn(async move {
+        while heartbeats.changed().await.is_ok() {
+            if let Err(tokio::sync::mpsc::error::TrySendError::Closed(())) = heard.try_send(()) {
+                break;
+            }
+        }
+    });
+    room
+}
+
 /// The Clone controller (#3108): the single writer of this home's clone launches, cloning each
 /// repository once into its environment. A clone that cannot reach its remote waits for this
 /// host's probe (`remotes`) to reach it again.
@@ -1452,6 +1467,7 @@ async fn run_image_builds(
 fn spawn_terminal_controller(
     state: &Arc<ControllerRuntimeState>,
     engine: &ProvisioningLifecycles,
+    health: &RuntimeHealth,
     tasks: &mut Vec<JoinHandle<()>>,
 ) -> Option<JoinHandle<()>> {
     use flotilla_provisioning::engine::{
@@ -1480,7 +1496,7 @@ fn spawn_terminal_controller(
         service,
         &state.door_changes,
     )
-    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()).hearing_room(hear_disk_room(health)))
     {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
@@ -1528,6 +1544,7 @@ fn spawn_terminal_controller(
 fn spawn_feeder_controller(
     state: &Arc<ControllerRuntimeState>,
     engine: &ProvisioningLifecycles,
+    health: &RuntimeHealth,
     tasks: &mut Vec<JoinHandle<()>>,
 ) -> Option<JoinHandle<()>> {
     use flotilla_provisioning::engine::{
@@ -1548,7 +1565,7 @@ fn spawn_feeder_controller(
         service,
         &state.door_changes,
     )
-    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()).hearing_room(hear_disk_room(health)))
     {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
