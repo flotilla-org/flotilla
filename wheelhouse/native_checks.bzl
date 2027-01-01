@@ -170,6 +170,13 @@ def native_checks(build):
         },
     )
     _run(
+        "backgrounds",
+        _on_display(["{python}", "tools/test-backgrounds.py"]),
+        LINUX,
+        srcs = ["tools/test-backgrounds.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
+        env = app_env,
+    )
+    _run(
         "tool-strip",
         _on_display(["{python}", "tools/test-tool-strip.py"]),
         LINUX,

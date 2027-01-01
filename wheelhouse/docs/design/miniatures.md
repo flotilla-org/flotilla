@@ -1,6 +1,6 @@
 # Small pictures for Welcome
 
-On macOS open Settings and search for **Welcome Background**.
+Open Settings and search for **Welcome Background**.
 Enter `garden`, `eddy`, `spool`, `vesper` or `copper`. Use `still:eddy`
 (or another name with the same prefix) to freeze it. The default `off`
 and unknown names leave Welcome and empty panels plain. The same choice
@@ -12,7 +12,8 @@ overrides take priority until exit. Only the launcher can attach an
 [external source](ambient.md). Saving its endpoint as a preference has
 no effect. The built-ins need no Prism build or separate publisher.
 
-Run `python3 -B wheelhouse/tools/ambient-miniatures.py target/check --verify`
+`buck2 test //wheelhouse:backgrounds` checks on Linux that each draws on both
+sides of a theme, moves, and holds still when asked to. On a Mac, run `python3 -B wheelhouse/tools/ambient-miniatures.py target/check --verify`
 from the repo root with a release build, FFmpeg and Reduce Motion off.
 Choose a fresh output directory. The check opens disposable windows with
 dark and light themes and compares live and still captures. Add

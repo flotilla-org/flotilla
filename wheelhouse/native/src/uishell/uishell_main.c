@@ -113,6 +113,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_text_field.c"
 #include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
+#include "uishell/uishell_background.c"
 #include "uishell/uishell_ambient.c"
 #include "shell/shell_inc.c"
 #include "uishell/uishell_capture.c"
@@ -296,9 +297,9 @@ uishell_turn(UIShell_Turn *turn, WM_EventList *events)
       uishell_overview_benchmark_end();
     }
     uishell_jackstay_tick(0,rd_state->quit);
-    B32 ambient_pending = uishell_ambient_end(turn->first_frame, rd_state->quit);
+    B32 background_pending = uishell_background_end(turn->first_frame, rd_state->quit);
     turn->begun = 0;
-    B32 done = rd_state->quit && !ambient_pending && !uishell_jackstay_pending();
+    B32 done = rd_state->quit && !background_pending && !uishell_jackstay_pending();
     wait = (WM_Wait){done ? WM_WaitKind_Stop : WM_WaitKind_Now};
   }
   uishell_turn_running = 0;
@@ -372,7 +373,7 @@ uishell_automation_enabled(void)
 internal void
 entry_point(CmdLine *cmd_line)
 {
-  if(!uishell_prepare_terminal_environment()) { abort_self(1); }
+  if(!uishell_prepare_terminal_environment() || !uishell_background_capture()) { abort_self(1); }
   // Headless diagnostics read panels' focus before rd_init.
   rd_panel_presentation_hook = rd_panel_presentation;
 #if defined(WHEELHOUSE_JACKSTAY)

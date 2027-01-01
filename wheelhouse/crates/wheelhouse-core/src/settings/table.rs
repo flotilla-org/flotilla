@@ -62,7 +62,7 @@ Scope { name: "user", inherits: None, settings: &[
     amount("inactive_panel_dim", 0.3, 0.0, 0.8).on(Window, "Panels").label("Fade other panels").about("How far those without the keyboard fade toward their background."),
     text("panel_actions", Some("auto")).on(Window, "Panels").label("Panel menu").about("When the ⋯ at the end of a panel's tabs shows.")
         .choices(&[("auto", "In use or pointed at"), ("always", "Always")]),
-    text("welcome_background", Some("off")).on(Window, "Panels").label("Welcome background").about("Behind Welcome and empty panels, on a Mac.")
+    text("welcome_background", Some("off")).on(Window, "Panels").label("Welcome background").about("Behind Welcome and empty panels.")
         .choices(&[("off", "Off"), ("garden", "Garden"), ("still:garden", "Garden, still"), ("eddy", "Eddy"), ("still:eddy", "Eddy, still"), ("spool", "Spool"), ("still:spool", "Spool, still"),
                    ("vesper", "Vesper"), ("still:vesper", "Vesper, still"), ("copper", "Copper"), ("still:copper", "Copper, still")]),
 
