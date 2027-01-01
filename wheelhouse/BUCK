@@ -3797,6 +3797,7 @@ rust_test(
         "//jackstay:jackstay",
         "//porthole:porthole-protocol",
         "//rigging:rigging-alloc",
+        "//rigging:rigging-question",
         "//rigging:rigging-text",
         "//rigging:rigging-text-field",
         "//rigging:tender-types",
