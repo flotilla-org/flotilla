@@ -50,6 +50,7 @@ mod needs_a_person;
 mod operator_commands;
 mod outside_sessions;
 mod overlay_replication;
+mod own_runs;
 mod owner_routing;
 mod person_push;
 mod project_cli;
