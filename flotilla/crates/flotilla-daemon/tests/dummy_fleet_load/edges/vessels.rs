@@ -35,6 +35,7 @@ use flotilla_resources::{
     environment_records::LaunchFacts, EnvironmentProviderDescriptor, EnvironmentSpec, HostDirectEnvironmentSpec, PinUnpack,
 };
 use futures::StreamExt;
+use rigging_pinned_file::PinnedFile;
 use tokio::io::AsyncWriteExt;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -89,7 +90,7 @@ impl Vessels {
         let directory = outside::vessels(&self.directory).join(self.made.fetch_add(1, Ordering::Relaxed).to_string());
         std::fs::create_dir_all(outside::projects(&directory)).expect("the vessel's directory");
         let agent = self.edges.vessels.then(|| {
-            let (socket, executable) = (directory.join("agent.sock"), outside::agent(&self.directory));
+            let (socket, executable) = (directory.join("agent.sock"), PinnedFile::new(outside::agent(&self.directory)));
             let link = flotilla_drydock::agent::link();
             let connector = UnixAgentConnector::new(link, socket, executable, linux_amd64(), Duration::from_secs(30));
             Arc::new(AgentRunner::new(Arc::new(connector), directory.join("host")))

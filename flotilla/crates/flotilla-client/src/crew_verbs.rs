@@ -447,26 +447,15 @@ pub async fn post_as<S: AsyncRead + AsyncWrite + Unpin>(
     claims: &BTreeMap<String, String>,
     session: Option<&SessionCall>,
 ) -> Result<Invoked, String> {
-    asked(stream, verb, invocation, claims, session).await.map_err(|failed| match failed {
-        Failed::Unanswered(why) => unanswered(verb, &invocation.invocation, &why),
-        failed => failed.into(),
-    })
-}
-
-/// [`post_as`], whose failure says whether the daemon answered.
-pub async fn asked<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
-    verb: &str,
-    invocation: &Invocation,
-    claims: &BTreeMap<String, String>,
-    session: Option<&SessionCall>,
-) -> Result<Invoked, Failed> {
     let body = serde_json::to_vec(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
     let call = Call { method: "POST", path: &format!("/verbs/{verb}"), body, claims, session };
-    let answer = exchange(stream, call, verb).await?;
+    let answer = exchange(stream, call, verb).await.map_err(|failed| match failed {
+        Failed::Unanswered(why) => unanswered(verb, &invocation.invocation, &why),
+        failed => failed.into(),
+    })?;
     let mut answer = serde_json::from_slice(&answer).map_err(|error| format!("{verb} answer: {error}"))?;
     untag_integers(&mut answer);
-    Ok(serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))?)
+    serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
 }
 
 /// Reads back the integers the daemon's JSON writes as `{"u64": "…"}` or `{"i64": "…"}`, those
@@ -496,13 +485,12 @@ pub async fn open_session<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     open: &SessionOpen,
     claims: &BTreeMap<String, String>,
-) -> Result<(SessionOpened, S), Failed> {
+) -> Result<(SessionOpened, S), String> {
     const WHAT: &str = "the session";
     let body = serde_json::to_vec(open).map_err(|error| format!("{WHAT}: {error}"))?;
     let request = Call { method: "POST", path: SESSION_STREAM_PATH, body, claims, session: None }.bytes()?;
-    let broken = |error: std::io::Error| Failed::Unanswered(format!("{WHAT}: {error}"));
-    stream.write_all(&request).await.map_err(broken)?;
-    stream.flush().await.map_err(broken)?;
+    stream.write_all(&request).await.map_err(|error| format!("{WHAT}: {error}"))?;
+    stream.flush().await.map_err(|error| format!("{WHAT}: {error}"))?;
     let mut response = Vec::new();
     loop {
         // Its answer is one line, its body otherwise endless; a refusal's body ends instead.
@@ -514,11 +502,9 @@ pub async fn open_session<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
         }
-        if stream.read_buf(&mut response).await.map_err(broken)? == 0 {
-            if http_response(&response).is_some() {
-                accepted(&response, WHAT)?;
-            }
-            return Err(Failed::Unanswered(format!("{WHAT}: the daemon closed its stream unanswered")));
+        if stream.read_buf(&mut response).await.map_err(|error| format!("{WHAT}: {error}"))? == 0 {
+            accepted(&response, WHAT)?;
+            return Err(format!("{WHAT}: the daemon closed its stream unanswered"));
         }
     }
 }
@@ -574,28 +560,17 @@ impl Call<'_> {
 
 /// Why a call has no answer to read.
 #[derive(Debug)]
-pub enum Failed {
-    /// It was not sent whole: the daemon did nothing.
-    Unsent(String),
-    /// The daemon answered with this status and did nothing.
-    Refused { status: u16, message: String },
+enum Failed {
+    /// It was not sent whole, or was refused: the daemon did nothing.
+    NotDone(String),
     /// It was sent, and its answer did not come: the daemon may have done what it asked.
     Unanswered(String),
-    /// What was to be sent, or what was answered, does not read.
-    Unreadable(String),
-}
-
-impl From<String> for Failed {
-    fn from(reason: String) -> Self {
-        Self::Unreadable(reason)
-    }
 }
 
 impl From<Failed> for String {
     fn from(failed: Failed) -> Self {
         match failed {
-            Failed::Unsent(reason) | Failed::Unanswered(reason) | Failed::Unreadable(reason) => reason,
-            Failed::Refused { message, .. } => message,
+            Failed::NotDone(reason) | Failed::Unanswered(reason) => reason,
         }
     }
 }
@@ -603,8 +578,8 @@ impl From<Failed> for String {
 /// Sends `call` over `stream` and reads its answer's body. A refusal is an error naming `what` was
 /// asked for, its status and the daemon's message.
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, call: Call<'_>, what: &str) -> Result<Vec<u8>, Failed> {
-    let request = call.bytes()?;
-    stream.write_all(&request).await.map_err(|error| Failed::Unsent(format!("{what}: {error}")))?;
+    let request = call.bytes().map_err(Failed::NotDone)?;
+    stream.write_all(&request).await.map_err(|error| Failed::NotDone(format!("{what}: {error}")))?;
     let mut response = Vec::new();
     let read = async {
         stream.flush().await?;
@@ -614,11 +589,11 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, call: Call<'
     if http_response(&response).is_none() {
         return Err(Failed::Unanswered("the daemon closed the connection".into()));
     }
-    accepted(&response, what)
+    accepted(&response, what).map_err(Failed::NotDone)
 }
 
 /// The body of a whole response, or, refused, an error naming `what`.
-fn accepted(response: &[u8], what: &str) -> Result<Vec<u8>, Failed> {
+fn accepted(response: &[u8], what: &str) -> Result<Vec<u8>, String> {
     let (status, body) = http_response(response).ok_or_else(|| format!("{what}: the daemon's answer is not HTTP"))?;
     if !(200..300).contains(&status) {
         // The router's refusal is `{code, message}`; its code says what kind, as `unauthorized`.
@@ -628,7 +603,7 @@ fn accepted(response: &[u8], what: &str) -> Result<Vec<u8>, Failed> {
             .as_ref()
             .and_then(|body| body["message"].as_str().map(str::to_owned))
             .unwrap_or_else(|| String::from_utf8_lossy(&body).trim().to_owned());
-        return Err(Failed::Refused { status, message: format!("daemon refused {what} ({status}{code}): {message}") });
+        return Err(format!("daemon refused {what} ({status}{code}): {message}"));
     }
     Ok(body)
 }

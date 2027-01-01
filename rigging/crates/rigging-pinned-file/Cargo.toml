@@ -1,0 +1,23 @@
+[package]
+name = "rigging-pinned-file"
+version = "0.1.0"
+publish = false
+description = "A large file sent in small pieces, each checked to be what it was when the file was first read"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+bytes = {workspace = true}
+futures-core = {workspace = true}
+sha2 = {workspace = true}
+tokio = {workspace = true, features = ["rt", "sync"]}
+
+[dev-dependencies]
+futures = {workspace = true}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["macros", "rt-multi-thread"]}
+
+[lints.clippy]
+absolute_paths = "warn"

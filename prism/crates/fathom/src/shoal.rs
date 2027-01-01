@@ -202,21 +202,21 @@ impl Shoal {
             .iter()
             .enumerate()
             .map(|(i, body)| {
-                blank.extend([body.indices.len() as u32, 0, 0, 0, 0]);
+                blank.extend([body.geometry.indices.len() as u32, 0, 0, 0, 0]);
                 Level {
                     vertices: gpu::filled(
                         d,
                         "Fish",
                         BufferUsages::VERTEX,
-                        bytemuck::cast_slice(&body.vertices),
+                        bytemuck::cast_slice(&body.geometry.vertices),
                     ),
                     indices: gpu::filled(
                         d,
                         "Fish",
                         BufferUsages::INDEX,
-                        bytemuck::cast_slice(&body.indices),
+                        bytemuck::cast_slice(&body.geometry.indices),
                     ),
-                    count: body.indices.len() as u32,
+                    count: body.geometry.indices.len() as u32,
                     group: batch([(i as u32 * count) as f32, 1., 1., 0.]),
                 }
             })

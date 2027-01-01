@@ -206,7 +206,7 @@ async fn local_ways_to_reach_a_destination_work() {
         let stream = daemon.relay("local", &vessel.id).await.map_err(|e| std::io::Error::other(e.to_string()))?;
         Ok(Box::new(stream) as _)
     };
-    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build, Duration::from_secs(10)).await.unwrap();
+    let client = drydock_agent::Client::connect_current(open, &Platform::current(), &build[..], Duration::from_secs(10)).await.unwrap();
     let guest = ThroughAgent(client);
     let environment = daemon.inspect("local", &vessel.id).await.unwrap();
     let directory = dir.path().join("vessels").join(&vessel.id);

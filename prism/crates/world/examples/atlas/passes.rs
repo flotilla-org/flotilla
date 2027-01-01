@@ -41,14 +41,17 @@ fn dry_view_cost() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut city = City::new();
     city.select(0);
-    city.mesh.vertices.push(city.mesh.vertices[0]);
+    city.mesh
+        .geometry
+        .vertices
+        .push(city.mesh.geometry.vertices[0]);
     let mut samples = [vec![], vec![]];
     let mut reference = vec![];
     for n in 0..156 {
         let frame = n * 11 % 288;
         let camera = city.update(frame, &mut std::io::sink())?;
         for i in [n % 2, 1 - n % 2] {
-            city.mesh.vertices.last_mut().unwrap().position[3] = i as f32;
+            city.mesh.geometry.vertices.last_mut().unwrap().position[3] = i as f32;
             let renderer = &mut renderers[i];
             let start = Instant::now();
             let mut e = device.create_command_encoder(&Default::default());
@@ -58,7 +61,7 @@ fn dry_view_cost() -> Result<(), Box<dyn std::error::Error>> {
                 assert!(renderer.refresh_vertices(
                     &queue,
                     city.first_dynamic,
-                    &city.mesh.vertices[city.first_dynamic..]
+                    &city.mesh.geometry.vertices[city.first_dynamic..]
                 ));
             }
             assert!(renderer.redraw(

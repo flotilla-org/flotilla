@@ -301,9 +301,9 @@ fn repeated_coupes_keep_independent_drives_and_contact_history() {
         assert!(together.output.race().is_none());
         assert_eq!(together.output.contacts.len(), 16);
         if hidden {
-            assert!(together.output.mesh.vertices.is_empty());
+            assert!(together.output.mesh.geometry.vertices.is_empty());
             assert!(together.output.mesh.rigid.is_empty());
-            assert!(together.output.mesh.indices.is_empty());
+            assert!(together.output.mesh.geometry.indices.is_empty());
         }
         let mut gaps = [0.; 2];
         for (side, (id, value)) in [(a, lead), (b, -lead)].into_iter().enumerate() {

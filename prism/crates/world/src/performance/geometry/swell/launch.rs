@@ -4,8 +4,14 @@ use std::sync::LazyLock;
 
 static FLEET: LazyLock<[Mesh; 2]> = LazyLock::new(|| {
     let mut hulls = [build(AMBER, false), build(PINK, true)];
-    transfer::apply(&mut hulls[0], include_bytes!("../transfer/launch-0.light"));
-    transfer::apply(&mut hulls[1], include_bytes!("../transfer/launch-1.light"));
+    transfer::apply(
+        &mut hulls[0].geometry,
+        include_bytes!("../transfer/launch-0.light"),
+    );
+    transfer::apply(
+        &mut hulls[1].geometry,
+        include_bytes!("../transfer/launch-1.light"),
+    );
     // The baked hull stays independent of its replaceable instrument kit and crew.
     for (hull, accent) in hulls.iter_mut().zip([AMBER, PINK]) {
         fittings::install(hull);
@@ -187,12 +193,15 @@ fn build(color: Vec3, twin: bool) -> Mesh {
                 (4..=6, 5 | 10) => PORCELAIN,
                 _ => GLASS,
             };
-            let start = m.mesh.indices.len();
+            let start = m.mesh.geometry.indices.len();
             m.skin(4, 4, finish, |u, t| {
                 shell((j as f32 + u) / 16., (i as f32 + t) / 13.)
             });
             if finish.shading == Shading::Glass {
-                m.mesh.glazing.extend(m.mesh.indices.drain(start..));
+                m.mesh
+                    .geometry
+                    .glazing
+                    .extend(m.mesh.geometry.indices.drain(start..));
             }
         }
     }
@@ -576,6 +585,6 @@ fn helm(m: &mut Model, paint: Finish, strip: Finish) {
 #[ignore = "offline light transport bake"]
 fn bake_transport_launches() {
     for (i, color) in [AMBER, PINK].into_iter().enumerate() {
-        transfer::check(&format!("launch-{i}"), &build(color, i == 1), 0.35);
+        transfer::check(&format!("launch-{i}"), &build(color, i == 1).geometry, 0.35);
     }
 }

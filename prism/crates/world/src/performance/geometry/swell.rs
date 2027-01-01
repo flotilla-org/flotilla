@@ -200,7 +200,7 @@ impl BoatDrive {
     pub fn fleet(self, pool: &Pool, mesh: &mut Mesh) -> [crate::VehiclePose; 2] {
         let poses = [0, 1].map(|side| pose(pool, self, side));
         let axis = (poses[1].0 - poses[0].0).with_y(0.);
-        mesh.sky = crate::Sky::Sea;
+        mesh.environment.sky = crate::Sky::Sea;
         let mut pair = crate::FacingPair::default();
         pair.rigid[0] = mesh.rigid.len();
         pair.lateral = axis.normalize().extend(-1.).to_array();

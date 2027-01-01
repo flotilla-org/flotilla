@@ -2,11 +2,12 @@
 
 use std::{sync::Arc, time::Duration};
 
+use flotilla_resources::LOCAL_RETRY_BACKOFF;
 use flotilla_tracing::SdkTracerProvider;
 use flotilla_tracing::TracerProvider as _;
 use tracing_subscriber::layer::SubscriberExt;
 
-use crate::runtime::tasks::{pass_on_followed, spawn_periodic_task, PeriodicTaskStart};
+use crate::runtime::tasks::{pass_on_changes, pass_on_followed, spawn_periodic_task, PeriodicTaskStart};
 
 // Behaviour: a WARN a periodic pass emits is written to the JSON log with the trace and span ids
 // of the pass's own span, named after its task.
@@ -78,5 +79,27 @@ async fn a_followed_source_is_read_at_its_changes_and_afresh_when_followed_anew(
     sources.send(Ok(second)).expect("followed");
     let anew = passes.recv().await.expect("read as it is followed anew");
     assert!(hour < refused && refused < anew && anew < hour + Duration::from_secs(60), "{refused:?} {anew:?}");
+    task.abort();
+}
+
+// Behaviour (#6191): a pass that fails for as long as a full disk may last, whose change is told once,
+// is made again until it succeeds, and then no more until the next change.
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_keeps_failing_is_made_again_until_it_succeeds() {
+    let begun = tokio::time::Instant::now();
+    let full_for = Duration::from_secs(6 * 3600);
+    let (passed, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        let pass = || async {
+            if begun.elapsed() < full_for {
+                return Err("database or disk is full".to_owned());
+            }
+            passed.send(begun.elapsed()).map_err(|error| error.to_string())
+        };
+        pass_on_changes("test", futures::stream::pending::<()>(), pass).await;
+    });
+    let taken = passes.recv().await.expect("a pass once it can succeed");
+    assert!(taken < full_for + LOCAL_RETRY_BACKOFF.maximum, "{taken:?}");
+    assert!(tokio::time::timeout(Duration::from_secs(24 * 3600), passes.recv()).await.is_err(), "nothing changed since");
     task.abort();
 }

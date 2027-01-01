@@ -26,6 +26,7 @@ use flotilla_terminal::{
     cleat::turnover::CleatGenerationTurnover,
     generation::{GenerationTurnover, IncomingBuild, TurnoverEnvironment},
 };
+use rigging_pinned_file::PinnedFile;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -107,7 +108,13 @@ async fn vessel(directory: &Path) -> (Arc<dyn CommandRunner>, Child) {
         .expect("agent process");
     let mut said = BufReader::new(agent.stdout.take().expect("piped stdout")).lines();
     while !said.next_line().await.expect("agent output").expect("the agent serves").contains("listening") {}
-    let connector = UnixAgentConnector::new(link(), directory.join("agent.sock"), executable, Platform::current(), Duration::from_secs(10));
+    let connector = UnixAgentConnector::new(
+        link(),
+        directory.join("agent.sock"),
+        PinnedFile::new(executable),
+        Platform::current(),
+        Duration::from_secs(10),
+    );
     (Arc::new(AgentRunner::new(Arc::new(connector), directory.to_owned())), agent)
 }
 

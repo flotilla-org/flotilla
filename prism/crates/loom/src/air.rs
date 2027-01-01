@@ -3,7 +3,7 @@
 use crate::works::Works;
 use prism_world::{
     gpu::{self, Slot, Stage},
-    Layer, LayerEncoder, LayerLayouts, Lens, SampleInputs,
+    Layer, LayerEncoder, LayerLayouts, Lens, Resolve, SampleInputs,
 };
 use wgpu::*;
 
@@ -48,10 +48,12 @@ impl Air {
 }
 
 impl Layer for Air {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
 
+impl Resolve for Air {
     fn sample_inputs(&self) -> SampleInputs {
         SampleInputs {
             color: false,

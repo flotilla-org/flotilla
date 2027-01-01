@@ -46,12 +46,15 @@ impl Panel<'_> {
     }
 
     fn face(&mut self, points: &[Vec3], n: Vec3, finish: Finish) {
-        let start = self.mesh.vertices.len() as u32;
+        let start = self.mesh.geometry.vertices.len() as u32;
         for &p in points {
             self.point(p, n, finish);
         }
         for i in 2..points.len() as u32 {
-            self.mesh.indices.extend([start, start + i - 1, start + i]);
+            self.mesh
+                .geometry
+                .indices
+                .extend([start, start + i - 1, start + i]);
         }
     }
 
@@ -91,7 +94,7 @@ impl Panel<'_> {
         parts.joint_count += 1;
         let base = parts.vertices.len() as u32;
         let floor = self.center.y + 0.3 * self.scale;
-        for v in self.mesh.vertices.drain(start.0..) {
+        for v in self.mesh.geometry.vertices.drain(start.0..) {
             parts.joints.push(if key && v.position[1] == floor {
                 0
             } else {
@@ -101,6 +104,7 @@ impl Panel<'_> {
         }
         parts.indices.extend(
             self.mesh
+                .geometry
                 .indices
                 .drain(start.1..)
                 .map(|i| base + (i - start.0 as u32)),
@@ -132,7 +136,10 @@ impl Panel<'_> {
         }
         self.mark(x, 91., 0.2, 20., 2., colors[16]);
         self.mark(x, -91., 0.2, 11., 1.5, INK);
-        let start = (self.mesh.vertices.len(), self.mesh.indices.len());
+        let start = (
+            self.mesh.geometry.vertices.len(),
+            self.mesh.geometry.indices.len(),
+        );
         let at = [x, z];
         let size = super::Part::Strip.footprint_mm();
         self.band(
@@ -168,7 +175,10 @@ impl Panel<'_> {
         let at = [x, z];
         let size = super::Part::Key.footprint_mm();
         self.face(&outline(at, [37., 33.], 0.25, 4.), Vec3::Y, BLACK);
-        let start = (self.mesh.vertices.len(), self.mesh.indices.len());
+        let start = (
+            self.mesh.geometry.vertices.len(),
+            self.mesh.geometry.indices.len(),
+        );
         self.key(at, size, 0.3, top, colors[0], colors[1]);
         let glass = colors[2];
         self.face(&outline(at, [27., 23.], top + 0.1, 1.6), Vec3::Y, glass);

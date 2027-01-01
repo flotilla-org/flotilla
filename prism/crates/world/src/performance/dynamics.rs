@@ -267,8 +267,8 @@ pub(super) fn draw(input: &Input, source: &crate::Publications, mesh: &mut crate
         spin: car.spin,
         soles: car.tyres.map(|t| t.sole),
     });
-    if mesh.sky == crate::Sky::Clear {
-        mesh.sky = crate::Sky::Canyon;
+    if mesh.environment.sky == crate::Sky::Clear {
+        mesh.environment.sky = crate::Sky::Canyon;
     }
     use crate::geometry::coupe::Space;
     // Sampled circuits already resolved the vehicle poses along the route.

@@ -57,7 +57,7 @@ fn elbow(mesh: &mut Mesh, side: f32, z: f32, alloy: Vec3) {
             i if i == STEPS + 2 => vec3(0.26 * side, -0.055, z),
             _ => vec3(0.341 * side, -0.11, z) + out * 0.055,
         };
-        let start = mesh.vertices.len() as u32;
+        let start = mesh.geometry.vertices.len() as u32;
         for j in 0..N {
             let (a, b) = (std::f32::consts::TAU * j as f32 / N as f32).sin_cos();
             let n = b * out + Vec3::Z * (a * side);
@@ -65,7 +65,7 @@ fn elbow(mesh: &mut Mesh, side: f32, z: f32, alloy: Vec3) {
             if i > 0 {
                 let p = start + j;
                 let q = start + (j + 1) % N;
-                mesh.indices.extend([p - N, p, q, q, q - N, p - N]);
+                mesh.geometry.indices.extend([p - N, p, q, q, q - N, p - N]);
             }
         }
     }
@@ -78,13 +78,13 @@ mod tests {
     fn mirrored_tubes_face_out_and_saddles_stop_at_plate() {
         let mut mesh = Mesh::default();
         build(&mut mesh);
-        for vertex in &mesh.vertices {
+        for vertex in &mesh.geometry.vertices {
             assert!(vertex.position[1] <= -17. * MM + 1e-6);
         }
-        for face in mesh.indices.chunks_exact(3) {
+        for face in mesh.geometry.indices.chunks_exact(3) {
             let [a, b, c] = [face[0], face[1], face[2]]
-                .map(|i| Vec3::from_slice(&mesh.vertices[i as usize].position));
-            let normal = Vec3::from_slice(&mesh.vertices[face[0] as usize].normal);
+                .map(|i| Vec3::from_slice(&mesh.geometry.vertices[i as usize].position));
+            let normal = Vec3::from_slice(&mesh.geometry.vertices[face[0] as usize].normal);
             assert!((b - a).cross(c - a).dot(normal) > 0.);
         }
     }

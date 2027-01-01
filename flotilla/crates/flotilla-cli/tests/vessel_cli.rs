@@ -15,15 +15,6 @@ fn help_hooks_and_host_surface_refusal_are_standalone() {
     assert!(!result.status.success(), "drydock owns the sole agent");
 }
 
-// Behaviour (#6198): a crew's messages are typed to it, so the vessel CLI refuses to wait for them and
-// says so.
-#[test]
-fn a_crew_does_not_wait_for_its_messages() {
-    let result = Command::new(env!("CARGO_BIN_EXE_flotilla-vessel")).args(["wait", "--timeout", "0"]).output().unwrap();
-    assert_eq!(result.status.code(), Some(1), "{result:?}");
-    assert!(String::from_utf8_lossy(&result.stderr).contains("a crew's messages are typed to it"), "{result:?}");
-}
-
 // Behaviour (#5116): `flotilla table` in a vessel hands its sibling the vessel CLI's build id,
 // the one `flotilla` and its siblings are built with, so the sibling's check that it is its
 // parent's build passes. A stand-in sibling beside a copy of the binary reports what it was given.

@@ -41,10 +41,8 @@ async fn run() -> Result<()> {
         }
         Some(SubCommand::Status) => frontend::logs::run_status(&cli, format).await,
         Some(SubCommand::Watch) => frontend::logs::run_watch(&cli, format).await,
-        Some(SubCommand::Wait(args)) if args.leaves.is_empty() => Err(eyre!(frontend::wait::TYPED_TO_A_CREW)),
         Some(SubCommand::Wait(args)) => {
-            let namespace = args.namespace.unwrap_or_else(|| "flotilla".into());
-            frontend::logs::run_wait(&cli, args.leaves, namespace, args.fresher_than, args.timeout, format).await
+            frontend::logs::run_wait(&cli, args.leaves, args.namespace, args.fresher_than, args.timeout, format).await
         }
         Some(SubCommand::Logs(args)) => frontend::logs::run_logs(&cli, args.host.as_deref(), args.since, args.level, args.target).await,
         Some(SubCommand::Hook(args)) => frontend::hooks::run_hook(&cli, &args.harness, &args.event_type).await,

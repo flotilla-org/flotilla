@@ -1,5 +1,5 @@
 //! Seven-level bloom, exposure, edge smoothing and vignette before develop.
-use crate::{Layer, LayerEncoder, LayerLayouts, Lens, LAYER_FORMATS};
+use crate::{Layer, LayerEncoder, LayerLayouts, Lens, Resolve, LAYER_FORMATS};
 use wgpu::{util::DeviceExt, *};
 
 /// Lens settings shared by any passes reading the same exposure.
@@ -163,10 +163,12 @@ impl HdrOptics {
 }
 
 impl Layer for HdrOptics {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
 
+impl Resolve for HdrOptics {
     fn resolve(
         &mut self,
         lens: &Lens<'_>,

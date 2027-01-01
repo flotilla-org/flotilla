@@ -13,6 +13,8 @@ drydock-protocol.workspace = true
 drydock-agent.workspace = true
 drydock-transport.workspace = true
 async-trait.workspace = true
+rigging-alloc = {workspace = true}
+rigging-pinned-file = {workspace = true}
 futures.workspace = true
 serde.workspace = true
 serde.features = ["derive", "rc"]
@@ -37,7 +39,7 @@ libc.features = ["extra_traits"]
 flotilla-discovery-api = {workspace = true}
 flotilla-log-testkit = {workspace = true}
 flotilla-terminal = {workspace = true}
-rigging-alloc = {workspace = true}
+flotilla-tracing = {workspace = true}
 tempfile.workspace = true
 tokio = {workspace = true, features = ["full", "test-util"]}
 

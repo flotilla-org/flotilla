@@ -16,5 +16,4 @@ pub mod session_log;
 pub mod table;
 pub mod targets;
 pub mod verbs;
-pub mod wait;
 pub use resource::dispatch;

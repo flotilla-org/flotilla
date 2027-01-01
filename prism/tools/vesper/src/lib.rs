@@ -5,7 +5,7 @@ use glam::vec3;
 use prism_world::{
     gpu::{self, Slot, Stage},
     Camera, ClipRange, Composition, HdrOptics, HdrSettings, Layer, LayerEncoder, LayerLayouts,
-    Lens, Mesh, RendererOptions, ShadowVolume, Sun, ViewRole,
+    Lens, Mesh, RendererOptions, Resolve, ShadowVolume, Sun, ViewRole,
 };
 use wgpu::*;
 pub const SECONDS: f32 = 24.;
@@ -189,11 +189,14 @@ impl Layer for Flower {
     fn fills_sky(&self) -> bool {
         self.depth != FocusDepth::MaterialAlpha
     }
-    fn resolves(&self) -> bool {
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
         // Keep particle coverage stable through the focus pull. The opaque
         // kernel becomes a single load after the moth takes flight.
-        self.focused.is_some() || self.seconds < 17.
+        (self.focused.is_some() || self.seconds < 17.).then_some(self)
     }
+}
+
+impl Resolve for Flower {
     fn axial_depth(&self) -> bool {
         self.depth != FocusDepth::MaterialAlpha
     }

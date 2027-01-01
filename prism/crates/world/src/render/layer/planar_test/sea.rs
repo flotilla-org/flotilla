@@ -56,7 +56,10 @@ fn moving_flock_in_open_sea() {
     assert_eq!(adapter.get_info().backend, Backend::Vulkan);
     let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
     let mut mesh = Mesh {
-        sky: crate::Sky::Sea,
+        environment: crate::Environment {
+            sky: crate::Sky::Sea,
+            ..Default::default()
+        },
         ..Default::default()
     };
     // Fleet with flank blending disabled, so only the wave atlas is populated.
@@ -68,7 +71,7 @@ fn moving_flock_in_open_sea() {
         // Match wet::OPEN_WATER, distinct from a pool (1.0).
         mesh.vertex(Vec3::new(x, 0., z), Vec3::Y, Vec3::ZERO, 0., 0., 0.875);
     }
-    mesh.indices.extend([0, 1, 2, 2, 3, 0]);
+    mesh.geometry.indices.extend([0, 1, 2, 2, 3, 0]);
     mesh.water_indices = 0..6;
     let sun = crate::Sun {
         direction: Vec3::new(-0.5, 0.8, 0.1).normalize(),

@@ -96,15 +96,7 @@ pub enum SubCommand {
     Status,
     /// Stream daemon events to stdout
     Watch,
-    /// Block until this agent session has a message, print it, and exit
-    ///
-    /// For an agent that flotilla did not start, whose harness can run a command in the background:
-    /// it is woken when its crew asks something or ends, or someone writes to it. Prints what the
-    /// `session_wait` tool answers. Name what you have read with `--received`; a message not named
-    /// comes again. Exits 0 with news, 3 with none within `--timeout`, and 1 or 2 when it fails.
-    ///
-    /// With `--for` it waits for a condition instead, and exits 1 at its `--timeout`. That form is
-    /// going; plain `flotilla wait` stays.
+    /// Block until one condition leaf becomes true
     Wait(WaitArgs),
     /// Read structured daemon logs from this host or another
     Logs(LogsArgs),
@@ -222,22 +214,19 @@ pub struct ViewArgs {
 
 #[derive(clap::Args)]
 pub struct WaitArgs {
-    /// Messages you have read, by the `message` addresses an earlier wait printed
-    #[arg(long, value_name = "MESSAGE", num_args = 1.., conflicts_with = "leaves")]
-    pub received: Vec<String>,
-    /// Wait for a condition leaf instead; repeat to wait for any leaf (OR). This form is going
-    #[arg(long = "for")]
+    /// Condition leaf; repeat to wait for any leaf (OR)
+    #[arg(long = "for", required = true)]
     pub leaves: Vec<flotilla_protocol::Leaf>,
-    /// With `--for`: resource namespace [default: flotilla]
-    #[arg(long)]
-    pub namespace: Option<String>,
-    /// With `--for`: require claim evidence observed at or after this RFC3339 instant
+    /// Resource namespace
+    #[arg(long, default_value = "flotilla")]
+    pub namespace: String,
+    /// Require claim evidence observed at or after this RFC3339 instant
     ///
     /// Observation and claim leaves remain Unknown until their evidence
     /// is at least this fresh.
     #[arg(long)]
     pub fresher_than: Option<chrono::DateTime<chrono::Utc>>,
-    /// Maximum seconds to block; without it, as long as it takes
+    /// Maximum seconds to block
     #[arg(long)]
     pub timeout: Option<u64>,
 }
