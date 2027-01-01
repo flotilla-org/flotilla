@@ -111,7 +111,8 @@ pub struct Inner {
     dialer: Arc<dyn crate::agent::SshDialer>,
     builds: Arc<dyn AgentBuilds>,
     exposures: crate::exposures::Exposures,
-    /// The instances a provision gave its room back on, for `/v1/room`.
+    /// The instances whose room a destroy or a failed provision gave back, for
+    /// `/v1/room`.
     room: tokio::sync::broadcast::Sender<String>,
     staging: crate::staging::Staging,
     /// Held by [`holder`], so two first provisions of a label share one key
@@ -1179,6 +1180,8 @@ impl ProviderApi for Daemon {
         self.exposures.forget(p, id).await;
         self.forget_devices(p, id);
         self.parent_gone(p, id).await;
+        // Said here: the observation may never have listed an environment this short-lived.
+        let _ = self.room.send(p.to_owned());
         Ok(())
     }
     async fn reach(&self, p: &str, id: &str) -> Result<Reach, Error> {
@@ -1459,16 +1462,17 @@ impl Daemon {
             std::future::pending::<()>().await;
         })
     }
-    /// A record each time an environment of any caller is gone, or a failed
-    /// provision gave back what was set aside for it.
+    /// A record each time an environment of any caller is destroyed here or
+    /// observed gone, or a failed provision gave back what was set aside.
     fn room_stream(&self) -> futures::stream::BoxStream<'static, RoomFreed> {
         use futures::{StreamExt, stream::BoxStream};
         let mut streams: Vec<BoxStream<'static, RoomFreed>> =
             self.hosts.iter().map(|host| Box::pin(gone(host.handle.client.clone())) as BoxStream<'static, _>).collect();
-        let mut failed = self.room.subscribe();
+        // Subscribed before the stream is handed out, so nothing destroyed after it is missed.
+        let mut given_back = self.room.subscribe();
         streams.push(Box::pin(async_stream::stream! {
             loop {
-                match failed.recv().await {
+                match given_back.recv().await {
                     Ok(provider) => yield RoomFreed { provider },
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
