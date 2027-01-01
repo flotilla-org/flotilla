@@ -100,6 +100,9 @@ pub(super) struct RuntimeFields {
     pub(super) environment_registered: tokio::sync::watch::Sender<()>,
     /// Each running environment this daemon has taken up: what waited for it here is tried again.
     pub(super) environments_taken_up: tokio::sync::broadcast::Sender<EnvironmentId>,
+    /// The environments whose vessels stopped with something still to remove in them: it is tried
+    /// again as each answers.
+    pub(super) removals_waiting: StdMutex<BTreeSet<EnvironmentId>>,
     /// The looks at each environment run one at a time, under its lock while some look holds it.
     pub(super) environment_looks: StdMutex<HashMap<EnvironmentId, Weak<Mutex<()>>>>,
     /// The running cloud environments not taken back here yet, and why.
@@ -424,15 +427,28 @@ impl ControllerRuntimeState {
 
     /// Environment `env_id`'s agent answers: what waited for it is tried again.
     pub(super) fn agent_answers(&self, env_id: &EnvironmentId) {
+        let returned = self.agent_links.up(env_id.as_str(), None);
+        let awaited = self.removals_waiting().remove(env_id);
         // No receiver is nothing waiting.
-        if self.agent_links.up(env_id.as_str(), None) {
+        if returned || awaited {
             let _ = self.agents_returned.send(env_id.clone());
         }
         let _ = self.agents_answering.send(env_id.clone());
     }
 
+    /// What could not be removed in environment `env_ref`, whose vessel is stopped, is tried again
+    /// once it answers.
+    pub(super) fn removal_waits(&self, env_ref: &str) {
+        self.removals_waiting().insert(EnvironmentId::new(env_ref));
+    }
+
+    fn removals_waiting(&self) -> std::sync::MutexGuard<'_, BTreeSet<EnvironmentId>> {
+        self.removals_waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Forgets the agent of environment `env_id`, which is gone, and what it was asked to start.
     pub(super) fn forget_agent(&self, env_id: &EnvironmentId) {
+        self.removals_waiting().remove(env_id);
         self.agent_links.forget(env_id.as_str(), None);
         self.session_asks.forget_environment(env_id.as_str());
         self.feeder_asks.forget_environment(env_id.as_str());
@@ -589,6 +605,7 @@ impl ControllerRuntimeState {
             feeder_asks: Default::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             agents_returned: tokio::sync::broadcast::Sender::new(64),
+            removals_waiting: StdMutex::default(),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
             clone_flights: Arc::new(CloneFlights::default()),
             terminal_deliveries: StdMutex::new(HashMap::new()),

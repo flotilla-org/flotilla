@@ -392,23 +392,33 @@ uishell_idle_frame_run(U64 duration_us)
   return uishell_idle_frame_builds-before;
 }
 
+// Runs until what was changed has been drawn and its animations have finished,
+// within 10 s; returns the frames built. A run can build nothing with an
+// animation unfinished, as it drops the requests left from a run that
+// presented nothing; the frame that closes the run then asks for more.
+internal U64
+uishell_idle_frame_settle(void)
+{
+  U64 result = 0;
+  U64 begin = now_time_us();
+  for(;;)
+  {
+    U64 builds = uishell_idle_frame_run(500000);
+    result += builds;
+    B32 settled = builds == 0 && rd_state->frame_requester_file == 0;
+    if(settled || now_time_us()-begin > 10000000) { break; }
+  }
+  return result;
+}
+
 internal B32
 uishell_idle_frame_diagnostics(void)
 {
   if(rd_state->first_window_state == &rd_nil_window_state) { return 0; }
   B32 ok = 1;
   rd_state->frame_replay.prepare_window = uishell_idle_frame_prepare;
-  // Startup settles: its loads, layout and animations finish, within 10 s. A
-  // run can build nothing with an animation unfinished, as the first drops the
-  // requests startup left; the frame that closes the run then asks for more.
-  U64 settle_begin = now_time_us(), settle_builds = 0;
-  for(;;)
-  {
-    U64 builds = uishell_idle_frame_run(500000);
-    B32 settled = builds == 0 && rd_state->frame_requester_file == 0;
-    if(settled || now_time_us()-settle_begin > 10000000) { break; }
-    settle_builds += builds;
-  }
+  // Startup settles: its loads, layout and animations finish.
+  U64 settle_begin = now_time_us(), settle_builds = uishell_idle_frame_settle();
   fprintf(stderr, "idle frames: startup built %llu frames over %llu ms\n",
           (unsigned long long)settle_builds, (unsigned long long)(now_time_us()-settle_begin)/1000);
   // An idle window's polls (the sidebar's every 250 ms) and the OS's own
@@ -450,7 +460,7 @@ uishell_idle_frame_diagnostics(void)
     rd_device_setting_write(user, UISHELL_TOOL_STRIP_WIDE, str8_zero());
     for EachElement(i, behind) { rd_fixture_remove(behind[i]); }
     rd_request_frame();
-    for(U32 i = 0; i < 10 && uishell_idle_frame_run(500000) != 0; i += 1) {}
+    uishell_idle_frame_settle();
   }
   // A wake from another thread with nothing behind it builds the frame it
   // woke, and asks for no more. (macOS delivers it as an event; X11 and
