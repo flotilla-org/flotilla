@@ -209,7 +209,7 @@ impl Added {
     /// unavailable at the deadline, naming the last poll's error if the
     /// observer's polls were failing. It answers at once, unavailable, when
     /// the observer cannot see the provider.
-    async fn until(&self, id: &str, what: &str, done: fn(&Observation) -> bool) -> Result<Environment> {
+    async fn until(&self, id: &str, what: &str, done: impl Fn(&Observation) -> bool + Send) -> Result<Environment> {
         if let Some(readiness) = self.blind() {
             return Err(ProtocolError::unavailable(
                 format!(
@@ -295,18 +295,12 @@ impl Added {
         }
         result
     }
-    /// The environment once the observer sees it suspended: with its memory,
+    /// What a suspend settles to, and its words for a wait: with its memory,
     /// where the module declares that a suspend keeps it.
-    async fn stopped(&self, id: &str) -> Result<Environment> {
-        match self.suspend_settles() {
-            Settles::Suspended => self.until(id, "stopped with its memory", |s| Settles::Suspended.by(s)).await,
-            _ => self.until(id, "stopped", |s| Settles::Stopped.by(s)).await,
-        }
-    }
-    fn suspend_settles(&self) -> Settles {
+    fn suspend_settles(&self) -> (Settles, &'static str) {
         match self.inner.capabilities().suspend_preserves_memory {
-            Some(true) => Settles::Suspended,
-            _ => Settles::Stopped,
+            Some(true) => (Settles::Suspended, "stopped with its memory"),
+            _ => (Settles::Stopped, "stopped"),
         }
     }
     async fn running(&self, id: &str) -> Result<Environment> {
@@ -555,9 +549,10 @@ impl SuspendResume for Added {
                 }
             })?
         };
-        self.observed.watch(id, "suspend", self.suspend_settles());
+        let (settles, what) = self.suspend_settles();
+        self.observed.watch(id, "suspend", settles);
         if self.settle {
-            self.stopped(id).await?;
+            self.until(id, what, |s| settles.by(s)).await?;
         }
         Ok(token)
     }
