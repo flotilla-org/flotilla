@@ -22,7 +22,7 @@ not present.
 
 | Per attachment | Per view |
 | --- | --- |
-| Live render stream and its ack credit | Role (controller or watcher), take control |
+| Live render stream and its ack credit | Role (controller or watcher), size vote, take control |
 | Image transfer and local file offers | Window size vote and reconciliation |
 | Clipboard effects and loss counts | Focus and cell pixel size |
 | Program status opt-in | History position, history frames and their credit |
@@ -39,6 +39,12 @@ Clipboard effects reach an attachment once while any of its views is a controlle
 and never an attachment with only watcher views.
 
 ### Protocol
+
+Protocol 17 is the compact format ([ADR 0012](adr/0012-compact-message-format.md)),
+whose contract is
+[`compact.cddl`](../crates/cleat-protocol/src/compact/compact.cddl). It always has
+views. The rest of this section is about packets, which older daemons and
+clients, and for now `cleat attach`, `watch` and `packets`, still speak.
 
 Views are protocol 16. A client opts in with `"views": true` in its `/connect`
 body; only then does the daemon advertise 16. Other clients keep the hello and
@@ -89,6 +95,32 @@ along. Against a daemon older than protocol 16 an opened
 view reports `CLEAT_SESSION_CLOSED` with a reason, and the default view works as
 before. A view's first render update carries the whole grid.
 
+## Limits
+
+A client may state the most its connection will do as it opens: all sessions,
+those it names, or those with every one of the tags it gives; and whether to
+watch, type, or type and size. In the `/connect` body, which only
+`Upgrade: cleat-packet/2` takes with a limit:
+
+```json
+{"protocols": [17], "limit": {"sessions": {"tagged": ["share=guest"]}, "rights": "watch"}}
+```
+
+The directory then has only those sessions. Opening another is refused as
+`not_allowed`, whether or not it exists. A request for more than the limit gives
+is granted up to it, and the state of the view says that it was limited. When a
+change of tags takes a session out of the limit, its channels close. A limit that
+is malformed, or has anything in it the daemon does not know, refuses the
+connection as `invalid_limit`. A daemon from before protocol 17 cannot keep one,
+and the client reports `daemon_too_old`.
+
+The limit is the connection's. The daemon's other HTTP requests have none, so it
+protects only where the connection, and not the socket, is what the other party
+is given.
+
+In C: `cleat_provider_open_transport_limited`, `cleat_session_limited`,
+`cleat_session_refusal` and `cleat_provider_refusal`.
+
 ## Roles, geometry and input
 
 Attaching normally requests shared driving. `cleat attach --take` requests
@@ -101,7 +133,15 @@ attachment roles.
 
 The PTY uses the minimum columns and minimum rows reported by controller views,
 across all attachments; two controller views of one attachment both vote.
-Watchers do not vote. With no drivers, the last applied size remains. An explicit
+Watchers do not vote, and neither does a view that asked to type without a vote
+(`CLEAT_ROLE_TYPIST`), even when no other view is left. A client of protocol 17
+says every 5 seconds that it is there. After 15 seconds without a word its views'
+votes lapse; they count again with its next message. Each view is told when its
+vote lapses and returns (`cleat_session_size_vote`). Older clients have no such
+message, so their votes last as long as their connection. For a session that an
+older process still has, that process decides: one with protocol 17 counts from
+what the newest one passes on, so a vote can take about twice as long to lapse,
+and one with only packets never lets it. With no drivers, the last applied size remains. An explicit
 session resize sets a fixed size; the packet and C APIs can restore automatic
 sizing. The earliest driving view (connection, then channel ID, then view ID)
 supplies the application's cell pixel size; other views' mouse coordinates are
@@ -172,6 +212,16 @@ Offsets clamp after geometry changes. Cursor visibility and mouse coordinates
 use the same crop as rendering, and borders and visible chrome reject mouse
 events, including releases. Hiding chrome returns its row to the local view;
 for an automatically sized driver it also updates that driver's geometry vote.
+
+## History kept by the client
+
+A client of protocol 17 keeps history rows by position and asks for the ranges it
+lacks, at most 256 rows at a time. A view scrolls through rows it has at once,
+without a message per step. The live frame says which history there is: its
+identity, its first row and its end. A clear, a reset, another width or a switch
+of screen gives another identity, and the client drops what it kept. Rows under an
+image are marked, and a view over them gets a frame from the daemon, as every
+view in history does with packets.
 
 ## Captures and transport
 

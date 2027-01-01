@@ -1,4 +1,4 @@
-//! Messages to packet frames and back. Only a connection that carries bytes
+//! Shim `cleat-packets`. Messages to packet frames and back. Only a connection that carries bytes
 //! needs it.
 
 use std::io::{Error, ErrorKind, Result};

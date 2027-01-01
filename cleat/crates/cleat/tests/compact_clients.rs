@@ -1,12 +1,16 @@
 //! What a client may ask of a daemon since protocol 17, through a real daemon
 //! that runs in the test, by the test's own clock: typing without a vote on
 //! the size, being still there, the limit of a connection, and the rows of the
-//! history that a client keeps.
+//! history that a client keeps. And what is left of it where one side is older:
+//! `CLEAT_TEST_PACKET_RELEASE` names the `cleat` of a release before protocol 17
+//! to run those tests against, which nothing here builds.
 #![cfg(all(unix, feature = "ghostty-vt"))]
 
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
+    path::Path,
+    process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -36,9 +40,11 @@ use cleat_protocol::{
 
 const WAIT: Duration = Duration::from_secs(20);
 
-/// A daemon in this process, and the time it goes by.
+/// A daemon in this process, and the time it goes by; or one in processes of
+/// its own, each newer than the one before it.
 struct Daemon {
     root: tempfile::TempDir,
+    processes: Vec<Child>,
     passed: Arc<Mutex<Duration>>,
 }
 
@@ -50,9 +56,27 @@ impl Daemon {
         std::thread::spawn(move || {
             run_session_daemon_at(&path, DEFAULT_DAEMON_NAME, false, Arc::new(move || began + *clock.lock().unwrap()))
         });
-        let daemon = Self { root, passed };
+        let daemon = Self { root, processes: Vec::new(), passed };
         wait_for("the daemon", || UnixStream::connect(daemon.layout().socket_path()).ok());
         daemon
+    }
+
+    fn run_by(binary: &Path) -> Self {
+        let root = tempfile::Builder::new().prefix("cleat-older-").tempdir_in("/tmp").unwrap();
+        let mut daemon = Self { root, processes: Vec::new(), passed: Arc::default() };
+        daemon.update(binary, &[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
+        daemon
+    }
+
+    /// Have a process of `binary` take over.
+    fn update(&mut self, binary: &Path, environment: &[(&str, &str)]) {
+        let mut serve = command(binary);
+        serve.arg("--runtime-root").arg(self.root.path()).args(["--server", "default", "serve", "--replace"]);
+        serve.envs(environment.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let process = serve.spawn().unwrap();
+        let socket = self.layout().daemon_dir().join(format!("s.{}", process.id()));
+        self.processes.push(process);
+        wait_for("the process", || UnixStream::connect(&socket).ok());
     }
 
     fn layout(&self) -> RuntimeLayout {
@@ -105,7 +129,29 @@ impl Drop for Daemon {
         for session in self.service().list().unwrap_or_default() {
             let _ = self.service().kill(&session.id);
         }
+        for process in &mut self.processes {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
     }
+}
+
+fn command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    for name in ["CLEAT_DAEMON", "CLEAT_SESSION", "CLEAT_OUTPUT_DAEMON", "CLEAT_RUNTIME_DIR"] {
+        command.env_remove(name);
+    }
+    command
+}
+
+const THIS_BUILD: &str = env!("CARGO_BIN_EXE_cleat");
+
+fn packet_release() -> Option<std::path::PathBuf> {
+    let release = std::env::var_os("CLEAT_TEST_PACKET_RELEASE");
+    if release.is_none() {
+        eprintln!("skipped: CLEAT_TEST_PACKET_RELEASE names no binary");
+    }
+    release.map(Into::into)
 }
 
 #[track_caller]
@@ -743,4 +789,120 @@ fn a_limit_is_kept_and_told_through_the_c_interface() {
         cleat_session_destroy(beta);
         cleat_provider_close(provider);
     }
+}
+
+/// A session with the process before the newest one, which will not have it.
+fn stayed_behind(older: &Path) -> Daemon {
+    let mut daemon = Daemon::run_by(older);
+    daemon.create("alpha", "cat");
+    daemon.service().update_tags("alpha", vec!["share=guest".into()], vec![]).unwrap();
+    daemon.update(Path::new(THIS_BUILD), &[("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "not today")]);
+    let handover =
+        command(Path::new(THIS_BUILD)).arg("--runtime-root").arg(daemon.root.path()).args(["server", "handover", "--json"]).output();
+    assert!(String::from_utf8_lossy(&handover.unwrap().stdout).contains("not today"), "the session moved");
+    daemon
+}
+
+fn votes_and_limits_hold(daemon: &Daemon) {
+    let (mut desk, mut phone) = (daemon.app(compact()), daemon.app(compact()));
+    desk.attach("alpha", (100, 30), Rights::TypeAndSize);
+    daemon.expect_size("alpha", (100, 30));
+    phone.attach("alpha", (40, 90), Rights::Type);
+    assert_eq!(phone.vote(), SizeVote::None);
+    phone.type_text("from the phone").unwrap();
+    desk.until("what the phone typed", |desk| desk.screen.text().contains("from the phone"));
+    assert_eq!(daemon.size("alpha"), (100, 30));
+
+    let mut guest = daemon.app(limited(SessionLimit::Tagged(vec!["share=guest".into()]), Rights::Watch));
+    guest.attach("alpha", (20, 10), Rights::TypeAndSize);
+    guest.until("the screen", |guest| guest.screen.text().contains("from the phone"));
+    let request = cleat_protocol::packet::RoleRequest { role: ChannelRole::Controller, take: true, size_vote: true };
+    let event = TerminalInputEvent::Text(TerminalTextEvent { text: "intruder".into() });
+    for message in [
+        ClientMessage::Role { channel: 1, view: 0, request },
+        ClientMessage::Resize { channel: 1, view: 0, size: Resize { cols: 20, rows: 10 } },
+        ClientMessage::Input { channel: 1, view: 0, event },
+    ] {
+        let bytes = guest.wire.encode(&message).unwrap();
+        guest.stream.write_all(&bytes).unwrap();
+    }
+    daemon.settle();
+    desk.type_text("desk").unwrap();
+    guest.until("what the desk typed", |guest| guest.screen.text().contains("desk"));
+    assert!(!guest.screen.text().contains("intruder"), "{}", guest.screen.text());
+    assert_eq!(daemon.size("alpha"), (100, 30));
+
+    daemon.service().update_tags("alpha", vec![], vec!["share=guest".into()]).unwrap();
+    guest.until("the channel to close", |guest| guest.client.stream(1, DEFAULT_VIEW) == Stream::Closed);
+    assert_eq!(guest.client.refusal(1), Some(Refusal::NotAllowed));
+    desk.type_text(" goes on").unwrap();
+    desk.until("its own text", |desk| desk.screen.text().contains("desk goes on"));
+}
+
+#[test]
+fn votes_and_limits_hold_for_a_session_that_an_older_process_has() {
+    votes_and_limits_hold(&stayed_behind(Path::new(THIS_BUILD)));
+}
+
+#[test]
+fn votes_and_limits_hold_for_a_session_that_a_packet_release_has() {
+    let Some(release) = packet_release() else { return };
+    votes_and_limits_hold(&stayed_behind(&release));
+}
+
+#[test]
+fn a_new_client_works_with_a_packet_release_and_after_its_update() {
+    let Some(release) = packet_release() else { return };
+    let mut daemon = Daemon::run_by(&release);
+    {
+        let (mut typist, mut reader) = with_history(&daemon);
+        reader.scroll(ViewportCommand::DeltaRows(-30));
+        reader.until("the rows above", |reader| reader.above() == 30);
+        reader.expect_as_drawn("over the screen");
+        typist.type_text("before").unwrap();
+        typist.until("its text", |typist| typist.screen.text().contains("before"));
+        assert_eq!(typist.vote(), SizeVote::None);
+        reader.client.request_rights(1, DEFAULT_VIEW, Rights::Watch, false).unwrap();
+        reader.until("to watch", |reader| reader.client.role(1, DEFAULT_VIEW) == Some(ChannelRole::Watcher));
+    }
+    let refused = App::connect(&daemon, limited(SessionLimit::All, Rights::Watch)).err().expect("an old daemon keeps no limit");
+    assert_eq!(refused.refusal(), Some(Refusal::DaemonTooOld));
+
+    daemon.update(Path::new(THIS_BUILD), &[]);
+    wait_for("the session to move", || (daemon.service().inspect("alpha").unwrap().hosting_epoch == 2).then_some(()));
+    assert_eq!(daemon.size("alpha"), (80, 24));
+    let mut reader = daemon.app(compact());
+    reader.attach("alpha", (80, 24), Rights::Type);
+    reader.until("its screen", |reader| reader.screen.text().contains("before"));
+    reader.scroll(ViewportCommand::Top);
+    reader.until("the first row", |reader| reader.screen.text().starts_with("row 1 of"));
+    reader.expect_as_drawn("at the top");
+}
+
+#[test]
+fn a_packet_release_works_as_a_client_of_this_daemon() {
+    let Some(release) = packet_release() else { return };
+    let daemon = Daemon::start();
+    daemon.create("alpha", "cat");
+    let mut desk = daemon.app(compact());
+    desk.attach("alpha", (80, 24), Rights::Type);
+    let mut output = tempfile::NamedTempFile::new().unwrap();
+    let mut attach = command(&release)
+        .args(["attach", "alpha", "--socket"])
+        .arg(daemon.layout().socket_path())
+        .stdin(Stdio::piped())
+        .stdout(output.reopen().unwrap())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    attach.stdin.as_mut().unwrap().write_all(b"from the old client").unwrap();
+    desk.until("what the old client typed", |desk| desk.screen.text().contains("from the old client"));
+    desk.type_text("DESK").unwrap();
+    wait_for("the old client to draw it", || {
+        let mut drawn = Vec::new();
+        output.read_to_end(&mut drawn).unwrap();
+        String::from_utf8_lossy(&drawn).contains('K').then_some(())
+    });
+    daemon.service().kill("alpha").unwrap();
+    wait_for("the old client to end", || attach.try_wait().unwrap());
 }

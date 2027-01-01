@@ -26,6 +26,7 @@ pub(super) const SILENT_AFTER_MS: u64 = 15_000;
 const PACKETS_UPGRADE: &str = "cleat-packet/1";
 
 pub(super) enum Speech {
+    /// Shim `cleat-packets`.
     Packets,
     Compact(Box<DaemonCodec>),
 }

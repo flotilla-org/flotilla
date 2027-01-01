@@ -78,7 +78,7 @@ impl Hearer {
     }
 }
 
-/// A daemon of packets knows of no controller without a vote on the size. One
+/// Shim `cleat-packets`. A daemon of packets knows of no controller without a vote on the size. One
 /// whose size it was never told has none, though, so here such a view never
 /// says its size.
 #[cfg(feature = "packets")]
