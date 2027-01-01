@@ -765,7 +765,7 @@ impl Crew {
         loop {
             let turn = self.next_turn().await?;
             for (convoy, vessel, role) in resume_commands(&turn) {
-                self.attempt(CommandAction::CrewSupervise {
+                self.attempt(CommandAction::ConvoyResolveStall {
                     namespace: Some(self.identity.namespace.clone()),
                     convoy,
                     vessel,

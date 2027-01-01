@@ -15,21 +15,21 @@ use flotilla_core::in_process::{
 use flotilla_projections::IssuePollingHealth;
 
 use flotilla_credentials::CredentialStore;
-use flotilla_protocol::HostSummary;
+use flotilla_protocol::{versions::Versions, HostSummary};
 use flotilla_resources::clone_records;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
-    ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
+    ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch,
     AGENT_ADAPTERS_CAPABILITY, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE,
     FLEET_PEOPLE_CONDITION_TYPE, HELD_CREDENTIALS_CAPABILITY,
 };
-use flotilla_store::{kind_ports::KindKeyed, Listed};
+use flotilla_store::kind_ports::KindKeyed;
 use serde_json::json;
 use tracing::{info, warn};
 
 use super::discovery::LocalProvisioningProfile;
 use super::local_host::LocalHostReads;
-use super::seed::{ensure_host_exists, ensure_host_matches};
+use super::seed::ensure_host_matches;
 use super::tasks::{AGGREGATOR_CONTROLLER, RETENTION_CONDITION_TYPE, STANDING_CONDITION_TYPE};
 use crate::{
     fleet_members::Unlisted, resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name,
@@ -58,7 +58,7 @@ pub(super) struct RuntimeHealth {
     /// Told after each heartbeat, whether or not it published: a host's own figures (its free disk,
     /// which hosts it still hears from) are read again then.
     pub(super) heartbeats: Arc<tokio::sync::watch::Sender<()>>,
-    /// What the heartbeat last published, and the Hosts it last listed.
+    /// What the heartbeat last published.
     pub(super) heartbeat: Arc<tokio::sync::Mutex<HeartbeatMemory>>,
     /// Where the heartbeat publishes; the store's, unless a test counts the calls.
     pub(super) heartbeat_publish: HeartbeatPublish,
@@ -68,16 +68,12 @@ pub(super) struct RuntimeHealth {
 /// share. Host status is "latest value only" (WORKLOAD.md).
 #[derive(Clone, Default)]
 pub(super) struct HostObservations {
-    provider_advertisements: Arc<tokio::sync::RwLock<Option<ProviderObservation>>>,
+    /// Told as they change: the heartbeat then publishes them.
+    pub(super) advertised: Arc<tokio::sync::Notify>,
+    provider_advertisements: Arc<tokio::sync::RwLock<Option<Vec<flotilla_protocol::provider::ProviderAdvertisement>>>>,
     fulfilment_facts: Arc<tokio::sync::RwLock<Option<BTreeMap<String, FulfilmentFacts>>>>,
     /// Resolves captured instances' purser scopes as each advertisement is read.
     purser: Arc<std::sync::OnceLock<Arc<super::purser::Purser>>>,
-}
-
-#[derive(Clone)]
-struct ProviderObservation {
-    at: tokio::time::Instant,
-    providers: Vec<flotilla_protocol::provider::ProviderAdvertisement>,
 }
 
 impl std::fmt::Debug for HostObservations {
@@ -88,7 +84,10 @@ impl std::fmt::Debug for HostObservations {
 
 impl HostObservations {
     pub(super) async fn record_provider_advertisements(&self, providers: Vec<flotilla_protocol::provider::ProviderAdvertisement>) {
-        *self.provider_advertisements.write().await = Some(ProviderObservation { at: tokio::time::Instant::now(), providers });
+        let before = self.provider_advertisements.write().await.replace(providers);
+        if before != *self.provider_advertisements.read().await {
+            self.advertised.notify_one();
+        }
     }
 
     pub(super) fn set_purser(&self, purser: Arc<super::purser::Purser>) {
@@ -98,15 +97,7 @@ impl HostObservations {
     async fn provider_advertisements(&self) -> Option<Vec<flotilla_protocol::provider::ProviderAdvertisement>> {
         let mut providers = {
             let observed = self.provider_advertisements.read().await;
-            let observation = observed.as_ref()?;
-            let mut providers = observation.providers.clone();
-            if observation.at.elapsed() >= Duration::from_secs(flotilla_resources::HEARTBEAT_READY_TTL_SECS as u64) {
-                for provider in &mut providers {
-                    provider.readiness =
-                        flotilla_protocol::provider::ProviderReadiness::Unknown { reason: "provider readiness observation expired".into() };
-                }
-            }
-            providers
+            observed.as_ref()?.clone()
         };
         // A scope that does not resolve now is the instance's unmet fact, which placement refuses on.
         for capture in providers.iter_mut().filter_map(|provider| provider.capture.as_mut()).filter(|capture| capture.unmet.is_none()) {
@@ -446,27 +437,22 @@ async fn beat(
     expectation: Expectation,
 ) -> Result<BTreeSet<String>, String> {
     daemon.set_admission_free_space_path(PathBuf::from(&profile.repo_default_dir));
-    let hosts = daemon.resource_reads().listed::<Host>();
+    let hosts = daemon.resource_reads().keyed::<Host>();
     let mut memory = runtime_health.heartbeat.lock().await;
-    // This daemon's own Host, listed again only once the Hosts moved: after bringing its own in
-    // line with the profile, among other writes.
-    let mut listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
-    let own = |host: &&ResourceObject<Host>| host.metadata.name == profile.host_id;
-    let existing = listed.iter().find(own);
-    let wrote = match existing {
-        Some(_) => ensure_host_matches(&*hosts, namespace, existing, &profile.host_id, &profile.display_name, &profile.limits).await?,
-        // One a listing leaves out may be held here and unreadable: read by name, it is refused.
+    let held = match hosts.get(namespace, &profile.host_id).await {
+        Ok(held) => Some(held),
+        Err(ResourceError::NotFound { .. }) => None,
+        Err(error) => return Err(format!("check host {}: {error}", profile.host_id)),
+    };
+    let wrote = ensure_host_matches(&*hosts, namespace, held.as_ref(), &profile.host_id, &profile.display_name, &profile.limits).await?;
+    let host = match held.filter(|_| !wrote) {
+        Some(held) => held,
         None => {
-            ensure_host_exists(&*hosts, namespace, &profile.host_id, &profile.display_name, &profile.limits).await?;
-            true
+            // A Host made or remade holds none of what was published.
+            memory.published = None;
+            hosts.get(namespace, &profile.host_id).await.map_err(|err| err.to_string())?
         }
     };
-    if wrote {
-        listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
-        // A Host made or remade holds none of what was published.
-        memory.published = None;
-    }
-    let host = listed.iter().find(own).ok_or_else(|| format!("host {} is not held", profile.host_id))?;
     if host.status.is_none() {
         memory.published = None;
     }
@@ -533,6 +519,7 @@ async fn beat(
         agent_adapter_baseline: adapter_assessment.baseline,
         ready: !conditions.iter().any(HostCondition::blocks_readiness),
         daemon_generation: health.generation.clone(),
+        interface_versions: daemon.versions(),
         free_space,
         conditions,
     };
@@ -678,7 +665,6 @@ impl std::fmt::Debug for HeartbeatPublish {
 /// What the heartbeat keeps between its ticks.
 #[derive(Default)]
 pub(super) struct HeartbeatMemory {
-    hosts: Listed<Host>,
     /// The report last published, which an unchanged tick does not publish again.
     published: Option<HeartbeatReport>,
 }
@@ -701,6 +687,7 @@ pub(super) struct HeartbeatReport {
     agent_adapter_baseline: BTreeSet<String>,
     ready: bool,
     daemon_generation: Option<String>,
+    interface_versions: Versions,
     free_space: FreeSpace,
     conditions: Vec<HostCondition>,
 }
@@ -716,6 +703,7 @@ impl HeartbeatReport {
             agent_adapter_baseline,
             ready,
             daemon_generation,
+            interface_versions,
             free_space,
             conditions,
         } = self;
@@ -726,6 +714,7 @@ impl HeartbeatReport {
             && *agent_adapter_baseline == other.agent_adapter_baseline
             && *ready == other.ready
             && *daemon_generation == other.daemon_generation
+            && *interface_versions == other.interface_versions
             // The figures change with every reading; only what the observation judges of them does.
             && free_space.below_floor() == other.free_space.below_floor()
             && conditions.len() == other.conditions.len()
@@ -748,7 +737,7 @@ impl HeartbeatReport {
             heartbeat_at,
             ready: self.ready,
             daemon_generation: self.daemon_generation.clone(),
-            interface_versions: Some(flotilla_protocol::versions::ranges()),
+            interface_versions: Some(self.interface_versions.to_string()),
             free_space: self.free_space,
             conditions: self.conditions.clone(),
         }
@@ -822,29 +811,4 @@ pub(super) async fn resolve_daemon_forgejo_credential_condition(
         // An unresolved mapping is source-specific; providers report their own credential errors.
         .blocks_forge_observation(false)
         .build()))
-}
-
-#[cfg(test)]
-mod provider_readiness_tests {
-    use super::*;
-    use flotilla_protocol::provider::{ProviderAdvertisement, ProviderReadiness};
-
-    // Re-observation publishes credential loss, and an expired sample never
-    // keeps a cloud instance ready. Generate both sides of the freshness boundary.
-    #[hegel::test]
-    fn refreshed_and_expired_provider_readiness_fails_closed(tc: hegel::TestCase) {
-        let age = tc.draw(hegel::generators::integers::<u64>().min_value(59).max_value(61));
-        tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap().block_on(async {
-            let observations = HostObservations::default();
-            let mut provider =
-                ProviderAdvertisement { instance: "cloud".into(), readiness: ProviderReadiness::Ready, ..Default::default() };
-            observations.record_provider_advertisements(vec![provider.clone()]).await;
-            tokio::time::advance(Duration::from_secs(age)).await;
-            let current = observations.provider_advertisements().await.unwrap();
-            assert_eq!(current[0].readiness == ProviderReadiness::Ready, age < 60);
-            provider.readiness = ProviderReadiness::MissingCredential { reason: "account token removed".into() };
-            observations.record_provider_advertisements(vec![provider.clone()]).await;
-            assert_eq!(observations.provider_advertisements().await.unwrap()[0].readiness, provider.readiness);
-        });
-    }
 }

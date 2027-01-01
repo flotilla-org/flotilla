@@ -188,7 +188,7 @@ impl Table {
         }
     }
 
-    fn holds(&self, row: Key) -> bool {
+    pub(crate) fn holds(&self, row: Key) -> bool {
         match &self.kind {
             Kind::Described(d) => d.source.row_keys().contains(&row),
             Kind::Records { rows, .. } => (row.0 as usize) < rows.len(),

@@ -3,10 +3,13 @@ use flotilla_messaging::MessageReceiverSnapshot;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
-    Project, ReadResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
+    ConvoyPhase, Project, ReadResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
 };
 use flotilla_store::CascadeDeclarations;
-use std::{borrow::Borrow, collections::BTreeSet};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// What supervision routing reads, read once for a pass over many convoys: the declared
 /// cascades and the current receivers.
@@ -14,6 +17,36 @@ use std::{borrow::Borrow, collections::BTreeSet};
 pub(super) struct SupervisionRoutes<'a> {
     pub(super) declarations: &'a CascadeDeclarations,
     pub(super) receivers: &'a MessageReceiverSnapshot,
+}
+
+/// What a convoy offers the stalls of others: all that [`resolve_target`] asks of its record, so one
+/// that offers what it did can hold no rung it could not before. An address asks for an agent's
+/// session too: see [`addressed`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Offer {
+    home: String,
+    project: String,
+    role: String,
+    launch: u64,
+    phase: ConvoyPhase,
+    standing: bool,
+    /// The roles seated on each of its works.
+    seats: Vec<(String, Vec<String>)>,
+}
+
+impl Offer {
+    pub(super) fn of(convoy: &ConvoyRead) -> Self {
+        let roles = |crew: &BTreeMap<String, _>| crew.keys().cloned().collect();
+        Self {
+            home: convoy.launch.home.clone(),
+            project: convoy.launch.project.clone(),
+            role: convoy.role().to_owned(),
+            launch: convoy.launch.launch,
+            phase: convoy.phase,
+            standing: convoy.launch.standing(),
+            seats: convoy.crew.iter().map(|(work, crew)| (work.clone(), roles(crew))).collect(),
+        }
+    }
 }
 
 /// The supervision ladder of a stall about `seat` in `convoy`: routed from the seat, or from the
@@ -137,6 +170,24 @@ pub(super) fn resolve_target(
         SupervisionTarget::Operator => None,
     };
     Ok(candidate)
+}
+
+/// Who each address of `policy` that names a crew is held by now, as a convoy, work and role, and the
+/// convoys where the agent one names is not there.
+pub(super) fn addressed(receivers: &MessageReceiverSnapshot, policy: &[SupervisionTarget]) -> (Vec<Option<[String; 3]>>, BTreeSet<String>) {
+    let (mut holders, mut unseated) = (Vec::new(), BTreeSet::new());
+    for target in policy.iter().filter(|target| super::stalls::named_person(target).is_none()) {
+        let SupervisionTarget::Address { address } = target else { continue };
+        let held = receivers.resolve(address).ok().flatten();
+        if held.is_none() {
+            unseated.extend(receivers.convoy_addressed(address));
+        }
+        let named = |holder: flotilla_resources::crew_sessions::CrewSession| {
+            [holder.convoy(), holder.work(), Some(holder.role())].map(|part| part.unwrap_or_default().to_owned())
+        };
+        holders.push(held.map(named));
+    }
+    (holders, unseated)
 }
 
 /// The convoy holding a Project's standing role and, in it, the crew seat at `vessel`/`role`

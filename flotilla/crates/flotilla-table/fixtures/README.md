@@ -5,10 +5,10 @@
 | File | Request |
 |---|---|
 | `convoys.ndjson` | `GET /tables/convoys/rows?namespace=flotilla&limit=10000` |
-| `convoys.json` | `GET /tables/convoys` (the description a view file is checked against) |
+| `<table>.json` | `GET /tables/<table>` (the description a view file is checked against) |
 | `listing.json` | `GET /tables` |
 
-They were recorded on 2026-12-28 from the daemon's own router, in process, over six convoys seeded with fixed names, roles and phases (one unreadable, so without a phase). Each view file under `views/` needs its table's description here as `<table>.json`.
+They were recorded on 2026-12-31 from the daemon's own router, in process, over six convoys seeded with fixed names, roles and phases (one unreadable, so without a phase). Each view file under `views/` needs its table's description here as `<table>.json`.
 
 ## Re-recording
 
@@ -53,7 +53,7 @@ async fn record_table_fixtures() {
     for (launched, phase) in launched {
         match phase {
             ConvoyPhase::Landing => keep_all(&path, &launched).await,
-            ConvoyPhase::Failed => path.fail(&launched, "alice", "the coder failed").await.unwrap(),
+            ConvoyPhase::Failed => path.fail(&launched, "the coder failed").await.unwrap(),
             _ => {}
         }
     }
@@ -61,8 +61,19 @@ async fn record_table_fixtures() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../flotilla-table/fixtures");
     for (path, file) in [
         ("/tables/convoys/rows?namespace=flotilla&limit=10000", "convoys.ndjson"),
-        ("/tables/convoys", "convoys.json"),
         ("/tables", "listing.json"),
+        ("/tables/agent_session", "agent_session.json"),
+        ("/tables/change_request", "change_request.json"),
+        ("/tables/checkout", "checkout.json"),
+        ("/tables/checkout_row", "checkout_row.json"),
+        ("/tables/convoys", "convoys.json"),
+        ("/tables/host", "host.json"),
+        ("/tables/independent_row", "independent_row.json"),
+        ("/tables/issue", "issue.json"),
+        ("/tables/issue_row", "issue_row.json"),
+        ("/tables/projects", "projects.json"),
+        ("/tables/terminal_session", "terminal_session.json"),
+        ("/tables/vessels", "vessels.json"),
     ] {
         let bytes = to_bytes(call(&router, path, false).await.into_body(), 8 * 1024 * 1024).await.unwrap();
         std::fs::write(format!("{dir}/{file}"), &bytes).unwrap();

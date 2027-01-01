@@ -6,15 +6,27 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_resources::is_image_digest;
+use futures::StreamExt as _;
 use hegel::generators as gs;
 
 use super::{docker_image::DockerImageCache, LocalImageCache};
 use flotilla_provider_runtime::ChannelLabel;
+use flotilla_provider_runtime::CommandLines;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 
 fn digest(index: usize) -> String {
     format!("sha256:{index:064x}")
+}
+
+/// Events the engine tells, last first, before it stops.
+struct Events(Vec<&'static str>);
+
+#[async_trait]
+impl CommandLines for Events {
+    async fn next_line(&mut self) -> Result<Option<String>, String> {
+        self.0.pop().map(|event| Some(event.to_owned())).ok_or_else(|| "the engine stopped".to_owned())
+    }
 }
 
 // Subprocess boundary stand-in. Enforces Docker's cache argv contract; two
@@ -37,6 +49,11 @@ impl CommandRunner for DockerStandIn {
     }
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         self.run(cmd, args, cwd, label).await.map(|stdout| CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+    }
+    async fn stream_lines(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
+        assert_eq!((cmd, args[0]), ("docker", "events"));
+        assert!(args.windows(2).any(|pair| pair == ["--filter", "type=image"]), "{args:?}");
+        Ok(Box::new(Events(vec!["delete", "pull"])))
     }
     async fn run(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
         assert_eq!(cmd, "docker");
@@ -241,7 +258,7 @@ impl CommandRunner for ReferenceProcess {
         } else {
             serde_json::json!([{"Id": digest(1), "RepoDigests": [format!("registry.example/crew@{}", digest(2))]}]).to_string()
         };
-        Ok(CommandOutput { stdout, stderr: "image unavailable".into(), exit_code: Some(i32::from(!self.local)) })
+        Ok(CommandOutput { stdout, stderr: "Error: No such image: crew:test".into(), exit_code: Some(i32::from(!self.local)) })
     }
     async fn exists(&self, _: &str, _: &[&str]) -> bool {
         panic!("no discovery")
@@ -273,4 +290,86 @@ fn reference_observation_contract(tc: hegel::TestCase) {
         assert_eq!(cache.registry_available("crew:test").await.is_ok(), registry);
         assert!(cache.inspect("crew:test").await.is_err(), "typed digest inspection still refuses tags");
     });
+}
+
+// Each image event is a change, and a store that stops saying ends them, to be asked anew.
+#[tokio::test]
+async fn an_image_stores_changes_are_its_events_until_it_stops() {
+    let cache = DockerImageCache::new(Arc::new(DockerStandIn::default()));
+    assert_eq!(cache.changes().await.expect("followed").count().await, 2);
+}
+
+/// A Docker each of whose commands ends as its last look does, apart from the read of the image's
+/// own environment.
+struct Ends(Option<i32>, &'static str);
+
+#[async_trait]
+impl CommandRunner for Ends {
+    async fn run(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
+        Ok(String::new())
+    }
+    async fn run_output(&self, _: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+        let (stdout, stderr, exit_code) = match args.contains(&"{{json .Config.Env}}") {
+            true => ("[]", "", Some(0)),
+            false => ("", self.1, self.0),
+        };
+        Ok(CommandOutput { stdout: stdout.into(), stderr: stderr.into(), exit_code })
+    }
+    async fn exists(&self, _: &str, _: &[&str]) -> bool {
+        panic!("no discovery")
+    }
+}
+
+// #6152: a look for a tool in an image that was stopped, or whose container Docker did not start,
+// says nothing of the tool; one that ran to its end does, whatever it ended with. A device the host
+// lacks is why a container that asks for it does not start, so that is an answer.
+#[tokio::test]
+async fn a_look_that_did_not_run_is_no_answer() {
+    const DOWN: &str = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.";
+    const BUSY: &str = "docker: Error response from daemon: context deadline exceeded\n\nRun 'docker run --help' for more information";
+    const NO_DEVICE: &str =
+        "docker: Error response from daemon: CDI device injection failed: unresolvable CDI devices vendor.example/card=0";
+    let device = ["vendor.example/card=0".to_owned()];
+    for (code, stderr, devices, answers) in [
+        (Some(0), "", &[][..], true),
+        (Some(127), "env: no such file", &[], true),
+        (Some(1), "", &[], true),
+        (None, "", &[], false),
+        (Some(137), "", &[], false),
+        (Some(143), "", &[], false),
+        (Some(125), BUSY, &[], false),
+        (Some(125), BUSY, &device, false),
+        (Some(125), NO_DEVICE, &device, true),
+        (Some(1), DOWN, &device, false),
+    ] {
+        let provider = super::command_provider(super::EnvironmentInput::Docker, Arc::new(Ends(code, stderr)));
+        let detection = provider.detection().expect("detection");
+        let found = detection.detect(Some("crew:test"), devices, &Default::default(), "claude", &["--version"], Path::new("/")).await;
+        match found {
+            Ok(output) => assert!(answers && output.exit_code == code, "{code:?} {stderr} {devices:?}"),
+            Err(super::VesselError::Unanswered(said)) => {
+                assert!(!answers, "{code:?} {stderr} {devices:?}: {said}");
+                assert!(stderr != BUSY || said.ends_with("context deadline exceeded"), "it says what went wrong: {said}");
+            }
+            Err(error) => panic!("{code:?} {stderr} {devices:?}: {error}"),
+        }
+    }
+}
+
+// #6152: only Docker saying that it has no such image tells that the image is not there.
+#[tokio::test]
+async fn an_image_docker_could_not_look_for_is_not_absent() {
+    for (stderr, absent) in [
+        ("Error response from daemon: No such image: crew:test", true),
+        ("Error: No such object: crew:test", true),
+        ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", false),
+        ("failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct", false),
+        ("permission denied while trying to connect to the docker API at unix:///var/run/docker.sock", false),
+        ("error during connect: this error may indicate that the docker daemon is not running", false),
+        ("Error response from daemon: context deadline exceeded", false),
+    ] {
+        let looked = DockerImageCache::new(Arc::new(Ends(Some(1), stderr))).inspect_reference("crew:test").await;
+        assert_eq!(looked == Ok(None), absent, "{stderr}: {looked:?}");
+        assert_eq!(looked.is_err(), !absent, "{stderr}: {looked:?}");
+    }
 }

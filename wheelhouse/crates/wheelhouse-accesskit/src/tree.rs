@@ -8,10 +8,10 @@ use std::slice::from_raw_parts;
 
 use accesskit::{Action, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 
-use crate::names::{COMMANDS, COMMAND_PALETTE, EMPTY_PANEL, TABS, WORKSPACES};
+use crate::names::{COMMANDS, COMMAND_PALETTE, EMPTY_PANEL, TABS, TOOL_STRIP, WORKSPACES};
 use crate::records::{
-    node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, MARK, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, TAB, TAB_STRIP, TILE,
-    VIEW, WINDOW, WORKSPACE,
+    node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, MARK, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, STRIP_ENTRY, TAB,
+    TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
 };
 
 /// The palette's list of items, and an item in it: nodes the walk has no
@@ -177,6 +177,9 @@ pub enum Route<'a> {
     ActivateMark {
         mark: Parts<'a>,
     },
+    ChooseStripEntry {
+        entry: Parts<'a>,
+    },
     /// The tile's workspace, shown in its window.
     OpenWorkspace {
         tile: Parts<'a>,
@@ -292,6 +295,7 @@ impl Model {
             ROW if click => Route::ActivateRow { row: parts(index) },
             ITEM if click => Route::RunItem { overlay: parts(frame.ancestor(index, OVERLAY)?), item: frame.str(e.item) },
             MARK if click => Route::ActivateMark { mark: parts(index) },
+            STRIP_ENTRY if click => Route::ChooseStripEntry { entry: parts(index) },
             TILE if click => Route::OpenWorkspace { tile: parts(index) },
             _ => return None,
         })
@@ -406,8 +410,9 @@ unsafe fn add(frame: &mut Frame, r: &Record, parent: u32, scale: f32) -> Option<
     let expanded = props.filter(|p| r.kind == ROW && p.has_expanded != 0).map(|p| p.expanded != 0);
     let stored =
         StoredParts { owner: parts.owner, id: parts.id, key, previous: parts.previous, number: parts.number, row, other: parts.other };
-    if matches!(r.kind, TILE | MARK) {
-        parent = overview(frame, id, parent, bounds, stored);
+    if matches!(r.kind, TILE | MARK | STRIP_ENTRY) {
+        let list = if r.kind == STRIP_ENTRY { "/strip" } else { "/overview" };
+        parent = list_of(frame, id, list, parent, bounds, stored);
     }
     let index = frame.entries.len() as u32;
     frame.entries.push(Entry {
@@ -433,10 +438,11 @@ unsafe fn add(frame: &mut Frame, r: &Record, parent: u32, scale: f32) -> Option<
     Some(index)
 }
 
-/// The list the overview's tiles are options of, `<window>/overview`.
-fn overview(frame: &mut Frame, tile: Span, parent: u32, bounds: [f32; 4], parts: StoredParts) -> u32 {
-    let at = frame.str(tile).rfind("/overview/").map(|at| at + "/overview".len()).unwrap_or(0) as u32;
-    let prefix = Span(tile.0, at);
+/// The list of its window that `option` is one of: `<window>/overview` or
+/// `<window>/strip`.
+fn list_of(frame: &mut Frame, option: Span, list: &str, parent: u32, bounds: [f32; 4], parts: StoredParts) -> u32 {
+    let at = frame.str(option).find(list).map(|at| at + list.len()).unwrap_or(0) as u32;
+    let prefix = Span(option.0, at);
     if let Some(list) = frame.index(node_id(frame.str(prefix).as_bytes())) {
         let e = &mut frame.entries[list];
         e.bounds = [e.bounds[0].min(bounds[0]), e.bounds[1].min(bounds[1]), e.bounds[2].max(bounds[2]), e.bounds[3].max(bounds[3])];
@@ -594,7 +600,8 @@ fn relate(frame: &mut Frame) {
 }
 
 /// Keyboard focus as the Placement Tree has it: the palette's highlighted
-/// item while it is open, else the palette; the keyboard tile before the current workspace
+/// item while it is open, else the palette; the tool strip's entry with the
+/// keyboard; the keyboard tile before the current workspace
 /// while the overview is open; the focused View, else the active panel;
 /// else the window. The highlight and the current tile are focus, not
 /// `selected`: UI Automation neither invokes a selected node nor selects
@@ -605,7 +612,7 @@ fn focus(frame: &Frame) -> u64 {
         // An item's parent is its list, the list's its overlay.
         ITEM if e.state & SELECTED != 0 && focused(frame.entries[e.parent as usize].parent) => 6,
         OVERLAY if e.state & FOCUSED != 0 => 5,
-        MARK | TILE if e.state & FOCUSED != 0 => 4,
+        MARK | TILE | STRIP_ENTRY if e.state & FOCUSED != 0 => 4,
         TILE if e.state & SELECTED != 0 => 3,
         VIEW if e.state & FOCUSED != 0 => 2,
         PANEL if e.state & ACTIVE != 0 => 1,
@@ -653,6 +660,7 @@ fn fallback_name(frame: &Frame, e: &Entry) -> &'static str {
         OVERLAY => COMMAND_PALETTE,
         TAB_STRIP => TABS,
         LIST if frame.entries[e.parent as usize].kind == OVERLAY => COMMANDS,
+        LIST if frame.str(e.id).ends_with("/strip") => TOOL_STRIP,
         LIST => WORKSPACES,
         _ => "",
     }
@@ -672,7 +680,7 @@ fn role(kind: u32) -> Role {
         OVERLAY => Role::Dialog,
         LIST => Role::ListBox,
         ITEM => Role::ListBoxOption,
-        MARK | TILE => Role::ListBoxOption,
+        MARK | TILE | STRIP_ENTRY => Role::ListBoxOption,
         _ => Role::GenericContainer,
     }
 }
@@ -724,7 +732,7 @@ fn node(frame: &Frame, i: usize) -> Node {
             }
             node.add_action(Action::Click);
         }
-        ITEM | MARK | TILE => node.add_action(Action::Click),
+        ITEM | MARK | TILE | STRIP_ENTRY => node.add_action(Action::Click),
         _ => {}
     }
     node

@@ -164,8 +164,9 @@ os.unlink(sys.argv[1])
 ''')
 
 
-def stand_in(name, tables, answers):
-    """A script serving `tables` that answers each verb: done, or why not."""
+def stand_in(name, tables, answers, steps=None):
+    """A script serving `tables` that answers each verb: done, or why not. It
+    takes changes from the named pipe `steps`."""
     fixtures = run_dir / name
     fixtures.mkdir()
     for table, (schema, rows) in tables.items():
@@ -174,8 +175,9 @@ def stand_in(name, tables, answers):
     script = run_dir / f'{name}.sh'
     script.write_text('#!/bin/sh\n' + shlex.join([sys.executable, str(hang_up)]) + ' "$1" || exit\n' +
                       'exec ' + shlex.join([str(fake_tables), '--person', 'person:me',
-                                           *(arg for answer in answers for arg in ('--answer', answer)), '--socket']) + ' "$1" ' +
-                      ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) + '\n')
+                                           *(arg for answer in answers for arg in ('--answer', answer)), *(['--stdin'] if steps else []), '--socket']) + ' "$1" ' +
+                      ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) +
+                      (f' 0<>{shlex.quote(str(steps))}' if steps else '') + '\n')
     script.chmod(0o755)
     return script
 
@@ -239,8 +241,18 @@ def going(phase):
                                               'status.phase': phase, 'address': 'project:fleet/convoy:going'}])
 
 
+def letters(count):
+    schema = inbox_schema()
+    schema['fields'].append({'name': 'convoy', 'type': 'string'})
+    schema['about'] = [{'kind': 'convoy', 'field': 'convoy'}]
+    return (schema, [inbox_row(f'q{i:02}', 'person:me', 'waiting', f'Question {i}', f'2020-01-{i:02}T00:00:00Z') | {'convoy': 'project:fleet/convoy:going'}
+                     for i in range(1, count + 1)])
+
+
 HARBOUR_TABLES = {
     'projects': FLOTILLAD_TABLES['projects'],
+    # The rows of a section, which no provider reads as subjects.
+    'inbox': letters(14),
     'convoys': going('Active'),
     'berths': (described([('name', ['caption']), ('project', []), ('state', ['state']), ('address', [])], ['name'], 'berth',
                          parent=('project', 'projects')),
@@ -248,16 +260,56 @@ HARBOUR_TABLES = {
     'verbs': rows_of([verb('convoy.halt', 'Halt', effect='destructive', confirm='Halt {metadata.name}? Its crew stops.',
                            help='Stops the crew at once', person_when=GOING),
                       verb('convoy.rename', 'Rename', help='Gives it another title', person_when=GOING),
+                      verb('message.answer', 'Answer', help='Says what you decided', person_when=['.kind == question']),
+                      verb('message.shred', 'Shred'),
+                      verb('message.relaunch', 'Relaunch', when=['.kind == crash']),
                       verb('berth.dredge', 'Dredge', when=['.state == Free']),
                       verb('berth.salvage', 'Salvage', when=['.state == Sunk']),
                       verb('berth.scuttle', 'Scuttle', effect='destructive', help='Sinks what is moored there')], ['name']),
-    'verbs_params': rows_of([parameter('convoy.rename', 'title', 'string', True) | {'label': 'Title'}], ['verb', 'name']),
+    'verbs_params': rows_of([parameter('convoy.rename', 'title', 'string', True) | {'label': 'Title'},
+                             parameter('message.answer', 'text', 'text', True) | {'label': 'Your answer'}], ['verb', 'name']),
 }
 menu_dir = BUILD / 'state_behaviour_row_menu'
 shutil.rmtree(menu_dir, ignore_errors=True)
 menu_dir.mkdir()
-run_scenario(menu_dir, '--state_phase:row_menu', '--later_flotillad:'+str(stand_in('later', HARBOUR_TABLES | {'convoys': going('Landed')}, [])),
-             flotillad=stand_in('harbour', HARBOUR_TABLES, ['convoy.halt:the tide is out', 'convoy.rename:', 'berth.dredge:']))
+run_scenario(menu_dir, '--state_phase:row_menu', '--later_flotillad:'+str(stand_in('later', HARBOUR_TABLES | {'convoys': going('Landed'), 'inbox': letters(13)}, [])),
+             flotillad=stand_in('harbour', HARBOUR_TABLES, ['convoy.halt:the tide is out', 'convoy.rename:', 'berth.dredge:', 'message.shred:', 'message.answer:nobody waits for it']))
+
+# Home, its fleet changing under it.
+HOME_CONVOYS = described([('metadata.name', []), ('metadata.creationTimestamp', ['time']), ('spec.project_ref', []), ('spec.title', ['caption']),
+                          ('status.phase', ['state']), ('crew.stalled', []), ('address', [])], ['metadata.name'], 'convoy',
+                         parent=('spec.project_ref', 'projects'), titles={'crew.stalled': 'Crew stalled'})
+for described_field in HOME_CONVOYS['fields']:
+    described_field |= {'metadata.creationTimestamp': {'type': 'datetime', 'sortable': True}, 'crew.stalled': {'type': 'boolean', 'sortable': True},
+                        'status.phase': {'whereOperators': ['==', 'in']}}.get(described_field['name'], {})
+
+
+def home_convoy(name, title, created, phase='Active', stalled=False):
+    return {'metadata.name': name, 'metadata.creationTimestamp': created, 'spec.project_ref': 'fleet', 'spec.title': title,
+            'status.phase': phase, 'crew.stalled': stalled, 'address': f'project:fleet/convoy:{name}'}
+
+
+HOME_TABLES = {
+    'projects': FLOTILLAD_TABLES['projects'],
+    'convoys': (HOME_CONVOYS, [home_convoy('mast', 'Rig the mast', '2026-12-30T00:00:00Z'), home_convoy('leak', 'Stop the leak', '2026-12-01T00:00:00Z', stalled=True),
+                               home_convoy('hull', 'Painted the hull', '2026-12-29T00:00:00Z', 'Landed')]),
+    'convoy_subjects': ({'fields': [{'name': name, 'type': 'string', 'roles': ['caption'] if name == 'reference' else []}
+                                    for name in ('convoy', 'position', 'subject', 'reference')],
+                         'primaryKey': ['convoy', 'position'], 'subject': {'field': 'subject'},
+                         'foreignKeys': [{'fields': ['convoy'], 'reference': {'resource': 'convoys', 'fields': ['metadata.name']}, 'relation': 'parent'}]},
+                        [{'convoy': 'mast', 'position': '1', 'subject': 'repo:fleet/boat/cr:41', 'reference': 'fleet/boat!41'}]),
+    'inbox': (inbox_schema(), [inbox_row('rope', 'person:me', 'waiting', 'Which rope?', '2026-07-28T10:00:00Z'),
+                               inbox_row('cook', 'person:cook', 'waiting', 'For the cook', '2026-07-28T11:00:00Z')]),
+    'verbs': rows_of([verb('message.answer', 'Answer'), verb('message.set-aside', 'Set aside')], ['name']),
+    'verbs_params': rows_of([parameter('message.answer', 'text', 'text', True) | {'label': 'Your answer'}], ['verb', 'name']),
+}
+home_dir = BUILD / 'state_behaviour_home'
+shutil.rmtree(home_dir, ignore_errors=True)
+home_dir.mkdir()
+home_steps = home_dir / 'steps'
+os.mkfifo(home_steps)
+run_scenario(home_dir, '--state_phase:home', '--home_steps:'+str(home_steps),
+             flotillad=stand_in('home', HOME_TABLES, ['message.set-aside:the tide is out', 'message.answer:'], home_steps))
 
 # A profile main wrote before the core kept workspaces' Life (#631): its
 # `save` phase's files, given `lives_with` on two workspaces (one with

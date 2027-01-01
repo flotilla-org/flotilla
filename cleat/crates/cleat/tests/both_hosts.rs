@@ -123,12 +123,13 @@ impl App {
         let desc = CleatViewDesc { cols, rows, cell_width_px: 8.0, cell_height_px: 16.0, role };
         let view = unsafe { cleat_session_open_view(self.session, &desc) };
         assert!(!view.is_null());
-        self.until("the view's role", || unsafe { cleat_view_role(view) } == role);
-        Shown { surface: Surface::View(view), rows: Vec::new(), kind: 0, frames: 0 }
+        let granted = if role == CLEAT_ROLE_TYPIST { CLEAT_ROLE_CONTROLLER } else { role };
+        self.until("the view's role", || unsafe { cleat_view_role(view) } == granted);
+        Shown { surface: Surface::View(view), rows: Vec::new(), kind: 0, images: 0, cursor: (0, 0), frames: 0 }
     }
 
     fn main_view(&self) -> Shown {
-        Shown { surface: Surface::Session(self.session), rows: Vec::new(), kind: 0, frames: 0 }
+        Shown { surface: Surface::Session(self.session), rows: Vec::new(), kind: 0, images: 0, cursor: (0, 0), frames: 0 }
     }
 
     /// Look at `shown` after each wake until `done` likes what it shows.
@@ -180,6 +181,8 @@ struct Shown {
     surface: Surface,
     rows: Vec<String>,
     kind: u32,
+    images: usize,
+    cursor: (u16, u16),
     frames: usize,
 }
 
@@ -197,6 +200,8 @@ impl Shown {
             if update.dirty != CleatDirtyState::Clean {
                 self.frames += 1;
                 self.kind = update.viewport_kind;
+                self.images = update.image_placement_count;
+                self.cursor = (update.cursor.col, update.cursor.row);
                 self.rows.resize(usize::from(update.rows), String::new());
                 let ops = if update.op_count == 0 { &[] } else { slice::from_raw_parts(update.ops, update.op_count) };
                 for row in ops.iter().filter(|op| op.row_desc_count > 0).flat_map(|op| slice::from_raw_parts(op.rows, op.row_desc_count)) {
@@ -374,7 +379,7 @@ fn a_second_handle_sees_the_same_session(host: Host) {
     };
     assert!(!second.is_null());
     app.until("its role", || unsafe { cleat_session_role(second) } == CLEAT_ROLE_CONTROLLER);
-    let mut other = Shown { surface: Surface::Session(second), rows: Vec::new(), kind: 0, frames: 0 };
+    let mut other = Shown { surface: Surface::Session(second), rows: Vec::new(), kind: 0, images: 0, cursor: (0, 0), frames: 0 };
     assert!(app.main_view().write("from-the-first\n"));
     app.sees(&mut other, "the first handle's text", |other| other.has("from-the-first"));
     unsafe { cleat_session_destroy(second) };
@@ -429,6 +434,25 @@ fn an_image_is_there_with_the_frame_that_shows_it(host: Host) {
     });
 }
 
+// With the typing not echoed, each of these is a frame in which no row changes.
+fn an_image_or_the_cursor_alone_is_a_change(host: Host) {
+    let app = App::new(host, "stty raw -echo; printf ready; exec cat");
+    let mut main = app.main_view();
+    let mut second = app.view(80, 24, CLEAT_ROLE_WATCHER);
+    let mut each_sees = |what: &str, done: &dyn Fn(&Shown) -> bool| {
+        app.sees(&mut main, what, done);
+        app.sees(&mut second, what, done);
+    };
+    each_sees("the start", &|view| view.has("ready"));
+    let write = |bytes: &str| assert!(app.main_view().write(bytes));
+    write("\x1b_Ga=T,C=1,q=2,i=77,p=1,f=24,s=1,v=1,c=1,r=1;AQID\x1b\\");
+    each_sees("the image", &|view| view.images == 1);
+    write("\x1b[5;7H");
+    each_sees("the cursor elsewhere", &|view| view.cursor == (6, 4));
+    write("\x1b_Ga=d,d=A,q=2\x1b\\");
+    each_sees("the image gone", &|view| view.images == 0);
+}
+
 // Moving takes every view along, live, with its size and role: none has to be
 // opened again.
 fn a_move_takes_every_view_along(host: Host) {
@@ -436,6 +460,7 @@ fn a_move_takes_every_view_along(host: Host) {
     let mut main = app.main_view();
     let mut second = app.view(70, 20, CLEAT_ROLE_CONTROLLER);
     let mut watcher = app.view(80, 24, CLEAT_ROLE_WATCHER);
+    let mut typist = app.view(30, 10, CLEAT_ROLE_TYPIST);
     app.sees(&mut second, "the history", |second| second.has("line-59"));
     second.scroll(-20);
     app.sees(&mut second, "history in one view", Shown::browsing);
@@ -469,7 +494,9 @@ fn a_move_takes_every_view_along(host: Host) {
             app.sees(shown, &line, |shown| shown.has(&line));
         }
         assert!(!watcher.write("no"));
-        // Both controlling views still have a say in the size.
+        assert!(typist.write("typed\n"));
+        app.sees(&mut typist, "what it typed", |typist| typist.has("typed"));
+        // Both controlling views still have a say in the size, and the typist none.
         assert_eq!(main.rows.len(), 20);
     }
 }
@@ -495,6 +522,7 @@ on_both_hosts! {
     a_second_handle_sees_the_same_session
     the_clipboard_reaches_an_attachment_once
     an_image_is_there_with_the_frame_that_shows_it
+    an_image_or_the_cursor_alone_is_a_change
     a_move_takes_every_view_along
 }
 

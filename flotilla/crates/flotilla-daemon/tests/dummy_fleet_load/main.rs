@@ -47,6 +47,8 @@
 //! `load_relay` compares what flotillad asks of GitHub, and how soon it knows of a change, with
 //! flotilla.work's relay and without it, in 25 minutes (see [`relay_costs`]).
 //!
+//! `printing_tools` measures what tools that print cost (see [`printing_tools`]).
+//!
 //! Each home seeds the designated fleet project its roles live under. Turn
 //! delivery is timed from each engine Message's creation entry to the
 //! AgentSession receipt edge about it, followed on the decided store's log.
@@ -69,6 +71,7 @@
 
 mod edge_costs;
 mod edges;
+mod printing_tools;
 mod relay_costs;
 
 use edges::Installed;
@@ -896,10 +899,9 @@ fn load_driver_smoke() {
 
 async fn load_driver_smoke_run() {
     // One long-runner task; the integration scenarios exchange several.
-    // Production heartbeat and controller resync; the dummy kind, seeded after
-    // startup, is probed on the next short pass rather than the production one.
+    // Production heartbeat and controller resync.
     let watchdog = Watchdog::start(Duration::from_secs(600));
-    let options = RuntimeOptions { fulfilment_probe_interval: Duration::from_millis(200), ..RuntimeOptions::default() };
+    let options = RuntimeOptions::default();
     let fleet = InProcessFleet::start(1, &dummy_fleet_settings(1), options).await;
     let plan = smoke_plan();
     watchdog.enter("run");

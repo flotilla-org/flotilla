@@ -334,13 +334,13 @@ impl ReadProjections<'_> {
         launches: &[flotilla_resources::vessel_records::VesselRecord],
     ) -> Result<BTreeMap<String, String>, String> {
         use flotilla_resources::vessel_records::{LeaseRealisation, LeasingHost, WaitingWork};
+        let mut told = flotilla_resources::vessel_records::room_waits(self.lifecycles, convoy, launches)?;
         let waiting = WaitingWork::of(convoy, launches);
         if waiting.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(told);
         }
         let names = waiting.iter().map(|work| work.decision.target_host.reference.to_string());
         let hosts = self.reads.hosts.query(namespace, &StoreQuery::names(names, true)).await.map_err(|error| error.to_string())?;
-        let mut told = BTreeMap::new();
         for work in waiting {
             let reference = work.decision.target_host.reference.as_str();
             let Some(host) = hosts.iter().find(|host| host.object.metadata.name == reference) else { continue };
@@ -753,7 +753,9 @@ impl ReadProjections<'_> {
                 grants,
                 harnesses,
                 toolchains: facts.map(|facts| facts.toolchains.clone()).unwrap_or_default(),
-                gui_session_logged_in: facts.map(|facts| facts.gui_session_logged_in),
+                gui_session_logged_in: facts
+                    .filter(|facts| facts.unknown(&flotilla_resources::FulfilmentGrant::gui_session().0).is_none())
+                    .map(|facts| facts.gui_session_logged_in),
                 free_vessel_slots,
                 crew_pool_missing: facts.and_then(|facts| facts.crew_pool_missing),
                 max_vessels,

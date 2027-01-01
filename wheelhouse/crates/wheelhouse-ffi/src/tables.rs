@@ -5,6 +5,7 @@
 //! Rich Text table Embed shows (#561).
 use super::*;
 use crate::acts::ActViews;
+use crate::table_page::PageView;
 use binnacle_core::{Axis, Compared, ConditionState, Grid, Key, TextQuery, Viewport};
 use binnacle_ffi::BinnacleGrid;
 use binnacle_group::items::ItemSource;
@@ -56,6 +57,8 @@ pub struct WheelhouseTable {
     pub(crate) acts: ActViews,
     /// What the last wheelhouse_table_message read.
     pub(crate) message: ActViews,
+    /// What the last wheelhouse_table_page read.
+    pub(crate) page: PageView,
 }
 
 /// A subject a row names: its kind and its address.
@@ -246,6 +249,7 @@ pub(crate) fn handle<T: Into<ServedTable>>(opened: Option<(T, Grid)>) -> *mut Wh
         about: Vec::new(),
         acts: ActViews::default(),
         message: ActViews::default(),
+        page: PageView::default(),
     }))
 }
 

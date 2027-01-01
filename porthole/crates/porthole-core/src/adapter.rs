@@ -8,6 +8,7 @@ use crate::{
     attention::AttentionInfo,
     content_rect::ContentRectInfo,
     display::DisplayInfo,
+    element::{Delivery, ElementAction, ElementTarget, ElementTree, Stopped},
     input::{ButtonSpec, ClickSpec, KeyEvent, KeyStrokeSpec, PointerMoveSpec, ScrollSpec},
     permission::{SystemPermissionPromptOutcome, SystemPermissionStatus},
     placement::GeometrySnapshot,
@@ -444,11 +445,31 @@ pub trait Adapter: Send + Sync {
     /// window but no usable content child.
     async fn content_rect(&self, surface: &SurfaceInfo) -> Result<ContentRectInfo, PortholeError>;
 
+    /// Reads the elements of a surface.
+    async fn elements(&self, _surface: &SurfaceInfo) -> Result<ElementTree, Stopped> {
+        Err(no_elements(self.name()).into())
+    }
+
+    /// Refuses a selector that can't be read, without reading any surface.
+    fn check_selector(&self, _selector: &str) -> Result<(), Stopped> {
+        Err(no_elements(self.name()).into())
+    }
+
+    /// Does `action` to the one element of a surface that `target` names, without taking the
+    /// front or moving the pointer.
+    async fn act_on_element(&self, _surface: &SurfaceInfo, _target: &ElementTarget, _action: &ElementAction) -> Result<Delivery, Stopped> {
+        Err(no_elements(self.name()).into())
+    }
+
     /// The canonical string names of capabilities this adapter supports.
     /// Each entry corresponds to a verb/resource that the adapter can resolve
     /// non-trivially. Callers treat absence as "adapter cannot do this";
     /// presence means "calling this will have real effect on this platform."
     fn capabilities(&self) -> Vec<&'static str>;
+}
+
+fn no_elements(adapter: &str) -> PortholeError {
+    PortholeError::new(ErrorCode::AdapterUnsupported, format!("the {adapter} adapter reads no elements"))
 }
 
 #[cfg(test)]

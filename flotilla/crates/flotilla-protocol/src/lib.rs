@@ -16,6 +16,7 @@ pub mod leaf;
 mod message_reference;
 pub use message_reference::MessageReference;
 mod lifecycle;
+pub mod old_names;
 pub mod output;
 pub mod path_context;
 mod placement;
@@ -67,7 +68,7 @@ pub use view_address::ViewAddress;
 /// This names a home: the key for routing commands, replay cursors, and event
 /// attribution. `HostName` remains only for display metadata and
 /// legacy execution/path contexts that are not a home's identity.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, HeapBytes)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
 #[serde(transparent)]
 pub struct NodeId(String);
 

@@ -201,7 +201,7 @@ impl WorkspaceRecord {
             };
         };
         let host = self.slot(relative_to).ok().filter(|host| !matches!(host.spec.content, Content::HostDocument { .. }));
-        match host.and_then(|host| managed.agent_session(&self.own_source(&host))).and_then(|session| session.document(key)) {
+        match host.and_then(|host| managed.agent_session(&self.slot_source(&host, managed))).and_then(|session| session.document(key)) {
             Some(document) => SlotSource::Local(document),
             None => SlotSource::Held,
         }

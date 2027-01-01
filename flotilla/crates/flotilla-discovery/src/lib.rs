@@ -26,6 +26,8 @@ use flotilla_provider_runtime::{execution_context::AccountVariables, EnvVars, Pr
 use futures::StreamExt;
 
 use flotilla_environment::environment::EnvironmentProvider;
+pub use flotilla_vcs::anonymous_reads;
+
 pub mod detectors;
 pub mod environment_manager;
 pub mod environments;
@@ -177,6 +179,9 @@ pub struct DiscoveryRuntime {
     #[builder(default)]
     pub observation_credentials: observation_credentials::ObservationCredentials,
     pub env: Arc<dyn EnvVars>,
+    /// Whether each repository's server served it to a reader with no credential.
+    #[builder(default)]
+    pub anonymous_reads: anonymous_reads::AnonymousReads,
     /// Host free-space measurement for admission; injected like the runner.
     pub available_space_probe: Arc<dyn AvailableSpaceProbe>,
     /// The host's budget for blocking filesystem probes: admission's free-space reads and
@@ -369,6 +374,7 @@ impl DiscoveryRuntime {
             runner: Arc::new(flotilla_provider_runtime::ProcessCommandRunner),
             observation_credentials: Default::default(),
             env: Arc::new(ProcessEnvVars),
+            anonymous_reads: Default::default(),
             available_space_probe: system_available_space_probe(),
             blocking_probe: Default::default(),
             http: Arc::new(flotilla_provider_runtime::ReqwestHttpClient::new()),

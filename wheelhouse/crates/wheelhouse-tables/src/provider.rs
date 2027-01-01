@@ -29,7 +29,7 @@ use crate::acts::{applicable, Act};
 use crate::feed::ServerVerbs;
 use crate::linked::{offers, Offer};
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
-use crate::row_menu::Asked;
+use crate::row_menu::{Asked, READING};
 use crate::runs::{Answer, Runs, Ticket};
 use crate::states::{Convoy, CrewRead, StateRead, States, LAUNCHES};
 use crate::subjects::{Crew, Subject, Subjects, TableId, NAMESPACE, SOURCE};
@@ -356,6 +356,13 @@ impl Provider {
         self.subjects.crew(address)
     }
 
+    /// What the subject that the one at `address` is under is called, and its
+    /// change requests by their numbers.
+    pub fn about(&self, kind: &str, address: &str) -> (Option<String>, Vec<String>) {
+        let subject = Subject { kind: kind.to_owned(), address: address.to_owned() };
+        (self.subjects.parent_label(&subject), self.subjects.change_requests(&subject))
+    }
+
     /// Takes what came since the host last looked, opens the watches the
     /// sources ask for, and returns the patches that bring the core up to
     /// date.
@@ -488,9 +495,8 @@ impl Provider {
         }
     }
 
-    /// The verbs have come, or the server offers none.
     fn verbs_read(&self) -> bool {
-        self.verbs.as_ref().is_some_and(|verbs| verbs.refused || verbs.verbs.catalogue(|_| ()).is_some())
+        self.verbs.as_ref().is_some_and(ServerVerbs::read)
     }
 
     /// Why [`Provider::acts`] can't say yet what there is to do, where it can't.
@@ -498,7 +504,7 @@ impl Provider {
         if self.verbs_read() {
             return None;
         }
-        Some(self.unreached().unwrap_or_else(|| "Reading what can be done…".to_owned()))
+        Some(self.unreached().unwrap_or_else(|| READING.to_owned()))
     }
 
     fn unreached(&self) -> Option<String> {

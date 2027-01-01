@@ -20,11 +20,15 @@ use flotilla_resources::{
 use flotilla_store::PlacementImageSourceStoreExt;
 use futures::future::BoxFuture;
 use sha2::Digest;
-use tokio_util::task::AbortOnDropHandle;
+use tokio::sync::Notify;
 use tracing::warn;
 
-use super::{capability_images::CapabilityImages, discovery::recent, docker::drydock_image_pull_auth};
-use crate::fulfilment_probe::{finding_of, in_time, not_observed};
+use super::{
+    capability_images::{CapabilityImages, Underway},
+    discovery::recent,
+    docker::drydock_image_pull_auth,
+};
+use crate::fulfilment_probe::{finding_of, in_time, not_observed, unmade};
 
 /// What a look found, or who holds the device it was refused for.
 type Look = Result<CapabilityFinding, String>;
@@ -32,14 +36,22 @@ type Look = Result<CapabilityFinding, String>;
 /// The looks at devices under way and the last of each, by kind and capability. A look outlives
 /// the pass that began it.
 #[derive(Default)]
-pub(super) struct DeviceProbes(Mutex<BTreeMap<(String, String), Probe>>);
+pub(super) struct DeviceProbes {
+    probes: Mutex<BTreeMap<(String, String), Probe>>,
+    /// Told as each look ends.
+    ended: Arc<Notify>,
+}
 
 enum Probe {
-    Looking(AbortOnDropHandle<Look>),
+    Looking(Underway<Look>),
     Looked { at: DateTime<Utc>, look: Look },
 }
 
 impl DeviceProbes {
+    pub(super) fn new(ended: Arc<Notify>) -> Self {
+        Self { probes: Mutex::default(), ended }
+    }
+
     /// The finding of the last look of `key`, begun again by `start` once it is no longer recent.
     /// While a look is under way, or refused because the device is held, what `stood` before does.
     async fn finding(
@@ -49,34 +61,41 @@ impl DeviceProbes {
         start: impl Future<Output = Result<BoxFuture<'static, Look>, CapabilityFinding>>,
     ) -> CapabilityFinding {
         let standing = |otherwise| stood.filter(|stood| stood.value != ConditionValue::Unknown).cloned().unwrap_or(otherwise);
-        let looking = || standing(not_observed("Looking", "the device is being looked at"));
-        let shown = |look: Look| look.unwrap_or_else(|held| standing(not_observed("Held", &held)));
+        let looking = || standing(not_observed(CapabilityFinding::LOOKING, "the device is being looked at"));
+        let shown = |look: Look| match look {
+            Ok(finding) if finding.is_awaited() => standing(finding),
+            Ok(finding) => finding,
+            Err(held) => standing(not_observed(CapabilityFinding::HELD, &held)),
+        };
+        let answered = |look: &Look| !matches!(look, Ok(finding) if finding.is_awaited());
         let ended = {
-            let mut probes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut probes = self.probes.lock().unwrap_or_else(PoisonError::into_inner);
             match probes.remove(&key) {
-                Some(Probe::Looking(look)) if !look.is_finished() => {
-                    probes.insert(key, Probe::Looking(look));
-                    return looking();
-                }
-                Some(Probe::Looked { at, look }) if recent(at) => {
+                Some(Probe::Looked { at, look }) if recent(at) && answered(&look) => {
                     probes.insert(key, Probe::Looked { at, look: look.clone() });
                     return shown(look);
                 }
-                Some(Probe::Looking(look)) => Some(look),
+                Some(Probe::Looking(mut look)) => match look.ended() {
+                    Some(ended) => Some(ended),
+                    None => {
+                        probes.insert(key, Probe::Looking(look));
+                        return looking();
+                    }
+                },
                 _ => None,
             }
         };
         let (probe, finding) = match ended {
             Some(look) => {
-                let look = look.await.unwrap_or_else(|error| Ok(not_observed("NotObserved", &error.to_string())));
+                let look = look.unwrap_or_else(|error| Ok(unmade(&VesselError::Unanswered(error))));
                 (Probe::Looked { at: clock::now(), look: look.clone() }, shown(look))
             }
             None => match start.await {
-                Ok(look) => (Probe::Looking(AbortOnDropHandle::new(tokio::spawn(look))), looking()),
+                Ok(look) => (Probe::Looking(Underway::begin(look, &self.ended)), looking()),
                 Err(unmet) => return unmet,
             },
         };
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(key, probe);
+        self.probes.lock().unwrap_or_else(PoisonError::into_inner).insert(key, probe);
         finding
     }
 }
@@ -95,7 +114,7 @@ pub(super) async fn lent_findings(
 ) -> BTreeMap<String, CapabilityFinding> {
     let offered = provider.offered_devices();
     let offer = |devices: &[String]| match &offered {
-        None => not_observed("NotObserved", "its drydock has not said what devices it lends"),
+        None => not_observed(CapabilityFinding::UNANSWERED, "its drydock has not said what devices it lends"),
         Some(offered) => match devices.iter().find(|device| !offered.contains(device)) {
             Some(absent) => CapabilityFinding {
                 value: ConditionValue::False,
@@ -105,7 +124,12 @@ pub(super) async fn lent_findings(
             None => CapabilityFinding { value: ConditionValue::True, reason: "Offered".into(), message: devices.join(", ") },
         },
     };
-    let mut found: BTreeMap<_, _> = declared.lent().map(|(unit, devices)| (unit.to_owned(), offer(devices))).collect();
+    // What was found before holds until the drydock says.
+    let standing = |name: &str, finding: CapabilityFinding| match finding.is_awaited() {
+        true => stood.get(name).filter(|stood| stood.value != ConditionValue::Unknown).cloned().unwrap_or(finding),
+        false => finding,
+    };
+    let mut found: BTreeMap<_, _> = declared.lent().map(|(unit, devices)| (unit.to_owned(), standing(unit, offer(devices)))).collect();
     for sought in declared.probed().filter(|sought| !sought.devices.is_empty()) {
         let offered = offer(sought.devices);
         let finding = match offered.value {
@@ -113,7 +137,7 @@ pub(super) async fn lent_findings(
                 let start = look(kind, realisation, provider, images, &sought, host);
                 images.probes.finding((kind.to_owned(), sought.name.to_owned()), stood.get(sought.name), start).await
             }
-            _ => offered,
+            _ => standing(sought.name, offered),
         };
         found.insert(sought.name.to_owned(), finding);
     }
@@ -168,6 +192,7 @@ async fn look(
         match found {
             Ok(finding) => Ok(finding),
             Err(EnvironmentProvisionError::Held(held)) => Err(held),
+            Err(EnvironmentProvisionError::Unanswered(error)) => Ok(unmade(&VesselError::Unanswered(error))),
             Err(error) => Ok(not_observed("NotObserved", &error.to_string())),
         }
     }))
@@ -204,8 +229,7 @@ impl Vessel {
         };
         let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
         let agent = handle.agent();
-        let output =
-            in_time(program, async { agent.run_command(program, &arguments).await.map_err(|error: VesselError| error.to_string()) });
+        let output = in_time(program, agent.run_command(program, &arguments));
         let finding = finding_of(program, output.await);
         self.remove(&handle).await;
         Ok(finding)

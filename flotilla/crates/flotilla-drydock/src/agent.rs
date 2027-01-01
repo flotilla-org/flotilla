@@ -317,6 +317,9 @@ fn collected((stdout, stderr, exit): (Vec<u8>, Vec<u8>, drydock_agent::ExitStatu
 
 #[async_trait]
 impl AgentClient for DrydockClient {
+    async fn closed(&self) {
+        self.0.closed().await;
+    }
     fn platform(&self) -> Option<flotilla::Platform> {
         self.0.hello().platform.as_ref().map(|platform| flotilla::Platform::new(&platform.os, &platform.architecture))
     }

@@ -71,8 +71,8 @@ const STOOD: Duration = Duration::from_millis(100);
 ///   looked for at the same times, and finds the same file.
 /// - Either's file that is no longer where it was is searched for at that look.
 ///
-/// Its bytes are read a part at a time, with nothing open or held between reads: following a file costs
-/// a watch of it, and what is appended would wait here until it is shipped.
+/// Its bytes are read a part at a time, as they are shipped. What following it tells of an append is
+/// that there is one: nothing of it is held here meanwhile.
 pub struct VesselTranscript {
     files: Arc<dyn VesselFiles>,
     home: PathBuf,
@@ -255,5 +255,9 @@ impl ByteSource for VesselTranscript {
             true => Ok(bytes),
             false => Err(io::Error::other(format!("{} changed while it was read", file.path))),
         }
+    }
+
+    async fn follow(&self, file: &SourceFile) -> io::Result<Followed> {
+        self.files.follow(&self.home.join(&file.path), file.len).await
     }
 }

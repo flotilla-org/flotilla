@@ -11,7 +11,7 @@ use flotilla_protocol::{
 use flotilla_schema::{ColumnDef, ColumnType, Table};
 use flotilla_verbs::{Call, Failure, NativeVerb, ParamPresentation, Picks, Presentation, Verb, VerbRegistry};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::{
     catalog::{Catalog, Subjects},
@@ -117,7 +117,7 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
     let wipe = broken(&catalog, "convoy.wipe").expect("broken");
     assert_eq!(
         wipe,
-        "condition `status.phase`: expected a field path starting with `.` at byte 5 of `$row status.phase`; `status.nothing` is not a column of `convoys`; \
+        "condition `status.phase`: expected a column path starting with `.`; `status.nothing` is not a column of `convoys`; \
          a destructive verb needs a confirm; the verb takes one subject at a time, so it cannot pick a set; \
          `convoy.group` is already the `convoy` default"
     );
@@ -257,9 +257,16 @@ struct Running;
 
 #[async_trait]
 impl super::Homes for Running {
-    async fn invoke(&self, _: &str, _: &CommandCaller, _: &str, _: &str, request: Invocation) -> Result<Invoked, super::invoke::NotRun> {
+    async fn invoke(
+        &self,
+        _: &str,
+        _: &CommandCaller,
+        _: &str,
+        _: &flotilla_verbs::VerbDeclaration,
+        request: Invocation,
+    ) -> Result<Invoked, super::invoke::NotRun> {
         let outcomes = request.subjects.into_iter().map(|subject| flotilla_protocol::verbs::Outcome::done(subject, None)).collect();
-        Ok(Invoked { invocation: request.invocation, outcomes })
+        Ok(Invoked { invocation: request.invocation, outcomes, renamed: Vec::new() })
     }
 
     async fn name(&self, home: &str) -> String {
@@ -283,39 +290,47 @@ async fn a_set_held_at_different_homes_runs_nowhere() {
     assert_eq!(statuses(&invoked), [Status::Done]);
 }
 
-/// `convoy.settle_promise`'s parameters.
+const RENAMED: &[(&str, u32)] = &[("hosts", 9)];
+
 #[derive(Verb, Deserialize, Serialize)]
-#[verb(name = "convoy.settle_promise", subject = "convoy", effect = "write")]
-struct Settle {
-    promise: String,
-    outcome: String,
+#[verb(name = "convoy.hail", was("convoy.ahoy", RENAMED), subject = "convoy", effect = "write")]
+struct Hail {
+    #[param(was("shout", RENAMED))]
+    words: String,
+    times: Option<u8>,
 }
 
-/// `convoy.resolve_stall`, by name.
-#[derive(Verb, Deserialize, Serialize)]
-#[verb(name = "convoy.resolve_stall", subject = "convoy", effect = "write")]
-struct Resolve {}
-
-// Behaviour (#5979): a caller from before two verbs were renamed runs them by their former names,
-// `ruling` read as `outcome`. The catalog lists only the new ones.
+// Behaviour: a verb, and a parameter of one, runs by its old name; the answer says each old name
+// the call used and what it is called now, and each is counted. No listing shows one, and a
+// parameter given by both its names is refused.
 #[tokio::test]
-async fn a_renamed_verb_runs_by_its_former_name() {
+async fn a_renamed_verb_runs_by_its_old_name_and_says_its_new_one() {
     let mut registry = VerbRegistry::new();
-    registry.register(echo::<Settle>()).unwrap();
-    registry.register(echo::<Resolve>()).unwrap();
-    registry
-        .present(
-            ["convoy.settle_promise", "convoy.resolve_stall"].map(|name| Presentation { picks: Picks::Each, ..Presentation::new(name) }),
-        )
-        .unwrap();
+    registry.register(echo::<Hail>()).unwrap();
+    registry.present([Presentation { picks: Picks::Each, ..Presentation::new("convoy.hail") }]).unwrap();
     let catalog = Catalog::new(registry, &Rows);
     let verbs = Verbs { catalog, subjects: Arc::new(Rows), policy: Arc::new(AllowAll), homes: Arc::new(Running) };
-    assert_eq!(verbs.catalog.entries().count(), 2);
 
-    let settled = call(&verbs, "convoy.promise_verdict", &[RUNNING], json!({"promise": "p", "ruling": "keep"})).await.unwrap();
-    assert_eq!(settled.outcomes[0].result, Some(json!({"subjects": [RUNNING], "params": {"promise": "p", "outcome": "keep"}})));
-    let resolved = call(&verbs, "convoy.supervise", &[RUNNING], json!({})).await.unwrap();
-    assert_eq!(statuses(&resolved), [Status::Done]);
+    let old = call(&verbs, "convoy.ahoy", &[RUNNING], json!({"shout": "all hands", "times": 2})).await.unwrap();
+    let new = call(&verbs, "convoy.hail", &[RUNNING], json!({"words": "all hands", "times": 2})).await.unwrap();
+    assert_eq!(old.outcomes, new.outcomes);
+    assert_eq!(statuses(&old), [Status::Done]);
+    let said: Vec<_> = old.renamed.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("the verb `convoy.ahoy` is now called `convoy.hail`"), "{said:?}");
+    assert!(said[1].starts_with("the parameter `shout` is now called `words`"), "{said:?}");
+    assert!(new.renamed.is_empty());
+
+    let declaration = &verbs.catalog.get("convoy.ahoy").expect("the verb by its old name").declaration;
+    assert_eq!(declaration.old_names().map(|old| old.uses()).collect::<Vec<_>>(), [1, 1]);
+    let to = |version| declaration.spoken_to("hosts", version, Map::from_iter([("words".to_owned(), json!("hey"))]));
+    assert_eq!(to(8), ("convoy.ahoy", Map::from_iter([("shout".to_owned(), json!("hey"))])));
+    assert_eq!(to(9), ("convoy.hail", Map::from_iter([("words".to_owned(), json!("hey"))])));
+
+    let listed = verbs.listing().to_string();
+    assert!(listed.contains("convoy.hail") && !listed.contains("ahoy") && !listed.contains("shout"), "{listed}");
+    let twice = call(&verbs, "convoy.hail", &[RUNNING], json!({"words": "a", "shout": "b"})).await;
+    assert!(matches!(twice, Err(Refusal::Invalid(_))), "{twice:?}");
 }
 
 /// A verb run where the caller connects, as an artifact's put is.

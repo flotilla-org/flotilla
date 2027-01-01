@@ -1,0 +1,13 @@
+[package]
+name = "rigging-question"
+version = "0.1.0"
+publish = false
+description = "Something a person answers: its name, help, kind, value, choices, where the value comes from and what undoing it returns to"
+
+# No I/O and no dependencies, and it draws nothing.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[lints.clippy]
+absolute_paths = "warn"

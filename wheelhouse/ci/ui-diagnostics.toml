@@ -204,10 +204,22 @@ flag = "page_parts"
 prefix = "page-parts"
 os = ["linux", "macos", "windows"]
 
+# The tool strip over a canned list, narrow and wide (docs/design/subject-workspaces.md, "Tool strip").
+[[diagnostic]]
+flag = "tool_strip"
+prefix = "tool-strip"
+os = ["linux", "macos", "windows"]
+
 # The picker's page over canned answers in flotilla's place (docs/design/new-picker/README.md).
 [[diagnostic]]
 flag = "picker_page"
 prefix = "picker-page"
+os = ["linux", "macos", "windows"]
+
+# Each of Settings' pages, and changes made on them (docs/design/settings.md, "The pages").
+[[diagnostic]]
+flag = "settings_page"
+prefix = "settings-page"
 os = ["linux", "macos", "windows"]
 
 # The connecting screen in each state a person can meet (docs/mac-app.md).

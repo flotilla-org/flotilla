@@ -1,0 +1,20 @@
+[package]
+name = "cleat-view-wasm"
+version = "0.1.0"
+description = "A Cleat terminal for the browser: cleat-view with generated TypeScript types"
+publish = false
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cleat-protocol.workspace = true
+cleat-view.workspace = true
+console_error_panic_hook.workspace = true
+js-sys.workspace = true
+serde = {workspace = true, features = ["derive"]}
+serde_json.workspace = true
+tsify = {workspace = true, features = ["js"]}
+wasm-bindgen.workspace = true

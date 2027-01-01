@@ -227,11 +227,7 @@ impl<O> ConvoyPlacement<O> {
 
 /// The placement launch `record` was admitted with, `over` as given.
 pub fn placement_of<O>(record: &ConvoyRecord, over: O) -> ConvoyPlacement<O> {
-    let pins = record.admission.as_deref().map(|admission| &admission.vessel_placements);
-    let host = |work: &str| {
-        let pinned = pins.and_then(|pins| pins.get(work)).map(|pin| &pin.decision);
-        pinned.or(record.placement()).map(|decision| decision.target_host.reference.clone())
-    };
+    let host = |work: &str| record.placement_of_work(work).map(|decision| decision.target_host.reference.clone());
     let works = record.workflow().vessels.iter().map(|work| WorkPlacement { name: work.name.clone(), host: host(&work.name) });
     ConvoyPlacement { name: record.name.clone(), home: record.home.clone(), over, works: works.collect() }
 }
@@ -319,7 +315,8 @@ pub struct ConvoyNotes {
     /// home's own.
     pub stalls: crate::Stalls,
     /// What each seat left idle waits for that will give it its next turn, by work, then role: its
-    /// change request's checks, or a person's reply. Such a seat is not stalled (#5617).
+    /// change request's checks, a person's reply, or runs of its own (#6114). Such a seat is not stalled
+    /// (#5617), unless its own runs are all it waits for and have told nothing for too long.
     pub waiting: Waiting,
     /// When the home last scanned the convoy's branches for subjects, which paces the next scan.
     pub branch_subject_scan_at: Option<DateTime<Utc>>,
@@ -447,6 +444,12 @@ impl ConvoyRecord {
     /// Where admission placed its vessels, when it pinned them.
     pub fn placement(&self) -> Option<&PlacementDecision> {
         self.admission.as_deref()?.placement_decision.as_ref()
+    }
+
+    /// Where admission placed `work`: its own pin, else the convoy's placement.
+    pub fn placement_of_work(&self, work: &str) -> Option<&PlacementDecision> {
+        let pins = self.admission.as_deref().map(|admission| &admission.vessel_placements);
+        pins.and_then(|pins| pins.get(work)).map(|pin| &pin.decision).or(self.placement())
     }
 
     /// The checkouts its admission adopted, by repository.

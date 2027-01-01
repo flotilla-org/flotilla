@@ -466,13 +466,13 @@ async fn a_verb_called_where_its_subject_is_not_homed_is_refused_naming_its_home
         subjects: vec![subject.clone()],
         params: serde_json::json!({ "reason": "done with it" }).as_object().cloned().expect("params"),
     };
-    let action = CommandAction::InvokeVerb { namespace: NAMESPACE.into(), verb: "convoy.abandon".into(), invocation };
+    let action = CommandAction::InvokeVerb { namespace: NAMESPACE.into(), verb: "convoy.abandon".into(), invocation: invocation.into() };
     let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
     let (called, _) = there.call_home(&here.home(), call).await;
     let Called::Answered(answer, _) = &called else { panic!("answered by the host called: {called:?}") };
     let CommandValue::VerbInvoked { invoked } = &**answer else { panic!("the verb's outcomes: {answer:?}") };
     let [outcome] = invoked.outcomes.as_slice() else { panic!("one outcome: {invoked:?}") };
-    assert_eq!((outcome.subject.as_str(), outcome.status), (subject.as_str(), Status::Refused));
+    assert_eq!((outcome.subject.as_str(), outcome.status.into()), (subject.as_str(), Status::Refused));
     let reason = outcome.reason.as_deref().unwrap_or_default();
     assert!(reason.contains("at its home on there") && reason.contains(&there.home()), "{reason}");
 }

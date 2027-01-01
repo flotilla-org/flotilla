@@ -67,7 +67,7 @@ fn rgb(c: palette::Rgb) -> Color {
     Color::Rgb(c.0, c.1, c.2)
 }
 
-fn ansi(c: Ansi16) -> Color {
+pub(crate) fn ansi(c: Ansi16) -> Color {
     match c {
         Ansi16::Black => Color::Black,
         Ansi16::Red => Color::Red,

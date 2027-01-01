@@ -34,6 +34,7 @@ pub fn test_feeder(args: &str) -> String {
 
 pub struct Served {
     child: Child,
+    command: Command,
     pub socket: PathBuf,
     /// Its control socket, or where it would be, for a server started without one.
     pub control: PathBuf,
@@ -67,7 +68,28 @@ fn endpoint() -> PathBuf {
     PathBuf::from(format!(r"\\.\pipe\fearnought-test-{}-{}", id(), STARTED.fetch_add(1, Ordering::Relaxed)))
 }
 
+/// `command`'s server, once it says it is serving.
+fn serving(command: &mut Command) -> Child {
+    let mut child = command.spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert!(line.starts_with("fearnought: serving on"), "the server didn't start: {line:?}");
+    child
+}
+
 impl Served {
+    /// Ends the server as a crash does.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Serves again where a killed server did.
+    pub fn restart(&mut self) {
+        self.child = serving(&mut self.command);
+    }
+
     /// The server, once it says it is serving, with `feeders` and `flags`.
     pub fn start(feeders: &[String], flags: &[&str]) -> Served {
         Served::start_with(feeders, flags, &[])
@@ -98,13 +120,10 @@ impl Served {
         for feeder in feeders {
             command.arg("--feeder").arg(feeder);
         }
-        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        assert!(line.starts_with("fearnought: serving on"), "the server didn't start: {line:?}");
+        let child = serving(command.stdout(Stdio::piped()));
         Served {
             child,
+            command,
             socket,
             control,
             #[cfg(unix)]

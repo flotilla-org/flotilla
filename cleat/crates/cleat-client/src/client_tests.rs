@@ -1,5 +1,6 @@
 use cleat_protocol::{
-    packet::{ActivitySession, ActivitySnapshot, ChannelExit, ClipboardLoss, ControlError, ImageChunk, ProgramStatusSession},
+    limit::{Refusal, Rights},
+    packet::{ActivitySession, ActivitySnapshot, ChannelExit, ClipboardLoss, ControlError, ImageChunk, ProgramStatusSession, SizeVote},
     program_status::{ProgramState, ProgramStatusRecord},
     provider::{TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdateOp, TerminalRenderUpdateOpKind},
     recognizer::Role,
@@ -28,12 +29,14 @@ fn entry(session_id: &str) -> DirectoryEntry {
         recreatable: false,
         cols: 80,
         rows: 24,
+        epoch: None,
+        protocol: cleat_protocol::packet::PROTOCOL_VERSION,
     }
 }
 
 fn opened(sessions: &[&str], views: bool) -> Connected {
     let sessions = sessions.iter().map(|id| entry(id)).collect();
-    Connected { directory: DirectorySnapshot { daemon: None, sessions }, warning: None, views }
+    Connected { directory: DirectorySnapshot { daemon: None, sessions }, warning: None, views, alive_every: None }
 }
 
 /// A client connected to a daemon with a session named alpha.
@@ -62,7 +65,14 @@ fn attach(client: &mut Client, role: ChannelRole) -> u32 {
 
 fn open_channel(channel: u32, session_id: &str, role: ChannelRole) -> ClientMessage {
     let identity = AttachmentIdentity::default();
-    ClientMessage::OpenChannel(OpenChannel { channel, session_id: session_id.into(), role, take: false, identity })
+    ClientMessage::OpenChannel(OpenChannel {
+        channel,
+        session_id: session_id.into(),
+        role,
+        take: false,
+        identity,
+        size_vote: role == ChannelRole::Controller,
+    })
 }
 
 fn size(channel: u32, view: u32, geometry: TerminalResizeEvent) -> ClientMessage {
@@ -78,6 +88,8 @@ fn role(channel: u32, view: u32, role: ChannelRole) -> DaemonMessage {
         participants: Vec::new(),
         exclusive: None,
         fixed_size: None,
+        size_vote: Default::default(),
+        limited: false,
     };
     DaemonMessage::Role { channel, view, state }
 }
@@ -151,7 +163,7 @@ fn a_daemon_out_of_reach_is_tried_again_after_a_doubling_wait() {
     // A connection starts the waits over, and one that ends is opened at once.
     assert!(matches!(client.next_action(), Some(Action::Connect)));
     client.connected(now, opened(&[], true));
-    assert_eq!(client.status(), &ConnectionStatus { connected: true, error: None, warning: None, retrying: true });
+    assert_eq!(client.status(), &ConnectionStatus { connected: true, error: None, refusal: None, warning: None, retrying: true });
     client.disconnected(now);
     assert_eq!(client.status().error.as_deref(), Some("connection closed"));
     assert!(matches!(client.next_action(), Some(Action::Connect)));
@@ -260,7 +272,7 @@ fn a_demotion_is_kept_across_a_connection() {
     let mut client = connected(true);
     let channel = attach(&mut client, ChannelRole::Controller);
     client.request_role(channel, 0, ChannelRole::Controller, true).unwrap();
-    let request = RoleRequest { role: ChannelRole::Controller, take: true };
+    let request = RoleRequest { role: ChannelRole::Controller, take: true, size_vote: true };
     assert_eq!(sent(&mut client).last(), Some(&ClientMessage::Role { channel, view: 0, request }));
     client.received(role(channel, 0, ChannelRole::Watcher));
     client.disconnected(NOW);
@@ -275,7 +287,7 @@ fn a_closed_channel_is_not_opened_again() {
     let closed = attach(&mut client, ChannelRole::Controller);
     let live = attach(&mut client, ChannelRole::Controller);
     client.received(DaemonMessage::Exited(ChannelExit { channel: closed, exit_code: Some(3) }));
-    client.received(DaemonMessage::ChannelError(ControlError { channel: closed, message: "session alpha exited".into() }));
+    client.received(DaemonMessage::ChannelError(ControlError::new(closed, "session alpha exited")));
     assert_eq!(client.closed_reason(closed, 0), Some("session alpha exited"));
     assert_eq!(client.stream(closed, 0), Stream::Closed);
     assert_eq!(client.program(closed), Program::Exited(ChildExit::Code(3)));
@@ -294,7 +306,7 @@ fn a_session_that_moved_is_found_by_connecting_again() {
     let channel = attach(&mut client, ChannelRole::Controller);
     sent(&mut client);
     client.received(DaemonMessage::Moved { channel });
-    client.received(DaemonMessage::ChannelError(ControlError { channel, message: "session moved".into() }));
+    client.received(DaemonMessage::ChannelError(ControlError::new(channel, "session moved")));
     assert!(matches!(client.next_action(), Some(Action::Disconnect)));
     assert_eq!(client.closed_reason(channel, 0), None);
     client.disconnected(NOW);
@@ -302,7 +314,7 @@ fn a_session_that_moved_is_found_by_connecting_again() {
     client.connected(NOW, opened(&["alpha"], true));
     assert_eq!(sent(&mut client)[0], open_channel(channel, "alpha", ChannelRole::Controller));
     // The notice was for the old connection's channel.
-    client.received(DaemonMessage::ChannelError(ControlError { channel, message: "gone".into() }));
+    client.received(DaemonMessage::ChannelError(ControlError::new(channel, "gone")));
     assert_eq!(client.closed_reason(channel, 0), Some("gone"));
 }
 
@@ -374,7 +386,7 @@ fn two_views(client: &mut Client) -> u32 {
         [
             open_channel(channel, "alpha", ChannelRole::Controller),
             size(channel, 0, geometry(80, 24)),
-            ClientMessage::OpenView { channel, open: OpenView { view: 1, role: ChannelRole::Watcher, take: false } },
+            ClientMessage::OpenView { channel, open: OpenView { view: 1, role: ChannelRole::Watcher, take: false, size_vote: false } },
             size(channel, 1, geometry(60, 20)),
         ]
     );
@@ -415,7 +427,7 @@ fn history_belongs_to_one_view_until_it_returns_to_live() {
     client.received(render(channel, rows(5, true, &[(0, "live")])));
     assert_eq!(text(&client.take_frame(channel, 1).unwrap().update), "live");
     let state = ViewState { status: ViewStatus::History, notice: None };
-    let packet = RenderPacket { update: rows(6, true, &[(0, "history")]), links: Vec::new(), view: state.clone() };
+    let packet = RenderPacket { update: rows(6, true, &[(0, "history")]), links: Vec::new(), view: state.clone(), history: None };
     client.received(DaemonMessage::ViewRender { channel, view: 1, packet });
     sent(&mut client);
     assert_eq!(text(&client.take_frame(channel, 1).unwrap().update), "history");
@@ -456,7 +468,10 @@ fn a_daemon_before_views_serves_only_the_default_view() {
     assert_eq!(sent(&mut client), [ClientMessage::Resize { channel, view: 0, size: Resize { cols: 100, rows: 30 } }]);
     // Such a daemon sends history down the one stream, and it is shown.
     let state = ViewState { status: ViewStatus::History, notice: None };
-    client.received(DaemonMessage::Render { channel, packet: RenderPacket { update: update(3), links: Vec::new(), view: state } });
+    client.received(DaemonMessage::Render {
+        channel,
+        packet: RenderPacket { update: update(3), links: Vec::new(), view: state, history: None },
+    });
     assert_eq!(client.take_frame(channel, 0).unwrap().update, update(3));
     assert_eq!(sent(&mut client), [ClientMessage::Ack { channel, generation: 3 }]);
 }
@@ -470,7 +485,7 @@ fn views_come_and_go_with_the_daemon_that_has_them() {
     while client.next_action().is_some() {}
     client.connected(NOW, opened(&["alpha"], true));
     assert_eq!(client.closed_reason(channel, view), None);
-    let open = OpenView { view, role: ChannelRole::Watcher, take: false };
+    let open = OpenView { view, role: ChannelRole::Watcher, take: false, size_vote: false };
     assert!(sent(&mut client).contains(&ClientMessage::OpenView { channel, open }));
     client.close_view(channel, 0).unwrap();
     assert_eq!(sent(&mut client), [ClientMessage::CloseView { channel, view: 0 }]);
@@ -661,7 +676,7 @@ fn observations_last_as_long_as_the_connection() {
     assert_eq!(client.take_exits(), []);
 
     client.received(DaemonMessage::Observation(ObservationEvent::Observed(observation("alpha"))));
-    let refused = ControlError { channel: CHANNEL_CONTROL, message: "output cycle".into() };
+    let refused = ControlError::new(CHANNEL_CONTROL, "output cycle");
     client.received(DaemonMessage::ChannelError(refused));
     assert_eq!(seen(&client), Vec::<String>::new());
     assert_eq!(client.observations().refused.as_deref(), Some("output cycle"));
@@ -747,4 +762,103 @@ fn a_failure_to_connect_is_a_change() {
         client.connect_failed(NOW, reason.into());
         assert_eq!((client.take_changed(), client.status().error.as_deref()), (news, Some(reason)));
     }
+}
+
+fn controlling(channel: u32, size_vote: SizeVote, limited: bool) -> DaemonMessage {
+    let DaemonMessage::Role { view, state, .. } = role(channel, DEFAULT_VIEW, ChannelRole::Controller) else { unreachable!("a role") };
+    DaemonMessage::Role { channel, view, state: RoleState { size_vote, limited, ..state } }
+}
+
+#[test]
+fn a_view_types_without_a_vote_until_it_asks_for_one_on_every_connection() {
+    let mut client = connected(true);
+    let channel = client.attach_with("alpha".into(), AttachmentIdentity::default(), Some((geometry(40, 90), Rights::Type))).unwrap();
+    let opens_without = |sent: &[ClientMessage]| matches!(&sent[0], ClientMessage::OpenChannel(open) if open.role == ChannelRole::Controller && !open.size_vote);
+    assert!(opens_without(&sent(&mut client)));
+    client.received(controlling(channel, SizeVote::None, false));
+    assert!(client.input(channel, DEFAULT_VIEW, TerminalInputEvent::RawBytes(b"ls".to_vec())).is_ok());
+    sent(&mut client);
+
+    client.disconnected(NOW);
+    client.next_action();
+    client.connected(NOW, opened(&["alpha"], true));
+    assert!(opens_without(&sent(&mut client)), "the next connection gave it a vote");
+    client.received(controlling(channel, SizeVote::None, false));
+
+    client.request_rights(channel, DEFAULT_VIEW, Rights::TypeAndSize, false).unwrap();
+    let asked = sent(&mut client);
+    assert!(matches!(&asked[0], ClientMessage::Role { request: RoleRequest { size_vote: true, .. }, .. }));
+    assert_eq!(asked[1], size(channel, DEFAULT_VIEW, geometry(40, 90)), "a daemon of packets has yet to hear it");
+}
+
+#[test]
+fn a_lapsed_vote_is_asked_for_again_and_one_over_the_limit_is_not() {
+    let mut client = connected(true);
+    let channel = attach(&mut client, ChannelRole::Controller);
+    client.received(controlling(channel, SizeVote::Lapsed, false));
+    assert_eq!(client.role_state(channel, DEFAULT_VIEW).unwrap().size_vote, SizeVote::Lapsed);
+    let again = |client: &mut Client| {
+        client.disconnected(NOW);
+        client.connected(NOW, opened(&["alpha"], true));
+        let opened = sent_after_connect(client);
+        matches!(&opened[0], ClientMessage::OpenChannel(OpenChannel { size_vote, .. }) if *size_vote)
+    };
+    assert!(again(&mut client));
+    client.received(controlling(channel, SizeVote::None, true));
+    assert!(client.role_state(channel, DEFAULT_VIEW).unwrap().limited);
+    assert!(!again(&mut client));
+}
+
+fn sent_after_connect(client: &mut Client) -> Vec<ClientMessage> {
+    let sends = std::iter::from_fn(|| client.next_action()).filter_map(|action| match action {
+        Action::Send(message) => Some(message),
+        _ => None,
+    });
+    sends.collect()
+}
+
+#[test]
+fn a_connected_client_says_that_it_is_still_there() {
+    let every = Duration::from_secs(5);
+    let mut client = Client::new(Retry::Always);
+    client.tick(NOW);
+    client.next_action();
+    client.connected(NOW, Connected { alive_every: Some(every), ..opened(&["alpha"], true) });
+    for beat in 1..4 {
+        let due = NOW + every * beat;
+        assert_eq!(client.deadline(), Some(due));
+        client.tick(due - Duration::from_millis(1));
+        assert!(sent(&mut client).is_empty());
+        client.tick(due);
+        assert_eq!(sent(&mut client), [ClientMessage::Alive]);
+    }
+    client.disconnected(NOW + every * 4);
+    client.next_action();
+    assert_eq!(client.deadline(), None, "a closed connection has nobody to tell");
+}
+
+#[test]
+fn a_refusal_says_why_in_a_word_the_caller_can_act_on() {
+    let mut client = connected(true);
+    let channel = attach(&mut client, ChannelRole::Controller);
+    client.received(DaemonMessage::ChannelError(ControlError::refused(channel, Refusal::NotAllowed, "not in the limit")));
+    assert_eq!(client.refusal(channel), Some(Refusal::NotAllowed));
+    assert_eq!(client.stream(channel, DEFAULT_VIEW), Stream::Closed);
+
+    let mut client = Client::new(Retry::Always);
+    client.tick(NOW);
+    client.connect_refused(NOW, Some(Refusal::ClientTooOld), "update it".into());
+    assert_eq!(client.status().refusal, Some(Refusal::ClientTooOld));
+    client.connected(NOW, opened(&[], true));
+    assert_eq!(client.status().refusal, None);
+}
+
+#[test]
+fn a_change_meant_for_an_earlier_host_sends_the_client_to_the_present_one() {
+    let mut client = connected(true);
+    let channel = attach(&mut client, ChannelRole::Controller);
+    sent(&mut client);
+    client.received(DaemonMessage::ChannelError(ControlError::refused(channel, Refusal::StaleHolder, "moved")));
+    assert!(matches!(client.next_action(), Some(Action::Disconnect)));
+    assert_ne!(client.stream(channel, DEFAULT_VIEW), Stream::Closed);
 }

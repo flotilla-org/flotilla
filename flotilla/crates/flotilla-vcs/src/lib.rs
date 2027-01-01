@@ -1,4 +1,5 @@
 //! Checkout-scoped VCS services, Git implementations and discovery probes.
+pub mod anonymous_reads;
 pub mod checkout_integration;
 pub mod factory;
 pub mod forge_credentials;

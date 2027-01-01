@@ -139,7 +139,7 @@ async fn measured() -> Figures {
     // Crews that go on exchanging turns until they are ended.
     let settings =
         format!("[dummy_fleet.agent]\nturn_delay_ms = {}\nlong_runner_turns = 100000\n", env_or("FLOTILLA_LOAD_TURN_DELAY_MS", 5_000u64));
-    let options = RuntimeOptions { fulfilment_probe_interval: Duration::from_millis(500), ..RuntimeOptions::default() };
+    let options = RuntimeOptions::default();
     let fleet = InProcessFleet::start(1, &settings, options).await;
     let (before, _) = sampled(Duration::from_secs(3)).await;
     let names = (0..convoys).map(|n| format!("edge-{n}")).collect::<Vec<_>>();
@@ -196,7 +196,7 @@ async fn measured() -> Figures {
     Figures { crews, before, running, after, allocated, did, relay }
 }
 
-async fn until(fleet: &InProcessFleet, what: &str, done: impl Fn() -> bool) {
+pub(crate) async fn until(fleet: &InProcessFleet, what: &str, done: impl Fn() -> bool) {
     let waited = async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(200)).await;

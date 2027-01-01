@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "state_since", "direction": "descending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "resource.name",
+        "launch",
+        "environment",
+        "source_url",
+        "clone",
+        "holder",
+        "failures",
+        "last_failure_at",
+        "last_failure_cause_category",
+        "last_failure_cause_detail",
+        "last_failure_retryable",
+        "identity",
+        "ending",
+        "cause_category",
+        "cause_detail",
+        "made_by"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "branch",
+        "convoy_name",
+        "state"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "branch",
+      "convoy_name",
+      "state",
+      "path",
+      "state_since",
+      "base",
+      "source",
+      "ending_reason"
+    ]
+  }
+}

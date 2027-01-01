@@ -1,0 +1,19 @@
+[package]
+name = "porthole-elements"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
+description = "Refs, selectors and actions over a window's accessibility elements, on any platform xa11y reads"
+
+[dependencies]
+porthole-core = {workspace = true}
+xa11y-core = {workspace = true}
+
+[dev-dependencies]
+xa11y-core = {workspace = true, features = ["test-support"]}
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

@@ -8,6 +8,7 @@ pub use flotilla_protocol::{StallProposedDisposition, StallReason, StallRung, Tu
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    stall_evidence,
     workflow_template::{parse_leaf_template, template_leaf, ExitDeclaration, SubjectVariable, TurnDeliveryRule, VesselRequirement},
     RepositoryKey,
 };
@@ -896,6 +897,12 @@ impl StalledCondition {
         leaves_seat(&self.leaves)
     }
 
+    /// Whether its seat's agent was observed to wait for a person at a prompt, which only an answer
+    /// there ends (#6051).
+    pub fn at_prompt(&self) -> bool {
+        self.source != StallEvidenceSource::Crew && stall_evidence::asked(&self.evidence).is_some()
+    }
+
     /// Whether any of its leaves is seat `(work, role)`'s crew phase.
     pub fn names_seat(&self, work: &str, role: &str) -> bool {
         self.leaves.iter().any(|leaf| {
@@ -1140,18 +1147,24 @@ impl ConvoyAttention {
     pub const LAUNCH_PROGRESS_SOURCE: &'static str = "launch-progress";
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, flotilla_schema::Describe)]
 pub enum ConvoyPhase {
     #[default]
+    #[shape(level = "neutral")]
     Pending,
     Active,
+    #[shape(level = "warn")]
     Interrupted,
     Landing,
+    #[shape(level = "ok")]
     Landed,
+    #[shape(level = "critical")]
     Failed,
+    #[shape(level = "neutral")]
     Abandoned,
     /// Ended, where how it ended is not held here: a retired launch restored without its end's
     /// log entry.
+    #[shape(level = "neutral")]
     Ended,
 }
 

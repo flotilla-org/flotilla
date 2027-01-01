@@ -14,6 +14,7 @@ mod exposures;
 mod memory;
 mod observations;
 mod power;
+mod room;
 mod vessel_agent;
 use super::{
     agent::{client::AgentLink, AgentRunner},
@@ -22,8 +23,9 @@ use super::{
 };
 pub use api::ProviderApi;
 use api::{self as wire, ApiError};
-use flotilla_protocol::provider::AgentConnectionReport;
+use flotilla_protocol::provider::{AgentConnectionReport, Room, RoomAsk, VesselAsk};
 use flotilla_resources::HostImageAction;
+use futures::StreamExt;
 use power::DrydockPower;
 use std::{collections::BTreeMap, sync::RwLock, time::Duration};
 
@@ -76,13 +78,23 @@ pub struct DrydockEnvironmentProvider {
     declared: RwLock<Option<Declared>>,
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     observations: std::sync::OnceLock<Arc<observations::Hub>>,
+    room: std::sync::OnceLock<room::Reports>,
     active: tokio::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<DrydockEnvironment>>>,
     resume_tokens: power::ResumeTokens,
     /// Held by a look at the instance's devices until its vessel is gone, and by work that asks
     /// for them as it is provisioned, so that no look has a crew refused.
     looking: Arc<tokio::sync::Mutex<()>>,
 }
+/// An item for each change of `watched` from now.
+fn ticks<T: Send + Sync + 'static>(mut watched: tokio::sync::watch::Receiver<T>) -> futures::stream::BoxStream<'static, ()> {
+    watched.mark_unchanged();
+    futures::stream::unfold(watched, |mut watched| async move { watched.changed().await.ok().map(|()| ((), watched)) }).boxed()
+}
 impl DrydockEnvironmentProvider {
+    /// The instance's events, followed from the first use.
+    fn observations(&self) -> &Arc<observations::Hub> {
+        self.observations.get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()))
+    }
     /// An instance served by `api`, whose vessels' agents are reached through `link`.
     pub fn new(api: Arc<dyn ProviderApi>, link: Arc<dyn AgentLink>, instance: String, module: String) -> Self {
         Self {
@@ -99,6 +111,7 @@ impl DrydockEnvironmentProvider {
             declared: RwLock::new(None),
             provision_locks: Default::default(),
             observations: Default::default(),
+            room: Default::default(),
             active: Default::default(),
             resume_tokens: Default::default(),
             looking: Default::default(),
@@ -198,6 +211,7 @@ impl DrydockEnvironmentProvider {
             agent.clone(),
         )
         .map(Arc::new);
+        let watched = id.clone();
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
             instance: self.instance.clone(),
@@ -212,10 +226,7 @@ impl DrydockEnvironmentProvider {
                 agent_connection: None,
                 mounted: mounted.unwrap_or_default(),
             },
-            watch: self
-                .observations
-                .get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()))
-                .watch(environment.id.clone()),
+            watch: self.observations().watch(environment.id.clone(), watched),
             backing: environment.id,
             image: ImageId::new(image),
             env: RwLock::new(env),
@@ -225,7 +236,7 @@ impl DrydockEnvironmentProvider {
             agent,
             power,
             report,
-            states_resources: std::sync::atomic::AtomicBool::new(true),
+            resources_unstated: Default::default(),
             look: Default::default(),
         }))
     }
@@ -423,9 +434,33 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     fn capture(&self) -> Option<InstanceCapture> {
         self.capture.clone()
     }
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        Some(self.room.get_or_init(|| room::Reports::start(self.api.clone(), self.observations().connections())).subscribe())
+    }
     fn offered_devices(&self) -> Option<Vec<String>> {
         let declared = self.declared.read().expect("declaration lock");
         Some(declared.as_ref()?.declaration.devices.iter().map(|device| device.name.clone()).collect())
+    }
+    async fn room(&self, ask: &RoomAsk) -> Room {
+        let asked = async {
+            // Asked for as a provision asks for them, which depends on the offer.
+            let devices = std::iter::once(&ask.vessel).chain(&ask.beside).any(|vessel| !vessel.devices.is_empty());
+            let offer = if devices { Some(self.declaration().await?) } else { None };
+            let beside = |vessel: &VesselAsk| wire::Beside {
+                size: wire::Size { cpus: f64::from(vessel.cpus), memory_bytes: vessel.memory_bytes, disk_bytes: vessel.disk_bytes },
+                devices: offer
+                    .iter()
+                    .flat_map(|offer| vessel.devices.iter().map(|name| device_request(offer, name.clone(), DeviceUse::Work)))
+                    .collect(),
+            };
+            let wire::Beside { size, devices } = beside(&ask.vessel);
+            let request = wire::CanTakeRequest { size, devices, beside: ask.beside.iter().map(beside).collect() };
+            self.api.can_take(&self.instance, &request).await
+        };
+        match asked.await {
+            Ok(told) => room(told),
+            Err(error) => Room::Unknown { reason: api_error(error) },
+        }
     }
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
@@ -616,6 +651,17 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     fn inventory_is_shared(&self) -> bool {
         true
     }
+    fn changes(&self) -> Option<super::EnvironmentChanges> {
+        Some(self.observations().changes())
+    }
+    fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
+        let declared = ticks(self.observations().declarations());
+        // Which drydockd it is may become known later.
+        Some(match &self.publication {
+            Some((scope, _)) => futures::stream::select(declared, ticks(scope.clone())).boxed(),
+            None => declared,
+        })
+    }
     async fn list_backings(&self) -> Result<Vec<EnvironmentBacking>, String> {
         Ok(self
             .api
@@ -680,6 +726,15 @@ fn resource_observation(backing: &str, resources: &wire::Resources, at: Option<&
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
     wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: s.disk_bytes }
 }
+/// What drydockd said, in its words.
+fn room(told: wire::CanTake) -> Room {
+    let reason = told.reason.unwrap_or_default();
+    match told.answer {
+        wire::Answer::Yes => Room::Yes,
+        wire::Answer::No => Room::No { reason, lasting: told.lasting },
+        wire::Answer::Unknown => Room::Unknown { reason },
+    }
+}
 fn readiness(r: wire::Readiness) -> ProviderReadiness {
     match r {
         wire::Readiness::Ready => ProviderReadiness::Ready,
@@ -740,10 +795,17 @@ struct DrydockEnvironment {
     /// Where the agent's latest connection went: recorded and shown, never decided on.
     report: Arc<std::sync::Mutex<Option<AgentConnectionReport>>>,
     watch: observations::Watch,
-    /// Cleared once a running environment's inspect stated no resources: its engine reports none.
-    states_resources: std::sync::atomic::AtomicBool,
+    /// The connection to drydockd on which a running environment's inspect stated no resources:
+    /// none are asked for again on it.
+    resources_unstated: std::sync::Mutex<Option<u64>>,
     /// Kept by a vessel made to look at devices, for as long as it has them.
     look: std::sync::Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
+}
+impl DrydockEnvironment {
+    /// Whether drydock may state the environment's resources on this `connection`.
+    fn may_state_resources(&self, connection: u64) -> bool {
+        *self.resources_unstated.lock().expect("resources lock") != Some(connection)
+    }
 }
 #[async_trait]
 impl ProvisionedEnvironment for DrydockEnvironment {
@@ -777,16 +839,23 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         Some(flotilla_resources::EnvironmentProviderDescriptor { agent_connection, ..self.descriptor.clone() })
     }
 
+    async fn resources(&self) -> Option<flotilla_protocol::EnvironmentRuntimeObservation> {
+        if !self.may_state_resources(self.watch.connection()) {
+            return None;
+        }
+        let environment = self.api.inspect(&self.instance, &self.backing).await.ok()?;
+        let resources = environment.resources.as_ref()?;
+        Some(resource_observation(&self.backing, resources, environment.timestamp.as_deref()))
+    }
+
     /// Its state as last reported, and what its engine states of its resources. The events that
     /// report the state carry no resources, so each observation inspects for them, as Docker's
-    /// does, until an engine that states none for a running vessel has shown so.
+    /// does, until one that states none for a running vessel has shown so; a new connection to
+    /// drydockd, which may be another build, is asked again.
     async fn observe(&self) -> ProviderObservation {
-        use std::sync::atomic::Ordering;
-        let cached = self.watch.state.read().expect("observation lock").clone();
-        // A snapshot may have been collected before this handle was created.
-        // Confirm snapshot-derived absence directly before declaring work lost.
-        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: Some(GoneCause::MissingOnList) }));
-        let inspected = match cached.is_none() || self.states_resources.load(Ordering::Acquire) {
+        let connection = self.watch.connection();
+        let cached = self.watch.reported();
+        let inspected = match cached.is_none() || self.may_state_resources(connection) {
             true => Some(self.api.inspect(&self.instance, &self.backing).await),
             false => None,
         };
@@ -794,15 +863,15 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         if let Some(Ok(environment)) = &inspected {
             match &environment.resources {
                 Some(resources) => runtime = Some(resource_observation(&self.backing, resources, environment.timestamp.as_deref())),
-                None if environment.state == wire::Observation::Running => self.states_resources.store(false, Ordering::Release),
+                None if environment.state == wire::Observation::Running => {
+                    *self.resources_unstated.lock().expect("resources lock") = Some(connection);
+                }
                 None => {}
             }
         }
         let state = match (cached, inspected) {
             (Some(state), _) => state,
-            (None, Some(Ok(environment))) => observation(environment.state),
-            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: Some(GoneCause::MissingOnList) },
-            (None, Some(Err(error))) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
+            (None, Some(inspected)) => inspected_state(inspected),
             (None, None) => unreachable!("an uncached state is inspected"),
         };
         // Running backing plus a ready agent is the readiness contract. An agent
@@ -814,6 +883,16 @@ impl ProvisionedEnvironment for DrydockEnvironment {
             }
         }
         ProviderObservation { runtime, ..ProviderObservation::new(state) }
+    }
+    async fn ended(&self) {
+        let has_ended = || async {
+            let state = match self.watch.reported() {
+                Some(state) => state,
+                None => inspected_state(self.api.inspect(&self.instance, &self.backing).await),
+            };
+            matches!(state, ObservationState::Stopped { .. } | ObservationState::Gone { .. })
+        };
+        super::until_ended(self.watch.changes(), &self.id, has_ended).await
     }
     async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         let output = self.agent().run_command("env", &["-0"]).await?.into_result("env")?;
@@ -876,6 +955,14 @@ impl ProvisionedEnvironment for DrydockEnvironment {
     }
 }
 
+/// The state an inspect of a backing says it is in.
+fn inspected_state(inspected: Result<wire::Environment, ApiError>) -> ObservationState {
+    match inspected {
+        Ok(environment) => observation(environment.state),
+        Err(error) if error.is_not_found() => ObservationState::Gone { cause: Some(GoneCause::MissingOnList) },
+        Err(error) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
+    }
+}
 fn observation(o: wire::Observation) -> ObservationState {
     match o {
         wire::Observation::Running => ObservationState::Running,

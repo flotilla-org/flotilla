@@ -18,11 +18,12 @@ use axum::{
 };
 use flotilla_address::{Address, Kind};
 use flotilla_client::DaemonEndpoint;
-use flotilla_core::in_process::InProcessDaemon;
+use flotilla_core::in_process::{sides_heard::Side, InProcessDaemon};
 use flotilla_engine_store::watch::EngineWatch;
 use flotilla_protocol::{
     table::{Message, Row},
-    By, CallerProcess, CommandCaller,
+    versions::{VersionRange, HEADER},
+    By, CallerProcess, CommandCaller, EnvironmentId,
 };
 use flotilla_resources::{convoy_reads, ConvoySpec};
 use flotilla_schema::{Kind as SchemaKind, Table};
@@ -31,7 +32,10 @@ use flotilla_state_machines::{
     Resource,
 };
 use flotilla_tracing::{SdkTracerProvider, TracerProvider as _};
-use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{
+    serve::{INVOCATION_LIMIT, SUBJECT_LIMIT},
+    Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -41,12 +45,8 @@ use super::{auth::PeerEvidence, CallerAuth, HttpRouter, ListenerOrigin, LoginSto
 use crate::server::{
     caller::PeerCredential,
     tables::Held,
-    tests::convoys_table,
-    verbs::{
-        self,
-        catalog::Subjects,
-        invoke::{FIELD_LIMIT, INVOCATION_LIMIT, SUBJECT_LIMIT},
-    },
+    tests::{convoys_table, empty_daemon},
+    verbs::{self, catalog::Subjects, invoke::FIELD_LIMIT},
 };
 use crate::testkits::engine::{admit_convoy, engine};
 
@@ -421,6 +421,43 @@ async fn a_failing_when_answers_not_applicable_with_the_condition() {
 
 fn attribute(span: &opentelemetry_sdk::trace::SpanData, key: &str) -> Option<String> {
     span.attributes.iter().find(|attribute| attribute.key.as_str() == key).map(|attribute| attribute.value.as_str().into_owned())
+}
+
+// Behaviour (#6004): a caller of a verb or a table is known by the versions it states: a vessel by its
+// own interface's, and as stating none when it does not; a program of the host by the client's. A
+// browser, and a program of the host that states none, are no part of the fleet. Other paths tell nothing.
+#[tokio::test]
+async fn who_calls_a_verb_is_known_by_the_versions_it_states() {
+    let (_temp, daemon) = empty_daemon().await;
+    let logins = Arc::new(LoginStore::new(daemon.clock_for_scenarios()));
+    let router = HttpRouter::for_daemon(Arc::clone(&daemon), logins, ListenerOrigin::default()).into_router();
+    let environment = |name: &str| CallerAuth::Environment { environment: EnvironmentId::new(name), peer: None };
+    let calls = [
+        (environment("stated"), "/verbs", Some("client=23-25, vessel=23-24")),
+        (environment("unstated"), "/tables", None),
+        (CallerAuth::Socket(None), "/tables/convoys", Some("client=23-25, vessel=23-24")),
+        (CallerAuth::Socket(None), "/verbs", None),
+        (environment("elsewhere"), "/v1/status", None),
+    ];
+    for (caller, path, versions) in calls {
+        let mut request = Request::get(path);
+        if let Some(versions) = versions {
+            request = request.header(HEADER, versions);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        request.extensions_mut().insert(caller);
+        router.clone().oneshot(request).await.unwrap();
+    }
+    let heard: Vec<_> = daemon.sides_heard().all().into_iter().map(|(side, heard)| (side, heard.speaks)).collect();
+    assert_eq!(
+        heard,
+        [
+            (Side::Vessel("stated".into()), Some(VersionRange::new(23, 24))),
+            (Side::Vessel("unstated".into()), None),
+            (Side::Client("flotilla's programs".into()), Some(VersionRange::new(23, 25))),
+            (Side::Outside("a program on this machine".into()), None),
+        ]
+    );
 }
 
 // Behaviour (#4197): the intent record is the `verb.invocation` span. It carries the caller,
@@ -1132,7 +1169,7 @@ async fn an_mcp_client_calls_verbs_as_the_agent() {
     .await;
     let result = &called["result"];
     assert_eq!(result["isError"], false, "{called}");
-    assert_eq!(result["content"][0]["text"], "{\n  \"note\": \"via mcp\",\n  \"subjects\": 1\n}");
+    assert_eq!(result["content"][0]["text"], r#"{"note":"via mcp","subjects":1}"#);
     assert_eq!(result["structuredContent"]["outcomes"][0]["subject"], RUNNING);
     assert_eq!(*touched.lock().unwrap(), BTreeSet::from([(RUNNING.to_owned(), "mcp-1".to_owned())]));
     let seen = callers.lock().unwrap()[0].clone();
@@ -1227,9 +1264,9 @@ async fn a_long_table_reads_through_mcp_in_bounded_pages() {
     use flotilla_mcp::{
         daemon::SocketVerbs,
         server::{Caller, Server},
-        tables::ANSWER_LIMIT,
         tools::Context,
     };
+    use rigging_mcp::tables::ANSWER_LIMIT;
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let create = async |name: &str, bytes: usize| {
         let meta = flotilla_resources::InputMeta::builder().name(name.into()).build();

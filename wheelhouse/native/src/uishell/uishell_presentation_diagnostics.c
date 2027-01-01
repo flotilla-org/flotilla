@@ -392,23 +392,33 @@ uishell_idle_frame_run(U64 duration_us)
   return uishell_idle_frame_builds-before;
 }
 
+// Runs until what was changed has been drawn and its animations have finished,
+// within 10 s; returns the frames built. A run can build nothing with an
+// animation unfinished, as it drops the requests left from a run that
+// presented nothing; the frame that closes the run then asks for more.
+internal U64
+uishell_idle_frame_settle(void)
+{
+  U64 result = 0;
+  U64 begin = now_time_us();
+  for(;;)
+  {
+    U64 builds = uishell_idle_frame_run(500000);
+    result += builds;
+    B32 settled = builds == 0 && rd_state->frame_requester_file == 0;
+    if(settled || now_time_us()-begin > 10000000) { break; }
+  }
+  return result;
+}
+
 internal B32
 uishell_idle_frame_diagnostics(void)
 {
   if(rd_state->first_window_state == &rd_nil_window_state) { return 0; }
   B32 ok = 1;
   rd_state->frame_replay.prepare_window = uishell_idle_frame_prepare;
-  // Startup settles: its loads, layout and animations finish, within 10 s. A
-  // run can build nothing with an animation unfinished, as the first drops the
-  // requests startup left; the frame that closes the run then asks for more.
-  U64 settle_begin = now_time_us(), settle_builds = 0;
-  for(;;)
-  {
-    U64 builds = uishell_idle_frame_run(500000);
-    B32 settled = builds == 0 && rd_state->frame_requester_file == 0;
-    if(settled || now_time_us()-settle_begin > 10000000) { break; }
-    settle_builds += builds;
-  }
+  // Startup settles: its loads, layout and animations finish.
+  U64 settle_begin = now_time_us(), settle_builds = uishell_idle_frame_settle();
   fprintf(stderr, "idle frames: startup built %llu frames over %llu ms\n",
           (unsigned long long)settle_builds, (unsigned long long)(now_time_us()-settle_begin)/1000);
   // An idle window's polls (the sidebar's every 250 ms) and the OS's own
@@ -421,6 +431,36 @@ uishell_idle_frame_diagnostics(void)
             (unsigned long long)builds, (unsigned long long)uishell_idle_frame_unseen,
             (unsigned long long)uishell_idle_frame_most_requested, idle ? "passed" : "FAILED");
     ok = ok && idle;
+  }
+  // So does one whose tool strip shows, wide, with the keys in it: nothing
+  // about it changes by itself.
+  {
+    RD_WindowState *ws = rd_state->first_window_state;
+    CFG_Node *user = rd_user_cfg();
+    Temp scratch = scratch_begin(0, 0);
+    // It shows where a View is behind another.
+    UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id));
+    CFG_Node *workspace = split.inventory.selected ? cfg_node_from_id(split.inventory.selected->id) : &cfg_nil_node;
+    RD_PanelAddress leaf = rd_fixture_leaf(rd_fixture_owner(workspace));
+    CFG_Node *behind[] = {rd_fixture_view(leaf, str8_lit("text"), str8_zero(), 0), rd_fixture_view(leaf, str8_lit("text"), str8_zero(), 1)};
+    scratch_end(scratch);
+    rd_device_setting_write(user, str8_lit("show_tool_strip"), str8_lit("1"));
+    rd_device_setting_write(user, UISHELL_TOOL_STRIP_WIDE, str8_lit("1"));
+    ws->tool_strip_focused = 1;
+    rd_request_frame();
+    uishell_idle_frame_run(1500000);
+    B32 shown = ws->tool_strip_focused && ws->sidebar && ws->sidebar->strip_wide;
+    U64 builds = uishell_idle_frame_run(2000000);
+    B32 idle = shown && builds <= 2;
+    fprintf(stderr, "idle frames: %llu frames built in 2 s with the tool strip wide and the keys in it (%s), at most 2 allowed: %s\n",
+            (unsigned long long)builds, shown ? "shown" : ws->tool_strip_focused ? "NARROW" : ws->tool_strip_shown ? "NOT IN IT" : "NOT SHOWN", idle ? "passed" : "FAILED");
+    ok = ok && idle;
+    ws->tool_strip_focused = 0;
+    rd_device_setting_write(user, str8_lit("show_tool_strip"), str8_zero());
+    rd_device_setting_write(user, UISHELL_TOOL_STRIP_WIDE, str8_zero());
+    for EachElement(i, behind) { rd_fixture_remove(behind[i]); }
+    rd_request_frame();
+    uishell_idle_frame_settle();
   }
   // A wake from another thread with nothing behind it builds the frame it
   // woke, and asks for no more. (macOS delivers it as an event; X11 and

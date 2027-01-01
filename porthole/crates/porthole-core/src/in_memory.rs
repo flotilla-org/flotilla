@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -16,6 +16,7 @@ use crate::{
     attention::{AttentionInfo, CursorPos},
     content_rect::{ContentRectInfo, Descent},
     display::{DisplayId, DisplayInfo, Rect as DisplayRect},
+    element::{Delivery, ElementAction, ElementTarget, ElementTree, Refusal, RefusalCode, Stopped},
     input::{ButtonSpec, ClickSpec, KeyEvent, KeyStrokeSpec, PointerMoveSpec, ScrollSpec},
     permission::{SystemPermissionPromptOutcome, SystemPermissionStatus},
     placement::GeometrySnapshot,
@@ -30,6 +31,8 @@ pub struct InMemoryAdapter {
     /// Held outside the async Mutex so the sync `capabilities()` method can
     /// read it without blocking_lock acrobatics.
     advertise_system_permission_prompt: Arc<AtomicBool>,
+    /// As above, for the sync `check_selector()`.
+    selector_refusal: Arc<OnceLock<String>>,
 }
 
 #[derive(Default)]
@@ -55,6 +58,9 @@ struct Script {
     next_content_rect: Option<Result<ContentRectInfo, PortholeError>>,
     next_request_system_permission_prompt: Option<Result<SystemPermissionPromptOutcome, PortholeError>>,
     next_ensure_system_permission: Option<Result<(), PortholeError>>,
+    next_element_action: Option<Result<Delivery, Stopped>>,
+    /// Answers in order; none left is "nothing matches".
+    element_actions: Vec<(SurfaceId, ElementTarget, ElementAction)>,
     launch_artifact_calls: Vec<ArtifactLaunchSpec>,
     place_surface_calls: Vec<(SurfaceId, Rect)>,
     snapshot_geometry_calls: Vec<SurfaceId>,
@@ -173,6 +179,19 @@ impl InMemoryAdapter {
     pub async fn set_next_snapshot_geometry(&self, v: Result<GeometrySnapshot, PortholeError>) {
         self.script.lock().await.next_snapshot_geometry = Some(v);
     }
+
+    pub async fn set_next_element_action(&self, v: Result<Delivery, Stopped>) {
+        self.script.lock().await.next_element_action = Some(v);
+    }
+
+    pub fn refuse_selectors(&self, reason: &str) {
+        let _ = self.selector_refusal.set(reason.to_owned());
+    }
+
+    pub async fn element_actions(&self) -> Vec<(SurfaceId, ElementTarget, ElementAction)> {
+        self.script.lock().await.element_actions.clone()
+    }
+
     pub async fn set_next_content_rect(&self, v: Result<ContentRectInfo, PortholeError>) {
         self.script.lock().await.next_content_rect = Some(v);
     }
@@ -424,7 +443,7 @@ impl Adapter for InMemoryAdapter {
         s.wait_calls.push((surface.id.clone(), condition.clone()));
         s.next_wait_result.take().unwrap_or_else(|| {
             Ok(WaitOutcome {
-                condition: wait_condition_tag(condition).to_string(),
+                condition: condition.name().to_string(),
                 elapsed_ms: 0,
             })
         })
@@ -526,6 +545,26 @@ impl Adapter for InMemoryAdapter {
         })
     }
 
+    async fn elements(&self, _surface: &SurfaceInfo) -> Result<ElementTree, Stopped> {
+        Ok(ElementTree {
+            elements: Vec::new(),
+            truncated: false,
+        })
+    }
+
+    fn check_selector(&self, _selector: &str) -> Result<(), Stopped> {
+        match self.selector_refusal.get() {
+            Some(reason) => Err(Refusal::new(RefusalCode::InvalidSelector, reason).into()),
+            None => Ok(()),
+        }
+    }
+
+    async fn act_on_element(&self, surface: &SurfaceInfo, target: &ElementTarget, action: &ElementAction) -> Result<Delivery, Stopped> {
+        let mut s = self.script.lock().await;
+        s.element_actions.push((surface.id.clone(), target.clone(), action.clone()));
+        s.next_element_action.take().unwrap_or(Ok(Delivery::Executed))
+    }
+
     fn capabilities(&self) -> Vec<&'static str> {
         // The in-memory adapter scripts outcomes for most verbs and returns
         // defaults otherwise. It does NOT resolve OS-level focus, so
@@ -553,21 +592,12 @@ impl Adapter for InMemoryAdapter {
             "replace",
             "auto_dismiss",
             "content_rect",
+            "elements",
         ];
         if self.advertise_system_permission_prompt.load(Ordering::SeqCst) {
             caps.push("system_permission_prompt");
         }
         caps
-    }
-}
-
-fn wait_condition_tag(c: &WaitCondition) -> &'static str {
-    match c {
-        WaitCondition::Stable { .. } => "stable",
-        WaitCondition::Dirty { .. } => "dirty",
-        WaitCondition::Exists => "exists",
-        WaitCondition::Gone => "gone",
-        WaitCondition::TitleMatches { .. } => "title_matches",
     }
 }
 

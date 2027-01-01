@@ -45,6 +45,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `muster-sqlite` | Muster's changes kept in one SQLite table, `change`, through `rigging-sqlite` |
 | `rigging-text` | Paragraph layout over parley and fontique (bundled and system fonts, bidi, tabs, inline boxes, ellipsis), and caret, hit-test and selection queries over its flat arrays; native only |
 | `rigging-text-field` | An editable text field over `rigging-text`: text, selection, half-typed (marked) text and undo, and the questions an operating system's text input asks of it, in UTF-16 or bytes; native only |
+| `rigging-question` | Something a person answers, a setting or an option of a start: name, help, kind, value, choices, where the value comes from and what undo returns to; no dependencies, builds for wasm32 |
 | `rigging-theme` | Themes: how an interface looks, read from KDL files and worked out into finished colors and measures; draws nothing, builds for wasm32 |
 | `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
 | `rigging-paths` | Application-named XDG config, data, state and cache directories, and the per-user runtime directory (a pipe-name prefix on Windows) |
@@ -55,7 +56,12 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-http-client` | Streaming HTTP execution; `restricted` for explicit proxy/CA without redirects, retries or ambient proxy; `local` for a Local Endpoint's socket or named pipe; default `tls` feature (Rustls via `rigging-tls`) gates `new` and `restricted` |
 | `rigging-address` | Addresses, how any service names a thing: the `kind:value` format and its canonical percent-encoding, open kinds any publisher declares, the reserved `about:` qualifier and a hook for a publisher's own grammar; serde only, builds for wasm32 |
 | `rigging-condition` | One condition language, a strict CEL subset: parser, canonical printer, checker, three-valued evaluator, SQLite translation and conformance corpus; builds for wasm32 |
-| `rigging-verbs` | The shared client model of flotilla's verbs: invoke wire types, the catalogue from the `verbs` and `verbs_params` tables, `when` applicability through `rigging-condition`, confirm text and invocation ids; builds for wasm32 |
+| `rigging-old-names` | The period in which a renamed thing answers to both names: the old name declared beside the definition with the versions that brought the new one, which name a side is sent, and the count of its uses; builds for wasm32 |
+| `rigging-verbs` | The shared client model of a service's verbs: invoke wire types, the catalogue from the `verbs` and `verbs_params` tables, `when` applicability through `rigging-condition`, confirm text and invocation ids; builds for wasm32 |
+| `rigging-verbs-serve` | The verbs a service serves: declarations, the handler trait, presentation, the registry, the check at load and the checks and runs of one invocation, over a `Service` that fixes the caller's type, the address type and any terms of its own; no I/O |
+| `rigging-verbs-derive` | `#[derive(Verb)]`: a verb's declaration from its parameter struct, for `rigging-verbs-serve` |
+| `rigging-verbs-codegen` | What that derive generates, as a library, for a service whose own derive adds keys to `#[verb(...)]` |
+| `rigging-mcp` | An MCP server over stdio for any service of verbs and tables: each verb a tool, a call its invocation, and `table_read`; how the service is reached and what it knows of its caller are the service's |
 | `rigging-sqlite` | A SQLite store written once, on a local file (private, write-ahead log, copied before an upgrade) or in a Cloudflare Durable Object: opening and versions, typed values, transactions, durability, one writer thread sharing a commit between waiting writes with readers beside it, and a look at or a copy of any store's file. Its interface builds for wasm32 |
 | `rigging-sqlite-testkit` | Dev-only: what every `rigging-sqlite` driver does, as one suite, and the Worker that runs it in a Durable Object |
 | `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |

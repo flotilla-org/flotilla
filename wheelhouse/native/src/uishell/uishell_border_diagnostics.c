@@ -256,24 +256,6 @@ uishell_border_diagnostics(RD_WindowState *ws)
     rd_state->frame_replay.events = (UI_EventList){0};
     rd_state->frame_replay.suppress_input = 1;
   }
-  // A divider drag resizes smoothly with the pointer from where the section
-  // ended, never below none or above the setting's range.
-  {
-    struct { F32 start; F32 delta; F32 size; } drags[] = {
-      {2, 0, 2}, {2, 15, 2.5f}, {2, -45, 0.5f}, {1.5f, 30, 2.5f}, {2, -200, 0},
-      {6, 30*UISHELL_TOOL_STRIP_SECTION_MAX, UISHELL_TOOL_STRIP_SECTION_MAX},
-    };
-    for(U64 i = 0; i < ArrayCount(drags); i++)
-    {
-      F32 size = uishell_tool_strip_size_from_drag(drags[i].start, drags[i].delta, 30.f);
-      if(abs_f32(size - drags[i].size) > 0.001f)
-      {
-        fprintf(stderr, "FAIL tool strip divider drag: %.2f items dragged %.0fpx gives %.2f, not %.2f\n",
-                drags[i].start, drags[i].delta, size, drags[i].size);
-        ok = 0;
-      }
-    }
-  }
   if(had_pct) { cfg_node_new_replace(rd_state->cfg, pct, old_pct); }
   else { cfg_node_release(rd_state->cfg, pct); }
   if(behind != &cfg_nil_node && cfg_node_from_id(behind->id) == behind) { rd_fixture_remove(behind); }

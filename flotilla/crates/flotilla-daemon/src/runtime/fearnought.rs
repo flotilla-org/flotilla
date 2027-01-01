@@ -40,7 +40,10 @@ use flotilla_credentials::crew_git_identity_environment;
 use flotilla_crew::crew_capabilities::CardSeat;
 use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
+use flotilla_protocol::{
+    agent_choice::{launcher, FEARNOUGHT},
+    EnvironmentId,
+};
 use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient, StreamingBody};
 use flotilla_provisioning::engine::{
@@ -52,7 +55,7 @@ use flotilla_resources::{
     terminal_records::AgentLaunch,
     vessel_reads,
     vessel_records::VesselRecord,
-    Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief, VesselRequirement,
+    Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief, VesselRequirement, LOCAL_RETRY_BACKOFF,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_vcs::vcs::CheckoutVcsResolver as _;
@@ -61,8 +64,11 @@ use rigging_http_wire::Encoding;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
-use tracing::{info, warn};
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    Mutex,
+};
+use tracing::{debug, info, warn};
 
 use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch, DeliveredHarness},
@@ -70,6 +76,7 @@ use super::{
     agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
+    environments::{asked_of, not_removed},
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     given_turns::{newest, Again, Unshown},
@@ -249,13 +256,17 @@ impl Place {
         }
     }
 
+    /// The socket this daemon controls the server's feeders at.
+    async fn controls(&self) -> Result<PathBuf, VesselError> {
+        match &self.at {
+            At::Host { .. } => Ok(self.control_socket()),
+            At::Vessel(agent) => agent.fearnought_control_socket(&self.control_socket()).await,
+        }
+    }
+
     /// The server's answer on its control socket, asked for `record`'s crew.
     async fn control(&self, record: &FeederRecord, method: Method, path: &str, body: Option<Value>) -> Result<bytes::Bytes, ControlError> {
-        let socket = match &self.at {
-            At::Host { .. } => self.control_socket(),
-            At::Vessel(agent) => agent.fearnought_control_socket(&self.control_socket()).await?,
-        };
-        let error = match request(&socket, method, path, body).await {
+        let error = match request(&self.controls().await?, method, path, body).await {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
         };
@@ -465,6 +476,21 @@ impl FearnoughtServers {
         Arc::clone(&self.waits).retry(rechecks)
     }
 
+    /// Returns as `record`'s feeder exits, which its server tells, or as the server does, which ends
+    /// the reply. Shim `feeder-exit-untold`: a server an earlier build started refuses the wait.
+    async fn exit(&self, record: &FeederRecord, feeder: &str) -> Result<(), String> {
+        let place = self.place(&record.environment, &record.vessel).await?;
+        let socket = place.controls().await?;
+        let path = format!("/feeders/{feeder}?until=exited");
+        // It holds no virtual clock: the feeder may run for days.
+        let request = Request::new(Method::GET, format!("http://fearnought{path}").parse().map_err(|error| format!("{path}: {error}"))?);
+        let response = HttpClient::execute(&ReqwestHttpClient::local(&socket)?, request, &ChannelLabel::Default).await?;
+        match response.status() {
+            status if status.is_success() => Ok(()),
+            status => Err(refusal(&path, status, response.body())),
+        }
+    }
+
     async fn place(&self, environment: &str, vessel: &str) -> Result<Place, String> {
         place(&self.state, Arc::clone(&self.host), environment, vessel).await
     }
@@ -635,9 +661,9 @@ impl FearnoughtServers {
         found.ok_or_else(|| format!("vessel {} is not held", record.vessel))
     }
 
-    /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
-    /// new thread when there is none or the harness cannot continue it: a resume that fails (its
-    /// transcript lost, its thread still held) leaves the crew working as before #4742.
+    /// Starts the feeder on the thread of its crew's earlier launch where there is one. A resume that
+    /// fails is tried again while the home holds the conversation, which an interrupted load has not
+    /// lost (#6147); a new thread is started only when there is none to continue.
     /// One an earlier try started, whose answer its vessel's link lost, goes on instead.
     async fn start_continued(&self, record: &FeederRecord, link: &Link) -> Result<FeederLaunched, LaunchFailure> {
         match self.started_unheard(record, link).await {
@@ -656,6 +682,11 @@ impl FearnoughtServers {
         }
         let Some(home) = &mut rebuilt else { return Err(error) };
         let Some(resumed) = home.resume.take() else { return Err(error) };
+        if home.saved {
+            let message =
+                format!("{}:{} could not be resumed, and its conversation is saved: {}", record.harness, resumed.thread, error.message);
+            return Err(LaunchFailure { message, next: AfterFailure::Retry });
+        }
         let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
         match self.start_feeder(record, &mut rebuilt, link).await {
@@ -703,17 +734,21 @@ impl FearnoughtServers {
                 format!("feeder {} was started without an answer, as another alike was: which is whose is not known", entry.id).into()
             );
         }
-        // As its start's answer would have, this waits for its thread or its exit.
-        let path = format!("/feeders/{}?until=declared", entry.id);
-        let entry = place.control(record, Method::GET, &path, None).await.map_err(String::from)?;
-        let entry: FeederEntry = read_json(&path, &entry)?;
-        // A resume that failed is followed by a new thread, as where its answer came.
+        let entry = self.declared(record, &place, entry.id).await?;
+        // A resume that failed is made again, as where its answer came.
         if ask.resumed && !entry.live() {
             self.state.feeder_asks.forget(&record.name);
             return Ok(None);
         }
         info!(feeder = %record.name, id = entry.id, "the feeder's start was not answered; its launch goes on with it");
         self.started(record, link, &place, &entry, ask).await.map(Some)
+    }
+
+    /// Feeder `id` of `record`'s server once it has declared its thread, or exited.
+    async fn declared(&self, record: &FeederRecord, place: &Place, id: u64) -> Result<FeederEntry, String> {
+        let path = format!("/feeders/{id}?until=declared");
+        let entry = place.control(record, Method::GET, &path, None).await.map_err(String::from)?;
+        read_json(&path, &entry)
     }
 
     /// Briefs the feeder `started` for `record`, as `ask` asked for it.
@@ -855,15 +890,16 @@ impl FearnoughtServers {
         let notice = rebuilt.as_ref().and_then(|rebuilt| rebuilt.resume.as_ref()?.notice.clone());
         let prompt =
             notice.unwrap_or_else(|| adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief, shape)));
-        // A thread takes no run until its feeder declares it, which a feeder loading its
-        // harness's SDK does only after a while; the reply waits for that, or for its exit.
-        let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
+        let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env });
         let after = place.feeders(record).await.map_err(String::from)?.iter().map(|entry| entry.id).max().unwrap_or(0);
         let ask = FeederAsk { after, argv, thread: plan.thread, resumed, prompt, agent };
         self.state.feeder_asks.note(&record.name, &record.environment, ask.clone());
         let started = place.control(record, Method::POST, "/feeders", Some(body)).await.map_err(String::from)?;
         let started: FeederEntry = read_json("/feeders", &started)?;
         drop(held);
+        // A thread takes no run until its feeder declares it, which one loading a long conversation does
+        // only after a while; the reply waits for that, or for its exit. The vessel's other feeders do not.
+        let started = self.declared(record, &place, started.id).await?;
         self.started(record, link, &place, &started, ask).await
     }
 
@@ -976,6 +1012,18 @@ impl FearnoughtServers {
             adapter.cleanup_feeder(&root, &record.brief).await?;
         }
         Ok(())
+    }
+
+    /// [`Self::clean`]s once `record`'s convoy is over, when no launch follows it in its workspace.
+    async fn clean_if_over(&self, record: &FeederRecord) -> Result<(), String> {
+        let convoy = self.vessel(record).await?.convoy;
+        let reads = self.state.daemon.lifecycle_reads();
+        // A store read: off the async workers.
+        let read = flotilla_schema::reads::carry(move || flotilla_resources::convoy_reads::is_over(reads.as_ref(), &convoy));
+        match tokio::task::spawn_blocking(read).await.map_err(|error| error.to_string())?? {
+            Some(true) => self.clean(record).await,
+            _ => Ok(()),
+        }
     }
 
     /// Keeps the server's log, its feeders' stderr with its own, as an artifact of the vessel's
@@ -1103,21 +1151,57 @@ impl FeederProvider for FearnoughtServers {
         }
     }
 
+    async fn until_ended(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness {
+        // Heard from before each try, so that an answer during one is not missed.
+        let mut registered = self.state.environment_registered.subscribe();
+        let mut answering = self.state.agents_answering.subscribe();
+        let mut failures = 0;
+        loop {
+            registered.mark_unchanged();
+            let begun = tokio::time::Instant::now();
+            // However the wait ends, what it means is asked: a reply that broke off is the server's
+            // exit or its link's.
+            if let Err(error) = self.exit(record, feeder).await {
+                debug!(feeder = %record.name, %error, "the wait for a feeder's exit broke off");
+            }
+            let liveness = self.liveness(record, feeder).await;
+            if !matches!(liveness, FeederLiveness::Running | FeederLiveness::Unavailable(_)) {
+                return liveness;
+            }
+            // One that held a while was refused by no one: only what fails at once backs off.
+            failures = if begun.elapsed() > LOCAL_RETRY_BACKOFF.delay(1) { 1 } else { failures + 1 };
+            tokio::select! {
+                () = tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)) => {}
+                Ok(()) = registered.changed() => {}
+                () = answers(&mut answering, &record.environment) => {}
+            }
+        }
+    }
+
     async fn ended(&self, record: &FeederRecord) {
         self.state.feeder_asks.forget(&record.name);
         self.forget_runs(record);
+        if let Err(error) = self.clean_if_over(record).await {
+            warn!(feeder = %record.name, %error, "an ended feeder's brief and settings were not removed from its workspace");
+        }
         if let Err(error) = self.stop_if_idle(record).await {
             warn!(feeder = %record.name, %error, "the vessel's Fearnought server could not be stopped after its feeder ended");
         }
     }
 
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String> {
-        delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
-        self.forget_runs(record);
-        if let Err(error) = self.clean(record).await {
-            warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+        let stopping = async {
+            delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
+            self.forget_runs(record);
+            if let Err(error) = self.clean(record).await {
+                warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+            }
+            self.stop_if_idle(record).await
+        };
+        match asked_of(&self.state, &record.environment, stopping).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &record.environment, error).await),
         }
-        self.stop_if_idle(record).await
     }
 }
 
@@ -1136,8 +1220,8 @@ async fn give_account_token(env: &mut Vec<(String, String)>, place: &Place) -> R
     Ok(())
 }
 
-/// Ends `record`'s running feeder on its vessel's server, whose exit the engine reads at its next
-/// probe: the session is stopped, its crew's work is not.
+/// Ends `record`'s running feeder on its vessel's server, which tells the engine of its exit: the
+/// session is stopped, its crew's work is not.
 pub(super) async fn end_feeder(state: &Arc<ControllerRuntimeState>, record: &FeederRecord) -> Result<(), String> {
     let Some(feeder) = record.feeder_id() else { return Ok(()) };
     let host = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
@@ -1153,6 +1237,17 @@ async fn delete_feeder(place: &Place, record: &FeederRecord, feeder: &str) -> Re
             Ok(())
         }
         Err(ControlError::Failed(error)) => Err(error),
+    }
+}
+
+/// Returns as the agent of `environment` answers, or as answers were missed.
+async fn answers(answering: &mut broadcast::Receiver<EnvironmentId>, environment: &str) {
+    loop {
+        match answering.recv().await {
+            Ok(answered) if answered.as_str() != environment => {}
+            Ok(_) | Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
     }
 }
 

@@ -1,0 +1,26 @@
+[package]
+name = "rigging-verbs-serve"
+version = "0.1.0"
+publish = false
+description = "Verbs a service serves: declarations, handlers, presentation, the registry, the load check and the checks of one invocation"
+
+# No I/O and no project dependencies (ADR 0068 §3). A crate that only declares verbs takes this, so
+# it stays light: no HTTP, no runtime.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+async-trait = {workspace = true}
+rigging-address = {workspace = true}
+rigging-old-names = {workspace = true}
+rigging-verbs = {workspace = true}
+rigging-verbs-derive = {workspace = true}
+schemars = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["macros", "rt"]}
+
+[lints.clippy]
+absolute_paths = "warn"

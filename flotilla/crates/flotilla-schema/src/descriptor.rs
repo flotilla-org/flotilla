@@ -3,6 +3,7 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use rigging_alloc::held::{self, HeapBytes};
+use rigging_old_names::{Kind as OldKind, OldName, Was};
 
 use crate::{code::Code, value::KindCode, OpenKind};
 
@@ -139,6 +140,9 @@ pub enum Described {
     Link { table: &'static str, fields: &'static [(&'static str, &'static str)] },
     /// The column takes `role`, such as a card's `caption` or `badge`.
     Role { column: &'static str, role: &'static str },
+    /// What the column is headed, where its name does not say it well: a column is otherwise headed
+    /// by its name.
+    Heading { column: &'static str, title: &'static str },
     /// The reference column names the row's parent: the `table` row whose `key` holds the
     /// column's name, so the key reaches the table serving the parent's subject.
     Parent { column: &'static str, table: &'static str, key: &'static str },
@@ -199,6 +203,12 @@ pub enum Described {
     /// The kind keeps it, readable by name, but a listing serves neither its row nor the rows of
     /// the kind's other tables that belong to it.
     Retired { column: &'static str, state: &'static str },
+    /// The column `column` was called `was.name` before. A read asking for the old name is answered
+    /// under it; no description lists it.
+    Renamed { column: &'static str, was: Was },
+    /// The table had a column `was.name`, which no longer exists. A read asking for it is answered
+    /// without it, and told so.
+    Removed(Was),
 }
 
 /// When a [`Described::Command`] can be reached: while the column `state` holds one of
@@ -361,6 +371,18 @@ pub struct Expansion {
 }
 
 impl Table {
+    /// The old column names a read of it still takes.
+    pub fn old_names(&self) -> impl Iterator<Item = OldName> + '_ {
+        self.described.iter().filter_map(|mark| {
+            let (now, was) = match *mark {
+                Described::Renamed { column, was } => (Some(column.to_owned()), was),
+                Described::Removed(was) => (None, was),
+                _ => return None,
+            };
+            Some(OldName { kind: OldKind::Column, of: self.name.clone(), name: was.name, now, since: was.since })
+        })
+    }
+
     /// The key columns inherited from ancestors.
     pub fn parent_key(&self) -> &[ColumnDef] {
         &self.key[..self.key.len() - self.own_key]
@@ -387,6 +409,18 @@ pub(crate) fn heading(name: &str) -> String {
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
+/// How well or badly a state stands, given beside the state's own declaration
+/// (`#[store(level = "warn")]`, or `#[shape(level = "warn")]` on a described enum's variant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Ok,
+    Warn,
+    Critical,
+    /// Over, or not begun: nothing to look at.
+    Neutral,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct ColumnDef {
     pub name: String,
@@ -394,6 +428,10 @@ pub struct ColumnDef {
     pub nullable: bool,
     /// Enum values and their Rust variant names (ascending code order for stored enums).
     pub categories: Vec<(String, String)>,
+    /// How well or badly a value stands, by its variant's name, for a surface to draw it by; a
+    /// value without one is ordinary. Storage reads none of it.
+    #[heap(with = held::flat)]
+    pub levels: Vec<(&'static str, Level)>,
     /// Logical target table of a reference; identities without a static kind target
     /// the shared resource identity table.
     pub reference: Option<String>,
@@ -415,7 +453,16 @@ impl ColumnDef {
     }
 
     pub fn new(name: impl Into<String>, ty: ColumnType, nullable: bool) -> Self {
-        Self { name: name.into(), ty, nullable, categories: Vec::new(), reference: None, address: false, properties: Default::default() }
+        Self {
+            name: name.into(),
+            ty,
+            nullable,
+            categories: Vec::new(),
+            levels: Vec::new(),
+            reference: None,
+            address: false,
+            properties: Default::default(),
+        }
     }
 
     pub fn add_role(&mut self, role: &str) {

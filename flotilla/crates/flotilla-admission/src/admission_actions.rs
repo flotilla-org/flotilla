@@ -286,20 +286,28 @@ impl AdmissionActions<'_> {
                 adopted_checkout_refs.insert(repo_ref, checkout_ref);
                 adopted_checkout_spec = Some(spec);
             }
-            // An adopted checkout is worked in as it is, so its repository needs nothing of the host.
-            let needed = repositories
-                .iter()
-                .filter(|repository| !adopted_checkout_refs.contains_key(&repository.repo_ref))
-                .cloned()
-                .collect::<Vec<_>>();
+            // A create names no promises, so its task crew owes no pull request.
+            let github = GithubAccess::of(workflow_ref, &[]);
             let mut placement = match self
                 .admission
-                .resolve_created_convoy_placement(&namespace, project_identity, &needed, &workflow.spec, placement_policy.as_deref())
+                .resolve_created_convoy_placement(
+                    &namespace,
+                    project_identity,
+                    &repositories,
+                    &adopted_checkout_refs,
+                    &workflow.spec,
+                    placement_policy.as_deref(),
+                    github,
+                )
                 .await
             {
                 Ok(placement) => placement,
                 Err(message) => {
-                    self.finish_admission(id, empty_identity, CommandValue::Error { message });
+                    let refused = match crate::placement_wait::cancelled() {
+                        true => CommandValue::Cancelled,
+                        false => CommandValue::Error { message },
+                    };
+                    self.finish_admission(id, empty_identity, refused);
                     return Ok(id);
                 }
             };
@@ -310,8 +318,7 @@ impl AdmissionActions<'_> {
                 &repositories,
                 placement.selected.as_ref(),
                 &mut workflow.spec,
-                // A create names no promises, so its task crew owes no pull request.
-                GithubAccess::of(workflow_ref, &[]),
+                github,
             )
             .await;
             if let Err(message) = credential_result {

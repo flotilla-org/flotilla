@@ -8,6 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_resources::{ImageBuildFailure, ImageBuildFailureClass, ImageLayerProbe, ImageLayerSpec, PlacedImageIdentity};
+use futures::stream::BoxStream;
 
 use super::RegistryAuth;
 
@@ -32,6 +33,10 @@ pub trait LocalImageCache: Send + Sync {
     }
     async fn pull(&self, reference: &str, auth: Option<&RegistryAuth>) -> Result<(), String>;
     async fn inventory(&self) -> Result<BTreeSet<String>, String>;
+    /// An item for each change to what the store holds, until the store can no longer say: what it
+    /// holds then is read again, and its changes asked for anew. An inventory read after this
+    /// returns misses none.
+    async fn changes(&self) -> Result<BoxStream<'static, ()>, String>;
     async fn remove(&self, digest: &str) -> Result<(), String>;
 }
 

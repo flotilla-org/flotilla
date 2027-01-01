@@ -23,6 +23,9 @@ jackstay = {workspace = true, features = ["backend-macos"]}
 core-graphics = {workspace = true, features = ["elcapitan", "highsierra"]}
 core-foundation = {workspace = true}
 libc = {workspace = true}
+porthole-elements = {workspace = true}
+xa11y-core = {workspace = true}
+xa11y-macos = {workspace = true}
 objc2 = {workspace = true}
 block2 = {workspace = true}
 objc2-foundation = {workspace = true}
@@ -30,6 +33,8 @@ objc2-app-kit = {workspace = true, features = ["NSGraphics", "NSRunningApplicati
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = {workspace = true}
+
+[dev-dependencies]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

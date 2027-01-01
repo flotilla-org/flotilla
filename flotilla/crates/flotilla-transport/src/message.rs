@@ -1,8 +1,12 @@
 #[cfg(unix)]
 use std::path::Path;
-use std::{io::Cursor, pin::Pin};
+use std::{io::Cursor, pin::Pin, sync::OnceLock};
 
-use flotilla_protocol::{framing::write_message_line, Message};
+use flotilla_protocol::{
+    framing::{message_line, write_line},
+    versions::Interface,
+    Message,
+};
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::{
@@ -23,9 +27,20 @@ enum MessageSessionInner {
 
 pub struct MessageSession {
     inner: MessageSessionInner,
+    /// The interface spoken over it, and the version of that its two sides agreed.
+    agreed: OnceLock<(Interface, u32)>,
 }
 
 impl MessageSession {
+    fn new(inner: MessageSessionInner) -> Self {
+        Self { inner, agreed: OnceLock::new() }
+    }
+
+    /// Writes from here on as the two sides agreed: `version` of `interface`.
+    pub fn agreed(&self, interface: Interface, version: u32) {
+        self.agreed.set((interface, version)).expect("a session's sides say Hello once");
+    }
+
     pub async fn read(&self) -> Result<Option<Message>, String> {
         match &self.inner {
             MessageSessionInner::Memory(session) => session.reader.recv().await,
@@ -43,8 +58,11 @@ impl MessageSession {
         match &self.inner {
             MessageSessionInner::Memory(session) => session.writer.send(msg).await,
             MessageSessionInner::Stream { writer, .. } => {
-                let mut writer = writer.lock().await;
-                write_message_line(&mut *writer, &msg).await
+                let line = match self.agreed.get() {
+                    Some((interface, version)) => interface.speaking(*version, || message_line(&msg)),
+                    None => message_line(&msg),
+                }?;
+                write_line(&mut *writer.lock().await, &line).await
             }
         }
     }
@@ -86,15 +104,13 @@ where
 {
     let reader: Pin<Box<dyn AsyncRead + Send>> = Box::pin(reader);
     let writer: Pin<Box<dyn AsyncWrite + Send>> = Box::pin(writer);
-    MessageSession {
-        inner: MessageSessionInner::Stream {
-            reader: Box::new(Mutex::new(BufReader::new(Cursor::new(prefix).chain(reader)).lines())),
-            writer: Mutex::new(BufWriter::new(writer)),
-        },
-    }
+    MessageSession::new(MessageSessionInner::Stream {
+        reader: Box::new(Mutex::new(BufReader::new(Cursor::new(prefix).chain(reader)).lines())),
+        writer: Mutex::new(BufWriter::new(writer)),
+    })
 }
 
 pub fn message_session_pair() -> (MessageSession, MessageSession) {
     let (left, right) = memory_session_pair();
-    (MessageSession { inner: MessageSessionInner::Memory(left) }, MessageSession { inner: MessageSessionInner::Memory(right) })
+    (MessageSession::new(MessageSessionInner::Memory(left)), MessageSession::new(MessageSessionInner::Memory(right)))
 }

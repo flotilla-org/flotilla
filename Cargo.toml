@@ -10,6 +10,9 @@ members = [
     "cleat/crates/cleat-client",
     "cleat/crates/cleat-client-web",
     "cleat/crates/cleat-protocol",
+    "cleat/crates/cleat-view",
+    "cleat/crates/cleat-view-wasm",
+    "cleat/crates/cleat-view-wasm-host",
     "cleat/crates/terminal-screen",
     "drydock/crates/drydock",
     "drydock/crates/drydock-agent",
@@ -23,6 +26,7 @@ members = [
     "fearnought/crates/conversation-events",
     "fearnought/crates/fearnought",
     "fearnought/crates/fearnought-client",
+    "fearnought/crates/fearnought-tui",
     "fearnought/crates/fearnought-wasm",
     "fearnought/crates/fearnought-wasm-host",
     "fearnought/crates/rich-text",
@@ -117,6 +121,7 @@ members = [
     "flotilla/crates/flotilla-tui",
     "flotilla/crates/flotilla-vcs",
     "flotilla/crates/flotilla-verbs",
+    "flotilla/crates/flotilla-verbs-derive",
     "flotilla/crates/flotilla-vessel-delivery",
     "flotilla/crates/flotillad",
     "jackstay/crates/jackstay",
@@ -132,6 +137,7 @@ members = [
     "porthole/crates/porthole-adapter-macos",
     "porthole/crates/porthole-adapter-windows",
     "porthole/crates/porthole-core",
+    "porthole/crates/porthole-elements",
     "porthole/crates/porthole-protocol",
     "porthole/crates/porthole-transport",
     "porthole/crates/portholed",
@@ -155,8 +161,14 @@ members = [
     "wheelhouse/crates/wheelhouse-wasm",
 ]
 exclude = [
+    "third-party/crossterm",
     "flotilla/crates/flotilla-manifest/fixtures/generator",
 ]
+
+# crossterm 0.29.0, the newest release, never returns from a poll once its terminal is gone
+# (third-party/crossterm/README.md).
+[patch.crates-io]
+crossterm = {path = "third-party/crossterm"}
 
 [workspace.dependencies]
 accesskit = "0.25.2"
@@ -199,6 +211,8 @@ ciborium = "0.2"
 clap = "4"
 cleat-client = {path = "cleat/crates/cleat-client"}
 cleat-protocol = {path = "cleat/crates/cleat-protocol"}
+cleat-view = {path = "cleat/crates/cleat-view"}
+cleat-view-wasm = {path = "cleat/crates/cleat-view-wasm"}
 color-eyre = "0.6"
 comfy-table = {version = "7.2.2", default-features = false}
 console_error_panic_hook = "0.1.7"
@@ -227,6 +241,7 @@ equivalent = "1"
 errno = "0.3"
 fearnought = {path = "fearnought/crates/fearnought"}
 fearnought-client = {path = "fearnought/crates/fearnought-client"}
+fearnought-tui = {path = "fearnought/crates/fearnought-tui"}
 fearnought-wasm = {path = "fearnought/crates/fearnought-wasm"}
 flate2 = "1"
 fleet-doors = {path = "rigging/crates/fleet-doors"}
@@ -330,6 +345,7 @@ flotilla-tracing = {path = "flotilla/crates/flotilla-tracing"}
 flotilla-transport = {path = "flotilla/crates/flotilla-transport"}
 flotilla-vcs = {path = "flotilla/crates/flotilla-vcs"}
 flotilla-verbs = {path = "flotilla/crates/flotilla-verbs"}
+flotilla-verbs-derive = {path = "flotilla/crates/flotilla-verbs-derive"}
 flotilla-vessel-delivery = {path = "flotilla/crates/flotilla-vessel-delivery"}
 foldhash = "0.2"
 fontique = "=0.12.0"
@@ -420,6 +436,7 @@ porthole-adapter-kwin = {path = "porthole/crates/porthole-adapter-kwin"}
 porthole-adapter-macos = {path = "porthole/crates/porthole-adapter-macos"}
 porthole-adapter-windows = {path = "porthole/crates/porthole-adapter-windows"}
 porthole-core = {path = "porthole/crates/porthole-core"}
+porthole-elements = {path = "porthole/crates/porthole-elements"}
 porthole-protocol = {path = "porthole/crates/porthole-protocol"}
 porthole-transport = {path = "porthole/crates/porthole-transport"}
 postcard = "1"
@@ -444,11 +461,14 @@ rigging-address = {path = "rigging/crates/rigging-address"}
 rigging-alloc = {path = "rigging/crates/rigging-alloc"}
 rigging-alloc-derive = {path = "rigging/crates/rigging-alloc-derive"}
 rigging-condition = {path = "rigging/crates/rigging-condition"}
+rigging-old-names = {path = "rigging/crates/rigging-old-names"}
 rigging-http-client = {path = "rigging/crates/rigging-http-client", default-features = false}
 rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
 rigging-http-wire = {path = "rigging/crates/rigging-http-wire"}
+rigging-mcp = {path = "rigging/crates/rigging-mcp"}
 rigging-paths = {path = "rigging/crates/rigging-paths"}
 rigging-process = {path = "rigging/crates/rigging-process"}
+rigging-question = {path = "rigging/crates/rigging-question"}
 rigging-relay-protocol = {path = "rigging/crates/rigging-relay-protocol"}
 rigging-replay-testkit = {path = "rigging/crates/rigging-replay-testkit"}
 rigging-service = {path = "rigging/crates/rigging-service"}
@@ -461,6 +481,9 @@ rigging-text-field = {path = "rigging/crates/rigging-text-field"}
 rigging-theme = {path = "rigging/crates/rigging-theme"}
 rigging-tls = {path = "rigging/crates/rigging-tls"}
 rigging-verbs = {path = "rigging/crates/rigging-verbs"}
+rigging-verbs-codegen = {path = "rigging/crates/rigging-verbs-codegen"}
+rigging-verbs-derive = {path = "rigging/crates/rigging-verbs-derive"}
+rigging-verbs-serve = {path = "rigging/crates/rigging-verbs-serve"}
 ring = "0.17"
 rstest = "0.23"
 rusqlite = {version = "0.37", default-features = false}
@@ -549,6 +572,9 @@ windows-core = "0.62.2"
 windows-sys = "0.61.2"
 winnow = "1"
 worker = "0.9.0"
+xa11y-core = {version = "=0.17.2", default-features = false}
+xa11y-macos = {version = "=0.17.2", default-features = false}
+xa11y-windows = {version = "=0.17.2", default-features = false}
 zbus = {version = "5.13.2", default-features = false}
 zerocopy = "0.8"
 zeroize = "1"

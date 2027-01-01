@@ -7,6 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_engine_store::follow::Followed;
+use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::checkout_records::latest_launches;
 use flotilla_resources::{
     credential_records::{CredentialChange, CredentialRecords},
@@ -22,6 +23,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
 use flotilla_state_machines::Resource;
+use flotilla_vcs::anonymous_reads::AnonymousReads;
 use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
@@ -43,16 +45,30 @@ pub struct RepositoryObserver {
     /// its environment's, and each clone launch found the remote's default branch.
     lifecycle_reads: Arc<dyn LifecycleReads>,
     forge_default_branch_resolver: Option<Arc<dyn ForgeDefaultBranchResolver>>,
+    /// Where whether a repository needs a sign-in is kept, and what reads it.
+    anonymous_reads: Option<(AnonymousReads, Arc<dyn CommandRunner>)>,
 }
 
 impl RepositoryObserver {
     pub fn new(discovered: DiscoveredCheckouts, lifecycle_reads: Arc<dyn LifecycleReads>) -> Self {
-        Self { discovered, lifecycle_reads, forge_default_branch_resolver: None }
+        Self { discovered, lifecycle_reads, forge_default_branch_resolver: None, anonymous_reads: None }
     }
 
     pub fn with_forge_default_branch_resolver(mut self, resolver: Arc<dyn ForgeDefaultBranchResolver>) -> Self {
         self.forge_default_branch_resolver = Some(resolver);
         self
+    }
+
+    /// Keeps in `reads` whether each repository observed needs a sign-in, read through `runner`, for
+    /// the previews of starts, which read no forge.
+    pub fn with_anonymous_reads(mut self, reads: AnonymousReads, runner: Arc<dyn CommandRunner>) -> Self {
+        self.anonymous_reads = Some((reads, runner));
+        self
+    }
+
+    async fn ask_anonymously(&self, spec: &RepositorySpec) {
+        let (Some((reads, runner)), Some(forge)) = (&self.anonymous_reads, spec.forge()) else { return };
+        reads.ask(&**runner, &forge.url()).await;
     }
 
     /// What this home observes of repository `name`, declared as `spec`: its checkouts by host and
@@ -69,7 +85,8 @@ impl RepositoryObserver {
         let mut unread = Vec::new();
 
         if let (Some(forge), Some(resolver)) = (spec.forge(), &self.forge_default_branch_resolver) {
-            match resolver.default_branch(forge).await {
+            let (default_branch, ()) = tokio::join!(resolver.default_branch(forge), self.ask_anonymously(spec));
+            match default_branch {
                 Ok(Some(branch)) => {
                     status.default_branch_observations.push(DefaultBranchObservation { branch, provenance: DefaultBranchProvenance::Forge })
                 }

@@ -1,11 +1,11 @@
 text theme Solarized (Light)
 count font_size 13
-switch workspace_animations 0
+switch drop_shadows 0
 amount panel_gap 0.25
-count tab_width 2
+amount tab_height 3
 text automation full
 color tab recessed 191919ff
 shortcut goto_line main+l
 shortcut open ctrl+alt+o
 shortcut open main+o
-report you.kdl, line 6: "tab_width = 4" can't be read. The rest is in use, and nothing is saved there until it's fixed. There is 1 more like it.
+report you.kdl, line 6: "tab_height = 4" can't be read. The rest is in use, and nothing is saved there until it's fixed. There is 1 more like it.

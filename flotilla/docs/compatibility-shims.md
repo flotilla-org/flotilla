@@ -11,6 +11,12 @@ drops, or removes shims for stored and authored shapes once no stored record or 
 manifest holds the old shape (`flotillad validate --from-store` on every host shows
 this for stored records).
 
+What was renamed is not listed here. An old name that travels is declared once, beside the definition
+of what it names, with the version that brought the new one; reading and sending come from that
+("Renaming something" in `CLAUDE.md`), and so does its list: `flotilla fleet old-names` shows each one, how often it
+was used, and which hosts, vessels and clients still need it. The cleanup batch deletes those it says can go and raises the oldest version. Stored records
+are outside that: a name one holds goes once no record or manifest holds it, and has its row below.
+
 An optional field that an older record omits is not a shim: absent stays absent.
 
 ## Stored records
@@ -76,7 +82,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `tender-without-audience` | `crates/flotilla-daemon/src/runtime/tender_link.rs`, `TenderLink::admit` | A Tender with no `/v1/audience`, which lists no `requested_audience`: a publication is withdrawn and published again to a changed audience, told by what this daemon last published | Every host's Tender has `/v1/audience` (#5546) |
 | `fleetless-host-request` | `crates/flotilla-daemon/src/server/http/mod.rs`, `fleet_refusal` | A host's replication read or command call that names no fleet (no `flotilla-fleet` header), from a build before #4980, admitted as before | Every host of the fleet sends `flotilla-fleet`: the lab has rolled past #4980 |
 | `table-cursor-without-position` | `crates/flotilla-daemon/src/server/tables/live.rs`, `Back::of` | A table subscription's `cursor` with no `position`, from a client before #5913: it resumes only where the `sequence` has not moved, and otherwise gets every row again. Named queries and the tables a host reads from its memory give no `position`, so it stays theirs | Every table a client can watch gives a `position`, and every surface sends it |
-| `verbs-by-former-name` | `crates/flotilla-daemon/src/server/verbs/invoke.rs`, `renamed` | A call of `convoy.supervise`, now `convoy.resolve_stall`, or of `convoy.promise_verdict` with `ruling`, now `convoy.settle_promise` with `outcome`, from another host, a vessel's `flotilla` or a `flotilla mcp` started before #5979 | Every host has rolled past #5979, and no vessel or agent session started before it is open |
 | `interactive-deadline-store-busy` | `crates/flotillad/src/validate.rs`, `STORE_BUSY_INTERACTIVE_MESSAGE` | The refusal of a request that ran out of time, as a daemon before #6002 words it: a busy store | The hosts interface's oldest version is past #6002 |
 | `store-busy-message-sniff` | `crates/flotillad/src/validate.rs`, `store_busy` | A busy store refusal recognised by its message text | The hosts interface carries a typed busy refusal and its oldest version reaches it |
 
@@ -85,12 +90,17 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `cleat-draft-set-aside` | `crates/flotilla-terminal/src/cleat.rs`, `cannot_set_aside`, and the drafts `crates/flotilla-terminal/src/drafts.rs` holds in memory | A Cleat whose program or daemon does not know `clear-composer --set-aside`: the draft is only cleared, and typed back from memory | No host or vessel runs a Cleat without `restore-composer` |
+| `cleat-packets` | `cleat/crates/cleat-protocol/src/codec.rs` and `src/packet/framing.rs`; `cleat/crates/cleat-client/src/speech.rs`, `mod packets`, and `src/handshake.rs`, `agree_packets`; `cleat/crates/cleat/src/session_line.rs`, `Speech::Packets`; the `packets` Cargo feature | A Cleat daemon or client from before protocol 17, which speaks postcard packets. A client emulates the right to type without a size vote for it, and refuses to state a limit to it (flotilla-org/cleat#437) | No host, vessel or Wheelhouse runs a Cleat before protocol 17, and `cleat attach`, `watch`, `packets` and activity subscriptions speak the compact format |
 | `cleat-numbered-daemons` | `crates/flotilla-terminal/src/cleat.rs`, `RECORDING_PRUNE_SCRIPT` and `recording_daemons` | A Cleat that gives each process a directory of its own, `<name>@N`, and retains recordings only in dead ones (flotilla-org/cleat#439) | No host or vessel has a `<name>@N` directory in a Cleat runtime root; Cleat's own import of them (`cleat/crates/cleat/src/numbered_layout.rs`) retires at the same time |
 | `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
+| `drydock-declaration-untold` | `crates/flotilla-environment/src/environment/drydock/observations.rs`, `UNTOLD_DECLARATION` | A `drydockd` whose hello does not say `tells_declarations`: what each of its instances declares is asked again every five seconds | Every `drydockd` that `flotillad` uses tells of a changed declaration |
+| `drydock-room-untold` | `crates/flotilla-environment/src/environment/drydock/room.rs`, `Reports::start` | A `drydockd` from before `/v1/room` (#6123), which answers that it does not know the route: it is asked again on its next connection, and a vessel waiting on it is otherwise woken only by the daemon's own releases | Every `drydockd` that `flotillad` uses serves `/v1/room` |
+| `feeder-exit-untold` | `crates/flotilla-daemon/src/runtime/fearnought.rs`, `exit` | A Fearnought server from before `GET /feeders/{id}?until=exited`, which refuses the wait: its feeder is asked after again on the retry backoff, and its exit is found up to five minutes late | No vessel runs such a server |
 | `resource-validate-handoff` | `src/cli/resource.rs`, `run_validate`; `crates/flotilla-client/src/sibling.rs`, `hand_off_to_daemon_binary` | `flotilla resource validate`, which runs the `flotillad validate` beside it, for scripts from before that command | Every host's installed generation, and every release tool an operator keeps outside one, calls `flotillad validate` |
 | `agent-hello-without-versions` | `drydock/crates/drydock-agent/src/lib.rs` at the repository root, `Hello::spoken` | A vessel agent whose hello states no `versions`, from a release before they were stated: version 1 if it lists `activity`, refused otherwise | No `drydockd` that `flotillad` uses installs such an agent, and no vessel runs one |
 | `container-without-tools-mount` | `crates/flotilla-daemon/src/runtime/environments.rs`, `reconcile_provisioned_environment` | A Docker container made before the host's tools were mounted (#5626), sent them through its agent instead | No host runs a container made by such a build |
 | `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
+| `opencode-unlogged-home` | `crates/flotilla-daemon/src/runtime/restore.rs`, `Home::unlogged` | The home of an OpenCode crew started by a build before #6072, which has its sessions and no log of them: it is resumed as it is, and its feeder writes the log | No host resumes an OpenCode crew that such a build started |
 
 ## Host-local config
 

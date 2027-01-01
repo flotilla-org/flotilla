@@ -57,7 +57,7 @@ async fn a_releasing_checkout_is_taken_by_no_request_until_it_has_gone() {
     let decided = ReleaseEvidence { holders: Gather { reads: Vec::new(), value: true }, blockers: Gather { reads: Vec::new(), value: 0 } };
     fixture.step(&first, Step::BeginRelease(decided));
     let refused = fixture.checkouts.request("co", &worktree("feature"), Some(&fixture.holder("c1"))).expect_err("releasing");
-    assert!(refused.contains("being released"), "{refused}");
+    assert!(refused.to_string().contains("being released"), "{refused}");
 
     fixture.step(&first, Step::Released);
     let next = fixture.request("co", &worktree("feature"), Some(&fixture.holder("c1")));

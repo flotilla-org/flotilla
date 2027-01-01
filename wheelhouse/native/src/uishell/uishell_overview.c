@@ -45,16 +45,21 @@ struct UIShell_Overview
   U64 over_group;
 };
 
-// The overview's clock: frame time, at the animation speed setting, so a
-// slowed-down flight can be inspected and a replayed one is deterministic.
+// Diagnostics set these, on the command line too (uishell_main.c): how fast
+// the overview's clock runs, so a flight can be inspected, and how wide, in
+// points, a grid's tile needs to be to read.
+global F32 uishell_overview_clock_speed = 1.f;
+#define UISHELL_OVERVIEW_READABLE_WIDTH 160.0
+global F64 uishell_overview_readable_width = UISHELL_OVERVIEW_READABLE_WIDTH;
+
+// The overview's clock: frame time, so a replayed flight is deterministic.
 internal F64
 uishell_overview_clock_ms(UIShell_SidebarState *state)
 {
   if(state->overview_clock_frame != rd_state->frame_index)
   {
     state->overview_clock_frame = rd_state->frame_index;
-    F32 speed = rd_setting_f32_from_name(str8_lit("animation_speed"));
-    state->overview_clock_ms += 1000.0*rd_state->frame_dt*(speed > 0 ? speed : 1.f);
+    state->overview_clock_ms += 1000.0*rd_state->frame_dt*uishell_overview_clock_speed;
   }
   return state->overview_clock_ms;
 }
@@ -94,21 +99,10 @@ uishell_overview_grid_packing_setting(void)
   return str8_match(value, str8_lit("treemap"), StringMatchFlag_CaseInsensitive) ? WHEELHOUSE_OVERVIEW_TREEMAP : WHEELHOUSE_OVERVIEW_SHELVES;
 }
 
-// How wide, in points, a grid's tile needs to be to read: the user's
-// setting, 160 without one.
-internal F64
-uishell_overview_readable_width_setting(void)
-{
-  WheelhouseSettingQuery query = rd_setting_query_from_cfg(str8_lit("overview_readable_tile_width"), rd_user_cfg());
-  return rd_setting_read(&query, WHEELHOUSE_SETTING_AMOUNT).amount;
-}
-
 internal B32
 uishell_overview_motion(void)
 {
-  return (rd_setting_b32_from_name(str8_lit("animations")) &&
-          rd_setting_b32_from_name(str8_lit("workspace_animations")) &&
-          !wm_reduce_motion());
+  return rd_setting_b32_from_name(str8_lit("animations")) && !wm_reduce_motion();
 }
 
 internal void
@@ -250,7 +244,7 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   // another scale changes neither.
   F32 scale = wm_layout_scale_from_window(ws->os);
   F64 region_pt = dim.x/(scale > 0 ? scale : 1.f);
-  wheelhouse_overview_set_grid(state->core, uishell_overview_grid_packing_setting(), uishell_overview_readable_width_setting(), region_pt, o.now_ms, 0);
+  wheelhouse_overview_set_grid(state->core, uishell_overview_grid_packing_setting(), uishell_overview_readable_width, region_pt, o.now_ms, 0);
   if(!!ws->workspace_zoom_open != state->overview_toggle_seen)
   {
     if(ws->workspace_zoom_open) { wheelhouse_overview_open(state->core, o.now_ms, 0); }
@@ -561,7 +555,7 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
   Vec2F32 size = dim_2f32(o->region);
   U64 count=marks ? marks->count : f->tile_count;
   if((!count && !(marks && marks->pending)) || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
-     ws->query_is_active || ws->menu_bar_focused || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
+     ws->query_is_active || rd_window_chrome_has_keys(ws) || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
      state->rename_node || state->make_key || state->confirm_delete
      || o->inspector || state->book_menu
     )

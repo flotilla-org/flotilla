@@ -550,7 +550,7 @@ impl ConvoyNoun {
             },
             ConvoyVerb::Promise(promise) => {
                 let (keep, reason) = promise.verb.outcome();
-                Ok(Resolved::local(CommandAction::ConvoyPromiseVerdict {
+                Ok(Resolved::local(CommandAction::ConvoySettlePromise {
                     convoy: self.subject.ok_or_else(|| "convoy name is required before `promise`".to_string())?,
                     promise: promise.subject,
                     keep,
@@ -721,7 +721,7 @@ mod tests {
                 parse(&["convoy", "convoy-a", "promise", "template/pr", verb, "--reason", "merged by hand"]).resolve().expect("resolve");
             crate::test_utils::assert_needs_context(
                 resolved,
-                CommandAction::ConvoyPromiseVerdict {
+                CommandAction::ConvoySettlePromise {
                     convoy: "convoy-a".into(),
                     promise: "template/pr".into(),
                     keep,

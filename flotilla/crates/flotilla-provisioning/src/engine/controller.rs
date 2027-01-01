@@ -128,23 +128,32 @@ pub struct ProviderFailure {
     /// another role: the failure says nothing about the resource, so it is not counted, and it is
     /// tried again once that record changes.
     pub awaiting: Option<Box<Identity>>,
+    /// The provider had no room for it (#6089): the try is not counted, and it is tried again once
+    /// room opens, as [`Controller::hearing_room`] reports it or as this controller releases
+    /// another.
+    pub no_room: bool,
 }
 
 impl ProviderFailure {
     /// A failure that only an event, or nothing, could change.
     pub fn new(cause: Cause, retryable: bool) -> Self {
-        Self { cause, retryable, retry_at: None, unreached: None, awaiting: None }
+        Self { cause, retryable, retry_at: None, unreached: None, awaiting: None, no_room: false }
+    }
+
+    /// A try its provider had no room for: tried again once room opens.
+    pub fn no_room(cause: Cause) -> Self {
+        Self { no_room: true, ..Self::new(cause, true) }
     }
 
     /// A request to `home` that never reached it: not counted, and tried again once `home`'s front
     /// door changes, or once another home is the one to ask.
     pub fn unreached(cause: Cause, home: impl Into<String>) -> Self {
-        Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()), awaiting: None }
+        Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()), awaiting: None, no_room: false }
     }
 
     /// A try waiting on `record` (#4800): not counted, and tried again once `record` changes.
     pub fn awaiting(cause: Cause, record: Identity) -> Self {
-        Self { cause, retryable: true, retry_at: None, unreached: None, awaiting: Some(Box::new(record)) }
+        Self { cause, retryable: true, retry_at: None, unreached: None, awaiting: Some(Box::new(record)), no_room: false }
     }
 }
 
@@ -526,6 +535,8 @@ impl std::error::Error for ControllerError {}
 pub struct Controller<K: LifecycleKind, A: Actuator<K>> {
     runner: Runner<Done>,
     policy: LifecyclePolicy<K, A>,
+    /// The providers' reports that room may have opened.
+    room: Option<mpsc::Receiver<()>>,
 }
 
 /// The lifecycle kinds' decisions: realise what is requested, observe what is realised, release
@@ -556,9 +567,18 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     /// Each resource's failed reads in a row, and its failed observations in a row.
     read_failures: BTreeMap<String, u32>,
     flight_failures: BTreeMap<String, u32>,
-    /// Each release under way, woken from its backoff when a record it depends on changes: a
+    /// Each release under way, woken from its backoff when a record it depends on changes, or as a
+    /// host probe saw what it lacked arrive: a
     /// release refused while its Clone is not yet realised tries again once it is (#4853 D10).
     release_wakes: BTreeMap<String, Arc<tokio::sync::Notify>>,
+    /// The resources their provider had no room for: tried again once room opens, and by nothing
+    /// else. Held in memory: a restart tries each once more, and it waits again if still refused.
+    awaiting_room: BTreeSet<String>,
+    /// How often room has opened, and that count as each try under way began: a try refused after
+    /// room opened may have missed it, and is made again at once.
+    room_opened: u64,
+    tried_at: BTreeMap<String, u64>,
+    missed_room: BTreeSet<String>,
 }
 
 /// What `actuator` follows, and what any actuator's work may be refused for while it does not read
@@ -596,11 +616,24 @@ struct Requeued {
     displaced: Option<Timestamp>,
 }
 
+/// What a person is told of a release that keeps failing, between what it is of and its cause.
+const TRIED_AGAIN: &str = "could not be removed, and is tried again: ";
+
+/// What a failed release says of a stopped vessel's files: nobody has looked, so once one has, a person is
+/// told what was found in its place.
+pub const NOT_LOOKED_AT: &str =
+    "Whether they hold work that was not pushed is not known: they are looked at once it runs again, and go if it is removed";
+
+/// The cause in what a person was told of a release that kept failing.
+pub(super) fn cause_told(reason: &str) -> &str {
+    reason.split_once(TRIED_AGAIN).map_or(reason, |(_, cause)| cause)
+}
+
 /// Where a release that keeps failing is told to a person.
 #[derive(Clone)]
-struct Told {
-    attentions: Arc<dyn Attentions>,
-    namespace: String,
+pub(super) struct Told {
+    pub(super) attentions: Arc<dyn Attentions>,
+    pub(super) namespace: String,
 }
 
 /// What reaches a lifecycle controller from outside the log.
@@ -610,6 +643,8 @@ enum LifecycleWake {
     BackingClosed,
     /// A host probe saw the resource's backing change.
     Recheck(String),
+    /// A provider reports that room may have opened.
+    Room,
 }
 
 impl<K, A> Controller<K, A>
@@ -648,6 +683,7 @@ where
         runner.follow_doors(doors);
         Ok(Self {
             runner,
+            room: None,
             policy: LifecyclePolicy {
                 records,
                 actuator,
@@ -663,6 +699,10 @@ where
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
                 release_wakes: BTreeMap::new(),
+                awaiting_room: BTreeSet::new(),
+                room_opened: 0,
+                tried_at: BTreeMap::new(),
+                missed_room: BTreeSet::new(),
             },
         })
     }
@@ -670,6 +710,12 @@ where
     /// A release that keeps failing is told to a person through `attentions`, in `namespace`.
     pub fn telling(mut self, attentions: Arc<dyn Attentions>, namespace: impl Into<String>) -> Self {
         self.policy.told = Some(Told { attentions, namespace: namespace.into() });
+        self
+    }
+
+    /// Each message on `room` says a provider may have room again: what had none is tried again.
+    pub fn hearing_room(mut self, room: mpsc::Receiver<()>) -> Self {
+        self.room = Some(room);
         self
     }
 
@@ -694,7 +740,13 @@ where
             .map(LifecycleWake::Backing)
             .chain(futures::stream::once(std::future::ready(LifecycleWake::BackingClosed)));
         let rechecks = futures::stream::poll_fn(move |cx| rechecks.poll_recv(cx)).map(LifecycleWake::Recheck);
-        self.runner.run(self.policy, futures::stream::select(backing, rechecks)).await
+        let mut room = self.room;
+        let room = futures::stream::poll_fn(move |cx| match room.as_mut() {
+            Some(room) => room.poll_recv(cx),
+            None => std::task::Poll::Ready(None),
+        })
+        .map(|()| LifecycleWake::Room);
+        self.runner.run(self.policy, futures::stream::select(backing, futures::stream::select(rechecks, room))).await
     }
 }
 
@@ -758,6 +810,7 @@ where
 
     async fn landed(&mut self, runner: &mut Runner<Done>, name: String, done: Done) {
         let trigger = if matches!(done, Done::Held(Ok(_))) { Trigger::Held } else { Trigger::Own };
+        let released = matches!(done, Done::Released);
         // A holding this call named first was not followed while it ran, and one that was may
         // have changed meanwhile: either way its holdings are read once more.
         self.holding.remove(&name);
@@ -774,6 +827,13 @@ where
             Landed::Judge => self.evaluate(runner, BTreeMap::from([(name.clone(), trigger)])).await,
             Landed::Again => self.evaluate(runner, BTreeMap::from([(name.clone(), Trigger::Recheck)])).await,
             Landed::Waits => {}
+        }
+        // What was released leaves room, and a try refused for room that opened meanwhile has it.
+        if released {
+            self.open_room(runner).await;
+        }
+        if self.missed_room.remove(&name) {
+            self.recheck(runner, name.clone()).await;
         }
         if self.rechecked_after_flight.remove(&name) {
             self.recheck(runner, name.clone()).await;
@@ -792,6 +852,7 @@ where
             },
             LifecycleWake::BackingClosed => return ControlFlow::Break(()),
             LifecycleWake::Recheck(name) => self.recheck(runner, name).await,
+            LifecycleWake::Room => self.open_room(runner).await,
         }
         ControlFlow::Continue(())
     }
@@ -810,6 +871,14 @@ where
             Spent::KeptForRelease
         } else {
             Spent::GivesUp
+        }
+    }
+
+    /// Room may have opened: each resource that had none is tried again.
+    async fn open_room(&mut self, runner: &mut Runner<Done>) {
+        self.room_opened += 1;
+        for name in std::mem::take(&mut self.awaiting_room) {
+            self.recheck(runner, name).await;
         }
     }
 
@@ -879,7 +948,7 @@ where
             let usable_now = found.usable();
             let usable_again = self.usable.insert(name.clone(), usable_now) == Some(false) && usable_now;
             if runner.flying(&name) {
-                if trigger == Trigger::Dependency {
+                if matches!(trigger, Trigger::Dependency | Trigger::Recheck) {
                     // A release waiting out its backoff tries again now; one trying now tries
                     // again as soon as that try fails, since it may not have seen the change.
                     if let Some(wake) = self.release_wakes.get(&name) {
@@ -914,6 +983,10 @@ where
                 }
             }
             let action = act(state, &judgement, &found, trigger, usable_again, spent);
+            // One its provider had no room for waits for room, not for other news.
+            if action == Action::Realise && self.awaiting_room.contains(&name) && !usable_again {
+                continue;
+            }
             self.perform(runner, &name, resource.spec().clone(), action).await;
         }
     }
@@ -967,6 +1040,8 @@ where
                 );
             }
             Action::Realise => {
+                self.awaiting_room.remove(name);
+                self.tried_at.insert(owned.clone(), self.room_opened);
                 let span = info_span!("engine_controller.realise", kind = K::NAME, name);
                 runner.spawn(name, async move { Done::Realised(actuator.realise(&owned, &request).await) }.instrument(span));
             }
@@ -1206,6 +1281,17 @@ where
             runner.when_door_changes(name, &home, async move { actuator.asked_elsewhere(&request, &asked).await });
             return true;
         }
+        if failure.no_room {
+            // The try is recorded with its cause, which says what it waits for, and counts none.
+            self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
+            info!(kind = K::NAME, name, cause = %cause.detail, "no room; tried again once room opens");
+            if self.tried_at.get(name) == Some(&self.room_opened) {
+                self.awaiting_room.insert(name.to_owned());
+            } else {
+                self.missed_room.insert(name.to_owned());
+            }
+            return true;
+        }
         if let Some(record) = failure.awaiting {
             // As for an unreached home: the try is recorded with its cause, so the resource says
             // what it waits on, and counts none; it runs again at the record's next change.
@@ -1346,6 +1432,9 @@ where
         self.stale_holdings.remove(name);
         self.rechecked_after_flight.remove(name);
         self.release_wakes.remove(name);
+        self.awaiting_room.remove(name);
+        self.tried_at.remove(name);
+        self.missed_room.remove(name);
         runner.forget(name);
     }
 }
@@ -1353,7 +1442,7 @@ where
 /// One release's teardown, tried until the thing is gone.
 struct Teardown<K: LifecycleKind, A: Actuator<K>> {
     actuator: Arc<A>,
-    /// Ends a backoff early: a record the release depends on changed.
+    /// Ends a backoff early: a record the release depends on changed, or a host probe asks for it.
     wake: Arc<tokio::sync::Notify>,
     told: Option<Told>,
     reads: StoreReads,
@@ -1376,6 +1465,7 @@ where
     async fn until_gone(self, told_before: bool) -> Done {
         let mut failures = 0;
         let mut failing_since = None;
+        let mut looked_at = true;
         loop {
             match self.actuator.release(&self.name, &self.request, self.identity.as_deref()).await {
                 Ok(()) => {
@@ -1387,6 +1477,11 @@ where
                 Err(cause) => {
                     failures += 1;
                     warn!(kind = K::NAME, name = self.name, failures, cause = %cause.detail, "release failed; tried again");
+                    // What is found once a stopped vessel runs again is another failure than its being
+                    // stopped, which a person may have answered by starting it.
+                    if !std::mem::replace(&mut looked_at, !cause.detail.contains(NOT_LOOKED_AT)) && looked_at {
+                        failing_since = None;
+                    }
                     if failures >= RELEASE_TOLD_AFTER {
                         let since = *failing_since.get_or_insert_with(flotilla_resources::clock::now);
                         self.tell(Some((&cause, since))).await;
@@ -1394,7 +1489,7 @@ where
                     tokio::select! {
                         () = tokio::time::sleep(RELEASE_RETRY_BACKOFF.delay(failures)) => {}
                         () = self.wake.notified() => {
-                            debug!(kind = K::NAME, name = self.name, failures, "release tried again: a record it depends on changed");
+                            debug!(kind = K::NAME, name = self.name, failures, "release tried again: what it waits on changed");
                         }
                     }
                 }
@@ -1425,9 +1520,15 @@ where
             Some((cause, since)) => {
                 let subject = fact.subject();
                 match told.attentions.open(&told.namespace, Some(fact.sender()), Some(&subject)).await {
-                    Ok(open) if open.iter().any(|open| open.subject == subject) => return,
+                    Ok(open)
+                        if open.iter().any(|open| {
+                            open.subject == subject && (!open.reason.contains(NOT_LOOKED_AT) || cause.detail.contains(NOT_LOOKED_AT))
+                        }) =>
+                    {
+                        return
+                    }
                     Ok(_) => {
-                        let reason = format!("{} {} could not be removed, and is tried again: {}", K::NAME, self.name, cause.detail);
+                        let reason = format!("{} {} {TRIED_AGAIN}{}", K::NAME, self.name, cause.detail);
                         told.attentions.raise(&told.namespace, &Attention::new(fact, reason, since)).await
                     }
                     Err(error) => Err(error),

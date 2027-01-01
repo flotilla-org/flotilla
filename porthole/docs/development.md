@@ -48,9 +48,10 @@ Exit codes:
 `scripts/dev-bundle.sh` delegates to `buck2 run //porthole:xtask-bin-xtask -- bundle --platform macos`,
 which builds the Rust binaries, has Buck build the Swift helper
 (`buck2 build //porthole:PortholeHelper`, so `buck2` must be on `PATH`), assembles
-`Porthole.app`, and signs it with a local Apple Development identity when one
-exists. That gives TCC a stable designated requirement across rebuilds. If no
-Apple Development identity is available, the script fails.
+`Porthole.app`, and signs it with `Developer ID Application: Change Direction Ltd
+(973L4GV58R)`. macOS keeps approvals under the team in that signature, so they last
+across rebuilds and a renewed certificate. If the keychain doesn't have it the script
+fails; it never chooses another.
 The `jackstay-bridge` crate belongs to Porthole and depends on the
 Jackstay libraries in `jackstay/`. Normal builds enable its macOS backend,
 and bundling always includes the worker binary beside the daemon. Exports and
@@ -63,14 +64,14 @@ Ad-hoc signing is deliberately unsupported for the dev bundle: its designated
 requirement is cdhash-based and changes on every rebuild, which makes Privacy &
 Security grants look present while runtime checks report missing permissions.
 
-To pick a specific identity:
+To sign with an identity of your own, whose approvals are separate:
 
 ```sh
 ./scripts/dev-bundle.sh --sign "Apple Development: Your Name (TEAMID)"
 ```
 
-If you previously granted permissions to an ad-hoc build, reset TCC once after
-switching to certificate signing:
+If you granted permissions to an ad-hoc build, or to one signed with another
+identity, System Settings still shows them on but macOS refuses. Reset them once:
 
 ```sh
 tccutil reset Accessibility work.flotilla.porthole.dev

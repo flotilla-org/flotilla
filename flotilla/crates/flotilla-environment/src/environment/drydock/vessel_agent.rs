@@ -28,6 +28,9 @@ impl VesselAgent for DrydockVesselAgent {
     fn connection(&self) -> u64 {
         self.runner.connection()
     }
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        VesselAgent::ended(&self.runner)
+    }
     async fn ready(&self) -> Result<(), VesselError> {
         VesselAgent::ready(&self.runner).await
     }

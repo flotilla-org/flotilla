@@ -33,7 +33,7 @@ extern "C" {
  * a struct's fields or layout, a constant's value, a function's signature,
  * or a declaration added or removed. binnacle-ffi's tests/abi.rs fails until
  * the version is bumped and the new header pinned. */
-#define BINNACLE_ABI_VERSION 32u
+#define BINNACLE_ABI_VERSION 33u
 
 /* The BINNACLE_ABI_VERSION of the header the library was built with. */
 uint32_t binnacle_abi_version(void);
@@ -2355,10 +2355,16 @@ typedef struct BinnacleDescribedSource BinnacleDescribedSource;
 
 /* BinnacleCell.style bits, as binnacle-format's Style has them: hints each
  * host maps to its own theme: DIM draws quietly (a null), WARNING with a
- * visible mark (an invalid value), PENDING as not settled yet. */
+ * visible mark (an invalid value), PENDING as not settled yet. OK, WARN,
+ * CRITICAL and NEUTRAL are the level the schema's category gives the value,
+ * at most one of them. */
 #define BINNACLE_STYLE_DIM 1u
 #define BINNACLE_STYLE_WARNING 2u
 #define BINNACLE_STYLE_PENDING 4u
+#define BINNACLE_STYLE_OK 8u
+#define BINNACLE_STYLE_WARN 16u
+#define BINNACLE_STYLE_CRITICAL 32u
+#define BINNACLE_STYLE_NEUTRAL 64u
 
 /* BinnacleTypedValue.kind, stable and never 0 for a value: NONE is no such
  * cell (a Summary Item's, or an unknown Key). */

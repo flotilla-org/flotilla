@@ -25,21 +25,23 @@ pub struct BundleOptions {
     pub unsigned: bool,
 }
 
+/// What Porthole is signed with unless `--sign` names another. Its designated
+/// requirement names the team, so approvals outlive the certificate.
+pub const SIGN_IDENTITY: &str = "Developer ID Application: Change Direction Ltd (973L4GV58R)";
+
 #[derive(Debug, Error)]
 pub enum BundleError {
     #[error("{0}")]
     InvalidSigningIdentity(String),
     #[error(
-        "Apple Development signing identity required for Porthole dev bundles.\n\n\
-         Ad-hoc signing is a hard failure because macOS TCC grants are keyed to the\n\
-         bundle's designated requirement. For ad-hoc signatures that requirement is\n\
-         cdhash-based and changes on every rebuild, so Accessibility and Screen\n\
-         Recording grants silently stop matching the installed app.\n\n\
-         Install or import an Apple Development certificate, then rerun this command:\n\
-           Xcode -> Settings -> Accounts -> Manage Certificates -> + -> Apple Development\n\
-           security import <file>.p12 -k ~/Library/Keychains/login.keychain-db"
+        "signing identity required, and not usable in this keychain: {0}\n\n\
+         macOS keeps Accessibility and Screen Recording approvals under the signature\n\
+         they were given to, so the bundle is signed with one named identity and no\n\
+         other is chosen in its place. Import it, or name yours with --sign; the\n\
+         approvals for another identity are separate.\n\n\
+         security find-identity -v -p codesigning   lists what can be used"
     )]
-    MissingSigningIdentity,
+    MissingSigningIdentity(String),
     #[error("failed to run `{command}`: {source}")]
     CommandIo { command: String, source: io::Error },
     #[error("`{command}` failed with status {status}")]
@@ -52,25 +54,23 @@ pub fn profile_name(release: bool) -> &'static str {
     if release { "release" } else { "debug" }
 }
 
-pub fn parse_apple_development_identity(output: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let start = line.find('"')?;
-        let end = line.rfind('"')?;
-        if end <= start {
-            return None;
-        }
-        let identity = &line[start + 1..end];
-        identity.starts_with("Apple Development:").then(|| identity.to_owned())
+/// Whether `security find-identity -v` lists this identity, by its whole name.
+pub fn has_identity(output: &str, identity: &str) -> bool {
+    output.lines().any(|line| {
+        line.split_once('"')
+            .and_then(|(_, rest)| rest.rsplit_once('"'))
+            .is_some_and(|(name, _)| name == identity)
     })
 }
 
-pub fn validate_sign_identity(sign: Option<&str>) -> Result<Option<String>, BundleError> {
+/// The identity named with `--sign`, or the project's.
+pub fn validate_sign_identity(sign: Option<&str>) -> Result<String, BundleError> {
     match sign {
         Some(identity) if identity.trim().is_empty() || identity == "-" => Err(BundleError::InvalidSigningIdentity(
-            "--sign requires an Apple Development signing identity; ad-hoc signing is not supported for Porthole dev bundles".to_owned(),
+            "--sign requires a signing identity; ad-hoc signing is not supported for Porthole dev bundles".to_owned(),
         )),
-        Some(identity) => Ok(Some(identity.to_owned())),
-        None => Ok(None),
+        Some(identity) => Ok(identity.to_owned()),
+        None => Ok(SIGN_IDENTITY.to_owned()),
     }
 }
 
@@ -174,10 +174,11 @@ pub fn run(options: BundleOptions) -> Result<(), BundleError> {
 }
 
 fn choose_sign_identity(sign: Option<&str>) -> Result<String, BundleError> {
-    if let Some(identity) = validate_sign_identity(sign)? {
+    let identity = validate_sign_identity(sign)?;
+    // One given by name may also be a hash, which codesign checks itself.
+    if sign.is_some() {
         return Ok(identity);
     }
-
     let output = Command::new("security")
         .args(["find-identity", "-v", "-p", "codesigning"])
         .output()
@@ -185,8 +186,11 @@ fn choose_sign_identity(sign: Option<&str>) -> Result<String, BundleError> {
             command: "security find-identity -v -p codesigning".to_owned(),
             source,
         })?;
-
-    parse_apple_development_identity(&String::from_utf8_lossy(&output.stdout)).ok_or(BundleError::MissingSigningIdentity)
+    if has_identity(&String::from_utf8_lossy(&output.stdout), &identity) {
+        Ok(identity)
+    } else {
+        Err(BundleError::MissingSigningIdentity(identity))
+    }
 }
 
 fn ensure_file(path: &Path) -> Result<(), BundleError> {

@@ -23,7 +23,7 @@ use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
     lifecycle_reads::LifecycleReads,
     provider_placement::match_provider,
-    ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec,
+    ConditionValue, ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec,
     FulfilmentRealisation, Host as ResourceHost, Repository, RepositoryKey, RepositoryTrust, ResourceObject, WorkflowTemplateSpec,
     ENVIRONMENT_PROVIDERS_CAPABILITY,
 };
@@ -428,7 +428,13 @@ impl BinarySite<'_> {
         if facts.harnesses.is_empty() && facts.toolchains.is_empty() {
             return None;
         }
-        Some(facts.harnesses.keys().any(|adapter| harness_binary(adapter) == Some(binary)))
+        if facts.harnesses.keys().any(|adapter| harness_binary(adapter) == Some(binary)) {
+            return Some(true);
+        }
+        // A look for it that got no answer did not find it missing (#6152).
+        let unknown = facts.capabilities.iter().filter(|(_, finding)| finding.value == ConditionValue::Unknown);
+        let unknown = unknown.filter_map(|(item, _)| item.strip_prefix("harness:"));
+        (!unknown.into_iter().any(|adapter| harness_binary(adapter) == Some(binary))).then_some(false)
     }
 
     fn new<'a>(spec: &FulfilmentKindSpec, host_label: &str, placement_name: &str, facts: Option<&'a FulfilmentFacts>) -> BinarySite<'a> {

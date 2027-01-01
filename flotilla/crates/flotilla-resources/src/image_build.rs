@@ -185,6 +185,25 @@ pub enum ImageAcquisitionCost {
     Held,
     RegistryPull,
     Build,
+    /// Nothing says which images its provider instance holds.
+    NotKnown,
+}
+
+impl ImageAcquisitionCost {
+    /// What placement ranks it by: one that is not known is no better than the dearest known one.
+    pub fn rank(self) -> Self {
+        self.min(Self::Build)
+    }
+
+    /// As `convoy explain` says it.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Held => "image held",
+            Self::RegistryPull => "image to pull",
+            Self::Build => "image to build",
+            Self::NotKnown => "not known whether it holds the image",
+        }
+    }
 }
 
 #[cfg(test)]

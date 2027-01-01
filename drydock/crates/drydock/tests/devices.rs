@@ -33,7 +33,7 @@ fn request(provider: &str, label: &str, prepared: &str, devices: Value) -> Provi
 }
 fn reason(error: Error) -> String {
     match error {
-        Error::Protocol(ProtocolError::QuotaExhausted { reason } | ProtocolError::Refused { reason }) => reason,
+        Error::Protocol(ProtocolError::QuotaExhausted { reason, .. } | ProtocolError::Refused { reason }) => reason,
         other => panic!("not a refusal: {other:?}"),
     }
 }
@@ -131,7 +131,17 @@ async fn provision(client: &Client, provider: &str, label: &str, device: Value) 
     let mut device = device;
     device["name"] = json!(CARD);
     let request = request(provider, label, &prepared.id, json!([device]));
-    ProviderApi::provision(client, provider, &request).await.map(|made| made.into_inner()).map_err(|failure| reason(failure.error))
+    let told = client.can_take(provider, &CanTakeRequest::from(&request)).await.unwrap();
+    let made = ProviderApi::provision(client, provider, &request).await;
+    let made = made.map(|made| made.into_inner()).map_err(|failure| reason(failure.error));
+    // #6076: what it would take is what it takes, and a refusal has the same words.
+    if let Err(why) = &made {
+        let [refused] = &told.refusals[..] else { panic!("the card is refused: {told:?}") };
+        assert_eq!((told.answer, told.reason.as_ref(), refused.dimension.as_str()), (Answer::No, Some(why), CARD));
+    } else {
+        assert!(told.refusals.is_empty() && !matches!(told.answer, Answer::No), "{told:?}");
+    }
+    made
 }
 async fn row(client: &Client, provider: &str) -> (Option<f64>, Option<f64>) {
     let quota = client.quota(provider).await.unwrap();

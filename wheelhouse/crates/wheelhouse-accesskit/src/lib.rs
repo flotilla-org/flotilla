@@ -72,6 +72,7 @@ pub const ACTIVATE_ROW: u32 = 3;
 pub const RUN_ITEM: u32 = 4;
 pub const OPEN_WORKSPACE: u32 = 5;
 pub const ACTIVATE_MARK: u32 = 6;
+pub const CHOOSE_STRIP_ENTRY: u32 = 7;
 
 #[repr(C)]
 pub struct RoutedAction {
@@ -104,6 +105,7 @@ fn routed(route: Route<'_>, focus: bool) -> RoutedAction {
         Route::ActivateRow { row } => (ACTIVATE_ROW, id_parts(&row), empty, Text::EMPTY),
         Route::RunItem { overlay, item } => (RUN_ITEM, id_parts(&overlay), empty, Text::borrow(item)),
         Route::ActivateMark { mark } => (ACTIVATE_MARK, id_parts(&mark), empty, Text::EMPTY),
+        Route::ChooseStripEntry { entry } => (CHOOSE_STRIP_ENTRY, id_parts(&entry), empty, Text::EMPTY),
         Route::OpenWorkspace { tile } => (OPEN_WORKSPACE, id_parts(&tile), empty, Text::EMPTY),
     };
     RoutedAction { route: code, focus: u32::from(focus), node, panel, item }

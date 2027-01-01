@@ -7,16 +7,16 @@ use std::{collections::BTreeMap, sync::Arc};
 use flotilla_engine_store::store::StoreHandle;
 use flotilla_protocol::{ConfiguredResourceLimits, LifecycleReading};
 use flotilla_resources::{
-    environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts},
+    environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts, ROOM_WAIT},
     lifecycle_reads::RecordChange,
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselPower,
 };
 use flotilla_schema::{read::EngineRead, Address, AddressKind, Frozen, Identity, Kind, Ref, Text, Timestamp};
-use flotilla_state_machines::Resource;
+use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{
     controller::Backing,
-    reads::{backing_of, indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    reads::{backing_of, ended_of, indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, EACH_CREW},
     Lifecycles, LiveKind,
 };
@@ -237,7 +237,12 @@ fn record_with(
     let spec = spec_of(&view.request).map_err(ReadError::new)?;
     let vessel = view.request.holder.as_ref().and_then(|holder| holder.0.strip_prefix("vessel:")).map(str::to_owned);
     let requested_at = view.created;
-    Ok(EnvironmentRecord { reading: view.judgement.reading(), name: view.name, home: view.home, spec, vessel, requested_at, launch, power })
+    let room_wait = match &view.state {
+        LifecycleState::Requested { last_failure: Some(last), .. } => last.cause.detail.strip_prefix(ROOM_WAIT).map(str::to_owned),
+        _ => None,
+    };
+    let reading = view.judgement.reading();
+    Ok(EnvironmentRecord { reading, name: view.name, home: view.home, spec, vessel, requested_at, launch, power, room_wait })
 }
 
 /// The [`EnvironmentRecords`] port over one decided store: this home's environments through its
@@ -344,6 +349,12 @@ impl EnvironmentRecords for EngineEnvironments {
     fn ready(&self, name: &str, home: &str) -> Result<bool, String> {
         self.reads
             .read(|read| Ok(ready_of::<EnvironmentKind>(&read.in_place(), name, home)?))
+            .map_err(|error| format!("engine Environment/{name}: {error}"))
+    }
+
+    fn ended(&self, name: &str) -> Result<bool, String> {
+        self.reads
+            .read(|read| Ok(ended_of::<EnvironmentKind>(&read.in_place(), name, self.home())?))
             .map_err(|error| format!("engine Environment/{name}: {error}"))
     }
 

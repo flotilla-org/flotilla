@@ -5995,6 +5995,223 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "crossbeam-deque-0.8.8.crate",
+    sha256 = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a",
+    size_bytes = 24634,
+    strip_prefix = "crossbeam-deque-0.8.8",
+    urls = ["https://static.crates.io/crates/crossbeam-deque/0.8.8/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "crossbeam-deque-0.8",
+    srcs = [":crossbeam-deque-0.8.8.crate"],
+    crate = "crossbeam_deque",
+    crate_root = "crossbeam-deque-0.8.8.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "crossbeam_deque",
+        "CARGO_CRATE_NAME": "crossbeam_deque",
+        "CARGO_MANIFEST_DIR": "crossbeam-deque-0.8.8.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Concurrent work-stealing deque",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-deque",
+        "CARGO_PKG_NAME": "crossbeam-deque",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.8.8",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "8",
+        "CARGO_PKG_VERSION_PATCH": "8",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :crossbeam-deque-0.8-build-script-run[out_dir])",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :crossbeam-deque-0.8-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":crossbeam-epoch-0.9",
+        ":crossbeam-utils-0.8",
+    ],
+)
+
+third_party.rust_binary(
+    name = "crossbeam-deque-0.8-build-script-build",
+    srcs = [":crossbeam-deque-0.8.8.crate"],
+    crate = "build_script_build",
+    crate_root = "crossbeam-deque-0.8.8.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "crossbeam-deque-0.8.8.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Concurrent work-stealing deque",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-deque",
+        "CARGO_PKG_NAME": "crossbeam-deque",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.8.8",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "8",
+        "CARGO_PKG_VERSION_PATCH": "8",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "crossbeam-deque-0.8-build-script-run",
+    package_name = "crossbeam-deque",
+    buildscript_rule = ":crossbeam-deque-0.8-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Concurrent work-stealing deque",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-deque",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "8",
+        "CARGO_PKG_VERSION_PATCH": "8",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "0.8.8",
+)
+
+http_archive(
+    name = "crossbeam-epoch-0.9.21.crate",
+    sha256 = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d",
+    size_bytes = 47936,
+    strip_prefix = "crossbeam-epoch-0.9.21",
+    urls = ["https://static.crates.io/crates/crossbeam-epoch/0.9.21/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "crossbeam-epoch-0.9",
+    srcs = [":crossbeam-epoch-0.9.21.crate"],
+    crate = "crossbeam_epoch",
+    crate_root = "crossbeam-epoch-0.9.21.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "crossbeam_epoch",
+        "CARGO_CRATE_NAME": "crossbeam_epoch",
+        "CARGO_MANIFEST_DIR": "crossbeam-epoch-0.9.21.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Epoch-based garbage collection",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-epoch",
+        "CARGO_PKG_NAME": "crossbeam-epoch",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.9.21",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "21",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :crossbeam-epoch-0.9-build-script-run[out_dir])",
+    },
+    features = [
+        "alloc",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :crossbeam-epoch-0.9-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [":crossbeam-utils-0.8"],
+)
+
+third_party.rust_binary(
+    name = "crossbeam-epoch-0.9-build-script-build",
+    srcs = [":crossbeam-epoch-0.9.21.crate"],
+    crate = "build_script_build",
+    crate_root = "crossbeam-epoch-0.9.21.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "crossbeam-epoch-0.9.21.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Epoch-based garbage collection",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-epoch",
+        "CARGO_PKG_NAME": "crossbeam-epoch",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.9.21",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "21",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "alloc",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "crossbeam-epoch-0.9-build-script-run",
+    package_name = "crossbeam-epoch",
+    buildscript_rule = ":crossbeam-epoch-0.9-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Epoch-based garbage collection",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-epoch",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "21",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "alloc",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "0.9.21",
+)
+
+http_archive(
     name = "crossbeam-utils-0.8.23.crate",
     sha256 = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6",
     size_bytes = 47174,
@@ -6029,94 +6246,21 @@ third_party.rust_library(
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "wasm32": dict(),
-        "windows-msvc": dict(),
-    },
-    visibility = [],
-)
-
-alias(
-    name = "crossterm-0_28",
-    actual = ":crossterm-0.28",
-    visibility = ["PUBLIC"],
-)
-
-http_archive(
-    name = "crossterm-0.28.1.crate",
-    sha256 = "829d955a0bb380ef178a640b91779e3987da38c9aea133b20614cfed8cdea9c6",
-    size_bytes = 132275,
-    strip_prefix = "crossterm-0.28.1",
-    urls = ["https://static.crates.io/crates/crossterm/0.28.1/download"],
-    visibility = [],
-)
-
-third_party.rust_library(
-    name = "crossterm-0.28",
-    srcs = [":crossterm-0.28.1.crate"],
-    crate = "crossterm",
-    crate_root = "crossterm-0.28.1.crate/src/lib.rs",
-    edition = "2021",
-    env = {
-        "CARGO_BIN_NAME": "crossterm",
-        "CARGO_CRATE_NAME": "crossterm",
-        "CARGO_MANIFEST_DIR": "crossterm-0.28.1.crate",
-        "CARGO_PKG_AUTHORS": "T. Post",
-        "CARGO_PKG_DESCRIPTION": "A crossplatform terminal library for manipulating terminals.",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_NAME": "crossterm",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/crossterm-rs/crossterm",
-        "CARGO_PKG_RUST_VERSION": "1.63.0",
-        "CARGO_PKG_VERSION": "0.28.1",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "28",
-        "CARGO_PKG_VERSION_PATCH": "1",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    features = [
-        "bracketed-paste",
-        "default",
-        "events",
-        "windows",
-    ],
-    platform = {
-        "linux-arm64": dict(
-            deps = [
-                ":mio-1",
-                ":rustix-0.38",
-                ":signal-hook-0.3",
-                ":signal-hook-mio-0.2",
-            ],
-        ),
-        "linux-x86_64": dict(
-            deps = [
-                ":mio-1",
-                ":rustix-0.38",
-                ":signal-hook-0.3",
-                ":signal-hook-mio-0.2",
-            ],
-        ),
         "macos-arm64": dict(
-            deps = [
-                ":mio-1",
-                ":rustix-0.38",
-                ":signal-hook-0.3",
-                ":signal-hook-mio-0.2",
+            features = [
+                "default",
+                "std",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            deps = [
-                ":crossterm_winapi-0.9",
-                ":winapi-0.3",
+            features = [
+                "default",
+                "std",
             ],
         ),
     },
     visibility = [],
-    deps = [
-        ":bitflags-2",
-        ":parking_lot-0.12",
-    ],
 )
 
 alias(
@@ -6125,25 +6269,64 @@ alias(
     visibility = ["PUBLIC"],
 )
 
-http_archive(
-    name = "crossterm-0.29.0.crate",
-    sha256 = "d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b",
-    size_bytes = 136635,
-    strip_prefix = "crossterm-0.29.0",
-    urls = ["https://static.crates.io/crates/crossterm/0.29.0/download"],
-    visibility = [],
-)
-
 third_party.rust_library(
     name = "crossterm-0.29",
-    srcs = [":crossterm-0.29.0.crate"],
+    srcs = [
+        "crossterm/src/ansi_support.rs",
+        "crossterm/src/clipboard.rs",
+        "crossterm/src/command.rs",
+        "crossterm/src/cursor.rs",
+        "crossterm/src/cursor/sys.rs",
+        "crossterm/src/cursor/sys/unix.rs",
+        "crossterm/src/cursor/sys/windows.rs",
+        "crossterm/src/event.rs",
+        "crossterm/src/event/filter.rs",
+        "crossterm/src/event/read.rs",
+        "crossterm/src/event/source.rs",
+        "crossterm/src/event/source/unix.rs",
+        "crossterm/src/event/source/unix/mio.rs",
+        "crossterm/src/event/source/unix/tty.rs",
+        "crossterm/src/event/source/windows.rs",
+        "crossterm/src/event/stream.rs",
+        "crossterm/src/event/sys.rs",
+        "crossterm/src/event/sys/unix.rs",
+        "crossterm/src/event/sys/unix/parse.rs",
+        "crossterm/src/event/sys/unix/waker.rs",
+        "crossterm/src/event/sys/unix/waker/mio.rs",
+        "crossterm/src/event/sys/unix/waker/tty.rs",
+        "crossterm/src/event/sys/windows.rs",
+        "crossterm/src/event/sys/windows/parse.rs",
+        "crossterm/src/event/sys/windows/poll.rs",
+        "crossterm/src/event/sys/windows/waker.rs",
+        "crossterm/src/event/timeout.rs",
+        "crossterm/src/lib.rs",
+        "crossterm/src/macros.rs",
+        "crossterm/src/style.rs",
+        "crossterm/src/style/attributes.rs",
+        "crossterm/src/style/content_style.rs",
+        "crossterm/src/style/styled_content.rs",
+        "crossterm/src/style/stylize.rs",
+        "crossterm/src/style/sys.rs",
+        "crossterm/src/style/sys/windows.rs",
+        "crossterm/src/style/types.rs",
+        "crossterm/src/style/types/attribute.rs",
+        "crossterm/src/style/types/color.rs",
+        "crossterm/src/style/types/colored.rs",
+        "crossterm/src/style/types/colors.rs",
+        "crossterm/src/terminal.rs",
+        "crossterm/src/terminal/sys.rs",
+        "crossterm/src/terminal/sys/file_descriptor.rs",
+        "crossterm/src/terminal/sys/unix.rs",
+        "crossterm/src/terminal/sys/windows.rs",
+        "crossterm/src/tty.rs",
+    ],
     crate = "crossterm",
-    crate_root = "crossterm-0.29.0.crate/src/lib.rs",
+    crate_root = "crossterm/src/lib.rs",
     edition = "2021",
     env = {
         "CARGO_BIN_NAME": "crossterm",
         "CARGO_CRATE_NAME": "crossterm",
-        "CARGO_MANIFEST_DIR": "crossterm-0.29.0.crate",
+        "CARGO_MANIFEST_DIR": "crossterm",
         "CARGO_PKG_AUTHORS": "T. Post",
         "CARGO_PKG_DESCRIPTION": "A crossplatform terminal library for manipulating terminals.",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6202,7 +6385,6 @@ third_party.rust_library(
     deps = [
         ":bitflags-2",
         ":derive_more-2",
-        ":document-features-0.2",
         ":futures-core-0.3",
         ":parking_lot-0.12",
     ],
@@ -15565,52 +15747,6 @@ third_party.rust_library(
     visibility = [],
 )
 
-http_archive(
-    name = "linux-raw-sys-0.4.15.crate",
-    sha256 = "d26c52dbd32dccf2d10cac7725f8eae5296885fb5703b261f7d0a0739ec807ab",
-    size_bytes = 2150898,
-    strip_prefix = "linux-raw-sys-0.4.15",
-    urls = ["https://static.crates.io/crates/linux-raw-sys/0.4.15/download"],
-    visibility = [],
-)
-
-third_party.rust_library(
-    name = "linux-raw-sys-0.4",
-    srcs = [":linux-raw-sys-0.4.15.crate"],
-    crate = "linux_raw_sys",
-    crate_root = "linux-raw-sys-0.4.15.crate/src/lib.rs",
-    edition = "2021",
-    env = {
-        "CARGO_BIN_NAME": "linux_raw_sys",
-        "CARGO_CRATE_NAME": "linux_raw_sys",
-        "CARGO_MANIFEST_DIR": "linux-raw-sys-0.4.15.crate",
-        "CARGO_PKG_AUTHORS": "Dan Gohman <dev@sunfishcode.online>",
-        "CARGO_PKG_DESCRIPTION": "Generated bindings for Linux's userspace API",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_NAME": "linux-raw-sys",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/sunfishcode/linux-raw-sys",
-        "CARGO_PKG_RUST_VERSION": "1.63",
-        "CARGO_PKG_VERSION": "0.4.15",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "4",
-        "CARGO_PKG_VERSION_PATCH": "15",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    features = [
-        "elf",
-        "errno",
-        "general",
-        "ioctl",
-        "no_std",
-    ],
-    platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-    },
-    visibility = [],
-)
-
 alias(
     name = "linux-raw-sys",
     actual = ":linux-raw-sys-0.12",
@@ -24051,6 +24187,148 @@ third_party.rust_library(
     ],
 )
 
+http_archive(
+    name = "rayon-1.12.0.crate",
+    sha256 = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d",
+    size_bytes = 183391,
+    strip_prefix = "rayon-1.12.0",
+    urls = ["https://static.crates.io/crates/rayon/1.12.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "rayon-1",
+    srcs = [":rayon-1.12.0.crate"],
+    crate = "rayon",
+    crate_root = "rayon-1.12.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "rayon",
+        "CARGO_CRATE_NAME": "rayon",
+        "CARGO_MANIFEST_DIR": "rayon-1.12.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Simple work-stealing parallelism for Rust",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "rayon",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION": "1.12.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "12",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":either-1",
+        ":rayon-core-1",
+    ],
+)
+
+http_archive(
+    name = "rayon-core-1.13.0.crate",
+    sha256 = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91",
+    size_bytes = 73151,
+    strip_prefix = "rayon-core-1.13.0",
+    urls = ["https://static.crates.io/crates/rayon-core/1.13.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "rayon-core-1",
+    srcs = [":rayon-core-1.13.0.crate"],
+    crate = "rayon_core",
+    crate_root = "rayon-core-1.13.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "rayon_core",
+        "CARGO_CRATE_NAME": "rayon_core",
+        "CARGO_MANIFEST_DIR": "rayon-core-1.13.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core APIs for Rayon",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "rayon-core",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION": "1.13.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :rayon-core-1-build-script-run[out_dir])",
+    },
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :rayon-core-1-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":crossbeam-deque-0.8",
+        ":crossbeam-utils-0.8",
+    ],
+)
+
+third_party.rust_binary(
+    name = "rayon-core-1-build-script-build",
+    srcs = [":rayon-core-1.13.0.crate"],
+    crate = "build_script_build",
+    crate_root = "rayon-core-1.13.0.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "rayon-core-1.13.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core APIs for Rayon",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "rayon-core",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION": "1.13.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "rayon-core-1-build-script-run",
+    package_name = "rayon-core",
+    buildscript_rule = ":rayon-core-1-build-script-build",
+    env = {
+        "CARGO_MANIFEST_LINKS": "rayon-core",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core APIs for Rayon",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "1.13.0",
+)
+
 alias(
     name = "rcgen",
     actual = ":rcgen-0.14",
@@ -26127,134 +26405,6 @@ third_party.rust_library(
     },
     visibility = [],
     deps = [":nom-7"],
-)
-
-http_archive(
-    name = "rustix-0.38.44.crate",
-    sha256 = "fdb5bc1ae2baa591800df16c9ca78619bf65c0488b41b96ccec5d11220d8c154",
-    size_bytes = 379347,
-    strip_prefix = "rustix-0.38.44",
-    urls = ["https://static.crates.io/crates/rustix/0.38.44/download"],
-    visibility = [],
-)
-
-third_party.rust_library(
-    name = "rustix-0.38",
-    srcs = [":rustix-0.38.44.crate"],
-    crate = "rustix",
-    crate_root = "rustix-0.38.44.crate/src/lib.rs",
-    edition = "2021",
-    env = {
-        "CARGO_BIN_NAME": "rustix",
-        "CARGO_CRATE_NAME": "rustix",
-        "CARGO_MANIFEST_DIR": "rustix-0.38.44.crate",
-        "CARGO_PKG_AUTHORS": "Dan Gohman <dev@sunfishcode.online>:Jakub Konka <kubkon@jakubkonka.com>",
-        "CARGO_PKG_DESCRIPTION": "Safe Rust bindings to POSIX/Unix/Linux/Winsock-like syscalls",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_NAME": "rustix",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/rustix",
-        "CARGO_PKG_RUST_VERSION": "1.63",
-        "CARGO_PKG_VERSION": "0.38.44",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "38",
-        "CARGO_PKG_VERSION_PATCH": "44",
-        "CARGO_PKG_VERSION_PRE": "",
-        "OUT_DIR": "$(location :rustix-0.38-build-script-run[out_dir])",
-    },
-    features = [
-        "alloc",
-        "libc-extra-traits",
-        "std",
-        "stdio",
-        "termios",
-    ],
-    platform = {
-        "linux-arm64": dict(
-            deps = [":linux-raw-sys-0.4"],
-        ),
-        "linux-x86_64": dict(
-            deps = [":linux-raw-sys-0.4"],
-        ),
-        "macos-arm64": dict(
-            named_deps = {
-                "libc_errno": ":errno-0.3",
-            },
-            deps = [":libc-0.2"],
-        ),
-    },
-    rustc_flags = ["@$(location :rustix-0.38-build-script-run[rustc_flags])"],
-    visibility = [],
-    deps = [":bitflags-2"],
-)
-
-third_party.rust_binary(
-    name = "rustix-0.38-build-script-build",
-    srcs = [":rustix-0.38.44.crate"],
-    crate = "build_script_build",
-    crate_root = "rustix-0.38.44.crate/build.rs",
-    edition = "2021",
-    env = {
-        "CARGO_BIN_NAME": "build-script-build",
-        "CARGO_CRATE_NAME": "build_script_build",
-        "CARGO_MANIFEST_DIR": "rustix-0.38.44.crate",
-        "CARGO_PKG_AUTHORS": "Dan Gohman <dev@sunfishcode.online>:Jakub Konka <kubkon@jakubkonka.com>",
-        "CARGO_PKG_DESCRIPTION": "Safe Rust bindings to POSIX/Unix/Linux/Winsock-like syscalls",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_NAME": "rustix",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/rustix",
-        "CARGO_PKG_RUST_VERSION": "1.63",
-        "CARGO_PKG_VERSION": "0.38.44",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "38",
-        "CARGO_PKG_VERSION_PATCH": "44",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    features = [
-        "alloc",
-        "libc-extra-traits",
-        "std",
-        "stdio",
-        "termios",
-    ],
-    platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-    },
-    visibility = [],
-)
-
-third_party.buildscript_run(
-    name = "rustix-0.38-build-script-run",
-    package_name = "rustix",
-    buildscript_rule = ":rustix-0.38-build-script-build",
-    env = {
-        "CARGO_PKG_AUTHORS": "Dan Gohman <dev@sunfishcode.online>:Jakub Konka <kubkon@jakubkonka.com>",
-        "CARGO_PKG_DESCRIPTION": "Safe Rust bindings to POSIX/Unix/Linux/Winsock-like syscalls",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/rustix",
-        "CARGO_PKG_RUST_VERSION": "1.63",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "38",
-        "CARGO_PKG_VERSION_PATCH": "44",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    features = [
-        "alloc",
-        "libc-extra-traits",
-        "std",
-        "stdio",
-        "termios",
-    ],
-    platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-    },
-    version = "0.38.44",
 )
 
 alias(
@@ -37321,6 +37471,80 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "windows-0.101.0.crate",
+    sha256 = "fa86febe1d5f623619e56067e9c6f84c368cf94f9f36df738875a0dc5affd752",
+    size_bytes = 9484221,
+    strip_prefix = "windows-0.101.0",
+    urls = ["https://static.crates.io/crates/windows/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-0.101",
+    srcs = [":windows-0.101.0.crate"],
+    crate = "windows",
+    crate_root = "windows-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows",
+        "CARGO_CRATE_NAME": "windows",
+        "CARGO_MANIFEST_DIR": "windows-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Rust for Windows",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "Win32",
+        "Win32_Foundation",
+        "Win32_Graphics",
+        "Win32_Graphics_Dwm",
+        "Win32_Graphics_Gdi",
+        "Win32_Security",
+        "Win32_Storage",
+        "Win32_Storage_Packaging",
+        "Win32_Storage_Packaging_Appx",
+        "Win32_System",
+        "Win32_System_Com",
+        "Win32_System_Com_StructuredStorage",
+        "Win32_System_Ole",
+        "Win32_System_ProcessStatus",
+        "Win32_System_Threading",
+        "Win32_System_Variant",
+        "Win32_UI",
+        "Win32_UI_Accessibility",
+        "Win32_UI_HiDpi",
+        "Win32_UI_Input",
+        "Win32_UI_Input_KeyboardAndMouse",
+        "Win32_UI_Shell",
+        "Win32_UI_Shell_PropertiesSystem",
+        "Win32_UI_WindowsAndMessaging",
+        "default",
+        "std",
+    ],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-collections-0.101",
+        ":windows-core-0.101",
+        ":windows-future-0.101",
+        ":windows-numerics-0.101",
+        ":windows-reference-0.101",
+        ":windows-time-0.101",
+    ],
+)
+
+http_archive(
     name = "windows-collections-0.3.2.crate",
     sha256 = "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610",
     size_bytes = 13510,
@@ -37358,6 +37582,46 @@ third_party.rust_library(
     },
     visibility = [],
     deps = [":windows-core-0.62"],
+)
+
+http_archive(
+    name = "windows-collections-0.101.0.crate",
+    sha256 = "c988c3f56b2a0cf740d2837950f25c43539ea6c004a5244085ce6749e1c61f29",
+    size_bytes = 27536,
+    strip_prefix = "windows-collections-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-collections/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-collections-0.101",
+    srcs = [":windows-collections-0.101.0.crate"],
+    crate = "windows_collections",
+    crate_root = "windows-collections-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_collections",
+        "CARGO_CRATE_NAME": "windows_collections",
+        "CARGO_MANIFEST_DIR": "windows-collections-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows collection types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-collections",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-core-0.101"],
 )
 
 alias(
@@ -37416,6 +37680,56 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "windows-core-0.101.0.crate",
+    sha256 = "27abecb0bac0f1602c4e0d0c885aca58e9a2a25d852135b96e4d0f9daf989aac",
+    size_bytes = 51610,
+    strip_prefix = "windows-core-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-core/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-core-0.101",
+    srcs = [":windows-core-0.101.0.crate"],
+    crate = "windows_core",
+    crate_root = "windows-core-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_core",
+        "CARGO_CRATE_NAME": "windows_core",
+        "CARGO_MANIFEST_DIR": "windows-core-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core type support for COM and Windows",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-core",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "proc-macros",
+        "std",
+    ],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-implement-0.101",
+        ":windows-interface-0.101",
+        ":windows-link-0.101",
+        ":windows-result-0.101",
+        ":windows-strings-0.101",
+    ],
+)
+
+http_archive(
     name = "windows-future-0.3.2.crate",
     sha256 = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb",
     size_bytes = 17944,
@@ -37456,6 +37770,50 @@ third_party.rust_library(
         ":windows-core-0.62",
         ":windows-link-0.2",
         ":windows-threading-0.2",
+    ],
+)
+
+http_archive(
+    name = "windows-future-0.101.0.crate",
+    sha256 = "6c1de418ec955682054a08c9a2925719c76af9408397fd89fc7c2418bd3b2551",
+    size_bytes = 18983,
+    strip_prefix = "windows-future-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-future/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-future-0.101",
+    srcs = [":windows-future-0.101.0.crate"],
+    crate = "windows_future",
+    crate_root = "windows-future-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_future",
+        "CARGO_CRATE_NAME": "windows_future",
+        "CARGO_MANIFEST_DIR": "windows-future-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows async types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-future",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-core-0.101",
+        ":windows-link-0.101",
+        ":windows-threading-0.101",
     ],
 )
 
@@ -37504,6 +37862,50 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "windows-implement-0.101.0.crate",
+    sha256 = "33a7f9008fbe08b219a4d9b2db1ceff71b9ed7f0e02472a3bf2046a2b258f933",
+    size_bytes = 15420,
+    strip_prefix = "windows-implement-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-implement/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-implement-0.101",
+    srcs = [":windows-implement-0.101.0.crate"],
+    crate = "windows_implement",
+    crate_root = "windows-implement-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_implement",
+        "CARGO_CRATE_NAME": "windows_implement",
+        "CARGO_MANIFEST_DIR": "windows-implement-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "The implement macro for the Windows crates",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-implement",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-2.0.119",
+    ],
+)
+
+http_archive(
     name = "windows-interface-0.59.3.crate",
     sha256 = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358",
     size_bytes = 11809,
@@ -37533,6 +37935,50 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_MAJOR": "0",
         "CARGO_PKG_VERSION_MINOR": "59",
         "CARGO_PKG_VERSION_PATCH": "3",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-2.0.119",
+    ],
+)
+
+http_archive(
+    name = "windows-interface-0.101.0.crate",
+    sha256 = "67d1b654cf5aa8120c8c796fe6c88f0e0407512c341e83ea7bb65b933b596474",
+    size_bytes = 14488,
+    strip_prefix = "windows-interface-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-interface/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-interface-0.101",
+    srcs = [":windows-interface-0.101.0.crate"],
+    crate = "windows_interface",
+    crate_root = "windows-interface-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_interface",
+        "CARGO_CRATE_NAME": "windows_interface",
+        "CARGO_MANIFEST_DIR": "windows-interface-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "The interface macro for the Windows crates",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-interface",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
@@ -37663,6 +38109,89 @@ third_party.rust_library(
     deps = [
         ":windows-core-0.62",
         ":windows-link-0.2",
+    ],
+)
+
+http_archive(
+    name = "windows-numerics-0.101.0.crate",
+    sha256 = "5d54e417b9761be91da0ab663a5e393e9e54820e55fa9a1d902b978bda3a71ba",
+    size_bytes = 10978,
+    strip_prefix = "windows-numerics-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-numerics/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-numerics-0.101",
+    srcs = [":windows-numerics-0.101.0.crate"],
+    crate = "windows_numerics",
+    crate_root = "windows-numerics-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_numerics",
+        "CARGO_CRATE_NAME": "windows_numerics",
+        "CARGO_MANIFEST_DIR": "windows-numerics-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows numeric types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-numerics",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-core-0.101"],
+)
+
+http_archive(
+    name = "windows-reference-0.101.0.crate",
+    sha256 = "f0a017bb8eab108f37103deaa4eaad24ce324c30c6f72628a59250be24c87466",
+    size_bytes = 12088,
+    strip_prefix = "windows-reference-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-reference/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-reference-0.101",
+    srcs = [":windows-reference-0.101.0.crate"],
+    crate = "windows_reference",
+    crate_root = "windows-reference-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_reference",
+        "CARGO_CRATE_NAME": "windows_reference",
+        "CARGO_MANIFEST_DIR": "windows-reference-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows reference type",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-reference",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":windows-core-0.101",
+        ":windows-time-0.101",
     ],
 )
 
@@ -38059,6 +38588,85 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "windows-threading-0.101.0.crate",
+    sha256 = "4e1e41d72a0564ebe2cbb9487ed918acfc71d541683b84816a424dc3c7939592",
+    size_bytes = 11284,
+    strip_prefix = "windows-threading-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-threading/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-threading-0.101",
+    srcs = [":windows-threading-0.101.0.crate"],
+    crate = "windows_threading",
+    crate_root = "windows-threading-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_threading",
+        "CARGO_CRATE_NAME": "windows_threading",
+        "CARGO_MANIFEST_DIR": "windows-threading-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows threading",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-threading",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-link-0.101"],
+)
+
+http_archive(
+    name = "windows-time-0.101.0.crate",
+    sha256 = "186ef23b1710095987bf5281bd19e3669934d4353946f24cbdcfd0ed4f2deff6",
+    size_bytes = 12681,
+    strip_prefix = "windows-time-0.101.0",
+    urls = ["https://static.crates.io/crates/windows-time/0.101.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "windows-time-0.101",
+    srcs = [":windows-time-0.101.0.crate"],
+    crate = "windows_time",
+    crate_root = "windows-time-0.101.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "windows_time",
+        "CARGO_CRATE_NAME": "windows_time",
+        "CARGO_MANIFEST_DIR": "windows-time-0.101.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows time types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "windows-time",
+        "CARGO_PKG_README": "readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/microsoft/windows-rs",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+        "CARGO_PKG_VERSION": "0.101.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "101",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":windows-core-0.101"],
+)
+
+http_archive(
     name = "winnow-0.7.15.crate",
     sha256 = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945",
     size_bytes = 187092,
@@ -38441,6 +39049,220 @@ third_party.rust_library(
         ":rusticata-macros-4",
         ":thiserror-2",
         ":time-0.3",
+    ],
+)
+
+alias(
+    name = "xa11y-core",
+    actual = ":xa11y-core-0.17",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "xa11y-core-0.17.2.crate",
+    sha256 = "38122a616be30004374a18ddcce5ff37fccade633fb587601b7228c662d2ae83",
+    size_bytes = 302744,
+    strip_prefix = "xa11y-core-0.17.2",
+    urls = ["https://static.crates.io/crates/xa11y-core/0.17.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "xa11y-core-0.17",
+    srcs = [":xa11y-core-0.17.2.crate"],
+    crate = "xa11y_core",
+    crate_root = "xa11y-core-0.17.2.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "xa11y_core",
+        "CARGO_CRATE_NAME": "xa11y_core",
+        "CARGO_MANIFEST_DIR": "xa11y-core-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core types, traits, and selector engine for xa11y cross-platform accessibility",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-core",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["test-support"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":png-0.18",
+        ":serde-1",
+        ":serde_json-1",
+        ":strum-0.28",
+        ":thiserror-2",
+    ],
+)
+
+alias(
+    name = "xa11y-macos",
+    actual = ":xa11y-macos-0.17",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "xa11y-macos-0.17.2.crate",
+    sha256 = "c155a0d916aa3c3edd4299c7c43a6a98c33536beba32296084ebbc9d44c36243",
+    size_bytes = 157390,
+    strip_prefix = "xa11y-macos-0.17.2",
+    urls = ["https://static.crates.io/crates/xa11y-macos/0.17.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "xa11y-macos-0.17",
+    srcs = [":xa11y-macos-0.17.2.crate"],
+    crate = "xa11y_macos",
+    crate_root = "xa11y-macos-0.17.2.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "xa11y_macos",
+        "CARGO_CRATE_NAME": "xa11y_macos",
+        "CARGO_MANIFEST_DIR": "xa11y-macos-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "macOS accessibility backend for xa11y (AXUIElement)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-macos",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :xa11y-macos-0.17-build-script-run[out_dir])",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    rustc_flags = ["@$(location :xa11y-macos-0.17-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":core-foundation-0.10",
+        ":log-0.4",
+        ":rayon-1",
+        ":serde_json-1",
+        ":xa11y-core-0.17",
+    ],
+)
+
+third_party.rust_binary(
+    name = "xa11y-macos-0.17-build-script-build",
+    srcs = [":xa11y-macos-0.17.2.crate"],
+    crate = "build_script_build",
+    crate_root = "xa11y-macos-0.17.2.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "xa11y-macos-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "macOS accessibility backend for xa11y (AXUIElement)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-macos",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    visibility = [],
+    deps = [":cc-1"],
+)
+
+third_party.buildscript_run(
+    name = "xa11y-macos-0.17-build-script-run",
+    package_name = "xa11y-macos",
+    buildscript_rule = ":xa11y-macos-0.17-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "macOS accessibility backend for xa11y (AXUIElement)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    rustc_link_lib = True,
+    rustc_link_search = True,
+    version = "0.17.2",
+)
+
+alias(
+    name = "xa11y-windows",
+    actual = ":xa11y-windows-0.17",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "xa11y-windows-0.17.2.crate",
+    sha256 = "26dc019d3231ff5da0646b4cd87cbd370cf028583584be7323b221c5b5aad5f8",
+    size_bytes = 263519,
+    strip_prefix = "xa11y-windows-0.17.2",
+    urls = ["https://static.crates.io/crates/xa11y-windows/0.17.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "xa11y-windows-0.17",
+    srcs = [":xa11y-windows-0.17.2.crate"],
+    crate = "xa11y_windows",
+    crate_root = "xa11y-windows-0.17.2.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "xa11y_windows",
+        "CARGO_CRATE_NAME": "xa11y_windows",
+        "CARGO_MANIFEST_DIR": "xa11y-windows-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Windows accessibility backend for xa11y (UI Automation)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-windows",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":rayon-1",
+        ":serde_json-1",
+        ":windows-0.101",
+        ":windows-core-0.101",
+        ":xa11y-core-0.17",
     ],
 )
 

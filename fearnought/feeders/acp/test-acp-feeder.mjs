@@ -3,7 +3,8 @@
 // command and nothing else against a small harness of the tests' own.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -11,7 +12,7 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const path = (name) => fileURLToPath(new URL(name, import.meta.url));
-const [FEEDER, REPLAY, SCRIPTED] = ['./acp-feeder.mjs', './replay.mjs', './scripted-harness.mjs'].map(path);
+const [FEEDER, REPLAY, SCRIPTED, KEPT] = ['./acp-feeder.mjs', './replay.mjs', './scripted-harness.mjs', './kept-sessions.mjs'].map(path);
 const OPENCODE = JSON.parse(readFileSync(path('./harnesses/opencode.json'), 'utf8'));
 const GO = 'opencode-go/deepseek-v4.1-flash';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'acp-feeder-')));
@@ -56,8 +57,11 @@ function start(entry, args, env = {}) {
   f.texts = (id) => messages(f.thread(id));
   f.said = (text) => until(() => f.texts().find((m) => m.text.includes(text)), () => `"${text}" in ${JSON.stringify(f.texts())}\n${f.stderr}`);
   f.idle = () => until(() => f.status() === 'idle', 'idle');
-  f.sent = () => (existsSync(`${dir}.log`) ? readFileSync(`${dir}.log`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  // Whole lines only: the last may be half written.
+  f.sent = () => (existsSync(`${dir}.log`) ? readFileSync(`${dir}.log`, 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l)) : []);
   f.asked = (method) => f.sent().filter((m) => m.method === method);
+  // Lets the small harness go on, where a prompt has it wait.
+  f.go = () => writeFileSync(`${dir}.log.go`, '');
   f.interrupt = async () => (await until(() => { const e = f.thread().findLast((e) => e.type.startsWith('Run')); return e?.outcome?.type === 'interrupt' && e; }, 'an interrupt')).outcome.interrupts[0];
   f.exited = () => until(() => f.code !== null, 'the feeder to exit');
   f.open = async () => {
@@ -105,9 +109,9 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     assert.deepEqual([hello.cwd, hello.capabilities.modes, hello.capabilities.withdraw], [root, ['steer', 'queue'], true]);
     assert.deepEqual(f.documents('model'), [GO]);
     assert.equal(f.status(), 'idle');
-    await until(() => f.documents('commands').length, 'the commands');
+    // The commands come first, then the declaration that there are some.
+    await until(() => f.thread().findLast((e) => e.type === 'Hello').capabilities.commands, 'the commands declared');
     assert.ok(f.documents('commands').at(-1).some((c) => c.name === 'review' && c.insert === '/review '));
-    assert.equal(f.thread().findLast((e) => e.type === 'Hello').capabilities.commands, true);
     assert.equal(f.asked('initialize')[0].params.clientCapabilities._meta['opencode/child-session-updates'], true);
     assert.equal(f.asked('session/set_config_option')[0].params.value, GO);
   });
@@ -202,12 +206,12 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     const f = await recorded('steer', ['--skip', '5,7']);
     await f.prompt('sleep');
     await until(() => f.thread().some((e) => e.type === 'ToolCallEnd'), 'the command');
+    // The turn goes on until it is steered, so it can't end while `later` is queued.
     await f.prompt('later', { mode: 'queue' });
+    assert.deepEqual((await f.ask({ control: 'withdraw', messageId: 'm-later' })).result, { withdrawn: true });
     await f.prompt('turnip');
     await until(() => f.texts().some((m) => m.id === 'm-turnip'), 'the steer');
     assert.equal(f.asked('_session/steering')[0].params.prompt[0].text, 'turnip');
-    assert.equal(f.asked('session/prompt').length, 1);
-    assert.deepEqual((await f.ask({ control: 'withdraw', messageId: 'm-later' })).result, { withdrawn: true });
     await f.said('TURNIP');
     await f.idle();
     checkRuns(f.thread());
@@ -237,7 +241,6 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     const f = await scripted('unprompted', ['--gap', '100000']);
     await f.prompt('delegate');
     await f.said('is done.');
-    assert.equal(f.status(), 'running');
     await f.idle();
     assert.deepEqual(ends(f), ['done', 'done']);
     assert.deepEqual(f.documents('status'), ['idle', 'running', 'idle']);
@@ -323,6 +326,216 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
   });
 });
 
+describe('the conversation\'s log, from a recording of what OpenCode tells its plugin', { concurrency: 4 }, () => {
+  const recordingOf = (name) => {
+    const file = path(`./recordings/opencode-2.7.0-scripted/${name}.jsonl`);
+    const entries = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      .map(({ way, line }) => ({ way, line: way === 'exit' ? line : JSON.parse(line.replaceAll('{cwd}', root)) }));
+    return { name, file, entries, main: entries.find(({ line }) => line.result?.sessionId).line.result.sessionId };
+  };
+  const LOG = recordingOf('log');
+  const WAITING = recordingOf('log-waiting');
+  const { main } = LOG;
+  // What OpenCode's own server said it had saved when it was ended in the middle of a turn.
+  const saved = (id) => LOG.entries.filter(({ way, line }) => way === 'saved' && line.path.startsWith(`/api/session/${id}/message`)).flatMap(({ line }) => line.body.data);
+  const child = LOG.entries.find(({ line }) => line.session?.parentID === main).line.sessionID;
+  const logged = (home, id = main) => readFileSync(join(home, 'conversations', `${id}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const messagesOf = (home, id) => logged(home).filter((l) => l.of === id && l.message).map((l) => l.message);
+  // A completed compaction's own text of what it kept, which only the plugin API fills in.
+  const plain = (found) => found.map((m) => (m.type === 'compaction' ? { ...m, metadata: { ...m.metadata, recent: null } } : m));
+  const launch = (home, { of = LOG, process = 0, args = [], serve = ['node', REPLAY, of.file, '--serve'], env = KEY, quiet } = {}) =>
+    start(replaying(`opencode-2.7.0-scripted/${of.name}`, ['--process', String(process)], { log: { as: 'opencode', command: serve, quiet } }),
+      ['--home', home, '--model', 'scripted/m', ...args, ...(process ? ['--thread', of.main] : ['--new'])], env).open();
+  const cutOff = async (home, env) => {
+    const f = await launch(home, { env });
+    for (const text of ['one', 'run echo ran', 'delegate']) {
+      await f.prompt(text);
+      await f.idle();
+    }
+    await f.prompt('/compact');
+    await f.prompt('wait', { mode: 'queue' });
+    await f.said('Waiting.');
+    return f;
+  };
+  const kill = async (f) => { f.child.kill('SIGKILL'); await until(() => f.child.signalCode, 'the feeder killed'); };
+
+  test('a feeder killed mid-turn and started again loses and repeats nothing, and says what was cut off', async () => {
+    const home = join(root, 'log-killed');
+    await kill(await cutOff(home));
+    const before = messagesOf(home, main).length;
+    assert.equal(before, saved(main).length - 1, 'all but the reply under way');
+    const f = await launch(home, { process: 1 });
+    const late = logged(home).filter((l) => l.cutOff);
+    assert.deepEqual([late.length, late[0].message.id, late[0].message.error.type], [1, saved(main).at(-1).id, 'aborted']);
+    assert.match(late[0].message.content[0].text, /^Waiting\.|^$/);
+    await f.prompt('two');
+    await f.idle();
+    f.child.stdin.end();
+    await f.exited();
+    const now = messagesOf(home, main);
+    assert.deepEqual(plain(now).slice(0, before), plain(saved(main)).slice(0, before));
+    assert.deepEqual(now.slice(before + 1).map((m) => m.text ?? m.content?.[0].text ?? m.outcome), ['two', now.at(-2).content[0].text, 'succeeded']);
+    assert.equal(new Set(now.map((m) => m.id)).size, now.length);
+  });
+
+  test('a turn ended before the model said anything is marked, once', async () => {
+    const home = join(root, 'log-waiting');
+    const f = await launch(home, { of: WAITING });
+    await f.prompt('one');
+    await f.idle();
+    await f.prompt('think');
+    await until(() => logged(home, WAITING.main).some((l) => l.message?.text === 'think'), 'the prompt in the log');
+    await kill(f);
+    for (let i = 0; i < 2; i++) await kill(await launch(home, { of: WAITING, process: 1 }));
+    assert.deepEqual(logged(home, WAITING.main).filter((l) => l.missing).map((l) => l.missing), ['OpenCode ended before this turn was finished.']);
+  });
+
+  test('OpenCode ending by itself, what it saved is in the log before the feeder ends', async () => {
+    const home = join(root, 'log-died');
+    const f = await cutOff(home);
+    process.kill(f.sent().find((m) => m.pid).pid, 'SIGKILL');
+    await f.exited();
+    assert.equal(f.code, 1);
+    assert.deepEqual(messagesOf(home, main).map((m) => m.id), saved(main).map((m) => m.id));
+  });
+
+  test('a home behind the file, as where the crew has run elsewhere since, takes the session from it', async () => {
+    const home = join(root, 'log-behind');
+    await kill(await cutOff(home));
+    const elsewhere = await launch(home, { process: 1 });
+    await elsewhere.prompt('two');
+    await elsewhere.idle();
+    await kill(elsewhere);
+    const held = [main, child].map((id) => messagesOf(home, id));
+    assert.ok(held[0].length > saved(main).length);
+    const f = await launch(home, { process: 1 });
+    const asked = f.sent().filter((m) => m.path);
+    assert.deepEqual(asked.map((m) => m.method ?? m.body.info.id), ['DELETE', 'DELETE', main, child]);
+    assert.deepEqual(asked.slice(2).map((m) => m.body.messages), held);
+    assert.deepEqual(messagesOf(home, main), held[0]);
+  });
+
+  // A home whose file goes on past the sessions it has, which a start is to load from the file: its
+  // log as it is, a start with what the server is told, and whether all of the log is in the sessions.
+  const behind = async (name) => {
+    const home = join(root, name);
+    await kill(await cutOff(home));
+    await kill(await launch(home, { process: 1 }));
+    const kept = join(home, 'kept.json');
+    const whole = [main, child].map((id) => ({ info: logged(home).findLast((l) => l.session?.id === id).session, messages: messagesOf(home, id) }));
+    writeFileSync(kept, JSON.stringify(whole.map((s) => ({ ...s, messages: s.messages.slice(0, -1) }))));
+    return {
+      kept,
+      before: logged(home),
+      now: () => logged(home),
+      again: (args = [], more = {}) => launch(home, { process: 1, serve: ['node', KEPT, kept, ...args], ...more }),
+      loaded: () => assert.deepEqual(JSON.parse(readFileSync(kept, 'utf8')), whole),
+    };
+  };
+
+  test('a load cut off at any step is finished from the file by the next start', async () => {
+    const steps = ['the session deleted', 'its subagent\'s deleted', 'the session loaded', 'its subagent\'s loaded'];
+    await Promise.all(steps.map(async (step, at) => {
+      const { before, now, again, loaded } = await behind(`log-cut-off-${at}`);
+      again(['--stop-at', String(at)]).catch(() => {});
+      const feeder = started.at(-1);
+      await until(() => feeder.sent().some((m) => m.stopped === at), `the load stopped before ${step}`);
+      await kill(feeder);
+      const f = await again();
+      assert.equal(f.status(), 'idle', `${step}: ${f.stderr}`);
+      loaded();
+      assert.deepEqual(now(), before, step);
+      await kill(f);
+      const next = await again();
+      assert.deepEqual(next.sent().filter((m) => m.path), [], `${step}: nothing is left to load`);
+    }));
+  });
+
+  test('a load that is refused, or stands still, ends the feeder, and the next start loads it', async () => {
+    const script = join(root, 'opencode.sh');
+    // One that starts OpenCode, and does not end it as it is killed.
+    writeFileSync(script, '#!/bin/sh\n"$@"\nexit\n', { mode: 0o755 });
+    const ways = [
+      [['--refuse', '500'], /did not take the session back from .*: 500/],
+      [['--refuse', '404'], /did not take the session back from .*: it found nothing to import/],
+      [['--stop-at', '2'], /did not take the session back from .*: it did nothing for 1 s/],
+      [['--stop-at', '2'], /did not take the session back from .*: it did nothing for 1 s/, [script]],
+    ];
+    for (const [at, [args, why, by = []]] of ways.entries()) {
+      const { before, now, again, loaded, kept } = await behind(`log-not-loaded-${at}`);
+      const f = await again([], { quiet: 1000, serve: [...by, 'node', KEPT, kept, ...args] });
+      assert.deepEqual([f.code, f.main], [1, undefined], f.stderr);
+      assert.match(f.stderr, why);
+      assert.equal((await again()).status(), 'idle');
+      loaded();
+      assert.deepEqual(now(), before);
+    }
+  });
+
+  test('a load is waited for while OpenCode works on it', async () => {
+    const { again, loaded } = await behind('log-slow');
+    const f = await again(['--busy', '3000'], { quiet: 1000 });
+    assert.equal(f.status(), 'idle', f.stderr);
+    loaded();
+  });
+
+  test('another OpenCode that the crew starts in its shell is not listened to', async () => {
+    const home = join(root, 'log-other');
+    const f = await launch(home);
+    const { plugins } = JSON.parse(f.sent().find((m) => m.env).env.OPENCODE_CONFIG_CONTENT);
+    const other = connect(plugins[0].options.socket);
+    let told = '';
+    other.on('data', (chunk) => { told += chunk; });
+    other.write('{"pid":1}\n');
+    await new Promise((resolve) => { other.once('close', resolve); });
+    assert.equal(told, '');
+  });
+
+  test('a subagent\'s messages are in its parent\'s file, each naming the parent', async () => {
+    const home = join(root, 'log-child');
+    await kill(await cutOff(home));
+    assert.deepEqual(messagesOf(home, child), saved(child));
+    assert.ok(logged(home).every((l) => l.session || l.parent === (l.of === child ? main : undefined)));
+  });
+
+  test('a home without the session has it imported from the file', async () => {
+    const home = join(root, 'log-import');
+    await kill(await cutOff(home));
+    const held = [main, child].map((id) => messagesOf(home, id));
+    const serve = ['node', REPLAY, LOG.file, '--serve', '--empty'];
+    const f = await launch(home, { process: 1, serve });
+    const imports = f.sent().filter((m) => m.path === '/api/experimental/session/import').map((m) => m.body);
+    assert.deepEqual(imports.map((i) => [i.info.id, i.location.directory]), [[main, root], [child, root]]);
+    assert.deepEqual(imports.map((i) => i.messages), held);
+  });
+
+  test('saved messages that can\'t be read are marked as missing, and the thread goes on', async () => {
+    const home = join(root, 'log-missing');
+    await kill(await cutOff(home));
+    const f = await launch(home, { process: 1, serve: ['node', '-e', ''] });
+    assert.equal(f.status(), 'idle');
+    assert.match(logged(home).at(-1).missing, /could not be read/);
+    await until(() => /OpenCode did not start/.test(f.stderr), 'why on stderr');
+  });
+
+  test('the account\'s key is masked wherever it appears', async () => {
+    const home = join(root, 'log-key');
+    await kill(await cutOff(home, { OPENCODE_API_KEY: 'echo ran' }));
+    const text = readFileSync(join(home, 'conversations', `${main}.jsonl`), 'utf8');
+    assert.ok(!text.includes('echo ran'));
+    assert.ok(text.includes('run [key]'));
+  });
+
+  test('the plugin is added in the environment, beside the user\'s own', async () => {
+    const home = join(root, 'log-plugin');
+    mkdirSync(home);
+    const f = await launch(home, { args: ['--approval', 'never'], env: { ...KEY, OPENCODE_CONFIG_CONTENT: '{"plugins":["theirs"],"share":"disabled"}' } });
+    const config = JSON.parse(f.sent().find((m) => m.env).env.OPENCODE_CONFIG_CONTENT);
+    assert.equal(config.share, 'disabled');
+    assert.deepEqual(config.plugins.map((p) => p.package ?? p), ['theirs', path('./logs/opencode-plugin')]);
+  });
+});
+
 describe('a harness whose entry is a name and a command', { concurrency: 8 }, () => {
   const plain = (flags = [], args = ['--new'], more = {}) => start({ name: 'Plain', command: ['node', SCRIPTED, ...flags], ...more }, args).open();
 
@@ -331,11 +544,12 @@ describe('a harness whose entry is a name and a command', { concurrency: 8 }, ()
     const hello = f.thread().findLast((e) => e.type === 'Hello');
     assert.deepEqual([hello.capabilities.modes, hello.capabilities.commands], [['queue'], false]);
     assert.deepEqual(f.documents('model'), []);
-    await f.prompt('slow one');
+    await f.prompt('held one');
     await f.prompt('two');
+    f.go();
     await f.said('echo: two');
     await f.idle();
-    assert.deepEqual(f.texts().map((m) => m.text), ['slow one', 'echo: slow one', 'two', 'echo: two']);
+    assert.deepEqual(f.texts().map((m) => m.text), ['held one', 'echo: held one', 'two', 'echo: two']);
     assert.deepEqual(f.documents('status'), ['idle', 'running', 'idle']);
     checkRuns(f.thread());
     assert.equal((await f.ask({ control: 'search', q: 'x' })).error.kind, 'not_found');
@@ -358,17 +572,20 @@ describe('a harness whose entry is a name and a command', { concurrency: 8 }, ()
     assert.deepEqual((await f.ask({ control: 'stop' })).result, { stopped: true });
     assert.equal(ends(f).at(-1), 'cancelled');
     await f.prompt('later');
+    await f.idle();
+    f.go();
     await f.said('by myself');
-    assert.equal(f.status(), 'running');
     // With nothing to ask it by, it is over once it has been quiet for a while.
     await f.idle();
+    assert.deepEqual(f.documents('status').slice(-4), ['running', 'idle', 'running', 'idle']);
     checkRuns(f.thread());
   });
 
   test('a steer that finds its turn over is a prompt', async () => {
     const f = await plain(['--steer', '--late']);
-    await f.prompt('slow one');
+    await f.prompt('held one');
     await f.prompt('two');
+    f.go();
     await f.said('echo: two');
     await f.idle();
     assert.equal(f.texts().filter((m) => m.id === 'm-two').length, 1);

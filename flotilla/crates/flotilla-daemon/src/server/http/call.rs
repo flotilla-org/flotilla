@@ -11,7 +11,7 @@ use axum::{
 };
 use flotilla_protocol::{
     call::{CallEvent, CommandCall, UNREADABLE_COMMAND},
-    versions::{Interface, HEADER},
+    versions::{Interface, Versions, HEADER},
     CommandAction, CommandValue,
 };
 use rigging_http_wire::{Body, Encoding};
@@ -36,9 +36,11 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         return refuse(StatusCode::UNAUTHORIZED, "authentication required");
     }
     let stated = request.headers().get(HEADER).and_then(|value| value.to_str().ok());
-    if let Err(refusal) = Interface::Hosts.agree_header(stated, "this host", "the calling host") {
-        return refuse(StatusCode::CONFLICT, &refusal);
-    }
+    let versions = state.daemon.as_ref().map_or(Versions::BUILD, |daemon| daemon.versions());
+    let speaking = match versions.agree_header(Interface::Hosts, stated, "this host", "the calling host") {
+        Ok(version) => version,
+        Err(refusal) => return refuse(StatusCode::CONFLICT, &refusal),
+    };
     if let Some(refusal) = super::fleet_refusal(state.daemon.as_deref(), request.headers(), "the calling host") {
         return refuse(StatusCode::FORBIDDEN, &refusal);
     }
@@ -79,10 +81,10 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
                 let invoked = tokio::select! {
                     biased;
                     () = events.closed() => return,
-                    invoked = verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation) => invoked,
+                    invoked = verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation.into()) => invoked,
                 };
                 let result = match invoked {
-                    Ok(invoked) => CommandValue::VerbInvoked { invoked },
+                    Ok(invoked) => CommandValue::VerbInvoked { invoked: invoked.into() },
                     Err(refusal) => CommandValue::Error { message: refusal.to_string() },
                 };
                 let _ = events.try_send(CallEvent::finished(result));
@@ -104,7 +106,7 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
     };
     let items = futures::stream::unfold(events, move |mut events| async move {
         let event: CallEvent = events.recv().await?;
-        let bytes = sequence.encode_item(&event).unwrap_or_else(|error| {
+        let bytes = Interface::Hosts.speaking(speaking, || sequence.encode_item(&event)).unwrap_or_else(|error| {
             let failed = CallEvent::finished(flotilla_protocol::CommandValue::Error { message: error });
             sequence.encode_item(&failed).expect("an error outcome encodes")
         });

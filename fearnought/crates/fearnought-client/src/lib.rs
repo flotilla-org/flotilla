@@ -190,12 +190,23 @@ impl Endpoint {
         if let Some(mode) = mode {
             input["mode"] = Value::from(mode);
         }
-        self.post_at(&["threads", thread, "run"], input.to_string().into_bytes())
+        self.run(thread, input.to_string().into_bytes())
     }
 
     /// Answers one of the interrupts `thread` waits on.
     pub fn answer(&self, thread: &str, entry: &ResumeEntry) -> Post {
-        self.post_at(&["threads", thread, "run"], json!({"resume": [entry]}).to_string().into_bytes())
+        self.run(thread, json!({"resume": [entry]}).to_string().into_bytes())
+    }
+
+    /// Gives `thread` a run's input, as JSON.
+    pub fn run(&self, thread: &str, input: Vec<u8>) -> Post {
+        self.post_at(&["threads", thread, "run"], input)
+    }
+
+    /// Takes back the queued prompt `message`; the reply says whether it was
+    /// still queued (`{"withdrawn": bool}`).
+    pub fn withdraw(&self, thread: &str, message: &str) -> Post {
+        self.post_at(&["threads", thread, "withdraw"], json!({"messageId": message}).to_string().into_bytes())
     }
 
     fn post_at(&self, path: &[&str], body: Vec<u8>) -> Post {
@@ -330,7 +341,7 @@ pub enum Connection {
         attempt: u32,
         why: String,
     },
-    /// Refused for good, as for a thread the producer doesn't have.
+    /// Refused for good, as for a thread the producer never had.
     Failed(String),
 }
 
@@ -420,10 +431,12 @@ impl Sink {
 /// read, so nothing repeats unless the producer re-snapshots.
 async fn follow(client: Arc<ReqwestHttpClient>, thread: String, after: Option<u64>, sink: Sink) {
     let mut last = after;
-    let mut attempt = 0;
+    let (mut attempt, mut read) = (0, false);
     loop {
         let mut opened = None;
-        let why = match stream(&client, &thread, &mut last, &mut opened, &sink).await {
+        let ended = stream(&client, &thread, &mut last, &mut opened, &sink).await;
+        read |= opened.is_some();
+        let why = match ended {
             Ok(()) => "the stream ended".to_owned(),
             Err(Refusal::Retry(why)) => why,
             Err(Refusal::Behind) => {
@@ -432,7 +445,10 @@ async fn follow(client: Arc<ReqwestHttpClient>, thread: String, after: Option<u6
                 sink.caught_up().await;
                 continue;
             }
-            Err(Refusal::Fatal(why)) => {
+            // A producer that has started again doesn't have the thread until
+            // its feeder declares it.
+            Err(Refusal::Missing(why)) if read => why,
+            Err(Refusal::Fatal(why) | Refusal::Missing(why)) => {
                 sink.send(Update::Connection(Connection::Failed(why)));
                 return;
             }
@@ -450,6 +466,8 @@ async fn follow(client: Arc<ReqwestHttpClient>, thread: String, after: Option<u6
 enum Refusal {
     Retry(String),
     Fatal(String),
+    /// The producer doesn't have the thread.
+    Missing(String),
     /// The host has more than [`MOST_PENDING`] events to take.
     Behind,
 }
@@ -476,6 +494,9 @@ async fn stream(
     if !status.is_success() {
         let why = body.chunk().await.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let why = if why.is_empty() { status.to_string() } else { why };
+        if status.as_u16() == 404 {
+            return Err(Refusal::Missing(why));
+        }
         // A producer that is starting or overloaded may answer later; one
         // that refuses the request won't.
         let fatal = status.is_client_error() && status.as_u16() != 408 && status.as_u16() != 429;

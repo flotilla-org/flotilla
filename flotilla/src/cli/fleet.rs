@@ -96,6 +96,10 @@ pub(crate) async fn query_installer_health(cli: &Cli) -> Result<CommandValue, St
         .await
 }
 
+pub(crate) async fn run_old_names(cli: &Cli, format: OutputFormat) -> Result<()> {
+    run_control_command(cli, Command::builder().action(CommandAction::QueryOldNames {}).build(), format).await
+}
+
 pub(crate) async fn run_fleet_health(cli: &Cli, format: OutputFormat) -> Result<()> {
     run_control_command(
         cli,

@@ -13,7 +13,8 @@ use crate::{EnvironmentInfo, HostName, HostSummary, IssueSource, NodeInfo, Repos
 /// "change_request"). Inner key: provider name. Value: healthy.
 pub type ProviderHealthMap = HashMap<String, HashMap<String, bool>>;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewCommandContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew_id: Option<String>,
@@ -30,7 +31,8 @@ pub struct CrewCommandContext {
 /// A message waiting in one of a person role's inboxes (#3938), as the person
 /// consumer's listing shows it. Listing one is no receipt: the person takes it
 /// by acknowledging or answering it at its home.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct PersonInboxItem {
     /// The message's record name, which acknowledge and answer take.
     pub message: String,
@@ -61,12 +63,14 @@ impl PersonInboxItem {
 }
 
 /// The person consumer's pending messages across its role inboxes (#3938).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct PersonInboxResponse {
     pub items: Vec<PersonInboxItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewListResponse {
     pub convoy: String,
     pub vessel_ref: String,
@@ -84,7 +88,8 @@ pub struct CrewListResponse {
 }
 
 /// Durable inbox projection shared by crew and convoy views.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewMessageView {
     pub current_receiver: Option<String>,
     /// Why the receiver did not resolve (an invalid adoption claim or ambiguous
@@ -105,7 +110,8 @@ pub struct CrewMessageView {
 }
 
 /// Current island membership, independent of the convoy's admission snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewProject {
     pub namespace: String,
     pub name: String,
@@ -113,7 +119,8 @@ pub struct CrewProject {
     pub repositories: Vec<CrewProjectRepository>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewProjectRepository {
     pub key: RepositoryKey,
     pub alias: Option<String>,
@@ -128,7 +135,7 @@ pub struct CrewProjectRepository {
     pub remotes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Shaped)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectRepositoryRole {
     Code,
@@ -159,7 +166,8 @@ mod project_repository_role_tests {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewListMember {
     pub role: String,
     pub kind: String,
@@ -184,7 +192,8 @@ pub struct CrewListMember {
 
 /// Live monitoring state for crew work, kept separate from terminal and
 /// workflow lifecycle state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(rename_all = "snake_case")]
 pub enum CrewAttention {
     Working,
@@ -230,7 +239,8 @@ pub struct RepoSummary {
 
 // --- repo providers ---
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct RepoProvidersResponse {
     pub repository: crate::RepositoryKey,
     pub path: Option<PathBuf>,
@@ -241,13 +251,15 @@ pub struct RepoProvidersResponse {
     pub unmet_requirements: Vec<UnmetRequirementInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct DiscoveryEntry {
     pub kind: String,
     pub detail: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct ProviderInfo {
     pub category: String,
     pub name: String,
@@ -256,7 +268,8 @@ pub struct ProviderInfo {
     pub disabled_reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct UnmetRequirementInfo {
     pub factory: String,
     pub kind: String,
@@ -266,12 +279,14 @@ pub struct UnmetRequirementInfo {
 
 // --- project list ---
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct ProjectListResponse {
     pub projects: Vec<ProjectListEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct ProjectListEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[builder(default)]
@@ -297,7 +312,8 @@ pub struct ProjectListEntry {
     pub conflicts: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct ProjectListRepository {
     pub key: RepositoryKey,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -350,19 +366,22 @@ mod project_list_tests {
 
 // --- fleet listing / replicas ---
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FleetHealthResponse {
     pub hosts: Vec<FleetHostRow>,
     #[serde(default)]
     pub forge_budgets: Vec<ForgeBudgetRow>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FulfilmentListResponse {
     pub kinds: Vec<FulfilmentRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FulfilmentRow {
     pub name: String,
     /// The host it places on: the one it names, or a drydock kind's driving its drydockd, empty
@@ -389,19 +408,22 @@ pub struct FulfilmentRow {
     pub image: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FulfilmentHarness {
     pub version: String,
     pub models: BTreeMap<String, FulfilmentModel>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FulfilmentModel {
     pub usable: bool,
     pub source: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SleepInhibitionHealth {
     #[default]
@@ -417,7 +439,8 @@ pub enum SleepInhibitionHealth {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[builder(on(String, into))]
 pub struct FleetHostRow {
     pub host: HostName,
@@ -497,27 +520,30 @@ impl FleetHostRow {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FleetSurfaceCounts {
     pub available: usize,
     pub stalled_handled: usize,
     pub needs_you: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub struct BlobSyncStatus {
     pub pending_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CredentialAttention {
     pub severity: CredentialAttentionSeverity,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialAttentionSeverity {
     /// Material is past its effective expiry; dependent dispatch is refused.
@@ -528,7 +554,8 @@ pub enum CredentialAttentionSeverity {
     Unreadable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(rename_all = "snake_case")]
 pub enum FleetHostStaleness {
     Current,
@@ -536,7 +563,8 @@ pub enum FleetHostStaleness {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(rename_all = "snake_case")]
 pub enum FleetObservationAgreement {
     Agree,
@@ -544,7 +572,8 @@ pub enum FleetObservationAgreement {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FleetListResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_project: Option<crate::ResourceRef>,
@@ -555,14 +584,16 @@ pub struct FleetListResponse {
     pub replicas: Vec<FleetReplicaStatus>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct DeclarationAttentionRow {
     pub resource: crate::ResourceRef,
     pub condition: DeclarationAttentionKind,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub enum DeclarationAttentionKind {
     DeclarationRefused,
     ConfigDrift,
@@ -577,7 +608,8 @@ impl std::fmt::Display for DeclarationAttentionKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[builder(on(String, into))]
 pub struct FleetListRow {
     #[builder(default)]
@@ -620,7 +652,8 @@ pub struct FleetListRow {
     pub staleness: FleetStaleness,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FleetStaleness {
     Local,
@@ -637,7 +670,8 @@ pub enum FleetStaleness {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct FleetReplicaStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_stream: Option<ChangeStreamStatus>,
@@ -653,7 +687,8 @@ pub struct FleetReplicaStatus {
 
 /// A home's committed decided-stream progress here.
 /// Query health only: this is not a stored resource schema.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct ChangeStreamStatus {
     pub watermark: u64,
     /// The latest round completed. A followed home ends every round within the producer's frame
@@ -666,12 +701,14 @@ pub struct ChangeStreamStatus {
 
 // --- host / topology ---
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct HostListResponse {
     pub hosts: Vec<HostListEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct HostListEntry {
     /// Canonical host environment identity, when the peer has supplied one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -690,7 +727,8 @@ pub struct HostListEntry {
     pub repo_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct HostStatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_stream: Option<ChangeStreamStatus>,
@@ -709,7 +747,8 @@ pub struct HostStatusResponse {
     pub blob_sync: Option<BlobSyncStatus>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct HostProvidersResponse {
     pub environment_id: crate::EnvironmentId,
     pub host_name: HostName,
@@ -723,7 +762,7 @@ pub struct HostProvidersResponse {
 }
 
 /// Escalation rung shared by stored convoy conditions and query rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum StallRung {
     Nudge,
@@ -746,14 +785,16 @@ impl std::fmt::Display for StallRung {
 }
 
 /// Fleet-wide stalled obligations; evidence remains complete in JSON output.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewStallsResponse {
     pub observed_at: DateTime<Utc>,
     pub full: bool,
     pub rows: Vec<CrewStallRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct CrewStallRow {
     pub namespace: String,
     pub project: Option<String>,
@@ -965,7 +1006,8 @@ mod tests {
 }
 
 /// Actual reported cost is separate from calls whose cost the CLI hides.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct ForgeBudgetRow {
     pub host: String,
     pub identity: String,

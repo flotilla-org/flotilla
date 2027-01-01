@@ -48,6 +48,15 @@ impl When {
         Self { text: text.to_owned(), comparison: Comparison::parse(text) }
     }
 
+    /// [`When::parse`], refusing text that does not.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let when = Self::parse(text);
+        match when.error() {
+            Some(error) => Err(error.to_owned()),
+            None => Ok(when),
+        }
+    }
+
     /// As written.
     pub fn text(&self) -> &str {
         &self.text
@@ -58,12 +67,22 @@ impl When {
         self.comparison.as_ref().err().map(String::as_str)
     }
 
+    /// The column it reads; none when it did not parse.
+    pub fn column(&self) -> Option<&str> {
+        self.comparison.as_ref().ok().map(|comparison| comparison.column.as_str())
+    }
+
     fn unread(&self, row: &Fields) -> bool {
         self.comparison.as_ref().is_ok_and(|comparison| !row.contains_key(&comparison.column))
     }
 
     pub fn holds(&self, row: &Fields) -> bool {
-        self.comparison.as_ref().is_ok_and(|comparison| comparison.holds(row))
+        self.holds_of(|column| row.get(column))
+    }
+
+    /// [`When::holds`], of a row held as anything: `cell` gives a column's cell.
+    pub fn holds_of<'a>(&self, cell: impl FnOnce(&str) -> Option<&'a serde_json::Value>) -> bool {
+        self.comparison.as_ref().is_ok_and(|comparison| comparison.holds(cell(&comparison.column)))
     }
 }
 
@@ -130,9 +149,9 @@ impl Comparison {
     /// Numbers compare numerically against a number literal and as text
     /// otherwise; text as text; booleans as text, by `==` and `!=` only. A
     /// null cell, or one with no order for the operator, reads as absent.
-    fn holds(&self, row: &Fields) -> bool {
+    fn holds(&self, cell: Option<&serde_json::Value>) -> bool {
         use serde_json::Value as Json;
-        let (form, cell) = match row.get(&self.column) {
+        let (form, cell) = match cell {
             Some(Json::Number(number)) => match (&self.number, number.as_f64()) {
                 (Some(form), Some(number)) => (form, Some(Value::Number(number))),
                 _ => (&self.text, Some(Value::String(number.to_string()))),

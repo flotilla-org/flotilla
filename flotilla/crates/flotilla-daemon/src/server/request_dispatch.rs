@@ -493,7 +493,7 @@ impl<'a> RequestDispatcher<'a> {
         } else {
             // Non-query commands: existing dispatch path
             let caller = self.asking_caller();
-            let start = matches!(command.action, CommandAction::ConvoyStart { .. });
+            let start = matches!(command.action, CommandAction::ConvoyStart { .. } | CommandAction::ConvoyCreate { .. });
             let execute = self.remote_command_router.dispatch_execute_for_caller_typed(command, Some(caller.clone()));
             match self.daemon.execute_keyed(request_key.as_deref(), Some(&caller), execute).await {
                 Ok(command_id) => {
@@ -830,6 +830,7 @@ async fn agent_hook(
     if let Some((daemon, launch)) = daemon.as_ref().zip(launch.as_ref().ok().and_then(Option::as_ref)) {
         let terminals = daemon.lifecycle_reads();
         let terminals = terminals.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::HOOKS)?;
+        crate::agent_attention::observe_own_runs(terminals, &launch.name, &event);
         answered = crate::agent_attention::observe_asks(terminals, &launch.name, &mut event);
     }
     if let Some((daemon, primitives)) = daemon.as_ref().zip(primitives) {

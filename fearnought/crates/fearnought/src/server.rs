@@ -34,6 +34,8 @@ pub struct Server {
     /// as long as it numbered fewer than 1024 events a millisecond.
     base: u64,
     next_feeder: AtomicU64,
+    /// True once it has been told to stop.
+    closed: watch::Sender<bool>,
     state: Mutex<State>,
 }
 
@@ -117,7 +119,7 @@ pub struct Watch {
 impl Server {
     pub fn new(options: Options) -> Server {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        Server { options, base: now * 1024, next_feeder: AtomicU64::new(1), state: Mutex::default() }
+        Server { options, base: now * 1024, next_feeder: AtomicU64::new(1), closed: watch::channel(false).0, state: Mutex::default() }
     }
 
     pub fn next_feeder_id(&self) -> u64 {
@@ -197,12 +199,18 @@ impl Server {
         }
     }
 
-    /// Ends every watch stream, which never end by themselves, so that a
-    /// graceful shutdown can finish.
+    /// Ends every watch stream and every wait for a feeder's exit, which never
+    /// end by themselves, so that a graceful shutdown can finish.
     pub fn close(&self) {
+        self.closed.send_replace(true);
         for thread in self.state.lock().unwrap().threads.values_mut() {
             thread.watchers.clear();
         }
+    }
+
+    /// Returns once it has been told to stop.
+    pub async fn until_closed(&self) {
+        let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
     }
 
     pub fn threads(&self) -> Vec<Value> {

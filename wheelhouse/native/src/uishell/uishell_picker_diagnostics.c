@@ -87,7 +87,37 @@ uishell_picker_diagnostics(CFG_Node *window)
   uishell_picker_tick();
   String8 named = rd_label_from_cfg(uishell_workspace_node_from_id(window, id));
   PickerCheck(str8_match(str8_prefix(named, 9), str8_lit("Workspace"), 0), "an empty workspace is named as a new one is");
+
+  //- Beside other Views it stays when it is left, and what it makes opens in
+  //  a workspace of its own.
+  {
+    Temp temp = scratch_begin(0, 0);
+    CFG_Node *desk = uishell_new_workspace_in(window, str8_lit("Desk"), str8_zero(), str8_zero());
+    CFG_ID desk_id = desk->id;
+    id = uishell_workspace_id_from_cfg(desk);
+    RD_Arrangement *a = rd_arrangement_from_panel_owner(temp.arena, rd_panel_owner_from_host(RD_PanelOwnerKind_Workspace, desk));
+    rd_new_view_tab(a, rd_arrangement_split(a, rd_arrangement_clear(a), Dir2_Down), str8_lit("picker"), str8_zero());
+    rd_new_view_tab(a, a->root->first->id, str8_lit("text"), str8_zero());
+    rd_arrangement_set(a);
+    entry = uishell_picker_find(window->id, id);
+    ws->root_controlled_split_selected_workspace_id = before;
+    uishell_picker_tick();
+    PickerCheck(uishell_workspace_node_from_id(window, id) != &cfg_nil_node, "a workspace with more than its picker stays when left");
+    ws->root_controlled_split_selected_workspace_id = desk_id;
+    if(entry) { entry->make = UIShell_PickerMake_Terminal; }
+    uishell_picker_tick();
+    CFG_Node *made = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
+    PickerCheck(made->id != desk_id && uishell_picker_diagnostics_has(made, str8_lit("terminal"), str8_zero()), "Terminal opens in a workspace of its own");
+    desk = uishell_workspace_node_from_id(window, id);
+    PickerCheck(uishell_picker_diagnostics_has(desk, str8_lit("picker"), str8_zero()) && uishell_picker_diagnostics_has(desk, str8_lit("text"), str8_zero()) &&
+                str8_match(rd_label_from_cfg(desk), str8_lit("Desk"), 0), "what the picker is in is as it was");
+    uishell_workspace_close(window, uishell_workspace_id_from_cfg(made), 0);
+    uishell_workspace_close(window, id, 0);
+    uishell_picker_tick();
+    PickerCheck(uishell_picker_count == 0, "a closed workspace's picker is forgotten");
+    scratch_end(temp);
+  }
   ws->root_controlled_split_selected_workspace_id = before;
-  fprintf(stderr, "Picker diagnostics: %s (opens selected, vanishes unstarted keeping a draft, makes a terminal in place)\n", ok ? "passed" : "FAILED");
+  fprintf(stderr, "Picker diagnostics: %s (opens selected, vanishes unstarted keeping a draft, makes a terminal in place, or beside other Views in its own)\n", ok ? "passed" : "FAILED");
   return ok;
 }

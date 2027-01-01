@@ -2,21 +2,18 @@
 name = "flotilla-verbs"
 version = "0.1.0"
 edition = "2021"
-description = "Native verbs: declarations, the handler trait, presentation and the registry declaring crates fill (#4267)"
+description = "flotilla's native verbs over rigging-verbs-serve: their terms, their subjects' tables and the registry declaring crates fill (#4267)"
 
 # Light by rule (ci/boundaries/check.py): a crate declaring verbs takes this without reaching
 # storage, the daemon or any capability crate.
 license = "Apache-2.0 OR MIT"
 [dependencies]
-async-trait = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-presentation = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-schema = {workspace = true}
-flotilla-schema-derive = {workspace = true}
-rigging-address = {workspace = true}
-serde = {workspace = true, features = ["derive", "rc"]}
-serde_json = {workspace = true}
+flotilla-verbs-derive = {workspace = true}
+rigging-verbs-serve = {workspace = true}
 
 [dev-dependencies]
 # Test-only feature anchor: match the workspace's test context for tokio, which the protocol reaches.

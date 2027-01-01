@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
-    fearnought::{binaries, control_socket, older_fearnought, opencode_starts, OneSocket, ProbeAnswer, CLAUDE},
+    fearnought::{binaries, control_socket, older_fearnought, opencode_loads_fail, opencode_starts, OneSocket, ProbeAnswer, CLAUDE},
 };
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
@@ -1039,6 +1039,45 @@ async fn an_opencode_crew_runs_on_its_declared_key_and_resumes_its_session() {
     assert!(first.1.contains("/agent-homes/requesters/") && first.1.ends_with("/coder/opencode"), "a home of its own: {}", first.1);
 }
 
+// Behaviour (#6147): an OpenCode crew whose start is cut off as it loads its saved session is started on
+// that session again, never on a new one. Once its tries are spent, its convoy says why.
+#[tokio::test(start_paused = true)]
+async fn an_opencode_crew_whose_load_is_cut_off_is_started_on_its_session_again() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).opencode(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    declare_service_key(&daemon, "go-key", "opencode-go").await;
+    let fed = Fed::start_as(&daemon, "cut-off", &kind, "coding=opencode:opencode-go/kimi-k3").await;
+    let host = daemon.config_dir().parent().expect("the host's directory").to_owned();
+    let failing = opencode_loads_fail(&host);
+    std::fs::create_dir(&failing).expect("the loads to fail");
+    let fail = |loads: usize| (0..loads).for_each(|load| std::fs::write(failing.join(load.to_string()), "").expect("a load to fail"));
+    let starts = || std::fs::read_to_string(opencode_starts(&host)).expect("its starts").lines().count();
+    let running = |not: String| {
+        daemon.wait_row("the coder's feeder relaunched", "process", "", move |row| {
+            text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != not
+        })
+    };
+    let continued = async |launch: &str| {
+        let identified = |row: &Row| text(row, "resource.name") == launch && !text(row, "thread_id").is_empty();
+        text(&daemon.wait_row("its session identified", "agent_session", "", identified).await, "thread_id").to_owned()
+    };
+
+    fail(2);
+    let (relaunched, ()) = tokio::join!(running(fed.session.clone()), stop_feeder(&fed.socket, &fed.feeder));
+    let launch = text(&relaunched, "resource.name").to_owned();
+    assert_eq!(continued(&launch).await, fed.thread);
+    assert_eq!(starts(), 4, "its first, two cut off, and the one that runs");
+
+    fail(20);
+    stop_feeder(&fed.socket, text(&relaunched, "identity")).await;
+    daemon
+        .wait_convoy_named(&fed.convoy, "the convoy says why", |found| {
+            found.message().unwrap_or_default().contains("could not be resumed, and its conversation is saved")
+        })
+        .await;
+    assert_eq!(starts(), 7, "three more, each on the session");
+}
+
 // Behaviour (#5523): a feeder crew's forge credential stays delivered while it runs, across a
 // daemon restart and a rebind, and is gone once the crew has settled, its convoy abandoned.
 #[tokio::test(start_paused = true)]
@@ -1080,13 +1119,15 @@ async fn a_feeder_crew_keeps_its_forge_credential_until_it_settles() {
     let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
         text(row, "state") == "Realised" && text(row, "resource.name") != fed.session
     });
-    tokio::join!(relaunched, rebind(&daemon, &fed.convoy, Some(other)));
+    let (relaunched, ()) = tokio::join!(relaunched, rebind(&daemon, &fed.convoy, Some(other)));
     seen.push(("rebound", look().await));
 
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
     let abandoned = daemon.execute(abandon).await;
     assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
-    daemon.wait_row("the feeder released", "process", "", |row| text(row, "ending") == "Released").await;
+    // Its account's withdrawal may stop it before its vessel's release does.
+    let rebound = text(&relaunched, "resource.name");
+    daemon.wait_row("the feeder ended", "process", "", |row| text(row, "resource.name") == rebound && text(row, "state") == "Gone").await;
     seen.push(("settled", look().await));
     assert_eq!(seen, [("launched", true), ("restarted", true), ("rebound", true), ("settled", false)]);
 }

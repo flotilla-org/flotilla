@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "metadata.creationTimestamp", "direction": "descending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "metadata.name",
+        "address",
+        "convoy",
+        "environment",
+        "suspended"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "convoy_name",
+        "spec.vessel_name",
+        "status.phase"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "convoy_name",
+      "spec.vessel_name",
+      "status.phase",
+      "message",
+      "host_name",
+      "metadata.creationTimestamp"
+    ]
+  }
+}

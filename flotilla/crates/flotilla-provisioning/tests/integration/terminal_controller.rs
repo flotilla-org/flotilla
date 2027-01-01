@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_engine_store::stream::{CommitListener, Service};
 use flotilla_protocol::LifecycleReading;
-use flotilla_provisioning::terminal_orphans::sweep_terminal_orphans;
+use flotilla_provisioning::terminal_orphans::reclaim_terminal_orphans;
 use flotilla_provisioning::{
     engine::{
         controller::Controller,
@@ -126,7 +126,11 @@ impl TerminalProvider for RecordingProvider {
     async fn kill(&self, _: &TerminalRecord, session_id: &str) -> Result<(), String> {
         let mut asked = self.asked();
         asked.killed.push(session_id.into());
-        asked.unreachable_pool.clone().map_or(Ok(()), Err)
+        if let Some(unreachable) = asked.unreachable_pool.clone() {
+            return Err(unreachable);
+        }
+        asked.pool.retain(|session| session != session_id);
+        Ok(())
     }
 
     async fn remove_exit_receipt(&self, launch: &TerminalRecord) -> Result<(), String> {
@@ -158,6 +162,8 @@ struct World {
     follower: TerminalFollower<RecordingProvider>,
     /// This home's taking an environment up.
     adopted: tokio::sync::watch::Sender<()>,
+    /// Says that there may be room.
+    room: tokio::sync::mpsc::Sender<()>,
     service: Arc<Service>,
     commits: Arc<Notify>,
     _listener: Arc<CommitListener>,
@@ -257,6 +263,8 @@ impl World {
             &flotilla_provisioning::engine::controller::DoorChanges::default(),
         )
         .expect("controller");
+        let (room, room_events) = tokio::sync::mpsc::channel(1);
+        let controller = controller.hearing_room(room_events);
         let (backings, backing_events) = tokio::sync::mpsc::channel(8);
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
         tokio::spawn(controller.run_with(backing_events, recheck_events));
@@ -266,7 +274,7 @@ impl World {
         }));
         tokio::spawn(retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adoptions, rechecks));
         let follower = TerminalFollower::new(Arc::clone(&provider), records, backings);
-        Self { _directory: directory, provider, vessels, terminals, follower, adopted, service, commits, _listener: listener }
+        Self { _directory: directory, provider, vessels, terminals, follower, adopted, room, service, commits, _listener: listener }
     }
 
     /// A crew's agent session for a launch of work `work`, its lease held here; the session and
@@ -509,6 +517,31 @@ async fn a_launch_that_failed_for_now_is_tried_again_unasked() {
     assert_eq!(world.provider.asked().launches, vec![launch.clone(), launch]);
 }
 
+// Behaviour: a launch that meets a full disk, whichever way it failed, is no failed try however often
+// it is tried. It is tried again as its controller hears of room, and not before, and starts once there is.
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_meets_a_full_disk_goes_on_once_there_is_room() {
+    let full = "failed to start session: write hosting epoch: No space left on device (os error 28)";
+    for failure in [LaunchFailure::refused(full), LaunchFailure::failed(full)] {
+        let world = World::start(RecordingProvider::default(), true);
+        world.provider.asked().launch_error = Some(failure);
+        let (launch, _lease) = world.agent("v1");
+        // Far more than the kind's failure limit.
+        for tries in 1..=8 {
+            world.until("tried", |world| world.provider.asked().launches.len() >= tries).await;
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            assert_eq!(world.provider.asked().launches.len(), tries, "not tried on time");
+            assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "no room is no failure");
+            if tries < 8 {
+                world.room.send(()).await.expect("controller");
+            }
+        }
+        world.provider.asked().launch_error = None;
+        world.room.send(()).await.expect("controller");
+        world.until("ready", |world| world.ready(&launch)).await;
+    }
+}
+
 // Behaviour: a launch that cannot start gives up at once, tried once; its holder renews it.
 #[tokio::test(start_paused = true)]
 async fn a_launch_that_cannot_start_gives_up() {
@@ -696,18 +729,32 @@ async fn a_session_whose_kill_fails_is_kept_until_it_is_killed() {
     assert!(world.provider.asked().cleaned.contains(&launch));
 }
 
-// Behaviour: this home's terminal orphan sweep kills what its pool still runs under an ended
-// session's name, and leaves a session that is not one of its launches.
+// Behaviour: what a pool still runs under a session's name is killed as its launch ends, and at the
+// start where it ended before. A session that is not one of this home's launches is left, and so is
+// one whose session is launched again.
 #[tokio::test(start_paused = true)]
-async fn the_orphan_sweep_kills_what_runs_under_an_ended_sessions_name() {
-    let world = World::start(RecordingProvider::default(), true);
-    let (launch, lease) = world.running_agent("v1").await;
-    world.vessels.vessels.ready(&lease, "vessel-v1");
-    world.vessels.vessels.step(&lease, VesselStep::Released);
-    world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
-    let session = world.terminals.record(&launch).session_name().to_owned();
-    world.provider.asked().pool = vec![session.clone(), "someone-elses".into()];
-    let records = Arc::clone(&world.terminals.terminals) as Arc<dyn TerminalRecords>;
-    assert!(sweep_terminal_orphans(&*records, &world.provider).await.is_empty());
-    assert_eq!(world.provider.asked().killed.last(), Some(&session));
+async fn what_runs_under_an_ended_sessions_name_is_killed_as_it_ends() {
+    for started_after in [false, true] {
+        let world = World::start(RecordingProvider::default(), true);
+        let _following = world.terminals.terminals.follow(Arc::clone(&world.service)).expect("follow");
+        let sweep = || {
+            let records = Arc::clone(&world.terminals.terminals) as Arc<dyn TerminalRecords>;
+            let failed = |error: &str| panic!("{error}");
+            tokio::spawn(reclaim_terminal_orphans(records, Arc::clone(&world.provider), futures::stream::pending(), failed))
+        };
+        let running = (!started_after).then(sweep);
+        let (launch, lease) = world.running_agent("v1").await;
+        let session = world.terminals.record(&launch).session_name().to_owned();
+        world.provider.asked().pool = vec![session.clone(), "someone-elses".into()];
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        assert!(world.provider.asked().killed.is_empty(), "it runs");
+
+        world.vessels.vessels.ready(&lease, "vessel-v1");
+        world.vessels.vessels.step(&lease, VesselStep::Released);
+        world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
+        let running = running.unwrap_or_else(sweep);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(world.provider.asked().killed, [format!("pool-{launch}"), session], "started after: {started_after}");
+        running.abort();
+    }
 }

@@ -1,4 +1,4 @@
-//! The catalogue: rows of flotilla's `verbs` table and its `verbs_params`
+//! The catalogue: rows of a service's `verbs` table and its `verbs_params`
 //! child, kept as the caller's watches report them.
 use std::collections::BTreeMap;
 

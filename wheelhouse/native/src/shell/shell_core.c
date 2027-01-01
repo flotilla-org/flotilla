@@ -2173,6 +2173,12 @@ rd_window_from_cfg(CFG_Node *cfg)
   return result;
 }
 
+internal B32
+rd_window_chrome_has_keys(RD_WindowState *ws)
+{
+  return ws->menu_bar_focused || ws->tool_strip_focused;
+}
+
 internal RD_WindowState *
 rd_window_state_from_cfg__existing(CFG_Node *cfg)
 {
@@ -4024,6 +4030,8 @@ rd_view_setting_f32_from_view(RD_ViewAddress view, String8 name)
   return rd_view_setting_read(view, name, WHEELHOUSE_SETTING_AMOUNT).amount;
 }
 
+internal String8 uishell_store_page_param(Arena *arena, String8 url, String8 name);
+
 internal String8
 rd_view_label_from_cfg(CFG_Node *view)
 {
@@ -4035,8 +4043,14 @@ rd_view_label_from_cfg(CFG_Node *view)
   // more than a Rich Text View's blank title.
   String8 live = uishell_jackstay_title(address);
   if(live.size) { return live; }
+  // A part of a page is named for what it is, not for the page.
+  if(str8_match(view->string, str8_lit("table"), 0))
+  {
+    String8 titled = uishell_store_page_param(rd_frame_arena(), rd_expr_from_cfg(view), str8_lit("title"));
+    if(titled.size) { return titled; }
+  }
   String8 entity = cfg_node_child_from_string(view, str8_lit("entity_label"))->first->string;
-  if(entity.size) { return entity; }
+  if(entity.size) { return str8_match(view->string, str8_lit("picker"), 0) ? str8_lit("Start something") : entity; }
   String8 own = rd_label_from_cfg(view);
   if(own.size) { return own; }
   // A state document's or a task output's View says which it shows (#700).
@@ -4093,13 +4107,17 @@ rd_cfg_setting_home(CFG_Node *cfg, String8 name)
 internal B32
 rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value)
 {
+  return rd_cfg_setting_change(cfg, name, WHEELHOUSE_CHANGE_TO, value);
+}
+
+// As WHEELHOUSE_CHANGE_TO, or as _ALONG: one more step of the change before
+// it, which is undone with it.
+internal B32
+rd_cfg_setting_change(CFG_Node *cfg, String8 name, U32 change, String8 value)
+{
   if(cfg == &cfg_nil_node || UISHELL_APP_SETTING_WRITE(cfg, name, value, value.size != 0)) { return 1; }
-  if(str8_match(cfg->string, str8_lit("user"), 0) && cfg->parent == cfg_node_root())
-  {
-    U32 written = wheelhouse_setting_write(rd_state->settings, rd_setting_text(name), rd_setting_text(value), rd_device_setting(cfg, name).size != 0);
-    if(written == WHEELHOUSE_WRITTEN_DEVICE) { rd_device_setting_write(cfg, name, value); }
-    return written != WHEELHOUSE_WRITTEN_NOWHERE;
-  }
+  String8 key = rd_setting_key(cfg, name);
+  if(key.size != 0) { return rd_setting_change(key, change, value); }
   if(value.size != 0)
   {
     cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, rd_cfg_setting_home(cfg, name), name), value);
@@ -4112,14 +4130,84 @@ rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value)
   return 1;
 }
 
+////////////////////////////////
+//~ Changing the user's and the project's settings
+
+read_only global String8 rd_project_key_prefix = str8_lit_comp("project.");
+
+// What the core calls config node `cfg`'s setting `name`; empty for one that
+// is neither the user's nor the project's.
+internal String8
+rd_setting_key(CFG_Node *cfg, String8 name)
+{
+  if(cfg->parent != cfg_node_root()) { return str8_zero(); }
+  if(str8_match(cfg->string, str8_lit("user"), 0)) { return name; }
+  if(str8_match(cfg->string, str8_lit("project"), 0)) { return push_str8f(rd_frame_arena(), "%S%S", rd_project_key_prefix, name); }
+  return str8_zero();
+}
+
+// What is held here for the setting `key`: this device's own value, or the
+// project's.
+internal String8
+rd_setting_held(String8 key)
+{
+  if(!str8_match(str8_prefix(key, rd_project_key_prefix.size), rd_project_key_prefix, 0)) { return rd_device_setting(rd_user_cfg(), key); }
+  CFG_Node *project = cfg_node_child_from_string(cfg_node_root(), str8_lit("project"));
+  return cfg_node_child_from_string(project, str8_skip(key, rd_project_key_prefix.size))->first->string;
+}
+
+// Saves what the core's last change left to the host.
+internal void
+rd_setting_keep(void)
+{
+  WheelhouseText k = {0}, v = {0};
+  for(U64 i = 0; wheelhouse_setting_keep(rd_state->settings, i, &k, &v); i += 1)
+  {
+    String8 key = str8((U8 *)k.data, k.len), value = str8((U8 *)v.data, v.len);
+    if(str8_match(rd_setting_held(key), value, 0)) { continue; }
+    if(str8_match(str8_prefix(key, rd_project_key_prefix.size), rd_project_key_prefix, 0))
+    {
+      CFG_Node *project = cfg_node_child_from_string(cfg_node_root(), str8_lit("project"));
+      String8 name = str8_skip(key, rd_project_key_prefix.size);
+      if(value.size == 0) { cfg_node_release(rd_state->cfg, cfg_node_child_from_string(project, name)); }
+      else if(project != &cfg_nil_node) { cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, project, name), value); }
+    }
+    else { rd_device_setting_write(rd_user_cfg(), key, value); }
+  }
+  rd_request_frame();
+}
+
+internal WheelhouseText
+rd_setting_held_text(void *host, WheelhouseText key)
+{
+  return rd_setting_text(rd_setting_held(str8((U8 *)key.data, key.len)));
+}
+
+// Every change to the user's or the project's settings: `change` is a
+// WHEELHOUSE_CHANGE_*. Returns whether `value` is one the setting can have.
+internal B32
+rd_setting_change(String8 key, U32 change, String8 value)
+{
+  B32 changed = wheelhouse_setting_change(rd_state->settings, rd_setting_text(key), change, rd_setting_text(value), rd_setting_text(rd_setting_held(key)));
+  rd_setting_keep();
+  return changed;
+}
+
+// Chooses the theme `name`, just saved from what is seen.
+internal B32
+rd_setting_choose_saved_theme(String8 name)
+{
+  B32 chosen = wheelhouse_setting_choose_saved_theme(rd_state->settings, rd_setting_held_text, 0, rd_setting_text(name));
+  rd_setting_keep();
+  return chosen;
+}
+
 // Gives this device its own value of one of the person's settings, starting
 // from the one it has, or takes it away.
 internal void
 rd_user_setting_differs(CFG_Node *user, String8 name, B32 differs)
 {
-  Temp scratch = scratch_begin(0, 0);
-  rd_device_setting_write(user, name, differs ? push_str8_copy(scratch.arena, rd_user_setting(name)) : str8_zero());
-  scratch_end(scratch);
+  if(user == rd_user_cfg()) { rd_setting_change(name, differs ? WHEELHOUSE_CHANGE_ONLY_HERE : WHEELHOUSE_CHANGE_EVERYWHERE, str8_zero()); }
 }
 
 //- Panel Presentation State (CONTEXT.md, "Presentation State")
@@ -5020,14 +5108,10 @@ uishell_controlled_split_control_rect(UIShell_ControlledSplit *split, Rng2F32 re
   return result;
 }
 
-// The tool strip at the workspace's left edge (uishell_tool_strip.c): shown
-// when the core's rule says the window's visible workspace has a use for it,
-// unless the user's setting hides it in every window (rd_window_frame).
-internal F32
-uishell_tool_strip_width_px(RD_WindowState *ws, F32 font_size)
-{
-  return ws->tool_strip_shown ? ceil_f32(font_size*3.5f) : 0.f;
-}
+// uishell_tool_strip.c
+internal F32 uishell_tool_strip_width_px(RD_WindowState *ws, F32 font_size, F32 room);
+internal B32 uishell_tool_strip_edge_drag(RD_WindowState *ws, F32 font_size);
+internal B32 uishell_tool_strip_edge_ui(RD_WindowState *ws, Rng2F32 rect);
 
 // The strip, between the sidebar and the workspace; empty when it's hidden.
 internal Rng2F32
@@ -5036,7 +5120,7 @@ uishell_tool_strip_rect(UIShell_ControlledSplit *split, Rng2F32 rect)
   F32 control_width = uishell_controlled_split_control_width_px(split, rect);
   F32 x0 = rect.x0 + (control_width != 0 ? control_width + 1.f : 0.f);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
-  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(ws, rd_font_size())), rect.y1);
+  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(ws, rd_font_size(), rect.x1 - x0)), rect.y1);
 }
 
 internal Rng2F32
@@ -5524,6 +5608,89 @@ rd_panel_tree_hold_room(RD_PanelTree tree, WheelhouseHeldRoom *held, U64 count)
   }
 }
 
+// Says how tall what `view` shows is. In a workspace, stacked with others, its
+// panel is that tall where there is room (rd_panel_tree_fit).
+internal void
+rd_view_fit_height(RD_ViewAddress view, F32 height)
+{
+  RD_ViewState *vs = rd_view_state_from_view(view);
+  if(vs->fit_height != height) { vs->fit_height = height; rd_request_frame(); }
+}
+
+// The height `panel` fits at, 0 where what it shows doesn't say.
+internal F32
+rd_panel_node_fit_height(RD_PanelNode *panel, F32 inset)
+{
+  if(panel->first == &rd_nil_panel_node)
+  {
+    F32 height = panel->tabs.count == 1 ? rd_view_state_from_view(panel->selected_tab)->fit_height : 0;
+    return height > 0 ? height + 2*inset : 0;
+  }
+  F32 height = 0;
+  for(RD_PanelNode *c = panel->first; c != &rd_nil_panel_node; c = c->next)
+  {
+    if(c->pct_of_parent <= 0) { continue; }
+    F32 one = rd_panel_node_fit_height(c, inset);
+    if(one <= 0) { return 0; }
+    height = panel->split_axis == Axis2_Y ? height + one : Max(height, one);
+  }
+  return height;
+}
+
+// Gives each panel of a column that fits what it shows that height. The rest
+// share what is left, and keep at least the share of the column they were
+// given; those that fit then give up the room of the tallest first.
+internal void
+rd_panel_tree_fit(Arena *arena, RD_PanelTree tree, Rng2F32 area, F32 inset)
+{
+  for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
+  {
+    if(p->first == &rd_nil_panel_node)
+    {
+      if(p->tabs.count) { rd_view_state_from_view(p->selected_tab)->stacked = p->fitted; }
+      continue;
+    }
+    F32 height = dim_2f32(rd_target_rect_from_panel_node(area, tree.root, p)).y;
+    if(p->split_axis != Axis2_Y || height <= 0)
+    {
+      for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next) { c->fitted = p->fitted; }
+      continue;
+    }
+    F32 *wants = push_array(arena, F32, p->child_count);
+    F32 kept = 0, most = 0, room = height;
+    U64 i = 0, left = 0;
+    for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next, i += 1)
+    {
+      wants[i] = c->pct_of_parent > 0 ? rd_panel_node_fit_height(c, inset) : 0;
+      if(wants[i] > 0) { left += 1; }
+      else { kept += c->pct_of_parent; }
+    }
+    if(!left) { continue; }
+    room -= kept*height;
+    // What each may take at most: the same for all that want more.
+    for(B32 settled = 0; !settled;)
+    {
+      settled = 1;
+      most = left ? room/left : 0;
+      for(i = 0; i < p->child_count; i += 1)
+      {
+        if(wants[i] <= 0 || wants[i] > most) { continue; }
+        room -= wants[i];
+        wants[i] = -wants[i];
+        left -= 1;
+        settled = 0;
+      }
+    }
+    F32 rest = kept > 0 ? (kept*height + (left ? 0 : Max(room, 0)))/(kept*height) : 1;
+    i = 0;
+    for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next, i += 1)
+    {
+      c->fitted = wants[i] != 0;
+      c->pct_of_parent = c->fitted ? (wants[i] < 0 ? -wants[i] : most)/height : c->pct_of_parent*rest;
+    }
+  }
+}
+
 // Shows the drag in flight on `mount`'s arrangement, if there is one: its
 // arrangement and panel tree become copies of the drag's. Everything that
 // lays panels out calls this before reading weights. Commands copy the live
@@ -5889,7 +6056,7 @@ rd_dock_geometry_from_mount(UIShell_WorkspaceMount *mount)
     else if(kind == RD_DockHostKind_WorkspaceRegion)
     {
       if(control_width != 0) { result.area.x0 += control_width+1.f; }
-      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(ws, font_size));
+      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(ws, font_size, dim_2f32(result.area).x));
     }
     // Any other host has no rendered body to measure. Zero-minimum Views
     // remain accepted; constrained Views require a rendered allocation.
@@ -5987,10 +6154,12 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_row_menu.c"
 #include "uishell/uishell_table_variables.c"
 #include "uishell/uishell_template.c"
+#include "uishell/uishell_table_page.c"
 #include "uishell/uishell_section_table.c"
 #include "uishell/uishell_arrange.c"
 #include "uishell/uishell_touch.c"
 #include "uishell/uishell_connect.c"
+#include "uishell/uishell_settings_page.c"
 
 // How `panel` stands in its area, whose size is `area`, given its share of it
 // there (`rect`): inside the gaps between panels, on whole pixels.
@@ -6182,6 +6351,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 {
   rd_boundary_resize_show(scratch.arena, mount);
   uishell_follow_make_room(scratch.arena, mount, content_rect);
+  F32 fit_inset = rd_panel_area_inset_px(mount->owner, mount->panel_tree.root->first == &rd_nil_panel_node, ui_top_font_size());
+  if(mount->owner.kind == RD_PanelOwnerKind_Workspace) { rd_panel_tree_fit(scratch.arena, mount->panel_tree, content_rect, fit_inset); }
   RD_PanelTree panel_tree = mount->panel_tree;
   U64 panel_count = rd_panel_leaf_count(&panel_tree);
   // Lazy measurement handles drags started by a View during this build and
@@ -6198,6 +6369,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
   {
     laid_out_tree = rd_panel_tree_from_arrangement(scratch.arena, mount->owner, rd_state->boundary_resize.base);
     rd_panel_tree_hold_room(laid_out_tree, mount->held, mount->held_count);
+    rd_panel_tree_fit(scratch.arena, laid_out_tree, laid_out_area, fit_inset);
   }
   // One panel filling the workspace is shown as if it were the only one.
   if(!is_preview && ws->arrange_state.filled && mount->owner.kind == RD_PanelOwnerKind_Workspace)
@@ -6362,6 +6534,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         {
           max_child = rd_panel_node_boundary_partner(panel, min_child);
           if(max_child == &rd_nil_panel_node) { continue; }
+          // One beside a panel as tall as what it shows has nothing to size.
+          if(split_axis == Axis2_Y && (min_child->fitted || max_child->fitted)) { continue; }
         }
         Rng2F32 boundary_rect = rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child);
         
@@ -6819,7 +6993,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
       {
         if(panel->first != &rd_nil_panel_node) {continue;}
         B32 panel_is_focused = (window_is_focused &&
-                                !ws->menu_bar_focused &&
+                                !rd_window_chrome_has_keys(ws) &&
                                 !query_is_open &&
                                 !ui_any_ctx_menu_is_open() &&
                                 panel_tree.focused == panel &&
@@ -6980,7 +7154,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //////////////////////////
           //- rjf: panel not selected? -> darken
           //
-          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab))
+          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab) &&
+             // Nor the parts of a page: they are read together.
+             !(panel->tabs.count && rd_view_state_from_view(panel->selected_tab)->fit_height > 0))
           {
             // uishell: dim non-Active panels: a scrim in front (built before
             // panel_box, and siblings paint in reverse), non-clickable. Each part
@@ -8302,9 +8478,9 @@ rd_window_frame(void)
   //
   {
     ws->font_slot_raster_flags[RD_FontSlot_Icons] = FNT_RasterFlag_Smooth;
-    ws->font_slot_raster_flags[RD_FontSlot_Main] = (rd_setting_b32_from_name(str8_lit("smooth_ui_text"))*FNT_RasterFlag_Smooth)|(rd_setting_b32_from_name(str8_lit("hint_ui_text"))*FNT_RasterFlag_Hinted);
+    ws->font_slot_raster_flags[RD_FontSlot_Main] = FNT_RasterFlag_Smooth|FNT_RasterFlag_Hinted;
     ws->font_slot_raster_flags[RD_FontSlot_MainSemibold] = ws->font_slot_raster_flags[RD_FontSlot_Main];
-    ws->font_slot_raster_flags[RD_FontSlot_Code] = (rd_setting_b32_from_name(str8_lit("smooth_code_text"))*FNT_RasterFlag_Smooth)|(rd_setting_b32_from_name(str8_lit("hint_code_text"))*FNT_RasterFlag_Hinted);
+    ws->font_slot_raster_flags[RD_FontSlot_Code] = FNT_RasterFlag_Hinted;
   }
   
   //////////////////////////////
@@ -8519,8 +8695,6 @@ rd_window_frame(void)
         {
           if(!ws->popups[i].shown) { continue; }
           U32 layer = ws->popups[i].layer;
-          if(layer == WM_PopupLayer_Card && !rd_setting_b32_from_name(str8_lit("popup_cards"))) { continue; }
-          if(layer == WM_PopupLayer_Tooltip && !rd_setting_b32_from_name(str8_lit("popup_tooltips"))) { continue; }
           Rng2F32 actual = wm_window_popup_rect(ws->popups[i].os);
           if(actual.x1 <= actual.x0 || actual.y1 <= actual.y0) { continue; }
           U64 j = ui_state->popup_offset_count++;
@@ -8555,8 +8729,8 @@ rd_window_frame(void)
         Rng2F32 bounds = popups ? wm_window_popup_bounds(ws->os) : r2f32p(0, 0, 0, 0);
         if(x11_popups) { ws->popups_supported = bounds.x1 > bounds.x0; }
         ui_state->ctx_menu_bounds = bounds;
-        ui_state->tooltip_bounds = popups && rd_setting_b32_from_name(str8_lit("popup_tooltips")) ? bounds : r2f32p(0, 0, 0, 0);
-        ui_state->popup_bounds = popups && rd_setting_b32_from_name(str8_lit("popup_cards")) ? bounds : r2f32p(0, 0, 0, 0);
+        ui_state->tooltip_bounds = bounds;
+        ui_state->popup_bounds = bounds;
       }
       if(ws->touch_pointing) { ui_state->mouse = ws->touch_pointer; }
       if(rd_state->frame_replay.suppress_input) { ui_state->mouse = v2f32(-10000, -10000); }
@@ -8567,10 +8741,7 @@ rd_window_frame(void)
       ui_push_pref_width(ui_px(floor_f32(ui_top_font_size()*20.f), 1.f));
       ui_push_pref_height(ui_px(floor_f32(ui_top_font_size()*3.f), 1.f));
       ui_push_blur_size(10.f);
-      FNT_RasterFlags text_raster_flags = 0;
-      if(rd_setting_b32_from_name(str8_lit("smooth_ui_text"))) {text_raster_flags |= FNT_RasterFlag_Smooth;}
-      if(rd_setting_b32_from_name(str8_lit("hint_ui_text"))) {text_raster_flags |= FNT_RasterFlag_Hinted;}
-      ui_push_text_raster_flags(text_raster_flags);
+      ui_push_text_raster_flags(ws->font_slot_raster_flags[RD_FontSlot_Main]);
     }
     
     ////////////////////////////
@@ -8589,6 +8760,7 @@ rd_window_frame(void)
     // the panel layout.
     content_rect.y0 = top_bar_rect.y1;
     B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
+    control_split_is_changing |= uishell_tool_strip_edge_drag(ws, rd_font_size());
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
     B32 sidebar_shown = dim_2f32(control_surface_rect).x > control_surface_border && dim_2f32(control_surface_rect).y > control_surface_border;
@@ -9101,7 +9273,7 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part build all floating views
     //
-    ui_state->edit_menu_focus = ui_any_ctx_menu_is_open() || ws->menu_bar_focused;
+    ui_state->edit_menu_focus = ui_any_ctx_menu_is_open() || rd_window_chrome_has_keys(ws);
     ProfScope("build all floating views")
       RD_Font(RD_FontSlot_Code)
       UI_TagF("floating")
@@ -9350,7 +9522,6 @@ rd_window_frame(void)
       {
         F32 font_size = ui_top_font_size();
         FNT_Tag ui_font  = rd_font_from_slot(RD_FontSlot_Main);
-        FNT_Tag icon_font = rd_font_from_slot(RD_FontSlot_Icons);
         F32 bar_h = dim_2f32(top_bar_rect).y;
         F32 icon_button_w = font_size*2.25f; // flat icon buttons (new-workspace, overview)
         // Place the breadcrumb's right edge at the sidebar divider, after the
@@ -9384,28 +9555,15 @@ rd_window_frame(void)
           }
         }
 
-        // project selector: briefcase icon + project name + padding
-        String8 project_name = {0};
-        {
-          CFG_Node *project = cfg_node_child_from_string(cfg_node_root(), str8_lit("project"));
-          CFG_Node *name = cfg_node_child_from_string(project, str8_lit("name"));
-          project_name = name->first->string;
-          if(project_name.size == 0) { project_name = str8_skip_last_slash(str8_chop_last_dot(rd_state->project_path)); }
-          if(project_name.size == 0) { project_name = str8_lit("Untitled Project"); }
-        }
-        F32 project_w = (fnt_dim_from_tag_size_string(icon_font, font_size, 0, 0, rd_icon_kind_text_table[RD_IconKind_Briefcase]).x +
-                         fnt_dim_from_tag_size_string(ui_font, font_size, 0, 0, project_name).x +
-                         font_size*2.f);
-
         // available title-bar width = bar width minus the platform-reserved ends
         // (leading traffic-lights / app icon, trailing window controls) & a margin
         F32 trailing = (draw_custom_title_bar_controls ? bar_h*3.f : font_size*title_bar_corner_em);
         F32 title_bar_budget = dim_2f32(top_bar_rect).x - leading - trailing - font_size*2.f;
 
-        // elements & chains. menu/project hide when they don't fit; the action
+        // elements & chains. the menu hides when it doesn't fit; the action
         // buttons relocate to the sidebar action row instead (never hidden).
         // priority = shed order when the title bar overflows (lowest first):
-        // project hides, then overview & new-workspace relocate, then menu hides.
+        // overview & new-workspace relocate, then menu hides.
         RD_ChromeElement chrome_elements[RD_ChromeElementKind_COUNT];
         U64 chrome_element_count = 0;
         if(draw_self_menu_bar)
@@ -9417,16 +9575,6 @@ rd_window_frame(void)
         else
         {
           ws->chrome_niche[RD_ChromeElementKind_Menu] = RD_ChromeNiche_Hidden; // native menu bar
-        }
-        if(rd_setting_b32_from_name(str8_lit("show_project_selector")))
-        {
-          chrome_elements[chrome_element_count++] = (RD_ChromeElement){
-            RD_ChromeElementKind_ProjectSelector, project_w, 0,
-            {RD_ChromeNiche_TitleBarTrailing, RD_ChromeNiche_Hidden}, 2};
-        }
-        else
-        {
-          ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] = RD_ChromeNiche_Hidden;
         }
         // sidebar-collapse lives only in the title bar — it can't sit in a
         // collapsed sidebar — & is the stickiest element (sheds last). its chain
@@ -9469,8 +9617,7 @@ rd_window_frame(void)
 
         // pixel extent actually occupied at each end of the title bar, for the
         // tabs-in-title-bar inset (below): leading = decorations/icon + leading
-        // buttons; trailing = trailing buttons + project selector + window
-        // controls. a small gap keeps tabs off the buttons.
+        // buttons; trailing = trailing buttons + window controls. a small gap keeps tabs off the buttons.
         F32 gap = font_size*0.5f;
         ws->chrome_leading_px = leading +
           (ws->chrome_niche[RD_ChromeElementKind_SidebarCollapse] == RD_ChromeNiche_TitleBarLeading ? icon_button_w : 0) +
@@ -9481,7 +9628,7 @@ rd_window_frame(void)
         ws->chrome_trailing_px = trailing +
           (ws->chrome_niche[RD_ChromeElementKind_OverviewToggle]  == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
           (ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
-          (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing ? project_w : 0) + count_w + icon_button_w +
+          count_w + icon_button_w +
           // the compact (kebab) menu renders as the rightmost trailing element
           (compact_menu_bar && ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu ? icon_button_w : 0) +
           gap;
@@ -9664,8 +9811,6 @@ rd_window_frame(void)
         //- rjf: right column
         UI_WidthFill UI_Row
         {
-          B32 do_user_prof = (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing);
-
           ui_spacer(ui_pct(1, 0));
 
           //- rjf: trailing buttons ("b") niche — elements resolved here (ADR-0006)
@@ -9698,97 +9843,6 @@ rd_window_frame(void)
           {
             UI_Signal sig = rd_chrome_build_overview_toggle(ws);
             wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
-          }
-
-          // rjf: loaded user viz
-          if(0)
-          {
-            if(do_user_prof) UI_TagF("pop")
-            {
-              ui_set_next_pref_width(ui_children_sum(1));
-              ui_set_next_child_layout_axis(Axis2_X);
-              UI_Box *user_box = ui_build_box_from_stringf(UI_BoxFlag_Clickable|
-                                                           UI_BoxFlag_DrawBorder|
-                                                           UI_BoxFlag_DrawBackground|
-                                                           UI_BoxFlag_DrawHotEffects|
-                                                           UI_BoxFlag_DrawActiveEffects,
-                                                           "###loaded_user_button");
-              wm_window_push_custom_title_bar_client_area(ws->os, user_box->rect);
-              UI_Parent(user_box) UI_PrefWidth(ui_text_dim(10, 0)) UI_TextAlignment(UI_TextAlign_Center)
-              {
-                String8 user_path = rd_state->user_path;
-                user_path = str8_chop_last_dot(user_path);
-                RD_Font(RD_FontSlot_Icons)
-                  UI_TextRasterFlags(rd_raster_flags_from_slot(RD_FontSlot_Icons))
-                  ui_label(rd_icon_kind_text_table[RD_IconKind_Person]);
-                ui_label(str8_skip_last_slash(user_path));
-              }
-              UI_Signal user_sig = ui_signal_from_box(user_box);
-              if(ui_clicked(user_sig))
-              {
-                String8 cmd_name = UISHELL_APP_OPEN_USER_COMMAND_NAME();
-                if(cmd_name.size != 0)
-                {
-                  uishell_cmd("run_command", .cmd_name = cmd_name);
-                }
-              }
-            }
-            
-            if(do_user_prof)
-            {
-              ui_spacer(ui_em(0.75f, 0));
-            }
-          }
-          
-          // rjf: loaded project viz
-          if(do_user_prof)
-          {
-            ui_set_next_pref_width(ui_children_sum(1));
-            ui_set_next_child_layout_axis(Axis2_X);
-            UI_Box *prof_box = &ui_nil_box;
-            UI_VisualMargin(ui_top_font_size()*0.5f) UI_CornerRadius(ui_top_font_size()*0.5f)
-            {
-              prof_box = ui_build_box_from_stringf(UI_BoxFlag_Clickable|
-                                                   UI_BoxFlag_DrawBackground|
-                                                   UI_BoxFlag_DrawHotEffects|
-                                                   UI_BoxFlag_DrawActiveEffects,
-                                                   "###loaded_project_button");
-            }
-            wm_window_push_custom_title_bar_client_area(ws->os, prof_box->rect);
-            UI_Parent(prof_box) UI_PrefWidth(ui_text_dim(10, 0)) UI_TextAlignment(UI_TextAlign_Center) UI_Padding(ui_em(0.5f, 1.f))
-            {
-              CFG_Node *root = cfg_node_root();
-              CFG_Node *project = cfg_node_child_from_string(root, str8_lit("project"));
-              CFG_Node *name = cfg_node_child_from_string(project, str8_lit("name"));
-              String8 project_name = name->first->string;
-              if(project_name.size == 0)
-              {
-                String8 prof_path = rd_state->project_path;
-                prof_path = str8_chop_last_dot(prof_path);
-                project_name = str8_skip_last_slash(prof_path);
-              }
-              if(project_name.size == 0)
-              {
-                project_name = str8_lit("Untitled Project");
-              }
-              RD_Font(RD_FontSlot_Icons)
-                ui_label(rd_icon_kind_text_table[RD_IconKind_Briefcase]);
-              ui_label(project_name);
-            }
-            UI_Signal prof_sig = ui_signal_from_box(prof_box);
-            if(ui_clicked(prof_sig))
-            {
-              String8 cmd_name = UISHELL_APP_OPEN_PROJECT_COMMAND_NAME();
-              if(cmd_name.size != 0)
-              {
-                uishell_cmd("run_command", .cmd_name = cmd_name);
-              }
-            }
-          }
-          
-          if(do_user_prof)
-          {
-            // ui_spacer(ui_em(2.f, 0));
           }
 
           UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
@@ -9928,6 +9982,7 @@ rd_window_frame(void)
     // The boundary first: the first box under the pointer takes a press, and
     // the sidebar's rows and the tool strip's buttons run under its edges.
     control_split_is_changing |= uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
+    control_split_is_changing |= uishell_tool_strip_edge_ui(ws, uishell_tool_strip_rect(&root_controlled_split, content_rect));
     UI_TagF(on_ground ? "ground" : "")
     {
       uishell_control_surface_ui(control_surface_rect, &root_controlled_split);
@@ -10514,6 +10569,8 @@ rd_window_frame(void)
           if(!ui_box_is_nil(anchor_box)) { anchor = anchor_box->rect; }
           else if(ui_key_match(ws->ui->ctx_menu_anchor_key, ui_key_zero()))
           { anchor.p0 = ws->ui->ctx_menu_anchor_off; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
+          // What it was opened on is gone, and it stays where that was.
+          else { anchor.p0 = ws->ui->ctx_menu_anchor_box_last_pos; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
         }
         wm_window_popup_place(ws->popups[i].os, 1, requested, anchor, adjust);
         {
@@ -12636,7 +12693,7 @@ uishell_route_content_activation(RD_WindowState *ws, WM_Event *event, B32 allow_
 {
   if(!ws || ws == &rd_nil_window_state ||
      (!wm_window_match(event->window, wm_window_zero()) && !wm_window_match(event->window, ws->os)) ||
-     rd_state->popup_active || ws->query_is_active || ws->menu_bar_focused) { return 0; }
+     rd_state->popup_active || ws->query_is_active || rd_window_chrome_has_keys(ws)) { return 0; }
   if(uishell_jackstay_release_event(uishell_regs()->view,event)) { return 1; }
   if(event->kind == WM_EventKind_Press && event->key > WM_Key_Null && event->key < WM_Key_COUNT)
   {
@@ -13174,7 +13231,7 @@ rd_frame_build(RD_Turn *turn)
                                        ws != &rd_nil_window_state &&
                                        !rd_state->popup_active &&
                                        !ws->query_is_active &&
-                                       !ws->menu_bar_focused &&
+                                       !rd_window_chrome_has_keys(ws) &&
                                        !ui_text_field_focus_in(ws->ui) &&
                                        str8_match(focused_view->string, str8_lit("terminal"), 0) &&
                                        !uishell_follow_page_has_keys(uishell_regs()->view));
@@ -13214,6 +13271,15 @@ rd_frame_build(RD_Turn *turn)
       {
         take = uishell_route_command_activation(scratch.arena, ws, event,
                                                 terminal_input_is_focused, allow_text_hotkeys);
+      }
+
+      // The tool strip gives the keys back with Escape, or a press anywhere else.
+      if(ws && ws != &rd_nil_window_state && ws->tool_strip_focused && event->kind == WM_EventKind_Press && !ws->ui->ctx_menu_open)
+      {
+        B32 escape = !take && event->key == WM_Key_Esc;
+        B32 elsewhere = event->key == WM_Key_LeftMouseButton && ws->sidebar && !contains_2f32(ws->sidebar->strip_rect, event->pos);
+        if(escape || elsewhere) { ws->tool_strip_focused = 0; rd_request_frame(); }
+        take = take || escape;
       }
 
       //- try menu bar operations
@@ -13505,29 +13571,21 @@ rd_frame_build(RD_Turn *turn)
   //- rjf: compute animation rates, given config
   //
   {
-    F32 master_animations_f    = (F32)!!rd_setting_b32_from_name(str8_lit("animations"));
-    F32 scrolling_animations_f = (F32)!!rd_setting_b32_from_name(str8_lit("scrolling_animations"));
-    F32 tooltip_animations_f   = (F32)!!rd_setting_b32_from_name(str8_lit("tooltip_animations"));
-    F32 menu_animations_f      = (F32)!!rd_setting_b32_from_name(str8_lit("menu_animations"));
-    // animation-speed multiplier scales every decay constant (lower = slower).
-    // lists offer [0.1, 3.0]; this clamp is just a defensive
-    // floor/ceiling for hand-edited configs — off zero so animations never
-    // freeze, and a sane ceiling above the surfaced range.
-    F32 anim_speed = Clamp(0.1f, rd_setting_f32_from_name(str8_lit("animation_speed")), 8.f);
-    rd_state->catchall_animation_rate     = 1 - master_animations_f*pow_f32(2, (-60.f * anim_speed * rd_state->frame_dt));
-    rd_state->menu_animation_rate         = 1 - master_animations_f*menu_animations_f*pow_f32(2, (-70.f * anim_speed * rd_state->frame_dt));
-    rd_state->menu_animation_rate__slow   = 1 - master_animations_f*menu_animations_f*pow_f32(2, (-50.f * anim_speed * rd_state->frame_dt));
-    rd_state->entity_alive_animation_rate = 1 - master_animations_f*menu_animations_f*pow_f32(2, (-30.f * anim_speed * rd_state->frame_dt));
-    rd_state->rich_hover_animation_rate   = 1 - master_animations_f*menu_animations_f*pow_f32(2, (-50.f * anim_speed * rd_state->frame_dt));
-    rd_state->scrolling_animation_rate    = 1 - master_animations_f*scrolling_animations_f*pow_f32(2, (-60.f * anim_speed * rd_state->frame_dt));
-    rd_state->tooltip_animation_rate      = 1 - master_animations_f*tooltip_animations_f*pow_f32(2, (-60.f * anim_speed * rd_state->frame_dt));
+    F32 animations_f = (F32)!!rd_setting_b32_from_name(str8_lit("animations"));
+    rd_state->catchall_animation_rate     = 1 - animations_f*pow_f32(2, (-60.f * rd_state->frame_dt));
+    rd_state->menu_animation_rate         = 1 - animations_f*pow_f32(2, (-70.f * rd_state->frame_dt));
+    rd_state->menu_animation_rate__slow   = 1 - animations_f*pow_f32(2, (-50.f * rd_state->frame_dt));
+    rd_state->entity_alive_animation_rate = 1 - animations_f*pow_f32(2, (-30.f * rd_state->frame_dt));
+    rd_state->rich_hover_animation_rate   = 1 - animations_f*pow_f32(2, (-50.f * rd_state->frame_dt));
+    rd_state->scrolling_animation_rate    = 1 - animations_f*pow_f32(2, (-60.f * rd_state->frame_dt));
+    rd_state->tooltip_animation_rate      = 1 - animations_f*pow_f32(2, (-60.f * rd_state->frame_dt));
   }
   
   //////////////////////////////
   //- rjf: animate confirmation
   //
   {
-    F32 rate = rd_setting_b32_from_name(str8_lit("menu_animations")) ? 1 - pow_f32(2, (-30.f * rd_state->frame_dt)) : 1.f;
+    F32 rate = rd_setting_b32_from_name(str8_lit("animations")) ? 1 - pow_f32(2, (-30.f * rd_state->frame_dt)) : 1.f;
     B32 popup_open = rd_state->popup_active;
     rd_state->popup_t += rate * ((F32)!!popup_open-rd_state->popup_t);
     if(abs_f32(rd_state->popup_t - (F32)!!popup_open) > 0.005f)

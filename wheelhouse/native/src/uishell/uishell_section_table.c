@@ -60,6 +60,67 @@ uishell_section_table(String8 link)
 // A diagnostic's rows, in place of a daemon's: this many, each `message:N`.
 global U64 uishell_section_table_canned;
 
+internal void
+uishell_section_tables_settle(UIShell_SidebarState *state, CFG_ID window)
+{
+  B32 told = 0;
+  for(UIShell_SectionTable *t = uishell_section_tables; t; t = t->next) { told |= wheelhouse_table_settle(t->table, state->core, window) != 0; }
+  if(told) { rd_request_frame(); }
+}
+
+// The refusals the rows of the table of `link` have to say, in the rows' order,
+// with their heights in a sidebar `width` wide.
+internal UIShell_SectionSaid *
+uishell_section_table_said(Arena *arena, String8 link, F32 width, U64 *count)
+{
+  WheelhouseTable *table = uishell_section_table_canned ? 0 : uishell_section_table(link);
+  *count = wheelhouse_table_refusals(table, 0, 0);
+  UIShell_SectionSaid *said = push_array(arena, UIShell_SectionSaid, *count);
+  if(*count == 0) { return said; }
+  Temp scratch = scratch_begin(&arena, 1);
+  WheelhouseTableRefusal *refusals = push_array(scratch.arena, WheelhouseTableRefusal, *count);
+  wheelhouse_table_refusals(table, refusals, *count);
+  for(U64 i = 0; i < *count; i += 1)
+  { said[i] = (UIShell_SectionSaid){refusals[i].position, uishell_sidebar_said_height((UIShell_SidebarNode){.refusal = refusals[i].reason}, 0, width)}; }
+  scratch_end(scratch);
+  return said;
+}
+
+internal F32
+uishell_section_table_said_height(String8 link, F32 width)
+{
+  Temp scratch = scratch_begin(0, 0);
+  U64 count = 0;
+  F32 height = 0;
+  UIShell_SectionSaid *said = uishell_section_table_said(scratch.arena, link, width, &count);
+  for(U64 i = 0; i < count; i += 1) { height += said[i].height; }
+  scratch_end(scratch);
+  return height;
+}
+
+// Where row `row` starts, below what the rows above it say.
+internal F32
+uishell_section_table_row_top(UIShell_SectionSaid *said, U64 count, F32 row_height, U64 row)
+{
+  F32 top = row*row_height;
+  for(U64 i = 0; i < count && said[i].row < row; i += 1) { top += said[i].height; }
+  return top;
+}
+
+// The row at `y`, or whose refusal is.
+internal U64
+uishell_section_table_row_at(UIShell_SectionSaid *said, U64 count, F32 row_height, F32 y)
+{
+  for(U64 i = 0; i < count; i += 1)
+  {
+    F32 end = (said[i].row+1)*row_height;
+    if(y < end) { break; }
+    if(y < end + said[i].height) { return said[i].row; }
+    y -= said[i].height;
+  }
+  return (U64)(Max(0.f, y)/row_height);
+}
+
 // Up to `room` rows of the table of `link` from row `first`, `*count` of them.
 internal WheelhouseTableLine *
 uishell_section_table_lines(Arena *arena, String8 link, U64 first, U64 room, U64 *count)
@@ -69,6 +130,7 @@ uishell_section_table_lines(Arena *arena, String8 link, U64 first, U64 room, U64
   {
     for(*count = 0; *count < room && first+*count < uishell_section_table_canned; *count += 1)
     {
+      lines[*count].kind = uishell_sidebar_text(str8_lit("message"));
       lines[*count].address = uishell_sidebar_text(push_str8f(arena, "message:%I64u", first+*count));
       lines[*count].text = uishell_sidebar_text(push_str8f(arena, "Question %I64u about the harbour wall", first+*count+1));
     }

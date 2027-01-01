@@ -190,8 +190,8 @@ impl Act {
     }
 }
 
-pub(crate) fn acting(grid: &mut Grid, row: Key) -> Acting<'_> {
-    match grid.snapshot().action_mark(row) {
+pub(crate) fn acting(grid: &Grid, row: Key) -> Acting<'_> {
+    match grid.action_mark(row) {
         Some(ActionMark::Pending { .. }) => Acting::Pending,
         Some(ActionMark::Failed { reason }) => Acting::Failed(reason),
         _ => Acting::Idle,
@@ -210,7 +210,7 @@ const BOOLEAN: [&str; 2] = ["true", "false"];
 
 impl Described {
     /// Row `row`'s acts.
-    fn acts(&mut self, row: Key) -> Acts {
+    pub(crate) fn acts(&mut self, row: Key) -> Acts {
         let offered = PumpSource::row_actions(&mut self.source, row);
         let source = &self.source;
         let fields = source.row_fields(row).unwrap_or_default();

@@ -1263,6 +1263,78 @@ async fn convoy_rows_say_whose_entry_is_due_and_what_cannot_be_read() {
     assert!([&working, &finished, &tooled].iter().all(|name| rows[*name]["unreadable"].is_null()));
 }
 
+// Behaviour (#6081): a convoy's row says how ready its vessels are, how many are done, and which
+// change requests it is linked to, by repository only where they are in several.
+#[tokio::test(start_paused = true)]
+async fn a_convoys_row_says_how_it_stands() {
+    use flotilla_engine_convoys_testkit::{convoy, keep_all, single_agent};
+    use flotilla_protocol::{IssueSource, Relationship, Subject, SubjectKind};
+    use flotilla_resources::{convoy_reads, DeclaredSubject};
+    let (_dir, daemon) = empty_daemon().await;
+    let subject = |scope: &str, number: u64| DeclaredSubject {
+        subject: Subject {
+            kind: SubjectKind::ChangeRequest,
+            source: IssueSource { service: "github".into(), scope: scope.into() },
+            id: number.to_string(),
+        },
+        relationship: Relationship::Produces,
+        issue: None,
+        change_request: None,
+    };
+    let spec = |subjects| ConvoySpec::builder().workflow_ref("crew-pr".into()).project_ref("flotilla".into()).subjects(subjects).build();
+    let working =
+        admit_convoy(&daemon, convoy("working", spec(vec![subject("org/a", 4), subject("org/a", 5)]), single_agent("coder"))).await;
+    let finished =
+        admit_convoy(&daemon, convoy("finished", spec(vec![subject("org/a", 4), subject("org/b", 6)]), single_agent("coder"))).await;
+    let launch = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &finished).unwrap().launch;
+    keep_all(&daemon.convoy_engine_path(), &launch).await;
+    // Its vessel is ready, but not the checkout it works in.
+    let stuck = admit_convoy(&daemon, convoy("stuck", spec(vec![]), single_agent("coder"))).await;
+    let store = daemon.decided_store();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&store);
+    engine.vessels.ready(&engine.vessels.request(&stuck, "work", store.home()), "env");
+    let observed = flotilla_resources::ObservedCheckoutSpec {
+        r#ref: "main".into(),
+        path: "/work/stuck".into(),
+        repo_ref: flotilla_protocol::RepositoryKey("repo".into()),
+        host_ref: "local".into(),
+        is_main: false,
+    };
+    let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(stuck.clone());
+    let checkout = engine.checkouts.request("stuck", &flotilla_resources::CheckoutSpec::Observed(observed), Some(&holder));
+    engine.checkouts.finish(&checkout, flotilla_provisioning_testkit::Ending::GaveUp("no such branch"));
+
+    let messages = messages(&served(&daemon), "/tables/convoys/rows?namespace=flotilla", false).await;
+    let rows = messages.into_iter().flat_map(|message| if let Message::Rows { rows, .. } = message { rows } else { vec![] });
+    let rows: BTreeMap<String, _> = rows.map(|row| (row["metadata.name"].as_str().unwrap().to_owned(), row)).collect();
+    let stands = |name: &str| ["readiness", "vessels.progress", "change_requests", "attention"].map(|field| rows[name][field].clone());
+    assert_eq!(stands(&working), [json!("provisioning"), json!("0/1"), json!("!4, !5"), json!(null)]);
+    assert_eq!(stands(&finished), [json!("ready"), json!("1/1"), json!("org/a!4, org/b!6"), json!(null)]);
+    assert_eq!(rows[&stuck]["readiness"], json!("failed"), "as its checkout's");
+}
+
+// Behaviour (#6081): each state a person watches is described with its values and their levels, by
+// the crate that owns it, whether the table is read from the engine or worked out in memory.
+#[tokio::test(start_paused = true)]
+async fn states_are_described_with_their_levels() {
+    let (_dir, daemon) = empty_daemon().await;
+    let router = served(&daemon);
+    let mut levels = BTreeMap::new();
+    for (table, field) in [("convoys", "status.phase"), ("agent_session", "activity")] {
+        let schema = json(&router, &format!("/tables/{table}")).await;
+        let fields = schema["fields"].as_array().unwrap();
+        let categories = fields.iter().find(|described| described["name"] == field).unwrap()["categories"].clone();
+        for category in categories.as_array().unwrap() {
+            levels.insert(category["value"].as_str().unwrap().to_owned(), (category["label"].clone(), category["level"].clone()));
+        }
+    }
+    let level = |value: &str| levels[value].1.clone();
+    assert_eq!(["Landed", "Interrupted", "Failed"].map(level), ["ok", "warn", "critical"]);
+    assert_eq!(["Pending", "Abandoned", "Ended"].map(level), ["neutral"; 3]);
+    assert_eq!(["Active", "Landing", "Working"].map(level), [json!(null), json!(null), json!(null)]);
+    assert_eq!(levels["NeedsInput"], (json!("Needs input"), json!("warn")));
+}
+
 #[test]
 fn tables_doc_lists_the_where_operators_of_the_code() {
     use rigging_condition::Type;

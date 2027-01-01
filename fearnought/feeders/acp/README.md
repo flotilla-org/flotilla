@@ -22,13 +22,15 @@ What differs between harnesses is in its entry, `harnesses/NAME.json`. `name` an
 | `turnProbe` | Content for `_session/steering` that the harness never takes: refused while a turn runs, `promptRequired` while none does. Used only where steering is advertised |
 | `quiet` | Without a `turnProbe`: the milliseconds with no output after which a turn nobody prompted is over (10,000) |
 | `subagents` | How it tells of subagents, used only if it advertises `advertised`: the notification `update`, the `_meta` key `asker` on a subagent's permission request, and where in a call's `rawOutput` the subagent it `started` is named |
+| `log` | For a harness whose own state is no log: which of `logs/` writes one (`as`), the `command` it reads the saved sessions with, and for how long that may do nothing before it is given up (`quiet`, in ms; 20 s). Used with `--home` only |
 
 A harness's launch command is in the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json).
 
 ## Recordings
 
 `recordings/opencode-2.7.0` holds real sessions of OpenCode 2.7.0 over `opencode acp`, on an OpenCode Go key and
-`opencode-go/deepseek-v4.1-flash`, recorded by `record.py`. `replay.mjs` plays them for the feeder's tests.
+`opencode-go/deepseek-v4.1-flash`, recorded by `record.py`. `replay.mjs` plays them for the feeder's tests. `kept-sessions.mjs`
+stands in for OpenCode's server where a test needs the sessions to change.
 Never edit them by hand; record them again:
 
     OPENCODE_API_KEY=... python3 record.py --opencode PATH --out recordings/opencode-VERSION
@@ -46,7 +48,7 @@ Never edit them by hand; record them again:
 `recordings/opencode-2.7.0-scripted` holds what a paid model can't be made to do on cue: the same OpenCode, on a
 scripted model on loopback, with no key.
 
-    node record-scripted.mjs --opencode PATH --out recordings/opencode-VERSION-scripted
+    node record-scripted.mjs --opencode PATH --out recordings/opencode-VERSION-scripted [RECORDING ...]
 
 | Recording | What it shows |
 |---|---|
@@ -54,3 +56,5 @@ scripted model on loopback, with no key.
 | `unprompted-stop` | `session/cancel` does nothing to such a reply; closing the session ends it, and the session resumed takes a prompt |
 | `subagent-stop` | A running subagent ended by closing its session, then its parent's: no reply follows |
 | `question` | OpenCode's question tool as `elicitation/create`, answered |
+| `log` | A call, a subagent, a compaction, and OpenCode ended mid-turn, then a turn of a new process; with what it gave a plugin (`record-plugin`) and what its server said it had saved |
+| `log-waiting` | OpenCode ended while it waits for the model's first word, then a turn of a new process; with the same as `log` |

@@ -146,13 +146,13 @@ def main():
             settings = ''
             if args.overview_view_mode != 'rows':
                 settings += f'overview_view_mode: {args.overview_view_mode}\n'
-            if args.overview_readable_width is not None:
-                settings += f'overview_readable_tile_width: {args.overview_readable_width:g}\n'
             if settings:
                 (run / 'user').write_text(settings)
             command = [str(binary), f'--user:{run.resolve()}/user', f'--project:{run.resolve()}/project',
                        f'--dashboard:{run.resolve()}/dashboard',
                        f'--overview_benchmark:{run.resolve()}', f'--overview_benchmark_count:{count}']
+            if args.overview_readable_width is not None:
+                command.append(f'--overview_readable_width:{args.overview_readable_width:g}')
             if not args.preview_refresh_budget:
                 command.append('--no_preview_refresh_budget')
             if args.busy:

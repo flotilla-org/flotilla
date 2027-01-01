@@ -4,17 +4,21 @@
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
 use async_trait::async_trait;
 use flotilla_agent_connector::ThreadId;
 use flotilla_session_log_shipper::{
-    list, read, read_page, spawn, summary, ByteSource, Cursor, Generation, Settings, SourceFile, Stream, StreamKey,
+    list, read, read_page, spawn, summary, ByteSource, Cursor, Followed, Generation, Settings, SourceFile, Stream, StreamKey,
 };
 use hegel::generators as gs;
 use object_store::{local::LocalFileSystem, memory::InMemory, ObjectStore};
+use tokio::sync::watch;
 
 /// A harness home holding one thread's transcripts. It stands in for the files a harness writes;
 /// the byte source over a real home comes with its own tests.
@@ -25,19 +29,21 @@ struct Home {
 }
 
 #[derive(Default, Clone)]
-struct Transcripts(Arc<Mutex<Home>>);
+struct Transcripts(Arc<Mutex<Home>>, Arc<watch::Sender<()>>);
 
 impl Transcripts {
     fn write(&self, path: &str, bytes: &[u8]) {
         let mut home = self.0.lock().unwrap();
         home.current = Some(path.to_owned());
         home.files.insert(path.to_owned(), bytes.to_vec());
+        self.1.send_replace(());
     }
 
     fn append(&self, bytes: &[u8]) {
         let mut home = self.0.lock().unwrap();
         let path = home.current.clone().expect("a transcript");
         home.files.get_mut(&path).expect("the transcript").extend_from_slice(bytes);
+        self.1.send_replace(());
     }
 }
 
@@ -53,6 +59,21 @@ impl ByteSource for Transcripts {
         let bytes = home.files.get(&file.path).ok_or(io::ErrorKind::NotFound)?;
         let start = (offset as usize).min(bytes.len());
         Ok(bytes[start..(start + len).min(bytes.len())].to_vec())
+    }
+
+    async fn follow(&self, file: &SourceFile) -> io::Result<Followed> {
+        let state = (self.clone(), self.1.subscribe(), file.clone());
+        Ok(Box::pin(futures::stream::unfold(state, |(transcripts, mut changed, mut file)| async move {
+            loop {
+                let len = transcripts.0.lock().unwrap().files[&file.path].len() as u64;
+                if len > file.len {
+                    let more = transcripts.read(&file, file.len, usize::MAX >> 1).await;
+                    file.len = len;
+                    return Some((more, (transcripts, changed, file)));
+                }
+                changed.changed().await.ok()?;
+            }
+        })))
     }
 }
 
@@ -388,6 +409,59 @@ impl ByteSource for Counting {
     }
 }
 
+/// A transcript whose looks are counted, and refused while it is out of reach.
+#[derive(Default, Clone)]
+struct Reached {
+    transcripts: Transcripts,
+    looks: Arc<AtomicUsize>,
+    lost: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl ByteSource for Reached {
+    async fn transcript(&self) -> io::Result<Option<SourceFile>> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        match self.lost.load(Ordering::SeqCst) {
+            true => Err(io::ErrorKind::NotConnected.into()),
+            false => self.transcripts.transcript().await,
+        }
+    }
+
+    async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        self.transcripts.read(file, offset, len).await
+    }
+
+    async fn follow(&self, file: &SourceFile) -> io::Result<Followed> {
+        self.transcripts.follow(file).await
+    }
+}
+
+// Behaviour: a transcript nothing is appended to is not looked at, however long it stands. One that
+// cannot be read is tried again until it can, and what was appended meanwhile is shipped.
+#[tokio::test(start_paused = true)]
+async fn a_quiet_transcript_is_left_alone_and_an_unread_one_is_tried_again() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let source = Reached::default();
+    source.transcripts.write("projects/p/t.jsonl", b"one\n");
+    let stream = Stream::open(Arc::clone(&store), key(), "launch", 1).await.unwrap();
+    let shipping = spawn(stream, Arc::new(source.clone()), Settings { chunk_bytes: 1, ..Settings::default() });
+    let mut progress = shipping.progress();
+    progress.wait_for(|progress| progress.bytes == 4).await.unwrap();
+    let looks = source.looks.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+    assert_eq!(source.looks.load(Ordering::SeqCst), looks, "nothing told of a change");
+
+    source.lost.store(true, Ordering::SeqCst);
+    source.transcripts.append(b"two\n");
+    progress.wait_for(|progress| progress.failure.is_some()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    let looks = source.looks.load(Ordering::SeqCst) - looks;
+    assert!((60..80).contains(&looks), "once a minute at the longest, not each second: {looks}");
+    source.lost.store(false, Ordering::SeqCst);
+    progress.wait_for(|progress| progress.bytes == 8).await.unwrap();
+    assert_eq!(shipped(&read(store.as_ref(), &key()).await.unwrap()), b"one\ntwo\n");
+}
+
 // A flush reads the transcript only past what the stream holds, after a restart as well: no
 // shipped byte is read again.
 #[tokio::test]
@@ -428,7 +502,7 @@ async fn chunks_go_on_size_timer_or_turn_end() {
     let source = Transcripts::default();
     source.write("projects/p/t.jsonl", b"");
     let settings =
-        Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1), ..Settings::default() };
+        Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), settle: Duration::from_secs(1), ..Settings::default() };
     let stream = Stream::open(Arc::clone(&store), key(), "launch", settings.chunk_bytes).await.unwrap();
     let shipping = spawn(stream, Arc::new(source.clone()), settings.clone());
 
@@ -448,7 +522,8 @@ async fn chunks_go_on_size_timer_or_turn_end() {
     );
 
     source.append(b"end of turn\n");
-    assert_eq!(shipping.flush().await.unwrap(), 12, "a turn's end ships at once");
+    shipping.flush().await.unwrap();
+    assert!(shipped(&read(store.as_ref(), &key()).await.unwrap()).ends_with(b"end of turn\n"), "a turn's end ships at once");
     source.append(b"written after the turn's end\n");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(shipped(&read(store.as_ref(), &key()).await.unwrap()).ends_with(b"written after the turn's end\n"), "the next look ships it");
@@ -479,7 +554,7 @@ async fn a_new_launch_waits_for_its_own_lines() {
     let earlier = "e".repeat(40) + "\n";
     source.write("projects/p/t.jsonl", earlier.repeat(3).as_bytes());
     let settings =
-        Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), poll_interval: Duration::from_secs(1), ..Settings::default() };
+        Settings { chunk_bytes: 64, flush_interval: Duration::from_secs(30), settle: Duration::from_secs(1), ..Settings::default() };
     Stream::open(Arc::clone(&store), key(), "first", settings.chunk_bytes).await.unwrap().flush(&source).await.unwrap();
 
     let stream = Stream::open(Arc::clone(&store), key(), "second", settings.chunk_bytes).await.unwrap();
@@ -516,8 +591,68 @@ async fn a_stream_is_shipped_in_the_span_that_spawned_it() {
     let _spans = tracing::subscriber::set_default(tracing_subscriber::registry());
     let (spans, mut looked) = tokio::sync::mpsc::unbounded_channel();
     let stream = Stream::open(Arc::new(InMemory::new()), key(), "a-session", 1).await.unwrap();
-    let _shipping = tracing::info_span!("shipper").in_scope(|| spawn(stream, Arc::new(Spanned(spans)), Settings::default()));
+    let shipping = tracing::info_span!("shipper").in_scope(|| spawn(stream, Arc::new(Spanned(spans)), Settings::default()));
     for _ in 0..2 {
         assert_eq!(looked.recv().await, Some(Some("shipper")));
+        shipping.acted();
     }
+}
+
+/// A vessel's transcript that answers no look until it is let, and then that it is gone: each look is
+/// counted.
+struct Silent(Arc<AtomicUsize>, watch::Receiver<bool>);
+
+#[async_trait]
+impl ByteSource for Silent {
+    async fn transcript(&self) -> io::Result<Option<SourceFile>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let _ = self.1.clone().wait_for(|answers| *answers).await;
+        Err(io::ErrorKind::NotConnected.into())
+    }
+
+    async fn read(&self, _file: &SourceFile, _offset: u64, _len: usize) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::NotConnected.into())
+    }
+}
+
+// Behaviour (#6147): the turn ends that come while a vessel does not answer are settled together, by
+// one look at it and not one each, and a close asked for meanwhile settles them too.
+#[tokio::test(start_paused = true)]
+async fn turn_ends_that_wait_on_a_silent_vessel_are_settled_together() {
+    let (looks, (answer, answers)) = (Arc::new(AtomicUsize::new(0)), watch::channel(false));
+    let stream = Stream::open(Arc::new(InMemory::new()), key(), "a-session", 1).await.unwrap();
+    let shipping = spawn(stream, Arc::new(Silent(Arc::clone(&looks), answers)), Settings::default());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 1, "the first look waits");
+    let ends: Vec<_> = (0..7).map(|_| shipping.flush()).collect();
+    // The close is asked for here, before the vessel answers: one asked for once the turn ends' look has
+    // begun needs its own, for what was written since.
+    let mut closed = std::pin::pin!(shipping.close());
+    assert!(futures::poll!(closed.as_mut()).is_pending());
+    answer.send_replace(true);
+    for end in futures::future::join_all(ends).await {
+        assert!(end.is_err(), "the vessel is gone");
+    }
+    assert!(closed.await.is_err());
+    assert_eq!(looks.load(Ordering::SeqCst), 2, "one more for all of them");
+}
+
+// Behaviour (#6178): a look that falls due while a turn's end waits on a silent vessel is not made on
+// top of the turn end's own, where it would hold up what was asked meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_look_that_falls_due_while_a_turn_end_waits_is_not_made_as_well() {
+    let (looks, (answer, answers)) = (Arc::new(AtomicUsize::new(0)), watch::channel(true));
+    let stream = Stream::open(Arc::new(InMemory::new()), key(), "a-session", 1).await.unwrap();
+    let shipping = spawn(stream, Arc::new(Silent(Arc::clone(&looks), answers)), Settings::default());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 1, "the first look failed, and another is due in half a second");
+    answer.send_replace(false);
+    let end = shipping.flush();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    answer.send_replace(true);
+    assert!(end.await.is_err(), "the vessel is gone");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 2, "the turn end's look was the one due");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 3, "the next comes `settle` after the turn's end");
 }

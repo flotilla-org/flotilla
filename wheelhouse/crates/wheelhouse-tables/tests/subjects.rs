@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 use support::*;
-use wheelhouse_core::{MetadataPatch, MetadataTarget, Sidebar};
+use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
+use wheelhouse_core::{MetadataPatch, MetadataTarget, Sidebar, WorkspaceId};
 use wheelhouse_tables::conversation_of;
 
 const CR: &str = "forge:github/repo:org%2Frepo/cr:5";
@@ -37,6 +38,28 @@ fn touched(patches: &[MetadataPatch]) -> BTreeSet<(String, String)> {
 
 fn named(kind: &str, address: &str) -> (String, String) {
     (kind.to_owned(), address.to_owned())
+}
+
+/// Opens `kind` `id` as the `n`th workspace, and the entities its strip lists.
+fn goes_to(fleet: &mut Fleet, n: u8, kind: &str, id: &str) -> Vec<(String, String)> {
+    let workspace = WorkspaceId::from_bytes([n; 16]);
+    let effects = fleet.sidebar.dispatch(Action::Activate { entity: fleet.entity(kind, id) }).unwrap();
+    let [HostEffect::Materialize { request_id, .. }] = effects[..] else { panic!("expected materialize: {effects:?}") };
+    assert!(fleet.sidebar.complete(request_id, Ok(Some(workspace))));
+    let open =
+        (1..=n).map(|n| Workspace { id: WorkspaceId::from_bytes([n; 16]), position: n.into(), name: String::new(), selected: false });
+    fleet.sidebar.observe(open.collect(), vec![]);
+    listed(fleet, n)
+}
+
+fn listed(fleet: &Fleet, n: u8) -> Vec<(String, String)> {
+    let sections = fleet.sidebar.strip(WorkspaceId::from_bytes([n; 16]), &[]).sections;
+    sections
+        .into_iter()
+        .flat_map(|section| section.entries)
+        .filter_map(|entry| entry.entity)
+        .map(|entity| (entity.kind.clone(), entity.id.clone()))
+        .collect()
 }
 
 #[test]
@@ -120,11 +143,8 @@ fn a_subjects_chip_presents_its_rows_state() {
 fn a_table_of_several_kinds_gives_each_row_its_addresses_kind() {
     let mut fleet = crewed();
     fleet.rows("convoy_subjects", vec![link("c1", 0, CR, "operator"), link("c1", 1, ISSUE, "branch")]);
-    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
-    let linked: Vec<(String, String)> = (fleet.sidebar.strip(&convoy).into_iter())
-        .filter(|entry| entry.entity.kind != "project" && entry.entity.kind != "session")
-        .map(|entry| (entry.entity.kind.clone(), entry.entity.id.clone()))
-        .collect();
+    let mut linked = goes_to(&mut fleet, 1, "convoy", "project:wheelhouse/convoy:c1");
+    linked.retain(|(kind, _)| kind != "project" && kind != "session");
     assert_eq!(linked, [named("cr", CR), named("issue", ISSUE)]);
     let card = fleet.sidebar.detail_card(&fleet.entity("cr", CR)).expect("its card");
     assert_eq!(card.label, "org/repo!5", "captioned as its forge writes it");
@@ -187,19 +207,19 @@ fn rows_with_the_same_subject_are_one_entity_under_all_their_parents() {
     let mut fleet = crewed();
     fleet.rows("convoys", vec![convoy("c2", "wheelhouse", "reviewer", "Active")]);
     fleet.rows("convoy_subjects", vec![link("c1", 0, ISSUE, "branch"), link("c2", 0, ISSUE, "operator")]);
-    let under = |fleet: &Fleet, convoy: &str| -> Vec<(String, String)> {
-        let strip = fleet.sidebar.strip(&fleet.entity("convoy", &format!("project:wheelhouse/convoy:{convoy}")));
-        strip.into_iter().filter(|e| e.entity.kind == "issue").map(|e| (e.entity.kind.clone(), e.entity.id.clone())).collect()
+    let issues = |mut listed: Vec<(String, String)>| {
+        listed.retain(|(kind, _)| kind == "issue");
+        listed
     };
-    assert_eq!(under(&fleet, "c1"), [named("issue", ISSUE)]);
-    assert_eq!(under(&fleet, "c2"), [named("issue", ISSUE)]);
+    assert_eq!(issues(goes_to(&mut fleet, 1, "convoy", "project:wheelhouse/convoy:c1")), [named("issue", ISSUE)]);
+    assert_eq!(issues(goes_to(&mut fleet, 2, "convoy", "project:wheelhouse/convoy:c2")), [named("issue", ISSUE)]);
     let badges = fleet.sidebar.detail_card(&fleet.entity("issue", ISSUE)).unwrap().fields.into_iter().find(|f| f.name == "badges");
     let badges: BTreeSet<String> = badges.and_then(|b| b.text).unwrap_or_default().split(", ").map(str::to_owned).collect();
     assert_eq!(badges, BTreeSet::from(["branch".to_owned(), "operator".to_owned()]), "both rows' badges");
 
     fleet.send("convoy_subjects", json!({"type": "delete", "key": ["feta", "c1", 0]}));
-    assert!(under(&fleet, "c1").is_empty(), "its other row keeps it under c2 alone");
-    assert_eq!(under(&fleet, "c2"), [named("issue", ISSUE)]);
+    assert!(issues(listed(&fleet, 1)).is_empty(), "its other row keeps it under c2 alone");
+    assert_eq!(issues(listed(&fleet, 2)), [named("issue", ISSUE)]);
 }
 
 /// A change to one row gives patches for the entities it touches alone:
@@ -229,17 +249,13 @@ fn a_table_no_longer_listed_takes_its_entities_away() {
 }
 
 #[test]
-fn a_subjects_workspace_relates_its_parent_and_its_children() {
-    let fleet = crewed();
-    let related = |kind: &str, id: &str| -> Vec<(String, String)> {
-        let strip = fleet.sidebar.strip(&fleet.entity(kind, id));
-        strip.into_iter().map(|entry| (entry.entity.kind.clone(), entry.entity.id.clone())).collect()
-    };
+fn a_subjects_workspace_lists_its_children_and_its_parent() {
+    let mut fleet = crewed();
     let (project, convoy, session) =
         ("project:wheelhouse".to_owned(), "project:wheelhouse/convoy:c1".to_owned(), session_address("s1", "c1", "coder"));
-    assert_eq!(related("project", &project), [named("convoy", &convoy)]);
-    assert_eq!(related("convoy", &convoy), [named("project", &project), named("session", &session)]);
-    assert_eq!(related("session", &session), [named("convoy", &convoy)]);
+    assert_eq!(goes_to(&mut fleet, 1, "project", &project), [named("convoy", &convoy)]);
+    assert_eq!(goes_to(&mut fleet, 2, "convoy", &convoy), [named("session", &session), named("project", &project)]);
+    assert_eq!(goes_to(&mut fleet, 3, "session", &session), [named("session", &session), named("convoy", &convoy)]);
 }
 
 #[test]

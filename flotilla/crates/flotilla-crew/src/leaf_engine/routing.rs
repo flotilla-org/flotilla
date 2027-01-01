@@ -169,11 +169,11 @@ async fn object_watch<T: Resource>(
 
 /// The convoys and vessels whose reading may have changed, by launch name.
 fn crew_watch(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, Result<ObjectAddress, ResourceError>> {
-    crew_changes::changes(Arc::clone(&reads))
+    crew_changes::recorded_changes(Arc::clone(&reads))
         .flat_map(move |change| {
             let vessels = match &change {
                 CrewChange::Vessel { vessel, .. } | CrewChange::Session { vessel: Some(vessel), .. } => Ok(vec![vessel.clone()]),
-                CrewChange::Session { vessel: None, .. } => Ok(Vec::new()),
+                CrewChange::Session { vessel: None, .. } | CrewChange::Observed { .. } => Ok(Vec::new()),
                 CrewChange::Convoy(convoy) => reads
                     .vessels()
                     .and_then(|vessels| vessels.of_convoy(convoy))

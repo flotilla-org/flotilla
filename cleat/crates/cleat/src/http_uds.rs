@@ -1,6 +1,7 @@
 use std::io::{Error, ErrorKind, Read, Write};
 
 use cleat_client::handshake::{refusal, ResponseHead, MAX_HEADER_BYTES, REMOTE_OUTPUT_CONTEXT};
+use cleat_protocol::limit::Refusal;
 use cleat_protocol::provider::{
     DirtyState, TerminalCellWidth, TerminalCursorStyle, TerminalGeometry, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
 };
@@ -908,9 +909,10 @@ pub(crate) fn write_transfer_switching_protocols(writer: &mut impl Write) -> std
 
 pub(crate) fn write_packet_switching_protocols(
     writer: &mut impl Write,
+    upgrade: &str,
     context: &crate::output_admission::OutputContext,
 ) -> std::io::Result<()> {
-    write_switching_protocols_for(writer, "cleat-packet/1", context)
+    write_switching_protocols_for(writer, upgrade, context)
 }
 
 fn write_switching_protocols_for(
@@ -931,6 +933,11 @@ pub(crate) fn request_has_upgrade_token(request: &HttpRequest, token: &str) -> b
 
 pub(crate) fn write_error(writer: &mut impl Write, status: StatusCode, message: &str) -> std::io::Result<()> {
     write_json(writer, status, &ErrorResponse { error: message })
+}
+
+/// An error with a reason that a client can word itself.
+pub(crate) fn write_refusal(writer: &mut impl Write, status: StatusCode, reason: Refusal, message: &str) -> std::io::Result<()> {
+    write_json(writer, status, &serde_json::json!({ "error": message, "reason": reason.as_str() }))
 }
 
 pub(crate) fn snapshot_response(snapshot: TerminalSnapshot) -> SnapshotResponse {
@@ -1119,7 +1126,7 @@ mod tests {
         let legacy = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: cleat-attach/1\r\n\r\n";
         assert!(read_response_head(&mut &legacy[..]).unwrap_err().to_string().contains("upgrade/restart"));
         let mut current = Vec::new();
-        write_packet_switching_protocols(&mut current, &crate::output_admission::OutputContext::External).unwrap();
+        write_packet_switching_protocols(&mut current, "cleat-packet/1", &crate::output_admission::OutputContext::External).unwrap();
         current.extend_from_slice(b"unread packet bytes");
         let mut input = current.as_slice();
         assert_eq!(read_response_head(&mut input).unwrap().status, StatusCode::SWITCHING_PROTOCOLS);
@@ -1129,7 +1136,7 @@ mod tests {
     #[test]
     fn remote_upgrade_warning_reaches_client_diagnostics_without_consuming_frames() {
         let mut bytes = Vec::new();
-        write_packet_switching_protocols(&mut bytes, &crate::output_admission::OutputContext::Remote).unwrap();
+        write_packet_switching_protocols(&mut bytes, "cleat-packet/1", &crate::output_admission::OutputContext::Remote).unwrap();
         bytes.extend_from_slice(b"packet bytes");
         let mut input = bytes.as_slice();
         let response = read_response_head(&mut input).unwrap();

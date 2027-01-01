@@ -1,0 +1,6 @@
+# Run the build script as Cargo would: it compiles an Objective-C shim, which
+# the tree's C toolchain (toolchains//:cxx) can't, and links it and the
+# frameworks, so what it says to link is kept.
+[buildscript.run]
+rustc_link_lib = true
+rustc_link_search = true

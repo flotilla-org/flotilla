@@ -110,6 +110,7 @@ app runs.
 | Detached Card | `window/<uuid>/card/<card-key>`, the key of the row it came from | only when pinned |
 | Overlay | `window/<uuid>/overlay/<name>`; the query is named by its command | no |
 | Overlay item | `<overlay>/item/<item-key>`, under its overlay's ID. The key is what the row stands for, never what it shows: `command/<name>` for a command, which is that command's own ID; `file/<path>` for a file or folder; `setting/<whose>/<name>` for a setting; `project/<path>`, `theme/<name>`, `view/<name>` and `table/<link>` for a recent project, theme, View and table | no |
+| Tool strip entry | `window/<uuid>/strip/<entry-key>`, the Core's key for what it lists; `layout` is the one at the foot | yes |
 | Overview tile | `window/<uuid>/overview/tile/<workspace-uuid>` | no |
 
 The Placement Tree (below) carries every kind; the Semantic Tree carries
@@ -242,8 +243,8 @@ Nested nodes, each `{id, kind, name, state, durable, bounds, props, children}`.
 Empty fields are left out, and the Semantic Tree has no `bounds`.
 
 - **kind:** `workspace`, `panel` or `view`; in the Placement Tree also
-  `window`, `tab_strip`, `tab`, `section`, `row`, `card`, `overlay` and
-  `tile`.
+  `window`, `tab_strip`, `tab`, `section`, `row`, `card`, `overlay`,
+  `strip_entry` and `tile`.
 - **state:** flags. `selected` is a window's shown workspace, or the View a
   panel shows. `collapsed` is a panel shown without space. `focused` is the
   View keys go to in its window: the Selected View of the focused panel of

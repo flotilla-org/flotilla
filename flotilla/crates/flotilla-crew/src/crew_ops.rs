@@ -872,6 +872,8 @@ impl CrewService {
             .flat_map(|open| open.reason.lines().map(str::to_owned).collect::<Vec<_>>())
             .collect::<Vec<_>>();
         let crew_work = convoy.crew.get(&context.vessel);
+        let launches = self.lifecycle_reads.vessels()?.of_convoy(convoy.name())?;
+        let room_waits = flotilla_resources::vessel_records::room_waits(self.lifecycle_reads.as_ref(), convoy, &launches)?;
         let loss_reason =
             self.lifecycle_reads.vessels()?.find(&context.vessel_ref)?.and_then(|launch| vessel_ending(&launch)).map(|(_, reason)| reason);
         let mut members = task
@@ -913,7 +915,8 @@ impl CrewService {
                                     format!("lost, recoverable: {reason}")
                                 }
                             })
-                            .or_else(|| session.and_then(CrewSession::attention_reason)),
+                            .or_else(|| session.and_then(CrewSession::attention_reason))
+                            .or_else(|| room_waits.get(&context.vessel).cloned()),
                     )
                     .maybe_attention(session.and_then(|session| session.attention(agent.as_ref())))
                     .maybe_waiting_for(convoy.notes.waiting_for(&context.vessel, &process.role))
@@ -929,11 +932,13 @@ impl CrewService {
             let vessel = member.vessel.clone().expect("another vessel's member names its vessel");
             let work = convoy.seat(&vessel, &member.role);
             let waiting_for = convoy.notes.waiting_for(&vessel, &member.role);
+            let reason = room_waits.get(&vessel).cloned();
             CrewListMember::builder()
                 .role(member.role)
                 .kind(if member.is_agent { "agent" } else { "tool" }.to_string())
                 .state(work.map_or(member.state, |work| format!("{:?}", work.phase).to_lowercase()))
                 .maybe_waiting_for(waiting_for)
+                .maybe_reason(reason)
                 .vessel(vessel)
                 .build()
         }));

@@ -14,24 +14,36 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
+use cleat_client::{
+    handshake::{self, Connected, HandshakeError},
+    speech::Speaker,
+    wire::{Received, Wire},
+};
 use cleat_protocol::{
+    codec,
+    compact::Stamped,
+    limit::Rights,
+    message::{ClientMessage, DaemonMessage},
     packet::{
-        ActivityEvent, ActivitySnapshot, ChannelExit, ControlError, DirectoryDelta, DirectoryEntry, DirectorySnapshot, ObservationEvent,
-        OpenAttachment, OpenChannel, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
-        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT,
-        MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OBSERVATION, MSG_CONTROL_OPEN_ATTACHMENT,
-        MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
+        ActivityEvent, ActivitySnapshot, ChannelExit, CloseChannel, ControlError, DirectoryDelta, DirectoryEntry, ObservationEvent,
+        OpenAttachment, PacketFrame, PacketSubscribeRequest, SizeVote, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
+        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
+        MSG_CONTROL_HELLO, MSG_CONTROL_OBSERVATION, MSG_CONTROL_REDIRECT,
     },
     protocol::{InspectResult, TransferResult},
 };
 use http::{Method, StatusCode};
 
-use super::{PacketClient, PendingHttpRequest, WaitingOpen};
+use super::{session_line::Incoming, PacketClient, PendingHttpRequest, WaitingOpen};
 use crate::{
     http_uds::{self, StayedSession, UpdateReport, TRIES},
     numbered_layout::{self, NumberedProcess},
@@ -245,6 +257,11 @@ impl OlderProcesses {
         self.processes.iter().flat_map(|process| process.entries.iter().flat_map(HashMap::values))
     }
 
+    /// The tags of a session that an older process has.
+    pub(super) fn tags(&self, id: &str) -> Option<&[String]> {
+        self.entries().find(|entry| entry.session_id == id).map(|entry| &*entry.tags)
+    }
+
     /// Hold a request back until something here changes.
     pub(super) fn park(&mut self, request: PendingHttpRequest) {
         self.parked.push(request);
@@ -400,6 +417,7 @@ impl OlderProcesses {
                     process.unfollowed = Some(reason);
                     match sessions {
                         Some(sessions) => {
+                            changes.upserted.extend(sessions.iter().filter(|entry| !is_local(&entry.session_id)).cloned());
                             process.entries = Some(sessions.into_iter().map(|entry| (entry.session_id.clone(), entry)).collect());
                         }
                         None => drop(process.entries.get_or_insert_default()),
@@ -759,30 +777,78 @@ fn entry_from_inspect(inspect: &InspectResult) -> DirectoryEntry {
         recreatable: false,
         cols: inspect.terminal.cols,
         rows: inspect.terminal.rows,
+        epoch: None,
+        protocol: cleat_protocol::packet::PROTOCOL_VERSION,
     }
 }
 
 fn follow_directory(process: u64, socket: &Path, tx: &Sender<Event>) -> Result<(), String> {
-    let mut stream = persist(socket, || connect_packets(socket, &PacketSubscribeRequest::default()))?;
-    let pid = peer_pid(&stream);
+    // Its views are asked for so that it says what it speaks as a client hears it.
+    let subscribe = PacketSubscribeRequest { views: true, ..Default::default() };
+    let (mut hop, connected) = persist(socket, || Hop::connect(socket, subscribe.clone()))?;
+    let pid = peer_pid(&hop.stream);
+    let mut event = Event::Listed { process, pid, sessions: connected.directory.sessions };
     loop {
-        let frame = PacketFrame::read(&mut stream).map_err(|err| format!("read its directory: {err}"))?;
-        if frame.channel != CHANNEL_CONTROL {
-            continue;
-        }
-        let event = match frame.msg_type {
-            MSG_CONTROL_DIRECTORY_SNAPSHOT => {
-                let snapshot = frame.decode::<DirectorySnapshot>().map_err(|err| format!("decode its directory: {err}"))?;
-                Event::Listed { process, pid, sessions: snapshot.sessions }
-            }
-            MSG_CONTROL_DIRECTORY_DELTA => {
-                Event::Changed { process, delta: frame.decode().map_err(|err| format!("decode its directory: {err}"))? }
-            }
-            _ => continue,
-        };
         if tx.send(event).is_err() {
             return Ok(());
         }
+        event = loop {
+            match hop.next()? {
+                DaemonMessage::Directory(listed) => break Event::Listed { process, pid, sessions: listed.sessions },
+                DaemonMessage::DirectoryChanged(delta) => break Event::Changed { process, delta },
+                _ => {}
+            }
+        };
+    }
+}
+
+/// A connection onward to an older process, in the newest format that it has.
+struct Hop {
+    stream: SessionStream,
+    wire: Wire,
+    received: VecDeque<DaemonMessage>,
+}
+
+impl Hop {
+    fn connect(socket: &Path, subscribe: PacketSubscribeRequest) -> Result<(Self, Connected), String> {
+        let subscribe = handshake::offer(subscribe);
+        let (wire, _) = Wire::open(&subscribe, handshake::REMOTE_OUTPUT_CONTEXT);
+        let mut hop = Self { stream: ask_for_packets(socket, &subscribe)?, wire, received: VecDeque::new() };
+        loop {
+            if let Some(connected) = hop.read()? {
+                return Ok((hop, connected));
+            }
+        }
+    }
+
+    fn next(&mut self) -> Result<DaemonMessage, String> {
+        loop {
+            if let Some(message) = self.received.pop_front() {
+                return Ok(message);
+            }
+            self.read()?;
+        }
+    }
+
+    fn read(&mut self) -> Result<Option<Connected>, String> {
+        let mut buffer = [0; 64 * 1024];
+        let arrived = match self.stream.read(&mut buffer) {
+            Ok(0) => return Err(self.wire.closed().into_reason()),
+            Ok(read) => self.wire.receive(&buffer[..read]).map_err(HandshakeError::into_reason)?,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => return Ok(None),
+            Err(err) => return Err(self.wire.broken(&err).into_reason()),
+        };
+        let mut connected = None;
+        for received in arrived {
+            match received {
+                Received::Connected(opened) => connected = Some(opened),
+                Received::Message(message) => self.received.push_back(message),
+                Received::InvalidImage(invalid) => {
+                    self.received.push_back(DaemonMessage::ChannelError(ControlError::new(invalid.channel, invalid.reason)));
+                }
+            }
+        }
+        Ok(connected)
     }
 }
 
@@ -799,12 +865,13 @@ fn peer_pid(stream: &SessionStream) -> Option<i32> {
     }
 }
 
-fn connect_packets(socket: &Path, subscribe: &PacketSubscribeRequest) -> Result<SessionStream, String> {
+/// Ask an older process to connect. Its answer is still to be read.
+fn ask_for_packets(socket: &Path, subscribe: &PacketSubscribeRequest) -> Result<SessionStream, String> {
     let failed = |err: std::io::Error| format!("connect to the older process: {err}");
     let mut stream = try_connect_session_stream(socket).map_err(failed)?;
     let body = serde_json::to_vec(subscribe).map_err(|err| err.to_string())?;
     // The viewer was admitted here; this hop is not a second viewer.
-    let context = cleat_client::handshake::REMOTE_OUTPUT_CONTEXT;
+    let context = handshake::REMOTE_OUTPUT_CONTEXT;
     let head = format!(
         "POST /connect HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: cleat-packet/1\r\n{}: {context}\r\n{}: 1\r\n\r\n",
         body.len(),
@@ -812,7 +879,12 @@ fn connect_packets(socket: &Path, subscribe: &PacketSubscribeRequest) -> Result<
         http_uds::RELAY_HEADER,
     );
     stream.write_all(&[head.as_bytes(), &body].concat()).map_err(failed)?;
-    let response = http_uds::read_response_head(&mut stream).map_err(failed)?;
+    Ok(stream)
+}
+
+fn connect_packets(socket: &Path, subscribe: &PacketSubscribeRequest) -> Result<SessionStream, String> {
+    let mut stream = ask_for_packets(socket, subscribe)?;
+    let response = http_uds::read_response_head(&mut stream).map_err(|err| format!("connect to the older process: {err}"))?;
     if response.status != StatusCode::SWITCHING_PROTOCOLS {
         return Err(http_uds::upgrade_error(&mut stream, response.status));
     }
@@ -878,18 +950,34 @@ fn pump(near: SessionStream, far: SessionStream) {
 }
 
 /// One client's connection onward to one older process, for the channels it
-/// opened on sessions there. Channel numbers and frames pass unchanged.
+/// opened on sessions there. Channel numbers pass unchanged.
 pub(super) struct Relay {
     process: u64,
-    to: Sender<PacketFrame>,
-    from: Receiver<PacketFrame>,
-    channels: HashMap<u32, Option<crate::output_admission::OutputLease>>,
+    onward: Onward,
+    channels: HashMap<u32, Relayed>,
     /// Channels whose program exited; the error that closes them follows.
     ended: HashSet<u32>,
 }
 
-impl Relay {
-    fn open(process: u64, socket: PathBuf, subscribe: PacketSubscribeRequest) -> Self {
+struct Relayed {
+    session_id: String,
+    _lease: Option<crate::output_admission::OutputLease>,
+}
+
+enum Onward {
+    /// For a client of packets: its frames, as they are.
+    Frames { to: Sender<PacketFrame>, from: Receiver<PacketFrame> },
+    /// For a client of the compact format, whatever the older process has.
+    Messages { to: Sender<ClientMessage>, from: Receiver<DaemonMessage>, silent: Arc<AtomicBool> },
+}
+
+enum Arrived {
+    Frame(PacketFrame),
+    Message(Box<DaemonMessage>),
+}
+
+impl Onward {
+    fn frames(socket: PathBuf, subscribe: PacketSubscribeRequest) -> Self {
         let (to, outbound) = mpsc::channel::<PacketFrame>();
         let (inbound, from) = mpsc::channel();
         let _ = thread::Builder::new().name("cleat-relay-packets".into()).spawn(move || {
@@ -913,14 +1001,95 @@ impl Relay {
             }
             shutdown_stream(&stream);
         });
-        Self { process, to, from, channels: HashMap::new(), ended: HashSet::new() }
+        Self::Frames { to, from }
+    }
+
+    fn messages(socket: PathBuf, subscribe: PacketSubscribeRequest) -> Self {
+        let (to, outbound) = mpsc::channel();
+        let (inbound, from) = mpsc::channel();
+        let silent = Arc::<AtomicBool>::default();
+        let client_silent = Arc::clone(&silent);
+        let _ = thread::Builder::new().name("cleat-relay".into()).spawn(move || {
+            let (mut hop, connected) = match Hop::connect(&socket, subscribe) {
+                Ok(opened) => opened,
+                Err(err) => return eprintln!("cleat: relay to an older process: {err}"),
+            };
+            let (Ok(writer), Some(speaker)) = (hop.stream.try_clone(), hop.wire.take_speaker()) else { return };
+            let _ = thread::Builder::new()
+                .name("cleat-relay-out".into())
+                .spawn(move || speak(writer, speaker, &outbound, connected.alive_every, &client_silent));
+            while let Ok(message) = hop.next() {
+                if inbound.send(message).is_err() {
+                    break;
+                }
+            }
+            shutdown_stream(&hop.stream);
+        });
+        Self::Messages { to, from, silent }
+    }
+
+    fn arrived(&self) -> Result<Arrived, TryRecvError> {
+        match self {
+            Self::Frames { from, .. } => from.try_recv().map(Arrived::Frame),
+            Self::Messages { from, .. } => from.try_recv().map(|message| Arrived::Message(Box::new(message))),
+        }
+    }
+
+    fn say(&self, incoming: &Incoming) {
+        match (self, incoming) {
+            (Self::Frames { to, .. }, Incoming::Packet(frame)) => drop(to.send(frame.clone())),
+            (Self::Messages { to, .. }, Incoming::Message(stamped)) => drop(to.send(stamped.message.clone())),
+            _ => unreachable!("a relay has its client's format"),
+        }
+    }
+}
+
+/// Pass on what a client says, and that it is still there for as long as it is.
+fn speak(
+    mut writer: SessionStream,
+    mut speaker: Speaker,
+    outbound: &Receiver<ClientMessage>,
+    alive_every: Option<Duration>,
+    silent: &AtomicBool,
+) {
+    loop {
+        let message = match alive_every {
+            None => outbound.recv().map_err(RecvTimeoutError::from),
+            Some(every) => outbound.recv_timeout(every),
+        };
+        let message = match message {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Timeout) if silent.load(Ordering::Relaxed) => continue,
+            Err(RecvTimeoutError::Timeout) => ClientMessage::Alive,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let said = speaker.encode(&message).and_then(|bytes| writer.write_all(&bytes).map_err(|err| err.to_string()));
+        if said.is_err() {
+            break;
+        }
+    }
+    shutdown_stream(&writer);
+}
+
+impl Relay {
+    fn open(process: u64, socket: PathBuf, client: &PacketClient) -> Self {
+        let subscribe = client.subscription();
+        let onward = if client.speaks_compact() { Onward::messages(socket, subscribe) } else { Onward::frames(socket, subscribe) };
+        Self { process, onward, channels: HashMap::new(), ended: HashSet::new() }
+    }
+
+    /// An older process that knows of silence hears of this client's.
+    pub(super) fn set_silent(&self, is_silent: bool) {
+        if let Onward::Messages { silent, .. } = &self.onward {
+            silent.store(is_silent, Ordering::Relaxed);
+        }
     }
 }
 
 /// Bring one client's relays up to date and pass on what arrived.
 pub(super) fn service_relays(older: &OlderProcesses, client: &mut PacketClient, is_local: impl Fn(&str) -> bool) -> Result<bool, String> {
     let mut did_work = false;
-    if client.screen_activity_stable_ms.is_some() || client.program_status {
+    if client.screen_activity_stable_ms.is_some() || client.program_status || client.observations {
         let missing: Vec<_> = older
             .processes
             .iter()
@@ -930,7 +1099,7 @@ pub(super) fn service_relays(older: &OlderProcesses, client: &mut PacketClient, 
             .collect();
         if older.pass.is_none() && !older.unlisted() {
             for (process, socket) in missing {
-                let relay = Relay::open(process, socket, client.subscription());
+                let relay = Relay::open(process, socket, client);
                 client.relays.push(relay);
             }
         }
@@ -938,10 +1107,14 @@ pub(super) fn service_relays(older: &OlderProcesses, client: &mut PacketClient, 
     let mut relays = std::mem::take(&mut client.relays);
     let mut lost = false;
     relays.retain_mut(|relay| loop {
-        match relay.from.try_recv() {
-            Ok(frame) => {
+        match relay.onward.arrived() {
+            Ok(arrived) => {
                 did_work = true;
-                match pass_on(relay, frame, client, &is_local, older) {
+                let passed = match arrived {
+                    Arrived::Frame(frame) => pass_on(relay, frame, client, &is_local, older),
+                    Arrived::Message(message) => pass_on_message(relay, *message, client, &is_local, older),
+                };
+                match passed {
                     Ok(true) => {}
                     Ok(false) => {
                         lost = true;
@@ -1038,15 +1211,110 @@ fn pass_on(
     Ok(true)
 }
 
-/// Pass a client's frame on if its channel is relayed.
-pub(super) fn relay_frame(client: &mut PacketClient, frame: &PacketFrame) -> bool {
-    let closes = frame.channel == CHANNEL_CONTROL && frame.msg_type == MSG_CONTROL_CLOSE_CHANNEL;
-    let channel = if closes { super::controlled_channel(frame) } else { Some(frame.channel) };
-    let Some(channel) = channel.filter(|channel| *channel != CHANNEL_CONTROL) else { return false };
-    let Some(relay) = client.relays.iter_mut().find(|relay| relay.channels.contains_key(&channel)) else { return false };
-    let _ = relay.to.send(frame.clone());
+/// As [`pass_on`], to a client of the compact format.
+fn pass_on_message(
+    relay: &mut Relay,
+    message: DaemonMessage,
+    client: &mut PacketClient,
+    is_local: &impl Fn(&str) -> bool,
+    older: &OlderProcesses,
+) -> Result<bool, String> {
+    let message = match message {
+        DaemonMessage::Moved { .. } => return Ok(false),
+        DaemonMessage::Directory(_) | DaemonMessage::DirectoryChanged(_) | DaemonMessage::SharedImage { .. } => return Ok(true),
+        DaemonMessage::ActivitySnapshot(snapshot) => {
+            for session in snapshot.sessions {
+                let event = DaemonMessage::Activity(ActivityEvent::MembershipAdded { session, changed_at_unix_ms: 0 });
+                pass_on_message(relay, event, client, is_local, older)?;
+            }
+            return Ok(true);
+        }
+        DaemonMessage::Activity(event) => match client.older_observations.translate(event) {
+            Some(observation) => DaemonMessage::Observation(observation),
+            None => return Ok(true),
+        },
+        message => message,
+    };
+    match message {
+        DaemonMessage::ChannelError(error) => {
+            if relay.channels.contains_key(&error.channel) {
+                // The codec forgets the channel only after this.
+                let channel = error.channel;
+                client.send(DaemonMessage::ChannelError(error))?;
+                if relay.ended.remove(&channel) {
+                    relay.channels.remove(&channel);
+                    client.take_channel(channel);
+                }
+            }
+        }
+        DaemonMessage::Observation(event) => {
+            let id = match &event {
+                ObservationEvent::Observed(session) => &session.session_id,
+                ObservationEvent::Exited { session_id, .. } => session_id,
+                _ => return Ok(true),
+            };
+            let tags = match &event {
+                ObservationEvent::Observed(session) => &*session.tags,
+                _ => older.tags(id).unwrap_or_default(),
+            };
+            if !is_local(id) && !older.is_moving(id) && client.allows(id, tags) {
+                client.send(DaemonMessage::Observation(event))?;
+            }
+        }
+        DaemonMessage::Exited(exit) => {
+            if relay.channels.contains_key(&exit.channel) {
+                relay.ended.insert(exit.channel);
+                client.send(DaemonMessage::Exited(exit))?;
+            }
+        }
+        DaemonMessage::Role { channel, view, mut state } if relay.channels.contains_key(&channel) => {
+            state.limited = client.is_at_limit(Rights::new(state.role, state.size_vote != SizeVote::None));
+            client.send(DaemonMessage::Role { channel, view, state })?;
+        }
+        message if message.channel().is_some_and(|channel| relay.channels.contains_key(&channel)) => client.send(message)?,
+        _ => {}
+    }
+    Ok(true)
+}
+
+/// Close the client's relayed channels to a session if its tags are not within
+/// the client's limit.
+pub(super) fn close_relays_past_limit(client: &mut PacketClient, session_id: &str, tags: &[String]) -> Result<(), String> {
+    if client.allows(session_id, tags) {
+        return Ok(());
+    }
+    let relayed = client.relays.iter().flat_map(|relay| &relay.channels);
+    let past: Vec<u32> = relayed.filter(|(_, relayed)| relayed.session_id == session_id).map(|(channel, _)| *channel).collect();
+    for channel in past {
+        let message = ClientMessage::CloseChannel(CloseChannel { channel, reason: None });
+        relay(client, &Incoming::Message(Stamped { message, epoch: None }));
+        client.send(DaemonMessage::ChannelError(super::past_limit(channel, session_id)))?;
+        client.take_channel(channel);
+    }
+    Ok(())
+}
+
+/// Pass on what a client said if its channel is relayed, within its limit.
+pub(super) fn relay(client: &mut PacketClient, incoming: &Incoming) -> bool {
+    let subject = incoming.subject();
+    let Some(at) = client.relays.iter().position(|relay| relay.channels.contains_key(&subject)) else { return false };
+    let closes = incoming.closes();
+    if incoming.controls() && !closes {
+        return false;
+    }
+    let mut incoming = incoming.clone();
+    if let Incoming::Message(Stamped { message, .. }) = &mut incoming {
+        match message {
+            ClientMessage::OpenView { open, .. } => client.limit_request(&mut open.role, &mut open.take, &mut open.size_vote),
+            ClientMessage::Role { request, .. } => client.limit_request(&mut request.role, &mut request.take, &mut request.size_vote),
+            ClientMessage::SizePolicy { .. } if !client.may_size() => return true,
+            _ => {}
+        }
+    }
+    let relay = &mut client.relays[at];
+    relay.onward.say(&incoming);
     if closes {
-        relay.channels.remove(&channel);
+        relay.channels.remove(&subject);
     }
     true
 }
@@ -1067,7 +1335,7 @@ pub(super) fn open_relayed(
         }
         Some(Ok(mut leases)) => leases.remove(&id).flatten(),
         Some(Err(message)) => {
-            return client.enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel: requested.open.channel, message });
+            return client.send(DaemonMessage::ChannelError(ControlError::new(requested.open.channel, message)));
         }
     };
     let Some(socket) = older.socket(process) else {
@@ -1078,20 +1346,25 @@ pub(super) fn open_relayed(
     if client.channels.contains_key(&channel) || client.relays.iter().any(|relay| relay.channels.contains_key(&channel)) {
         return Err("session channel is already open".into());
     }
-    let frame = if default_view {
-        PacketFrame::new::<OpenChannel>(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &open)
+    let session_id = open.session_id.clone();
+    let message = if default_view {
+        ClientMessage::OpenChannel(open)
     } else {
-        let open = OpenAttachment { channel, session_id: open.session_id, identity: open.identity };
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_ATTACHMENT, &open)
-    }
-    .map_err(|err| format!("encode open-channel packet: {err}"))?;
+        ClientMessage::OpenAttachment(OpenAttachment { channel, session_id: open.session_id, identity: open.identity })
+    };
+    let incoming = if client.speaks_compact() {
+        Incoming::Message(Stamped { message, epoch: None })
+    } else {
+        Incoming::Packet(codec::encode(&message, client.views).map_err(|err| format!("encode open-channel packet: {err}"))?)
+    };
     let index = client.relays.iter().position(|relay| relay.process == process).unwrap_or_else(|| {
-        client.relays.push(Relay::open(process, socket, client.subscription()));
+        let relay = Relay::open(process, socket, client);
+        client.relays.push(relay);
         client.relays.len() - 1
     });
     let relay = &mut client.relays[index];
-    relay.channels.insert(channel, lease);
-    let _ = relay.to.send(frame);
+    relay.channels.insert(channel, Relayed { session_id, _lease: lease });
+    relay.onward.say(&incoming);
     Ok(())
 }
 
@@ -1187,6 +1460,8 @@ mod tests {
             recreatable: false,
             cols: 80,
             rows: 24,
+            epoch: None,
+            protocol: cleat_protocol::packet::PROTOCOL_VERSION,
         };
         Process {
             id: 1,
@@ -1322,6 +1597,8 @@ mod tests {
             recreatable: false,
             cols: 80,
             rows: 24,
+            epoch: None,
+            protocol: cleat_protocol::packet::PROTOCOL_VERSION,
         };
         older.processes.push(Process {
             id: 1,

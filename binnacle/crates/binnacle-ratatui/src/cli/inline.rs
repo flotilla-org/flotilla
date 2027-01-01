@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use binnacle_cli::width::grapheme_width;
 use binnacle_core::{Axis, ChangeNotice, Effect, Grid, Key, Mode, Viewport};
-use binnacle_format::{Align, Timestamp, Value};
+use binnacle_format::{Align, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 use ratatui::backend::Backend;
 use ratatui::buffer::Buffer;
@@ -34,10 +34,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::viewport::{aligned, columns, headless, title_aligns};
 use super::{CliTable, Exit, Selection, notify, partial_status, thousands};
 use crate::{
-    CellRenderer, Chooser, ColumnFilter, Content, Control, Controls, FindBar, FindStatus,
-    HeaderMenu, Keymap, Mouse, PendingMarks, Preset, QuickFilter, RenderContext, Theme,
-    ValueRenderer, begin_frame, render_row_confirm, render_row_form, render_row_menu, render_with,
-    row_band_fit, row_menu_key, wheel,
+    CellRenderer, Chooser, ColorSupport, ColumnFilter, Content, Control, Controls, FindBar,
+    FindStatus, HeaderMenu, InitialSize, InitialSizes, Keymap, Mouse, PendingMarks, Preset,
+    QuickFilter, RenderContext, Theme, ValueRenderer, begin_frame, render_row_confirm,
+    render_row_form, render_row_menu, render_with, row_band_fit, row_menu_key, wheel,
 };
 
 /// A host's live feed: called between frames with the Grid and every
@@ -88,6 +88,13 @@ pub struct InlineOptions<'a, T> {
     /// Asked each frame; what it gives leads the status line.
     pub note: Option<Note<'a>>,
     pub theme: Theme,
+    /// The colours the terminal shows ([`ColorSupport::from_colorterm`]).
+    pub colors: ColorSupport,
+    /// This machine's home directory, which paths under it draw as `~`.
+    pub home: Option<String>,
+    /// What an empty cell draws; [`NULL_GLYPH`](binnacle_format::NULL_GLYPH)
+    /// by default. Its value, and its text for copying and filters, stay.
+    pub null_glyph: Option<String>,
     /// How long to wait for input before the next frame.
     pub tick: Duration,
     /// Where relative times count from; now by default.
@@ -102,6 +109,9 @@ impl<T> Default for InlineOptions<'_, T> {
             live: None,
             note: None,
             theme: Theme::classic(),
+            colors: ColorSupport::default(),
+            home: None,
+            null_glyph: None,
             tick: Duration::from_millis(100),
             origin: None,
         }
@@ -123,6 +133,9 @@ const SAMPLE: u64 = 64;
 /// SIGINT, the signal Ctrl-C is taken as.
 const SIGINT: i32 = 2;
 
+/// SIGHUP, the signal a terminal that is gone is taken as.
+const SIGHUP: i32 = 1;
+
 /// Opens `source`, presented as `layout`, in an inline viewport below the
 /// prompt on this process's terminal, and returns how it ended.
 /// The viewport is as tall as the rows need, up to its most; with a live
@@ -133,7 +146,8 @@ const SIGINT: i32 = 2;
 /// restores the terminal, leaving the alternate screen, before the panic
 /// hook that was set runs.
 /// A signal caught before the viewport has closed wins, even over an
-/// Enter already pressed: the process is being told to stop.
+/// Enter already pressed: the process is being told to stop. A terminal
+/// that is gone (its input at end of file) is a SIGHUP, caught or not.
 /// While the live feed keeps bringing changes, the next frame doesn't wait
 /// for input. See [`run_inline_with`].
 pub fn run_inline<'a, T: CliTable + 'a>(
@@ -187,18 +201,27 @@ pub fn run_inline<'a, T: CliTable + 'a>(
         read.map_err(|e| failed = Some(e)).ok()
     });
     let result = run(&mut terminal, events, source, layout, options, screen);
-    // A read error ended the events, so whatever `run_inline_with` made of
-    // that end (a choice of nothing, or a draw error after it) is not the
-    // cause: the read error wins.
-    if let Some(e) = failed {
-        return Err(e);
-    }
-    execute!(io::stdout(), DisableMouseCapture)?;
     drop(raw);
-    match signals.caught() {
-        Some(signal) => result.map(|_| Exit::Interrupted { signal }),
-        None => result,
+    if result.is_err() {
+        // Its drop shows the cursor, as `raw`'s has, and panics where neither
+        // that nor saying so on standard error can be written.
+        std::mem::forget(terminal);
     }
+    // A signal or a read error ended the events, so whatever
+    // `run_inline_with` made of that end (a choice of nothing, or a draw
+    // error on a terminal that is gone) is not the cause.
+    match (signals.caught(), failed.map_or(result, Err)) {
+        (Some(signal), _) => Ok(Exit::Interrupted { signal }),
+        (None, Err(e)) if hung_up(&e) => Ok(Exit::Interrupted { signal: SIGHUP }),
+        (None, ended) => ended,
+    }
+}
+
+/// Whether `e` says the terminal is gone: end of file, or EIO, which its
+/// reads and writes give while it closes.
+fn hung_up(e: &io::Error) -> bool {
+    const EIO: i32 = 5;
+    e.kind() == io::ErrorKind::UnexpectedEof || cfg!(unix) && e.raw_os_error() == Some(EIO)
 }
 
 /// Runs the inline table on `terminal` (its viewport inline, or any other
@@ -256,6 +279,9 @@ fn run<T: CliTable, B: Backend>(
         Timestamp::from_unix_nanos(now.map_or(0, |d| d.as_nanos() as i128))
     });
     let mut session = Session::new(source, layout, options.theme.clone(), origin);
+    session.colors = options.colors;
+    session.home = options.home.take();
+    session.null_glyph = options.null_glyph.take();
     let mut mouse = Mouse::default();
     let mut presentation = Presentation::Inline;
     let mut full = FullScreen::default();
@@ -511,7 +537,8 @@ impl Drop for RawMode {
 }
 
 /// SIGINT, SIGTERM and SIGHUP, caught while held instead of ending the
-/// process, so the terminal can be restored; the last caught is kept.
+/// process, so the terminal can be restored; the last caught is kept. Each
+/// ends a wait for input at once.
 /// The handlers are installed once per process: with no viewport open, a
 /// signal does what it would by default.
 struct Signals {
@@ -532,7 +559,8 @@ impl Signals {
         use std::sync::OnceLock;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
+        use signal_hook::low_level;
         static WATCH: OnceLock<Result<Watch, String>> = OnceLock::new();
         let watch = WATCH.get_or_init(|| {
             let watch = Watch {
@@ -545,6 +573,12 @@ impl Signals {
                     .and_then(|_| {
                         let closed = Arc::clone(&watch.closed);
                         signal_hook::flag::register_conditional_default(signal, closed)
+                    })
+                    // crossterm's wait for input wakes for SIGWINCH alone, through
+                    // a pipe, so one raised before the wait begins ends it too.
+                    // SAFETY: `raise` is async-signal-safe.
+                    .and_then(|_| unsafe {
+                        low_level::register(signal, || drop(low_level::raise(SIGWINCH)))
                     })
                     .map_err(|e| e.to_string())?;
             }
@@ -756,10 +790,22 @@ struct View<'a, T> {
     source: &'a T,
     origin: Timestamp,
     aligns: HashMap<Key, Align>,
+    home: Option<&'a str>,
+    null_glyph: Option<&'a str>,
 }
 
 impl<T: CliTable> View<'_, T> {
-    fn renderer(&self, col: Key) -> ValueRenderer<impl Fn(Key, Key) -> Value + '_> {
+    fn renderer(&self, col: Key) -> impl CellRenderer + '_ {
+        self.values(col)
+            .options(FormatOptions {
+                null_glyph: self.null_glyph.map(String::from),
+                ..FormatOptions::default()
+            })
+            .level(|row, col| self.source.level(row, col))
+            .home(self.home.map(String::from))
+    }
+
+    fn values(&self, col: Key) -> ValueRenderer<impl Fn(Key, Key) -> Value + '_> {
         let renderer = ValueRenderer::new(self.origin, move |row, col| self.source.value(row, col))
             .role(self.source.role(col));
         match self.source.unit(col) {
@@ -771,7 +817,7 @@ impl<T: CliTable> View<'_, T> {
 
 impl<T: CliTable> Content for View<'_, T> {
     fn cell(&self, row: Key, col: Key) -> String {
-        self.renderer(col).text(row, col)
+        self.values(col).text(row, col)
     }
 
     fn column_header(&self, col: Key) -> String {
@@ -816,6 +862,9 @@ impl RenderTo for Line<'_> {
     }
 }
 
+/// The widest a column opens while others want the room too, in cells.
+const WIDEST: f32 = 40.0;
+
 /// The live table session: the Grid and the widgets over it, drawn in
 /// either presentation, or in the Subject Picker.
 pub(super) struct Session {
@@ -834,7 +883,12 @@ pub(super) struct Session {
     /// Whether the row Header Band fits the labels the rows show: until the
     /// user sets its thickness, and again on an auto-size.
     fit_rows: bool,
+    /// The columns' opening widths.
+    sizes: InitialSizes,
     pub(super) theme: Theme,
+    colors: ColorSupport,
+    home: Option<String>,
+    null_glyph: Option<String>,
     origin: Timestamp,
     start: Instant,
     keymap: Keymap,
@@ -887,7 +941,11 @@ impl Session {
             // A Layout that sets the bands keeps its thickness, until an
             // auto-size.
             fit_rows: layout.bands.is_none(),
+            sizes: InitialSizes::new().columns(|_| InitialSize::FitUpTo(WIDEST)),
             theme,
+            colors: ColorSupport::default(),
+            home: None,
+            null_glyph: None,
             origin,
             start: Instant::now(),
             keymap: Keymap::preset(Preset::Chords),
@@ -997,7 +1055,9 @@ impl Session {
             height: full.height.saturating_sub(lines),
             ..full
         };
-        let ctx = RenderContext::new(theme).at(self.start.elapsed());
+        let ctx = RenderContext::new(theme)
+            .colors(self.colors)
+            .at(self.start.elapsed());
         let reveal = std::mem::take(&mut self.reveal);
         let mut fit = self.fit_rows;
         self.bars = lay_out(
@@ -1016,6 +1076,8 @@ impl Session {
                 source: &*source,
                 origin: self.origin,
                 aligns: HashMap::new(),
+                home: self.home.as_deref(),
+                null_glyph: self.null_glyph.as_deref(),
             };
             let width = row_band_fit(&snapshot, &plain)
                 .filter(|_| !matches!(snapshot.mode(), Mode::ResizingBand { .. }))
@@ -1034,6 +1096,25 @@ impl Session {
             }
         }
         self.fit_rows = fit;
+        let shown = columns(source, &self.grid);
+        let plain = View {
+            source: &*source,
+            origin: self.origin,
+            aligns: HashMap::new(),
+            home: self.home.as_deref(),
+            null_glyph: self.null_glyph.as_deref(),
+        };
+        if (self.sizes).settle_columns(&mut self.grid, &plain, &shown) {
+            self.bars = lay_out(
+                &mut self.grid,
+                source,
+                &ctx,
+                area,
+                reveal,
+                &mut self.fit_rows,
+                &mut self.effects,
+            );
+        }
         let snapshot = self.grid.snapshot();
         self.marks.seen(&snapshot, ctx.now);
         let ctx = ctx.marks(&self.marks);
@@ -1053,6 +1134,8 @@ impl Session {
             source: &*source,
             origin: self.origin,
             aligns: cols.into_iter().zip(aligns).collect(),
+            home: self.home.as_deref(),
+            null_glyph: self.null_glyph.as_deref(),
         };
         render_with(&snapshot, &view, &ctx, area, buf);
         let mut y = area.bottom();

@@ -9,6 +9,7 @@ pub mod convoy_title;
 pub mod homes;
 pub mod image_build;
 pub mod kinds;
+pub mod placement_wait;
 pub mod ports;
 pub mod preview;
 pub mod project_image_layers;
@@ -18,8 +19,10 @@ pub mod random;
 pub mod reconcilers;
 pub mod repository_addressing;
 pub mod repository_inspection;
+pub mod rooms;
 pub mod standing;
 pub mod support;
+mod vessel_clones;
 pub mod weights_verbs;
 
 #[cfg(test)]

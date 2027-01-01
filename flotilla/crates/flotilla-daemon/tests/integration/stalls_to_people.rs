@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::dummy_fleet::convoy_named;
 
-const LADDERED: &str = "laddered";
+pub(crate) const LADDERED: &str = "laddered";
 
 /// A fleet whose turns take a minute, so a crew that carries on works long enough to be seen at it,
 /// and the task workflow with a ladder from an absent governor to `person:operator`.
@@ -98,7 +98,7 @@ pub(crate) async fn worker_in(fleet: &TestDaemon, name: &str, phase: CrewWorkPha
 /// Tells convoy `name`'s stalled worker to carry on, without touching the message about it.
 pub(crate) async fn resume(fleet: &TestDaemon, name: &str) {
     let resumed = fleet
-        .execute(CommandAction::CrewSupervise {
+        .execute(CommandAction::ConvoyResolveStall {
             namespace: Some(NAMESPACE.into()),
             convoy: name.into(),
             vessel: "work".into(),

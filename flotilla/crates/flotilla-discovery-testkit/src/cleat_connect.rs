@@ -40,6 +40,11 @@ pub fn observation(session: &str) -> SessionObservation {
     }
 }
 
+/// A tool's session, which nothing is read from, as its program prints.
+pub fn printing(session: &str) -> SessionObservation {
+    SessionObservation { activity: ScreenActivity::Active, ..observation(session) }
+}
+
 /// A session whose agent, read by `harness`'s recognizer, works or is at its empty composer.
 pub fn crew(session: &str, harness: &str, working: bool) -> SessionObservation {
     let record = ProgramStatusRecord {
@@ -234,6 +239,8 @@ fn entry(observation: &SessionObservation, controller_count: u32) -> DirectoryEn
         recreatable: false,
         cols: 200,
         rows: 50,
+        epoch: None,
+        protocol: cleat_protocol::packet::PROTOCOL_VERSION,
     }
 }
 

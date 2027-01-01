@@ -19,8 +19,13 @@ fn serialized_values_match_the_document() {
         )]
         .into(),
     };
-    let hello =
-        Hello { protocol_version: PROTOCOL_VERSION.into(), host_version: "test".into(), loadable_modules: vec![], publication: None };
+    let hello = Hello {
+        protocol_version: PROTOCOL_VERSION.into(),
+        host_version: "test".into(),
+        loadable_modules: vec![],
+        publication: None,
+        tells_declarations: false,
+    };
     let environment = Environment {
         resources: None,
         caller: None,
@@ -113,7 +118,7 @@ fn provision_failures_match_the_document() {
         ProtocolError::Refused { reason: "r".into() },
         ProtocolError::unavailable("r", Some(3)),
         ProtocolError::RateLimited { reason: "r".into(), retry_after: Some(2) },
-        ProtocolError::QuotaExhausted { reason: "r".into() },
+        ProtocolError::QuotaExhausted { reason: "r".into(), refusals: vec![] },
         ProtocolError::CredentialRejected { reason: "r".into() },
         ProtocolError::CommandFailed { reason: "r".into(), exit_code: 7, output: Secret::new("output") },
         ProtocolError::Internal { reason: "r".into(), provider_error: "detail".into() },

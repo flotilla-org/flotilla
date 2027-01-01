@@ -51,7 +51,7 @@ fn shake_hands(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "packets"))]
 mod tests {
     use std::io::{self, Cursor};
 

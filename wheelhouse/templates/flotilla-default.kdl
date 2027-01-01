@@ -196,3 +196,28 @@ workspace kind="inbox-of" name="Inbox" {
     };
   }
 }
+
+// What a person opens Wheelhouse to (docs/design/home.md): where to start
+// something, what waits on them, and what runs.
+
+workspace kind="home" name="Home" {
+  slot "start" kind="picker" link=""
+  slot "waiting" kind="table" link="flotilla:/tables/inbox?namespace=flotilla&rows=list&sort=-at&reader=to&tab=state%3AWaiting%20on%20you%3Awaiting&limit=5&title=Waiting%20for%20you&empty=Nothing%20is%20waiting%20on%20you.&opens=inbox"
+  slot "running" kind="table" link="flotilla:/tables/convoys?namespace=flotilla&rows=cards&sort=-crew.stalled,-metadata.creationTimestamp&where=status.phase%20in%20%5B%22Pending%22%2C%20%22Active%22%2C%20%22Interrupted%22%2C%20%22Landing%22%5D&title=Running%20now&empty=Nothing%20is%20running."
+  layout "reading" glyph="☰" {
+    split axis="column" {
+      tabs id="start" weight=40 { slots key="t:start"; };
+      tabs id="waiting" weight=25 { slots key="t:waiting"; };
+      tabs id="running" weight=35 { slots key="t:running"; slots rest=true; };
+    };
+  }
+  layout "running" glyph="▦" {
+    split axis="row" {
+      tabs id="running" weight=62 { slots key="t:running"; };
+      split axis="column" id="side" weight=38 {
+        tabs id="start" weight=60 { slots key="t:start"; };
+        tabs id="waiting" weight=40 { slots key="t:waiting"; slots rest=true; };
+      };
+    };
+  }
+}

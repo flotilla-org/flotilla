@@ -8,6 +8,7 @@
 //! for any caller, holds its granted memory until it is destroyed. A
 //! provision under way holds its own until its environment can be listed.
 use super::*;
+use can_take::{MEMORY, Refusal, Weighing};
 
 #[derive(Default)]
 pub(super) struct Machines {
@@ -37,10 +38,14 @@ pub(super) struct Provisioning {
     devices: Vec<DeviceRequest>,
 }
 impl Provisioning {
-    pub(super) fn holds(&self) -> Vec<GivenDevice> {
-        let given = |d: &DeviceRequest| GivenDevice { name: d.name.clone(), memory_bytes: d.memory_bytes, limited: false };
-        self.devices.iter().map(given).collect()
+    fn holds(&self) -> Vec<GivenDevice> {
+        asked_devices(&self.devices)
     }
+}
+/// What environments asking for `devices` hold of them.
+fn asked_devices(devices: &[DeviceRequest]) -> Vec<GivenDevice> {
+    let given = |d: &DeviceRequest| GivenDevice { name: d.name.clone(), memory_bytes: d.memory_bytes, limited: false };
+    devices.iter().map(given).collect()
 }
 /// What is set aside for a provision, until this is dropped.
 pub(super) struct Reserved {
@@ -127,36 +132,64 @@ impl Daemon {
         quota.resources.extend(self.device_quota(provider).await);
         Ok(quota)
     }
+    /// The machine of the user's own whose memory `provider`'s environments
+    /// take. None where the instance has none, or its machine is an environment
+    /// counted already (a carried one).
+    pub(super) fn shared_machine<'a>(&'a self, provider: &'a str, statuses: &[crate::HostStatus]) -> Option<&'a str> {
+        let shares = self.config.providers.contains_key(provider) && self.declared(provider, statuses).capabilities.machine_memory;
+        self.machine_of(provider, statuses).filter(|_| shares)
+    }
     /// Sets aside what `request`, as [`chosen`](Self::chosen) gives it, asks
     /// for on the machine `provider`'s environments run on: its memory, and
     /// that of its devices. Refused when either does not fit beside all
-    /// drydockd provisioned there. None where there is nothing to set aside:
-    /// the request names no device and the instance has no machine of the
-    /// user's own, or its machine is an environment counted already (a carried
-    /// one), or the environment the request names is there and has it all.
+    /// drydockd provisioned there. None where there is nothing to set aside.
     pub(super) async fn fits(&self, provider: &str, request: &ProvisionRequest) -> Result<Option<Reserved>, ProvisionError> {
-        let statuses = self.statuses();
-        let shares = self.config.providers.contains_key(provider) && self.declared(provider, &statuses).capabilities.machine_memory;
-        let machine = self.machine_of(provider, &statuses).filter(|_| shares);
-        if machine.is_none() && request.devices.is_empty() {
+        if self.shared_machine(provider, &self.statuses()).is_none() && request.devices.is_empty() {
             return Ok(None);
         }
+        let root = self.root(provider);
+        let turn = self.machines.turn(root);
+        let _turn = turn.lock().await;
+        let Weighing { mut refusals, aside } = self.weigh(provider, &request.into()).await?;
+        if !refusals.is_empty() {
+            let dimensions = refusals.iter().map(|refusal| refusal.told(provider)).collect();
+            let lasting = refusals.iter().position(|refusal| refusal.lasting);
+            let refusal = refusals.swap_remove(lasting.unwrap_or(0));
+            return Err(match refusal.error {
+                // One that no environment's end would change is not a quota to wait on.
+                ProtocolError::QuotaExhausted { reason, .. } if lasting.is_some() => {
+                    ProtocolError::Refused { reason: format!("{reason}; it could never fit, however long it waited") }
+                }
+                ProtocolError::QuotaExhausted { reason, .. } => ProtocolError::QuotaExhausted { reason, refusals: dimensions },
+                error => error,
+            }
+            .into());
+        }
+        let name = Name { provider: provider.to_owned(), holder: request.holder() };
+        let provisioning = |bytes| Provisioning { machine: root.to_owned(), name, bytes, devices: request.devices.clone() };
+        Ok(aside.map(|bytes| self.machines.reserve(provisioning(bytes))))
+    }
+    /// Whether each thing `ask` asks for, as [`choose`](Self::choose) leaves
+    /// it, fits on the machine `provider`'s environments run on beside all
+    /// drydockd provisioned there and `ask`'s own still to come: its devices,
+    /// then its memory where that is a machine of the user's own. This is what
+    /// admits a provision ([`fits`](Self::fits)) and what answers whether one
+    /// would be ([`would_take`](Self::would_take)). It sets nothing aside.
+    pub(super) async fn weigh(&self, provider: &str, ask: &CanTakeRequest) -> Result<Weighing, Error> {
+        let statuses = self.statuses();
+        let machine = self.shared_machine(provider, &statuses);
         // drydockd reads the machine as itself, whoever asks.
         let own = Self::from_inner(self.inner.clone());
         let root = self.root(provider);
-        let mine = Name { provider: provider.to_owned(), holder: request.holder() };
-        let turn = self.machines.turn(root);
-        let _turn = turn.lock().await;
-        let provisioning = |bytes| Provisioning { machine: root.to_owned(), name: mine.clone(), bytes, devices: request.devices.clone() };
         // Set aside unweighed: the machine's other instances still count it.
-        let overcommit = request.overcommit.unwrap_or_default();
-        let weighed = machine.filter(|_| overcommit != Overcommit::Unbounded);
-        if weighed.is_none() && request.devices.iter().all(|device| device.hold == Some(Hold::None)) {
+        let overcommit = ask.overcommit.unwrap_or_default();
+        let weighed_memory = machine.filter(|_| overcommit != Overcommit::Unbounded);
+        if weighed_memory.is_none() && ask.devices.iter().all(|device| device.hold == Some(Hold::None)) {
             let bytes = match machine {
-                Some(_) => own.machine_memory(provider).await?.asked(request),
+                Some(_) => own.machine_memory(provider).await?.held_by(&ask.size),
                 None => 0,
             };
-            return Ok(Some(self.machines.reserve(provisioning(bytes))));
+            return Ok(Weighing { refusals: vec![], aside: Some(bytes) });
         }
         // Read before the lists: a provision that ends meanwhile is in both, never in neither.
         let mut under_way = self.machines.under_way(root);
@@ -169,7 +202,9 @@ impl Daemon {
         let (rows, memories) = (rows, memories?);
 
         // One already being made for the same label ends as one environment.
-        under_way.remove(&mine);
+        if let Some(label) = &ask.label {
+            under_way.remove(&Name { provider: provider.to_owned(), holder: holder(label, ask.caller.as_ref()) });
+        }
         let mut taken = under_way.values().fold(0u64, |sum, p| sum.saturating_add(p.bytes));
         let mut environments = under_way.len();
         let mut holders: Vec<GivenDevice> = under_way.values().flat_map(Provisioning::holds).collect();
@@ -177,11 +212,11 @@ impl Daemon {
         for (member, listed) in rows {
             let listed = listed.map_err(|error| {
                 let reason = format!("{provider}'s machine also has the environments of {member}, which cannot be read: {error}");
-                ProvisionError::from(ProtocolError::unavailable(reason, None))
+                ProtocolError::unavailable(reason, None)
             })?;
             for row in listed {
-                if member == provider && request.names(&row) {
-                    return Ok(None);
+                if member == provider && ask.names(&row) {
+                    return Ok(Weighing::default());
                 }
                 let holder = holder(row.label.as_deref().unwrap_or_default(), row.caller.as_ref());
                 if under_way.contains_key(&Name { provider: member.to_owned(), holder }) {
@@ -191,29 +226,35 @@ impl Daemon {
                 holders.extend(row.devices.iter().cloned());
                 match &row.granted_size {
                     Some(size) => taken = taken.saturating_add(size.memory_bytes),
-                    None if request.owns(row.caller.as_ref()) => unread.push(format!("{} of {member}", row.id)),
+                    None if ask.owns(row.caller.as_ref()) => unread.push(format!("{} of {member}", row.id)),
                     None => unread.push(format!("one of {member}'s that is another caller's")),
                 }
             }
         }
-        self.devices_fit(provider, request, &holders)?;
-        let Some((limit, own_memory)) = memories else { return Ok(Some(self.machines.reserve(provisioning(0)))) };
-        let whole = own_memory.whole;
-        if weighed.is_none() {
-            return Ok(Some(self.machines.reserve(provisioning(own_memory.asked(request)))));
+        // The client's own still to come count as if they were there.
+        let beside: Vec<GivenDevice> = ask.beside.iter().flat_map(|beside| asked_devices(&beside.devices)).collect();
+        holders.extend(beside.iter().cloned());
+        let mut refusals: Vec<Refusal> =
+            ask.devices.iter().filter_map(|device| self.device_refused(provider, device, &holders, &beside)).collect();
+        let Some((limit, own_memory)) = memories else { return Ok(Weighing { refusals, aside: Some(0) }) };
+        if weighed_memory.is_none() {
+            return Ok(Weighing { refusals, aside: Some(own_memory.held_by(&ask.size)) });
         }
+        let whole = own_memory.whole;
         let limit = overcommit.of(limit);
-        if !unread.is_empty() {
+        let coming = ask.beside.iter().fold(0u64, |sum, beside| sum.saturating_add(own_memory.held_by(&beside.size)));
+        taken = taken.saturating_add(coming);
+        environments += ask.beside.len();
+        let free = limit.saturating_sub(taken);
+        // A machine granted whole takes any size, and only when nothing is on it.
+        let (asked, room) = if whole { (limit, environments == 0) } else { (ask.size.memory_bytes, ask.size.memory_bytes <= free) };
+        let refusal = if !unread.is_empty() {
             let reason = format!(
                 "the memory left on {provider}'s machine is not known: no memory limit can be read of environment {}",
                 unread.join(", ")
             );
-            return Err(ProtocolError::Refused { reason }.into());
-        }
-        let free = limit.saturating_sub(taken);
-        // A machine granted whole takes any size, and only when nothing is on it.
-        let (asked, room) = if whole { (limit, environments == 0) } else { (request.size.memory_bytes, request.size.memory_bytes <= free) };
-        if !room {
+            Some(Refusal::not_allowed(MEMORY, ProtocolError::Refused { reason }, false))
+        } else if !room {
             let asks = if whole { format!("the whole machine's {}", amount(asked)) } else { amount(asked) };
             let holding = if environments == 1 { "1 environment holds".to_owned() } else { format!("{environments} environments hold") };
             let reason = format!(
@@ -222,9 +263,18 @@ impl Daemon {
                 amount(taken),
                 amount(limit)
             );
-            return Err(ProtocolError::QuotaExhausted { reason }.into());
-        }
-        Ok(Some(self.machines.reserve(provisioning(asked))))
+            Some(Refusal {
+                dimension: MEMORY.into(),
+                error: ProtocolError::QuotaExhausted { reason, refusals: vec![] },
+                asked: Some(asked),
+                free: Some(free),
+                lasting: asked.saturating_add(coming) > limit,
+            })
+        } else {
+            None
+        };
+        refusals.extend(refusal);
+        Ok(Weighing { refusals, aside: Some(asked) })
     }
     /// What `provider`'s chain of parents ends at.
     pub(super) fn root<'a>(&'a self, provider: &'a str) -> &'a str {

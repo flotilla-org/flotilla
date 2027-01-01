@@ -4,6 +4,9 @@
 #ifndef UISHELL_DISPATCH_H
 #define UISHELL_DISPATCH_H
 
+// The window made because the user file had none to restore (uishell_main.c).
+global CFG_ID uishell_opened_afresh;
+
 // Which of a bucket's top-level nodes a file holds. The user file holds this
 // device's settings; its windows are the Dashboard's Presentation State,
 // in its own file (uishell_dashboard.c).
@@ -80,11 +83,15 @@ uishell_dispatch_config_command(String8 name)
 {
   B32 result = 1;
   
-  if(str8_match(name, str8_lit("user_settings"), 0) ||
-     str8_match(name, str8_lit("project_settings"), 0))
+  if(str8_match(name, str8_lit("user_settings"), 0)) { uishell_page_tab_open(str8_lit("user_settings")); }
+  else if(str8_match(name, str8_lit("project_settings"), 0))
   {
-    String8 expr = str8_match(name, str8_lit("user_settings"), 0) ? str8_lit("query:user_settings") : str8_lit("query:project_settings");
-    UIShell_RegsScope(.expr = expr, .do_big_rows = 1, .do_lister = 1)
+    uishell_settings_page_wanted = str8_lit("project");
+    uishell_page_tab_open(str8_lit("user_settings"));
+  }
+  else if(str8_match(name, str8_lit("find_setting"), 0))
+  {
+    UIShell_RegsScope(.expr = str8_lit("query:user_settings"), .do_big_rows = 1, .do_lister = 1)
     {
       uishell_push_cmd_current(str8_lit("push_query"));
     }
@@ -101,7 +108,7 @@ uishell_dispatch_config_command(String8 name)
   }
   else if(str8_match(name, str8_lit("connect"), 0))
   {
-    uishell_connect_open();
+    uishell_page_tab_open(str8_lit("connect"));
   }
   else if(str8_match(name, str8_lit("install_command_line_tools"), 0))
   {
@@ -231,6 +238,7 @@ uishell_dispatch_config_command(String8 name)
         F32 line_height_guess = 11.f * (monitor_dpi / 96.f);
         F32 num_lines_in_monitor_height = monitor_dim.y / line_height_guess;
         String8 reset_cmd = num_lines_in_monitor_height < 100 ? str8_lit("reset_to_compact_panels") : str8_lit("reset_to_default_panels");
+        uishell_opened_afresh = new_window->id;
         UIShell_RegsScope(.window = new_window->id)
         {
           uishell_push_cmd_current(reset_cmd);
@@ -554,6 +562,10 @@ uishell_dispatch_viewer_command(String8 name)
   {
     uishell_table_open_workspace(cfg_node_from_id(uishell_regs()->window), uishell_regs()->string);
   }
+  else if(str8_match(name, str8_lit("open_home"), 0))
+  {
+    uishell_template_open(cfg_node_from_id(uishell_regs()->window), str8_lit("home"), str8_zero(), str8_zero(), str8_zero());
+  }
   else if(str8_match(name, str8_lit("open_inbox"), 0))
   {
     uishell_template_open(cfg_node_from_id(uishell_regs()->window), str8_lit("inbox"), str8_zero(), str8_zero(), str8_zero());
@@ -660,8 +672,6 @@ global String8 uishell_launch_user_path;
   } \
 } while(0)
 
-#define UISHELL_APP_OPEN_USER_COMMAND_NAME() str8_lit("open_user")
-#define UISHELL_APP_OPEN_PROJECT_COMMAND_NAME() str8_lit("open_project")
 #define UISHELL_APP_REGISTER_CMD_PACKS() uishell_register_app_cmd_packs()
 
 // Invocations over the Automation Endpoint (uishell_automation.c).

@@ -55,8 +55,11 @@ pub struct ChangeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub enum ChangeRequestStatus {
     Open,
+    #[shape(level = "neutral")]
     Draft,
+    #[shape(level = "ok")]
     Merged,
+    #[shape(level = "neutral")]
     Closed,
 }
 
@@ -71,15 +74,44 @@ impl std::fmt::Display for ChangeRequestStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    flotilla_schema::Describe,
+    flotilla_schema::Shaped,
+    HeapBytes,
+)]
 pub struct IssueSource {
+    #[shape(title = "Service")]
     pub service: String,
+    #[shape(title = "Repository")]
     pub scope: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    flotilla_schema::Describe,
+    flotilla_schema::Shaped,
+    HeapBytes,
+)]
 pub struct IssueRef {
     pub source: IssueSource,
+    #[shape(title = "Issue")]
     pub id: String,
 }
 
@@ -98,19 +130,26 @@ impl IssueRef {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, flotilla_schema::Shaped)]
 #[serde(rename_all = "snake_case")]
 #[derive(flotilla_schema::Describe, HeapBytes)]
 pub enum IssueState {
     Open,
+    #[shape(level = "neutral")]
     Closed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, HeapBytes)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, flotilla_schema::Shaped, HeapBytes,
+)]
 pub struct Issue {
+    #[shape(role = "identity")]
     pub reference: IssueRef,
+    #[shape(title = "Title", role = "caption")]
     pub title: String,
+    #[shape(title = "Body")]
     pub body: Option<String>,
+    #[shape(title = "State", role = "state")]
     pub state: IssueState,
     #[shape(child)]
     pub labels: Vec<String>,
@@ -119,6 +158,7 @@ pub struct Issue {
     #[shape(child)]
     pub assignees: Vec<String>,
     /// When the external source last changed the issue.
+    #[shape(title = "Updated")]
     pub as_of: DateTime<Utc>,
     /// When Flotilla observed this exact snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,6 +337,11 @@ pub struct AgentHookEvent {
     /// among them: Claude Code's `Stop`. Absent on every other hook, and where the harness does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Vec<String>>,
+    /// What kind of run each of `background` is (#6114), in the harness's words: Claude Code's `shell`,
+    /// `monitor` and `subagent`. Empty with no `background`, and from an older hook client.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[builder(default)]
+    pub background_kinds: Vec<String>,
 }
 
 /// A helper agent an agent started, as its harness names it.

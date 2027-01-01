@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 use porthole_core::{
     ErrorCode, PortholeError,
     surface::SurfaceInfo,
-    wait::{LastObserved, WAIT_SAMPLE_INTERVAL, WaitCondition, WaitOutcome, WaitTimeout},
+    wait::{LastObserved, WAIT_SAMPLE_INTERVAL, WaitCondition, WaitOutcome, WaitTimeout, until_present},
 };
 use regex::Regex;
 use tokio::time::sleep;
 
-use crate::{MacOsAdapter, capture, enumerate::list_windows, frame_diff::Fingerprint};
+use crate::{MacOsAdapter, capture, elements, enumerate::list_windows, frame_diff::Fingerprint};
 
 pub async fn wait(
     adapter: &MacOsAdapter,
@@ -65,6 +65,7 @@ pub async fn wait(
                 sleep(WAIT_SAMPLE_INTERVAL).await;
             }
         }
+        WaitCondition::Element { selector } => until_present(|| elements::present(adapter, surface, selector), deadline).await,
         WaitCondition::Stable { window_ms, threshold_pct } => {
             let mut last_fp = sample_fingerprint(adapter, surface).await.map_err(|e| timeout_from_err(start, e))?;
             let mut last_change_at = Instant::now();

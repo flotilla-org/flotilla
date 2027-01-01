@@ -1,7 +1,10 @@
 //! Settings (wheelhouse-core's settings.rs) as typed values.
 use super::*;
+use std::ffi::c_void;
 use wheelhouse_core::settings::shortcuts::{Chord, Platform};
-use wheelhouse_core::settings::{is_path, part_of, Level, Old, Part, Query, Settings, ThemeName, Value, Want, Written, LEVELS};
+use wheelhouse_core::settings::{
+    footer, is_path, part_of, Change, Keep, Level, NotOfItsType, Old, Part, Query, Settings, ThemeName, Value, Want, LEVELS,
+};
 
 /// Where a setting's value comes from, most specific first: the first level
 /// with one wins.
@@ -58,6 +61,16 @@ pub struct WheelhouseSettingValue {
 pub struct WheelhouseSettings {
     pub(crate) settings: Settings,
     report: String,
+    keep: Vec<Keep>,
+}
+
+impl WheelhouseSettings {
+    fn kept(&mut self, change: impl FnOnce(&mut Settings) -> Result<Vec<Keep>, NotOfItsType>) -> u32 {
+        let kept = change(&mut self.settings);
+        let changed = kept.is_ok();
+        self.keep = kept.unwrap_or_default();
+        changed as u32
+    }
 }
 
 /// Reads settings, holds "You" (what a person changed, the same on every
@@ -66,7 +79,7 @@ pub struct WheelhouseSettings {
 #[no_mangle]
 pub extern "C" fn wheelhouse_settings_new() -> *mut WheelhouseSettings {
     let platform = if cfg!(target_os = "macos") { Platform::Mac } else { Platform::Other };
-    Box::into_raw(Box::new(WheelhouseSettings { settings: Settings::new(platform), report: String::new() }))
+    Box::into_raw(Box::new(WheelhouseSettings { settings: Settings::new(platform), report: String::new(), keep: vec![] }))
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_settings_free(h: *mut WheelhouseSettings) {
@@ -163,24 +176,96 @@ pub unsafe extern "C" fn wheelhouse_setting_yours(h: *const WheelhouseSettings, 
     Text::borrowed(name.borrow().ok().and_then(|name| (*h).settings.you().get(name)).unwrap_or(""))
 }
 
-/// Nothing changed: the value isn't of the setting's type.
-pub const WHEELHOUSE_WRITTEN_NOWHERE: u32 = 0;
-/// The person's settings have it.
-pub const WHEELHOUSE_WRITTEN_YOU: u32 = 1;
-/// It is this device's, for the host to save.
-pub const WHEELHOUSE_WRITTEN_DEVICE: u32 = 2;
+/// Changes to a setting: to a value, where an empty one is what it has
+/// without; the same, as part of the change before it (a drag, or typing);
+/// taking the last one back; and having a value of its own on this device,
+/// or the same as everywhere.
+pub const WHEELHOUSE_CHANGE_TO: u32 = 0;
+pub const WHEELHOUSE_CHANGE_ALONG: u32 = 1;
+pub const WHEELHOUSE_CHANGE_UNDO: u32 = 2;
+pub const WHEELHOUSE_CHANGE_ONLY_HERE: u32 = 3;
+pub const WHEELHOUSE_CHANGE_EVERYWHERE: u32 = 4;
 
-/// Gives the user's setting `name` a value; an empty one goes back to what it
-/// has without. `differs`: this device already has its own. Returns where it
-/// went, a WHEELHOUSE_WRITTEN_NOWHERE to _DEVICE.
+/// Changes a setting: the user's by its name, the project's as
+/// `project.<name>`, or a theme color as `theme_color <tags>`. `host` is what
+/// the host holds for it now. Returns 0, and nothing changes, for a value that
+/// isn't of the setting's type; else the host saves what
+/// wheelhouse_setting_keep gives.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_setting_write(h: *mut WheelhouseSettings, name: Text, value: Text, differs: u32) -> u32 {
-    let (Ok(name), Ok(value)) = (name.borrow(), value.borrow()) else { return WHEELHOUSE_WRITTEN_NOWHERE };
-    match (*h).settings.write(name, value, differs != 0) {
-        Written::Nowhere => WHEELHOUSE_WRITTEN_NOWHERE,
-        Written::You => WHEELHOUSE_WRITTEN_YOU,
-        Written::Device => WHEELHOUSE_WRITTEN_DEVICE,
-    }
+pub unsafe extern "C" fn wheelhouse_setting_change(h: *mut WheelhouseSettings, key: Text, change: u32, value: Text, host: Text) -> u32 {
+    let h = &mut *h;
+    h.keep.clear();
+    let (Ok(key), Ok(value), Ok(host)) = (key.borrow(), value.borrow(), host.borrow()) else { return 0 };
+    let change = match change {
+        WHEELHOUSE_CHANGE_TO => Change::To(value),
+        WHEELHOUSE_CHANGE_ALONG => Change::Along(value),
+        WHEELHOUSE_CHANGE_UNDO => Change::Undo,
+        WHEELHOUSE_CHANGE_ONLY_HERE => Change::OnlyHere,
+        WHEELHOUSE_CHANGE_EVERYWHERE => Change::Everywhere,
+        _ => return 0,
+    };
+    h.kept(|settings| settings.change(key, change, host))
+}
+
+/// Chooses the theme `name`, just saved from what is seen: what the person
+/// changed that is now in it is no longer theirs, and one
+/// WHEELHOUSE_CHANGE_UNDO of `theme` takes back both. Returns 0, and nothing
+/// changes, where there is no such theme; else the host saves what
+/// wheelhouse_setting_keep gives.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_setting_choose_saved_theme(
+    h: *mut WheelhouseSettings,
+    held: WheelhouseSettingsHeld,
+    host: *mut c_void,
+    name: Text,
+) -> u32 {
+    let held = |key: &str| unsafe { held(host, Text::borrowed(key)).borrow().unwrap_or("") };
+    (*h).kept(|settings| settings.choose_saved(name.borrow().unwrap_or(""), held))
+}
+
+/// The `index`th thing the host saves after the last change: `value`, empty
+/// for none, as what it holds itself for `key`, this device's own value or the
+/// project's. Returns 0 past the last. Both live until the next change.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_setting_keep(h: *const WheelhouseSettings, index: usize, key: *mut Text, value: *mut Text) -> u32 {
+    let h = &*h;
+    let Some(keep) = h.keep.get(index) else { return 0 };
+    (*key, *value) = (Text::borrowed(&keep.key), Text::borrowed(&keep.value));
+    1
+}
+
+/// The setting that keeps the commands at the sidebar's foot.
+#[no_mangle]
+pub extern "C" fn wheelhouse_footer_setting() -> Text {
+    Text::borrowed(footer::SETTING)
+}
+
+unsafe fn command_out(command: Option<&'static str>, out: *mut Text) -> u32 {
+    let Some(command) = command else { return 0 };
+    *out = Text::borrowed(command);
+    1
+}
+
+/// The command at `index` of those a footer can hold. Returns 0 past the last.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_footer_offers(index: usize, out: *mut Text) -> u32 {
+    command_out(footer::commands().nth(index), out)
+}
+
+/// The command at `index` of those a footer `saved` as this shows. Returns 0
+/// past the last.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_footer_command(saved: Text, index: usize, out: *mut Text) -> u32 {
+    command_out(footer::shown(saved.borrow().unwrap_or("")).nth(index), out)
+}
+
+/// `saved` with `command` at `to` of those shown, at the end where that is
+/// past them, or with -1 without it. It lives until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_footer_put(h: *mut WheelhouseSettings, saved: Text, command: Text, to: i64) -> Text {
+    let h = &mut *h;
+    h.report = footer::put(saved.borrow().unwrap_or(""), command.borrow().unwrap_or(""), usize::try_from(to).ok());
+    Text::borrowed(&h.report)
 }
 
 /// Moves whenever what the person changed does.

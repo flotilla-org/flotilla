@@ -4,12 +4,12 @@ use std::{
 };
 
 use cleat_protocol::{
+    history::{HistoryExtent, HistoryRequest, HistoryRows},
     provider::{
         DirtyState, TerminalCellFlags, TerminalCellWidth, TerminalCursor as ProviderCursor, TerminalCursorStyle as ProviderCursorStyle,
         TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle, TerminalRenderUpdate,
         TerminalRenderUpdateOp, TerminalRenderUpdateOpKind, TerminalRgb, TerminalScrollbackExtent, TerminalScrollbarState,
-        TerminalStyleColor, TerminalStyleColorTag, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
-        TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
+        TerminalStyleColor, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome, TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
     },
     vt::{
         CellFlags, CellWidth, CursorState, CursorStyle, MouseReportFormat, MouseTrackingMode, ResolvedCell, Rgb, ScreenGrid,
@@ -30,6 +30,8 @@ use super::{
     },
     ClientCapabilities, ColorLevel, MouseAction, MouseButton, MouseModifiers, VtEngine,
 };
+
+mod rows;
 
 const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
 const MAX_RENDER_HYPERLINK_BYTES: usize = 1024 * 1024;
@@ -58,6 +60,7 @@ pub struct GhosttyVtEngine {
     attachment_views: BTreeMap<u128, HistoryView>,
     history_cache: BTreeMap<(HistoryScreen, u64), Arc<HistoryFrame>>,
     history_images: BTreeMap<u64, Weak<HistoryImage>>,
+    positions: Option<rows::Positions>,
     render_state: RenderStateHandle,
     row_iter: RowIteratorHandle,
     row_cells: RowCellsHandle,
@@ -107,6 +110,7 @@ impl GhosttyVtEngine {
             attachment_views: BTreeMap::new(),
             history_cache: BTreeMap::new(),
             history_images: BTreeMap::new(),
+            positions: None,
             render_state,
             row_iter,
             row_cells,
@@ -234,10 +238,10 @@ impl GhosttyVtEngine {
                     width: terminal_cell_width_from_vt(resolved_cell.width),
                     resolved_fg: terminal_rgb_from_rgb(resolved_cell.fg),
                     resolved_bg: terminal_rgb_from_rgb(resolved_cell.bg),
-                    fg_color: terminal_style_color_from_ghostty(style.fg_color),
-                    bg_color: terminal_style_color_from_ghostty(style.bg_color),
+                    fg_color: terminal_style_color_from_ghostty(style.fg_color, &colors.palette),
+                    bg_color: terminal_style_color_from_ghostty(style.bg_color, &colors.palette),
                     underline_style: resolved_cell.underline_style,
-                    underline_color: terminal_style_color_from_ghostty(style.underline_color),
+                    underline_color: terminal_style_color_from_ghostty(style.underline_color, &colors.palette),
                     protected: cell.protected,
                     semantic: resolved_cell.semantic,
                     has_hyperlink: cell.has_hyperlink,
@@ -349,6 +353,23 @@ fn rgb_to_ghostty(rgb: Rgb) -> ghostty_ffi::GhosttyColorRgb {
     ghostty_ffi::GhosttyColorRgb { r: rgb.r, g: rgb.g, b: rgb.b }
 }
 
+impl GhosttyVtEngine {
+    /// Show a view from a row of the scrollback on, or live from its end.
+    fn place_attachment_view(&mut self, id: u128, target: u64) -> Result<bool, String> {
+        let state = self.terminal.history_state(GhosttyTerminalScreen::Primary)?.ok_or("primary screen absent")?;
+        if target >= state.total_rows.saturating_sub(u64::from(state.rows)) {
+            self.release_attachment_view(id);
+            return Ok(false);
+        }
+        if !self.attachment_views.contains_key(&id) && self.attachment_views.len() >= 128 {
+            return Err("session history-view limit reached".into());
+        }
+        let view = self.history_view(HistoryScreen::Primary, u32::try_from(target).map_err(|e| e.to_string())?)?;
+        self.attachment_views.insert(id, view);
+        Ok(true)
+    }
+}
+
 impl VtEngine for GhosttyVtEngine {
     fn virtual_placements(&self) -> Vec<cleat_protocol::provider::TerminalVirtualPlacement> {
         self.virtual_declarations.clone()
@@ -383,6 +404,10 @@ impl VtEngine for GhosttyVtEngine {
 
     fn screen_change(&mut self) -> Result<Option<super::ScreenChange>, String> {
         let damaged = self.capture_activity_damage()?;
+        // A client keeps rows that are off the screen, and hears with a frame
+        // that they are gone.
+        let had = self.positions.as_ref().map(rows::Positions::id);
+        let damaged = damaged | (had.is_some() && had != Some(self.see_history()?.id));
         Ok(Some(super::ScreenChange { damaged, cursor: self.read_cursor_state()? }))
     }
 
@@ -422,6 +447,7 @@ impl VtEngine for GhosttyVtEngine {
         self.cols = cols;
         self.rows = rows;
         self.refresh_mouse_encoder_size();
+        self.see_history()?;
         Ok(())
     }
 
@@ -492,16 +518,19 @@ impl VtEngine for GhosttyVtEngine {
             ViewportCommand::DeltaRows(delta) => current.saturating_add_signed(delta).min(bottom),
             ViewportCommand::Bottom => unreachable!(),
         };
-        if target == bottom {
-            self.release_attachment_view(id);
-            return Ok(false);
-        }
-        if !self.attachment_views.contains_key(&id) && self.attachment_views.len() >= 128 {
-            return Err("session history-view limit reached".into());
-        }
-        let view = self.history_view(HistoryScreen::Primary, u32::try_from(target).map_err(|e| e.to_string())?)?;
-        self.attachment_views.insert(id, view);
-        Ok(true)
+        self.place_attachment_view(id, target)
+    }
+
+    fn history_extent(&mut self) -> Result<Option<HistoryExtent>, String> {
+        self.see_history().map(Some)
+    }
+
+    fn history_rows(&mut self, request: HistoryRequest) -> Result<HistoryRows, String> {
+        self.read_history_rows(request)
+    }
+
+    fn set_attachment_view_at(&mut self, id: u128, history: u64, row: u64) -> Result<Option<bool>, String> {
+        GhosttyVtEngine::set_attachment_view_at(self, id, history, row)
     }
 
     fn release_attachment_view(&mut self, id: u128) {
@@ -600,6 +629,7 @@ impl VtEngine for GhosttyVtEngine {
             })
             .collect();
         Ok(Some(cleat_protocol::provider::CapturedView {
+            history: self.see_history()?,
             update,
             discarded: frame.history_discarded,
             images: frame
@@ -1153,11 +1183,13 @@ fn rgb_from_ghostty_style_color(color: GhosttyStyleColor) -> Option<Rgb> {
     }
 }
 
-fn terminal_style_color_from_ghostty(color: GhosttyStyleColor) -> TerminalStyleColor {
+fn terminal_style_color_from_ghostty(color: GhosttyStyleColor, palette: &[ghostty_ffi::GhosttyColorRgb; 256]) -> TerminalStyleColor {
     match color.tag {
         GhosttyStyleColorTag::None => TerminalStyleColor::default(),
         GhosttyStyleColorTag::Palette => {
-            TerminalStyleColor { tag: TerminalStyleColorTag::Palette, palette_index: unsafe { color.value.palette }, rgb: None }
+            let palette_index = unsafe { color.value.palette };
+            let rgb = terminal_rgb_from_rgb(rgb_from_ghostty(palette[usize::from(palette_index)]));
+            TerminalStyleColor { rgb: Some(rgb), ..TerminalStyleColor::palette(palette_index) }
         }
         GhosttyStyleColorTag::Rgb => {
             let rgb = unsafe { color.value.rgb };
@@ -1954,7 +1986,9 @@ mod image_delivery_tests {
             let mut receiver = ImageReceiver::default();
             let mut transfer =
                 ImageTransfer::negotiated(3, RenderBundle::live(update.clone(), assets), &mut HashSet::new(), false).unwrap();
-            let offer = transfer.next(3).unwrap().unwrap().decode::<cleat_protocol::packet::ImageFile>().unwrap();
+            let Some(cleat_protocol::message::DaemonMessage::ImageFile { file: offer, .. }) = transfer.next(3) else {
+                panic!("the image was not offered as a file")
+            };
             assert!(receiver.file(&offer));
             transfer
                 .file_result(cleat_protocol::packet::ImageFileResult { image_id: 7, generation: offer.generation, acquired: true })

@@ -20,31 +20,39 @@ pub enum ChangeRequestState {
     #[store(code = "op")]
     Open,
     #[store(code = "dr")]
+    #[store(level = "neutral")]
     Draft,
     #[store(code = "mg")]
+    #[store(level = "ok")]
     Merged,
     #[store(code = "cl")]
+    #[store(level = "neutral")]
     Closed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub enum ReviewDecision {
     #[store(code = "ap")]
+    #[store(level = "ok")]
     Approved,
     #[store(code = "cr")]
+    #[store(level = "warn")]
     ChangesRequested,
     #[store(code = "rq")]
     Required,
     /// The forge reports no review decision; an unobserved one is a null column.
     #[store(code = "no")]
+    #[store(level = "neutral")]
     None,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub enum Checks {
     #[store(code = "pa")]
+    #[store(level = "ok")]
     Pass,
     #[store(code = "fa")]
+    #[store(level = "critical")]
     Fail,
     #[store(code = "pe")]
     Pending,
@@ -77,6 +85,7 @@ pub enum Mergeability {
     #[store(code = "me")]
     Mergeable,
     #[store(code = "co")]
+    #[store(level = "warn")]
     Conflicting,
 }
 
@@ -85,6 +94,7 @@ pub enum IssueState {
     #[store(code = "op")]
     Open,
     #[store(code = "cl")]
+    #[store(level = "neutral")]
     Closed,
 }
 
@@ -319,8 +329,12 @@ pub struct IssueRecord {
 
 impl IssueRecord {
     /// What its table is to a person choosing one.
-    pub(super) const DESCRIBED: &'static [Described] =
-        &[Described::Titled { title: "Issues", holds: "The issues work is linked to, as last read from their forge." }];
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Issues", holds: "The issues work is linked to, as last read from their forge." },
+        Described::Role { column: "state", role: "state" },
+        Described::Heading { column: "scope", title: "Repository" },
+        Described::Heading { column: "updated_at", title: "Updated" },
+    ];
 }
 
 impl IssueRecord {
@@ -401,6 +415,14 @@ const CHANGE_REQUEST_PAGE: &[Described] = &[
         holds: "The pull requests work is linked to, with their reviews and checks, as last read from their forge.",
     },
     Described::Link { table: "forge", fields: &[("forge", "resource.name")] },
+    Described::Role { column: "state", role: "state" },
+    Described::Heading { column: "scope", title: "Repository" },
+    Described::Heading { column: "review_decision", title: "Review" },
+    Described::Heading { column: "review_requested_from_owner", title: "Your review asked" },
+    Described::Heading { column: "actionable_at_head", title: "Review to answer" },
+    Described::Heading { column: "head_sha", title: "Head commit" },
+    Described::Heading { column: "head_branch", title: "Branch" },
+    Described::Heading { column: "web_url", title: "Page" },
     Described::Computed { column: "forge", parts: &[Part::Field { field: "address", after: "forge:", until: Some('/') }] },
     Described::Joined { table: "forge", on: Some("forge"), columns: &[("forge_kind", "forge_kind"), ("forge_root", "https_url")] },
     Described::Computed {

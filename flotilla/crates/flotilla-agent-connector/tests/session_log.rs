@@ -92,6 +92,15 @@ fn a_path_identifies_its_thread_and_role(tc: hegel::TestCase) {
     );
 }
 
+// OpenCode's ids have a `_`, and keep it where a pattern takes the whole id (#6072).
+#[test]
+fn a_whole_id_keeps_its_underscore() {
+    let files = [LogFilePattern { role: LogRole::Transcript, pattern: "conversations/{thread_id}.jsonl" }];
+    let thread = ThreadId::new("ses_d3de30274ffeXyZ").unwrap();
+    assert_eq!(identify(&files, "conversations/ses_d3de30274ffeXyZ.jsonl"), Some((thread, LogRole::Transcript)));
+    assert_eq!(identify(&files, "conversations/ses_d3de.30274ffeXyZ.jsonl"), None);
+}
+
 // Whichever of some texts were typed joined as one prompt, a transcript's record of it names texts
 // that join, in order, to that prompt, though they repeat and prefix one another; and it names none
 // where the prompt holds anything more. The two letters make both collisions common.

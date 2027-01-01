@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use flotilla_protocol::{
     commands::{ExplainedDischarge, ExplainedEndedVessel, ExplainedSubjectFact, ExplainedSubjectObservation},
+    old_names::{OldNameRow, OldNameSide, OldNamesResponse},
     result_set::ConvoySubjectRow,
     CanonicalHostId, CommandValue, ConvoyExplanation, DaemonEvent, EnvironmentId, EvidenceFreshness, ExplainedDecisionLedger,
     ExplainedSettlement, ExplainedUnclaimedWork, ExplainedUnmetExpectation, FulfilmentAllocation, HostName, HostSnapshot, HostSummary,
@@ -528,7 +529,11 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             refused_candidates: Vec::new(),
-            viable_not_selected: Vec::new(),
+            viable_not_selected: vec![flotilla_protocol::PlacementViableCandidate {
+                kind: "docker-b2".into(),
+                target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("b2"), display_name: "b2".into() },
+                reason: "minimal alternative; image to pull, for macos-scarce image held".into(),
+            }],
             allocation: Some(FulfilmentAllocation {
                 chosen_kind: "macos-scarce".into(),
                 candidates: vec![flotilla_protocol::FulfilmentAllocationCandidate {
@@ -590,6 +595,10 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     };
 
     let output = format_convoy_explanation_human(&explanation);
+    assert!(
+        output.contains("  Passed over docker-b2 on b2: minimal alternative; image to pull, for macos-scarce image held\n"),
+        "{output}"
+    );
     // Each hold is named by its kind and what it names.
     assert!(
         output.contains("Held by:\n  - change-request: forge:dummy-forge/repo:dummy%2Ffleet/cr:1\n  - message: message-1\n"),
@@ -901,6 +910,55 @@ fn crew_stalls_format_preserves_full_evidence() {
     let full = format_command_result(&CommandValue::CrewStalls(Box::new(flotilla_protocol::CrewStallsResponse { full: true, ..response })));
     assert!(full.contains(&evidence));
     assert!(full.contains("artifact/evidence"));
+}
+
+// #6004: each old name says what it is now, its uses, and who needs it or that it can go; a client no
+// fleet update reaches is told apart.
+#[test]
+fn old_names_say_who_needs_them_and_which_can_go() {
+    let side = |side: &str, name: &str, host: Option<&str>, speaks: Option<&str>, why: Option<&str>| OldNameSide {
+        side: side.into(),
+        name: name.into(),
+        host: host.map(Into::into),
+        speaks: speaks.map(Into::into),
+        heard_at: None,
+        why: why.map(Into::into),
+    };
+    let row = |kind: &str, of: &str, name: &str, now: Option<&str>, uses, needed_by| OldNameRow {
+        kind: kind.into(),
+        of: of.into(),
+        name: name.into(),
+        now: now.map(Into::into),
+        since: Default::default(),
+        uses,
+        needed_by,
+    };
+    let names = OldNamesResponse {
+        names: vec![
+            row("column", "convoys", "ensured_from", None, 0, vec![]),
+            row(
+                "verb",
+                "",
+                "convoy.supervise",
+                Some("convoy.resolve_stall"),
+                3,
+                vec![
+                    side("host", "kiwi", None, Some("25-27"), None),
+                    side("vessel", "env-1", Some("feta"), None, Some("it has not called since the daemon started")),
+                ],
+            ),
+        ],
+        outside: vec![side("client", "a browser", Some("feta"), None, Some("it states no version"))],
+    };
+    assert_eq!(
+        format_command_result(&CommandValue::OldNames(Box::new(names))),
+        "verb convoy.supervise, now convoy.resolve_stall; used 3 times since the daemons started\n    \
+         needed by host kiwi, which speaks 25-27\n    \
+         needed by vessel env-1 on feta: it has not called since the daemon started\n\
+         column ensured_from of convoys, removed; used 0 times since the daemons started\n    can go now\n\
+         Clients no fleet update reaches, which hold no name up:\n    \
+         client a browser on feta: it states no version\n"
+    );
 }
 
 // #5961: where a stall's home did not answer, the row says so and names the host, and says nothing of

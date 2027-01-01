@@ -66,7 +66,7 @@ A **front scrim** over the panels without the keyboard, built before `panel_box`
 
 ## Scope & sequencing
 
-All knobs (gap, thickness, inactive-dim strength, window-edge controls) are **user settings now** — code-declared, ranged → sliders, like `overlay_scrollbars`/`animation_speed`. They migrate to **Theme** parameters in the later theme pass ([theme-design-notes](theme-design-notes.md) thread B, "beyond colors → metrics/density"); the setting/theme duality is already the model, so this is not throwaway.
+All knobs (gap, thickness, inactive-dim strength, window-edge controls) are **user settings now** — code-declared, ranged → sliders, like `overlay_scrollbars`. They migrate to **Theme** parameters in the later theme pass ([theme-design-notes](theme-design-notes.md) thread B, "beyond colors → metrics/density"); the setting/theme duality is already the model, so this is not throwaway.
 
 **Deferred (noted, not now):** tab auto-hide / compact tab-strip layouts; attention blur/desaturate (surface-composite); the concave tab-base fillet (effects toolchain); the Selected-Workspace integration + the broader sidebar/preview selection restyle (andamento); migrating these metrics into Theme.
 

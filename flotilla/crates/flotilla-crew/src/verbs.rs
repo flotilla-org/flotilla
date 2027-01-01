@@ -41,6 +41,7 @@ mod wait;
 
 pub use message::{answered, relaunched, sent, MessageCall, MessageSend};
 pub use session::SessionSend;
+pub use wait::wait_declaration;
 pub use wait::WaitReads;
 
 /// An operation's run, its value or its refusal.

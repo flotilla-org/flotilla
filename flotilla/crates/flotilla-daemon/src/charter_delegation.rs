@@ -3,14 +3,15 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
 use flotilla_charter::{
+    charter_heads::{CharterHeads, Head, Reader},
     charter_store::{
-        charter_image_layer_source, CharterSnapshot, LayerDirectorySnapshot, SourceHead, CHARTER_IMAGE_LAYER_PATH,
-        PROJECT_IMAGE_LAYER_PATH, PROJECT_IMAGE_MANAGER,
+        charter_image_layer_source, CharterSnapshot, LayerDirectorySnapshot, CHARTER_IMAGE_LAYER_PATH, PROJECT_IMAGE_LAYER_PATH,
+        PROJECT_IMAGE_MANAGER,
     },
     ops_entry::{
         materialized_workflow_name, parse_operational_entry, OperationalEntryDefinition, IGNORED_FIELDS_ANNOTATION,
@@ -46,30 +47,24 @@ pub(crate) trait CharterReader: Send + Sync {
 pub(crate) struct BoundCharterReader<'a> {
     cache: &'a Path,
     vcs: Option<&'a dyn flotilla_vcs::vcs::Vcs>,
-    /// Each charter read, and where its source stood as it was.
-    read: Mutex<Vec<(CharterSource, SourceHead)>>,
+    /// Follows each source read for the manifests that named it.
+    heads: Option<&'a CharterHeads>,
 }
 
 impl<'a> BoundCharterReader<'a> {
     pub(crate) fn new(cache: &'a Path, vcs: Option<&'a dyn flotilla_vcs::vcs::Vcs>) -> Self {
-        Self { cache, vcs, read: Mutex::default() }
+        Self { cache, vcs, heads: None }
     }
 
-    /// Every charter this reader read, and where its source stood as it was. A charter's image
-    /// layer is its source's too, at that head or a later one.
-    pub(crate) fn into_read(self) -> Vec<(CharterSource, SourceHead)> {
-        self.read.into_inner().unwrap_or_else(PoisonError::into_inner)
+    /// Follows in `heads` each source this reader reads.
+    pub(crate) fn following(self, heads: &'a CharterHeads) -> Self {
+        Self { heads: Some(heads), ..self }
     }
 
-    /// Whether each source of `read` still stands where it did. One that cannot be told does not.
-    pub(crate) async fn all_stand(&self, read: &[(CharterSource, SourceHead)]) -> bool {
-        for (source, head) in read {
-            let Ok(cache) = self.source_cache(source) else { return false };
-            if flotilla_charter::charter_store::source_head(source, &cache, self.vcs).await.as_ref() != Ok(head) {
-                return false;
-            }
+    fn follow(&self, source: &CharterSource) {
+        if let Some(heads) = self.heads {
+            heads.read(Reader::Manifests, Head::of(source));
         }
-        true
     }
 
     fn source_cache(&self, source: &CharterSource) -> Result<PathBuf, String> {
@@ -109,14 +104,12 @@ impl<'a> BoundCharterReader<'a> {
 #[async_trait]
 impl CharterReader for BoundCharterReader<'_> {
     async fn read(&self, source: &CharterSource) -> Result<CharterSnapshot, String> {
-        let cache = self.source_cache(source)?;
-        let head = flotilla_charter::charter_store::source_head(source, &cache, self.vcs).await?;
-        let snapshot = flotilla_charter::charter_store::read_charter_at(source, &head, &cache, self.vcs).await?;
-        self.read.lock().unwrap_or_else(PoisonError::into_inner).push((source.clone(), head));
-        Ok(snapshot)
+        self.follow(source);
+        flotilla_charter::charter_store::read_charter_source(source, &self.source_cache(source)?, self.vcs).await
     }
 
     async fn read_layer(&self, source: &CharterSource) -> Result<Option<LayerDirectorySnapshot>, String> {
+        self.follow(source);
         let cache = self.source_cache(source)?;
         flotilla_charter::charter_store::read_layer_directory(source, &cache, self.vcs).await
     }

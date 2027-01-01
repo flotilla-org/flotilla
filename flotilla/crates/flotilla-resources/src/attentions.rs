@@ -127,6 +127,12 @@ pub enum Fact {
     /// A crew's vessel was lost before the end of its conversation was saved. Nothing brings it
     /// back, so it stands until a person acknowledges it.
     ConversationEndLost { convoy: String, role: String },
+    /// An ended convoy's checkout, by its record name at the host that held it, went with its vessel
+    /// before it was removed. Nothing brings it back, so it stands until a person acknowledges it.
+    CheckoutLost { convoy: String, host: String, checkout: String },
+    /// An ended convoy's checkout, by its record name at the host that holds it, is kept with the vessel
+    /// that stopped under its crew: nobody could look at it, or it holds work that exists nowhere else.
+    CheckoutKept { convoy: String, host: String, checkout: String },
 }
 
 impl Fact {
@@ -137,7 +143,11 @@ impl Fact {
             Fact::CredentialRefresh { .. } | Fact::AccountLimit { .. } => Sender::Capabilities,
             Fact::DeliveryHeld { .. } => Sender::TurnRules,
             Fact::Stalled { .. } | Fact::VesselFailed { .. } => Sender::StallJudge,
-            Fact::AgentUnreachable { .. } | Fact::ConversationsUnsaved { .. } | Fact::ConversationEndLost { .. } => Sender::Vessels,
+            Fact::AgentUnreachable { .. }
+            | Fact::ConversationsUnsaved { .. }
+            | Fact::ConversationEndLost { .. }
+            | Fact::CheckoutLost { .. }
+            | Fact::CheckoutKept { .. } => Sender::Vessels,
         }
     }
 
@@ -161,6 +171,9 @@ impl Fact {
             | Fact::AccountLimit { convoy, role }
             | Fact::ConversationEndLost { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
             Fact::ConversationsUnsaved { host } => Subject::Host { host: host.clone() },
+            Fact::CheckoutLost { host, checkout, .. } | Fact::CheckoutKept { host, checkout, .. } => {
+                Subject::Checkout { host: host.clone(), checkout: checkout.clone() }
+            }
         }
     }
 
@@ -177,6 +190,8 @@ impl Fact {
             | Fact::Stalled { convoy, .. }
             | Fact::AccountLimit { convoy, .. }
             | Fact::ConversationEndLost { convoy, .. }
+            | Fact::CheckoutLost { convoy, .. }
+            | Fact::CheckoutKept { convoy, .. }
             | Fact::VesselFailed { convoy, .. }
             | Fact::AgentUnreachable { convoy, .. } => Some(convoy),
             Fact::ConversationsUnsaved { .. } => None,
@@ -227,8 +242,21 @@ const ACCOUNT_LIMIT: &str = "stopped at its account's usage limit";
 const FAILED: &str = "failed";
 const UNREACHABLE: &str = "can't be reached in its vessel";
 const END_LOST: &str = "lost the end of its conversation";
-const HAPPENED: [&str; 11] =
-    [HELD, REFUSED, NOT_RECLAIMED, CREDENTIALS_FAILING, NOT_DELIVERED, AT_PROMPT, STOPPED, ACCOUNT_LIMIT, FAILED, UNREACHABLE, END_LOST];
+const CHECKOUT_LOST: &str = "ended, and lost a checkout with its vessel";
+const HAPPENED: [&str; 12] = [
+    HELD,
+    REFUSED,
+    NOT_RECLAIMED,
+    CREDENTIALS_FAILING,
+    NOT_DELIVERED,
+    AT_PROMPT,
+    STOPPED,
+    ACCOUNT_LIMIT,
+    FAILED,
+    UNREACHABLE,
+    END_LOST,
+    CHECKOUT_LOST,
+];
 
 impl Attention {
     /// What a person reads: a line saying what happened and to which crew of `convoy`, by the name
@@ -239,7 +267,8 @@ impl Attention {
             Fact::Drift { .. } | Fact::ConversationsUnsaved { .. } => (None, ""),
             Fact::Hold { .. } => (convoy.map(ConvoyRecord::called), HELD),
             Fact::Refused { .. } => (convoy.map(ConvoyRecord::called), REFUSED),
-            Fact::ReclaimRefused { .. } => (convoy.map(ConvoyRecord::called), NOT_RECLAIMED),
+            Fact::ReclaimRefused { .. } | Fact::CheckoutKept { .. } => (convoy.map(ConvoyRecord::called), NOT_RECLAIMED),
+            Fact::CheckoutLost { .. } => (convoy.map(ConvoyRecord::called), CHECKOUT_LOST),
             Fact::CredentialRefresh { .. } => (convoy.map(ConvoyRecord::called), CREDENTIALS_FAILING),
             Fact::VesselFailed { .. } => (convoy.map(ConvoyRecord::called), FAILED),
             Fact::AgentUnreachable { .. } => (convoy.map(ConvoyRecord::called), UNREACHABLE),
@@ -308,8 +337,8 @@ impl OpenAttention {
 #[async_trait]
 pub trait Attentions: Send + Sync {
     /// Tells a person, unless the same attention is open or a person acknowledged one from the
-    /// same sender about the same subject at or after `began_at`: that answered this episode. One
-    /// open for another reason is replaced.
+    /// same sender about the same subject at or after `began_at`: that answered this episode. A
+    /// reply to one about a crew that waits at a prompt does not. One open for another reason is replaced.
     async fn raise(&self, namespace: &str, attention: &Attention) -> Result<(), String>;
 
     /// Withdraws the open attention from `sender` about `subject`: its fact ended. An acknowledged

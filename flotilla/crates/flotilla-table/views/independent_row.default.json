@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "view": {
+    "cols": {
+      "hidden": [
+        "attach",
+        "facet"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "name",
+        "phase"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "name",
+      "phase",
+      "repo",
+      "host"
+    ]
+  }
+}

@@ -27,7 +27,8 @@ theme "Garden, tighter" based-on="Garden" {
   `corner`, `gap`, `row-padding` and `section-padding` in ems of the text,
   `border` in pixels, and `rounding`, from 0 to 1, for small things. `controls`,
   from 0 to 1, is how strongly small controls show while the pointer is
-  elsewhere.
+  elsewhere, and `strip-wide` is whether the strip of icons beside the work
+  starts wide, with each one's name.
 - **`tabs`** is `body`, `line`, `segmented` or `pill`.
 - **`glass`** is how floating surfaces are drawn, as the client's own setting
   says it.
@@ -42,3 +43,8 @@ with a single side by its own name. Each has a code name too, `garden_dark`.
 A line that can't be read, or that this version doesn't know, is reported with
 its number, and the rest is used. A name no theme has gives the default, on the
 side the name says.
+
+A person's own colors go over any theme's. One for `background`, `text` or
+`focus border` (the accent) is a start too: what would follow from it follows
+theirs, unless they or a theme with a start gave that a color. `Themes::write`
+makes a file of a side with their colors and a shape.

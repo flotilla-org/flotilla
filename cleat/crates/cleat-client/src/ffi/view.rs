@@ -11,7 +11,8 @@ use std::{
 
 use cleat_protocol::{
     image_delivery::Image,
-    packet::{ChannelRole, DEFAULT_VIEW},
+    limit::Rights,
+    packet::{ChannelRole, SizeVote, DEFAULT_VIEW},
     provider::{
         DirtyState, TerminalGeometry, TerminalImageResource, TerminalInputEvent, TerminalRenderUpdate, TerminalResizeEvent,
         TerminalViewLink, ViewportCommand, ViewportCommandOutcome,
@@ -98,12 +99,23 @@ impl AttachedView {
     }
 
     pub(super) fn set_role(&self, role: u32, take: bool) -> bool {
-        let role = match role {
-            CLEAT_ROLE_CONTROLLER => ChannelRole::Controller,
-            CLEAT_ROLE_WATCHER => ChannelRole::Watcher,
-            _ => return false,
+        let Some(rights) = Some(role).filter(|role| *role != CLEAT_ROLE_UNKNOWN).and_then(|role| rights(role).ok()) else {
+            return false;
         };
-        self.act(|client, channel, view| client.request_role(channel, view, role, take)).is_ok()
+        self.act(|client, channel, view| client.request_rights(channel, view, rights, take)).is_ok()
+    }
+
+    pub(super) fn size_vote(&self) -> u32 {
+        self.read(|client, channel, view| match client.role_state(channel, view).map(|state| state.size_vote) {
+            _ if client.role(channel, view) != Some(ChannelRole::Controller) => CLEAT_SIZE_VOTE_NONE,
+            Some(SizeVote::Counted) => CLEAT_SIZE_VOTE_COUNTED,
+            Some(SizeVote::Lapsed) => CLEAT_SIZE_VOTE_LAPSED,
+            Some(SizeVote::None) | None => CLEAT_SIZE_VOTE_NONE,
+        })
+    }
+
+    pub(super) fn limited(&self) -> bool {
+        self.read(|client, channel, view| client.role_state(channel, view).is_some_and(|state| state.limited))
     }
 
     pub(super) fn connection_state(&self) -> u32 {
@@ -335,10 +347,11 @@ pub(super) unsafe fn raw_bytes(bytes: *const u8, size: usize) -> Option<Terminal
     Some(TerminalInputEvent::RawBytes(bytes.to_vec()))
 }
 
-pub(super) fn channel_role(role: u32) -> Result<ChannelRole, String> {
+pub(super) fn rights(role: u32) -> Result<Rights, String> {
     match role {
-        CLEAT_ROLE_UNKNOWN | CLEAT_ROLE_CONTROLLER => Ok(ChannelRole::Controller),
-        CLEAT_ROLE_WATCHER => Ok(ChannelRole::Watcher),
+        CLEAT_ROLE_UNKNOWN | CLEAT_ROLE_CONTROLLER => Ok(Rights::TypeAndSize),
+        CLEAT_ROLE_TYPIST => Ok(Rights::Type),
+        CLEAT_ROLE_WATCHER => Ok(Rights::Watch),
         other => Err(format!("unsupported role tag {other}")),
     }
 }
@@ -392,11 +405,11 @@ pub unsafe extern "C" fn cleat_session_open_view(session: *mut CleatSession, des
     };
     let attached = session.attached();
     let desc = unsafe { desc.as_ref() }.copied().unwrap_or(CleatViewDesc { cols: 80, rows: 24, ..Default::default() });
-    let Ok(role) = channel_role(desc.role) else {
+    let Ok(rights) = rights(desc.role) else {
         return ptr::null_mut();
     };
     let (geometry, size) = view_size(desc.cols, desc.rows, desc.cell_width_px, desc.cell_height_px);
-    let Some(view) = attached.view.update(|client, channel, _| client.open_view(channel, size, role)) else {
+    let Some(view) = attached.view.update(|client, channel, _| client.open_view_with(channel, size, rights)) else {
         return ptr::null_mut();
     };
     Box::into_raw(Box::new(CleatView {
@@ -474,6 +487,22 @@ pub unsafe extern "C" fn cleat_view_role(view: *const CleatView) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn cleat_view_set_role(view: *mut CleatView, role: u32, take: bool) -> bool {
     unsafe { view.as_ref() }.is_some_and(|view| view.view.set_role(role, take))
+}
+
+/// Whether the view has a say in the terminal's size (`CLEAT_SIZE_VOTE_*`).
+/// # Safety
+/// `view` must be null or a live view handle.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_view_size_vote(view: *const CleatView) -> u32 {
+    unsafe { view.as_ref() }.map_or(CLEAT_SIZE_VOTE_NONE, |view| view.view.size_vote())
+}
+
+/// Whether the connection's limit is why the view may do no more.
+/// # Safety
+/// `view` must be null or a live view handle.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_view_limited(view: *const CleatView) -> bool {
+    unsafe { view.as_ref() }.is_some_and(|view| view.view.limited())
 }
 
 /// `cleat_view_set_role(view, CLEAT_ROLE_CONTROLLER, true)`.

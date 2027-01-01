@@ -5,11 +5,18 @@ use porthole_adapter_kwin::KWinAdapter;
 #[cfg(windows)]
 use porthole_adapter_windows::WindowsAdapter;
 use porthole_core::{
-    adapter::Adapter, attach_pipeline::AttachPipeline, handle::HandleStore, input_pipeline::InputPipeline, launch::LaunchPipeline,
-    replace_pipeline::ReplacePipeline, wait_pipeline::WaitPipeline,
+    adapter::Adapter, attach_pipeline::AttachPipeline, element_pipeline::ElementPipeline, handle::HandleStore,
+    input_pipeline::InputPipeline, launch::LaunchPipeline, replace_pipeline::ReplacePipeline, wait_pipeline::WaitPipeline,
 };
 
-use crate::{agent_store::AgentPolicyStore, capture_registry::CaptureRegistry, events::EventBus};
+use rigging_verbs_serve::Catalog;
+
+use crate::{
+    agent_store::AgentPolicyStore,
+    capture_registry::CaptureRegistry,
+    events::EventBus,
+    verbs::{self, Porthole},
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -25,6 +32,7 @@ pub struct AppState {
     pub input: Arc<InputPipeline>,
     pub wait: Arc<WaitPipeline>,
     pub attach: Arc<AttachPipeline>,
+    pub verbs: Arc<Catalog<Porthole>>,
     pub capture: CaptureRegistry,
     pub exports: crate::export_registry::ExportRegistry,
     pub agent_store: AgentPolicyStore,
@@ -76,6 +84,7 @@ impl AppState {
         let input = Arc::new(InputPipeline::new(adapter.clone(), handles.clone()));
         let wait = Arc::new(WaitPipeline::new(adapter.clone(), handles.clone()));
         let attach = Arc::new(AttachPipeline::new(adapter.clone(), handles.clone()));
+        let elements = Arc::new(ElementPipeline::new(adapter.clone(), handles.clone()));
         Self {
             adapter,
             #[cfg(target_os = "linux")]
@@ -88,6 +97,7 @@ impl AppState {
             input,
             wait,
             attach,
+            verbs: Arc::new(verbs::catalog(&elements)),
             capture,
             exports: crate::export_registry::ExportRegistry::disabled(),
             agent_store,

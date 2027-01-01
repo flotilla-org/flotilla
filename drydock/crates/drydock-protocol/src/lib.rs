@@ -1,9 +1,11 @@
 //! JSON wire contract shared by the server and language hosts. No provider or HTTP runtime lives here.
 //! Provider IDs are opaque; labels identify a client's environment for idempotent creation.
+mod can_take;
 mod device;
 mod diagnostic;
 mod disk;
 mod exposure;
+pub use can_take::*;
 pub use device::*;
 pub use diagnostic::DiagnosticMasker;
 pub use disk::*;
@@ -329,6 +331,10 @@ pub struct Hello {
     /// absent when its configuration asks for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<OwnPublication>,
+    /// Server only: whether `/v1/events` carries [`EventKind::Declared`], so
+    /// that nobody has to ask again what a provider declares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tells_declarations: bool,
 }
 /// The Tender publication drydockd serves its API under, as its last try left
 /// it. It tries when it starts and whenever Tender starts.
@@ -1695,7 +1701,22 @@ pub enum EventKind {
         #[serde(default)]
         filesystem: Filesystem,
     },
+    /// Server only: what the event's provider declares changed, its readiness
+    /// and the devices it lends included, or the provider came or went. It is
+    /// about no environment, so the event's `id` is empty. Live only, as an
+    /// exposure's is: read the provider for what it declares now.
+    Declared,
 }
+/// Server only, on `GET /v1/room`: something a machine held for an environment
+/// was given up, so a provision refused there for want of room may fit now.
+/// It names no environment, so every caller that sees the instance is told,
+/// whoever's environment went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomFreed {
+    /// An instance on that machine.
+    pub provider: String,
+}
+
 /// Hosts unable to replay emit a snapshot marking the gap. Inventory is complete
 /// only for providers absent from `unavailable_providers`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -1865,12 +1886,6 @@ pub struct Quota {
     /// that declares `machine_memory`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_memory: Option<MachineMemory>,
-}
-impl MachineMemory {
-    /// The memory an environment made for `request` holds.
-    pub fn asked(&self, request: &ProvisionRequest) -> u64 {
-        if self.whole { self.limit_bytes } else { request.size.memory_bytes }
-    }
 }
 /// What a machine of the user's own has for environments to share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2061,6 +2076,10 @@ pub enum ProtocolError {
     },
     QuotaExhausted {
         reason: String,
+        /// What there was no room for, dimension by dimension, where the
+        /// refuser counts it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refusals: Vec<RefusedDimension>,
     },
     CredentialRejected {
         reason: String,
@@ -2116,6 +2135,14 @@ impl ProtocolError {
 
     /// The same error, its reason saying what was being done: `"{doing}: {reason}"`.
     pub fn context(mut self, doing: &str) -> Self {
+        let reason = self.reason_mut();
+        *reason = format!("{doing}: {reason}");
+        self
+    }
+    pub fn into_reason(mut self) -> String {
+        std::mem::take(self.reason_mut())
+    }
+    fn reason_mut(&mut self) -> &mut String {
         let (Self::NotFound { reason, .. }
         | Self::MethodNotAllowed { reason }
         | Self::Conflict { reason }
@@ -2124,12 +2151,11 @@ impl ProtocolError {
         | Self::ImageRefused { reason, .. }
         | Self::Unavailable { reason, .. }
         | Self::RateLimited { reason, .. }
-        | Self::QuotaExhausted { reason }
+        | Self::QuotaExhausted { reason, .. }
         | Self::CredentialRejected { reason }
         | Self::CommandFailed { reason, .. }
-        | Self::Internal { reason, .. }) = &mut self;
-        *reason = format!("{doing}: {reason}");
-        self
+        | Self::Internal { reason, .. }) = self;
+        reason
     }
 
     /// Static diagnostics label; never exposes vendor error text.
@@ -2185,7 +2211,7 @@ impl std::fmt::Display for ProtocolError {
             | Self::ImageRefused { reason, .. }
             | Self::Unavailable { reason, .. }
             | Self::RateLimited { reason, .. }
-            | Self::QuotaExhausted { reason }
+            | Self::QuotaExhausted { reason, .. }
             | Self::CredentialRejected { reason }
             | Self::CommandFailed { reason, .. }
             | Self::Internal { reason, .. } => reason,

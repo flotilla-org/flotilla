@@ -266,7 +266,7 @@ impl DummyFleet {
             CommandAction::CrewPromise { .. } => "CrewPromise",
             CommandAction::CrewHandoff { .. } => "CrewHandoff",
             CommandAction::CrewStall { .. } => "CrewStall",
-            CommandAction::CrewSupervise { .. } => "CrewSupervise",
+            CommandAction::ConvoyResolveStall { .. } => "ConvoyResolveStall",
             CommandAction::QueryExplainConvoy { .. } => "QueryExplainConvoy",
             _ => "dummy crew command",
         };
@@ -399,6 +399,7 @@ impl DummyFleet {
             hook_failures: read(Counter::HookFailures),
             checkouts_saved: read(Counter::CheckoutsSaved),
             live_sessions: self.sessions.len() as u64,
+            screens_changed: self.sessions.screens_changed.load(Ordering::Relaxed),
         }
     }
 }
@@ -462,6 +463,8 @@ pub struct DummyFleetSnapshot {
     /// Checkouts whose work was saved before their removal.
     pub checkouts_saved: u64,
     pub live_sessions: u64,
+    /// Changes the tools that print made to their screens.
+    pub screens_changed: u64,
     /// Backings the environment vendors realised.
     pub environments_provisioned: u64,
     /// Devices of the host given to environments.
@@ -496,6 +499,12 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.vanish(environment))
     }
 
+    /// Each vendor's machine holds at most `backings` at once: see
+    /// [`DummyEnvironmentFactory::limit_room`].
+    pub fn limit_room(&self, backings: Option<u64>) {
+        self.each().for_each(|vendor| vendor.limit_room(backings));
+    }
+
     /// The cloud vendor makes a backing labelled `label` for another of its clients: this daemon is
     /// told nothing of it.
     pub fn make_untold(&self, label: &str) {
@@ -516,6 +525,11 @@ impl DummyVendor {
     /// Stop `environment`'s backing. False when no vendor holds it running.
     pub fn stop(&self, environment: &str) -> bool {
         self.each().any(|vendor| vendor.stop(environment))
+    }
+
+    /// Start `environment`'s stopped backing again. False when no vendor holds it stopped.
+    pub fn start(&self, environment: &str) -> bool {
+        self.each().any(|vendor| vendor.start(environment))
     }
 
     /// Kill `environment`'s processes for memory, as its engine's kernel does, so its backing

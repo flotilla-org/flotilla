@@ -22,7 +22,8 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
-const HEALTHY_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// How long until health this host's record could not take is reported again.
+const UNREPORTED_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const ACQUISITION_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const FAILED_RETRY_INTERVAL: Duration = Duration::from_secs(300);
 const ACQUISITION_CONFIRMATION: Duration = Duration::from_millis(250);
@@ -56,6 +57,8 @@ struct SystemSleepCapabilityProbe;
 #[async_trait]
 trait SleepInhibitor: Send {
     async fn maintain(&mut self, required: bool) -> Result<SleepInhibitionHealth, String>;
+    /// Returns once what is held is lost; never while nothing is held.
+    async fn lost(&mut self);
 }
 
 /// What the inhibitor follows: every active convoy and this home's vessels, whose crews hold the
@@ -93,7 +96,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
 
     // The changes are followed before the first read, so none between the two is missed.
-    let mut changes = crew_changes::changes(Arc::clone(&lifecycles)).ready_chunks(64);
+    let mut changes = crew_changes::recorded_changes(Arc::clone(&lifecycles)).ready_chunks(64);
     let mut active_convoys = ActiveConvoys::listed(lifecycles.as_ref(), &canonical_host_id).map_err(ResourceError::other)?;
     let mut vessels_held = convoy_reads::holds_vessel(lifecycles.as_ref()).map_err(ResourceError::other)?;
     maintain_and_publish(
@@ -104,8 +107,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     )
     .await?;
 
-    let recheck = tokio::time::sleep(health.recheck_interval());
-    tokio::pin!(recheck);
+    let mut retry = health.retry_at();
 
     loop {
         tokio::select! {
@@ -126,7 +128,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                             &mut health,
                             &host,
                         ).await?;
-                        recheck.as_mut().reset(tokio::time::Instant::now() + health.recheck_interval());
+                        retry = health.retry_at();
                     }
                     Err(error) => {
                         maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
@@ -134,16 +136,24 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                     }
                 }
             }
-            _ = &mut recheck => {
+            () = lost_or_due(&mut inhibitor, retry) => {
                 maintain_and_publish(
                     &mut inhibitor,
                     effective_inhibition_required(active_convoys.required() || vessels_held, sleep_capability),
                     &mut health,
                     &host,
                 ).await?;
-                recheck.as_mut().reset(tokio::time::Instant::now() + health.recheck_interval());
+                retry = health.retry_at();
             }
         }
+    }
+}
+
+/// Returns at `retry` where a try failed, and otherwise once `inhibitor` loses what it holds.
+async fn lost_or_due(inhibitor: &mut impl SleepInhibitor, retry: Option<tokio::time::Instant>) {
+    match retry {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => inhibitor.lost().await,
     }
 }
 
@@ -177,7 +187,7 @@ async fn maintain_and_publish(
         let patch = HostStatusPatch::SleepInhibition { health, observed_at: flotilla_resources::clock::now() };
         if let Err(error) = apply_status_patch(&*host.hosts, &host.namespace, &host.host_id, &patch).await {
             // A Host record that does not read costs the report, never the inhibition: it is
-            // reported again at each check until it can be.
+            // reported again until it can be.
             if !host.hosts.unreadable().await?.iter().any(|record| record.name == host.host_id) {
                 return Err(error);
             }
@@ -231,12 +241,18 @@ impl InhibitionHealthTracker {
         HealthObservation { changed, log, error }
     }
 
-    fn recheck_interval(&self) -> Duration {
+    /// How long until the next try, where the last one failed or could not be reported.
+    fn retry_interval(&self) -> Option<Duration> {
         match self.published.as_ref() {
-            Some(SleepInhibitionHealth::Acquiring { .. }) => ACQUISITION_RETRY_INTERVAL,
-            Some(SleepInhibitionHealth::Failed { .. }) => FAILED_RETRY_INTERVAL,
-            _ => HEALTHY_RECHECK_INTERVAL,
+            Some(SleepInhibitionHealth::Acquiring { .. }) => Some(ACQUISITION_RETRY_INTERVAL),
+            Some(SleepInhibitionHealth::Failed { .. }) => Some(FAILED_RETRY_INTERVAL),
+            None => Some(UNREPORTED_RETRY_INTERVAL),
+            Some(_) => None,
         }
+    }
+
+    fn retry_at(&self) -> Option<tokio::time::Instant> {
+        self.retry_interval().map(|after| tokio::time::Instant::now() + after)
     }
 }
 
@@ -333,6 +349,14 @@ impl SleepInhibitor for SystemSleepInhibitor {
         } else {
             self.release().await?;
             Ok(SleepInhibitionHealth::NotRequired)
+        }
+    }
+
+    async fn lost(&mut self) {
+        match self.child.as_mut() {
+            // Its exit is read, and said, by the next `maintain`.
+            Some(child) => drop(child.wait().await),
+            None => std::future::pending().await,
         }
     }
 }
@@ -589,12 +613,20 @@ mod tests {
             self.states.send(required).map_err(|_| "test receiver closed".to_string())?;
             Ok(if required { SleepInhibitionHealth::Held } else { SleepInhibitionHealth::NotRequired })
         }
+
+        async fn lost(&mut self) {
+            std::future::pending().await
+        }
     }
 
     #[async_trait]
     impl SleepInhibitor for ScriptedInhibitor {
         async fn maintain(&mut self, _required: bool) -> Result<SleepInhibitionHealth, String> {
             self.results.pop_front().expect("scripted inhibitor result")
+        }
+
+        async fn lost(&mut self) {
+            std::future::pending().await
         }
     }
 
@@ -603,6 +635,10 @@ mod tests {
         async fn maintain(&mut self, required: bool) -> Result<SleepInhibitionHealth, String> {
             self.states.send(required).map_err(|_| "test receiver closed".to_string())?;
             Err("polkit denied".to_string())
+        }
+
+        async fn lost(&mut self) {
+            std::future::pending().await
         }
     }
 
@@ -873,7 +909,7 @@ mod tests {
         assert_eq!(third, SleepInhibitionHealth::Failed { consecutive_failures: FAILURE_THRESHOLD, message: "polkit denied".to_string() });
 
         assert!(tracker.observe(Err("polkit denied".to_string())).changed.is_none(), "identical failures should stay deduplicated");
-        assert_eq!(tracker.recheck_interval(), FAILED_RETRY_INTERVAL);
+        assert_eq!(tracker.retry_interval(), Some(FAILED_RETRY_INTERVAL));
     }
 
     #[tokio::test]
@@ -921,6 +957,48 @@ mod tests {
             hosts.get(NAMESPACE, "test-host").await.expect("get host").status.expect("host status").sleep_inhibition,
             SleepInhibitionHealth::Held
         );
+        task.abort();
+    }
+
+    struct LosableInhibitor {
+        states: mpsc::UnboundedSender<bool>,
+        losses: mpsc::UnboundedReceiver<()>,
+    }
+
+    #[async_trait]
+    impl SleepInhibitor for LosableInhibitor {
+        async fn maintain(&mut self, required: bool) -> Result<SleepInhibitionHealth, String> {
+            self.states.send(required).map_err(|_| "test receiver closed".to_string())?;
+            Ok(SleepInhibitionHealth::Held)
+        }
+
+        async fn lost(&mut self) {
+            self.losses.recv().await.expect("the test's end of the losses");
+        }
+    }
+
+    // A held inhibitor is taken again as it is lost, and not looked at while it is held.
+    #[tokio::test(start_paused = true)]
+    async fn an_inhibitor_is_taken_again_only_as_it_is_lost() {
+        let backend = EngineHome::open("test-host");
+        create_host(&*backend.reads().keyed::<Host>()).await;
+        create_convoy(&backend, "active", ConvoyPhase::Active, Some("test-host")).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (lose, losses) = mpsc::unbounded_channel();
+        let inhibitor = LosableInhibitor { states: tx, losses };
+        let task =
+            tokio::spawn(run_with_inhibitor(reads(&backend), "test-host".to_string(), inhibitor, FixedSleepCapabilityProbe::available()));
+        assert!(next_state(&mut rx).await && next_state(&mut rx).await, "held at the start");
+        // The convoy's own start is a change it looks at.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        while rx.try_recv().is_ok() {}
+
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert!(rx.try_recv().is_err(), "looked at while held");
+        let before = tokio::time::Instant::now();
+        lose.send(()).expect("the inhibitor");
+        assert!(next_state(&mut rx).await);
+        assert_eq!(before.elapsed(), Duration::ZERO, "it waited before taking it again");
         task.abort();
     }
 

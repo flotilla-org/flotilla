@@ -83,6 +83,7 @@ pub mod read;
 mod records;
 mod reference;
 mod registry;
+pub mod shape;
 mod state;
 pub mod text;
 mod time;
@@ -95,12 +96,14 @@ pub use by::By;
 pub use cell::{held_code, AsCell, Cell, RecordName};
 #[doc(hidden)]
 pub use code::{code_value, decode_code, decode_open_code};
-pub use code::{Code, CodeError, Unknown, ADDRESS_DOMAIN, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN};
+pub use code::{
+    Code, CodeError, Unknown, ADDRESS_DOMAIN, HOME_DOMAIN, LAUNCH_DOMAIN, REPOSITORY_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN,
+};
 pub use codec::{DecodeError, Decoder, EncodeError, Encoder};
 pub use descriptor::{
-    ColumnDef, ColumnType, Condition, Described, DescriptorError, Expansion, FieldColumns, Guard, Index, IndexProblem, Part, Reach, Rule,
-    SchemaMode, Subject, Table, TableRole, TableSet, When, RECORD_VERSION, RESERVED_RECORD_COLUMNS, RESERVED_ROOT_COLUMNS, SHARED_NAMES,
-    VIEW_SUFFIX,
+    ColumnDef, ColumnType, Condition, Described, DescriptorError, Expansion, FieldColumns, Guard, Index, IndexProblem, Level, Part, Reach,
+    Rule, SchemaMode, Subject, Table, TableRole, TableSet, When, RECORD_VERSION, RESERVED_RECORD_COLUMNS, RESERVED_ROOT_COLUMNS,
+    SHARED_NAMES, VIEW_SUFFIX,
 };
 pub use edge::{
     AppendTo, ColumnOf, Edge, EdgeAppend, EdgeCollection, EdgeError, EdgeHeader, EdgeParts, EdgeRow, EdgeSet, FieldOf, HistoryOf,
@@ -112,7 +115,7 @@ pub use event::{
 };
 pub use filter::{condition_type, where_operators, Filterable};
 pub use flotilla_address::{respell, Address, Kind as AddressKind};
-pub use flotilla_schema_derive::{Describe, Stored};
+pub use flotilla_schema_derive::{Describe, Shaped, Stored};
 pub use frozen::{Freezable, Frozen};
 pub use history::{EdgeEvent, Labelled};
 pub use inline::{Cbor, INLINE_LIMITS};

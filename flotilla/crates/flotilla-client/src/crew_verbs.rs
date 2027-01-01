@@ -11,10 +11,12 @@ use std::collections::BTreeMap;
 use flotilla_address::{Address, Kind, Reference};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
-    verbs::{unanswered, Invocation, Invoked, Outcome, Status},
+    verbs::{read_outcome, unanswered, Invocation, Invoked, Status, PROMISE_VERDICT, RULING, SUPERVISE},
+    versions::{self, Interface, HEADER},
     CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, SessionCall, SessionOpen, SessionOpened,
     StallProposedDisposition, StallReason, CREW_CLAIMS_HEADER, SESSION_HEADER, SESSION_STREAM_PATH,
 };
+use rigging_old_names::Was;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -59,6 +61,8 @@ pub struct Ask {
     subject: Subject,
     params: Map<String, Value>,
     answer: Answer,
+    /// What the verb, and its parameters, were called before, by their names now.
+    was: &'static [(&'static str, Was)],
 }
 
 /// The subject of an [`Ask`]; the caller's own where it names none.
@@ -83,11 +87,32 @@ enum Answer {
 
 impl Ask {
     fn new(verb: &'static str, subject: Subject, params: Value) -> Self {
-        Self { verb, subject, params: given(params), answer: Answer::Value }
+        Self { verb, subject, params: given(params), answer: Answer::Value, was: &[] }
     }
 
     fn answering(self, answer: Answer) -> Self {
         Self { answer, ..self }
+    }
+
+    fn resolving(convoy: &str, params: Value) -> Self {
+        Self { was: &[("convoy.resolve_stall", SUPERVISE)], ..Self::convoy("convoy.resolve_stall", convoy, params) }
+    }
+
+    /// Whether a daemon older than this client may know this ask by other names.
+    pub fn renamed(&self) -> bool {
+        !self.was.is_empty()
+    }
+
+    /// This ask by the names a daemon that speaks `version` of `interface` knows.
+    pub fn spoken_to(mut self, interface: Interface, version: u32) -> Self {
+        for (now, was) in self.was.iter().filter(|(_, was)| was.needed_by(interface.name(), version)) {
+            if self.verb == *now {
+                self.verb = was.name;
+            } else if let Some(value) = self.params.remove(*now) {
+                self.params.insert(was.name.to_owned(), value);
+            }
+        }
+        self
     }
 
     fn own(verb: &'static str, params: Value) -> Self {
@@ -163,7 +188,7 @@ impl Ask {
 
     pub fn resolve_stall(convoy: &str, vessel: &str, role: &str, operation: CrewSupervisionAction, message: &str) -> Self {
         let params = json!({ "vessel": vessel, "role": role, "operation": operation, "message": message });
-        Self::convoy("convoy.resolve_stall", convoy, params)
+        Self::resolving(convoy, params)
     }
 
     /// Fails a stalled member's work by its supervisor's ruling, never an operator's override.
@@ -172,12 +197,14 @@ impl Ask {
         let params = json!({
             "vessel_ref": context.vessel_ref, "role": context.role, "operation": CrewSupervisionAction::Fail, "message": message,
         });
-        Ok(Self::convoy("convoy.resolve_stall", convoy, params))
+        Ok(Self::resolving(convoy, params))
     }
 
     pub fn settle_promise(convoy: &str, promise: &str, keep: bool, reason: &str) -> Self {
         let outcome = if keep { "keep" } else { "retract" };
-        Self::convoy("convoy.settle_promise", convoy, json!({ "promise": promise, "outcome": outcome, "reason": reason }))
+        let params = json!({ "promise": promise, "outcome": outcome, "reason": reason });
+        let was = &[("convoy.settle_promise", PROMISE_VERDICT), ("outcome", RULING)];
+        Self { was, ..Self::convoy("convoy.settle_promise", convoy, params) }
     }
 
     pub fn start(intent: &ConvoyStartIntent) -> Result<Self, String> {
@@ -355,33 +382,6 @@ pub fn response(invoked: Invoked) -> Result<Response, String> {
     serde_json::from_value(result).map_err(|error| format!("the daemon's answer is not a response: {error}"))
 }
 
-/// Why an outcome is not done.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NotDone {
-    /// What became of it: `not applicable`, `refused` or `failed`.
-    pub status: &'static str,
-    pub why: String,
-}
-
-impl std::fmt::Display for NotDone {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}: {}", self.status, self.why)
-    }
-}
-
-/// `outcome`'s result when it is done, else why it is not: what every client reads an outcome by.
-pub fn read_outcome(outcome: &Outcome) -> Result<Option<&Value>, NotDone> {
-    let why = |given: &Option<String>, status: &'static str| NotDone { status, why: given.as_deref().unwrap_or(status).to_owned() };
-    match outcome.status {
-        Status::Done => Ok(outcome.result.as_ref()),
-        Status::NotApplicable => {
-            Err(NotDone { status: "not applicable", why: format!("`{}` does not hold", outcome.condition.as_deref().unwrap_or_default()) })
-        }
-        Status::Refused => Err(why(&outcome.reason, "refused")),
-        Status::Failed => Err(why(&outcome.error, "failed")),
-    }
-}
-
 /// The result of the one outcome, when it is done; else why not, in the daemon's own words.
 fn done(invoked: Invoked) -> Result<Option<Value>, String> {
     let outcome = invoked.outcomes.first().ok_or("the daemon answered with no outcome")?;
@@ -550,7 +550,8 @@ impl Call<'_> {
         };
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\n{content_type}\
-             {CREW_CLAIMS_HEADER}: {claims}\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n",
+             {HEADER}: {}\r\n{CREW_CLAIMS_HEADER}: {claims}\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            versions::ranges(),
             body.len()
         );
         Ok([head.as_bytes(), body].concat())
@@ -665,7 +666,21 @@ fn next_chunk(body: &[u8]) -> Option<(&[u8], &[u8])> {
 
 #[cfg(test)]
 mod tests {
+    use flotilla_protocol::verbs::Outcome;
+
     use super::*;
+
+    // Behaviour (#6004): a daemon from before a verb and its parameter were renamed is asked by the
+    // names it knows, and one from after by the names they have now.
+    #[test]
+    fn an_older_daemon_is_asked_by_the_names_it_knows() {
+        let asked = |version| {
+            let ask = Ask::settle_promise("fix", "report", true, "given").spoken_to(Interface::ClientSocket, version);
+            (ask.verb, ask.params.contains_key("ruling"), ask.params.contains_key("outcome"))
+        };
+        assert_eq!(asked(24), ("convoy.promise_verdict", true, false));
+        assert_eq!(asked(25), ("convoy.settle_promise", false, true));
+    }
 
     fn seat() -> Seat {
         Seat { convoy: "convoy-abc#1".into(), project: Some("flotilla".into()) }
@@ -718,7 +733,8 @@ mod tests {
         let outcome = |status: &str, field: &str, text: Value| -> Outcome {
             serde_json::from_value(json!({"subject": "convoy:a", "status": status, field: text})).unwrap()
         };
-        let one = |outcome: Outcome| Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![outcome] });
+        let one =
+            |outcome: Outcome| Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![outcome], renamed: vec![] });
         let error = |message: &str| CommandValue::Error { message: message.into() };
         let done = outcome("done", "result", json!("r"));
         assert_eq!(read_outcome(&done), Ok(Some(&json!("r"))));
@@ -736,7 +752,7 @@ mod tests {
             assert_eq!(one(given), error(value));
         }
         assert_eq!(
-            Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![] }),
+            Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![], renamed: vec![] }),
             error("the daemon answered with no outcome")
         );
     }

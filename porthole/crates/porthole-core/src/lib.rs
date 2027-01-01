@@ -6,6 +6,8 @@ pub mod attach_pipeline;
 pub mod attention;
 pub mod content_rect;
 pub mod display;
+pub mod element;
+pub mod element_pipeline;
 pub mod error;
 pub mod handle;
 pub mod in_memory;

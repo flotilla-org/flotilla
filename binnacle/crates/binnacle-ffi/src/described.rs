@@ -41,6 +41,10 @@ pub const BINNACLE_TEXT_ALIGN_END: u32 = 1;
 pub const BINNACLE_STYLE_DIM: u32 = 1;
 pub const BINNACLE_STYLE_WARNING: u32 = 2;
 pub const BINNACLE_STYLE_PENDING: u32 = 4;
+pub const BINNACLE_STYLE_OK: u32 = 8;
+pub const BINNACLE_STYLE_WARN: u32 = 16;
+pub const BINNACLE_STYLE_CRITICAL: u32 = 32;
+pub const BINNACLE_STYLE_NEUTRAL: u32 = 64;
 
 pub const BINNACLE_TYPED_NONE: u32 = 0;
 pub const BINNACLE_TYPED_NULL: u32 = 1;
@@ -335,6 +339,22 @@ fn style_bits(style: Style) -> u32 {
         BINNACLE_STYLE_PENDING
     } else {
         0
+    }) | (if style.contains(Style::OK) {
+        BINNACLE_STYLE_OK
+    } else {
+        0
+    }) | (if style.contains(Style::WARN) {
+        BINNACLE_STYLE_WARN
+    } else {
+        0
+    }) | (if style.contains(Style::CRITICAL) {
+        BINNACLE_STYLE_CRITICAL
+    } else {
+        0
+    }) | (if style.contains(Style::NEUTRAL) {
+        BINNACLE_STYLE_NEUTRAL
+    } else {
+        0
     })
 }
 
@@ -539,7 +559,7 @@ impl BinnacleDescribedSource {
             Align::Start => BINNACLE_TEXT_ALIGN_START,
             Align::End => BINNACLE_TEXT_ALIGN_END,
         };
-        cell.style = style_bits(formatted.style);
+        cell.style = style_bits(formatted.style | column.level_of(value).into());
         // The source and the texts are apart, so the value is not copied.
         cell.value = self.texts.typed(value);
         cell
@@ -1814,6 +1834,10 @@ mod tests {
             (Style::DIM, BINNACLE_STYLE_DIM),
             (Style::WARNING, BINNACLE_STYLE_WARNING),
             (Style::PENDING, BINNACLE_STYLE_PENDING),
+            (Style::OK, BINNACLE_STYLE_OK),
+            (Style::WARN, BINNACLE_STYLE_WARN),
+            (Style::CRITICAL, BINNACLE_STYLE_CRITICAL),
+            (Style::NEUTRAL, BINNACLE_STYLE_NEUTRAL),
         ] {
             assert_eq!(style_bits(style), bit);
             assert_eq!(u32::from(style.bits()), bit);

@@ -194,7 +194,7 @@ async fn read(table: &dyn KeyedTable, query: &Query, after: Option<Vec<Value>>) 
     }
     // A field's values are those of the rows matching every `where` but the ones about it alone.
     for at in &query.distinct {
-        let field = query.shape.name(usize::from(*at));
+        let field = query.shape.name(query.shape.itself(usize::from(*at)));
         let clauses = query.clauses.iter().filter(|clause| clause.only.as_deref() != Some(field)).map(|clause| &clause.condition);
         reads.push(Plan::of(&scope.iter().copied().chain(clauses).collect::<Vec<_>>(), &query.shape.fields, &shape).whole(&shape)?);
     }

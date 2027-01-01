@@ -80,6 +80,7 @@ measurements.
 | Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
 | Tile | `uishell_tile` | A larger button: a title and one line under it, with a subtle edge, or the accent's when selected |
 | Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place. One the person picked is heavier and has an Undo. The source goes under the value on a narrow card. A row is as tall whatever it says |
+| Question | `uishell_settings_row`, in `uishell_settings_page.c` | A row of a card in Settings ([settings.md](settings.md#the-pages)): a label and help at the left; at the right where the value comes from, Undo while there is something to undo, what answers it by its kind (a switch, a slider with its amount, a choice's chip, a text box, a color's swatch, a button), and ⋯. Under one another on a narrow card. It is made of the parts here |
 | Menu of choices | `uishell_menu_from`, `uishell_menu_choices`, `uishell_menu_dismissed` | What a chip or a setting opens: its choices, each with a note; dimmed, one can still be chosen unless `refused`. It goes over what it is open from when there is more room there, and scrolls past that room. A choice, Escape or a press elsewhere closes it, and the keyboard goes back where it was |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
 | Notice | `uishell_notice` | Something to tell the person: its text, wrapped, then where it is from and when, and links to act on it. It is laid out at a width, or only measured |
@@ -102,7 +103,8 @@ for this, and use `uishell_page_focus` to move the keys to a box.
 
 Parts are built in the order they should draw: a menu that opens over a
 card is built before the card. `uishell_menu_choices` finds the box it is open
-from where the last frame had it, so it is built first of all.
+from where the last frame had it, so it is built first of all. That box may be
+in a part of the page that scrolls by itself.
 
 ## Holding still
 
@@ -111,10 +113,28 @@ page. A row keeps its height and a chip its place whatever they say: leave room
 for the longest. What only the person changes needs none, as they
 asked for what moves then. What a page says about a choice goes under everything else.
 
-`uishell_parts_diagnostics.c` has two checks any page's diagnostics can run,
+`uishell_page_still_diagnostics.c` has two checks any page's diagnostics can run,
 at the widths, text sizes and display scales it chooses:
 
 | Check | Counts |
 |---|---|
 | `uishell_diag_labels_cut` | The labels cut off while their row has room for them |
 | `uishell_diag_places`, then `uishell_diag_places_moved` | The boxes that are elsewhere, or controls that are gone, after a menu opens, a value is chosen or an answer comes. What is in `asked` may move |
+
+## A table on a page
+
+A table View whose link has a `limit`, or `rows=cards`, is drawn as part of a
+page, as tall as it is, in place of a grid that fills its pane
+(`uishell_table_page.c`, `wheelhouse-tables/src/page.rs`). What a row says comes from the
+roles its table gives its fields, as the list layout's does.
+
+| In the link | What it does |
+|---|---|
+| `rows=list`, `limit` | The first rows, each with its buttons, the likeliest last, under its text where they don't fit beside it. One that asks for something opens under its row |
+| `rows=cards` | A card for each row: its caption, parent, state, what it is sorted to the front for, and its change requests. All of them unless `limit` says |
+| `title` | The heading. **Show all** beside it opens the whole table |
+| `empty` | The one line there is with no rows |
+| `opens` | The workspace template that **Show all** and choosing a row open. Without one, **Show all** opens the table, and a row what it is about |
+
+It is read again when the table, its verbs or what its rows are about changed: an
+idle frame allocates nothing.

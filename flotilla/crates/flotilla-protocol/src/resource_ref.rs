@@ -8,15 +8,23 @@ use crate::host::HostName;
 /// Fully-qualified reference to a resource (or one of its subresources),
 /// optionally pinned to the host whose store holds it. Rows in query result
 /// sets are keyed by this.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, HeapBytes)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, flotilla_schema::Shaped, HeapBytes,
+)]
 pub struct ResourceRef {
+    #[shape(role = "identity")]
     pub api_version: String,
+    #[shape(role = "identity")]
     pub kind: String,
+    #[shape(role = "identity")]
     pub namespace: String,
+    #[shape(role = "identity")]
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(role = "identity")]
     pub host: Option<HostName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[shape(role = "identity")]
     pub subresource: Option<String>,
 }
 

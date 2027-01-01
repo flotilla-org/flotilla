@@ -8,18 +8,19 @@
 //! - **Holder**: its vessel's lease, its environment and its AgentSession. Any ending releases it.
 //! - **Release** stops the feeder; the server stops after its last feeder.
 //! - **Backing**: a feeder that exited is lost with that reason, one whose agent cannot be
-//!   launched again is failed, and every feeder of a server that exited is lost. [`FeederProbe`] pushes each as it
-//!   finds it.
+//!   launched again is failed, and every feeder of a server that exited is lost. [`FeederExits`] pushes each as
+//!   it happens.
 //!
 //! [`Controller`]: super::controller::Controller
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     feeder_records::{FeederRecord, FeederRecords, SERVER_EXITED},
     terminal_records::AgentLaunch,
+    LOCAL_RETRY_BACKOFF,
 };
 use flotilla_schema::{
     read::{EngineRead, Record},
@@ -35,7 +36,15 @@ use flotilla_state_machines::{
     Cause, CauseCategory, Resource,
 };
 
-use tokio::sync::mpsc;
+use futures::{
+    future::{AbortHandle, Abortable, BoxFuture},
+    stream::FuturesUnordered,
+    FutureExt as _, StreamExt as _,
+};
+use tokio::sync::{
+    broadcast::error::{RecvError, TryRecvError},
+    mpsc,
+};
 use tracing::{debug, warn};
 
 use super::{
@@ -81,6 +90,9 @@ pub trait FeederProvider: Send + Sync {
     /// brief.
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure>;
     async fn liveness(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness;
+    /// How feeder `feeder` ended, once it has: neither [`FeederLiveness::Running`] nor
+    /// [`FeederLiveness::Unavailable`]. While its server cannot be reached it goes on trying.
+    async fn until_ended(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness;
     /// Stops feeder `feeder`, and its server once it was the last.
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String>;
     /// `record`'s feeder ended on its own: its server stops once it runs no other.
@@ -151,6 +163,7 @@ where
                 Err(ProviderFailure::awaiting(transient(message), request.environment.identity()))
             }
             Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
+            Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(ProviderFailure::no_room(transient(message))),
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }
@@ -219,20 +232,34 @@ fn transient(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 
-/// How often this home's running feeders are looked at. This is an edge probe: it asks each
-/// vessel's server and pushes what ended as a fact; the controller only wakes on those facts and
-/// on its log.
-pub const FEEDER_PROBE_EVERY: Duration = Duration::from_secs(5);
-
-/// This home's probe of its running feeders: it pushes each one its server says has ended, or
-/// whose server is gone, to the controller, and stops a server left running no feeder.
-pub struct FeederProbe<P: ?Sized> {
+/// Waits for the end of each of this home's running feeders, and pushes it to the controller as a
+/// fact: one its server says has exited, or whose server is gone. Each is waited for from the change
+/// that started it, those already running from the start.
+pub struct FeederExits<P: ?Sized> {
     provider: Arc<P>,
     records: Arc<dyn FeederRecords>,
     backings: mpsc::Sender<BackingEvent>,
 }
 
-impl<P> FeederProbe<P>
+/// How a feeder ended, with its launch and how often that was pushed before.
+type Ended = (FeederRecord, FeederLiveness, u32);
+
+/// The running feeders waited for, by launch.
+#[derive(Default)]
+struct Waits {
+    ends: FuturesUnordered<Abortable<BoxFuture<'static, Ended>>>,
+    held: BTreeMap<String, AbortOnDrop>,
+}
+
+struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<P> FeederExits<P>
 where
     P: FeederProvider + ?Sized + 'static,
 {
@@ -240,44 +267,78 @@ where
         Self { provider, records, backings }
     }
 
-    /// Looks at the running feeders every `every` until the controller stops.
-    pub async fn run(self, every: Duration) {
-        let mut ticks = tokio::time::interval(every);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    /// Runs until the controller stops.
+    pub async fn run(self) {
+        let mut changes = self.records.changes();
+        let mut waits = Waits::default();
+        self.follow(&mut waits).await;
         loop {
-            ticks.tick().await;
-            if !self.pass().await {
-                return;
+            tokio::select! {
+                change = changes.recv() => match change {
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        // What waits together is one reading.
+                        while !matches!(changes.try_recv(), Err(TryRecvError::Empty | TryRecvError::Closed)) {}
+                        self.follow(&mut waits).await;
+                    }
+                    Err(RecvError::Closed) => return,
+                },
+                Some(ended) = waits.ends.next() => {
+                    // One no longer waited for has ended otherwise.
+                    let Ok((record, liveness, pushed)) = ended else { continue };
+                    let feeder = record.feeder_id().unwrap_or_default();
+                    match backing(liveness, feeder) {
+                        Ok(observed) => {
+                            if self.backings.send(BackingEvent { name: record.name.clone(), observed }).await.is_err() {
+                                return;
+                            }
+                            self.provider.ended(&record).await;
+                        }
+                        Err(cause) => debug!(launch = %record.name, ?cause, "a feeder's end could not be told"),
+                    }
+                    // Its record's change ends this wait: until then its end may not be recorded.
+                    self.wait(&mut waits, record, pushed + 1);
+                }
+                () = self.backings.closed() => return,
             }
         }
     }
 
-    /// Looks at each running feeder once; false once the controller has stopped.
-    pub async fn pass(&self) -> bool {
+    /// Waits for the end of each running feeder not yet waited for, and no longer for the others.
+    async fn follow(&self, waits: &mut Waits) {
         // A store read, off the async workers.
         let reads = Arc::clone(&self.records);
-        let records = match tokio::task::spawn_blocking(carry(move || reads.live())).await.unwrap_or_else(|error| Err(error.to_string())) {
-            Ok(records) => records,
+        let live = match tokio::task::spawn_blocking(carry(move || reads.live())).await.unwrap_or_else(|error| Err(error.to_string())) {
+            Ok(live) => live,
             Err(error) => {
-                warn!(%error, "feeder probe could not read this home's launches");
-                return true;
+                warn!(%error, "this home's feeders could not be read; their ends wait for the next change");
+                return;
             }
         };
-        for record in records {
-            let Some(feeder) = record.feeder_id().map(str::to_owned) else { continue };
-            let observed = match backing(self.provider.liveness(&record, &feeder).await, &feeder) {
-                Ok(Backing::Present { .. }) => continue,
-                Ok(observed) => observed,
-                Err(cause) => {
-                    debug!(launch = %record.name, ?cause, "feeder probe could not tell whether the feeder runs");
-                    continue;
-                }
-            };
-            if self.backings.send(BackingEvent { name: record.name.clone(), observed }).await.is_err() {
-                return false;
+        let running = live.into_iter().filter(FeederRecord::is_running).collect::<Vec<_>>();
+        waits.held.retain(|name, _| running.iter().any(|record| record.name == *name));
+        for record in running {
+            if !waits.held.contains_key(&record.name) {
+                self.wait(waits, record, 0);
             }
-            self.provider.ended(&record).await;
         }
-        true
+    }
+
+    /// Waits for `record`'s feeder to end, its end pushed `pushed` times before.
+    fn wait(&self, waits: &mut Waits, record: FeederRecord, pushed: u32) {
+        let provider = Arc::clone(&self.provider);
+        let name = record.name.clone();
+        let (end, handle) = futures::future::abortable(
+            async move {
+                if pushed > 0 {
+                    tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(pushed)).await;
+                }
+                let feeder = record.feeder_id().unwrap_or_default().to_owned();
+                let liveness = provider.until_ended(&record, &feeder).await;
+                (record, liveness, pushed)
+            }
+            .boxed(),
+        );
+        waits.ends.push(end);
+        waits.held.insert(name, AbortOnDrop(handle));
     }
 }

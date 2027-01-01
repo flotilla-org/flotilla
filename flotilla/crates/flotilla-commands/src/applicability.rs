@@ -39,6 +39,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::QueryFleetHealth {}
         | CommandAction::FleetPostInstall { .. }
         | CommandAction::FleetForgetHome { .. }
+        | CommandAction::QueryOldNames {}
         | CommandAction::QueryFulfilmentList {}
         | CommandAction::QueryImageBuild { .. }
         // A check's report is a CLI wait loop with no TUI effect.
@@ -63,6 +64,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         // A person's inbox listing is a CLI report.
         | CommandAction::PersonInbox { .. }
         | CommandAction::QuerySessionHanded { .. }
+        | CommandAction::QueryDrydockRoom { .. }
         // A shell is viewed by the CLI that started it, never from a palette.
         | CommandAction::EnvironmentShell { .. }
         | CommandAction::ResourceWatch { .. } => false,
@@ -82,7 +84,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::LinkIssuesToChangeRequest { .. }
         | CommandAction::ArchiveSession { .. }
         | CommandAction::ConvoyWorkForceComplete { .. }
-        | CommandAction::ConvoyPromiseVerdict { .. }
+        | CommandAction::ConvoySettlePromise { .. }
         | CommandAction::ConvoyLink { .. }
         | CommandAction::ConvoyUnlink { .. }
         | CommandAction::ConvoyRename { .. }
@@ -96,7 +98,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::CrewComplete { .. }
         | CommandAction::CrewFail { .. }
         | CommandAction::CrewStall { .. }
-        | CommandAction::CrewSupervise { .. }
+        | CommandAction::ConvoyResolveStall { .. }
         | CommandAction::ConvoyCreate { .. }
         | CommandAction::ConvoyStart { .. }
         | CommandAction::ConvoyPreview { .. }

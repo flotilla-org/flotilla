@@ -9,6 +9,7 @@ use std::{
 
 use crate::{
     aggregator_projection::AggregatorProjectionState,
+    convoy_standing::{convoy_asks, convoy_surface, obstruction, vessel_readiness, vessel_ref, vessel_standing, HeldCheckout, CREW_API},
     ports::{AgentSessionKey, AgentSessionUpdate},
     salience::{AttentionFact, RaisedFact, SalienceFacts},
     terminal_health,
@@ -18,7 +19,7 @@ use flotilla_daemon_api::event_sink::BroadcastEventSink;
 use flotilla_protocol::{
     result_set::{
         CheckoutRow, ConvoyPhase, ConvoyRow, CrewMemberSummary, IndependentRow, ProjectRepositoriesRow, ProjectRepositoryMembership,
-        QueryChanges, QueryId, QueryScope, ReadinessBlocker, ReadinessState, ResultDelta, SessionPhase, SurfaceState, VesselRow, WorkPhase,
+        QueryChanges, QueryId, QueryScope, ReadinessBlocker, ResultDelta, SessionPhase, SurfaceState, VesselRow, WorkPhase,
     },
     DaemonEvent, EnvironmentKind, HostName, LifecycleAuthority, PlacementDecision, RepositoryKey, ResourceRef, UNKNOWN_REPOSITORY_LABEL,
 };
@@ -27,10 +28,9 @@ use flotilla_resources::attentions::{Attentions, OpenAttention, Sender, Subject 
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::lifecycle_reads::RecordChange;
 use flotilla_resources::{
-    api_version, convoy_subject_rows, repository_display_labels, subject_relationship_conflicts, Checkout, CheckoutSpec,
-    ConvoyPhase as ResourceConvoyPhase, CrewSource, FulfilmentKind, FulfilmentRealisation, Project, ReadResourceObject, ReadWatchEvent,
-    Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, StallRung, StalledCondition, VesselRequirement,
-    WorkPhase as ResourceWorkPhase, WorkState, CONVOY_LABEL,
+    api_version, convoy_subject_rows, repository_display_labels, Checkout, CheckoutSpec, ConvoyPhase as ResourceConvoyPhase, CrewSource,
+    FulfilmentKind, FulfilmentRealisation, Project, ReadResourceObject, ReadWatchEvent, Repository, Resource, ResourceError,
+    ResourceObject, ResourceProvenance, VesselRequirement, WorkPhase as ResourceWorkPhase, CONVOY_LABEL,
 };
 use flotilla_resources::{
     convoy::{engine::checkout_holder, vessel_fulfilment_kind},
@@ -67,8 +67,6 @@ use readiness::{apply_readiness_event, next_checkout_change, readiness_resources
 
 type RepositorySourceKey = (String, String, Option<flotilla_protocol::NodeId>);
 
-/// The API version a convoy, a vessel or a terminal session is referred to in.
-const CREW_API: &str = "flotilla.work/v1";
 /// What a convoy's row and the records under it refer to it as.
 const CONVOY_KIND: &str = "Convoy";
 /// How many of the crew changes waiting one projection takes.
@@ -160,6 +158,9 @@ pub struct Aggregator {
     projection_delivery: ConvoyProjectionDelivery,
     #[builder(skip)]
     projection_full: bool,
+    /// Whether the next flush works out salience again.
+    #[builder(skip)]
+    salience_due: bool,
     #[builder(skip)]
     projection_keys: HashSet<ConvoyKey>,
     #[builder(skip)]
@@ -239,6 +240,7 @@ impl Aggregator {
             engine_namespace: String::new(),
             projection_delivery: ConvoyProjectionDelivery::Immediate,
             projection_full: false,
+            salience_due: false,
             projection_keys: HashSet::new(),
             known_origins: HashSet::new(),
             emitted_queries: HashSet::new(),
@@ -783,11 +785,14 @@ impl Aggregator {
     }
 
     /// Convoys' or their crews' records changed: the convoys they are of are read and projected
-    /// again, and a session that is no crew's is read by its name.
+    /// again, and a session that is no crew's is read by its name. What goes over every crew is worked
+    /// out again only where a record changed: none of it is read from what is observed of a terminal.
     async fn crews_changed(&mut self, changes: impl IntoIterator<Item = CrewChange>) {
+        let mut recorded = false;
         let mut convoys = BTreeSet::new();
         let mut sessions = BTreeSet::new();
         for change in changes {
+            recorded |= !matches!(change, CrewChange::Observed { .. });
             // Where its record is gone, what was held of it says which convoy it was of.
             let held = change.vessel().and_then(|vessel| self.crews.convoy_of(vessel)).map(str::to_owned);
             convoys.extend(change.convoy().map(str::to_owned).or(held));
@@ -796,7 +801,7 @@ impl Aggregator {
                 CrewChange::Session { session, convoy: None, .. } => {
                     sessions.insert(session);
                 }
-                CrewChange::Convoy(_) | CrewChange::Vessel { .. } | CrewChange::Session { .. } => {}
+                CrewChange::Convoy(_) | CrewChange::Vessel { .. } | CrewChange::Session { .. } | CrewChange::Observed { .. } => {}
             }
         }
         let (mut read, mut vessels, mut crews) = (ConvoyReads::default(), Vec::new(), Vec::new());
@@ -825,15 +830,20 @@ impl Aggregator {
                 Err(error) => tracing::warn!(session = %name, %error, "a session could not be read; its row keeps what was last read"),
             }
         }
-        self.convoys_read(convoys, changed).await;
+        self.convoys_read(convoys, changed, recorded).await;
     }
 
-    /// `convoys` and their crews were read anew, which `changed` what is held of them: projects
-    /// them, and what is read from which convoys there are.
-    async fn convoys_read(&mut self, convoys: BTreeSet<String>, changed: ConvoysChanged) {
+    /// `convoys` and their crews were read anew, as records changed where `recorded`, which `changed`
+    /// what is held of them: projects them, and what is read from which convoys there are.
+    async fn convoys_read(&mut self, convoys: BTreeSet<String>, changed: ConvoysChanged, recorded: bool) {
         // One that is gone is held under no name to project it by.
         self.projection_keys.extend(changed.keys);
-        self.project_crews(convoys).await;
+        if recorded {
+            self.project_crews(convoys).await;
+        } else {
+            self.hold_due(convoys);
+            self.schedule_rows().await;
+        }
         // A checkout is an orphan while its convoy is held nowhere.
         if changed.membership {
             if let Err(error) = self.rebuild_checkout_rows().await {
@@ -933,6 +943,15 @@ impl Aggregator {
     }
 
     async fn schedule_local_projection(&mut self) {
+        self.salience_due = true;
+        self.schedule_rows().await;
+    }
+
+    /// Projects the convoys due, whose salience reads as it did.
+    async fn schedule_rows(&mut self) {
+        if self.projection_keys.is_empty() && !self.projection_full {
+            return;
+        }
         if let ConvoyProjectionDelivery::Coalesced { deadline } = &mut self.projection_delivery {
             // Keep the first deadline: a continuous stream cannot postpone delivery.
             deadline.get_or_insert_with(|| Instant::now() + CONVOY_PROJECTION_COALESCE_INTERVAL);
@@ -948,7 +967,7 @@ impl Aggregator {
         }
         let keys = std::mem::take(&mut self.projection_keys);
         let every = if full { self.every_convoy() } else { Vec::new() };
-        let salience_changed = self.rebuild_salience_projection().await;
+        let salience_changed = std::mem::take(&mut self.salience_due) && self.rebuild_salience_projection().await;
         let mut local_replacement = HashMap::new();
         let mut replica_replacements: HashMap<HostName, HashMap<ResourceRef, ConvoyRow>> = HashMap::new();
         for (key, convoy) in every {
@@ -1065,10 +1084,15 @@ impl Aggregator {
 
     /// Projects again every convoy named by one of `names`, at any home, and those already due.
     async fn project_convoys_named(&mut self, names: impl IntoIterator<Item = String>) {
-        self.projection_keys.extend(names.into_iter().flat_map(|name| self.convoys.named(&name).cloned().collect::<Vec<_>>()));
+        self.hold_due(names);
         if !self.projection_keys.is_empty() {
             self.schedule_local_projection().await;
         }
+    }
+
+    /// Every convoy named by one of `names`, at any home, is projected at the next flush.
+    fn hold_due(&mut self, names: impl IntoIterator<Item = String>) {
+        self.projection_keys.extend(names.into_iter().flat_map(|name| self.convoys.named(&name).cloned().collect::<Vec<_>>()));
     }
 
     /// Says what `agent_sessions` holds now.
@@ -1553,10 +1577,6 @@ impl Aggregator {
     }
 
     /// The reference of `convoy`'s vessel launch `name`, on `host`.
-    fn vessel_ref(convoy: &ResourceRef, name: &str, host: &HostName) -> ResourceRef {
-        ResourceRef::new(CREW_API, "Vessel", &convoy.namespace, name).on_host(host.clone())
-    }
-
     fn checkout_ref(&self, namespace: &str, name: &str) -> ResourceRef {
         ResourceRef::new(api_version(Checkout::API_PATHS), Checkout::API_PATHS.kind, namespace, name).on_host(self.local_host.clone())
     }
@@ -1675,7 +1695,6 @@ impl Aggregator {
         };
         let launch = &convoy.launch;
         let name = convoy.role();
-        let subject_conflicts = subject_relationship_conflicts(convoy);
         let project = self.projects.get(&(self.engine_namespace.clone(), launch.project.clone()));
         let reference_context = flotilla_resources::convoy_reference_context(
             launch.repositories(),
@@ -1728,32 +1747,9 @@ impl Aggregator {
             .chain(failing_removal)
             .chain(drift)
             .min_by_key(|open| (open.sender != Sender::Teardown, open.sender, &open.subject));
-        // Terminal records retain delivery history for explain, but delivery can no
-        // longer require a turn. Filter at projection so old stored holds need no repair.
-        let holds = if phase.is_terminal() { Vec::new() } else { convoy.turn_delivery_holds() };
-        let convoy_attention = convoy
-            .attention()
-            .filter(|attention| !phase.is_terminal() || !convoy.is_turn_delivery_attention(attention))
-            .or_else(|| holds.first());
-        // Preserve unrelated convoy attention and demands even after settlement;
-        // only the crew's working surface is suppressed for terminal convoys.
-        let surface_state = if !subject_conflicts.is_empty()
-            || delivery_hold.is_some()
-            || attention_demand.is_some()
-            || convoy_attention.is_some()
-            || !holds.is_empty()
-            || vessels.iter().any(|vessel| vessel.surface_state.needs_attention())
-        {
-            SurfaceState::NeedsYou
-        } else if phase.is_terminal() {
-            SurfaceState::Available
-        } else if let Some(state) = stalls_surface_state(convoy.stalls()) {
-            state
-        } else if vessels.iter().all(|vessel| vessel.surface_state == SurfaceState::Available) && !vessels.is_empty() {
-            SurfaceState::Available
-        } else {
-            SurfaceState::Working
-        };
+        let asks = convoy_asks(convoy, |subject| subject.short(&reference_context));
+        let surfaces: Vec<_> = vessels.iter().map(|vessel| vessel.surface_state).collect();
+        let surface_state = convoy_surface(convoy, delivery_hold.is_some() || attention_demand.is_some() || asks.is_some(), &surfaces);
         let mut promise_counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
         for promise in convoy.promises() {
             let state = serde_json::to_value(promise.state).expect("promise state").as_str().expect("state string").to_string();
@@ -1784,14 +1780,7 @@ impl Aggregator {
             .maybe_message(
                 delivery_hold
                     .or_else(|| attention_demand.map(|open| open.reason.clone()))
-                    .or_else(|| {
-                        (!subject_conflicts.is_empty()).then(|| {
-                            let details =
-                                subject_conflicts.iter().map(|subject| subject.short(&reference_context)).collect::<Vec<_>>().join(", ");
-                            format!("conflicting relationships for {details}")
-                        })
-                    })
-                    .or_else(|| convoy_attention.map(|attention| attention.reason.clone()))
+                    .or(asks)
                     .or_else(|| convoy.message().map(str::to_owned)),
             )
             .maybe_disposition(convoy.disposition().map(str::to_owned))
@@ -1868,12 +1857,11 @@ impl Aggregator {
         checkouts: &HeldCheckouts<'_>,
     ) -> VesselRow {
         let state = convoy.work.get(&definition.name);
-        let crew_work = convoy.crew.get(&definition.name);
         let placement_decision = vessel_placement_decision(convoy, &definition.name);
         let (vessel_host, carried_by) = self.vessel_hosts(convoy_ref, placement_decision);
         let now = self.clock.now();
         let launch = self.vessel_launch(convoy_ref, &definition.name, &vessel_host);
-        let vessel_resource = launch.map(|vessel| Self::vessel_ref(convoy_ref, vessel.name(), &vessel_host));
+        let vessel_resource = launch.map(|vessel| vessel_ref(convoy_ref, vessel.name(), &vessel_host));
         let stance = launch.and_then(VesselRead::stance).map(|stance| stance.to_string());
         let facts = launch.and_then(|vessel| vessel.environment.as_ref()?.launch.as_ref());
         let sessions: Vec<&CrewSession> = self.vessel_sessions(&convoy_ref.name, &definition.name, &vessel_host).collect();
@@ -1918,56 +1906,15 @@ impl Aggregator {
             })
             .collect::<BTreeSet<_>>();
         let terminal_condition = (!terminal_conditions.is_empty()).then(|| terminal_conditions.into_iter().collect::<Vec<_>>().join("; "));
-        // #3460: an idle agent that cannot take a turn needs an operator, and says why; so does
-        // one that refused every turn offered it past the bound (#4795).
-        let obstruction = sessions
-            .iter()
-            .filter_map(|session| {
-                let described = session.attention_obstruction().or_else(|| session.refusals_needing_attention())?;
-                Some(format!("{}: {described}", session.role()))
-            })
-            // Several blocked sessions on one vessel show one, chosen
-            // lexicographically (role first) so the row is stable.
-            .min();
-        let surface_state = if vessel_attention.is_some() || obstruction.is_some() {
-            SurfaceState::NeedsYou
-        } else if let Some(state) = stalls_surface_state(convoy.stalls().filter(|stalled| {
-            matches!(&stalled.maker, Some(flotilla_resources::LeafMaker::Actor { vessel, .. }) if vessel == &definition.name)
-                || stalled
-                    .leaves
-                    .iter()
-                    .any(|leaf| matches!(&leaf.address, flotilla_protocol::LeafAddress::Work { work, .. } if work == &definition.name))
-        })) {
-            state
-        } else {
-            sessions
-                .iter()
-                .filter(|session| session.is_running())
-                .filter_map(|session| self.agent_view(session, now)?.live_activity())
-                .map(agent_surface_state)
-                .max_by_key(|state| match state {
-                    SurfaceState::NeedsYou => 2,
-                    SurfaceState::Working => 1,
-                    SurfaceState::Available | SurfaceState::StalledHandled { .. } => 0,
-                })
-                .unwrap_or_default()
-        };
-        let (mut readiness, loss_reason) = self.vessel_readiness(convoy_ref, definition, state, crew_work, &vessel_host, checkouts);
-        if readiness.state == ReadinessState::Provisioning {
-            if let Some(stalled) =
-                convoy.stalls().find(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Controller { .. })))
-            {
-                readiness.state = ReadinessState::Blocked;
-                readiness.blockers.push(ReadinessBlocker {
-                    resource: convoy_ref.clone(),
-                    phase: "Admission".into(),
-                    reason: stalled.evidence.clone(),
-                });
-            }
-        }
+        let obstruction = obstruction(&sessions);
+        let standing =
+            vessel_standing(convoy, &definition.name, launch, &sessions, |session| self.agent_view(session, now)?.live_activity());
+        let surface_state = if vessel_attention.is_some() { SurfaceState::NeedsYou } else { standing.surface };
+        let reads = self.lifecycle_reads.as_ref();
+        let readiness = vessel_readiness(reads, (convoy_ref, &vessel_host), convoy, definition, launch, checkouts);
         // Frozen backing loss takes precedence over credential refresh: credentials
         // cannot make this vessel usable until rehydration exists.
-        let surface_state = if loss_reason.is_some() { SurfaceState::NeedsYou } else { surface_state };
+        let loss_reason = standing.lost.then_some(standing.why).flatten();
         // A Running session with an endpoint offers attach; attaching says why when it cannot.
         let attachable = sessions
             .iter()
@@ -2064,33 +2011,6 @@ fn local_read_event<T: Resource>(event: WatchEvent<T>) -> ReadWatchEvent<T> {
     }
 }
 
-fn agent_surface_state(activity: flotilla_protocol::AgentActivity) -> SurfaceState {
-    use flotilla_protocol::AgentActivity;
-    match activity {
-        AgentActivity::NeedsInput => SurfaceState::NeedsYou,
-        AgentActivity::Idle | AgentActivity::Interrupted => SurfaceState::Available,
-        AgentActivity::Working => SurfaceState::Working,
-    }
-}
-
-/// The surface of several stalls: one needing a person outranks those a rung handles.
-fn stalls_surface_state<'a>(stalls: impl Iterator<Item = &'a StalledCondition>) -> Option<SurfaceState> {
-    stalls.map(stalled_surface_state).max_by_key(|state| *state == SurfaceState::NeedsYou)
-}
-
-fn stalled_surface_state(stalled: &StalledCondition) -> SurfaceState {
-    if stalled.maker.is_none() {
-        return SurfaceState::NeedsYou;
-    }
-    match stalled.rung {
-        StallRung::Nudge => SurfaceState::StalledHandled { rung: flotilla_protocol::result_set::HandledRung::Nudge },
-        StallRung::Supervisor => SurfaceState::StalledHandled { rung: flotilla_protocol::result_set::HandledRung::Supervisor },
-        StallRung::Bosun => SurfaceState::StalledHandled { rung: flotilla_protocol::result_set::HandledRung::Bosun },
-        StallRung::Governor => SurfaceState::StalledHandled { rung: flotilla_protocol::result_set::HandledRung::Governor },
-        StallRung::Operator => SurfaceState::NeedsYou,
-    }
-}
-
 fn unreadable_row(resource: &ResourceRef, home: HostName, launch: &UnreadableLaunch) -> ConvoyRow {
     ConvoyRow::builder()
         .resource(resource.clone())
@@ -2155,9 +2075,11 @@ mod tests {
         time::Duration,
     };
 
+    use crate::convoy_standing::{agent_surface_state, stalled_surface_state};
     use async_trait::async_trait;
     use chrono::Utc;
     use flotilla_engine_convoys_testkit::EngineHome;
+    use flotilla_protocol::result_set::ReadinessState;
     use flotilla_protocol::{result_set::Rows, By, LifecycleReading, Subject};
     use flotilla_provisioning_testkit::TerminalsFixture;
     use flotilla_resources::checkout_records::{CheckoutLaunch, CheckoutRecord, CheckoutsFound};
@@ -2171,6 +2093,7 @@ mod tests {
         ObservedCheckoutSpec, ProjectSpec, RepositorySpec, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, VesselPhase,
         VesselRequirement,
     };
+    use flotilla_resources::{StallRung, StalledCondition, WorkState};
     use flotilla_store::{
         kind_ports::ApplyMeta,
         load_metrics::{measure, ReadCounts},
@@ -3419,7 +3342,7 @@ mod tests {
     async fn hold_convoys(aggregator: &mut Aggregator, name: &str, reads: ConvoyReads) {
         let names = BTreeSet::from([name.to_owned()]);
         let changed = aggregator.convoys.replace_named(OWN_HOME, &names, reads);
-        aggregator.convoys_read(names, changed).await;
+        aggregator.convoys_read(names, changed, true).await;
     }
 
     /// Convoy `name` as this home holds and reads it: Active, its one vessel `implement`, which has
@@ -4377,8 +4300,8 @@ mod tests {
             _: &str,
             _: &CheckoutSpec,
             _: Option<&flotilla_resources::checkout_records::CheckoutHolder>,
-        ) -> Result<String, String> {
-            Err("readiness requests no checkout".into())
+        ) -> Result<String, flotilla_resources::lifecycle_reads::RequestError> {
+            Err("readiness requests no checkout".to_owned().into())
         }
         fn inspected(&self, _: &str, _: flotilla_resources::checkout_records::Inspection) -> Result<bool, String> {
             Err("readiness inspects no checkout".into())
@@ -4421,8 +4344,13 @@ mod tests {
         fn every(&self) -> Result<Vec<flotilla_resources::clone_records::CloneRecord>, String> {
             Ok(Vec::new())
         }
-        fn request(&self, _: &flotilla_resources::RepositorySpec, _: &flotilla_resources::CloneSpec, _: bool) -> Result<String, String> {
-            Err("readiness requests no clone".into())
+        fn request(
+            &self,
+            _: &flotilla_resources::RepositorySpec,
+            _: &flotilla_resources::CloneSpec,
+            _: bool,
+        ) -> Result<String, flotilla_resources::lifecycle_reads::RequestError> {
+            Err("readiness requests no clone".to_owned().into())
         }
         fn renew(&self, _: &str) -> Result<flotilla_resources::clone_records::CloneRenewal, String> {
             Err("readiness renews no clone".into())
@@ -4802,9 +4730,11 @@ mod tests {
             vessel.interrupted = interrupted.map(|role: &str| (role.to_owned(), "stopped".to_owned())).into_iter().collect();
             aggregator.crews.replace(vec![vessel], Vec::new());
             let reference = ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", convoy.name()).on_host(HostName::new("host"));
-            let work = convoy.work.get(&definition.name);
-            let (readiness, _) =
-                aggregator.vessel_readiness(&reference, definition, work, None, &HostName::new("host"), &Ok(BTreeMap::new()));
+            let host = HostName::new("host");
+            let launch = aggregator.vessel_launch(&reference, &definition.name, &host);
+            let checkouts: HeldCheckouts<'_> = Ok(BTreeMap::new());
+            let reads = aggregator.lifecycle_reads.as_ref();
+            let readiness = vessel_readiness(reads, (&reference, &host), &convoy, definition, launch, &checkouts);
             assert_eq!(readiness.state, state, "{reason}");
             assert_eq!(readiness.blockers.len(), 1, "{reason}");
             assert_eq!(readiness.blockers[0].phase, format!("{phase:?}"));
@@ -4905,6 +4835,7 @@ mod tests {
         vessel.phase = VesselPhase::Ready;
         vessel.limits = Some(limits.clone());
         vessel.environment = Some(EnvironmentRecord {
+            room_wait: None,
             name: "env-work".into(),
             home: OWN_HOME.into(),
             spec: EnvironmentSpec::default(),

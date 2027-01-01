@@ -139,8 +139,11 @@ pub(super) async fn unsaved(
     let head_unsaved = count(beyond("HEAD")).await? > 0;
     let mut other_tips = Vec::new();
     for tip in tips {
-        // A tag of a tree or blob holds no commit.
         let peeled = backend.output(&["rev-parse", "--verify", "--quiet", &format!("{tip}^{{commit}}")]).await?;
+        if !peeled.ran_to_its_end() {
+            return Err(super::non_empty_output_or(&format!("git rev-parse of {tip} was cut short"), &peeled.stderr));
+        }
+        // A tag of a tree or blob holds no commit.
         let commit = peeled.stdout.trim().to_string();
         if !peeled.success() || commit.is_empty() || other_tips.contains(&commit) {
             continue;

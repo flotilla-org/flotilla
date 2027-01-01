@@ -3,7 +3,7 @@
 //! any kind.
 use flotilla_address::Address;
 use flotilla_schema::Described;
-use rigging_address::Kind;
+use rigging_verbs_serve::Kind;
 
 /// What a row is read from: the text it holds under a name, if any.
 pub type Fields<'a> = dyn Fn(&str) -> Option<String> + 'a;

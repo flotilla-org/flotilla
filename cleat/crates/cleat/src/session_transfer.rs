@@ -91,6 +91,8 @@ impl HeldSession {
             recreatable: false,
             cols: self.record.terminal.cols,
             rows: self.record.terminal.rows,
+            epoch: None,
+            protocol: cleat_protocol::packet::PROTOCOL_VERSION,
         }
     }
 }
@@ -685,7 +687,7 @@ impl TransferHub {
                 Vec::new()
             }
         };
-        if let Err(err) = fs::write(session_dir.join(crate::hosting_epoch::EPOCH_FILE_NAME), format!("{}\n", pending.epoch)) {
+        if let Err(err) = crate::hosting_epoch::write(&session_dir, pending.epoch) {
             eprintln!("persist adopted epoch for {id}: {err}");
         }
         if let Err(err) = pending.hosted.actor.resume_adopted(tail) {
@@ -696,7 +698,7 @@ impl TransferHub {
             // The source could not move its directory; keep the layout
             // invariant that a live session has one, at the adopted epoch.
             let _ = fs::create_dir_all(&session_dir);
-            let _ = fs::write(session_dir.join(crate::hosting_epoch::EPOCH_FILE_NAME), format!("{}\n", pending.epoch));
+            let _ = crate::hosting_epoch::write(&session_dir, pending.epoch);
         }
         self.held.remove(id);
         self.note_epoch(id, pending.epoch);
@@ -874,8 +876,8 @@ fn release_transferred_session(
         let channels: Vec<u32> =
             client.channels.iter().filter(|(_, channel)| channel.session_id == *id).map(|(channel, _)| *channel).collect();
         for channel in channels {
-            let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: message.clone() }));
-            client.channels.remove(&channel);
+            let _ = client.send(DaemonMessage::ChannelError(ControlError::new(channel, message.clone())));
+            client.take_channel(channel);
             if same_daemon {
                 client.disconnect();
             }

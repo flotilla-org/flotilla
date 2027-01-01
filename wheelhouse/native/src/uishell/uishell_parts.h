@@ -375,7 +375,7 @@ struct UIShell_ListRow
   // An action's button, and that it can't be used now.
   String8 action;
   B32 refused;
-  // Where its value comes from, such as "This device".
+  // Where its value comes from, such as "Only on this device".
   String8 from;
   UIShell_ListHere here;
   // It says something is wrong.
@@ -411,5 +411,7 @@ struct UIShell_ListRowSignal
   B32 moves;
   F32 along;
 };
+
+internal U32 uishell_change_along(void);
 
 #endif // UISHELL_PARTS_H

@@ -10,7 +10,7 @@ use super::{
 };
 use flotilla_engine_store::stream::Service;
 use flotilla_provisioning_testkit::{replicate_home, replicate_home_tail};
-use flotilla_schema::{Described, KindRegistry, NewChange, Timestamp};
+use flotilla_schema::{shape::Was, Described, KindRegistry, NewChange, Part, Timestamp};
 use futures::{stream::BoxStream, FutureExt, StreamExt};
 use hegel::generators as gs;
 use serde_json::{json, Value};
@@ -39,11 +39,24 @@ pub(super) struct WatchedTag {
 
 const ITEM: &[Described] = &[Described::Joined { table: "watched_owner", on: Some("owner"), columns: &[("owner_label", "label")] }];
 
-fn kinds() -> KindRegistry {
+/// [`ITEM`] as a build has it that calls `group` `team`, and has a column `colour`.
+pub(super) const ITEM_BEFORE: &[Described] = &[
+    ITEM[0],
+    Described::Computed { column: "team", parts: &[Part::Field { field: "group", after: "", until: None }] },
+    Described::Computed { column: "colour", parts: &[Part::Text("red")] },
+];
+/// [`ITEM`] in the build after that one.
+pub(super) const ITEM_AFTER: &[Described] = &[
+    ITEM[0],
+    Described::Renamed { column: "group", was: Was { name: "team", since: &[("client", 2)] } },
+    Described::Removed(Was { name: "colour", since: &[("client", 2)] }),
+];
+
+fn kinds(item: &'static [Described]) -> KindRegistry {
     let mut kinds = KindRegistry::new();
     kinds.register::<WatchedOwner>().expect("owner");
     kinds.register::<WatchedItem>().expect("item");
-    kinds.describe(<WatchedItem as flotilla_schema::Kind>::CODE, "watched_item", ITEM);
+    kinds.describe(<WatchedItem as flotilla_schema::Kind>::CODE, "watched_item", item);
     kinds
 }
 
@@ -55,16 +68,22 @@ pub(super) struct Homes {
     directory: tempfile::TempDir,
     pub(super) here: Arc<Service>,
     pub(super) there: Arc<Service>,
+    item: &'static [Described],
 }
 
 impl Homes {
     pub(super) fn open() -> Self {
-        let directory = tempfile::tempdir().expect("directory");
-        Self { here: Self::store(&directory, HERE), there: Self::store(&directory, THERE), directory }
+        Self::described(ITEM)
     }
 
-    fn store(directory: &tempfile::TempDir, home: &str) -> Arc<Service> {
-        Arc::new(Service::open(&directory.path().join(home), home, kinds()).expect("open the store"))
+    /// Its items' table marked as `item` says.
+    pub(super) fn described(item: &'static [Described]) -> Self {
+        let directory = tempfile::tempdir().expect("directory");
+        Self { here: Self::store(&directory, HERE, item), there: Self::store(&directory, THERE, item), directory, item }
+    }
+
+    fn store(directory: &tempfile::TempDir, home: &str, item: &'static [Described]) -> Arc<Service> {
+        Arc::new(Service::open(&directory.path().join(home), home, kinds(item)).expect("open the store"))
     }
 
     /// This home's daemon started again over its store, which nothing else may still hold.
@@ -73,7 +92,13 @@ impl Homes {
         std::mem::swap(&mut held, &mut self.here);
         assert_eq!(Arc::strong_count(&held), 1, "the store is let go");
         drop(held);
-        self.here = Self::store(&self.directory, HERE);
+        self.here = Self::store(&self.directory, HERE, self.item);
+    }
+
+    /// [`Self::restart`] as a build that marks its items' table as `item` says.
+    pub(super) fn update(&mut self, item: &'static [Described]) {
+        self.item = item;
+        self.restart();
     }
 
     pub(super) fn table(&self, name: &str) -> TableSource {

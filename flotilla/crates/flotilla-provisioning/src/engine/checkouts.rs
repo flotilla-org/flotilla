@@ -26,7 +26,7 @@ use flotilla_resources::{
         Landed, Launches, HOLDER_ENDED, HOLDER_NOT_OPEN,
     },
     host_direct_environment_name,
-    lifecycle_reads::RecordChange,
+    lifecycle_reads::{RecordChange, RequestError},
     CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey, HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::{read::EngineRead, ChangeItem, Identity, IndexQuery, Kind, NewChange, Ref, Text, Timestamp};
@@ -41,6 +41,7 @@ use flotilla_state_machines::{
 use super::{
     checkout_actuator,
     launch_log::StagedFacts,
+    not_requested,
     reads::{indexed, keyed, latest, scan, unreadable_record, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, EACH_CREW},
     EngineError, Lifecycles, LiveKind,
@@ -522,9 +523,9 @@ impl CheckoutRecords for EngineCheckouts {
         self.selected(which, Self::launch)
     }
 
-    fn request(&self, name: &str, spec: &CheckoutSpec, holder: Option<&CheckoutHolder>) -> Result<String, String> {
+    fn request(&self, name: &str, spec: &CheckoutSpec, holder: Option<&CheckoutHolder>) -> Result<String, RequestError> {
         if launched(name) != name {
-            return Err(format!("checkout {name} is a launch's name, not a checkout's"));
+            return Err(format!("checkout {name} is a launch's name, not a checkout's").into());
         }
         let request = request_of(name, spec, holder, self.home())?;
         let items = self.holder_items(holder).map_err(|error| format!("request checkout {name}: {error}"))?;
@@ -534,10 +535,10 @@ impl CheckoutRecords for EngineCheckouts {
                 Ok(launch) => return Ok(launch),
                 // Another requester launched it first: read again.
                 Err(error @ (EngineError::Refused(_) | EngineError::Unknown | EngineError::Raced { .. })) => last = Some(error),
-                Err(error) => return Err(format!("request checkout {name}: {error}")),
+                Err(error) => return Err(not_requested(&format!("checkout {name}"), &error)),
             }
         }
-        Err(format!("request checkout {name}: {}", last.map(|error| error.to_string()).unwrap_or_default()))
+        Err(format!("request checkout {name}: {}", last.map(|error| error.to_string()).unwrap_or_default()).into())
     }
 
     fn inspected(&self, launch: &str, inspection: Inspection) -> Result<bool, String> {

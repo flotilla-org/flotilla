@@ -347,6 +347,12 @@ impl CloneRuntime for RoutingCloneRuntime {
     }
 }
 
+/// The replicated observations of change requests a checkout's commits are judged landed against.
+pub(super) fn change_request_observations(state: &ControllerRuntimeState) -> ChangeRequestObservations {
+    let reads = state.daemon.resource_reads();
+    ChangeRequestObservations::new(reads.queried(), reads.queried(), &state.namespace)
+}
+
 pub(super) struct RoutingCheckoutRuntime {
     pub(super) state: Arc<ControllerRuntimeState>,
     pub(super) change_requests: Option<ChangeRequestObservations>,
@@ -511,6 +517,11 @@ impl RoutingCheckoutRuntime {
             self.state.daemon.discovered_checkouts().forget_removed(&target);
         }
         Ok(outcome)
+    }
+
+    /// Whether the clone at `path` in environment `env_ref` holds work its removal would save.
+    pub(super) async fn clone_holds_unsaved_in(&self, env_ref: &str, path: &str, owner: &RemovalOwner) -> Result<bool, String> {
+        self.runtime_for(env_ref, path).await?.clone_holds_unsaved(path, owner).await
     }
 
     /// This host's managed clone of the repository `owner`'s checkout is of, with the runner that

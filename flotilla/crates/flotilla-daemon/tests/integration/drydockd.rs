@@ -7,11 +7,26 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 
+use drydock_host::module::{self, ByteStream, Credentials, HttpClient, Module, Operations, Provider, ProvisionResult, Provisioned};
+use drydock_protocol::{
+    Capabilities, Environment, PrepareRequest, Prepared, ProtocolError, ProviderConfiguration, ProvisionRequest, Reach, Readiness,
+    VendorState, WayIn,
+};
 use flotilla_daemon_testkit::daemon::TestDaemon;
-use flotilla_resources::{ConditionValue, Host, ResourceObject, ENVIRONMENT_PROVIDERS_CAPABILITY};
+use flotilla_dummy_fleet::catalog::{self, CrewMix};
+use flotilla_protocol::{
+    commands::CommandValue,
+    provider::{PublicationId, Room, RoomAsk, VesselAsk},
+    CommandAction,
+};
+use flotilla_resources::{
+    convoy_reads::ConvoyRead, ConditionValue, FulfilmentKind, FulfilmentRealisation, Host, ResourceObject, ENVIRONMENT_PROVIDERS_CAPABILITY,
+};
+use tokio::sync::Semaphore;
 
 /// drydockd and its Rust host, built from this tree: those Buck built for the test, or under
 /// Cargo built once per process.
@@ -57,8 +72,11 @@ fn binaries() -> &'static (PathBuf, PathBuf) {
     })
 }
 
-/// A drydockd started on a socket handed to it, as its socket unit hands it one, serving one
-/// reference instance named `sandbox`; it ends with the value.
+/// The configuration of a drydockd serving one reference instance named `sandbox`.
+const SANDBOX: &str = "[providers.sandbox]\nmodule = \"reference\"\ncredential = { env = \"PATH\" }\n";
+
+/// A drydockd started on a socket handed to it, as its socket unit hands it one; it ends with the
+/// value.
 struct Drydockd {
     dir: tempfile::TempDir,
     process: tokio::process::Child,
@@ -66,10 +84,15 @@ struct Drydockd {
 
 impl Drydockd {
     async fn start() -> Self {
+        Self::serving(SANDBOX).await
+    }
+
+    /// One configured by `config`.
+    async fn serving(config_text: &str) -> Self {
         let (drydockd, host) = binaries();
         let dir = tempfile::Builder::new().prefix("dd.").tempdir_in("/tmp").expect("drydockd directory");
         let config = dir.path().join("drydock.toml");
-        std::fs::write(&config, "[providers.sandbox]\nmodule = \"reference\"\ncredential = { env = \"PATH\" }\n").expect("drydock.toml");
+        std::fs::write(&config, config_text).expect("drydock.toml");
         let run = dir.path().join("run");
         std::fs::create_dir(&run).expect("run directory");
         std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("private run directory");
@@ -188,4 +211,206 @@ async fn an_absent_drydockd_is_a_condition_of_the_host() {
     assert!(condition.message.contains(&socket.display().to_string()), "{}", condition.message);
     assert!(!condition.blocks_readiness);
     assert!(advertised(&host, "sandbox").is_none());
+}
+
+/// Reference instances, one of each answer drydockd has for a vessel of 1 GiB: `full` for now,
+/// `small` for good, `free`, and `silent`, whose vendor states no limit.
+fn rooms() -> String {
+    let instance = |name: &str, settings: &str| {
+        format!("[providers.{name}]\nmodule = \"reference\"\ncredential = {{ env = \"PATH\" }}\nsettings = {{ {settings} }}\n")
+    };
+    [
+        instance("full", "quota = { concurrency_in_use = 20, concurrency_limit = 20 }"),
+        instance("small", "machine_memory = { limit_bytes = 536870912 }"),
+        instance("free", "machine_memory = { limit_bytes = 8589934592 }"),
+        instance("silent", ""),
+    ]
+    .concat()
+}
+
+/// What `home` is told of the room `instance` has for a vessel of 1 GiB, asked of it by `daemon`.
+async fn room(daemon: &TestDaemon, home: &str, instance: &str) -> Room {
+    let vessel = VesselAsk { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None, devices: vec![] };
+    let action = CommandAction::QueryDrydockRoom { provider: instance.into(), ask: RoomAsk { vessel, beside: vec![] } };
+    let answer = daemon.execute_at(home, None, action).await;
+    let CommandValue::DrydockRoom { room } = answer else { panic!("{instance}'s room: {answer:?}") };
+    room
+}
+
+// #6076: a host answers, for itself and for the other homes that admit convoys, whether an instance
+// of the drydockd it drives has room, in that drydockd's words.
+#[tokio::test(start_paused = true)]
+async fn a_host_says_what_room_its_drydockd_has() {
+    let drydockd = Drydockd::serving(&rooms()).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    let settings = format!("host_name = \"there\"\n{}", naming(&drydockd.socket()));
+    let there = TestDaemon::builder().settings(&settings).tender(true).start().await;
+    there.wait("the drydockd's instances advertised", |host: &ResourceObject<Host>| advertised(host, "silent").is_some()).await;
+    TestDaemon::trust(&here, &there).await;
+    for asking in [&there, &here] {
+        let asked = async |instance| room(asking, &there.home(), instance).await;
+        assert_eq!(asked("free").await, Room::Yes);
+        let full = "full reports 20 of its 20 environments in use".to_owned();
+        assert_eq!(asked("full").await, Room::No { reason: full, lasting: false });
+        let small = asked("small").await;
+        let Room::No { reason, lasting: true } = &small else { panic!("never room: {small:?}") };
+        assert!(reason.contains("0.50 GiB") && reason.contains("asks for 1 GiB"), "{reason}");
+        let silent = asked("silent").await;
+        assert!(matches!(&silent, Room::Unknown { reason } if reason.contains("reports no quota")), "{silent:?}");
+    }
+}
+
+/// The sandbox vendor behind a drydockd of this test's process, whose environments carry the name
+/// drydockd marks its own by. It makes the first at once and never says so, as a container engine
+/// whose answer comes too late for the caller that died.
+#[derive(Clone)]
+struct Unanswering {
+    /// Has a permit once the first environment is made.
+    made: Arc<Semaphore>,
+    /// Has a permit for each time a vessel's agent was asked for.
+    reached: Arc<Semaphore>,
+    provisioned: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+struct UnansweringVendor {
+    reference: Arc<dyn Provider>,
+    vendor: Unanswering,
+}
+
+/// `environment`, tagged as the instance's own.
+fn tagged(environment: Environment) -> Environment {
+    let tags = [(drydock_protocol::OWNER_TAG.to_owned(), environment.provider.clone())].into();
+    Environment {
+        vendor: Some(VendorState { state: "running".into(), reason: None, tags: Some(tags) }),
+        image_user: Some("1000".into()),
+        ..environment
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for Unanswering {
+    fn version(&self) -> &str {
+        "test"
+    }
+    async fn configure(
+        &self,
+        name: &str,
+        settings: &ProviderConfiguration,
+        http: Arc<dyn HttpClient>,
+    ) -> module::Result<Arc<dyn Provider>> {
+        let reference = drydock_host::reference::ReferenceModule.configure(name, settings, http).await?;
+        Ok(Arc::new(UnansweringVendor { reference, vendor: self.clone() }))
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for UnansweringVendor {
+    fn operations(&self) -> Operations<'_> {
+        self.reference.operations()
+    }
+    fn capabilities(&self) -> Capabilities {
+        self.reference.capabilities()
+    }
+    fn ways_in(&self) -> Vec<WayIn> {
+        self.reference.ways_in()
+    }
+    fn readiness(&self, credentials: &Credentials) -> Readiness {
+        self.reference.readiness(credentials)
+    }
+    async fn prepare(&self, request: PrepareRequest, credentials: &Credentials) -> module::Result<Prepared> {
+        self.reference.prepare(request, credentials).await
+    }
+    async fn provision(&self, request: ProvisionRequest, credentials: &Credentials) -> ProvisionResult {
+        match self.reference.provision(request, credentials).await? {
+            Provisioned::Created(environment) => {
+                self.vendor.provisioned.lock().expect("provisioned").push(environment.id.clone());
+                self.vendor.made.add_permits(1);
+                std::future::pending().await
+            }
+            Provisioned::Existing(environment) => Ok(Provisioned::Existing(tagged(environment))),
+        }
+    }
+    async fn list(&self, credentials: &Credentials) -> module::Result<Vec<Environment>> {
+        Ok(self.reference.list(credentials).await?.into_iter().map(tagged).collect())
+    }
+    async fn inspect(&self, id: &str, credentials: &Credentials) -> module::Result<Environment> {
+        self.reference.inspect(id, credentials).await.map(tagged)
+    }
+    async fn destroy(&self, id: &str, credentials: &Credentials) -> module::Result<()> {
+        self.reference.destroy(id, credentials).await
+    }
+    async fn reach(&self, id: &str, credentials: &Credentials) -> module::Result<Reach> {
+        self.reference.reach(id, credentials).await
+    }
+    async fn relay(&self, _: &str, _: &Credentials) -> module::Result<ByteStream> {
+        self.vendor.reached.add_permits(1);
+        Err(ProtocolError::unavailable("no agent runs in this vendor's vessels", None))
+    }
+}
+
+struct Digests;
+#[async_trait::async_trait]
+impl drydock::launch::ImageResolver for Digests {
+    async fn resolve(&self, image: &str) -> Result<String, drydock::client::Error> {
+        Ok(image.into())
+    }
+}
+
+/// Serves, from `dir`, a drydockd over `vendor` that lists its environments at its start and then not for
+/// an hour: the socket its API is at.
+async fn serving_over(dir: &Path, vendor: &Unanswering) -> PathBuf {
+    let (host, socket) = (dir.join("host.sock"), dir.join("drydock.sock"));
+    let registry = [("unanswering".to_owned(), Arc::new(vendor.clone()) as Arc<dyn Module>)].into();
+    let at = host.clone();
+    tokio::spawn(async move { drydock_host::Host::new(registry).serve_unix(at, std::future::pending()).await.expect("host") });
+    let answering = drydock::client::Client::local(&host).expect("client");
+    while drydock::api::ProviderApi::hello(&answering).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let config = "[providers.sandbox]\nmodule = \"unanswering\"\ncredential = { env = \"PATH\" }\n\
+                  events = { poll_seconds = 3600 }\nsettings = { owned = true, agent = true }\n";
+    let connection = drydock::HostConnection::ExternalUnix { path: host };
+    let option = drydock::daemon::HostOption { optional: false, name: "rust".into(), connection };
+    let run = dir.join("run");
+    let daemon = drydock::daemon::Daemon::start_with_seams(
+        drydock::config::Config::parse(config).expect("config"),
+        &run,
+        run.join("keys"),
+        vec![option],
+        drydock::daemon::Seams::new(Arc::new(Digests)),
+    );
+    let (daemon, at) = (daemon.await.expect("drydockd"), socket.clone());
+    tokio::spawn(async move { daemon.serve(&at, std::future::pending()).await.expect("serves") });
+    socket
+}
+
+// #6145: flotillad killed while its drydockd makes a vessel finds that vessel again as it restarts, though
+// drydockd told nobody of it: it goes on with that one, and its convoy does not fail.
+#[tokio::test(start_paused = true)]
+async fn a_daemon_killed_while_its_drydockd_makes_a_vessel_goes_on_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new().prefix("dd.").tempdir_in("/tmp").expect("directory");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("a private directory");
+    let none = || Arc::new(Semaphore::new(0));
+    let vendor = Unanswering { made: none(), reached: none(), provisioned: Arc::default() };
+    let socket = serving_over(dir.path(), &vendor).await;
+    let settings = format!("{}publication = {{ scope = \"drydock:lab\", name = \"drydock/api\" }}\n", naming(&socket));
+    let daemon = TestDaemon::builder().settings(&settings).cleat(true).start().await;
+    daemon.wait("the drydockd's instance advertised", |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some()).await;
+    let mut kind = catalog::cloud_fulfilment_kind();
+    if let FulfilmentRealisation::Drydock { drydock, provider, .. } = &mut kind.realisation {
+        *drydock = PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() };
+        *provider = "sandbox".into();
+    }
+    daemon.apply::<FulfilmentKind>("sandboxes", kind).await;
+    let convoy = daemon.dispatch(CrewMix::Coder, "sandboxes").await;
+    vendor.made.acquire().await.expect("made").forget();
+
+    let daemon = daemon.crash().await.start().await;
+    let refused = |convoy: &ConvoyRead| convoy.phase.is_terminal();
+    tokio::select! {
+        reached = vendor.reached.acquire() => reached.expect("reached").forget(),
+        failed = daemon.wait_convoy_named(&convoy, "failed", refused) => panic!("it gave up {:?}: {:?}", failed.launch.name, daemon.rows("vessel", "").await),
+    }
+    assert_eq!(vendor.provisioned.lock().expect("provisioned").len(), 1, "one vessel");
 }

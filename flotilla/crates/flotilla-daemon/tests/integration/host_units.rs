@@ -231,19 +231,25 @@ fn in_a_drydock(name: &str, needs: &[&str]) -> CommandAction {
     start
 }
 
-/// Why a preview rules the drydock's kind out for weaving; empty where it does not.
-async fn ruled_out(daemon: &TestDaemon) -> String {
+/// The preview of a start weaving in the drydock.
+async fn previewed(daemon: &TestDaemon) -> ConvoyPreview {
     let CommandAction::ConvoyStart { intent } = in_a_drydock("weaver", &[WEAVE]) else { panic!("a start") };
     let previewed = daemon.execute(CommandAction::ConvoyPreview { intent }).await;
     let CommandValue::ConvoyPreviewed { preview } = previewed else { panic!("a preview: {previewed:?}") };
-    let preview: ConvoyPreview = serde_json::from_value(preview).expect("a preview");
+    serde_json::from_value(preview).expect("a preview")
+}
+
+/// Why a preview rules the drydock's kind out for weaving; empty where it does not.
+async fn ruled_out(daemon: &TestDaemon) -> String {
+    let preview = previewed(daemon).await;
     assert_eq!(preview.ready, preview.refusals.is_empty(), "{preview:?}");
     preview.refusals.into_iter().map(|refusal| refusal.reason).collect()
 }
 
 // A drydock's kind has a unit's device where its drydock offers it, and takes work that needs what
-// the device can do only once a look in a vessel of that drydock found it. Until then, a preview
-// and a start say why not, as they do of a Docker kind.
+// the device can do only once a look in a vessel of that drydock found it. Until then a preview says
+// why not, as it does of a Docker kind. So does a start where a look found nothing; while the look is
+// under way the start waits for it (#6152).
 #[tokio::test(start_paused = true)]
 async fn a_drydocks_kind_takes_work_for_a_device_once_a_look_found_what_it_can_do() {
     const DEVICE: &str = "\"example/loom=0\"";
@@ -256,8 +262,12 @@ async fn a_drydocks_kind_takes_work_for_a_device_once_a_look_found_what_it_can_d
         tokio::time::sleep(Duration::from_secs(60)).await;
         let reason = ruled_out(&daemon).await;
         assert!(reason.contains(WEAVE) && reason.contains(why), "{why}: {reason}");
-        let refused = daemon.execute(in_a_drydock("weaver", &[WEAVE])).await;
-        assert!(matches!(&refused, CommandValue::Error { message } if message.contains(why)), "{refused:?}");
+        let started = tokio::time::timeout(Duration::from_secs(20), daemon.execute(in_a_drydock("weaver", &[WEAVE]))).await;
+        match started {
+            Ok(CommandValue::Error { message }) => assert!(environment.is_empty() && message.contains(why), "{message}"),
+            Ok(other) => panic!("{other:?}"),
+            Err(_) => assert!(!environment.is_empty(), "nothing is left to wait for: {why}"),
+        }
     }
 }
 
@@ -292,6 +302,11 @@ async fn a_drydocks_device_goes_to_the_crew_that_holds_its_unit() {
     tokio::time::sleep(Duration::from_secs(300)).await;
     let waiting = explain(&daemon, &second).await.waiting_vessels;
     assert!(waiting.values().any(|reason| reason.contains(LOOM)), "{waiting:?}");
+    // #6076: a preview says what the drydock said of its room.
+    let preview = previewed(&daemon).await;
+    let placement = preview.fields.iter().find(|field| field.name == "placement").expect("a placement");
+    let full = format!("no room: {holder} holds example/loom=0");
+    assert!(preview.ready && placement.notes.iter().any(|note| note.ends_with(&full)), "{full}: {preview:?}");
     daemon.execute(CommandAction::ConvoyAbandon { namespace: None, name: names[1].clone(), reason: "done".into() }).await;
     wait_running(&daemon, &second).await;
 }

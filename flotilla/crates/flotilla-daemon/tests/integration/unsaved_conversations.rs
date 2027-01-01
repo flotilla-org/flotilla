@@ -14,14 +14,16 @@ use std::{
 use bytes::Bytes;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE, SESSION_LOG_STORE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, PersonInboxItem, SessionLogListing, SessionLogUnsaved};
+use flotilla_protocol::{
+    commands::CommandValue, table::Row, AgentHookTerminalRef, CommandAction, PersonInboxItem, SessionLogListing, SessionLogUnsaved,
+};
 use futures::stream::BoxStream;
 use object_store::{
     memory::InMemory, path::Path, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
     PutOptions, PutPayload, PutResult, Result,
 };
 
-use crate::{message_delivery::operator_message, person_push::person_inbox, text};
+use crate::{lines, message_delivery::operator_message, person_push::person_inbox, text};
 
 /// The command that asks the dummy crew's harness its version.
 const ASKED: &str = "flotilla-dummy-crew --version";
@@ -220,6 +222,28 @@ async fn a_vessel_lost_mid_conversation_is_told_as_that_crews_lost_end() {
     assert!(lost.body.starts_with(&told) && lost.body.contains("was lost with its vessel"), "{}", lost.body);
     assert!(!lost.body.contains(SESSION_LOG_STORE) && !lost.body.contains("shipped to"), "no store is named: {}", lost.body);
     assert!(lost.sender.ends_with("/role:vessels"), "{lost:?}");
+}
+
+// Behaviour: a crew whose vessel stops as it ends, and is kept, has the rest of its conversation in
+// there still, so no one is told that it is lost until the vessel is gone, and then once. Its link drops
+// first, so that its session does not end, and its log is not saved whole, before the stop.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_in_a_stopped_vessel_is_lost_only_once_the_vessel_is_gone() {
+    let agent = "turn_delay_ms = 3_600_000\n";
+    let daemon = TestDaemon::builder().agent(agent).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    let environment = environment_of(&daemon, &convoy).await;
+    assert!(daemon.vendor().drop_link(&environment, true));
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
+    assert!(matches!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { .. }));
+    assert!(daemon.vendor().stop(&environment));
+    assert_eq!(told_during(&daemon, 10 * MINUTE).await, [], "its files are still there");
+    assert!(daemon.vendor().vanish(&environment));
+    let seen = told_during(&daemon, 10 * MINUTE).await;
+    let [lost] = seen.as_slice() else { panic!("told once: {seen:?}") };
+    assert!(lost.body.contains("was lost with its vessel"), "{}", lost.body);
 }
 
 // Behaviour: the lost end of a conversation an earlier daemon had been shipping says that its start is
@@ -441,11 +465,12 @@ impl ObjectStore for Store {
     }
 }
 
-/// Sends `convoy`'s coder a message, which its next turn takes up and its transcript records.
+/// Sends `convoy`'s coder a message saying `name`, which its next turn takes up and its transcript records.
 async fn send(daemon: &TestDaemon, convoy: &str, name: &str) {
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");
     let inbox = flotilla_resources::convoy::engine::seat_address(&project, convoy, "coder").expect("the coder's seat");
-    let document = operator_message(name, &inbox.to_string());
+    let mut document = operator_message(name, &inbox.to_string());
+    document["spec"]["body"] = name.into();
     let applied = daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
     assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
 }
@@ -516,4 +541,98 @@ async fn a_store_that_works_again_is_told_no_more_while_another_crews_vessel_is_
     tokio::time::sleep(MINUTE).await;
     store.refusing.store(false, Ordering::SeqCst);
     told_once(&daemon, "the store takes the log", |told| told.is_empty()).await;
+}
+
+/// Waits up to `long` for `convoy`'s coder's log in the store to have `text`: how long it took.
+async fn saved_within(daemon: &TestDaemon, convoy: &str, text: &str, long: Duration) -> Duration {
+    let (thread, asked) = (thread_of(daemon, convoy).await, tokio::time::Instant::now());
+    loop {
+        let log = daemon.session_log("claude-code", &thread).await.unwrap_or_default();
+        if log.iter().any(|generation| String::from_utf8_lossy(&generation.bytes).contains(text)) {
+            return asked.elapsed();
+        }
+        assert!(asked.elapsed() < long, "{convoy}'s log has no {text:?} after {long:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Another turn of `convoy`'s coder begins and ends, as its harness's hooks report it, whether or not
+/// its vessel answers.
+async fn end_turn(daemon: &TestDaemon, convoy: &str) {
+    let thread = thread_of(daemon, convoy).await;
+    let terminal = crate::crew_terminal(daemon, convoy, "coder").await;
+    for hook in ["user-prompt-submit", "stop"] {
+        let payload = serde_json::json!({ "session_id": thread, "prompt": "Carry on." }).to_string();
+        let terminal = AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: text(&terminal, "launch_of").to_owned() };
+        daemon.agent_hook(flotilla_agent::hook_event("claude-code", hook, payload.as_bytes(), Some(terminal), None).expect("a hook")).await;
+    }
+}
+
+// Behaviour (#6147): a vessel that never answers delays its own crew's saving and no other's. While it
+// has turn ends waiting, the other crews' turns are saved as they end, a crew that begins then is saved
+// from its start, and another's vessel is torn down with its log whole. Once it answers again, what its
+// own crew wrote is saved.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_that_never_answers_holds_up_no_other_crews_saving() {
+    // Less than a stream waits for its timer, which would save a turn whose end did not.
+    const SOON: Duration = Duration::from_secs(15);
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let silent = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let others =
+        [daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await, daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await];
+    for convoy in others.iter().chain([&silent]) {
+        thread_of(&daemon, convoy).await;
+        shipped(&daemon, convoy).await;
+    }
+    let environment = environment_of(&daemon, &silent).await;
+    assert!(daemon.vendor().silence_agent(&environment, true));
+    for _ in 0..4 {
+        end_turn(&daemon, &silent).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    for (convoy, turn) in others.iter().zip(["other-one", "other-two"]) {
+        send(&daemon, convoy, turn).await;
+        saved_within(&daemon, convoy, turn, SOON).await;
+    }
+    let begun = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    saved_within(&daemon, &begun, "", SOON).await;
+    let [ended, _] = &others;
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: ended.clone(), reason: "done".into() };
+    assert!(matches!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { .. }));
+    let asked = tokio::time::Instant::now();
+    while !matches!(listed(&daemon, ended).await.0.as_slice(), [stream] if stream.closed) {
+        assert!(asked.elapsed() < SOON, "{ended}'s log is not closed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    assert!(daemon.vendor().silence_agent(&environment, false));
+    send(&daemon, &silent, "silent-no-more").await;
+    saved_within(&daemon, &silent, "silent-no-more", 2 * MINUTE).await;
+}
+
+// Behaviour (#6147): once a vessel that does not answer is known to be gone, what waited on it ends at
+// once, all of its turn ends together and its log's close with them, not each when its agent's time is up.
+#[tokio::test(start_paused = true)]
+async fn a_silent_vessel_found_gone_is_waited_for_no_longer() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    let environment = environment_of(&daemon, &convoy).await;
+    assert!(daemon.vendor().silence_agent(&environment, true));
+    for _ in 0..4 {
+        end_turn(&daemon, &convoy).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let unshipped = || lines(&logs, &["a turn's end was not shipped"]);
+    assert_eq!(unshipped(), 0, "its agent may answer yet");
+    assert!(daemon.vendor().vanish(&environment));
+    let gone = |row: &Row| text(row, "resource.name") == environment && text(row, "state") != "Realised";
+    daemon.wait_row("the vessel found gone", "environment", "", gone).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(unshipped(), 4, "its turn ends are settled: {}", logs.text());
+    assert_eq!(lines(&logs, &["the generation was not closed"]), 1, "and its log's close");
 }

@@ -23,6 +23,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use utoipa_axum::{router::OpenApiRouter, routes};
 pub type ObservationStream = futures::stream::BoxStream<'static, Result<ObserveRecord, Error>>;
+pub type RoomStream = futures::stream::BoxStream<'static, Result<RoomFreed, Error>>;
 
 /// A whole configuration document, or an RFC 7396 merge patch of the current one.
 #[derive(Clone, Debug)]
@@ -80,6 +81,10 @@ pub trait ProviderApi: Send + Sync {
     async fn resume(&self, provider: &str, id: &str, token: &ResumeToken) -> Result<(), Error>;
     async fn export(&self, provider: &str, id: &str) -> Result<Export, Error>;
     async fn quota(&self, provider: &str) -> Result<Quota, Error>;
+    /// Server only: whether a provision asking for this would be taken now. Nothing is created or held.
+    async fn can_take(&self, _provider: &str, _request: &CanTakeRequest) -> Result<CanTake, Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
     async fn usage(&self, provider: &str, period: &Period) -> Result<Usage, Error>;
     async fn relay(&self, provider: &str, id: &str) -> Result<ByteStream, Error>;
     async fn exec(&self, provider: &str, id: &str, command: &ExecRequest) -> Result<ByteStream, Error>;
@@ -121,6 +126,11 @@ pub trait ProviderApi: Send + Sync {
     }
     /// Server only: billing events and inventory snapshots.
     async fn observe(&self, _since: Option<&str>) -> Result<ObservationStream, Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
+    /// Server only: a record each time room may have opened on a machine,
+    /// for as long as the stream is held.
+    async fn room(&self) -> Result<RoomStream, Error> {
         Err(ProtocolError::not_found("unknown route").into())
     }
     /// Server only: carry an instance into the parent environment `carry.parent` names.
@@ -233,6 +243,16 @@ impl ProviderApi for Client {
             }}
         }))
     }
+    async fn room(&self) -> Result<RoomStream, Error> {
+        let mut records = Client::room(self).await?;
+        Ok(Box::pin(async_stream::stream! {
+            loop { match records.next_line().await {
+                Ok(Some(record)) => yield Ok(record),
+                Ok(None) => break,
+                Err(error) => {yield Err(error);break;}
+            }}
+        }))
+    }
     async fn prepare(&self, provider: &str, request: &PrepareRequest) -> Result<Prepared, Error> {
         self.operate(provider, Operation::Prepare, Method::POST, &["prepare"], Some(request)).await
     }
@@ -267,6 +287,9 @@ impl ProviderApi for Client {
     }
     async fn quota(&self, provider: &str) -> Result<Quota, Error> {
         self.call::<_, ()>(Method::GET, &["v1", "providers", provider, "quota"], None).await
+    }
+    async fn can_take(&self, provider: &str, request: &CanTakeRequest) -> Result<CanTake, Error> {
+        self.call(Method::POST, &["v1", "providers", provider, "can-take"], Some(request)).await
     }
     async fn usage(&self, provider: &str, period: &Period) -> Result<Usage, Error> {
         Ok(self.execute_response(self.request(Method::GET, &["v1", "providers", provider, "usage"])?.query(period)).await?.1)
@@ -470,6 +493,7 @@ fn server_routes() -> OpenApiRouter<Surface> {
     routes()
         .routes(routes!(events))
         .routes(routes!(credential))
+        .routes(routes!(can_take))
         .routes(routes!(put_provider, remove_provider))
         .routes(routes!(services))
         .routes(routes!(service, put_service, remove_service))
@@ -745,6 +769,14 @@ responses((status = 200, description = "Quota", body = Quota), ErrorResponses)
 )]
 async fn quota(Api(api): Api, ApiPath(p): ApiPath<String>) -> ApiResult<Json<Quota>> {
     Ok(Json(api.quota(&p).await?))
+}
+#[utoipa::path(post, tag = "server", path = "/v1/providers/{provider}/can-take",
+params(("provider" = String, Path, description = "Opaque provider")),
+request_body(content = CanTakeRequest, description = "What a provision request asks for; a provision request itself is one"),
+responses((status = 200, description = "Whether it would be taken now, by each thing drydockd weighs; nothing is created or held", body = CanTake), ErrorResponses)
+)]
+async fn can_take(Api(api): Api, ApiPath(p): ApiPath<String>, ApiJson(request): ApiJson<CanTakeRequest>) -> ApiResult<Json<CanTake>> {
+    Ok(Json(api.can_take(&p, &request).await?))
 }
 
 #[utoipa::path(put, tag = "server", path = "/v1/providers/{provider}/environments/{id}/exposures/inward/{name}",

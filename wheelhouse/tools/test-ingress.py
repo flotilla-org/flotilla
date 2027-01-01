@@ -220,7 +220,7 @@ core.wheelhouse_snapshot_release.argtypes = [C.c_void_p]
 PROVIDER_NAME = b'wheelhouse'
 PROVIDER = Text(C.cast(C.c_char_p(PROVIDER_NAME), C.c_void_p), len(PROVIDER_NAME))
 core.wheelhouse_abi_version.restype = C.c_uint32
-assert core.wheelhouse_abi_version() == 28
+assert core.wheelhouse_abi_version() == 29
 
 lib.wheelhouse_ingress_start_recorded.argtypes = [C.c_char_p, C.c_size_t, WAKE,
     C.c_char_p, C.c_size_t, C.c_uint64, C.c_size_t, C.c_void_p, C.c_size_t]
@@ -1425,7 +1425,7 @@ class IngressTests(unittest.TestCase):
     def test_images_of_a_workspace_not_shown_and_through_a_camera_flight(self):
         # A slow camera (only the overview's clock), so the flight outlasts
         # an image.
-        path, workspace, _ = self.start_automation('unshown', sidebar=ROOT / 'data/sidebar/fixture.kdl', user='animation_speed: 0.05\n',
+        path, workspace, _ = self.start_automation('unshown', '--overview_clock_speed:0.05', sidebar=ROOT / 'data/sidebar/fixture.kdl',
                                                    dashboard=lambda d: self.local_groups(d, ('workspaces', True)))
         w = 'workspace/' + workspace
         [window] = self.placed(path, [w + '/panel/1'])['nodes']

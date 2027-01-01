@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "view": {
+    "cols": {
+      "hidden": [
+        "authority"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "branch"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "branch",
+      "repo_label",
+      "path",
+      "for_convoy",
+      "host",
+      "needs_attention",
+      "attention_reason"
+    ]
+  }
+}

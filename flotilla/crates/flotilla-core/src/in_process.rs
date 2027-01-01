@@ -46,6 +46,7 @@ use flotilla_daemon_api::action_events;
 use flotilla_daemon_api::action_namespace;
 mod checkout_providers;
 mod composed_attentions;
+mod convoy_standing;
 mod convoy_table;
 mod crew_changes_count;
 mod crew_table;
@@ -53,7 +54,10 @@ pub mod decided;
 pub mod github_readers;
 pub mod local_host;
 pub mod memory_tables;
+pub mod sides_heard;
 mod vessel_table;
+use sides_heard::{Side, SidesHeard};
+
 use flotilla_executor::executor_actions;
 use flotilla_muster::People;
 use flotilla_projections::projections_actions;
@@ -88,6 +92,7 @@ mod merge_check;
 mod repository_discovery;
 mod standing_sets;
 use flotilla_change_request::ChangeRequestTracker;
+use flotilla_protocol::versions::{Interface, VersionRange, Versions};
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
     CliListRow, Command, CommandAction, CommandCaller, CommandValue, ConvoyExplanation, CrewCommandContext, DaemonEvent, EnvironmentId,
@@ -460,6 +465,15 @@ impl SshEnvironment {
         &self.config_key
     }
 
+    /// Whether it is Host `name`, shown as `display_name`: by the host's own ID once it is
+    /// registered, and until then by the name the configuration expects of it.
+    pub fn is_host(&self, name: &str, display_name: &str) -> bool {
+        match self.registered() {
+            Some(id) => id.as_str() == host_direct_environment_name(name),
+            None => self.environment.display_name.as_deref() == Some(display_name),
+        }
+    }
+
     /// The environment it is registered as, once it is.
     pub fn registered(&self) -> Option<EnvironmentId> {
         self.registered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
@@ -557,13 +571,14 @@ fn host_environment(supplies: &[flotilla_config::HostSupply]) -> Result<HostEnvi
     )
 }
 
-/// The SSH environments `config` names.
-fn configured_ssh_environments(config: &ConfigStore) -> Vec<Arc<SshEnvironment>> {
+/// The SSH environments `config` names, and whether `hosts.toml` was read: where it was not, a host
+/// that is not among them may still be named there.
+fn configured_ssh_environments(config: &ConfigStore) -> (Vec<Arc<SshEnvironment>>, bool) {
     let daemon_config = match config.load_daemon_config() {
         Ok(config) => config,
         Err(err) => {
             warn!(%err, "failed to load daemon config for static SSH environments; continuing with local startup only");
-            return Vec::new();
+            return (Vec::new(), false);
         }
     };
     let named = |config_key: &str, environment, host_direct, multiplex, declaration| {
@@ -583,8 +598,10 @@ fn configured_ssh_environments(config: &ConfigStore) -> Vec<Arc<SshEnvironment>>
         .iter()
         .map(|(config_key, environment)| named(config_key, environment.clone(), false, true, SshHostDeclaration::default()))
         .collect();
-    match config.load_hosts() {
+    let hosts_read = match config.load_hosts_file() {
         Ok(hosts) => {
+            let read = hosts.is_some();
+            let hosts = hosts.unwrap_or_default();
             for (label, remote) in hosts.hosts.iter().filter(|(_, host)| host.ssh_host) {
                 let environment = StaticEnvironmentConfig {
                     hostname: remote.hostname.clone(),
@@ -600,10 +617,14 @@ fn configured_ssh_environments(config: &ConfigStore) -> Vec<Arc<SshEnvironment>>
                 };
                 named_environments.push(named(label, environment, true, hosts.resolved_ssh_multiplex(label), declaration));
             }
+            read
         }
-        Err(err) => warn!(%err, "failed to load SSH hosts"),
-    }
-    named_environments
+        Err(err) => {
+            warn!(%err, "failed to load SSH hosts");
+            false
+        }
+    };
+    (named_environments, hosts_read)
 }
 
 async fn forge_for_remote(
@@ -735,6 +756,11 @@ pub trait HeldBlobs: Send + Sync {
     async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// The environment providers this host serves now.
+pub trait ServedProviders: Send + Sync {
+    fn provider(&self, instance: &str) -> Option<Arc<dyn flotilla_environment::environment::EnvironmentProvider>>;
+}
+
 /// What [`SessionLogReads::list`] answers: the stores' threads, and the crews not being saved.
 pub type SessionLogsListed = (Vec<flotilla_protocol::SessionLogListing>, Vec<flotilla_protocol::SessionLogUnsaved>);
 
@@ -855,8 +881,12 @@ pub struct DaemonState {
     owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
     /// The fleet `daemon.toml` names, once the runtime reads it (#4980).
     fleet_name: std::sync::OnceLock<String>,
+    /// The versions this daemon speaks, where those are not this build's.
+    versions: std::sync::OnceLock<Versions>,
     /// The blobs this host holds, read for another host, once the runtime installs its store.
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
+    /// The providers this host serves, once the runtime has composed them.
+    served_providers: std::sync::OnceLock<Arc<dyn ServedProviders>>,
     /// The shipped session logs and the seats' turns, once the runtime installs its reader.
     session_logs: std::sync::OnceLock<Arc<dyn SessionLogReads>>,
     /// The agent sessions' conversations, once the runtime installs its reader.
@@ -895,6 +925,7 @@ pub struct DaemonState {
     #[cfg(test)]
     change_request_observation_source: Arc<ProviderChangeRequestObservationSource>,
     host_registry: flotilla_projections::host_registry::HostRegistry,
+    sides_heard: SidesHeard,
     /// The other homes linked now, for whatever waits on a home's route.
     linked_homes: tokio::sync::watch::Sender<std::collections::BTreeSet<NodeId>>,
     /// The homes the fleet's designation lists, while every one of them is known.
@@ -1000,6 +1031,8 @@ pub struct DaemonState {
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
     /// The SSH environments the configuration names, registered or not.
     ssh_environments: Vec<Arc<SshEnvironment>>,
+    /// Whether `hosts.toml` was there and read as this daemon started.
+    hosts_file_read: bool,
     /// The host's providers from startup and those activated since, independent of tracked-root
     /// membership. Heartbeats publish these into Host status, and wait on no probe for them.
     local_provider_statuses: RwLock<Vec<HostProviderStatus>>,
@@ -1478,7 +1511,7 @@ impl InProcessDaemon {
         let bag_reads = ProviderBagReads::of(&resource_reads);
         let environment_manager =
             Arc::new(EnvironmentManager::new_local(&discovery, local_environment_id.clone(), local_host_id.clone()).await);
-        let ssh_environments = configured_ssh_environments(&config);
+        let (ssh_environments, hosts_file_read) = configured_ssh_environments(&config);
         for ssh in &ssh_environments {
             if let Err(err) = ssh.register(&environment_manager, &discovery).await {
                 warn!(host = %ssh.config_key, hostname = %ssh.environment.hostname, %err, "failed to register SSH environment; its heartbeat tries again");
@@ -1875,6 +1908,7 @@ impl InProcessDaemon {
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
             ),
+            sides_heard: SidesHeard::new(flotilla_resources::clock::now()),
             linked_homes: tokio::sync::watch::Sender::new(Default::default()),
             fleet_homes,
             own_instance: std::sync::Mutex::default(),
@@ -1921,6 +1955,7 @@ impl InProcessDaemon {
                 .admission_free_space_path(Arc::clone(&admission_free_space_path))
                 .clock(Arc::clone(&clock))
                 .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
+                .rooms(Arc::new(crate::drydock_rooms::HostDrydocks(self_weak.clone())))
                 .convoys(Arc::clone(&convoy_engine_path))
                 .attentions(Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>)
                 .usage_readings(std::sync::RwLock::new(
@@ -1955,7 +1990,9 @@ impl InProcessDaemon {
             message_publisher: std::sync::OnceLock::new(),
             owner_calls: std::sync::OnceLock::new(),
             fleet_name: std::sync::OnceLock::new(),
+            versions: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
+            served_providers: std::sync::OnceLock::new(),
             session_logs: std::sync::OnceLock::new(),
             conversations: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
@@ -1993,6 +2030,7 @@ impl InProcessDaemon {
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
             ssh_environments,
+            hosts_file_read,
             local_provider_statuses: RwLock::new(local_provider_statuses),
             local_placement_provider_statuses: RwLock::new(Vec::new()),
         };
@@ -2660,6 +2698,12 @@ impl InProcessDaemon {
         &self.ssh_environments
     }
 
+    /// The SSH hosts `hosts.toml` named as this daemon started, whether or not each is registered;
+    /// none where the file was missing or could not be read, which says nothing of any host.
+    pub fn listed_ssh_hosts(&self) -> Option<Vec<Arc<SshEnvironment>>> {
+        self.hosts_file_read.then(|| self.ssh_environments.iter().filter(|ssh| ssh.host_direct).cloned().collect())
+    }
+
     /// Registers `ssh` if it is not yet, and otherwise detects its tools again if one of their
     /// probes has not answered. The environment it is registered as.
     pub async fn look_at_ssh_environment(&self, ssh: &SshEnvironment) -> Result<EnvironmentId, String> {
@@ -3275,11 +3319,11 @@ impl InProcessDaemon {
             | flotilla_protocol::CommandAction::QueryExplainConvoy { namespace, name } => {
                 (namespace.clone().unwrap_or(self.provisioning_namespace().await), name.as_str())
             }
-            flotilla_protocol::CommandAction::CrewSupervise { namespace, convoy, .. } => {
+            flotilla_protocol::CommandAction::ConvoyResolveStall { namespace, convoy, .. } => {
                 (namespace.clone().unwrap_or(self.provisioning_namespace().await), convoy.as_str())
             }
             flotilla_protocol::CommandAction::ConvoyWorkForceComplete { convoy, .. }
-            | flotilla_protocol::CommandAction::ConvoyPromiseVerdict { convoy, .. } => {
+            | flotilla_protocol::CommandAction::ConvoySettlePromise { convoy, .. } => {
                 (self.provisioning_namespace().await, convoy.as_str())
             }
             flotilla_protocol::CommandAction::CrewPromise { context, .. }
@@ -3979,7 +4023,20 @@ impl InProcessDaemon {
             self.heard_from_linked_homes().await;
             self.admission.default_branches_looked_up(&namespace, &project_ref, None).await;
         };
-        let started = self.admit_once_ready(command_id, ready, self.run_convoy_start(intent)).await;
+        let started = self
+            .admit_once_ready(command_id, ready, |cancelled| {
+                let tell = self.telling_waits(command_id);
+                // Boxed twice, so none of the admission's large future lies on the stack of what waits.
+                let start = Box::pin(async move { Box::pin(self.run_convoy_start(intent)).await });
+                Box::pin(async move {
+                    match flotilla_admission::placement_wait::telling(tell, cancelled.clone(), start).await {
+                        // A cancel that ended its wait for a host's look.
+                        CommandValue::Error { .. } if cancelled.is_cancelled() => CommandValue::Cancelled,
+                        result => result,
+                    }
+                })
+            })
+            .await;
         let result = started.unwrap_or_else(|stopped| stopped);
         // The caller gets the refusal; the daemon's log keeps it too.
         if let flotilla_protocol::CommandValue::Error { message } = &result {
@@ -3988,13 +4045,30 @@ impl InProcessDaemon {
         result
     }
 
+    /// Tells the client of command `command_id` what its convoy's admission waits for.
+    fn telling_waits(&self, command_id: u64) -> Arc<dyn Fn(&str) + Send + Sync> {
+        let (sink, node_id) = (self.event_sink(), self.node_id.clone());
+        Arc::new(move |waits_for| {
+            sink.emit(DaemonEvent::CommandStepUpdate {
+                command_id,
+                node_id: node_id.clone(),
+                repo_identity: empty_repo_identity(),
+                repo: None,
+                step_index: 0,
+                step_count: 1,
+                description: waits_for.to_owned(),
+                status: flotilla_protocol::StepStatus::Started,
+            });
+        })
+    }
+
     /// Runs `admit` for command `command_id` once `ready`, or answers what stopped it: a cancel before
-    /// it began, or its panic.
-    async fn admit_once_ready<T>(
+    /// it began, or its panic. `admit` is given the command's cancel, for what it waits for itself.
+    async fn admit_once_ready<T, Admitted: std::future::Future<Output = T>>(
         &self,
         command_id: u64,
         ready: impl std::future::Future<Output = ()>,
-        admit: impl std::future::Future<Output = T>,
+        admit: impl FnOnce(CancellationToken) -> Admitted,
     ) -> Result<T, CommandValue> {
         let cancelled = CancellationToken::new();
         self.active_commands.lock().await.insert(command_id, cancelled.clone());
@@ -4007,7 +4081,7 @@ impl InProcessDaemon {
             if cancelled.is_cancelled() {
                 return Err(CommandValue::Cancelled);
             }
-            Ok(admit.await)
+            Ok(admit(cancelled.clone()).await)
         };
         let result = AssertUnwindSafe(admitted).catch_unwind().await.unwrap_or_else(|_| {
             warn!(command_id, "convoy admission panicked");
@@ -4053,25 +4127,84 @@ impl InProcessDaemon {
             let AwaitedBranches { namespace, project_ref, selected } = awaited;
             info!(command_id = id, %project_ref, "the command waits for its repositories' default branches to be looked up");
             let ready = daemon.admission.default_branches_looked_up(&namespace, &project_ref, selected.as_deref());
-            let admitted = daemon.admit_once_ready(id, ready, Box::pin(daemon.run_admitting(id, &command))).await;
-            let refused = match admitted {
-                Ok(Ok(_)) => return,
-                Ok(Err(message)) => CommandValue::Error { message },
-                Err(stopped) => stopped,
-            };
-            let identity = daemon.start_context_free_command(id, command.description().to_string());
-            daemon.finish_context_free_command(id, identity, refused);
+            let admitted = daemon
+                .admit_once_ready(id, ready, |cancelled| Box::pin(daemon.run_admitting(id, &command, cancelled, Default::default())))
+                .await;
+            daemon.finish_unadmitted(id, &command, admitted);
         });
         tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), run));
     }
 
     /// Runs one of the commands [`Self::awaited_branches`] names.
-    async fn run_admitting(&self, id: u64, command: &Command) -> Result<u64, String> {
+    /// `waits` is told when it comes to wait for a look at a host.
+    async fn run_admitting(
+        &self,
+        id: u64,
+        command: &Command,
+        cancelled: CancellationToken,
+        waits: Arc<tokio::sync::Notify>,
+    ) -> Result<u64, String> {
         let admission = self.admission_actions();
         match &command.action {
             CommandAction::ConvoyRoll { .. } => admission.execute_action_convoy_roll(id, command, &self.standing, self).await,
-            _ => admission.execute_action_convoy_create(id, command).await,
+            _ => {
+                let create = Box::pin(async { Box::pin(admission.execute_action_convoy_create(id, command)).await });
+                let tell = self.telling_waits(id);
+                let tell = move |waits_for: &str| {
+                    tell(waits_for);
+                    waits.notify_one();
+                };
+                flotilla_admission::placement_wait::telling(Arc::new(tell), cancelled, create).await
+            }
         }
+    }
+
+    /// [`Self::run_admitting`] in answer to the command itself. One that comes to wait for a look at
+    /// a host goes on by itself, so its client can ask for more meanwhile, and cancel it.
+    async fn run_admitting_until_it_waits(&self, id: u64, command: Command) -> Result<u64, flotilla_protocol::DispatcherError> {
+        let Some(daemon) = self.self_weak.upgrade() else { return Err("the daemon is shutting down".to_owned().into()) };
+        let waits = Arc::new(tokio::sync::Notify::new());
+        let (answer, mut answered) = tokio::sync::oneshot::channel();
+        let told = Arc::clone(&waits);
+        let run = asking(By::current(), async move {
+            let admit = |cancelled| Box::pin(daemon.run_admitting(id, &command, cancelled, told));
+            let admitted = daemon.admit_once_ready(id, std::future::ready(()), admit).await;
+            let Err(unanswered) = answer.send(admitted) else { return };
+            daemon.finish_unadmitted(id, &command, unanswered);
+        });
+        tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), run));
+        let stopped = tokio::select! {
+            biased;
+            admitted = &mut answered => admitted,
+            () = waits.notified() => {
+                // From here its end finds nobody waiting, unless it came just now.
+                answered.close();
+                match answered.try_recv() {
+                    Ok(admitted) => Ok(admitted),
+                    Err(_) => return Ok(id),
+                }
+            }
+        };
+        match stopped {
+            Ok(Ok(admitted)) => admitted.map_err(flotilla_protocol::DispatcherError::from),
+            Ok(Err(stopped)) => {
+                let identity = self.start_context_free_command(id, "convoy admission".to_owned());
+                self.finish_context_free_command(id, identity, stopped);
+                Ok(id)
+            }
+            Err(_) => Err("convoy admission broke off".to_owned().into()),
+        }
+    }
+
+    /// Ends command `id`, which nobody waits for, where its admission did not end it itself.
+    fn finish_unadmitted(&self, id: u64, command: &Command, admitted: Result<Result<u64, String>, CommandValue>) {
+        let refused = match admitted {
+            Ok(Ok(_)) => return,
+            Ok(Err(message)) => CommandValue::Error { message },
+            Err(stopped) => stopped,
+        };
+        let identity = self.start_context_free_command(id, command.description().to_string());
+        self.finish_context_free_command(id, identity, refused);
     }
 
     fn admission_actions(&self) -> AdmissionActions<'_> {
@@ -4195,13 +4328,12 @@ impl InProcessDaemon {
         self.config.state_dir().join("charter-stores").into_path_buf()
     }
 
-    /// Each charter source head this host's reconciliation follows that moved.
-    pub fn charter_heads_moved(&self) -> tokio::sync::broadcast::Receiver<flotilla_charter::charter_heads::Head> {
-        self.charter_heads.subscribe()
+    /// The heads of the sources this host's charters and manifests are read from.
+    pub fn charter_heads(&self) -> &Arc<flotilla_charter::charter_heads::CharterHeads> {
+        &self.charter_heads
     }
 
-    /// Fetches each followed charter source's head once, telling each one that moved: the
-    /// provider edge charter reconciliation wakes on.
+    /// Fetches each followed branch once, telling each one that moved.
     pub async fn observe_charter_heads(&self) {
         let Some(runner) = self.local_command_runner() else { return };
         let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(runner).with_tokens(self.charter_git_tokens.clone());
@@ -4218,7 +4350,7 @@ impl InProcessDaemon {
         }
         // A pass that read everything says which heads are still read.
         if charters.is_ok() && layers.is_ok() {
-            self.charter_heads.settle();
+            self.charter_heads.settle(flotilla_charter::charter_heads::Reader::Projects);
         }
         // Cache retention is housekeeping and never fails the sweep.
         match ProjectOperations::repository_inspector(self).await {
@@ -5245,6 +5377,35 @@ impl InProcessDaemon {
             }))
     }
 
+    /// The version of the host-to-host interface this daemon writes to `home` in. Where it does not
+    /// know what `home` speaks, the oldest it may call: every later one reads that.
+    pub async fn hosts_version_spoken_to(&self, home: &str) -> u32 {
+        let (interface, ours) = (Interface::Hosts, self.versions());
+        let agreed = self.home_hosts_versions(home).await.and_then(|theirs| ours.agree(interface, theirs, "this host", home).ok());
+        agreed.unwrap_or(ours.range(interface).oldest)
+    }
+
+    /// What each vessel and client that called this daemon said it speaks.
+    pub fn sides_heard(&self) -> &SidesHeard {
+        &self.sides_heard
+    }
+
+    /// Notes that `side` called, saying it `speaks` these versions of the interface it calls in, or saying nothing.
+    pub fn side_said(&self, side: Side, speaks: Option<VersionRange>) {
+        self.sides_heard.heard(side, speaks, flotilla_resources::clock::now());
+    }
+
+    /// The versions this daemon speaks of each interface: those its Host record and its sockets'
+    /// greetings state, and it agrees on its command calls.
+    pub fn versions(&self) -> Versions {
+        self.versions.get().copied().unwrap_or(Versions::BUILD)
+    }
+
+    /// Has this daemon speak `versions`, as one of a build that speaks them does. Called before it serves or calls anyone.
+    pub fn speak(&self, versions: Versions) {
+        self.versions.set(versions).expect("a daemon's versions are set once");
+    }
+
     /// The range of the host-to-host interface `home`'s daemon declares in its Host record, when
     /// that record is held here and states one.
     pub async fn home_hosts_versions(&self, home: &str) -> Option<flotilla_protocol::versions::VersionRange> {
@@ -5324,6 +5485,22 @@ impl InProcessDaemon {
     /// Installs the blobs this host holds; the first install stands.
     pub fn install_held_blobs(&self, blobs: Arc<dyn HeldBlobs>) {
         let _ = self.held_blobs.set(blobs);
+    }
+
+    /// Installs the providers this host serves; the first install stands.
+    pub fn install_served_providers(&self, providers: Arc<dyn ServedProviders>) {
+        let _ = self.served_providers.set(providers);
+    }
+
+    /// Whether the drydock instance `provider` of this host has room for a vessel, as its drydockd says.
+    pub(crate) async fn drydock_room(
+        &self,
+        provider: &str,
+        ask: &flotilla_protocol::provider::RoomAsk,
+    ) -> Result<flotilla_protocol::provider::Room, String> {
+        let served = self.served_providers.get().ok_or("this host's providers are not composed yet")?;
+        let served = served.provider(provider).ok_or_else(|| format!("this host serves no provider {provider}"))?;
+        Ok(served.room(ask).await)
     }
 
     /// The bytes of blob `digest` this host holds, for another host's read.
@@ -5976,7 +6153,9 @@ impl InProcessDaemon {
             CommandAction::ResourceManifestResolve { .. } => {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
-            CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => return boxed_action!(self.run_admitting(id, &command)),
+            CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => {
+                return boxed_action!(typed self.run_admitting_until_it_waits(id, command))
+            }
             CommandAction::StandingRolesDeclare { .. } => {
                 return boxed_action!(admission.execute_action_standing_roles_declare(id, &command, &self.standing))
             }
@@ -6005,14 +6184,14 @@ impl InProcessDaemon {
             | CommandAction::CrewComplete { .. }
             | CommandAction::CrewFail { .. }
             | CommandAction::CrewStall { .. }
-            | CommandAction::CrewSupervise { .. }
+            | CommandAction::ConvoyResolveStall { .. }
             | CommandAction::ConvoyLink { .. }
             | CommandAction::ConvoyUnlink { .. }
             | CommandAction::ConvoyRename { .. }
             | CommandAction::ConvoyAbandon { .. }
             | CommandAction::ConvoyEnd { .. }
             | CommandAction::ConvoyWorkForceComplete { .. }
-            | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_command(id, command, caller),
+            | CommandAction::ConvoySettlePromise { .. } => return self.accept_crew_command(id, command, caller),
             CommandAction::ConvoyStart { .. } => {
                 return boxed_action!(admission.execute_action_convoy_start(id, &command));
             }
@@ -6093,6 +6272,9 @@ impl InProcessDaemon {
                 })
             }
             CommandAction::QuerySessionHanded { message } => Some(self.session_handed(message)),
+            CommandAction::QueryDrydockRoom { provider, ask } => {
+                answer(self.drydock_room(provider, ask).await, |room| CommandValue::DrydockRoom { room })
+            }
             CommandAction::QueryCrewCapabilities { context } => {
                 answer(self.crew.query_capabilities(context).await, |card| CommandValue::CrewCapabilities { card })
             }

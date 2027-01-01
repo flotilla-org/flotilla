@@ -36,8 +36,9 @@ pub(crate) use query::QueryFeed;
 use read::{whole, Document, Reading, Rows};
 use rigging_alloc::held::{Claim, HeapBytes};
 use rigging_condition::{Checked, Condition};
+use rigging_old_names::{Kind as OldKind, OldName};
 pub(crate) use row::Shape;
-use row::{Cells, SortValue};
+use row::{Called, Cells, SortValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -153,6 +154,7 @@ pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
         match name {
             "metadata.labels" => layout.property("additionalProperties", label_values.clone()),
             "status.phase" => layout.role("state"),
+            "metadata.resourceVersion" => layout.role("identity"),
             "status.conditions" => {
                 layout.property("type", json!("array"));
                 layout.property("items", condition_items.clone());
@@ -224,6 +226,8 @@ pub(crate) struct Query {
     pub(crate) shape: Arc<Shape>,
     /// The fields whose distinct values the read sends.
     distinct: Vec<u16>,
+    /// The names it gives that columns had before, and those of columns since removed.
+    old: BTreeSet<String>,
     /// Each column sorted by, and whether from its last value down.
     sort: Vec<(u16, bool)>,
     /// The columns served, in the order they are written.
@@ -266,69 +270,64 @@ impl Query {
     pub(crate) fn parse(params: &[(String, String)], shape: &Arc<Shape>) -> Result<Self, Failure> {
         let table = &shape.table;
         let get = |name: &str| params.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
-        let fields: BTreeSet<_> = table.key.iter().chain(&table.columns).map(|column| column.name.as_str()).collect();
+        let mut old = BTreeSet::new();
+        // The place of the column a parameter calls `name`; none for one the table no longer has.
+        let called = |name: &str, old: &mut BTreeSet<String>| match shape.called(name) {
+            Called::Now(at) => Ok(Some(at)),
+            Called::Before(at) => {
+                old.insert(name.to_owned());
+                Ok(Some(at))
+            }
+            Called::Removed => {
+                old.insert(name.to_owned());
+                Ok(None)
+            }
+            Called::Unknown => Err(bad("unknown_column", name)),
+        };
         let filterable = &shape.fields;
-        let filter::Conditions { filter, scope, clauses, bindings } = filter::parse(params, table, filterable)?;
-        let place = |name: &str| shape.place(name).expect("a column of the table") as u16;
+        let filter::Conditions { filter, scope, clauses, bindings } = filter::parse(params, shape, &mut old)?;
         let mut distinct = Vec::new();
         for name in params.iter().filter(|(key, _)| key == "values").flat_map(|(_, value)| value.split(',')) {
-            let name = place(&filter::distinct_field(name, table, filterable)?);
-            if !distinct.contains(&name) {
-                distinct.push(name);
+            let Some(at) = called(name, &mut old)? else { continue };
+            filter::distinct_field(shape.name(shape.itself(at)), table, filterable)?;
+            if !distinct.contains(&(at as u16)) {
+                distinct.push(at as u16);
             }
         }
 
-        let mut sort = Vec::new();
+        let mut sort: Vec<(u16, bool)> = Vec::new();
         let default_sort = table.key.iter().map(|column| column.name.as_str()).collect::<Vec<_>>().join(",");
         for field in get("sort").unwrap_or(&default_sort).split(',') {
             let (descending, field) = field.strip_prefix('-').map_or((false, field), |field| (true, field));
-            if !fields.contains(field) {
-                return Err(bad("unknown_column", field));
-            }
-            if !table
-                .key
-                .iter()
-                .chain(&table.columns)
-                .find(|column| column.name == field)
-                .and_then(|column| column.properties.get("sortable"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+            let Some(at) = called(field, &mut old)?.map(|at| shape.itself(at)) else { continue };
+            if !shape.column(at).properties.get("sortable").and_then(Value::as_bool).unwrap_or(false) {
                 return Err(bad("unsupported_sort", field));
             }
-            if sort.iter().any(|(name, _)| name == field) {
+            if sort.iter().any(|(sorted, _)| usize::from(*sorted) == at) {
                 return Err(bad("invalid_sort", "duplicate sort field"));
             }
-            sort.push((field.into(), descending));
+            sort.push((at as u16, descending));
         }
-        for key in &table.key {
-            if !sort.iter().any(|(name, _)| name == &key.name) {
-                sort.push((key.name.clone(), false));
+        for key in shape.keys() {
+            if !sort.iter().any(|(sorted, _)| usize::from(*sorted) == key) {
+                sort.push((key as u16, false));
             }
         }
-        let mut columns: Vec<String> = get("columns")
-            .map(|columns| columns.split(',').map(str::to_owned).collect())
-            .unwrap_or_else(|| table.key.iter().chain(&table.columns).map(|column| column.name.clone()).collect());
-        if columns.iter().any(|name| !fields.contains(name.as_str())) {
-            return Err(bad("unknown_column", "unknown projected column"));
-        }
-        for key in table.key.iter().map(|key| &key.name).chain(table.subject.as_ref().map(|subject| &subject.field)) {
-            if !columns.contains(key) {
-                columns.push(key.clone());
+        let mut columns: BTreeSet<usize> = match get("columns") {
+            Some(columns) => {
+                let places: Vec<_> = columns.split(',').map(|name| called(name, &mut old)).collect::<Result<_, _>>()?;
+                places.into_iter().flatten().collect()
             }
+            None => (0..shape.len()).collect(),
+        };
+        columns.extend(shape.keys());
+        columns.extend(table.subject.as_ref().and_then(|subject| shape.place(&subject.field)));
+        let references: BTreeSet<_> = columns.iter().map(|at| shape.itself(*at)).collect();
+        for column in references.into_iter().map(|at| shape.column(at)).filter(|column| column.reference.is_some()) {
+            columns.extend(["kind", "home"].into_iter().filter_map(|part| shape.place(&format!("{}.{part}", column.name))));
         }
-        for column in table.key.iter().chain(&table.columns).filter(|column| column.reference.is_some()) {
-            if columns.contains(&column.name) {
-                for suffix in ["kind", "home"] {
-                    let component = format!("{}.{}", column.name, suffix);
-                    if fields.contains(component.as_str()) && !columns.contains(&component) {
-                        columns.push(component);
-                    }
-                }
-            }
-        }
-        columns.sort();
-        columns.dedup();
+        let mut columns: Vec<u16> = columns.into_iter().map(|at| at as u16).collect();
+        columns.sort_by(|a, b| shape.name(usize::from(*a)).cmp(shape.name(usize::from(*b))));
         let number = |name, default| -> Result<usize, Failure> {
             get(name).map_or(Ok(default), |value| value.parse().map_err(|_| bad("invalid_paging", name)))
         };
@@ -340,7 +339,11 @@ impl Query {
         if count.as_ref().is_some_and(|count| count != "exact" && count != "estimate") {
             return Err(bad("invalid_count", "expected exact or estimate"));
         }
+        for name in &old {
+            rigging_old_names::used(OldKind::Column, &table.name, name);
+        }
         Ok(Self {
+            old,
             retired: Retired::Skip,
             namespace: get("namespace").map(Into::into),
             filter,
@@ -348,8 +351,8 @@ impl Query {
             clauses,
             bindings,
             distinct,
-            sort: sort.iter().map(|(name, descending): &(String, bool)| (place(name), *descending)).collect(),
-            columns: columns.iter().map(|name| place(name)).collect(),
+            sort,
+            columns,
             shape: Arc::clone(shape),
             limit,
             offset: number("offset", 0)?,
@@ -455,6 +458,11 @@ impl Query {
         let Some(cursor) = &self.cursor else { return Ok(None) };
         let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| "invalid cursor")?;
         let mut cursor: Cursor = flotilla_cbor::from_slice(&bytes, &Default::default()).map_err(|_| "invalid cursor")?;
+        for (name, _) in &mut cursor.sort {
+            if let Called::Before(at) = self.shape.called(name) {
+                *name = self.shape.name(self.shape.itself(at)).to_owned();
+            }
+        }
         // Shim `address-of-qualifier`: a view open across the update holds what the build before gave it.
         self.respell(&mut cursor);
         if cursor.version != CURSOR_VERSION
@@ -472,7 +480,14 @@ impl Query {
     /// condition and in the row it continues after.
     fn respell(&self, cursor: &mut Cursor) {
         if let Some(filter) = &mut cursor.filter {
-            let read = Condition::parse_lenient(filter).ok().and_then(|mut condition| {
+            let read = Condition::parse_lenient(filter).ok().and_then(|condition| {
+                let mut old = BTreeSet::new();
+                let mut condition = filter::renamed(condition, &self.shape, &mut old)?;
+                // Without a removed column's term it matches rows from before the cursor, which
+                // going on from it would pass over: its text stays, and the table starts again.
+                if old.iter().any(|name| matches!(self.shape.called(name), Called::Removed)) {
+                    return None;
+                }
                 filter::respell_conditions(&mut condition, &self.shape.table, &self.shape.fields);
                 Checked::new(condition, self.shape.fields.schema()).ok()
             });
@@ -516,9 +531,27 @@ impl Query {
     fn narrowed(&self, mut schema: Value) -> Value {
         let served =
             |name: Option<&str>| name.is_some_and(|name| self.shape.place(name).is_some_and(|at| self.columns.contains(&(at as u16))));
-        schema["fields"].as_array_mut().expect("fields").retain(|field| served(field["name"].as_str()));
+        let fields = schema["fields"].as_array_mut().expect("fields");
+        let before = self.columns.iter().map(|at| usize::from(*at)).filter(|at| self.shape.itself(*at) != *at);
+        let before: Vec<Value> = before
+            .filter_map(|at| {
+                let now = self.shape.name(self.shape.itself(at));
+                let mut field = fields.iter().find(|field| field["name"] == now)?.clone();
+                field["name"] = json!(self.shape.name(at));
+                Some(field)
+            })
+            .collect();
+        fields.retain(|field| served(field["name"].as_str()));
+        fields.extend(before);
         if let Some(keys) = schema.get_mut("foreignKeys").and_then(Value::as_array_mut) {
             keys.retain(|key| key["fields"].as_array().is_some_and(|fields| fields.iter().all(|field| served(field.as_str()))));
+        }
+        if !self.old.is_empty() {
+            let told = self.old.iter().map(|name| match self.shape.called(name) {
+                Called::Before(at) => json!({"name": name, "now": self.shape.name(self.shape.itself(at))}),
+                _ => json!({"name": name}),
+            });
+            schema["oldNames"] = told.collect();
         }
         schema
     }
@@ -951,6 +984,15 @@ impl TableSource {
         let tables = catalogue::entries(catalog, &kinds)?;
         Ok(Listed { kinds, tables })
     }
+    /// The old names the tables of `catalog` read columns by. Blocking.
+    pub(crate) fn old_names(catalog: &Catalog) -> Result<Vec<OldName>, Failure> {
+        let mut names = Vec::new();
+        for table in Self::listed(catalog)?.tables {
+            let name = table["name"].as_str().expect("a table is listed by its name");
+            names.extend(Self::open(name.to_owned(), catalog)?.described()?.shape.table.old_names());
+        }
+        Ok(names)
+    }
     pub(crate) fn open(name: String, catalog: &Catalog) -> Result<Self, Failure> {
         if name == catalogue::TABLES {
             let table = Arc::new(catalogue::Tables::new(catalog.clone()));
@@ -1077,6 +1119,8 @@ impl TableSource {
                     for key in &mut owner {
                         key.add_role("key");
                     }
+                    owner[0].add_role("identity");
+                    owner[1].properties.insert("title".into(), json!("Name"));
                     owner.extend(table.key);
                     table.key = owner;
                     if name == &set.tables[0].name && name != decided::UNREADABLE {

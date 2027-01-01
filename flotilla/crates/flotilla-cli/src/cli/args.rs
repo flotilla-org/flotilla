@@ -777,6 +777,8 @@ pub enum FleetSubCommand {
         /// A fleet's name as `flotilla fleet list` shows it
         name: String,
     },
+    /// Show each old name that is still read, who still needs it, and which can go now
+    OldNames,
     /// Show this host's most recent fleet-install roll records (never starts a daemon)
     Status,
     /// Prune local generations (caller must hold the fleet installer lock)
@@ -811,7 +813,7 @@ impl SubCommand {
     /// process.
     pub fn acts_on_a_fleet(&self) -> bool {
         match self {
-            Self::Fleet { command } => command.is_none(),
+            Self::Fleet { command } => matches!(command, None | Some(FleetSubCommand::OldNames)),
             Self::Resource { .. } | Self::Store(_) => false,
             Self::Table(args) => !asks_for_help(&args.args),
             Self::Mcp(args) => !asks_for_help(&args.args),

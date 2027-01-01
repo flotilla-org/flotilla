@@ -17,11 +17,13 @@ mod linked;
 mod list;
 mod menu;
 mod opens;
+mod page;
 mod port;
 mod provider;
 mod readiness;
 mod replies;
 mod row_menu;
+mod row_runs;
 mod runs;
 mod selecting;
 mod states;
@@ -34,11 +36,13 @@ pub use feed::{Fed, Feed};
 pub use linked::Offer;
 pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};
+pub use page::{PageButton, PageRow};
 pub use port::{refusal, Ask, Came, Reads, Refused, Slot};
 pub use provider::{Provider, Standing};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use replies::{Replies, Reply, Sending};
-pub use row_menu::{Asked, RowMenu};
+pub use row_menu::{Asked, Owner, RowMenu};
+pub use row_runs::{Ended, Refusal};
 pub use runs::{Answer, Ticket};
 pub use selecting::Item;
 pub use states::{Convoy, CrewRead, StateRead};
@@ -305,6 +309,8 @@ pub struct Table {
     selecting: selecting::Selecting,
     acts: acts::Read,
     summary: summary::Lines,
+    row_runs: row_runs::RowRuns,
+    page: page::Page,
 }
 
 /// How long the status line says a copy failed.
@@ -487,6 +493,8 @@ impl Table {
             selecting: Default::default(),
             acts: Default::default(),
             summary: Default::default(),
+            row_runs: Default::default(),
+            page: Default::default(),
         }
     }
 

@@ -1285,7 +1285,7 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
             vessel: Some("work".into()),
             role: Some("coder".into()),
         }),
-        ("supervise", |launch| CommandAction::CrewSupervise {
+        ("supervise", |launch| CommandAction::ConvoyResolveStall {
             namespace: Some("flotilla".into()),
             convoy: launch.into(),
             vessel: "work".into(),
@@ -2775,7 +2775,8 @@ async fn governor_crew_caller_routes_admission_to_its_projects_home_over_peer_se
 }
 
 // Admission refuses provider deficiencies at the target host through both
-// public start/create routes, before persisting a convoy. Generate all readiness,
+// public start/create routes, before persisting a convoy, and waits where readiness is unknown.
+// Generate all readiness,
 // missing-capability and ambiguity rows on the existing in-memory router harness.
 #[hegel::test]
 fn remote_provider_refusals_fail_closed(tc: hegel::TestCase) {
@@ -2786,6 +2787,29 @@ fn remote_provider_refusals_fail_closed(tc: hegel::TestCase) {
         .build()
         .unwrap()
         .block_on(remote_docker_admission_refusal_scenario(case));
+}
+
+/// Cancels command `command_id` once it says that it waits for a host, and for what.
+async fn await_look_then_cancel(
+    daemon: &InProcessDaemon,
+    events: &mut tokio::sync::broadcast::Receiver<DaemonEvent>,
+    command_id: u64,
+    what: &str,
+) {
+    let waits = async {
+        loop {
+            if let DaemonEvent::CommandStepUpdate { command_id: id, description, .. } = events.recv().await.expect("daemon event") {
+                if id == command_id {
+                    return description;
+                }
+            }
+        }
+    };
+    let waits_for = tokio::time::timeout(Duration::from_secs(5), waits).await.expect("it says what it waits for");
+    assert!(waits_for.starts_with("waiting for host `remote-docker`") && waits_for.contains(what), "{waits_for}");
+    daemon.cancel(command_id).await.expect("its command can be cancelled while it waits");
+    let result = await_command_result(events, command_id).await;
+    assert!(matches!(result, CommandValue::Cancelled), "{result:?}");
 }
 
 async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
@@ -2881,11 +2905,17 @@ async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
         .await
         .expect("dispatch remote Docker admission");
 
-    let result = await_command_result(&mut events, command_id).await;
-    let CommandValue::Error { message } = result else {
-        panic!("expected missing-capacity refusal, got {result:?}");
-    };
-    assert!(message.contains(expected), "{message}");
+    // Unknown is no deficiency: a command waits to be told, and admits nothing meanwhile (#6152).
+    let unknown = provider_case == 1;
+    if unknown {
+        await_look_then_cancel(&daemon, &mut events, command_id, expected).await;
+    } else {
+        let result = await_command_result(&mut events, command_id).await;
+        let CommandValue::Error { message } = result else {
+            panic!("expected missing-capacity refusal, got {result:?}");
+        };
+        assert!(message.contains(expected), "{message}");
+    }
     assert!(convoy_seen(&daemon, "remote-docker-work").is_none(), "missing remote Docker capacity must fail before convoy persistence");
 
     let legacy_command_id = daemon
@@ -2904,11 +2934,15 @@ async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
         )
         .await
         .expect("dispatch legacy remote Docker admission");
-    let legacy_result = await_command_result(&mut events, legacy_command_id).await;
-    let CommandValue::Error { message } = legacy_result else {
-        panic!("expected legacy missing-capacity refusal, got {legacy_result:?}");
-    };
-    assert!(message.contains(expected), "{message}");
+    if unknown {
+        await_look_then_cancel(&daemon, &mut events, legacy_command_id, expected).await;
+    } else {
+        let legacy_result = await_command_result(&mut events, legacy_command_id).await;
+        let CommandValue::Error { message } = legacy_result else {
+            panic!("expected legacy missing-capacity refusal, got {legacy_result:?}");
+        };
+        assert!(message.contains(expected), "{message}");
+    }
     assert!(
         convoy_seen(&daemon, "legacy-remote-docker-work").is_none(),
         "legacy missing remote Docker capacity must fail before convoy persistence"
@@ -3250,7 +3284,7 @@ async fn supervise_stall_from_governor(topology: &InMemoryRequestTopology, a: &I
             .client
             .execute(
                 Command::builder()
-                    .action(CommandAction::CrewSupervise {
+                    .action(CommandAction::ConvoyResolveStall {
                         namespace: Some("flotilla".into()),
                         convoy: source.clone(),
                         vessel: "work".into(),

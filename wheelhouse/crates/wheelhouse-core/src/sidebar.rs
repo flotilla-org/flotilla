@@ -51,6 +51,7 @@ use crate::{
 };
 
 mod finished;
+mod strip;
 use finished::Finished;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,19 +158,24 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mood: Option<String>,
     },
-    /// Start a convoy from the picker in `workspace`, an open subjectless
-    /// one: run `flotilla convoy start` with the name Wheelhouse gives the
-    /// convoy, and name the workspace for it. The workspace waits for the
-    /// convoy (picker.rs).
+    /// Start a convoy from the picker in `workspace`, an open one: run
+    /// `flotilla convoy start` with the name Wheelhouse gives the convoy.
+    /// The picker waits for the convoy (picker.rs). A workspace that is only
+    /// its picker is subjectless, and is named for the convoy; one that
+    /// `stays` is left as it is.
     StartConvoy {
         workspace: WorkspaceId,
         start: ConvoyStart,
+        #[serde(default)]
+        stays: bool,
     },
-    /// Hand a picker's workspace on to the convoy it started, once flotilla
-    /// publishes it: the picker's closes and the convoy's opens in its
-    /// place. Refused while the convoy isn't published yet.
+    /// Open the workspace of the convoy a picker started, once flotilla
+    /// publishes it, in place of the picker's unless that `stays`. Refused
+    /// while the convoy isn't published yet.
     AdoptStartedConvoy {
         workspace: WorkspaceId,
+        #[serde(default)]
+        stays: bool,
     },
     /// Remove an ended row (lifecycle::CloseKind::Remove): destroy every
     /// workspace on its path, open or kept, so nothing keeps it. Refused
@@ -455,12 +461,13 @@ enum Pending {
 }
 
 /// A convoy a picker started: its address, the start to remember once
-/// flotilla publishes it, and the name to take back if flotilla refuses it.
+/// flotilla publishes it, and the name to take back if flotilla refuses it or
+/// the workspace stays: None where the workspace wasn't named for it.
 #[derive(Debug, Clone)]
 struct Starting {
     address: String,
     start: ConvoyStart,
-    user_name: Option<String>,
+    user_name: Option<Option<String>>,
 }
 
 #[derive(Default)]
@@ -1159,10 +1166,10 @@ impl Sidebar {
         Ok(vec![])
     }
 
-    fn start_convoy(&mut self, id: WorkspaceId, start: ConvoyStart) -> Result<Vec<HostEffect>, String> {
+    fn start_convoy(&mut self, id: WorkspaceId, start: ConvoyStart, stays: bool) -> Result<Vec<HostEffect>, String> {
         start.validate()?;
-        if self.workspace(id)?.subject().is_some() {
-            return Err(format!("workspace {id} has a subject; a start comes from a picker's"));
+        if self.workspace(id)?.subject().is_some() && !stays {
+            return Err(format!("workspace {id} has a subject, so a start leaves it as it is"));
         }
         if self.starting.contains_key(&id) {
             return Err(format!("workspace {id} has started a convoy already"));
@@ -1173,9 +1180,12 @@ impl Sidebar {
         }
         let daemon = self.picker_daemon(id)?;
         let name = start.name(&id.to_bytes());
-        let label = start.title().map_or_else(|| format!("Starting {name}"), str::to_owned);
-        let user_name = self.workspace(id)?.overlay(None).name;
-        self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, Some(label))))?;
+        let mut user_name = None;
+        if !stays {
+            let label = start.title().map_or_else(|| format!("Starting {name}"), str::to_owned);
+            user_name = Some(self.workspace(id)?.overlay(None).name);
+            self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, Some(label))))?;
+        }
         // Remembered only once flotilla publishes it: a refused start's
         // choices would refuse the next one too.
         let argv = start.argv(&daemon, &name);
@@ -1191,10 +1201,17 @@ impl Sidebar {
     /// changed and made again.
     pub fn convoy_start_refused(&mut self, workspace: WorkspaceId, reason: String) {
         let Some(starting) = self.starting.remove(&workspace) else { return };
-        // A workspace closed meanwhile has no name to take back.
-        let _ = self.with_workspace(workspace, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, starting.user_name)));
+        self.take_back_name(workspace, starting.user_name);
         self.start_refusals.insert(workspace, reason);
         self.invalidate();
+    }
+
+    /// Undoes a start's name for the picker's workspace, where it gave one.
+    fn take_back_name(&mut self, workspace: WorkspaceId, user_name: Option<Option<String>>) {
+        if let Some(name) = user_name {
+            // A workspace closed meanwhile has no name to take back.
+            let _ = self.with_workspace(workspace, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, name)));
+        }
     }
 
     /// Why flotilla refused the last start the picker in `workspace` made.
@@ -1262,12 +1279,15 @@ impl Sidebar {
         self.starting.get(&workspace).is_some_and(|starting| self.state.published_entity("convoy", &starting.address).is_some())
     }
 
-    fn adopt_started_convoy(&mut self, id: WorkspaceId) -> Result<Vec<HostEffect>, String> {
+    fn adopt_started_convoy(&mut self, id: WorkspaceId, stays: bool) -> Result<Vec<HostEffect>, String> {
         let address = &self.starting.get(&id).ok_or_else(|| format!("workspace {id} started no convoy"))?.address;
         let convoy = self.state.published_entity("convoy", address).ok_or_else(|| format!("{address} isn't published yet"))?;
-        let mut effects = self.close_workspace(id, false)?;
+        let mut effects = if stays { Vec::new() } else { self.close_workspace(id, false)? };
         if let Some(starting) = self.starting.remove(&id) {
             self.picker.started(&starting.start);
+            if stays {
+                self.take_back_name(id, starting.user_name);
+            }
         }
         self.start_refusals.remove(&id);
         effects.retain(|effect| !matches!(effect, HostEffect::ShowWorkspace { .. }));
@@ -2671,18 +2691,6 @@ impl Sidebar {
         card
     }
 
-    /// What the tool strip of `subject`'s workspace lists, in order
-    /// (docs/core/sidebar-design/tool-strip.md).
-    pub fn strip(&self, subject: &EntityRef) -> Vec<crate::tool_strip::StripEntry> {
-        self.state.strip_in(self.evaluation(), subject)
-    }
-
-    /// Whether `subject`'s workspace keeps its tool strip whatever it holds:
-    /// its kind declares a strip.
-    pub fn strip_declared(&self, subject: &EntityRef) -> bool {
-        self.state.strip_declared_in(self.evaluation(), subject)
-    }
-
     pub(crate) fn controller_state(&self) -> &ControllerState {
         &self.state
     }
@@ -2905,8 +2913,8 @@ impl Sidebar {
             Intent::SetWorkspaceHome { workspace, edit } => self.set_workspace_home(workspace, edit),
             Intent::RenameWorkspace { workspace, name } => self.rename_workspace(workspace, name.filter(|name| !name.is_empty())),
             Intent::SetWorkspaceMood { workspace, mood } => self.set_workspace_mood(workspace, mood.filter(|mood| !mood.is_empty())),
-            Intent::StartConvoy { workspace, start } => self.start_convoy(workspace, start),
-            Intent::AdoptStartedConvoy { workspace } => self.adopt_started_convoy(workspace),
+            Intent::StartConvoy { workspace, start, stays } => self.start_convoy(workspace, start, stays),
+            Intent::AdoptStartedConvoy { workspace, stays } => self.adopt_started_convoy(workspace, stays),
             Intent::RemoveEnded { entity } => {
                 let effects = self.remove_ended(&entity)?;
                 Ok(self.keep_one_open(effects))
@@ -3040,6 +3048,13 @@ impl Sidebar {
                 self.invalidate();
             }
         }
+    }
+
+    /// A run on what `entity` names was refused with `why`, and no row is left
+    /// to say so: said as an error of its own.
+    pub fn tell_refusal(&mut self, entity: EntityRef, why: String) {
+        self.fail(entity, why);
+        self.invalidate();
     }
 
     /// A verb of its owner's is about to run on `entity`: its row says so

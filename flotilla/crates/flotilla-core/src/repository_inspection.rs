@@ -7,6 +7,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_resources::{ForgeSpec, RepositorySpec};
 
+use flotilla_charter::charter_heads::{CharterHeads, Head, Reader};
 use flotilla_charter::ops_entry::OperationalEntryFile;
 use flotilla_provider_runtime::blocking_probe::BlockingProbe;
 use flotilla_provider_runtime::ChannelLabel;
@@ -37,7 +38,7 @@ pub struct GitRepositoryInspector {
     host_ref: String,
     forges: Vec<ForgeSpec>,
     charter_cache: PathBuf,
-    charter_heads: Arc<flotilla_charter::charter_heads::CharterHeads>,
+    charter_heads: Arc<CharterHeads>,
     git_tokens: Option<Arc<dyn GitTokens>>,
     probe: BlockingProbe,
 }
@@ -69,7 +70,7 @@ impl GitRepositoryInspector {
     }
 
     /// Each charter source read is followed in `heads`.
-    pub fn with_charter_heads(mut self, heads: Arc<flotilla_charter::charter_heads::CharterHeads>) -> Self {
+    pub fn with_charter_heads(mut self, heads: Arc<CharterHeads>) -> Self {
         self.charter_heads = heads;
         self
     }
@@ -248,7 +249,7 @@ impl RepositoryInspector for GitRepositoryInspector {
         source: &flotilla_resources::CharterSource,
     ) -> Result<flotilla_charter::charter_store::CharterSnapshot, String> {
         let vcs = self.charter_vcs();
-        self.charter_heads.read(source);
+        self.charter_heads.read(Reader::Projects, Head::of(source));
         flotilla_charter::charter_store::read_charter_source(source, &self.charter_cache, Some(&vcs)).await
     }
 
@@ -257,7 +258,7 @@ impl RepositoryInspector for GitRepositoryInspector {
         source: &flotilla_resources::CharterSource,
     ) -> Result<Option<flotilla_charter::charter_store::LayerDirectorySnapshot>, String> {
         let vcs = self.charter_vcs();
-        self.charter_heads.read(source);
+        self.charter_heads.read(Reader::Projects, Head::of(source));
         flotilla_charter::charter_store::read_layer_directory(source, &self.charter_cache, Some(&vcs)).await
     }
 

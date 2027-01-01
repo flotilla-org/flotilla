@@ -6,7 +6,7 @@ use flotilla_tracing::SdkTracerProvider;
 use flotilla_tracing::TracerProvider as _;
 use tracing_subscriber::layer::SubscriberExt;
 
-use crate::runtime::tasks::{spawn_periodic_task, PeriodicTaskStart};
+use crate::runtime::tasks::{pass_on_followed, spawn_periodic_task, PeriodicTaskStart};
 
 // Behaviour: a WARN a periodic pass emits is written to the JSON log with the trace and span ids
 // of the pass's own span, named after its task.
@@ -45,4 +45,38 @@ async fn a_warning_inside_a_periodic_pass_carries_its_trace() {
     assert_eq!(warning["span"]["task"], "test pass", "{warning}");
     assert!(warning["trace_id"].as_str().is_some_and(|id| id.len() == 32), "{warning}");
     assert!(warning["span_id"].as_str().is_some_and(|id| id.len() == 16), "{warning}");
+}
+
+// What a source changes is taken at once and never looked for between. A source that ends is
+// followed anew, and one that cannot be followed is taken as it stands at each try.
+#[tokio::test(start_paused = true)]
+async fn a_followed_source_is_read_at_its_changes_and_afresh_when_followed_anew() {
+    let (passed, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let (sources, given) = tokio::sync::mpsc::unbounded_channel::<Result<tokio::sync::mpsc::UnboundedReceiver<()>, String>>();
+    let given = tokio::sync::Mutex::new(given);
+    let begun = tokio::time::Instant::now();
+    let task = tokio::spawn(async move {
+        let follow = || async {
+            let source = given.lock().await.recv().await.expect("a source")?;
+            Ok(Box::pin(futures::stream::unfold(source, |mut source| async move { source.recv().await.map(|()| ((), source)) })))
+        };
+        let pass = || async { passed.send(begun.elapsed()).map_err(|error| error.to_string()) };
+        pass_on_followed("test", follow, pass).await;
+    });
+    let hour = Duration::from_secs(3600);
+    let (change, first) = tokio::sync::mpsc::unbounded_channel();
+    sources.send(Ok(first)).expect("followed");
+    assert_eq!(passes.recv().await, Some(Duration::ZERO), "as it is followed");
+    tokio::time::sleep(hour).await;
+    change.send(()).expect("a change");
+    assert_eq!(passes.recv().await, Some(hour), "at its change, and not before");
+
+    drop(change);
+    sources.send(Err("refused".into())).expect("tried");
+    let refused = passes.recv().await.expect("read where it cannot be followed");
+    let (_change, second) = tokio::sync::mpsc::unbounded_channel();
+    sources.send(Ok(second)).expect("followed");
+    let anew = passes.recv().await.expect("read as it is followed anew");
+    assert!(hour < refused && refused < anew && anew < hour + Duration::from_secs(60), "{refused:?} {anew:?}");
+    task.abort();
 }

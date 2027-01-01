@@ -582,3 +582,35 @@ fn the_rows_of_a_table_with_no_primary_key_have_no_ids_so_a_layout_pins_none() {
     let pins = saved.pins.unwrap_or_default();
     assert!(pins.rows.leading.is_empty() && pins.rows.trailing.is_empty());
 }
+
+#[test]
+fn identity_columns_are_hidden_under_a_default_view_too_unless_its_order_names_them() {
+    let mut fields = vec![
+        Field::new("name", FieldType::String),
+        Field::new("home", FieldType::String),
+        Field::new("revision", FieldType::String),
+    ];
+    fields[0].roles = vec!["key".into()];
+    fields[1].roles = vec!["identity".into()];
+    fields[2].roles = vec!["identity".into()];
+    let mut source = DescribedSource::new("t", Scope::new("n"));
+    source.receive(Message::Table(TableMessage {
+        schema: Schema {
+            fields,
+            primary_key: vec!["name".into()],
+            foreign_keys: Vec::new(),
+            subject: None,
+            about: Vec::new(),
+            facets: Vec::new(),
+        },
+        incarnation: None,
+        table: None,
+        sequence: None,
+    }));
+    let hidden = |layout: Doc| layout.view.unwrap().cols.hidden;
+    assert_eq!(hidden(source.default_layout()), ids(&["home", "revision"]));
+    let view = br#"{"version":2,"view":{"rows":{"sort":[{"id":"name","direction":"ascending"}]}},"order":{"cols":["name","home"]}}"#;
+    let view = Doc::from_json(view).unwrap();
+    let shown = source.presentation(Some(&view), None);
+    assert_eq!(hidden(shown), ids(&["revision"]));
+}
