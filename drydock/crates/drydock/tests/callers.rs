@@ -473,7 +473,7 @@ async fn a_size_the_machine_could_never_hold_is_not_a_quota() {
         other => panic!("not a protocol refusal: {other:?}"),
     };
     let never = refused(provision(&client, "box", "huge", 11 * GIB).await.unwrap_err());
-    assert!(matches!(&never, ProtocolError::Refused { reason } if reason.contains("more than the")), "{never:?}");
+    assert!(matches!(&never, ProtocolError::Refused { reason } if reason.contains("could never fit")), "{never:?}");
     let first = provision(&client, "box", "one", 10 * GIB).await.unwrap().id;
     let full = refused(provision(&client, "box", "two", GIB).await.unwrap_err());
     let ProtocolError::QuotaExhausted { refusals, .. } = &full else { panic!("{full:?}") };
