@@ -5,7 +5,7 @@ use glam::vec3;
 use std::f32::consts::TAU;
 
 pub fn waveform(i: &Input, m: &mut Mesh) {
-    let first = m.vertices.len() as u32;
+    let first = m.geometry.vertices.len() as u32;
     for (j, &energy) in i.ground.wave.iter().enumerate() {
         let a = (j as f32 - 60.) * TAU / 256.;
         let radial = vec3(a.sin(), 0., -a.cos());
@@ -29,7 +29,7 @@ pub fn waveform(i: &Input, m: &mut Mesh) {
             if j > 0 {
                 let k = first + j as u32 * 8;
                 let (u, v) = (k + n, k + (n + 1) % 8);
-                m.indices.extend([u - 8, v - 8, u, u, v - 8, v]);
+                m.geometry.indices.extend([u - 8, v - 8, u, u, v - 8, v]);
             }
         }
     }

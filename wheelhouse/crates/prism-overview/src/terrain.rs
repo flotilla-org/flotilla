@@ -55,13 +55,13 @@ fn sample(x: f32, z: f32, distance: f32) -> (f32, Vec3) {
 
 fn pine(mesh: &mut Mesh, base: Vec3, size: f32) {
     for (offset, radius, tint) in [(0., 0.30, 0.65), (0.34, 0.22, 1.)] {
-        let start = mesh.vertices.len() as u32;
+        let start = mesh.geometry.vertices.len() as u32;
         let color = v(0.021, 0.143, 0.081) * tint;
         mesh.vertex(base + Vec3::Y * (offset + 0.71) * size, Vec3::Y, color * 1.6, 0.85, 0., 0.);
         for k in 0..5 {
             let (s, c) = (k as f32 * TAU / 5.).sin_cos();
             mesh.vertex(base + v(c * radius, offset, s * radius) * size, v(c, 0.36, s).normalize(), color, 0.85, 0., 0.);
-            mesh.indices.extend([start, start + 1 + (k + 1) % 5, start + 1 + k]);
+            mesh.geometry.indices.extend([start, start + 1 + (k + 1) % 5, start + 1 + k]);
         }
     }
 }
@@ -79,7 +79,7 @@ impl Coast {
     }
 
     pub fn update(&mut self, anchors: &[Vec3]) -> bool {
-        let regenerate = self.mesh.vertices.is_empty() || self.anchors != anchors;
+        let regenerate = self.mesh.geometry.vertices.is_empty() || self.anchors != anchors;
         if regenerate {
             self.anchors.clear();
             self.anchors.extend_from_slice(anchors);
@@ -88,8 +88,8 @@ impl Coast {
                 self.mesh = Arc::default();
             }
             let mesh = Arc::get_mut(&mut self.mesh).unwrap();
-            mesh.vertices.clear();
-            mesh.indices.clear();
+            mesh.geometry.vertices.clear();
+            mesh.geometry.indices.clear();
             build(mesh, anchors);
         }
         regenerate
@@ -97,9 +97,9 @@ impl Coast {
 
     pub fn append(&mut self, out: &mut Mesh, anchors: &[Vec3]) -> bool {
         let regenerate = self.update(anchors);
-        let base = out.vertices.len() as u32;
-        out.vertices.extend_from_slice(&self.mesh.vertices);
-        out.indices.extend(self.mesh.indices.iter().map(|&i| base + i));
+        let base = out.geometry.vertices.len() as u32;
+        out.geometry.vertices.extend_from_slice(&self.mesh.geometry.vertices);
+        out.geometry.indices.extend(self.mesh.geometry.indices.iter().map(|&i| base + i));
         regenerate
     }
 }
@@ -109,9 +109,9 @@ fn build(mesh: &mut Mesh, anchors: &[Vec3]) {
     for &anchor in anchors {
         shelf(&mut dist, anchor);
     }
-    let first = mesh.vertices.len();
-    mesh.vertices.reserve(W * H);
-    mesh.indices.reserve(6 * (W - 1) * (H - 1));
+    let first = mesh.geometry.vertices.len();
+    mesh.geometry.vertices.reserve(W * H);
+    mesh.geometry.indices.reserve(6 * (W - 1) * (H - 1));
     for (j, row) in dist.iter().enumerate() {
         for (i, &squared) in row.iter().enumerate() {
             let x = (i as f32 - (W / 2) as f32) * STEP;
@@ -127,17 +127,17 @@ fn build(mesh: &mut Mesh, anchors: &[Vec3]) {
             let k = mesh.vertex(p, Vec3::Y, color, if y < SEA + 0.01 { 0.42 } else { 0.86 }, 0., 0.);
             if i > 0 && j > 0 {
                 let a = k - W as u32 - 1;
-                mesh.indices.extend([a, k - 1, k, a, k, a + 1]);
+                mesh.geometry.indices.extend([a, k - 1, k, a, k, a + 1]);
             }
         }
     }
     for (j, row) in dist.iter().enumerate().take(H - 1).skip(1) {
         for (i, &squared) in row.iter().enumerate().take(W - 1).skip(1) {
             let k = first + j * W + i;
-            let y = |n: usize| mesh.vertices[n].position[1];
+            let y = |n: usize| mesh.geometry.vertices[n].position[1];
             let n = v(y(k - 1) - y(k + 1), 2. * STEP, y(k - W) - y(k + W)).normalize();
-            mesh.vertices[k].normal[..3].copy_from_slice(&n.to_array());
-            let [x, y, z, _] = mesh.vertices[k].position;
+            mesh.geometry.vertices[k].normal[..3].copy_from_slice(&n.to_array());
+            let [x, y, z, _] = mesh.geometry.vertices[k].position;
             let seed = ((j * W + i) as u32).wrapping_mul(0x9e3779b9);
             if (0.19..0.42).contains(&squared) && y > 0.025 && (seed ^ seed.rotate_left(13)) < u32::MAX / 10 {
                 pine(mesh, v(x, y - 0.025, z), 0.15 + 0.11 * (x * 13. + z * 8.).cos().abs());
@@ -174,21 +174,21 @@ mod tests {
         reversed.reverse();
         let mut other = Mesh::default();
         build(&mut other, &reversed);
-        let buffers = (other.vertices.as_ptr(), other.indices.as_ptr());
-        other.vertices.clear();
-        other.indices.clear();
+        let buffers = (other.geometry.vertices.as_ptr(), other.geometry.indices.as_ptr());
+        other.geometry.vertices.clear();
+        other.geometry.indices.clear();
         build(&mut other, &reversed);
-        assert_eq!(buffers, (other.vertices.as_ptr(), other.indices.as_ptr()));
-        assert_eq!(mesh.vertices, other.vertices);
-        assert_eq!(mesh.indices, other.indices);
-        assert!(mesh.vertices.len() > W * H);
-        let (triangles, trailing) = mesh.indices.as_chunks::<3>();
+        assert_eq!(buffers, (other.geometry.vertices.as_ptr(), other.geometry.indices.as_ptr()));
+        assert_eq!(mesh.geometry.vertices, other.geometry.vertices);
+        assert_eq!(mesh.geometry.indices, other.geometry.indices);
+        assert!(mesh.geometry.vertices.len() > W * H);
+        let (triangles, trailing) = mesh.geometry.indices.as_chunks::<3>();
         assert!(trailing.is_empty());
         for t in triangles {
-            let p = |i: usize| Vec3::from_slice(&mesh.vertices[t[i] as usize].position);
+            let p = |i: usize| Vec3::from_slice(&mesh.geometry.vertices[t[i] as usize].position);
             assert!((p(1) - p(0)).cross(p(2) - p(0)).y > 0.);
         }
-        for vertex in &mesh.vertices[..W * H] {
+        for vertex in &mesh.geometry.vertices[..W * H] {
             let [x, y, z, _] = vertex.position;
             if anchors.iter().any(|a| (x - a.x).abs() <= 0.98 && (z - a.z).abs() <= 0.755) {
                 assert_eq!(y, 0.);

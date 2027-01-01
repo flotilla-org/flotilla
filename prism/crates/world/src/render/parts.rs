@@ -22,7 +22,7 @@ struct KitBounds {
     follows_route: bool,
 }
 impl KitBounds {
-    fn new(source: &Mesh) -> Option<Self> {
+    fn new(source: &crate::Geometry) -> Option<Self> {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
         let mut radius: f32 = 0.;
@@ -154,9 +154,9 @@ impl Part {
                 contents,
             })
         };
-        let indices = [&source.indices[..], &source.glazing[..]].concat();
+        let indices = [&source.geometry.indices[..], &source.geometry.glazing[..]].concat();
         Self {
-            bounds: KitBounds::new(source),
+            bounds: KitBounds::new(&source.geometry),
             source: match source {
                 crate::RigidSource::Static(m) => Identity::Static(m),
                 crate::RigidSource::Shared(m) => Identity::Shared(std::sync::Arc::downgrade(m)),
@@ -164,14 +164,14 @@ impl Part {
             vertices: upload(
                 "Rigid vertices",
                 BufferUsages::VERTEX,
-                bytemuck::cast_slice(&source.vertices),
+                bytemuck::cast_slice(&source.geometry.vertices),
             ),
             indices: upload(
                 "Rigid indices",
                 BufferUsages::INDEX,
                 bytemuck::cast_slice(&indices),
             ),
-            opaque: source.indices.len() as u32,
+            opaque: source.geometry.indices.len() as u32,
             total: indices.len() as u32,
         }
     }
@@ -239,7 +239,7 @@ impl Parts {
         self.cache.retain(|kit| kit.source.live());
         self.flank_batches = 0;
         self.poses.clear();
-        if mesh.placements.is_empty()
+        if mesh.batch.placements.is_empty()
             && mesh.assemblies.is_empty()
             && mesh.rigid.is_empty()
             && mesh.trackside.is_empty()
@@ -247,7 +247,7 @@ impl Parts {
             return;
         }
         self.poses.push([0.; 13]);
-        for translation in &mesh.placements {
+        for translation in &mesh.batch.placements {
             self.poses.push(translated(*translation));
         }
         #[cfg(feature = "equipment")]
@@ -319,7 +319,7 @@ impl Parts {
     // The prepared batches retain the casters, bounds and poses. A lens
     // may regroup contiguous instances but must never change their slots.
     pub(super) fn select_detail(&mut self, d: &Device, mesh: &Mesh) {
-        let base = 1 + mesh.placements.len() + mesh.assemblies.len();
+        let base = 1 + mesh.batch.placements.len() + mesh.assemblies.len();
         let models = mesh.rigid.iter().chain(&mesh.trackside);
         if self.batches.is_empty() && mesh.rigid.is_empty() && mesh.trackside.is_empty() {
             return;
@@ -465,7 +465,7 @@ fn refraction_bounds_contain_loaded_wheels_and_shells() {
             },
         );
         let mesh = &mut world.output.mesh;
-        let first = mesh.vertices.len();
+        let first = mesh.geometry.vertices.len();
         let groups: Vec<_> = mesh
             .rigid
             .iter()
@@ -473,15 +473,15 @@ fn refraction_bounds_contain_loaded_wheels_and_shells() {
                 let mut pose = translated(part.origin.to_array());
                 pose[4..].copy_from_slice(&part.axes.to_cols_array());
                 (
-                    KitBounds::new(&part.source).unwrap(),
+                    KitBounds::new(&part.source.geometry).unwrap(),
                     pose,
-                    part.source.vertices.len(),
+                    part.source.geometry.vertices.len(),
                 )
             })
             .collect();
         assert_eq!(groups.len(), 10);
         mesh.bake_rigid();
-        let mut baked = &mesh.vertices[first..];
+        let mut baked = &mesh.geometry.vertices[first..];
         for (bounds, mut pose, count) in groups {
             let bottom = baked[..count]
                 .iter()
@@ -522,23 +522,23 @@ fn circuit_boxes_contain_the_curved_trackside_and_skip_offscreen_kits() {
             let mut pose = translated(kit.origin.to_array());
             pose[3] = 1.;
             pose[4..].copy_from_slice(&kit.axes.to_cols_array());
-            let b = KitBounds::new(&kit.source)
+            let b = KitBounds::new(&kit.source.geometry)
                 .unwrap()
                 .placed(&pose, &bend, Some(&samples))
                 .unwrap();
-            for v in &kit.source.vertices {
+            for v in &kit.source.geometry.vertices {
                 let p = kit.axes * Vec3::from_slice(&v.position) + kit.origin;
                 let (center, right) = bend.station(p.z);
                 let q = center + right * p.x + Vec3::Y * p.y;
                 assert!(b.lo.cmple(q).all() && b.hi.cmpge(q).all());
             }
-            total += kit.source.indices.len();
+            total += kit.source.geometry.indices.len();
             for (i, culled) in removed.iter_mut().enumerate() {
                 let lens = bend
                     .camera(crate::viewpoint(i as u8, state))
                     .matrix(16. / 9.);
                 if !b.visible(Vec3::ZERO, Some(lens), WaterPass::Direct) {
-                    *culled += kit.source.indices.len();
+                    *culled += kit.source.geometry.indices.len();
                 }
             }
         }
@@ -558,14 +558,15 @@ mod runtime {
 
     fn triangle() -> Mesh {
         let mut m = Mesh::default();
-        m.vertices
+        m.geometry
+            .vertices
             .extend([Vec3::ZERO, Vec3::X, Vec3::Y].map(|point| crate::Vertex {
                 position: point.extend(0.).to_array(),
                 normal: [0., 0., 1., 0.],
                 color: [1.; 4],
             }));
-        m.indices.extend([0, 1, 2]);
-        m.glazing.extend([2, 1, 0]);
+        m.geometry.indices.extend([0, 1, 2]);
+        m.geometry.glazing.extend([2, 1, 0]);
         m
     }
 
@@ -602,7 +603,7 @@ mod runtime {
         let mut offsets = super::super::buffer(&d, STRIDE, BufferUsages::VERTEX);
         let mut parts = Parts::default();
         let mut solid = triangle();
-        solid.glazing.clear();
+        solid.geometry.glazing.clear();
         let mut opaque = Mesh::default();
         opaque.place_shared_rigid(Arc::new(solid), Vec3::X, Mat3::IDENTITY);
         let mut glazed = Mesh::default();

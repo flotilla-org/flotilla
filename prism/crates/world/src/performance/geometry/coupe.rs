@@ -105,7 +105,7 @@ impl Coupe {
     ) {
         let mut pair = crate::FacingPair::default();
         pair.rigid[0] = mesh.rigid.len();
-        pair.spans[0][0] = mesh.indices.len() as u32;
+        pair.spans[0][0] = mesh.geometry.indices.len() as u32;
         let mut lateral = Vec3::ZERO;
         for (index, car) in poses.iter().enumerate() {
             lateral += car.axes.x_axis;
@@ -119,7 +119,7 @@ impl Coupe {
             .extend(1.)
             .to_array();
         pair.rigid[1] = mesh.rigid.len();
-        pair.spans[0][1] = mesh.indices.len() as u32;
+        pair.spans[0][1] = mesh.geometry.indices.len() as u32;
         mesh.pairs.push(pair);
     }
 
@@ -130,10 +130,10 @@ impl Coupe {
         meter: Option<f32>,
         space: Space,
     ) {
-        let base = mesh.vertices.len();
+        let base = mesh.geometry.vertices.len();
         car(mesh, pose, self as usize, meter, space);
         if space == Space::World {
-            for vertex in &mut mesh.vertices[base..] {
+            for vertex in &mut mesh.geometry.vertices[base..] {
                 vertex.position[3] += 32.;
             }
         }
@@ -167,16 +167,19 @@ impl Model<'_> {
     }
 
     fn canopy(&mut self, nu: u32, finish: Finish, side: f32, point: impl Fn(f32, f32) -> Vec3) {
-        let start = self.mesh.indices.len();
-        let base = self.mesh.vertices.len();
+        let start = self.mesh.geometry.indices.len();
+        let base = self.mesh.geometry.vertices.len();
         self.skin(nu, 10, finish, point);
         if finish.shading == Shading::Glass {
-            for vert in &mut self.mesh.vertices[base..] {
+            for vert in &mut self.mesh.geometry.vertices[base..] {
                 for c in &mut vert.normal[..3] {
                     *c *= -side;
                 }
             }
-            self.mesh.glazing.extend(self.mesh.indices.drain(start..));
+            self.mesh
+                .geometry
+                .glazing
+                .extend(self.mesh.geometry.indices.drain(start..));
         }
     }
 }
@@ -707,11 +710,23 @@ fn kit(side: usize) -> &'static Kit {
             mut wheel,
         } = model(side);
         if side == 0 {
-            transfer::apply(&mut shell, include_bytes!("transfer/shell-0.light"));
-            transfer::apply(&mut wheel, include_bytes!("transfer/wheel-0.light"));
+            transfer::apply(
+                &mut shell.geometry,
+                include_bytes!("transfer/shell-0.light"),
+            );
+            transfer::apply(
+                &mut wheel.geometry,
+                include_bytes!("transfer/wheel-0.light"),
+            );
         } else {
-            transfer::apply(&mut shell, include_bytes!("transfer/shell-1.light"));
-            transfer::apply(&mut wheel, include_bytes!("transfer/wheel-1.light"));
+            transfer::apply(
+                &mut shell.geometry,
+                include_bytes!("transfer/shell-1.light"),
+            );
+            transfer::apply(
+                &mut wheel.geometry,
+                include_bytes!("transfer/wheel-1.light"),
+            );
         }
         // Keep the unoccupied shell bake valid for both seats.
         driver::seated(
@@ -939,15 +954,15 @@ fn panes_remain_separate_through_repeated_extraction() {
         let count = mesh.triangle_count();
         mesh.bake_rigid();
         assert_eq!(mesh.triangle_count(), count);
-        counts.push(mesh.glazing.len());
-        let mut clear = vec![false; mesh.vertices.len()];
-        for &index in &mesh.glazing {
-            let v = mesh.vertices[index as usize];
+        counts.push(mesh.geometry.glazing.len());
+        let mut clear = vec![false; mesh.geometry.vertices.len()];
+        for &index in &mesh.geometry.glazing {
+            let v = mesh.geometry.vertices[index as usize];
             assert_eq!(v.position[3], 21.);
             assert!(Vec3::from_slice(&v.normal).is_normalized());
             clear[index as usize] = true;
         }
-        assert!(mesh.indices.iter().all(|&i| !clear[i as usize]));
+        assert!(mesh.geometry.indices.iter().all(|&i| !clear[i as usize]));
     }
     assert!(counts[0] > 0);
     assert_eq!(counts[0], counts[1]);
@@ -958,8 +973,8 @@ fn panes_remain_separate_through_repeated_extraction() {
 fn bake_transport_coupes() {
     for side in 0..2 {
         let kit = model(side);
-        transfer::check(&format!("shell-{side}"), &kit.shell, 0.5);
-        transfer::check(&format!("wheel-{side}"), &kit.wheel, 0.18);
+        transfer::check(&format!("shell-{side}"), &kit.shell.geometry, 0.5);
+        transfer::check(&format!("wheel-{side}"), &kit.wheel.geometry, 0.18);
     }
 }
 
@@ -973,10 +988,11 @@ fn independent_pose_keeps_wheels_and_glass_in_world_space() {
     let count = mesh.triangle_count();
     mesh.bake_rigid();
     assert_eq!(mesh.triangle_count(), count);
-    assert!(!mesh.glazing.is_empty());
-    assert!(mesh.vertices.iter().all(|p| p.position[3] >= 32.));
+    assert!(!mesh.geometry.glazing.is_empty());
+    assert!(mesh.geometry.vertices.iter().all(|p| p.position[3] >= 32.));
     for sole in pose.soles {
         assert!(mesh
+            .geometry
             .vertices
             .iter()
             .any(|p| p.position[3] == crate::tyre::RUBBER + 32.
@@ -1000,8 +1016,8 @@ fn rubber_finish_only_flexes_on_a_loaded_tyre_in_either_space() {
         let mut mesh = local(|m| m.stamp(source, space));
         assert_eq!(mesh.rigid[0].world_space, offset != 0.);
         mesh.bake_rigid();
-        let control = &mesh.vertices[0];
-        let tyre = &mesh.vertices[4];
+        let control = &mesh.geometry.vertices[0];
+        let tyre = &mesh.geometry.vertices[4];
         assert_eq!(control.color, tyre.color);
         assert_eq!(control.normal, tyre.normal);
         assert_eq!(control.position, [0., -crate::tyre::RADIUS, 0., offset]);
@@ -1025,10 +1041,18 @@ fn course_and_world_coupes_differ_only_by_placement_before_bending() {
     };
     let course = bake(Space::Course);
     let world = bake(Space::World);
-    assert_eq!(course.indices, world.indices);
-    assert_eq!(course.glazing, world.glazing);
-    assert_eq!(course.vertices.len(), world.vertices.len());
-    for (local, fixed) in course.vertices.iter().zip(&world.vertices) {
+    assert_eq!(course.geometry.indices, world.geometry.indices);
+    assert_eq!(course.geometry.glazing, world.geometry.glazing);
+    assert_eq!(
+        course.geometry.vertices.len(),
+        world.geometry.vertices.len()
+    );
+    for (local, fixed) in course
+        .geometry
+        .vertices
+        .iter()
+        .zip(&world.geometry.vertices)
+    {
         let mut position = local.position;
         position[3] += 32.;
         assert_eq!(position, fixed.position);

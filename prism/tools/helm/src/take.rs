@@ -62,7 +62,7 @@ pub(super) fn bench() -> Sea {
     for (x, z) in [(-2., -2.), (-2., 2.), (2., 2.), (2., -2.)] {
         mesh.vertex(vec3(x, -0.2, z), Vec3::Y, Vec3::splat(0.38), 0.8, 0., 0.);
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3]);
     scene
 }
 

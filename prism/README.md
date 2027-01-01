@@ -5,7 +5,13 @@ has no dependency on Wheelhouse or Orbit. The caller owns its data, camera,
 input and presentation targets.
 
 * `prism-core` owns handles, transforms and signals. It builds for wasm
-  without wgpu. Enable `resident` for GPU buffers.
+  without wgpu. [Geometry](crates/core/src/geometry.rs) includes triangle
+  streams, typed vertices and stock material tags. Use the default Cargo
+  dependency or `//prism:prism-core--cpu` for a standalone CPU tool.
+  Enable `resident` for GPU buffers. Inside a Buck renderer graph use
+  `//prism:prism-core` throughout so World and its producers share types.
+  Cargo unifies features automatically. World accepts the CPU result via
+  `Mesh::from(geometry)` without copying vertex or index data.
 * [`prism-dynamics`](crates/dynamics/README.md) is an optional CPU physics
   adapter. The simulation owner steps it independently of rendering.
   Core, World and the panels do not depend on it.

@@ -438,7 +438,7 @@ fn grid(
     water: bool,
     sea: Option<Ocean>,
 ) {
-    let base = mesh.vertices.len() as u32;
+    let base = mesh.geometry.vertices.len() as u32;
     let stride = width as u32;
     for (j, row) in heights.chunks_exact(width).enumerate() {
         let z = j as f32 * dz + start_z;
@@ -481,7 +481,7 @@ fn grid(
             }
             if i > 0 && j > 0 {
                 let d = base + k as u32;
-                mesh.indices.extend_from_slice(&[
+                mesh.geometry.indices.extend_from_slice(&[
                     d - stride - 1,
                     d - 1,
                     d,
@@ -577,28 +577,28 @@ impl<'a> BasinSurface<'a> {
             return Err("scene already contains water");
         }
         super::basin::basin(mesh);
-        let start = mesh.indices.len() as u32;
+        let start = mesh.geometry.indices.len() as u32;
         STANDARD.append_sheet(mesh, self.levels, self.coverage);
         if self.levels.len() < Self::MAX_SAMPLES {
             extend_flat_row(mesh, Self::WIDTH);
         }
-        mesh.water_indices = start..mesh.indices.len() as u32;
+        mesh.water_indices = start..mesh.geometry.indices.len() as u32;
         Ok(())
     }
 }
 
 impl Lattice {
     fn append_sheet(self, mesh: &mut Mesh, levels: &[f32], coverage: &[f32]) {
-        let base = mesh.vertices.len();
+        let base = mesh.geometry.vertices.len();
         grid(mesh, self.width, levels, [self.step; 2], -12., true, None);
-        for (vertex, &foam) in mesh.vertices[base..].iter_mut().zip(coverage) {
+        for (vertex, &foam) in mesh.geometry.vertices[base..].iter_mut().zip(coverage) {
             vertex.normal[3] = foam;
         }
     }
 }
 
 fn extend_flat_row(mesh: &mut Mesh, width: usize) {
-    for v in mesh.vertices.iter_mut().rev().take(width) {
+    for v in mesh.geometry.vertices.iter_mut().rev().take(width) {
         v.position[2] = 39.;
     }
 }
@@ -1049,10 +1049,10 @@ impl Fluid {
                     }
                 }
             }
-            let start = mesh.vertices.len();
+            let start = mesh.geometry.vertices.len();
             grid(mesh, width, &bed, [dx, 0.2], -12., false, None);
             if spectral {
-                let road = &mut mesh.vertices[start..];
+                let road = &mut mesh.geometry.vertices[start..];
                 for v in road.iter_mut() {
                     v.position[3] = -4.;
                 }
@@ -1061,11 +1061,11 @@ impl Fluid {
                     twin.inlay(road);
                 }
             } else {
-                for vertex in &mut mesh.vertices[start..] {
+                for vertex in &mut mesh.geometry.vertices[start..] {
                     vertex.position[3] = -5.;
                 }
             }
-            self.wet_asphalt(&mut mesh.vertices[start..], width, dx);
+            self.wet_asphalt(&mut mesh.geometry.vertices[start..], width, dx);
         }
 
         let mut pool = self.pool(ground);
@@ -1074,7 +1074,7 @@ impl Fluid {
             rows: max_rows,
             ..
         } = pool.lattice;
-        let start_water = mesh.indices.len() as u32;
+        let start_water = mesh.geometry.indices.len() as u32;
         let rows = pool.levels.len() / width;
         let coverage = if ground.sea || !self.foam.is_empty() {
             self.coverage(pool.lattice, rows)
@@ -1084,11 +1084,11 @@ impl Fluid {
         if ground.sea {
             ocean(mesh, &pool, ground, &coverage);
         } else {
-            let base = mesh.vertices.len();
+            let base = mesh.geometry.vertices.len();
             pool.lattice.append_sheet(mesh, &pool.levels, &coverage);
             if ground.twin.is_some() {
                 // Water over the two raised lanes has a finite wash line.
-                for v in &mut mesh.vertices[base..] {
+                for v in &mut mesh.geometry.vertices[base..] {
                     v.position[3] = 1.25;
                 }
             } else if ground.basin && ground.course.is_straight() && width == STANDARD.width {
@@ -1098,25 +1098,31 @@ impl Fluid {
         if rows < max_rows && !ground.course.is_straight() {
             // Continue the flat sheet in metre-long chords beyond the last
             // disturbance. A single long triangle cuts across the inside rail.
-            let mut z = mesh.vertices.last().unwrap().position[2];
+            let mut z = mesh.geometry.vertices.last().unwrap().position[2];
             while z < 39. {
                 z = (z + 1.).min(39.);
-                let next = mesh.vertices.len();
-                mesh.vertices.extend_from_within(next - width..);
-                for (i, vertex) in mesh.vertices[next..].iter_mut().enumerate() {
+                let next = mesh.geometry.vertices.len();
+                mesh.geometry.vertices.extend_from_within(next - width..);
+                for (i, vertex) in mesh.geometry.vertices[next..].iter_mut().enumerate() {
                     vertex.position[2] = z;
                     if i > 0 {
                         let d = (next + i) as u32;
                         let prev = d - width as u32;
-                        mesh.indices
-                            .extend_from_slice(&[prev - 1, d - 1, d, d, prev, prev - 1]);
+                        mesh.geometry.indices.extend_from_slice(&[
+                            prev - 1,
+                            d - 1,
+                            d,
+                            d,
+                            prev,
+                            prev - 1,
+                        ]);
                     }
                 }
             }
         } else if rows < max_rows {
             extend_flat_row(mesh, width);
         }
-        mesh.water_indices = start_water..mesh.indices.len() as u32;
+        mesh.water_indices = start_water..mesh.geometry.indices.len() as u32;
         pool
     }
 
@@ -1330,10 +1336,10 @@ mod tests {
             assert!(received.append(&mut other).is_err());
             assert_eq!(other.water_indices, original.water_indices);
             assert!(
-                bytemuck::cast_slice::<_, u8>(&other.vertices)
-                    == bytemuck::cast_slice::<_, u8>(&original.vertices)
+                bytemuck::cast_slice::<_, u8>(&other.geometry.vertices)
+                    == bytemuck::cast_slice::<_, u8>(&original.geometry.vertices)
             );
-            assert!(other.indices == original.indices);
+            assert!(other.geometry.indices == original.geometry.indices);
         }
         assert!(fluid
             .surfaces(&Ground::road(&[0.; 256]), &mut Mesh::default())
@@ -1443,13 +1449,14 @@ mod tests {
         println!("Swept surface over {samples} wet samples: {old:.3} -> {new:.3} mm RMS");
         assert!(new < old * 0.6);
         // Receiver queries and the GPU must see the same diagonal.
-        for face in mesh.indices[mesh.water_indices.start as usize..mesh.water_indices.end as usize]
+        for face in mesh.geometry.indices
+            [mesh.water_indices.start as usize..mesh.water_indices.end as usize]
             .as_chunks::<3>()
             .0
         {
             let center = face
                 .iter()
-                .map(|&i| Vec3::from_slice(&mesh.vertices[i as usize].position))
+                .map(|&i| Vec3::from_slice(&mesh.geometry.vertices[i as usize].position))
                 .sum::<Vec3>()
                 / 3.;
             assert!((center.y - actual.height(center.x, center.z)).abs() < 1e-5);
@@ -1479,7 +1486,12 @@ mod tests {
             let uncoated = fluid.surfaces(&dry, &mut Mesh::default());
             assert!(uncoated.levels == after.levels);
             let mut marks = vec![];
-            for (a, b) in reference.vertices.iter().zip(&mesh.vertices) {
+            for (a, b) in reference
+                .geometry
+                .vertices
+                .iter()
+                .zip(&mesh.geometry.vertices)
+            {
                 if a.position[3] != -5. {
                     continue;
                 }
@@ -1521,7 +1533,12 @@ mod tests {
         let mut after = Mesh::default();
         fluid.surfaces(&ground, &mut after);
         let mut changed = false;
-        for (a, b) in before.vertices.iter().zip(&after.vertices) {
+        for (a, b) in before
+            .geometry
+            .vertices
+            .iter()
+            .zip(&after.geometry.vertices)
+        {
             if a.position[3] != -4. {
                 continue;
             }
@@ -1549,7 +1566,12 @@ mod tests {
             let mut mesh = Mesh::default();
             let pool = fluid.surfaces(&ground, &mut mesh);
             let mut aerated = false;
-            for v in mesh.vertices.iter().filter(|v| v.position[3] == 1.) {
+            for v in mesh
+                .geometry
+                .vertices
+                .iter()
+                .filter(|v| v.position[3] == 1.)
+            {
                 assert!((0.0..=1.).contains(&v.normal[3]));
                 if v.normal[3] > 0. {
                     assert!(v.position[0] < 0.);
@@ -1577,6 +1599,7 @@ mod tests {
         let curved = f.surfaces(&ground.with_course(crate::Bend::race(0., 1.)), &mut mesh);
         assert_eq!(flat.levels, curved.levels);
         let water: Vec<_> = mesh
+            .geometry
             .vertices
             .iter()
             .filter(|v| v.position[3] == 1.)
@@ -1588,9 +1611,10 @@ mod tests {
             .windows(2)
             .all(|pair| pair[1] > pair[0] && pair[1] - pair[0] <= 1.00001));
         assert!(mesh
+            .geometry
             .indices
             .iter()
-            .all(|&i| (i as usize) < mesh.vertices.len()));
+            .all(|&i| (i as usize) < mesh.geometry.vertices.len()));
     }
 
     #[test]
@@ -1637,8 +1661,9 @@ mod tests {
         let mut mesh = Mesh::default();
         let pool = fluid.surfaces(&ground, &mut mesh);
         let (bed, surface) = mesh
+            .geometry
             .vertices
-            .split_at(mesh.indices[mesh.water_indices.start as usize] as usize);
+            .split_at(mesh.geometry.indices[mesh.water_indices.start as usize] as usize);
         let width = STANDARD.width + 2 * PAD;
         assert_eq!(surface.len(), width * (STANDARD.rows + 2 * PAD));
         for (j, row) in surface.chunks_exact(width).enumerate() {
@@ -1685,7 +1710,8 @@ mod tests {
             let pool = fluid.surfaces(&sea, &mut mesh);
             assert!(pool.levels.iter().all(|&y| y == 0.));
             let sample = |at: f32| {
-                mesh.vertices
+                mesh.geometry
+                    .vertices
                     .iter()
                     .find(|v| {
                         v.position[3] == OPEN_WATER
@@ -1947,11 +1973,12 @@ mod tests {
                 power: 1.,
                 ..Impulse::default()
             }];
-            mesh.vertices.clear();
-            mesh.indices.clear();
+            mesh.geometry.vertices.clear();
+            mesh.geometry.indices.clear();
             fluid.surfaces(&ground, &mut mesh);
             let sample = |x: f32| {
-                mesh.vertices
+                mesh.geometry
+                    .vertices
                     .iter()
                     .find(|v| {
                         v.position[3] == 1.

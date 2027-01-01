@@ -10,6 +10,8 @@ root=$(mktemp -d)
 scratch=$root/crates
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$scratch/world/tests" "$scratch/loom" "$scratch/fathom" "$root/tools"
+mkdir -p "$scratch/core/src"
+cp core/src/material.rs "$scratch/core/src/"
 cp ../tools/grid.py "$root/tools/"
 cp -R fathom/src fathom/compile.sh "$scratch/fathom/"
 cp -R loom/src loom/compile.sh "$scratch/loom/"

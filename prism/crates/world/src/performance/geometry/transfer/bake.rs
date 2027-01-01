@@ -124,7 +124,7 @@ fn sample(v: &Vertex, nodes: &[Node], faces: &[Triangle], dirs: &[Vec3], radius:
         | pack(bounce.z)
 }
 
-pub(super) fn trace(mesh: &Mesh, radius: f32) -> Vec<u8> {
+pub(super) fn trace(mesh: &crate::Geometry, radius: f32) -> Vec<u8> {
     let mut faces: Vec<_> = mesh
         .indices
         .as_chunks::<3>()
@@ -235,18 +235,18 @@ fn only_nearby_opaque_faces_occlude_and_return_their_colour() {
         let mut mesh = Mesh::default();
         mesh.vertex(Vec3::ZERO, Vec3::Y, Vec3::ONE, 0.4, 0., 0.);
         for y in [-distance, distance] {
-            let a = mesh.vertices.len() as u32;
+            let a = mesh.geometry.vertices.len() as u32;
             for (x, z) in [(-1., -1.), (-1., 1.), (1., 1.), (1., -1.)] {
                 mesh.vertex(Vec3::new(x, y, z), Vec3::Y, color, 0.4, 0., 0.);
             }
             let dst = if glass {
-                &mut mesh.glazing
+                &mut mesh.geometry.glazing
             } else {
-                &mut mesh.indices
+                &mut mesh.geometry.indices
             };
             dst.extend([a, a + 1, a + 2, a, a + 2, a + 3]);
         }
-        let raw = trace(&mesh, 0.5);
+        let raw = trace(&mesh.geometry, 0.5);
         u16::from_le_bytes([raw[0], raw[1]])
     };
     assert_eq!(between(0.8, Vec3::X, false), 0);

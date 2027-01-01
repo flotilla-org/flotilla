@@ -74,13 +74,13 @@ fn control_study_refresh_matches_a_fresh_scatter() {
     let (frame, _) = stage.draw(&mut mesh, &scene);
     let mut standalone = Mesh::default();
     mount(&mut standalone, sample(&[tile]));
-    let first = mesh.vertices.len() - standalone.vertices.len();
-    assert_eq!(mesh.vertices[first..], standalone.vertices);
-    for vertex in &mesh.vertices[first..] {
+    let first = mesh.geometry.vertices.len() - standalone.geometry.vertices.len();
+    assert_eq!(mesh.geometry.vertices[first..], standalone.geometry.vertices);
+    for vertex in &mesh.geometry.vertices[first..] {
         assert!(view::project(&frame.camera, 1.5, Vec3::from_slice(&vertex.position)).is_some());
     }
     drop(frame);
-    let initial = mesh.vertices[first..].to_vec();
+    let initial = mesh.geometry.vertices[first..].to_vec();
     let idle = allocations(|| {
         assert!(!stage.draw(&mut mesh, &scene).1);
     });
@@ -90,16 +90,16 @@ fn control_study_refresh_matches_a_fresh_scatter() {
     });
     eprintln!("Control deck allocations idle={idle} status={busy}");
     assert_eq!(idle, 0);
-    assert!(initial != mesh.vertices[first..]);
+    assert!(initial != mesh.geometry.vertices[first..]);
     assert!(stage.patches().is_empty());
     let mut reference = Mesh::default();
     Stage::default().draw(&mut reference, &scene);
     assert!(mesh == reference);
     if env::var("WH_CONTROL_STUDY").as_deref() == Ok("lights") {
-        let fixed = mesh.vertices[first..].to_vec();
+        let fixed = mesh.geometry.vertices[first..].to_vec();
         scene.spatial_mut()[0].attention = 1;
         assert!(stage.draw(&mut mesh, &scene).1);
-        assert_eq!(fixed, mesh.vertices[first..]);
+        assert_eq!(fixed, mesh.geometry.vertices[first..]);
         assert!(!stage.patches().is_empty());
         let mut fresh = Mesh::default();
         Stage::default().draw(&mut fresh, &scene);

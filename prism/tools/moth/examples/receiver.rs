@@ -14,13 +14,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut renderer = Renderer::new(&d, FORMAT);
     let mut mesh = Mesh::default();
     for (x, z) in [(-12., -6.), (-12., 26.), (12., 26.), (12., -6.)] {
-        mesh.vertices.push(Vertex {
+        mesh.geometry.vertices.push(Vertex {
             position: [x, 0., z, 0.],
             normal: [0., 1., 0., 0.9],
             color: [0.6, 0.6, 0.6, 0.],
         });
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3]);
     let at = vec3(0., 2., 13.);
     let camera = Camera {
         eye: at + vec3(0., 7., -9.),
@@ -130,11 +130,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         target: vec3(0., 0.5, 13.),
         fov_y: 0.69,
     };
-    mesh.shallow = Some(prism_world::ShallowWater {
+    mesh.environment.shallow = Some(prism_world::ShallowWater {
         level: 0.5,
         crest: 0.125,
     });
-    for v in &mut mesh.vertices {
+    for v in &mut mesh.geometry.vertices {
         v.position[1] = 0.5;
         v.position[3] = 1.;
         v.normal[3] = 0.;

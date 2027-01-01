@@ -6,7 +6,7 @@ const ENAMEL: Finish = Shading::Plain.finish(v(0.71, 0.038, 0.014), 0.235, 0.);
 
 pub(super) fn housing(m: &mut Model, s: f32, axle: f32, paint: Finish) {
     // The tub and folded returns close against both ends of the sill.
-    let start = m.mesh.vertices.len();
+    let start = m.mesh.geometry.vertices.len();
     m.block(v(0.569 * s, 0.452, axle), v(0.079, 0.706, 0.94), LINER);
     for direction in [-1., 1.] {
         let z = axle + direction * LINER_SPAN;
@@ -31,7 +31,7 @@ pub(super) fn housing(m: &mut Model, s: f32, axle: f32, paint: Finish) {
     // Approximate the unoccluded sky as the disc spanning the free
     // gap above the tread. Store the projected solid angle fraction in
     // the unused emission channel, with a dedicated wheel tub tag.
-    for vertex in &mut m.mesh.vertices[start..] {
+    for vertex in &mut m.mesh.geometry.vertices[start..] {
         let [x, _, z, _] = vertex.position;
         let depth = (width(z) - x.abs()).max(0.);
         let gap = LINER_RISE - crate::tyre::RADIUS;

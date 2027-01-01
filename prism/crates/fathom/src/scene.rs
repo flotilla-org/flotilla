@@ -584,14 +584,14 @@ impl Fathom {
         }
         self.whales(t, Self::detail_at(self.camera.eye));
         let m = &mut self.mesh;
-        m.vertices.clear();
-        m.indices.clear();
+        m.geometry.vertices.clear();
+        m.geometry.indices.clear();
         for (i, s) in self.strikes.iter().enumerate() {
             if t < s.span[0] || t > s.span[1] {
                 continue;
             }
             // Ribs follow the path the nose has already swum.
-            let first = m.vertices.len() as u32;
+            let first = m.geometry.vertices.len() as u32;
             let speed = s.velocity(t).length().clamp(1.5, 12.);
             let rib = |z: f32| {
                 let at = t + z / speed;
@@ -616,7 +616,7 @@ impl Fathom {
                 array::from_fn(|k| rib(half * (2. * k as f32 / RIBS as f32 - 1.)));
             let forward: [_; RIBS] =
                 array::from_fn(|k| (ribs[k + 1].0 - ribs[k].0).normalize_or(ribs[k].3));
-            for v in &self.shark.vertices {
+            for v in &self.shark.geometry.vertices {
                 let (p, n) = (Vec3::from_slice(&v.position), Vec3::from_slice(&v.normal));
                 let x = ((p.z / half + 1.) * 0.5 * RIBS as f32).clamp(0., RIBS as f32 - 0.001);
                 let (a, b, f) = (ribs[x as usize], ribs[x as usize + 1], x.fract());
@@ -631,8 +631,9 @@ impl Fathom {
                     Material::Opaque,
                 ));
             }
-            m.indices
-                .extend(self.shark.indices.iter().map(|k| k + first));
+            m.geometry
+                .indices
+                .extend(self.shark.geometry.indices.iter().map(|k| k + first));
         }
     }
 
