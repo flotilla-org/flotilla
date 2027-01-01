@@ -973,11 +973,20 @@ uishell_card_lift_draw_clipped(Rng2F32 clip, Rng2F32 shadow, F32 radius, Vec4F32
   DR_ClipScope(clip) { dr_rect(shadow, color, radius, 0, 8.f); }
 }
 
+// The rect a lift's shadow is cast from, and its corners as that card's are drawn.
+internal Rng2F32
+uishell_card_lift_card(UI_Box *lift, F32 *radius_out)
+{
+  Rng2F32 card = pad_2f32(shift_2f32(lift->rect, v2f32(-4, -4)), -8);
+  *radius_out = ui_corner_radius_fit(card, lift->corner_radii[Corner_00]*rd_setting_f32_from_name(str8_lit("rounded_corner_amount")));
+  return card;
+}
+
 internal UI_BOX_CUSTOM_DRAW(uishell_card_lift_draw)
 {
   Vec4F32 color = *(Vec4F32 *)user_data;
-  Rng2F32 shadow = box->rect, card = pad_2f32(shift_2f32(shadow, v2f32(-4, -4)), -8);
-  F32 radius = box->corner_radii[Corner_00];
+  F32 radius = 0;
+  Rng2F32 shadow = box->rect, card = uishell_card_lift_card(box, &radius);
   uishell_card_lift_draw_clipped(r2f32p(shadow.x0, shadow.y0, shadow.x1, card.y0), shadow, radius, color);
   uishell_card_lift_draw_clipped(r2f32p(shadow.x0, card.y1, shadow.x1, shadow.y1), shadow, radius, color);
   uishell_card_lift_draw_clipped(r2f32p(shadow.x0, card.y0, card.x0, card.y1), shadow, radius, color);

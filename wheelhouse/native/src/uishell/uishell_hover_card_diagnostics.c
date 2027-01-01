@@ -1817,10 +1817,26 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         if(frame == 1) { CardCheck(pin_rect.y1-pin_rect.y0 > 40 && !drag_pin->cap_shown, "entering a pinned card's body leaves its cap in"); }
         if(frame == 2)
         {
-          B32 lifted = 0;
+          UI_Box *lifted = &ui_nil_box;
           for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
-          { lifted |= box->custom_draw == uishell_card_lift_draw && box->rect.x0 < pin_rect.x0 && box->rect.x1 > pin_rect.x1; }
-          CardCheck(drag_pin->cap_shown && lifted, "a pinned card's title line brings out its cap and lifts it");
+          { if(box->custom_draw == uishell_card_lift_draw && box->rect.x0 < pin_rect.x0 && box->rect.x1 > pin_rect.x1) { lifted = box; } }
+          CardCheck(drag_pin->cap_shown && !ui_box_is_nil(lifted), "a pinned card's title line brings out its cap and lifts it");
+          // The card's corners are drawn with this setting, so its shadow's are too.
+          if(!ui_box_is_nil(lifted))
+          {
+            CFG_Node *user = rd_user_cfg();
+            Temp saved = scratch_begin(0, 0);
+            String8 key = str8_lit("rounded_corner_amount"), old = push_str8_copy(saved.arena, rd_device_setting(user, key));
+            F32 square = -1, round = -1;
+            rd_device_setting_write(user, key, str8_lit("0"));
+            uishell_card_lift_card(lifted, &square);
+            rd_device_setting_write(user, key, str8_lit("1"));
+            uishell_card_lift_card(lifted, &round);
+            rd_device_setting_write(user, key, old);
+            scratch_end(saved);
+            CardCheck(lifted->corner_radii[Corner_00] > 0 && square == 0 && round == lifted->corner_radii[Corner_00],
+                      "a lifted card's shadow has the corners its card is drawn with");
+          }
           // One outline goes round card and cap; neither draws its own.
           UI_Box *outline = ui_box_from_key(ui_key_from_stringf(drag_pin->mask.key, "outline"));
           Rng2F32 both = union_2f32(pin_rect, drag_pin->cap.rect);
