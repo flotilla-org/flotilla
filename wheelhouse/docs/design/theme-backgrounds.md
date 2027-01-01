@@ -19,7 +19,7 @@ launcher sends, on a Mac.
   the darkest or the brightest of the background. Text already below that on the
   part's solid color loses nothing more. So a dark card with gray text shows a
   dim background and hides a bright one.
-* Terminals, menus and the previews of other workspaces are solid. So is every part with See-through off, or where the system reduces
+* Terminals, menus, the Settings page and previews of other workspaces are solid. So is every part with See-through off, or where the system reduces
   transparency or increases contrast. Nothing is blurred on a software renderer,
   or where the person's glass is a tint or off.
 * A person's choice of background over a theme that has none shows in the gaps
