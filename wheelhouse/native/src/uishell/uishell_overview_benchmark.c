@@ -191,6 +191,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   }
   if(b->interactive) { return; }
   // Optional input replay in the isolated benchmark only. Frame, kind, x, y, scroll.
+  S32 overview_override = -1;
   char *events=getenv(peer ? "WH_PEER_INPUT" : "WH_SPATIAL_INPUT");
   rd_state->frame_replay.inject_input=0;
   if(events)
@@ -203,6 +204,8 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       unsigned frame; char kind; float x,y,dy;
       if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
       if(b->frame==frame && kind=='v') {b->viewport_offsets[peer]=v2f32(x,y);}
+      // A second window can enter an existing presentation between phase boundaries.
+      else if(b->frame==frame && kind=='o') {overview_override=x!=0;}
       // Replay a UI build without replacing the displayed surface.
       else if(b->frame==frame && kind=='u') {ws->render_ready=0;}
       else if(b->frame==frame)
@@ -253,6 +256,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     }
 #endif
   }
+  if(overview_override>=0) {ws->workspace_zoom_open=overview_override;}
 }
 
 internal void
