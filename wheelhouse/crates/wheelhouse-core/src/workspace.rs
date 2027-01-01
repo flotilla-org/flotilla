@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     lifecycle::Life,
-    picker::{Choices, ConvoyStart},
     managed::{DesiredContent, ManagedContent, SlotSource},
+    picker::{Choices, ConvoyStart},
     records,
     records::SubjectRecord,
     slots::{

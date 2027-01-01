@@ -219,7 +219,10 @@ const KIND_PROJECT: &str = "project";
 pub(crate) const KIND_CONVOY: &str = "convoy";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 use crate::picker::flotilla;
-use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_HOST, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_CONVOY_READINESS, KEY_FLOTILLA_DAEMON};
+use crate::presentation::{
+    KEY_CONVOY_HOME, KEY_CONVOY_HOST, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_CONVOY_READINESS,
+    KEY_FLOTILLA_DAEMON,
+};
 const FOCUSED_CWD_PRECEDENCE: i64 = 100;
 const NORMAL_CWD_PRECEDENCE: i64 = 0;
 // Opener-owned identity must outrank observational discovery such as cwd-derived associations.

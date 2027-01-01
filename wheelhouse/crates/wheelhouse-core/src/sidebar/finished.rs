@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{HostEffect, Pending, Sidebar};
 use crate::{
     lifecycle::{self, Outcome},
-    presentation::FINISHED_KIND, EntityRef, PlacementKey, WorkspaceId};
+    presentation::FINISHED_KIND,
+    EntityRef, PlacementKey, WorkspaceId,
+};
 
 /// What following finished crews' workspaces keeps between calls.
 #[derive(Default)]

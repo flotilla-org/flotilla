@@ -17,8 +17,8 @@ use binnacle_format::Value;
 use rigging_verbs::Fields;
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::presentation::{
-    KEY_CONVOY_HOME, KEY_CONVOY_HOST, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_CONVOY_READINESS, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER,
-    KEY_SUBJECT_REPOSITORY,
+    KEY_CONVOY_HOME, KEY_CONVOY_HOST, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_CONVOY_READINESS,
+    KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY,
 };
 use wheelhouse_core::suggested_layout::default_primary_role;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};

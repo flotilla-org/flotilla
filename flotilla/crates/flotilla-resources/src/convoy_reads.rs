@@ -24,8 +24,8 @@ use crate::{
     lifecycle_reads::LifecycleReads,
     promises::Promise,
     unreadable::{crew_codes, no_launch, refused_by},
-    ConvoyAttention, ConvoyPhase, CrewWorkPhase, CrewWorkState, StallEvidenceSource, StalledCondition, TurnDeliveryStatus, WorkPhase, WorkState,
-    WorkflowSnapshot,
+    ConvoyAttention, ConvoyPhase, CrewWorkPhase, CrewWorkState, StallEvidenceSource, StalledCondition, TurnDeliveryStatus, WorkPhase,
+    WorkState, WorkflowSnapshot,
 };
 
 /// A convoy as one launch of it reads here.

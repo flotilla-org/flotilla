@@ -183,7 +183,10 @@ fn a_launch_reads_its_verdicts_and_how_it_ended() {
 
     failed.ended = Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, at(200)));
     let status = read(&failed, &none, None);
-    assert_eq!((status.phase, status.message().as_deref(), status.finished_at()), (ConvoyPhase::Failed, Some("coder failed"), Some(at(200))));
+    assert_eq!(
+        (status.phase, status.message().as_deref(), status.finished_at()),
+        (ConvoyPhase::Failed, Some("coder failed"), Some(at(200)))
+    );
 
     let mut delivered = record(PromiseState::Kept);
     delivered.ended = Some(Ending::Held(ConvoyEnd::Delivered { disposition: "landed".into() }, at(300)));

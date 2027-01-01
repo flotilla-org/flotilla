@@ -292,7 +292,11 @@ fn a_start_flotilla_refuses_hands_the_picker_back_with_the_reason() {
 
     let reason = "error: invalid value 'agentview' for '--surface <SURFACE>'";
     fleet.sidebar.convoy_start_refused(workspace, reason.into());
-    assert_eq!((fleet.sidebar.workspace_subject(workspace), fleet.sidebar.start_shown(workspace)), (None, None), "it is the picker's again");
+    assert_eq!(
+        (fleet.sidebar.workspace_subject(workspace), fleet.sidebar.start_shown(workspace)),
+        (None, None),
+        "it is the picker's again"
+    );
     assert_eq!(fleet.sidebar.start_refusal(workspace), Some(reason));
     assert_eq!(fleet.sidebar.overlay(workspace).unwrap().name.as_deref(), Some("New…"));
     assert!(!saved(&fleet, workspace).contains("Let's go over"));
