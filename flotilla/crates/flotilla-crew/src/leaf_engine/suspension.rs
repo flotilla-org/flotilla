@@ -12,6 +12,7 @@ use flotilla_environment::environment::power::{Activity, ProcessTree};
 use flotilla_protocol::AgentActivity;
 use flotilla_resources::{
     agent_activity::AgentActivityView,
+    convoy_reads,
     crew_sessions::CrewSession,
     vessel_reads::{self, VesselRead},
     VesselPhase, VesselPower, VesselPowerState,
@@ -232,8 +233,9 @@ impl LeafSubscriptionTable {
 
     /// Resumes work `work`'s vessel in `convoy` for a delivery, when it is suspended.
     async fn wake_seat(&self, namespace: &str, convoy: &str, work: &str) -> Result<(), String> {
-        let vessels = vessel_reads::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy, [])?;
-        let vessels = vessels.into_iter().map(|vessel| (vessel.name().to_owned(), vessel)).collect::<BTreeMap<_, _>>();
+        let reads = self.inner.lifecycle_reads.as_ref();
+        let Some(convoy) = convoy_reads::get(reads, convoy)? else { return Ok(()) };
+        let vessels = vessel_reads::crewed(&convoy, &vessel_reads::of_convoy(reads, convoy.name(), [&convoy])?);
         match seat_vessel(&vessels, work) {
             Some(vessel) => self.wake_vessel(namespace, vessel).await,
             None => Ok(()),

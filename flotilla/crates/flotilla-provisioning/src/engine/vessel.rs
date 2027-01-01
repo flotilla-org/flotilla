@@ -35,7 +35,6 @@ use chrono::DateTime;
 use flotilla_engine_store::{store::StoreHandle, stream::Service};
 use flotilla_resources::{
     attentions::Reclaiming,
-    checkout_records::CheckoutHolder,
     lifecycle_reads::RecordChange,
     vessel_records::{LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
@@ -54,15 +53,13 @@ use flotilla_state_machines::{
 };
 
 use super::{
-    checkouts::holder_of,
-    environment_actuator::live,
+    checkout_actuator::held_live,
     evidence,
     leasing::{self, realisation, Caps, Leasing},
     reads::{indexed, keyed, newest_of, scan, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, EACH_CREW},
     viewed_read, EngineError, Gather, Lifecycles, LiveKind, ReleaseEvidence, Step,
 };
-use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
 
 /// The one class every pinned lease takes: the engine judges no class until a capacity model is
 /// available.
@@ -521,19 +518,16 @@ impl EngineVessels {
             return Ok(true);
         }
         let convoy = &held.spec().convoy;
-        let holder = holder_of(&CheckoutHolder::Convoy(convoy.name.to_string()));
         let home = self.lifecycles.home().to_owned();
         let (read, blockers) = self
             .reads
             .read(|read| {
                 let convoy = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.to_string(), home: convoy.home.to_string() };
-                let convoy = viewed_read(read, &convoy, &home);
                 let mut blockers = Vec::new();
                 if wait_for_checkouts {
-                    let checkouts = live::<CheckoutKind>(&read.in_place(), CheckoutRequest::by_holder(&holder))?;
-                    blockers.extend(checkouts.iter().map(|checkout| viewed_read(read, checkout, &home)));
+                    blockers.extend(held_live(read, &convoy)?.iter().map(|checkout| viewed_read(read, checkout, &home)));
                 }
-                Ok((convoy, blockers))
+                Ok((viewed_read(read, &convoy, &home), blockers))
             })
             .map_err(|error| format!("vessel {name}: {error}"))?;
         let blocked = !blockers.is_empty();

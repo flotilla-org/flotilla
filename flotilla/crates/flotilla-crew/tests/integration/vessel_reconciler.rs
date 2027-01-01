@@ -29,6 +29,7 @@ use tokio::time::Duration;
 use crate::common;
 use flotilla_provisioning_testkit::{Ending, EngineFixture};
 use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder, CheckoutRecord, CheckoutRecords as _};
+use flotilla_resources::environment_records::EnvironmentRecords;
 use flotilla_resources::terminal_records::{
     TerminalLaunchRequest, TerminalLaunchSource, TerminalProgram, TerminalRecord, TerminalRecords as _,
 };
@@ -149,18 +150,15 @@ fn repo_ref() -> flotilla_resources::RepositoryKey {
 
 /// What launch `vessel` requested of the engine: its environment, held for it.
 fn requested_environment(engine: &EngineFixture, vessel: &str) -> Option<flotilla_resources::environment_records::EnvironmentRecord> {
-    let requested = flotilla_resources::environment_records::EnvironmentRecords::find(
-        engine.environments.environments.as_ref(),
-        &launch_environment(vessel),
-    )
-    .expect("environment read")?;
+    let requested =
+        EnvironmentRecords::find(engine.environments.environments.as_ref(), &launch_environment(vessel)).expect("environment read")?;
     assert_eq!(requested.vessel.as_deref(), Some(vessel), "the environment is held for its vessel");
     Some(requested)
 }
 
 /// The environment launch `launch` requests for itself.
 fn launch_environment(launch: &str) -> String {
-    format!("env-{}", launch.replace('#', "-"))
+    flotilla_resources::checkout_path::environment_name(launch, "home")
 }
 
 /// Launch of `work` of convoy launch `convoy`, requested at `home`'s engine, read as the vessel
@@ -449,7 +447,7 @@ async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
     let requested = requested_checkouts(lease_engine);
     let checkout_name = managed_checkout(home, &convoy, None).await;
     let checkout = requested.get(&checkout_name).expect("first vessel should request the shared checkout");
-    assert_eq!(checkout.holder, Some(CheckoutHolder::Convoy(convoy.clone())), "held for the convoy's launch, not the vessel");
+    assert_eq!(checkout.holder, Some(CheckoutHolder::convoy(convoy.as_str(), "home")), "held for the convoy's launch, not the vessel");
     assert_eq!(requested.len(), 1);
     let launch = checkout.name.clone();
     lease_engine.checkouts.ready(&launch, None);
@@ -1023,6 +1021,42 @@ async fn contained_requirement_runs_in_contained_docker_placement() {
     let image = status.environment.and_then(|environment| environment.launch).expect("its launch facts");
     assert_eq!(image.image_ref.as_deref(), Some("ghcr.io/flotilla/dev:latest"));
     assert_eq!(image.local_image_id.as_deref(), Some("sha256:test-image"));
+}
+
+// Behaviour: a launch whose environment an earlier build requested, whose name carries no home, runs
+// in that one, and is given no second.
+#[tokio::test(start_paused = true)]
+async fn a_launch_keeps_the_environment_an_earlier_build_named() {
+    let home = &open_home();
+    let lease_engine = engine(home);
+    let convoy = admit_single_task(home, "convoy-docker-earlier", "implement", "kind-docker-earlier").await;
+    let kind = DockerKindFixture::builder()
+        .name("kind-docker-earlier".to_string())
+        .host_ref(HOST_REF.to_string())
+        .pool("cleat".to_string())
+        .image("ghcr.io/flotilla/dev:latest".to_string())
+        .build();
+    create_docker_kind(home, NAMESPACE, kind).await;
+    let workspace = launch_workspace(home, &convoy, "implement").await;
+    let launch = workspace.launch.name.clone();
+    create_ready_host_worktree(home, &convoy, &launch).await;
+    let earlier = format!("env-{}", launch.replace('#', "-"));
+    let environments = &lease_engine.environments;
+    let spec = EnvironmentSpec { docker: Some(docker_worktree_environment(&launch, Default::default())), ..Default::default() };
+    environments.request(&earlier, &spec, Some(&launch));
+    let held = || -> Vec<String> {
+        let held = EnvironmentRecords::held(environments.environments.as_ref(), &launch).expect("held");
+        held.into_iter().map(|environment| environment.name).collect()
+    };
+
+    let reconciler = test_vessel_reconciler(home);
+    reconciler.prepare(&workspace).await.expect("deps should load");
+    assert_eq!(held(), std::slice::from_ref(&earlier));
+    environments.finish(&earlier, flotilla_provisioning_testkit::Ending::GaveUp("no answer"));
+    // Its ending is the launch's own affair: what it prepares to is not this test's, only that no
+    // second environment is asked for.
+    let _ = reconciler.prepare(&read_vessel(home, &launch)).await;
+    assert_eq!(held(), [earlier]);
 }
 
 // The created environment takes the constant pull policy and is pinned to the

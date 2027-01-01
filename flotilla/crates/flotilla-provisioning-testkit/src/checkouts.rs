@@ -203,7 +203,7 @@ impl CheckoutFixture {
 
     /// The holder of checkouts held for engine Convoy `name`'s newest launch here.
     pub fn holder(&self, name: &str) -> CheckoutHolder {
-        CheckoutHolder::Convoy(self.launch(name))
+        CheckoutHolder::convoy(self.launch(name), self.home.as_str())
     }
 
     /// Re-points the lead seat's supervisor on the newest launch of engine Convoy `name`: a write that ends nothing.

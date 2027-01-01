@@ -388,7 +388,7 @@ impl Resumable {
         };
         let thread = daemon.rows("agent_session", "").await.into_iter().find(|row| text(row, "resource.name") == seat.session);
         let thread = text(&thread.expect("the worker's session"), "thread_id").to_owned();
-        let environment = format!("env-{}", seat.vessel.replace([':', '/', '#'], "-"));
+        let environment = flotilla_resources::checkout_path::environment_name(&seat.vessel, &daemon.home());
         (daemon, Self { way, seat, thread, server, environment })
     }
 

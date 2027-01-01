@@ -227,7 +227,7 @@ async fn landing_discovery_window_has_an_owed_row_then_settles() {
                 .is_main(false)
                 .build(),
         ),
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(launch.clone())),
+        Some(&flotilla_resources::checkout_records::CheckoutHolder::named(launch.clone())),
     );
     enum Setup {
         PendingScan,
@@ -420,7 +420,7 @@ fn merged_submission_entering_landing_owes_settlement_or_names_no_exit(tc: hegel
                         .is_main(false)
                         .build(),
                 ),
-                Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(launch.clone())),
+                Some(&flotilla_resources::checkout_records::CheckoutHolder::named(launch.clone())),
             );
         }
 
