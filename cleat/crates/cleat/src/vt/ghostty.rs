@@ -9,8 +9,7 @@ use cleat_protocol::{
         DirtyState, TerminalCellFlags, TerminalCellWidth, TerminalCursor as ProviderCursor, TerminalCursorStyle as ProviderCursorStyle,
         TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle, TerminalRenderUpdate,
         TerminalRenderUpdateOp, TerminalRenderUpdateOpKind, TerminalRgb, TerminalScrollbackExtent, TerminalScrollbarState,
-        TerminalStyleColor, TerminalStyleColorTag, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
-        TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
+        TerminalStyleColor, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome, TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
     },
     vt::{
         CellFlags, CellWidth, CursorState, CursorStyle, MouseReportFormat, MouseTrackingMode, ResolvedCell, Rgb, ScreenGrid,
@@ -239,10 +238,10 @@ impl GhosttyVtEngine {
                     width: terminal_cell_width_from_vt(resolved_cell.width),
                     resolved_fg: terminal_rgb_from_rgb(resolved_cell.fg),
                     resolved_bg: terminal_rgb_from_rgb(resolved_cell.bg),
-                    fg_color: terminal_style_color_from_ghostty(style.fg_color),
-                    bg_color: terminal_style_color_from_ghostty(style.bg_color),
+                    fg_color: terminal_style_color_from_ghostty(style.fg_color, &colors.palette),
+                    bg_color: terminal_style_color_from_ghostty(style.bg_color, &colors.palette),
                     underline_style: resolved_cell.underline_style,
-                    underline_color: terminal_style_color_from_ghostty(style.underline_color),
+                    underline_color: terminal_style_color_from_ghostty(style.underline_color, &colors.palette),
                     protected: cell.protected,
                     semantic: resolved_cell.semantic,
                     has_hyperlink: cell.has_hyperlink,
@@ -1184,11 +1183,13 @@ fn rgb_from_ghostty_style_color(color: GhosttyStyleColor) -> Option<Rgb> {
     }
 }
 
-fn terminal_style_color_from_ghostty(color: GhosttyStyleColor) -> TerminalStyleColor {
+fn terminal_style_color_from_ghostty(color: GhosttyStyleColor, palette: &[ghostty_ffi::GhosttyColorRgb; 256]) -> TerminalStyleColor {
     match color.tag {
         GhosttyStyleColorTag::None => TerminalStyleColor::default(),
         GhosttyStyleColorTag::Palette => {
-            TerminalStyleColor { tag: TerminalStyleColorTag::Palette, palette_index: unsafe { color.value.palette }, rgb: None }
+            let palette_index = unsafe { color.value.palette };
+            let rgb = terminal_rgb_from_rgb(rgb_from_ghostty(palette[usize::from(palette_index)]));
+            TerminalStyleColor { rgb: Some(rgb), ..TerminalStyleColor::palette(palette_index) }
         }
         GhosttyStyleColorTag::Rgb => {
             let rgb = unsafe { color.value.rgb };
