@@ -120,12 +120,7 @@ impl Module for OverSprites {
     fn version(&self) -> &str {
         "test"
     }
-    async fn configure(
-        &self,
-        name: &str,
-        config: &ProviderConfiguration,
-        _: Arc<dyn Network>,
-    ) -> Result<Arc<dyn Provider>, ProtocolError> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, _: Arc<dyn Network>) -> Result<Arc<dyn Provider>, ProtocolError> {
         SpritesModule.configure(name, config, Arc::new(ToSprites(self.0.clone()))).await
     }
 }
