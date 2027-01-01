@@ -4,6 +4,8 @@
 
 use std::borrow::Cow;
 
+use crate::{StallProposedDisposition, StallReason};
+
 const NEEDS_INPUT: &str = "NeedsInput";
 const AT_PROMPT: &str = "Waiting at a prompt";
 const IDLE: [&str; 2] = ["idle", "Went idle without finishing"];
@@ -29,6 +31,17 @@ pub fn requested(body: &str) -> Option<&str> {
     let (_, evidence) = request.split_once(EVIDENCE)?;
     let end = AFTER_EVIDENCE.iter().filter_map(|after| evidence.find(after)).min();
     Some(end.map_or_else(|| evidence.trim_end().trim_end_matches('.'), |end| &evidence[..end]))
+}
+
+/// The reason and the disposition its crew gave the stall that the supervision request in `body` is
+/// about, where it gave any.
+pub fn declared(body: &str) -> (Option<StallReason>, Option<StallProposedDisposition>) {
+    use StallProposedDisposition::{Fail, ReduceScope, Resume};
+    use StallReason::{Access, Decision, Infra, Other, Scope};
+    let Some((of, rest)) = body.split_once(REQUEST).and_then(|(_, request)| request.split_once(EVIDENCE)) else { return (None, None) };
+    let reason = [Infra, Scope, Decision, Access, Other].into_iter().find(|reason| of.ends_with(&format!(". Reason: {reason}")));
+    let proposed = rest.split_once(AFTER_EVIDENCE[0]).map_or("", |(_, proposed)| proposed);
+    (reason, [Resume, ReduceScope, Fail].into_iter().find(|disposition| proposed.starts_with(&format!("{disposition}."))))
 }
 
 /// The evidence of a crew whose agent waits for a person at a prompt, `asked` where that is known.
@@ -136,6 +149,17 @@ pub fn in_words(evidence: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_reads_back_what_its_crew_declared() {
+        let request = |reason: &str, proposed: &str| {
+            format!("Stopped.\n{REQUEST}a@b in convoy c. Reason: {reason}{EVIDENCE}why?.{proposed} Resume it")
+        };
+        let proposed = format!(" {}reduce-scope.", &AFTER_EVIDENCE[0][2..]);
+        assert_eq!(declared(&request("scope", &proposed)), (Some(StallReason::Scope), Some(StallProposedDisposition::ReduceScope)));
+        assert_eq!(declared(&request("inferred stall", "")), (None, None));
+        assert_eq!(declared("idle"), (None, None));
+    }
 
     #[test]
     fn evidence_reads_back_what_was_written() {
