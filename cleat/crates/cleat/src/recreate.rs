@@ -6,7 +6,11 @@
 //! docs/adr/0001-session-hosting-and-recreation.md. Recreation is **lossy**: the
 //! running process is gone; only its recorded output is restored.
 
-use std::path::Path;
+use std::{
+    fs::File,
+    io::{BufRead, BufReader},
+    path::Path,
+};
 
 use crate::vt::VtEngine;
 
@@ -22,6 +26,18 @@ pub fn session_is_recreatable(session_dir: &Path) -> bool {
     }
     let cast_path = session_dir.join(crate::recording::CAST_FILE_NAME);
     std::fs::metadata(&cast_path).map(|meta| meta.is_file() && meta.len() > 0).unwrap_or(false)
+}
+
+/// Whether `session_dir` holds a recording to go on with. One without a single whole line, as a full
+/// disk or a crash can leave, holds nothing, and a new one takes its place.
+pub(crate) fn recording_goes_on(session_dir: &Path) -> bool {
+    let whole_line = || -> std::io::Result<bool> {
+        let mut line = Vec::new();
+        BufReader::new(File::open(session_dir.join(crate::recording::CAST_FILE_NAME))?).read_until(b'\n', &mut line)?;
+        Ok(line.ends_with(b"\n"))
+    };
+    // One that cannot be read is not replaced.
+    session_is_recreatable(session_dir) && whole_line().unwrap_or(true)
 }
 
 const ENDED_FILE_NAME: &str = "ended";

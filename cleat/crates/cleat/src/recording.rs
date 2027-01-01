@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -131,6 +131,11 @@ pub(crate) trait CastStorage: Send {
     /// although a reader may still have it open, and that reader finds it
     /// shorter than it was. Readers of `path` see either file, whole.
     fn replace(&self, path: &Path, header: &[u8]) -> io::Result<File>;
+
+    /// Write `entries` at the end of `file`. An error may leave part of them there.
+    fn append(&self, file: &mut File, entries: &[u8]) -> io::Result<()> {
+        file.write_all(entries)
+    }
 }
 
 struct DiskStorage;
@@ -176,7 +181,42 @@ impl CastStorage for DiskStorage {
     }
 }
 
+/// Cut the file at `path` back to its last whole line, and return how many bytes that took off. A
+/// file without a whole line is left as it is.
+fn cut_unfinished_line(path: &Path) -> io::Result<u64> {
+    let mut file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        // A transfer may have had no directory to move the recording into.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err),
+    };
+    let len = file.metadata()?.len();
+    let mut start = len;
+    let mut chunk = Vec::new();
+    while start > 0 {
+        // One byte tells of a whole last line, as nearly every recording has.
+        let size = if start == len { 1 } else { start.min(64 * 1024) };
+        start -= size;
+        file.seek(SeekFrom::Start(start))?;
+        chunk.resize(size as usize, 0);
+        file.read_exact(&mut chunk)?;
+        if let Some(newline) = chunk.iter().rposition(|byte| *byte == b'\n') {
+            let whole = start + newline as u64 + 1;
+            if whole < len {
+                file.set_len(whole)?;
+            }
+            return Ok(len - whole);
+        }
+    }
+    Ok(0)
+}
+
 /// Writes a session's recording.
+///
+/// Every entry in the file is whole. A write that fails, as on a full disk, is cut back to the
+/// last whole entry, and so is what a crash left unfinished, before the next entry is written. A
+/// `recording-write-failed` gap event says where entries began to be lost, if there is room for it,
+/// and a `recording-lost` one, before the next entry, how many bytes were.
 ///
 /// Offsets into a recording (marks, `--since`) count on across a discard: the
 /// new file's header says at which offset it starts. So an offset from before
@@ -193,6 +233,10 @@ pub struct SessionRecorder {
     coalesce: CoalesceBuffer,
     output_bytes_since_snapshot: u64,
     paused: bool,
+    /// Whether the file may end in part of an entry, to be cut off before the next is written.
+    unfinished: bool,
+    /// The bytes of the entries lost since the last one written.
+    lost: u64,
 }
 
 fn header_line(cols: u16, rows: u16, engine: &str, starts_at: u64) -> String {
@@ -236,7 +280,7 @@ impl SessionRecorder {
         let cast_file =
             storage.replace(&cast_path, header.as_bytes()).map_err(|err| format!("open cast file {}: {err}", cast_path.display()))?;
         let header_len = header.len() as u64;
-        Ok(Self { storage, header_len, bytes_written: header_len, ..Self::over(session_dir, cast_file, time) })
+        Ok(Self { storage, header_len, bytes_written: header_len, unfinished: false, ..Self::over(session_dir, cast_file, time) })
     }
 
     fn over(session_dir: &Path, cast_file: File, time: Duration) -> Self {
@@ -251,6 +295,9 @@ impl SessionRecorder {
             coalesce: CoalesceBuffer::new(),
             output_bytes_since_snapshot: 0,
             paused: false,
+            // Whoever wrote it last may have been cut short.
+            unfinished: true,
+            lost: 0,
         }
     }
 
@@ -381,6 +428,7 @@ impl SessionRecorder {
                 return Err(err);
             }
             (self.starts_at, self.header_len, self.bytes_written) = (starts_at, 0, 0);
+            self.lost = 0;
             result = Err(format!("the recording was deleted and has stopped, but its new file could not be written: {err}"));
         }
         self.output_bytes_since_snapshot = 0;
@@ -388,9 +436,10 @@ impl SessionRecorder {
         result
     }
 
-    /// A write that failed may have left part of a line in the file.
+    /// A write that failed may have left part of a line in the file, if it could not be cut off.
     fn count_partial_writes(&mut self) {
         if let Ok(file) = self.cast_file.metadata() {
+            self.unfinished |= file.len() > self.bytes_written;
             self.bytes_written = self.bytes_written.max(file.len());
         }
     }
@@ -417,6 +466,7 @@ impl SessionRecorder {
         self.starts_at = starts_at;
         self.header_len = header.len() as u64;
         self.bytes_written = self.header_len;
+        (self.unfinished, self.lost) = (false, 0);
         Ok(())
     }
 
@@ -492,9 +542,7 @@ impl SessionRecorder {
     /// Flush buffer, then write a gap event with code 'g'.
     pub fn emit_gap(&mut self, reason: &str, time: Duration) {
         self.flush();
-        let data = serde_json::json!({"reason": reason}).to_string();
-        let event = Event { time, code: EventCode::Custom('g'), data };
-        self.write_event(&event);
+        self.write_event(&gap(serde_json::json!({"reason": reason}), time));
     }
 
     /// Flush buffer, write a snapshot event with code 'S', reset output_bytes_since_snapshot.
@@ -544,23 +592,71 @@ impl SessionRecorder {
         &self.session_dir
     }
 
-    /// Write a single event line to the cast file, updating bytes_written and prev_time.
-    /// On write failure, prev_time is NOT advanced so subsequent events have correct deltas.
+    /// Write a single event to the cast file, after the gap event that says what was lost before it.
     /// A discarded recording holds nothing until it starts again.
     fn write_event(&mut self, event: &Event) {
         if self.is_discarded() {
             return;
         }
-        let mut candidate_prev = self.prev_time;
-        let line = encode_event(event, &mut candidate_prev) + "\n";
-        if let Err(err) = self.cast_file.write_all(line.as_bytes()) {
-            eprintln!("recording write error: {err}");
-            self.count_partial_writes();
+        let first = self.lost == 0;
+        let written = self.cut_unfinished().and_then(|cut| {
+            // What this recorder itself failed to write is counted already.
+            if self.lost == 0 {
+                self.lost = cut;
+            }
+            let lost = (self.lost > 0).then(|| gap(serde_json::json!({"reason": "recording-lost", "bytes": self.lost}), event.time));
+            self.append(lost.iter().chain([event]))
+        });
+        let Err(err) = written else {
+            self.lost = 0;
             return;
+        };
+        self.lost += event.data.len() as u64;
+        // At once, so that the file is whole although no later write may come.
+        let cut = self.cut_unfinished();
+        if first {
+            eprintln!("recording write error: {err}; entries are lost until a write succeeds");
+            // The entry cut off may have freed the room this takes.
+            let failed = gap(serde_json::json!({"reason": "recording-write-failed", "error": err.to_string()}), event.time);
+            if cut.is_ok() && self.append([&failed]).is_err() {
+                let _ = self.cut_unfinished();
+            }
         }
-        self.prev_time = candidate_prev;
-        self.bytes_written += line.len() as u64;
     }
+
+    /// Append `events` in one write. On failure the file may end in part of them, and prev_time is
+    /// not advanced, so later events keep correct deltas.
+    fn append<'a>(&mut self, events: impl IntoIterator<Item = &'a Event>) -> io::Result<()> {
+        let mut prev_time = self.prev_time;
+        let mut entries = String::new();
+        for event in events {
+            entries += &encode_event(event, &mut prev_time);
+            entries.push('\n');
+        }
+        if let Err(err) = self.storage.append(&mut self.cast_file, entries.as_bytes()) {
+            self.unfinished = true;
+            return Err(err);
+        }
+        self.prev_time = prev_time;
+        self.bytes_written += entries.len() as u64;
+        Ok(())
+    }
+
+    /// Cut off the entry the file may end in the middle of. Returns how many bytes that took off.
+    fn cut_unfinished(&mut self) -> io::Result<u64> {
+        if !self.unfinished {
+            return Ok(0);
+        }
+        // By path: a descriptor that only appends can neither read nor, on Windows, cut.
+        let cut = cut_unfinished_line(&self.session_dir.join(CAST_FILE_NAME))?;
+        self.bytes_written = self.cast_file.seek(SeekFrom::End(0))?;
+        self.unfinished = false;
+        Ok(cut)
+    }
+}
+
+fn gap(data: serde_json::Value, time: Duration) -> Event {
+    Event { time, code: EventCode::Custom('g'), data: data.to_string() }
 }
 
 #[cfg(test)]
@@ -730,6 +826,115 @@ mod tests {
         rec.flush();
         assert_eq!(text(&cast, 0).unwrap(), "new");
         assert!(matches!(text(&cast, old_end), Err(CastError::Discarded(_))));
+    }
+
+    /// A disk with room for `room` bytes of recording, which takes what fits of a write.
+    struct SmallDisk {
+        room: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl CastStorage for SmallDisk {
+        fn replace(&self, path: &std::path::Path, header: &[u8]) -> std::io::Result<std::fs::File> {
+            DiskStorage.replace(path, header)
+        }
+
+        fn append(&self, file: &mut std::fs::File, entries: &[u8]) -> std::io::Result<()> {
+            use std::io::Write;
+            let room = self.room.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(file.metadata()?.len());
+            let fits = entries.len().min(room as usize);
+            file.write_all(&entries[..fits])?;
+            if fits < entries.len() {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        }
+    }
+
+    /// The events of `path`, every line of which must be one.
+    fn whole_events(path: &std::path::Path) -> Vec<crate::asciicast::Event> {
+        let raw = String::from_utf8(std::fs::read(path).unwrap()).expect("whole characters");
+        assert!(raw.ends_with('\n'), "whole lines");
+        let mut time = Duration::ZERO;
+        raw.lines().skip(1).map(|line| crate::asciicast::decode_event(line, &mut time).expect("a whole entry")).collect()
+    }
+
+    fn lost_bytes(events: &[crate::asciicast::Event]) -> u64 {
+        let gaps = events.iter().filter(|event| event.code == EventCode::Custom('g'));
+        gaps.filter_map(|gap| serde_json::from_str::<serde_json::Value>(&gap.data).unwrap()["bytes"].as_u64()).sum()
+    }
+
+    #[test]
+    fn a_disk_that_fills_at_any_byte_leaves_whole_entries_and_says_what_was_lost() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        const PIECE: &str = "né日🙂\n";
+        let mut fewest = u64::MAX;
+        for room in 0..600 {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cast = dir.path().join(CAST_FILE_NAME);
+            let limit = std::sync::Arc::new(AtomicU64::new(0));
+            let storage = Box::new(SmallDisk { room: std::sync::Arc::clone(&limit) });
+            let mut rec = SessionRecorder::start_in(storage, dir.path(), 80, 24, "ghostty", Duration::ZERO).expect("recorder");
+            limit.store(rec.offset() + room, Ordering::Relaxed);
+            for piece in 0..20 {
+                rec.output(PIECE.as_bytes(), piece * SECOND);
+                rec.flush();
+                assert_eq!(std::fs::metadata(&cast).unwrap().len(), rec.offset(), "{room}: cut at once");
+            }
+            let held = whole_events(&cast).iter().filter(|event| event.code == EventCode::Output).count() as u64;
+            fewest = fewest.min(held);
+
+            limit.store(u64::MAX, Ordering::Relaxed);
+            rec.output(b"room again", 20 * SECOND);
+            rec.flush();
+            let events = whole_events(&cast);
+            assert_eq!(bounds(&cast).unwrap().end, rec.offset());
+            assert_eq!(events.last().unwrap().data, "room again");
+            assert_eq!(events.last().unwrap().time, 20 * SECOND);
+            let held = events.iter().filter(|event| event.data == PIECE).count() as u64;
+            assert_eq!(held * PIECE.len() as u64 + lost_bytes(&events), 20 * PIECE.len() as u64, "{room}");
+        }
+        assert_eq!(fewest, 0);
+    }
+
+    #[test]
+    fn a_recording_cut_short_anywhere_in_its_last_entry_goes_on_after_the_one_before() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cast = dir.path().join(CAST_FILE_NAME);
+        let mut rec = SessionRecorder::new(dir.path(), 80, 24, "ghostty").expect("recorder");
+        rec.output(b"kept", SECOND);
+        rec.flush();
+        let whole = rec.offset() as usize;
+        rec.output("né日🙂".as_bytes(), 2 * SECOND);
+        rec.flush();
+        let recorded = std::fs::read(&cast).unwrap();
+        for end in whole..recorded.len() {
+            std::fs::write(&cast, &recorded[..end]).unwrap();
+            // Without its newline alone, the entry can still be read.
+            let held = if end + 1 == recorded.len() { "keptné日🙂" } else { "kept" };
+            assert_eq!(text(&cast, 0).unwrap(), held, "read as it is, cut at {end}");
+            let mut rec = SessionRecorder::reopen_append(dir.path(), Duration::ZERO).expect("reopen");
+            rec.output(b" and new", SECOND);
+            rec.flush();
+            assert_eq!(text(&cast, 0).unwrap(), "kept and new", "cut at {end}");
+            assert_eq!(lost_bytes(&whole_events(&cast)), (end - whole) as u64);
+            assert_eq!(bounds(&cast).unwrap().end, rec.offset());
+        }
+    }
+
+    #[test]
+    fn a_reader_at_work_while_an_unfinished_entry_is_cut_off_is_not_told_of_a_discard() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cast = dir.path().join(CAST_FILE_NAME);
+        let mut rec = SessionRecorder::new(dir.path(), 80, 24, "ghostty").expect("recorder");
+        for _ in 0..100 {
+            rec.output(&[b'a'; 4096], SECOND);
+        }
+        rec.append_handle().unwrap().write_all(br#"[1.0, "o", "aa"#).expect("part of an entry");
+        let mut reader = iter_output_between(&cast, 0, u64::MAX).expect("reader");
+        assert!(reader.next().expect("event").is_ok());
+        SessionRecorder::reopen_append(dir.path(), Duration::ZERO).expect("reopen");
+        assert_eq!(reader.collect::<Result<Vec<_>, _>>().expect("no error").len(), 99);
     }
 
     #[test]

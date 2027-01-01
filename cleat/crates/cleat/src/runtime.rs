@@ -450,19 +450,18 @@ pub fn validate_daemon_name(name: &str) -> Result<(), String> {
 }
 
 pub fn hosting_epoch(dir: &Path) -> Result<u64, String> {
-    match fs::read_to_string(dir.join("epoch")) {
-        Ok(value) => value.trim().parse::<u64>().ok().filter(|v| *v > 0).ok_or_else(|| "invalid hosting epoch".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(1),
-        Err(e) => Err(format!("read hosting epoch: {e}")),
-    }
+    crate::hosting_epoch::read(dir).map_err(|err| match err.kind() {
+        std::io::ErrorKind::InvalidData => err.to_string(),
+        _ => format!("read hosting epoch: {err}"),
+    })
 }
 
 pub(crate) fn ensure_hosting_epoch(dir: &Path) -> Result<(), String> {
-    use std::io::Write;
-    match fs::OpenOptions::new().write(true).create_new(true).open(dir.join("epoch")) {
-        Ok(mut file) => file.write_all(b"1\n").map_err(|e| format!("write hosting epoch: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => hosting_epoch(dir).map(|_| ()),
-        Err(e) => Err(format!("create hosting epoch: {e}")),
+    // Whole or not at all: a full disk would otherwise leave an epoch that no later start can read.
+    match fs::metadata(dir.join(crate::hosting_epoch::EPOCH_FILE_NAME)) {
+        Ok(epoch) if epoch.len() > 0 => hosting_epoch(dir).map(|_| ()),
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("read hosting epoch: {err}")),
+        _ => crate::hosting_epoch::write(dir, 1).map_err(|err| format!("write hosting epoch: {err}")),
     }
 }
 
