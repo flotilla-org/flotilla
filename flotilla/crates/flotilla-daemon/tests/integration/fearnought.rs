@@ -1040,8 +1040,7 @@ async fn an_opencode_crew_runs_on_its_declared_key_and_resumes_its_session() {
 }
 
 // Behaviour (#6147): an OpenCode crew whose start is cut off as it loads its saved session is started on
-// that session again, never on a new one. Where the next try fails too, the last is made once what
-// stopped them has had time to pass; if that fails, its convoy says why.
+// that session again, never on a new one. Once its tries are spent, its convoy says why.
 #[tokio::test(start_paused = true)]
 async fn an_opencode_crew_whose_load_is_cut_off_is_started_on_its_session_again() {
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).opencode(true).tender(true).start().await;
@@ -1064,15 +1063,7 @@ async fn an_opencode_crew_whose_load_is_cut_off_is_started_on_its_session_again(
     };
 
     fail(2);
-    let stopped = tokio::time::Instant::now();
-    let ends = async {
-        stop_feeder(&fed.socket, &fed.feeder).await;
-        // Its vessel's records change meanwhile, which has its launch looked at again.
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        drop(fed.resume(&daemon, "Carry on.").await);
-    };
-    let (relaunched, ()) = tokio::join!(running(fed.session.clone()), ends);
-    assert!(stopped.elapsed() > Duration::from_secs(4 * 60), "the last try waits: {:?}", stopped.elapsed());
+    let (relaunched, ()) = tokio::join!(running(fed.session.clone()), stop_feeder(&fed.socket, &fed.feeder));
     let launch = text(&relaunched, "resource.name").to_owned();
     assert_eq!(continued(&launch).await, fed.thread);
     assert_eq!(starts(), 4, "its first, two cut off, and the one that runs");

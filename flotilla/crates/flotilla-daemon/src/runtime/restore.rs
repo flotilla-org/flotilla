@@ -161,7 +161,8 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
                         info!(%launch, thread = %resumed.thread, %error, "whether the thread holds the launch's brief is not known, so it is given it")
                     }
                 }
-                rebuilt.saved = home.saves(&resumed.thread).await;
+                // Looked for or written just now. A harness that declares no log is not known to keep one.
+                rebuilt.saved = home.log.is_some();
                 (rebuilt.resume, rebuilt.thread_project) = (Some(resumed), project);
             }
             Ok(None) => {}
@@ -328,16 +329,6 @@ impl Home<'_> {
     async fn unlogged(&self) -> bool {
         let Some((home, sessions)) = self.path.zip(self.log.and_then(|log| log.sessions())) else { return false };
         matches!(self.agent.stat(&home.join(sessions)).await, Ok(Some(_)))
-    }
-
-    /// Whether the home holds `thread`'s conversation, as far as can be told: one whose harness declares
-    /// no log is not known to.
-    async fn saves(&self, thread: &ThreadId) -> bool {
-        match self.transcript(thread).await {
-            Ok(Some(_)) => true,
-            Ok(None) => self.unlogged().await,
-            Err(_) => self.log.is_some(),
-        }
     }
 
     /// `thread`'s transcript as the home holds it; none where it holds none.

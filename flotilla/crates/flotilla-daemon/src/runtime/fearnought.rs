@@ -24,7 +24,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -43,7 +42,7 @@ use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{
     agent_choice::{launcher, FEARNOUGHT},
-    EnvironmentId, LifecycleReading,
+    EnvironmentId,
 };
 use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient, StreamingBody};
@@ -96,9 +95,6 @@ const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// The kind of the artifact a stopped server's log is kept as, and for how long.
 const SERVER_LOG: &str = "server-log";
 const SERVER_LOG_KEPT_DAYS: i64 = 30;
-
-/// How long the last try waits at a saved conversation that could not be resumed twice.
-const RESUME_PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// What a feeder's server says of it, from `GET /feeders`.
 #[derive(Clone, Debug, Deserialize)]
@@ -688,17 +684,7 @@ impl FearnoughtServers {
         if home.saved {
             let message =
                 format!("{}:{} could not be resumed, and its conversation is saved: {}", record.harness, resumed.thread, error.message);
-            // At once after the launch's first failure, as of a load that was cut off. What fails again may
-            // need longer than the few seconds its tries take, and the last of them is its crew's end.
-            let next = match record.reading {
-                LifecycleReading::Retrying { .. } => {
-                    let due = flotilla_resources::clock::now() + RESUME_PATIENCE;
-                    self.state.feeder_last_tries.note(&record.name, &record.environment, due);
-                    AfterFailure::RetryIn(RESUME_PATIENCE)
-                }
-                _ => AfterFailure::Retry,
-            };
-            return Err(LaunchFailure { message, next });
+            return Err(LaunchFailure { message, next: AfterFailure::Retry });
         }
         let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
@@ -1106,13 +1092,6 @@ impl FearnoughtServers {
 #[async_trait]
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
-        if let Some(due) = self.state.feeder_last_tries.of(&record.name) {
-            if flotilla_resources::clock::now() < due {
-                // Not counted, and its timer stands.
-                return Err(LaunchFailure::waits(format!("the last try to resume its conversation is made at {due}")));
-            }
-            self.state.feeder_last_tries.forget(&record.name);
-        }
         loop {
             if self.waits.missing(&record.environment).await.is_some() {
                 self.wait(record);

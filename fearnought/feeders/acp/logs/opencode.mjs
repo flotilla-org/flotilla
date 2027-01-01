@@ -77,7 +77,6 @@ class Log {
 
   note({ session, of, message, missing, cutOff, after }) {
     if (session) this.sessions.set(session.id, session);
-    this.lacking = missing && { of, missing };
     if (missing) this.turning.delete(of);
     if (!message) return;
     this.written.add(message.id);
@@ -93,9 +92,7 @@ class Log {
   /// Writes a line, unless it is another conversation's or has been written.
   take(line) {
     if (!this.thread) return void this.early.push(line);
-    const { session, of, message, missing } = line;
-    // Said already, by a start that got no further.
-    if (missing && this.lacking?.of === of && this.lacking.missing === missing) return;
+    const { session, of, message } = line;
     if (session ? session.id !== this.thread && !this.sessions.has(session.parentID) : !this.sessions.has(of)) return;
     if (message && this.written.has(message.id)) return;
     if (session && JSON.stringify(session) === JSON.stringify(this.sessions.get(session.id))) return;

@@ -514,9 +514,6 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
     assert.equal(f.status(), 'idle');
     assert.match(logged(home).at(-1).missing, /could not be read/);
     assert.match(f.stderr, /OpenCode did not start/);
-    const once = logged(home);
-    await launch(home, { process: 1, serve: ['node', '-e', ''] });
-    assert.deepEqual(logged(home), once, 'said once');
   });
 
   test('the account\'s key is masked wherever it appears', async () => {

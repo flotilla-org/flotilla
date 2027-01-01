@@ -1759,10 +1759,9 @@ versions are kept. The convoy id is the convoy's name and home, so memory
 belongs to a role in a convoy whichever thread or vessel it runs.
 
 A crew run as a feeder that is launched again continues its conversation. Where its harness
-fails to take it up, as when its load is cut off, the launch is tried again while
-the crew's home has the conversation, as any launch is, three times in all; the
-last of them is made five minutes after the one before. Then the launch fails and its convoy says why. A new conversation is
-started only when there is none to continue.
+fails to take it up, as when its load is cut off, the launch is tried again on that
+conversation, three times in all, as any launch is. Then it fails and its convoy says
+why. A new conversation is started only when there is none to continue.
 
 A crew relaunched away from the vessel it last ran in gets its harness home back
 from the stores before its harness starts: the thread it resumes, checked whole
