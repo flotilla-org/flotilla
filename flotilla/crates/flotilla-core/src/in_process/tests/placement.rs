@@ -39,7 +39,10 @@ async fn placement_daemon(machine: &str) -> (Arc<InProcessDaemon>, tempfile::Tem
 /// Resolves an unpinned convoy's placement at `daemon` through admission's
 /// capability path.
 async fn created_convoy_placement(daemon: &InProcessDaemon, workflow: &WorkflowTemplateSpec) -> Result<PlacementResolution, String> {
-    daemon.admission.resolve_created_convoy_placement("flotilla", "flotilla", &[], workflow, None).await
+    daemon
+        .admission
+        .resolve_created_convoy_placement("flotilla", "flotilla", &[], &BTreeMap::new(), workflow, None, GithubAccess::AsGranted)
+        .await
 }
 
 /// Writes FulfilmentKind `name` at `home`, another daemon, and replicates it to `daemon`.
