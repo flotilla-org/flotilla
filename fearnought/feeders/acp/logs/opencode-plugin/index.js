@@ -2,7 +2,6 @@
 // tells that feeder of each message as it is finished. OpenCode's events say when to look; the
 // messages themselves come from its own reading, in the shape its import takes.
 import { connect } from 'node:net';
-import { createInterface } from 'node:readline';
 
 const FINISHES = /^session\.(created|inbox\.delivered|synthetic|step\.(ended|failed)|shell\.ended|compaction\.(ended|failed)|execution\.(succeeded|failed|interrupted))$/;
 const TURN_ENDS = /^session\.execution\.(succeeded|failed|interrupted)$/;
@@ -47,10 +46,16 @@ export default {
       tell({ done: true });
     }
 
-    createInterface({ input: socket }).on('line', (line) => {
-      const said = JSON.parse(line);
-      if (said.written) { sent = new Set(said.written); greeted(); }
-      if (said.finish) finish();
+    tell({ pid: process.pid });
+    let rest = '';
+    socket.setEncoding('utf8').on('data', (chunk) => {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop();
+      for (const line of lines) {
+        const said = JSON.parse(line);
+        if (said.written) { sent = new Set(said.written); greeted(); }
+        if (said.finish) finish();
+      }
     });
     socket.on('error', () => {});
     // Its feeder gone, nothing in OpenCode waits for it.

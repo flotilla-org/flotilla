@@ -78,9 +78,10 @@ async function end(code) {
   if (ending) return;
   ending = true;
   if (log) {
-    await log.finish();
+    const whole = await log.finish();
     harness.stdin.end();
-    await Promise.race([ended.then(() => log.ended()), sleep(1000)]);
+    await ended;
+    await log.ended(whole);
   }
   process.exit(code);
 }
@@ -108,7 +109,7 @@ createInterface({ input: harness.stdout }).on('line', (line) => {
 harness.once('close', async (code, signal) => {
   if (ending) return;
   ending = true;
-  await log?.ended(true);
+  await log?.ended(false);
   fail(`${entry.name} exited (${code ?? signal})`, 1);
 });
 

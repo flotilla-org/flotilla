@@ -45,7 +45,7 @@ const entries = all.filter((e) => !left.has(e) && !(e.way === 'out' && !e.m.meth
 
 const log = (m) => process.env.REPLAY_LOG && appendFileSync(process.env.REPLAY_LOG, JSON.stringify(m) + '\n');
 const write = (m) => process.stdout.write(JSON.stringify(m) + '\n');
-log({ env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(OPENCODE|XDG)_/.test(k))) });
+log({ pid: process.pid, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(OPENCODE|XDG)_/.test(k))) });
 
 if (args.includes('--serve')) await serve();
 async function serve() {
@@ -53,7 +53,8 @@ async function serve() {
     let body = '';
     for await (const chunk of request) body += chunk;
     if (body) log({ path: request.url, body: JSON.parse(body) });
-    const found = body ? {} : !args.includes('--empty') && saved.get(request.url);
+    if (request.method === 'DELETE') log({ path: request.url, method: 'DELETE' });
+    const found = body || request.method === 'DELETE' ? {} : !args.includes('--empty') && saved.get(request.url);
     response.writeHead(found ? 200 : 404).end(JSON.stringify(found || {}));
   }).listen(0, '127.0.0.1', () => process.stdout.write(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}` }) + '\n'));
   process.stdin.resume().on('end', () => process.exit(0));

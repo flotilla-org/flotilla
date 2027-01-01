@@ -28,6 +28,7 @@ function script(role, text) {
   if (text.includes('WORK')) return [{ text: 'Working.' }, { wait: text.includes('LONG') ? 30_000 : 800 }, { text: ' Done.' }];
   if (text.startsWith('delegate')) return [{ tool: 'subagent', args: { agent: 'general', description: 'child job', prompt: text.includes('long') ? 'LONG WORK' : 'WORK' } }];
   if (text.startsWith('run ')) return [{ tool: 'shell', args: { command: text.slice(4), description: 'Run it' } }];
+  if (text === 'think') return [{ wait: 30_000 }];
   if (text === 'wait') return [{ text: 'Waiting.' }, { wait: 30_000 }];
   if (text.includes('structured summary')) return [{ text: '## Objective\n- Recorded.' }];
   if (text.startsWith('ask')) return [{ tool: 'question', args: { questions: [{ question: 'Which one?', header: 'Pick', options: [{ label: 'A', description: 'first' }, { label: 'B', description: 'second' }] }] } }];
@@ -117,9 +118,10 @@ class Session {
     await this.call('session/resume', { sessionId: this.id, cwd: this.cwd, mcpServers: [] });
   }
   async exit() {
-    const exited = new Promise((resolve) => this.p.once('exit', (code, signal) => resolve(code ?? signal)));
-    this.p.stdin.end();
-    setTimeout(() => this.p.kill('SIGKILL'), 5000).unref();
+    const { p } = this;
+    const exited = new Promise((resolve) => p.once('exit', (code, signal) => resolve(code ?? signal)));
+    p.stdin.end();
+    setTimeout(() => p.kill('SIGKILL'), 5000).unref();
     this.record('exit', String(await exited));
   }
   // What a server of OpenCode's own says of the session and its subagents', as opencode.mjs asks it.
@@ -206,13 +208,25 @@ const SCENARIOS = {
     await s.prompt('two');
     await sleep(300);
   },
+  // OpenCode ended while it waits for the model's first word.
+  async 'log-waiting'(s) {
+    await s.prompt('one');
+    s.prompt('think');
+    await sleep(1500);
+    await s.exit();
+    await s.saved();
+    s.start();
+    await s.open(s.id);
+    await s.prompt('two');
+    await sleep(300);
+  },
   async question(s) { await s.prompt('ask'); },
 };
 
 mkdirSync(out, { recursive: true });
 await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
 await Promise.all(Object.entries(SCENARIOS).filter(([name]) => !only.length || only.includes(name)).map(async ([name, scenario]) => {
-  const s = new Session(name, name === 'log');
+  const s = new Session(name, name.startsWith('log'));
   await s.open();
   await scenario(s);
   await s.end();

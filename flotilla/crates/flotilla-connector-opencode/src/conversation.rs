@@ -38,7 +38,7 @@ impl Conversation for Log {
         }
         let message = &line["message"];
         let shown = matches!(message["type"].as_str()?, "user" | "assistant" | "synthetic" | "compaction");
-        shown.then(|| Start::Message(text(&message["id"]).to_owned()))
+        (shown || line["cutOff"].is_string()).then(|| Start::Message(text(&message["id"]).to_owned()))
     }
 
     fn translate(&self, thread: &ThreadId) -> Box<dyn Translate> {
@@ -81,6 +81,7 @@ impl Translate for Thread {
         let Some(line) = own(line) else { return Vec::new() };
         if let Some(why) = line["missing"].as_str() {
             self.notice(&format!("missing-{offset}"), why);
+            self.cut_off();
         }
         let message = &line["message"];
         let id = text(&message["id"]);
@@ -107,15 +108,19 @@ impl Translate for Thread {
                 self.status(false);
                 return std::mem::take(&mut self.events);
             }
-            _ => return std::mem::take(&mut self.events),
-        }
-        if line["cutOff"] == true {
-            self.unit += 1;
-            self.notice(&format!("{id}-cut-off"), text(&message["error"]["message"]));
+            _ if line["cutOff"].is_null() => return std::mem::take(&mut self.events),
+            _ => {}
         }
         // One found late says nothing of now.
-        if line.get("after").is_none() {
-            self.status(line["cutOff"] != true);
+        let late = line.get("after").is_some();
+        if let Some(why) = line["cutOff"].as_str() {
+            self.unit += 1;
+            self.notice(&format!("{id}-cut-off"), why);
+            if !late {
+                self.cut_off();
+            }
+        } else if !late {
+            self.status(true);
         }
         std::mem::take(&mut self.events)
     }
@@ -160,6 +165,13 @@ impl Thread {
                 Event::RunFinished(RunFinished { thread_id, seq, run_id, result: None, outcome })
             }
         });
+    }
+
+    /// The turn under way, which has no more to it than the notice just shown.
+    fn cut_off(&mut self) {
+        self.unit += 1;
+        self.finish(Ended::Interrupted);
+        self.status(false);
     }
 
     fn status(&mut self, busy: bool) {

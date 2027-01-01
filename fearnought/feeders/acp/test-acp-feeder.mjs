@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -324,20 +325,25 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
 });
 
 describe('the conversation\'s log, from a recording of what OpenCode tells its plugin', { concurrency: 4 }, () => {
-  const LOG = 'opencode-2.7.0-scripted/log';
-  const recording = readFileSync(path(`./recordings/${LOG}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-    .map(({ way, line }) => ({ way, line: way === 'exit' ? line : JSON.parse(line.replaceAll('{cwd}', root)) }));
+  const recordingOf = (name) => {
+    const file = path(`./recordings/opencode-2.7.0-scripted/${name}.jsonl`);
+    const entries = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      .map(({ way, line }) => ({ way, line: way === 'exit' ? line : JSON.parse(line.replaceAll('{cwd}', root)) }));
+    return { name, file, entries, main: entries.find(({ line }) => line.result?.sessionId).line.result.sessionId };
+  };
+  const LOG = recordingOf('log');
+  const WAITING = recordingOf('log-waiting');
+  const { main } = LOG;
   // What OpenCode's own server said it had saved when it was ended in the middle of a turn.
-  const saved = (id) => recording.filter(({ way, line }) => way === 'saved' && line.path.startsWith(`/api/session/${id}/message`)).flatMap(({ line }) => line.body.data);
-  const main = recording.find(({ line }) => line.result?.sessionId).line.result.sessionId;
-  const child = recording.find(({ line }) => line.session?.parentID === main).line.sessionID;
-  const logged = (home) => readFileSync(join(home, 'conversations', `${main}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const saved = (id) => LOG.entries.filter(({ way, line }) => way === 'saved' && line.path.startsWith(`/api/session/${id}/message`)).flatMap(({ line }) => line.body.data);
+  const child = LOG.entries.find(({ line }) => line.session?.parentID === main).line.sessionID;
+  const logged = (home, id = main) => readFileSync(join(home, 'conversations', `${id}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const messagesOf = (home, id) => logged(home).filter((l) => l.of === id && l.message).map((l) => l.message);
   // A completed compaction's own text of what it kept, which only the plugin API fills in.
   const plain = (found) => found.map((m) => (m.type === 'compaction' ? { ...m, metadata: { ...m.metadata, recent: null } } : m));
-  const launch = (home, { process = 0, args = [], serve = ['node', REPLAY, path(`./recordings/${LOG}.jsonl`), '--serve'], env = KEY } = {}) =>
-    start(replaying(LOG, ['--process', String(process)], { log: { as: 'opencode', command: serve } }),
-      ['--home', home, '--model', 'scripted/m', ...args, ...(process ? ['--thread', main] : ['--new'])], env).open();
+  const launch = (home, { of = LOG, process = 0, args = [], serve = ['node', REPLAY, of.file, '--serve'], env = KEY } = {}) =>
+    start(replaying(`opencode-2.7.0-scripted/${of.name}`, ['--process', String(process)], { log: { as: 'opencode', command: serve } }),
+      ['--home', home, '--model', 'scripted/m', ...args, ...(process ? ['--thread', of.main] : ['--new'])], env).open();
   const cutOff = async (home, env) => {
     const f = await launch(home, { env });
     for (const text of ['one', 'run echo ran', 'delegate']) {
@@ -370,6 +376,55 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
     assert.equal(new Set(now.map((m) => m.id)).size, now.length);
   });
 
+  test('a turn ended before the model said anything is marked, once', async () => {
+    const home = join(root, 'log-waiting');
+    const f = await launch(home, { of: WAITING });
+    await f.prompt('one');
+    await f.idle();
+    await f.prompt('think');
+    await until(() => logged(home, WAITING.main).some((l) => l.message?.text === 'think'), 'the prompt in the log');
+    await kill(f);
+    for (let i = 0; i < 2; i++) await kill(await launch(home, { of: WAITING, process: 1 }));
+    assert.deepEqual(logged(home, WAITING.main).filter((l) => l.missing).map((l) => l.missing), ['OpenCode ended before this turn was finished.']);
+  });
+
+  test('OpenCode ending by itself, what it saved is in the log before the feeder ends', async () => {
+    const home = join(root, 'log-died');
+    const f = await cutOff(home);
+    process.kill(f.sent().find((m) => m.pid).pid, 'SIGKILL');
+    await f.exited();
+    assert.equal(f.code, 1);
+    assert.deepEqual(messagesOf(home, main).map((m) => m.id), saved(main).map((m) => m.id));
+  });
+
+  test('a home behind the file, as where the crew has run elsewhere since, takes the session from it', async () => {
+    const home = join(root, 'log-behind');
+    await kill(await cutOff(home));
+    const elsewhere = await launch(home, { process: 1 });
+    await elsewhere.prompt('two');
+    await elsewhere.idle();
+    await kill(elsewhere);
+    const held = [main, child].map((id) => messagesOf(home, id));
+    assert.ok(held[0].length > saved(main).length);
+    const f = await launch(home, { process: 1 });
+    const asked = f.sent().filter((m) => m.path);
+    assert.deepEqual(asked.map((m) => m.method ?? m.body.info.id), ['DELETE', main, child]);
+    assert.deepEqual(asked.slice(1).map((m) => m.body.messages), held);
+    assert.deepEqual(messagesOf(home, main), held[0]);
+  });
+
+  test('another OpenCode that the crew starts in its shell is not listened to', async () => {
+    const home = join(root, 'log-other');
+    const f = await launch(home);
+    const { plugins } = JSON.parse(f.sent().find((m) => m.env).env.OPENCODE_CONFIG_CONTENT);
+    const other = connect(plugins[0].options.socket);
+    let told = '';
+    other.on('data', (chunk) => { told += chunk; });
+    other.write('{"pid":1}\n');
+    await new Promise((resolve) => { other.once('close', resolve); });
+    assert.equal(told, '');
+  });
+
   test('a subagent\'s messages are in its parent\'s file, each naming the parent', async () => {
     const home = join(root, 'log-child');
     await kill(await cutOff(home));
@@ -381,7 +436,7 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
     const home = join(root, 'log-import');
     await kill(await cutOff(home));
     const held = [main, child].map((id) => messagesOf(home, id));
-    const serve = ['node', REPLAY, path(`./recordings/${LOG}.jsonl`), '--serve', '--empty'];
+    const serve = ['node', REPLAY, LOG.file, '--serve', '--empty'];
     const f = await launch(home, { process: 1, serve });
     const imports = f.sent().filter((m) => m.path === '/api/experimental/session/import').map((m) => m.body);
     assert.deepEqual(imports.map((i) => [i.info.id, i.location.directory]), [[main, root], [child, root]]);
