@@ -435,6 +435,8 @@ impl CrewSession {
 
     /// [`Self::permission_asked`], read now. A hook's prompt is held before the session is recorded to
     /// need input, so a reader that saw that finds here what is asked, though this was read before the hook.
+    /// Where the prompt was answered since, what this was read with: the session is yet to be
+    /// recorded moving on, and a person told meanwhile is told what was asked.
     pub fn permission_asked_now(&self, reads: &dyn LifecycleReads) -> Option<String> {
         let now = self.is_running().then(|| observed(reads, self.here, &self.launch).asks.describe());
         now.flatten().or_else(|| self.permission_asked())

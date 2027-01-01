@@ -74,7 +74,7 @@ fn at_operator(stall: &StalledCondition) -> bool {
 /// Whether `stall` is of the prompt that `evidence`, as now judged, tells of: a stall's own may go on
 /// to say why it came to a person.
 fn same_prompt(stall: &StalledCondition, evidence: &str) -> bool {
-    stall.at_prompt() && stall_evidence::asked(evidence).is_some() && stall.evidence.starts_with(evidence)
+    stall.at_prompt() && stall_evidence::asked(evidence).is_some() && super::supervision::is_evidence(&stall.evidence, evidence)
 }
 
 /// The convoy role a person is told `stall` is about; none for a stall about no seat.
@@ -2587,7 +2587,10 @@ impl super::LeafSubscriptionTable {
                         let fell_back = prior.is_none_or(|prior| {
                             prior.rung != StallRung::Operator || !prior.evidence.ends_with(&format!("supervisor delivery failed: {error}"))
                         });
-                        super::supervision::add_evidence(&mut condition.evidence, &format!("; supervisor delivery failed: {error}"));
+                        super::supervision::add_evidence(
+                            &mut condition.evidence,
+                            &format!("{}{error}", super::supervision::DELIVERY_FAILED),
+                        );
                         condition.supervision_exhausted = false;
                         let untold = sessions.is_some() && !self.told_person(namespace, convoy.name(), condition).await;
                         if (fell_back || untold) && !self.session_asked(namespace, convoy, condition, ladder.now, &mut climbed).await {

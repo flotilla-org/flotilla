@@ -782,14 +782,28 @@ async fn a_permission_prompt_is_first_told_with_what_it_asks() {
     case.judge(&case.wake, now).await;
     assert!(evidence().starts_with("NeedsInput: its agent asks permission for Bash: ls; no live governor"), "{}", evidence());
 
-    terminals.observations().update(&launch, |observed| {
-        observed.asks.observe(&call_hook("PermissionRequest", "Bash: rm"));
-        observed.asks.observe(&call_hook("PostToolUse", "Bash: ls"));
-    });
-    for _ in 0..2 {
-        case.judge(&case.wake, now).await;
-        assert!(evidence().starts_with("NeedsInput: its agent asks permission for Bash: rm; no live governor"), "{}", evidence());
+    // Each is answered as the next opens, one whose question begins the last one's among them.
+    let mut last = "Bash: ls";
+    for next in ["Bash: git push; ls", "Bash: git push --force", "Bash: git push"] {
+        terminals.observations().update(&launch, |observed| {
+            observed.asks.observe(&call_hook("PermissionRequest", next));
+            observed.asks.observe(&call_hook("PostToolUse", last));
+        });
+        last = next;
+        for _ in 0..2 {
+            case.judge(&case.wake, now).await;
+            let asks = format!("NeedsInput: its agent asks permission for {next}; no live governor");
+            assert!(evidence().starts_with(&asks), "{next}: {}", evidence());
+        }
     }
+
+    // One answered as it is judged, before the session is recorded moving on, is not told without it.
+    case.note(|notes| notes.stalls.clear());
+    agents().before_next_read(move || {
+        terminals.observations().update(&launch, |observed| observed.asks.observe(&call_hook("PostToolUse", last)));
+    });
+    case.judge(&case.wake, now).await;
+    assert!(evidence().starts_with("NeedsInput: its agent asks permission for Bash: git push; no live"), "{}", evidence());
 }
 
 // A crew's own stall remains actionable across judge ticks even when its
