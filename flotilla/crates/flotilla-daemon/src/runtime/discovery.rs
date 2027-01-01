@@ -832,11 +832,11 @@ pub(super) async fn observe_fulfilment_facts(
             FulfilmentRealisation::HostDirect => None,
             FulfilmentRealisation::RetiredCloudSandbox => continue,
         };
-        // What a kind publishes when nothing could be observed of it. Unknown is not an observation,
-        // so the kind's grants stay as they are.
         // A host-direct crew runs the pin; an image's crews run what it carries.
         let pinned_harnesses =
             if kind.spec.realisation == FulfilmentRealisation::HostDirect { probe.pinned_harnesses } else { &NO_PINNED_HARNESSES };
+        // What a kind publishes when nothing could be observed of it. Unknown is not an observation,
+        // so the kind's grants stay as they are.
         let unknown_facts = |observed_at, error: VesselError| {
             let sought = probe.harnesses.iter().filter(|harness| !pinned_harnesses.contains_key(harness.adapter));
             FulfilmentFacts {

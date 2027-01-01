@@ -298,3 +298,69 @@ async fn an_image_stores_changes_are_its_events_until_it_stops() {
     let cache = DockerImageCache::new(Arc::new(DockerStandIn::default()));
     assert_eq!(cache.changes().await.expect("followed").count().await, 2);
 }
+
+/// A Docker each of whose commands ends as its last look does, apart from the read of the image's
+/// own environment.
+struct Ends(Option<i32>, &'static str);
+
+#[async_trait]
+impl CommandRunner for Ends {
+    async fn run(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
+        Ok(String::new())
+    }
+    async fn run_output(&self, _: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+        let (stdout, stderr, exit_code) = match args.contains(&"{{json .Config.Env}}") {
+            true => ("[]", "", Some(0)),
+            false => ("", self.1, self.0),
+        };
+        Ok(CommandOutput { stdout: stdout.into(), stderr: stderr.into(), exit_code })
+    }
+    async fn exists(&self, _: &str, _: &[&str]) -> bool {
+        panic!("no discovery")
+    }
+}
+
+// #6152: a look for a tool in an image that was stopped, or whose container Docker did not start,
+// says nothing of the tool; one that ran to its end does, whatever it ended with. A device the host
+// lacks is why a container that asks for it does not start, so that is an answer.
+#[tokio::test]
+async fn a_look_that_did_not_run_is_no_answer() {
+    const DOWN: &str = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.";
+    const BUSY: &str = "docker: Error response from daemon: context deadline exceeded";
+    let device = ["vendor.example/card=0".to_owned()];
+    for (code, stderr, devices, answers) in [
+        (Some(0), "", &[][..], true),
+        (Some(127), "env: no such file", &[], true),
+        (Some(1), "", &[], true),
+        (None, "", &[], false),
+        (Some(137), "", &[], false),
+        (Some(143), "", &[], false),
+        (Some(125), BUSY, &[], false),
+        (Some(125), BUSY, &device, true),
+        (Some(1), DOWN, &device, false),
+    ] {
+        let provider = super::command_provider(super::EnvironmentInput::Docker, Arc::new(Ends(code, stderr)));
+        let detection = provider.detection().expect("detection");
+        let found = detection.detect(Some("crew:test"), devices, &Default::default(), "claude", &["--version"], Path::new("/")).await;
+        match found {
+            Ok(output) => assert!(answers && output.exit_code == code, "{code:?} {stderr} {devices:?}"),
+            Err(error) => assert!(!answers && matches!(error, super::VesselError::Unanswered(_)), "{code:?} {stderr} {devices:?}: {error}"),
+        }
+    }
+}
+
+// #6152: only Docker saying that it has no such image tells that the image is not there.
+#[tokio::test]
+async fn an_image_docker_could_not_look_for_is_not_absent() {
+    for (stderr, absent) in [
+        ("Error response from daemon: No such image: crew:test", true),
+        ("Error: No such object: crew:test", true),
+        ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", false),
+        ("error during connect: this error may indicate that the docker daemon is not running", false),
+        ("Error response from daemon: context deadline exceeded", false),
+    ] {
+        let looked = DockerImageCache::new(Arc::new(Ends(Some(1), stderr))).inspect_reference("crew:test").await;
+        assert_eq!(looked == Ok(None), absent, "{stderr}: {looked:?}");
+        assert_eq!(looked.is_err(), !absent, "{stderr}: {looked:?}");
+    }
+}

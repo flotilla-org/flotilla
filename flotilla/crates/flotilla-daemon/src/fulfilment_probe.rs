@@ -504,6 +504,67 @@ mod tests {
         assert_eq!(state, ModelProbeState::default());
         assert_eq!(runner.calls.lock().expect("calls").len(), TOOLCHAINS.len() + built_in_harnesses(&TestEnvVars::default()).count());
         assert_eq!(runner.inference_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let rustc = facts.unknown("toolchain:rustc").expect("a look that timed out is unknown");
+        assert_eq!((rustc.reason.as_str(), rustc.message.as_str()), (CapabilityFinding::UNANSWERED, "timed out observing rustc"));
+    }
+
+    // #6152: once an unfinished look at a target is taken up again, only what it did not learn is
+    // looked for; a look that fails takes nothing from what a finished one learnt.
+    #[tokio::test(start_paused = true)]
+    async fn an_unfinished_look_is_finished_and_a_failed_one_takes_nothing() {
+        let spec = FulfilmentKindSpec::builder()
+            .host_ref("host".into())
+            .pool("cleat".into())
+            .realisation(FulfilmentRealisation::HostDirect)
+            .build();
+        let harnesses = built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>();
+        let look = async |slow_tool, known: Option<&FulfilmentFacts>| {
+            let runner = Arc::new(NoInference { slow_tool, ..Default::default() });
+            let provider = command_provider(EnvironmentInput::HostDirect, runner.clone());
+            let unanswered = Mutex::default();
+            let target = DetectionTarget {
+                image: None,
+                provider: provider.as_ref(),
+                images: None,
+                context: &Default::default(),
+                harnesses: &harnesses,
+                pinned_harnesses: &BTreeMap::new(),
+                capabilities: &Default::default(),
+                unanswered: &unanswered,
+            };
+            let (env, scratch) = (TestEnvVars::default(), Path::new("/tmp/probe"));
+            let known = Known::of(known, None);
+            let facts = probe_kind(&spec, target, known, true, runner.as_ref(), &env, scratch, &mut Default::default()).await.expect("facts");
+            let mut asked = runner.calls.lock().expect("calls").clone();
+            asked.sort();
+            (facts, asked, unanswered.into_inner().expect("unanswered").len())
+        };
+        let (mut facts, ..) = look(true, None).await;
+        facts.observed_at = UNFINISHED;
+        let (_, asked, _) = look(false, Some(&facts)).await;
+        // `python3`, `cargo` and `rustc` gave no answer; the rest did.
+        assert_eq!(asked, ["cargo", "python3", "rustc"]);
+
+        facts.observed_at = flotilla_resources::clock::now();
+        facts.capabilities.clear();
+        facts.toolchains.insert("rustc".into(), "rustc 1.90.0".into());
+        let (held, _, unanswered) = look(true, Some(&facts)).await;
+        assert!(unanswered > 0, "the look at rustc gave no answer");
+        assert_eq!((held.harnesses, held.toolchains, held.capabilities), (facts.harnesses, facts.toolchains, facts.capabilities));
+    }
+
+    // What a look knew holds only of the same image: a tag may come to name another.
+    #[test]
+    fn what_was_known_is_of_one_image() {
+        let identity = |id: &str| PlacedImageIdentity { local_image_id: id.into(), registry_digest: None };
+        let mut facts = FulfilmentFacts { image: Some("crew:test".to_string().into()), image_present: Some(true), ..Default::default() };
+        facts.image.as_mut().expect("image").local_image_id = Some("sha256:a".into());
+        let known = Known::of(Some(&facts), Some("crew:test"));
+        assert!(known.still(Some(&identity("sha256:a"))).0.is_some());
+        assert!(known.still(Some(&identity("sha256:b"))).0.is_none());
+        assert!(Known::of(Some(&facts), Some("crew:other")).0.is_none());
+        let absent = FulfilmentFacts { image_present: Some(false), ..facts };
+        assert!(Known::of(Some(&absent), Some("crew:test")).0.is_none());
     }
 
     // #4093: a target whose crews are given pinned harnesses reports the pins, and never
