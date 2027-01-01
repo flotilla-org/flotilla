@@ -6082,9 +6082,11 @@ uint32_t wheelhouse_picker_unused_name(WheelhouseCore *h, WheelhouseText *out);
 // WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, flotilla would refuse
 // it, or has yet to say) or _INVALID. `wake` (if not NULL) is called from
 // another thread when flotilla refuses the start, so the host asks again.
+// With `stays` the workspace holds more than its picker, and keeps its name.
 uint32_t wheelhouse_picker_start(WheelhouseCore *h,
                                  WheelhouseWorkspaceId workspace,
                                  WheelhouseText message,
+                                 uint32_t stays,
                                  void (*wake)(void),
                                  uint64_t *request_out,
                                  char **error_out);
