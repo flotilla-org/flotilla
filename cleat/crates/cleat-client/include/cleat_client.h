@@ -36,6 +36,29 @@ extern "C" {
 #define CLEAT_ROLE_CONTROLLER 2u
 /* cleat_attach_desc.role only: attach with no default view. */
 #define CLEAT_ROLE_NO_VIEW 3u
+/* To ask for (or limit to) control without a say in the terminal's size. What
+ * is granted is then CLEAT_ROLE_CONTROLLER with CLEAT_SIZE_VOTE_NONE. */
+#define CLEAT_ROLE_TYPIST 4u
+/* A view's say in the terminal's size (cleat_session_size_vote). */
+#define CLEAT_SIZE_VOTE_NONE 0u
+#define CLEAT_SIZE_VOTE_COUNTED 1u
+/* The daemon did not hear this client for a while. It counts again once heard. */
+#define CLEAT_SIZE_VOTE_LAPSED 2u
+/* The sessions a connection is limited to (cleat_limit.sessions). */
+#define CLEAT_LIMIT_ALL_SESSIONS 1u
+#define CLEAT_LIMIT_NAMED_SESSIONS 2u
+/* Those with every one of the tags. */
+#define CLEAT_LIMIT_TAGGED_SESSIONS 3u
+/* Why a daemon refused (cleat_provider_refusal, cleat_session_refusal). */
+#define CLEAT_REFUSAL_NONE 0u
+#define CLEAT_REFUSAL_CLIENT_TOO_OLD 1u
+#define CLEAT_REFUSAL_DAEMON_TOO_OLD 2u
+/* The daemon does not know how to keep the limit that was asked for. */
+#define CLEAT_REFUSAL_INVALID_LIMIT 3u
+/* The session is outside the connection's limit. */
+#define CLEAT_REFUSAL_NOT_ALLOWED 4u
+/* The session moved to another host. The client finds it there by itself. */
+#define CLEAT_REFUSAL_STALE_HOLDER 5u
 #define CLEAT_ATTACHMENT_PRINCIPAL 0u
 #define CLEAT_ATTACHMENT_SUPERVISOR 1u
 #define CLEAT_ATTACHMENT_TOOL 2u
@@ -197,6 +220,21 @@ typedef struct cleat_provider_transport {
 } cleat_provider_transport;
 
 /*
+ * The most a connection may do, which the daemon holds it to on every attach
+ * and role request. Set size to sizeof(cleat_limit).
+ */
+typedef struct cleat_limit {
+    size_t size;
+    /* CLEAT_LIMIT_*_SESSIONS. */
+    uint32_t sessions;
+    /* CLEAT_ROLE_WATCHER, CLEAT_ROLE_TYPIST or CLEAT_ROLE_CONTROLLER. */
+    uint32_t role;
+    /* The ids of the sessions, or the tags. */
+    const cleat_str *names;
+    size_t name_count;
+} cleat_limit;
+
+/*
  * A daemon provider's transport state (cleat_provider_transport_state). Set
  * size to sizeof(cleat_transport_state) and lend the error and warning
  * buffers; each *_len comes back as its text's length, cut at a character
@@ -231,6 +269,7 @@ typedef struct cleat_attach_desc {
     /*
      * CLEAT_ROLE_UNKNOWN and CLEAT_ROLE_CONTROLLER request control (the daemon
      * may grant watcher if another controller holds exclusive control);
+     * CLEAT_ROLE_TYPIST does too, without a say in the terminal's size;
      * CLEAT_ROLE_WATCHER attaches read-only. The granted role is reported by
      * cleat_session_role.
      * CLEAT_ROLE_NO_VIEW attaches with no default view: nothing renders and
@@ -534,6 +573,16 @@ uint32_t cleat_provider_abi_version(void);
  */
 cleat_provider *cleat_provider_open_transport(const cleat_connection_desc *desc, const cleat_provider_transport *transport);
 /*
+ * As cleat_provider_open_transport, for a connection that may do no more than
+ * limit says. NULL for a limit that does not make sense. A daemon from before
+ * limits is not used: cleat_provider_refusal is CLEAT_REFUSAL_DAEMON_TOO_OLD.
+ */
+cleat_provider *cleat_provider_open_transport_limited(const cleat_connection_desc *desc,
+                                                      const cleat_provider_transport *transport,
+                                                      const cleat_limit *limit);
+/* Why the daemon refused the connection (CLEAT_REFUSAL_*), until one opens. */
+uint32_t cleat_provider_refusal(const cleat_provider *provider);
+/*
  * The connection's state as UTF-8 JSON, no NUL:
  * {"kind","connected","error","warning","retrying"}. error says why the
  * transport is down (for a command, its last stderr line once it exits);
@@ -612,7 +661,15 @@ uint32_t cleat_session_role(const cleat_session *session);
 bool cleat_session_take_control(cleat_session *session);
 /* Shared driving or watching; take=true requests exclusive control. */
 bool cleat_session_set_role(cleat_session *session, uint32_t role, bool take);
-/* Set fixed shared geometry; zero/zero restores controller-intersection sizing. */
+/* Whether the view has a say in the terminal's size: CLEAT_SIZE_VOTE_*. The
+ * wake callback fires on a change. */
+uint32_t cleat_session_size_vote(const cleat_session *session);
+/* Whether the connection's limit is why the view may do no more, and not
+ * another client. */
+bool cleat_session_limited(const cleat_session *session);
+/* Why the daemon closed the attachment: CLEAT_REFUSAL_*. */
+uint32_t cleat_session_refusal(const cleat_session *session);
+/* Needs a view with a say in the size. Set fixed shared geometry; zero/zero restores controller-intersection sizing. */
 bool cleat_session_set_fixed_size(cleat_session *session, uint16_t cols, uint16_t rows);
 /* UTF-8 JSON, no NUL. NULL buffer queries size; caller owns the buffer. */
 bool cleat_session_attachment_state_json(const cleat_session *session, uint8_t *buffer, size_t capacity, size_t *out_len);
@@ -652,8 +709,8 @@ bool cleat_session_scroll_viewport(cleat_session *session,
  * Returns a versioned, operation-shaped render update. The initial/full-dirty
  * path uses CLEAT_RENDER_OP_FULL_VISIBLE_REPLACE. Partial dirty rows use
  * CLEAT_RENDER_OP_ROW_REPLACE when the VT backend exposes exact row damage.
- * Scrolling currently falls back to full visible replacement until Ghostty
- * exposes scroll/copy damage.
+ * Rows that moved, as by scrolling, come as CLEAT_RENDER_OP_SCROLL_COPY from a
+ * daemon that says so. Operations apply in order.
  */
 bool cleat_session_render_update(cleat_session *session, cleat_render_update *out);
 /* Complete declaration set for an outstanding render update. Borrowed
@@ -725,7 +782,8 @@ typedef struct {
     uint16_t rows;
     float cell_width_px;
     float cell_height_px;
-    /* CLEAT_ROLE_UNKNOWN/CONTROLLER request shared driving; WATCHER watches. */
+    /* CLEAT_ROLE_UNKNOWN/CONTROLLER request shared driving; WATCHER watches;
+     * TYPIST drives without a say in the size. */
     uint32_t role;
 } cleat_view_desc;
 
@@ -741,6 +799,8 @@ uint32_t cleat_view_connection_state(const cleat_view *view);
 /* Empty while open. Borrowed until the next call or destruction. */
 bool cleat_view_close_reason(cleat_view *view, cleat_str *out);
 uint32_t cleat_view_role(const cleat_view *view);
+uint32_t cleat_view_size_vote(const cleat_view *view);
+bool cleat_view_limited(const cleat_view *view);
 bool cleat_view_set_role(cleat_view *view, uint32_t role, bool take);
 bool cleat_view_take_control(cleat_view *view);
 /* The view's window: a controller view votes with it on the grid size. */

@@ -87,6 +87,13 @@ pub struct TerminalRenderUpdateOp {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowCells(Arc<Vec<TerminalRenderCell>>);
 
+impl RowCells {
+    /// Whether these are one copy of the cells, and so equal without a look.
+    pub fn shared_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl std::ops::Deref for RowCells {
     type Target = Vec<TerminalRenderCell>;
 
@@ -149,13 +156,13 @@ pub struct TerminalRenderRow {
     pub dirty: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalRenderCell {
     pub graphemes: Vec<u32>,
     pub style: TerminalRenderStyle,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalRenderStyle {
     pub flags: TerminalCellFlags,
     pub width: TerminalCellWidth,
@@ -178,14 +185,14 @@ pub struct TerminalRenderStyle {
     pub style_id: u16,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalStyleColor {
     pub tag: TerminalStyleColorTag,
     pub palette_index: u8,
     pub rgb: Option<TerminalRgb>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum TerminalStyleColorTag {
     #[default]
     None,
@@ -256,6 +263,7 @@ pub struct ViewState {
 }
 
 pub struct CapturedView {
+    pub history: crate::history::HistoryExtent,
     pub update: TerminalRenderUpdate,
     pub images: Vec<TerminalImageBytes>,
     pub links: Vec<TerminalViewLink>,
@@ -569,7 +577,7 @@ impl TerminalCell {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct TerminalRgb {
     pub r: u8,
     pub g: u8,
@@ -583,7 +591,7 @@ impl TerminalRgb {
 }
 
 bitflags::bitflags! {
-    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
     pub struct TerminalCellFlags: u32 {
         const BOLD = 1 << 0;
         const ITALIC = 1 << 1;
@@ -631,7 +639,7 @@ impl TerminalCellFlags {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum TerminalCellWidth {
     #[default]
     Narrow,
@@ -995,6 +1003,7 @@ mod tests {
         assert!(matches!(raw, TerminalInputEvent::RawBytes(_)));
     }
 
+    #[cfg(feature = "packets")]
     #[test]
     fn postcard_round_trip_preserves_render_update_packet_fields() {
         let update = TerminalRenderUpdate {
@@ -1111,6 +1120,7 @@ mod tests {
         assert_eq!(decoded, update);
     }
 
+    #[cfg(feature = "packets")]
     #[test]
     fn postcard_round_trip_preserves_snapshot_and_input_packets() {
         let snapshot = TerminalSnapshot {

@@ -4,9 +4,13 @@
 
 pub mod build_info;
 pub mod clipboard;
+#[cfg(feature = "packets")]
 pub mod codec;
+pub mod compact;
+pub mod history;
 pub mod image_backing;
 pub mod image_delivery;
+pub mod limit;
 #[cfg(feature = "local-images")]
 pub mod local_image;
 pub mod message;

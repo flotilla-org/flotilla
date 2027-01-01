@@ -7,6 +7,7 @@ pub mod ghostty;
 mod ghostty_ffi;
 
 use cleat_protocol::{
+    history::{HistoryExtent, HistoryRequest, HistoryRows},
     provider::{
         DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
         ViewportCommand, ViewportCommandOutcome,
@@ -233,6 +234,19 @@ pub trait VtEngine {
         Ok(None)
     }
     fn release_attachment_view(&mut self, _id: u128) {}
+    /// Where the scrollback is, for clients that keep its rows. `None` from an
+    /// engine that cannot tell.
+    fn history_extent(&mut self) -> Result<Option<HistoryExtent>, String> {
+        Ok(None)
+    }
+    fn history_rows(&mut self, _request: HistoryRequest) -> Result<HistoryRows, String> {
+        Ok(HistoryRows::default())
+    }
+    /// As [`Self::set_attachment_view`], at a position. `None` when that is in
+    /// another history.
+    fn set_attachment_view_at(&mut self, _id: u128, _history: u64, _row: u64) -> Result<Option<bool>, String> {
+        Ok(None)
+    }
     fn scrollback_extent(&self) -> Result<TerminalScrollbackExtent, String> {
         let (_, rows) = self.size();
         Ok(TerminalScrollbackExtent { normal_scrollback_rows: 0, live_rows: rows, alternate_screen: false })

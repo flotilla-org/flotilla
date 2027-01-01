@@ -106,7 +106,8 @@ fn hold_coordinator() -> std::fs::File {
 }
 
 fn open_channel(packet: &mut UnixStream, channel: u32, role: ChannelRole) {
-    let open = OpenChannel { channel, session_id: "same".into(), role, take: false, identity: AttachmentIdentity::default() };
+    let open =
+        OpenChannel { channel, session_id: "same".into(), role, take: false, identity: AttachmentIdentity::default(), size_vote: true };
     PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &open).unwrap().write(packet).unwrap();
 }
 
@@ -198,7 +199,14 @@ fn output_admission_rejects_old_clients_and_one_row_self_feedback_before_side_ef
         PacketFrame::new(
             CHANNEL_CONTROL,
             MSG_CONTROL_OPEN_CHANNEL,
-            &OpenChannel { channel: 1, session_id: "same".into(), role, take: true, identity: AttachmentIdentity::default() },
+            &OpenChannel {
+                channel: 1,
+                session_id: "same".into(),
+                role,
+                take: true,
+                identity: AttachmentIdentity::default(),
+                size_vote: true,
+            },
         )
         .unwrap()
         .write(&mut packet)

@@ -239,7 +239,7 @@ impl Sessions {
         if let Err(message) = handled {
             let close = ClientMessage::CloseChannel(CloseChannel { channel, reason: None });
             let _ = handle_client_message(&self.layout, &mut self.hosted, &mut self.clients, CLIENT, close);
-            let _ = self.clients[CLIENT].send(DaemonMessage::ChannelError(ControlError { channel, message }));
+            let _ = self.clients[CLIENT].send(DaemonMessage::ChannelError(ControlError::new(channel, message)));
         }
     }
 

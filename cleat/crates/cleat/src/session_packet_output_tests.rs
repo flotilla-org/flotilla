@@ -43,6 +43,7 @@ fn channel(id: u32, image: Image) -> PacketSessionChannel {
         clipboard_loss: 0,
         local_images: false,
         image_resident: resident,
+        shown: Shown::default(),
         image_transfers: VecDeque::from([transfer]),
     }
 }
@@ -156,9 +157,9 @@ fn benchmark_image_fallback() {
         let service = Instant::now();
         for client in &mut clients {
             let mut frames = VecDeque::new();
-            assert!(client.drain_input_frames(&mut frames, Duration::ZERO).unwrap());
-            for frame in frames {
-                assert_eq!(frame.msg_type, MSG_SESSION_INPUT);
+            assert!(client.drain_input(&mut frames, Duration::ZERO, service).unwrap());
+            for incoming in frames {
+                assert!(matches!(incoming, Incoming::Packet(frame) if frame.msg_type == MSG_SESSION_INPUT));
                 client
                     .enqueue_control(
                         MSG_CONTROL_DIRECTORY_DELTA,

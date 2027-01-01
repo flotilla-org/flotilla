@@ -8,7 +8,8 @@ use std::{
 
 use crate::{
     image_backing::{ImageBacking, RetainedImage},
-    packet::{ImageChunk, ImageFile, PacketFrame, RenderPacket, MSG_SESSION_IMAGE},
+    message::DaemonMessage,
+    packet::{ImageChunk, ImageFile, RenderPacket},
     provider::{TerminalImageResource, TerminalRenderUpdate},
 };
 
@@ -122,7 +123,7 @@ pub fn missing(
 pub struct ImageTransfer {
     images: VecDeque<Image>,
     offset: usize,
-    render: Option<PacketFrame>,
+    render: Option<DaemonMessage>,
     offered: bool,
     waiting: bool,
     local: bool,
@@ -139,15 +140,16 @@ impl ImageTransfer {
         virtual_placements: bool,
     ) -> Result<Self, String> {
         let (packet, images) = missing(bundle, resident, virtual_placements)?;
-        let render = packet.frame(channel, virtual_placements).map_err(|e| e.to_string())?;
+        let render = DaemonMessage::Render { channel, packet };
         Ok(Self { images, offset: 0, render: Some(render), offered: false, waiting: false, local: true })
     }
     /// Address the render, sent after its images, to one view of the attachment.
-    pub fn for_view(mut self, view: u32) -> Result<Self, String> {
-        if let Some(render) = self.render.take() {
-            self.render = Some(crate::packet::ViewFrame::wrap(view, &render).map_err(|e| e.to_string())?);
-        }
-        Ok(self)
+    pub fn for_view(mut self, view: u32) -> Self {
+        self.render = self.render.map(|render| match render {
+            DaemonMessage::Render { channel, packet } => DaemonMessage::ViewRender { channel, view, packet },
+            other => other,
+        });
+        self
     }
     pub fn local_files(mut self, enabled: bool) -> Self {
         self.local = enabled;
@@ -174,51 +176,36 @@ impl ImageTransfer {
         }
         Ok(())
     }
-    pub fn next(&mut self, channel: u32) -> Result<Option<PacketFrame>, String> {
+    pub fn next(&mut self, channel: u32) -> Option<DaemonMessage> {
         if self.waiting {
-            return Ok(None);
+            return None;
         }
         if let Some(image) = self.images.front() {
             if self.local && !self.offered {
                 self.offered = true;
                 if let Some(path) = image.backing.path().and_then(|p| p.to_str()) {
                     self.waiting = true;
-                    return PacketFrame::new(
-                        channel,
-                        crate::packet::MSG_SESSION_IMAGE_FILE,
-                        &crate::packet::ImageFile {
-                            image_id: image.image_id,
-                            generation: image.generation,
-                            len: image.bytes().len() as u64,
-                            path: path.to_string(),
-                        },
-                    )
-                    .map(Some)
-                    .map_err(|e| e.to_string());
+                    let (image_id, generation, len) = (image.image_id, image.generation, image.bytes().len() as u64);
+                    return Some(DaemonMessage::ImageFile { channel, file: ImageFile { image_id, generation, len, path: path.into() } });
                 }
             }
             let end = (self.offset + IMAGE_CHUNK_BYTES).min(image.bytes().len());
-            let frame = PacketFrame::new(
-                channel,
-                MSG_SESSION_IMAGE,
-                &ImageChunk {
-                    image_id: image.image_id,
-                    generation: image.generation,
-                    total_len: image.bytes().len() as u64,
-                    offset: self.offset as u64,
-                    bytes: image.bytes()[self.offset..end].to_vec(),
-                },
-            )
-            .map_err(|e| e.to_string())?;
+            let chunk = ImageChunk {
+                image_id: image.image_id,
+                generation: image.generation,
+                total_len: image.bytes().len() as u64,
+                offset: self.offset as u64,
+                bytes: image.bytes()[self.offset..end].to_vec(),
+            };
             self.offset = end;
             if end == image.bytes().len() {
                 self.images.pop_front();
                 self.offset = 0;
                 self.offered = false;
             }
-            return Ok(Some(frame));
+            return Some(DaemonMessage::Image { channel, chunk });
         }
-        Ok(self.render.take())
+        self.render.take()
     }
 }
 
@@ -340,13 +327,14 @@ mod tests {
         let mut transfer = ImageTransfer::new(3, bundle, sender).unwrap();
         let mut chunks = 0;
         let mut images = Vec::new();
-        while let Some(frame) = transfer.next(3).unwrap() {
-            assert!(frame.payload.len() < crate::packet::MAX_PACKET_PAYLOAD_LEN);
-            if frame.msg_type == MSG_SESSION_IMAGE {
-                receiver.chunk(frame.decode().unwrap()).unwrap();
-                chunks += 1;
-            } else {
-                images = receiver.commit(&frame.decode::<RenderPacket>().unwrap().update.image_resources).unwrap();
+        while let Some(message) = transfer.next(3) {
+            match message {
+                DaemonMessage::Image { chunk, .. } => {
+                    receiver.chunk(chunk).unwrap();
+                    chunks += 1;
+                }
+                DaemonMessage::Render { packet, .. } => images = receiver.commit(&packet.update.image_resources).unwrap(),
+                other => panic!("an unexpected message: {other:?}"),
             }
         }
         (chunks, images)
@@ -380,8 +368,6 @@ mod tests {
     #[cfg(feature = "local-images")]
     #[test]
     fn local_offer_is_shared_without_pixel_chunks_and_failure_falls_back() {
-        use crate::packet::MSG_SESSION_RENDER;
-
         let original = bundle(1, 17);
         let retained = RetainedImage::from_owned(crate::provider::TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1; 17] });
         let original_path = retained.backing.path().unwrap().to_path_buf();
@@ -390,14 +376,12 @@ mod tests {
             let mut transfer =
                 ImageTransfer::new(3, RenderBundle::live(original.packet.update.clone(), vec![retained.clone()]), &mut HashSet::new())
                     .unwrap();
-            let offer = transfer.next(3).unwrap().unwrap();
-            assert_eq!(offer.msg_type, crate::packet::MSG_SESSION_IMAGE_FILE);
-            assert!(transfer.next(3).unwrap().is_none());
+            let Some(DaemonMessage::ImageFile { file, .. }) = transfer.next(3) else { panic!("no file was offered") };
+            assert!(transfer.next(3).is_none());
             assert!(!transfer.complete());
-            let file = offer.decode::<crate::packet::ImageFile>().unwrap();
             assert!(receiver.file(&file));
             transfer.file_result(crate::packet::ImageFileResult { image_id: 7, generation: 1, acquired: true }).unwrap();
-            assert_eq!(transfer.next(3).unwrap().unwrap().msg_type, MSG_SESSION_RENDER);
+            assert!(matches!(transfer.next(3), Some(DaemonMessage::Render { .. })));
             receiver.commit(&original.packet.update.image_resources).unwrap();
         }
         drop(retained);
@@ -407,9 +391,9 @@ mod tests {
         assert_eq!(first[0].bytes(), &[1; 17]);
         let retained = RetainedImage::from_owned(crate::provider::TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1; 17] });
         let mut transfer = ImageTransfer::new(3, RenderBundle::live(original.packet.update, vec![retained]), &mut HashSet::new()).unwrap();
-        transfer.next(3).unwrap();
+        transfer.next(3);
         transfer.file_result(crate::packet::ImageFileResult { image_id: 7, generation: 1, acquired: false }).unwrap();
-        assert_eq!(transfer.next(3).unwrap().unwrap().msg_type, MSG_SESSION_IMAGE);
+        assert!(matches!(transfer.next(3), Some(DaemonMessage::Image { .. })));
     }
 
     #[test]
@@ -426,7 +410,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "packets"))]
 mod virtual_declaration_tests {
     use super::*;
     use crate::provider::{TerminalImagePlacement, TerminalVirtualPlacement};
@@ -466,11 +450,12 @@ mod virtual_declaration_tests {
                 let mut receiver = ImageReceiver::default();
                 let mut chunks = 0;
                 let rendered = loop {
-                    let frame = transfer.next(3).unwrap().unwrap();
-                    if frame.msg_type == MSG_SESSION_IMAGE {
-                        receiver.chunk(frame.decode().unwrap()).unwrap();
+                    let message = transfer.next(3).unwrap();
+                    if let DaemonMessage::Image { chunk, .. } = message {
+                        receiver.chunk(chunk).unwrap();
                         chunks += 1;
                     } else {
+                        let frame = crate::codec::encode_daemon(&message, true, opt_in).unwrap();
                         assert_eq!(
                             frame.msg_type,
                             if opt_in { crate::packet::MSG_SESSION_RENDER_VIRTUAL } else { crate::packet::MSG_SESSION_RENDER }
@@ -481,7 +466,8 @@ mod virtual_declaration_tests {
                             if !visible {
                                 legacy.image_resources.clear();
                             }
-                            let expected = PacketFrame::new(3, crate::packet::MSG_SESSION_RENDER, &RenderPacket::live(legacy)).unwrap();
+                            let expected =
+                                crate::packet::PacketFrame::new(3, crate::packet::MSG_SESSION_RENDER, &RenderPacket::live(legacy)).unwrap();
                             assert_eq!(frame.payload, expected.payload);
                         }
                         break RenderPacket::decode_frame(&frame).unwrap();
@@ -504,7 +490,8 @@ mod virtual_declaration_tests {
     fn deletion_transmits_an_empty_declaration_set() {
         let update = TerminalRenderUpdate { render_generation: 43, ..Default::default() };
         let mut transfer = ImageTransfer::negotiated(3, RenderBundle::live(update, vec![]), &mut HashSet::new(), true).unwrap();
-        let packet = RenderPacket::decode_frame(&transfer.next(3).unwrap().unwrap()).unwrap();
+        let message = transfer.next(3).unwrap();
+        let packet = RenderPacket::decode_frame(&crate::codec::encode_daemon(&message, true, true).unwrap()).unwrap();
         assert_eq!(packet.update.render_generation, 43);
         assert!(packet.update.virtual_placements.is_empty());
         assert!(packet.update.image_placements.is_empty());

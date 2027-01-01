@@ -109,6 +109,8 @@ fn controller(channel: u32) -> PacketFrame {
         participants: Vec::new(),
         exclusive: None,
         fixed_size: None,
+        size_vote: Default::default(),
+        limited: false,
     };
     PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_ROLE, &state).unwrap()
 }

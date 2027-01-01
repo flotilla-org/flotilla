@@ -41,6 +41,7 @@ use super::{
 #[cfg(unix)]
 use crate::host::source::ByteSource;
 use cleat_protocol::{
+    history::{HistoryRequest, HistoryRows},
     protocol::{ChildExit, InspectResult},
     provider::{
         DirtyState, TerminalModifiers, TerminalMouseButton, TerminalMouseEvent, TerminalMouseEventKind, TerminalRenderUpdate,
@@ -386,6 +387,18 @@ pub(crate) enum SessionCommand {
         id: u128,
         command: ViewportCommand,
         reply: mpsc::Sender<Result<bool, String>>,
+    },
+    /// As `SetAttachmentView`, at a position. Answers `None` when that is in
+    /// another history.
+    SetAttachmentViewAt {
+        id: u128,
+        history: u64,
+        row: u64,
+        reply: mpsc::Sender<Result<Option<bool>, String>>,
+    },
+    HistoryRows {
+        request: HistoryRequest,
+        reply: mpsc::Sender<Result<HistoryRows, String>>,
     },
     CaptureAttachmentView {
         id: u128,
@@ -1505,6 +1518,12 @@ fn session_actor_handle_command(
         SessionCommand::SetAttachmentView { id, command, reply } => {
             let _ = reply.send(runtime.set_attachment_view(id, command));
         }
+        SessionCommand::SetAttachmentViewAt { id, history, row, reply } => {
+            let _ = reply.send(runtime.set_attachment_view_at(id, history, row));
+        }
+        SessionCommand::HistoryRows { request, reply } => {
+            let _ = reply.send(runtime.history_rows(request));
+        }
         SessionCommand::CaptureAttachmentView { id, reply } => {
             let result = runtime.capture_attachment_view(id).map(|frame| {
                 frame.map(|mut frame| {
@@ -1689,7 +1708,9 @@ fn session_actor_handle_command(
                     runtime.with_image_resource_data(id, generation, callback)
                 })?;
                 state.presentation.published();
-                Ok(Some(cleat_protocol::image_delivery::RenderBundle::live(update, images)))
+                let mut bundle = cleat_protocol::image_delivery::RenderBundle::live(update, images);
+                bundle.packet.history = runtime.history_extent()?;
+                Ok(Some(bundle))
             })();
             match &result {
                 // The daemon cache owns this captured generation, independently

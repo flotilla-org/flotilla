@@ -164,12 +164,19 @@ impl Peer {
         self.send(
             CHANNEL_CONTROL,
             MSG_CONTROL_OPEN_CHANNEL,
-            &OpenChannel { channel, session_id: session_id.into(), role, take: false, identity: AttachmentIdentity::default() },
+            &OpenChannel {
+                channel,
+                session_id: session_id.into(),
+                role,
+                take: false,
+                identity: AttachmentIdentity::default(),
+                size_vote: true,
+            },
         );
     }
 
     fn open_view(&mut self, channel: u32, view: u32, role: ChannelRole) {
-        self.send(channel, MSG_SESSION_OPEN_VIEW, &OpenView { view, role, take: false });
+        self.send(channel, MSG_SESSION_OPEN_VIEW, &OpenView { view, role, take: false, size_vote: true });
     }
 
     fn close_view(&mut self, channel: u32, view: u32) {
@@ -194,7 +201,7 @@ impl Peer {
     }
 
     fn role(&mut self, channel: u32, view: u32, role: ChannelRole, take: bool) {
-        self.send_view(channel, view, MSG_SESSION_ROLE, &RoleRequest { role, take });
+        self.send_view(channel, view, MSG_SESSION_ROLE, &RoleRequest { role, take, size_vote: true });
     }
 
     /// Read whatever arrives within `window`, acknowledging each render.
@@ -652,7 +659,7 @@ fn a_previous_protocol_peer_keeps_one_view_per_channel() {
     peer.send(1, MSG_SESSION_INPUT, &Input { event: TerminalInputEvent::Paste(TerminalPasteEvent { text: "back-live\n".into() }) });
     let live = peer.expect("live frame", |seen| seen.is_render() && seen.render().update.viewport_kind == TerminalViewportKind::LiveNormal);
     assert_eq!(live.view, None);
-    peer.send(1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Watcher, take: false });
+    peer.send(1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Watcher, take: false, size_vote: true });
     assert_eq!(peer.expect_role(1, None).role, ChannelRole::Watcher);
     peer.pump(Duration::from_millis(200));
     assert!(peer.seen.iter().all(|seen| seen.view.is_none()), "a previous-protocol peer received wrapped messages");

@@ -12,6 +12,9 @@ effective origin upwards when needed to fill the last viewport. It leaves the
 tracked cell in place so Ghostty can follow it through reflow. Primary-screen
 history remains readable while an application uses the alternate screen.
 
+`history_extent` and `history_rows` read the history by position for clients that
+keep its rows ([multiplayer attachments](multiplayer-attachments.md#history-kept-by-the-client)).
+
 The Ghostty patch adds explicit-screen tracked references, history observation
 tokens, a scoped render-state capture, and scoped graphics queries. Capture
 reuses the existing render-state row/cell readers. It rebuilds the scratch
