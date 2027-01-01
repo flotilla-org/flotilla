@@ -476,6 +476,7 @@ impl DaemonRuntime {
 
         let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone(), host_images);
         let local_host_reads = local_host.subscribe();
+        daemon.install_served_providers(Arc::new(local_host::Served(local_host_reads.clone())));
         daemon.install_adapter_acceptance(Arc::new(
             OwnAdapters::builder()
                 .daemon(Arc::downgrade(&daemon))
