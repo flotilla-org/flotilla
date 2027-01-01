@@ -566,7 +566,7 @@ async fn lost_vessel_resume_explains_rehydration() {
     let convoy = held.convoy();
     let view = crew.crew_state(&context, &convoy).await.expect("crew state");
     assert_eq!(view.members[0].state, "lost");
-    assert_eq!(view.members[0].reason.as_deref(), Some("lost, recoverable: host reboot"));
+    assert_eq!(view.members[0].reason.as_deref(), Some("trying again: host reboot"));
     // The lost vessel interrupts its work: the view derives it from the vessel's record.
     assert_eq!(convoy.phase, ConvoyPhase::Interrupted);
     assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Interrupted);

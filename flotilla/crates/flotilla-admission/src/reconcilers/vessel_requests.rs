@@ -241,14 +241,17 @@ impl VesselRequests {
         let mut works = Vec::new();
         // Each convoy with what its launches are launches of; none for a convoy no home holds.
         let mut launch_ofs = Vec::new();
-        // Each convoy's relaunches, by work.
+        // The relaunches of each convoy whose works' launches are read at every home, by work: a
+        // standing one, or one a work of which was relaunched.
         let mut relaunching = Vec::new();
         for (convoy, convoy_home) in convoys {
             let read = self.works.convoy(convoy, convoy_home).await.map_err(ResourceError::other)?;
             let launch_of = flotilla_resources::convoy::launch_of(convoy);
             let of = read.map(|read| {
                 works.extend(read.needing);
-                relaunching.push(((convoy.clone(), convoy_home.clone()), read.relaunches, read.kept));
+                if read.kept || read.relaunches.values().any(|relaunches| *relaunches > 0) {
+                    relaunching.push(((convoy.clone(), convoy_home.clone()), read.relaunches, read.kept));
+                }
                 read.works.iter().map(|work| flotilla_resources::vessel_resource_name(launch_of, work)).collect::<Vec<_>>()
             });
             launch_ofs.push(((convoy.clone(), convoy_home.clone()), of));
@@ -449,7 +452,8 @@ struct Crew {
     kept: bool,
 }
 
-/// The works' launches at every home, by convoy, its home and the work's launch name.
+/// The launches at every home of the works of standing and relaunched convoys, by convoy, its home
+/// and the work's launch name.
 type Standing = BTreeMap<(String, String, String), Crew>;
 
 /// The launches to request, the live ones no work wants and the stale ones to release, given the
