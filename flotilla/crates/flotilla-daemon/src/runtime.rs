@@ -1572,7 +1572,8 @@ fn spawn_checkout_controller(
         home,
         engine.checkout_facts.clone(),
     )
-    .with_branch_validation(Arc::new(checkouts::ForgeBranchValidation { daemon: Arc::clone(&state.daemon) }));
+    .with_branch_validation(Arc::new(checkouts::ForgeBranchValidation { daemon: Arc::clone(&state.daemon) }))
+    .telling(state.daemon.attentions(), state.namespace.clone());
     let actuator = Arc::new(actuator);
     // This host's checkout inspector answers gates' inspection requests through the same
     // actuator, so an inspection is recorded as the controller records it.
