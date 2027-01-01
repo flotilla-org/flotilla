@@ -140,7 +140,7 @@ impl Connection {
         let every =
             move || heard.read().expect("heard instances").iter().map(|(name, heard)| (name.clone(), heard.clone())).collect::<Vec<_>>();
         let declaring = every.clone();
-        let declared = move || declaring().iter().for_each(|(_, heard)| _ = heard.declared.send_replace(()));
+        let declared = move || declaring().iter().for_each(|(_, heard)| heard.declared.send_replace(()));
         let connections = tokio::sync::watch::Sender::new(0);
         let connected = connections.clone();
         let listing = tokio::sync::watch::Sender::new(Listing::Unasked);

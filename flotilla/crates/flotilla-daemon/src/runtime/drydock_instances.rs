@@ -226,14 +226,17 @@ impl Drydockd {
     }
 }
 
+/// A drydockd's API, and how the agents of its vessels are reached.
+type Client = (Arc<dyn ProviderApi>, Arc<dyn AgentLink>);
+
 #[cfg(unix)]
-fn client(socket: &Path) -> Result<(Arc<dyn ProviderApi>, Arc<dyn AgentLink>), String> {
+fn client(socket: &Path) -> Result<Client, String> {
     let client = drydock::client::Client::local(socket).map_err(|error| error.to_string())?;
     Ok((flotilla_drydock::api::provider_api(Arc::new(client)), flotilla_drydock::agent::link()))
 }
 
 #[cfg(not(unix))]
-fn client(_: &Path) -> Result<(Arc<dyn ProviderApi>, Arc<dyn AgentLink>), String> {
+fn client(_: &Path) -> Result<Client, String> {
     Err("a drydockd is driven on Unix alone".into())
 }
 
