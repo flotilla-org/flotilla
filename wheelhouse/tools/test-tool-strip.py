@@ -232,7 +232,7 @@ class ToolStrip(ServedApp):
                 self.picture('keys-%s-%s' % ('wide' if wide else 'narrow', listed.split(' ')[0].lower()))
             # The layout's menu, by Return; Escape closes it, then leaves.
             self.screen.key('Return')
-            time.sleep(.3)
+            self.until('the menu, which takes the keys', lambda: not self.keyed())
             self.picture('layout-menu-%s' % ('wide' if wide else 'narrow'))
             self.screen.key('Escape')
             self.until('the keys back in it', self.keyed)

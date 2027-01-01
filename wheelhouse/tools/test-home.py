@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -154,7 +153,7 @@ class Home(ServedApp):
             self.screen.key('Down')
             self.until('the next entry', lambda: self.keyed() != was)
         self.screen.key('Return')
-        time.sleep(.3)
+        self.until('the menu, which takes the keys', lambda: not self.keyed())
         for key in (*keys, 'Return'):
             self.screen.key(key)
         self.until('the keys back in the strip', lambda: self.keyed() == name + ', Layout')
