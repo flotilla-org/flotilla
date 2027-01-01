@@ -162,6 +162,7 @@ internal B32 uishell_ambient_capture(void);
 #endif
 #include "uishell/uishell_table_diagnostics.c"
 #include "uishell/uishell_rich_text_diagnostics.c"
+#include "uishell/uishell_page_still_diagnostics.c"
 #include "uishell/uishell_parts_diagnostics.c"
 #include "uishell/uishell_picker_page_diagnostics.c"
 #include "uishell/uishell_connect_diagnostics.c"

@@ -113,7 +113,7 @@ page. A row keeps its height and a chip its place whatever they say: leave room
 for the longest. What only the person changes needs none, as they
 asked for what moves then. What a page says about a choice goes under everything else.
 
-`uishell_parts_diagnostics.c` has two checks any page's diagnostics can run,
+`uishell_page_still_diagnostics.c` has two checks any page's diagnostics can run,
 at the widths, text sizes and display scales it chooses:
 
 | Check | Counts |

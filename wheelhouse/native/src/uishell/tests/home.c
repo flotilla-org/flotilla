@@ -5,7 +5,7 @@
 // scenario tells what to change (--home_steps, what it reads its steps from).
 // Included by state_behaviour.c.
 
-#include "uishell/uishell_parts_diagnostics.c"
+#include "uishell/uishell_page_still_diagnostics.c"
 
 typedef struct HomeParts HomeParts;
 struct HomeParts
