@@ -798,7 +798,7 @@ impl Aggregator {
             convoys.extend(change.convoy().map(str::to_owned).or(held));
             match change {
                 CrewChange::Every => return self.reread_every_convoy().await,
-                CrewChange::Session { session, convoy: None, .. } | CrewChange::Observed { session, convoy: None, .. } => {
+                CrewChange::Session { session, convoy: None, .. } => {
                     sessions.insert(session);
                 }
                 CrewChange::Convoy(_) | CrewChange::Vessel { .. } | CrewChange::Session { .. } | CrewChange::Observed { .. } => {}

@@ -7,6 +7,7 @@ use std::{
     os::windows::{ffi::OsStrExt, process::CommandExt},
     process::{Child, Command, Stdio},
     ptr::null_mut,
+    time::{Duration, Instant},
 };
 
 use porthole_core::{
@@ -23,6 +24,7 @@ use windows_sys::Win32::{
 };
 
 use super::*;
+use crate::native::foreground;
 
 const TITLE: &str = "PORTHOLE_ELEMENTS_FIXTURE_TITLE";
 const SAVE: usize = 1;
@@ -105,7 +107,10 @@ impl App {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         let surface = adapter.surface_alive(found.pid, &found.platform_ref).await.unwrap().unwrap();
-        Self { child, adapter, surface }
+        let app = Self { child, adapter, surface };
+        // UI Automation may list a window a moment after it opens.
+        app.wait("button[name='Save']", Duration::from_secs(5)).await.unwrap();
+        app
     }
 
     async fn rows(&self) -> Vec<ElementRow> {
@@ -157,7 +162,7 @@ fn foreground_and_pointer() -> (usize, (i32, i32)) {
     let mut pointer = POINT { x: 0, y: 0 };
     unsafe {
         GetCursorPos(&mut pointer);
-        (GetForegroundWindow() as usize, (pointer.x, pointer.y))
+        (foreground() as usize, (pointer.x, pointer.y))
     }
 }
 
@@ -267,6 +272,8 @@ async fn focusing_brings_the_window_forward() {
     assert_eq!(delivery, Delivery::Confirmed);
     assert!(app.row("text_field", "Name").await.focused);
     assert_eq!(foreground_and_pointer(), (app.hwnd() as usize, pointer));
+    app.adapter.text(&app.surface, "typed").await.unwrap();
+    app.wait("text_field[value*='typed']", Duration::from_secs(5)).await.unwrap();
 }
 
 fn wide(text: &str) -> Vec<u16> {

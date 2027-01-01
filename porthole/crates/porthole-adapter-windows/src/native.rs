@@ -209,10 +209,7 @@ impl WindowsAdapter {
             if regex.as_ref().is_some_and(|r| !r.is_match(info.title.as_deref().unwrap_or(""))) {
                 continue;
             }
-            if query
-                .frontmost
-                .is_some_and(|front| front != unsafe { GetForegroundWindow() as usize == hwnd })
-            {
+            if query.frontmost.is_some_and(|front| front != (foreground() as usize == hwnd)) {
                 continue;
             }
             candidates.push(Candidate {
@@ -236,7 +233,7 @@ impl WindowsAdapter {
                 // avoid a second wait budget or blocking another window's thread.
                 ShowWindowAsync(hwnd, SW_RESTORE);
             }
-            if GetForegroundWindow() != hwnd && SetForegroundWindow(hwnd) == 0 {
+            if foreground() != hwnd && SetForegroundWindow(hwnd) == 0 {
                 // A background automation process can lose foreground eligibility
                 // after another process supplies input. PowerToys' ManagedCommon
                 // activation helper uses an empty mouse event before retrying.
@@ -259,11 +256,8 @@ impl WindowsAdapter {
         }
         // Keep input serialized while yielding the worker during activation.
         for _ in 0..50 {
-            unsafe {
-                let hwnd = self.resolve(surface)?;
-                if GetForegroundWindow() == hwnd {
-                    return Ok(());
-                }
+            if foreground() == self.resolve(surface)? {
+                return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -300,7 +294,7 @@ impl WindowsAdapter {
     fn send(&self, surface: &SurfaceInfo, inputs: &[INPUT]) -> Result<()> {
         let hwnd = self.resolve(surface)?;
         unsafe {
-            if GetForegroundWindow() != hwnd {
+            if foreground() != hwnd {
                 return Err(PortholeError::new(
                     ErrorCode::SystemPermissionNeeded,
                     "target lost foreground before input",
@@ -454,7 +448,7 @@ pub(crate) struct ScreenPoint {
     y: i32,
 }
 
-/// Physical pixels to a logical point, for `hwnd`.
+/// Physical pixels to a logical point, in `hwnd`.
 pub(crate) fn window_scale(hwnd: HWND) -> Result<f64> {
     match unsafe { GetDpiForWindow(hwnd) } {
         0 => Err(PortholeError::new(ErrorCode::SurfaceDead, "window disappeared")),
@@ -469,11 +463,10 @@ pub(crate) fn screen_point(hwnd: HWND, x: f64, y: f64) -> Result<ScreenPoint> {
     unsafe {
         let _dpi = DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
         let mut rect: RECT = zeroed();
-        let dpi = GetDpiForWindow(hwnd);
-        if GetWindowRect(hwnd, &mut rect) == 0 || dpi == 0 {
+        if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err(PortholeError::new(ErrorCode::SurfaceDead, "window disappeared"));
         }
-        window_point(rect, dpi as f64 / 96.0, x, y)
+        window_point(rect, window_scale(hwnd)?, x, y)
     }
 }
 
@@ -523,6 +516,12 @@ fn move_to(point: ScreenPoint) -> INPUT {
 fn normalized(offset: i32, extent: i32) -> i32 {
     let extent = extent.max(1) as i64;
     ((offset as i64 * 65536 + extent - 1) / extent).clamp(0, 65535) as i32
+}
+
+/// The top-level window in the foreground, or null. Once UI Automation has focused a control,
+/// Windows may name the control itself.
+pub(crate) fn foreground() -> HWND {
+    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }
 }
 
 /// The process owning the top-level window under `point`.
@@ -885,7 +884,7 @@ impl Adapter for WindowsAdapter {
     }
     async fn focused_platform_surface_ref(&self) -> Result<Option<PlatformSurfaceRef>> {
         self.desktop()?;
-        let hwnd = unsafe { GetForegroundWindow() };
+        let hwnd = foreground();
         if hwnd.is_null() {
             Ok(None)
         } else {
@@ -1184,10 +1183,7 @@ fn capture(hwnd: HWND) -> Result<Screenshot> {
         image
             .write_to(&mut png, image::ImageFormat::Png)
             .map_err(|e| PortholeError::new(ErrorCode::InternalError, e.to_string()))?;
-        let scale = GetDpiForWindow(hwnd) as f64 / 96.0;
-        if scale == 0.0 {
-            return Err(PortholeError::new(ErrorCode::SurfaceDead, "window disappeared during capture"));
-        }
+        let scale = window_scale(hwnd)?;
         Ok(Screenshot {
             png_bytes: png.into_inner(),
             window_bounds_points: Rect {

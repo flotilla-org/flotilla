@@ -3,10 +3,13 @@
 
 use std::collections::BTreeSet;
 
-use super::{stalls_supervision::governor_at, *};
+use super::{
+    stalls_supervision::{governor_at, unseated_governor_at},
+    *,
+};
 use crate::leaf_engine::{schedule::StallSchedule, stalls::TURN_INACTIVITY_BOUND};
 use flotilla_messaging::{AdmittedMessage, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf};
-use flotilla_resources::Clock as _;
+use flotilla_resources::{crew_changes::CrewChange, Clock as _};
 use flotilla_store_testkit::PausedClock;
 
 /// The Message path, counting each call into it by name: every one reads or writes the store.
@@ -353,6 +356,33 @@ async fn a_supervisor_that_starts_takes_the_stall_that_waited_for_it() {
     judged_until(&case, &loop_task, 60, unanswered).await;
     elapse(300, &loop_task).await;
     let governor = governor_at(&case.home, "governor", true, 1).await;
+    judged_until(&case, &loop_task, 5, |case| case.stalled().is_some_and(|stall| stall.supervisor.is_some())).await;
+    assert_eq!(case.stalled().and_then(|stall| stall.supervisor).map(|supervisor| supervisor.convoy), Some(governor));
+}
+
+// Behaviour (#6148): a stall for a supervisor by its address goes to it once its session starts,
+// though its convoy, there all along, offers what it did.
+#[tokio::test(start_paused = true)]
+async fn a_supervisor_whose_session_starts_takes_the_stall_that_waited_for_it() {
+    let mut workflow = supervised_workflow();
+    workflow.supervision = Some(vec![
+        SupervisionTarget::ConvoyCrew { vessel: "work".into(), role: "bosun".into() },
+        SupervisionTarget::Address { address: "wheelhouse/governor".into() },
+    ]);
+    let case = supervised_case(workflow, &[]).await;
+    let (governor, vessel) = unseated_governor_at(&case.home, "governor", true, 1).await;
+    let sessions = &case.home.fixture().terminals.terminals;
+    let _following =
+        tokio_util::task::AbortOnDropHandle::new(sessions.follow(Arc::clone(case.home.service())).expect("follow the sessions"));
+    let (wake, _) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
+    let loop_task = run(&wake);
+    judged_until(&case, &loop_task, 60, |case| case.stalled().is_some()).await;
+    elapse(300, &loop_task).await;
+    assert!(case.stalled().expect("still stalled").supervisor.is_none(), "no agent is there yet");
+    // The store's follower tells of it, which virtual time does not wait for.
+    let mut told = flotilla_resources::crew_changes::recorded_changes(case.home.reads());
+    case.home.session(&vessel, "governor", "governor-session", "env");
+    while !matches!(told.next().await, Some(CrewChange::Session { .. })) {}
     judged_until(&case, &loop_task, 5, |case| case.stalled().is_some_and(|stall| stall.supervisor.is_some())).await;
     assert_eq!(case.stalled().and_then(|stall| stall.supervisor).map(|supervisor| supervisor.convoy), Some(governor));
 }
