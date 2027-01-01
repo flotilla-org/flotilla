@@ -467,7 +467,8 @@ async fn a_vendor_refusing_to_provision_fails_its_convoy() {
     assert!(why.contains("dummy vendor refuses to provision") && !why.contains("failed: "), "{why}");
     let row = daemon.wait_row("the message", "inbox", r#"to == "operator" && state == "waiting""#, |_| true).await;
     let title = text(&row, "title");
-    assert!(title.starts_with(&format!("{first}: dummy vendor refuses to provision")), "the inbox lists it by what failed and why: {title}");
+    let why = format!("{first}: dummy vendor refuses to provision");
+    assert!(title.starts_with(&why), "the inbox lists it by what failed and why: {title}");
 
     daemon.vendor().refuse_provisioning(false);
     let accepted = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
