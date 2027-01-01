@@ -288,6 +288,19 @@ class ToolStrip(ServedApp):
         self.assertEqual(self.entry('North buoy')['name'], 'North buoy, Go to, Buoy')
         self.picture('unheard-of')
 
+    def test_a_project_and_an_agent_have_one_too(self):
+        self.crew()
+        self.invoke('toggle_wide_tool_strip')
+        self.activate('project', 'project:wheelhouse')
+        self.until("the project's", lambda: 'Tool strip' in self.names())
+        self.assertNotIn('coder', self.names())
+        self.picture('project')
+        self.activate('session', 'host:feta/convoy:strip/role:coder/session:s1')
+        self.until("the agent's", lambda: 'coder' in self.names() and 'reviewer' not in self.names())
+        self.assertEqual(self.names()[:3], ['coder', 'Tasks', 'Checklist'])
+        self.assertIn('Tool strip', self.names())
+        self.picture('agent')
+
     def test_pointed_at_it_says_its_name(self):
         self.crew(user='theme: "Default (Light)"\n')
         self.told()

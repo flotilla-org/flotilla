@@ -304,7 +304,7 @@ workspace kind="ship" {{
 
 #[test]
 fn a_removed_subject_keeps_its_strip_in_its_workspace_and_across_a_restart() {
-    let mut sidebar = crew();
+    let sidebar = crew();
     let before = listed(&sidebar, &[]);
     let name = format!("workspace/{}", common::WORKER);
     let record = sidebar.export_record(&name).unwrap();

@@ -654,15 +654,16 @@ uishell_tool_strip_entry_ui(UIShell_StripBuild *b, Rng2F32 rect, String8 section
 
   B32 asked = b->request.size && str8_match(b->request, id, 0);
   String8 slot = entry->opens == WHEELHOUSE_STRIP_OPENS_SLOT ? uishell_sidebar_string(entry->slot) : str8_zero();
+  // A View not shown is in no panel, whose menu it would have.
+  RD_ViewAddress view = slot.size ? uishell_store_placed_view(b->owner, slot) : rd_nil_view_address;
   if(ui_right_clicked(sig) || uishell_tool_strip_menu_key(sig.box))
   {
     Vec2F32 at = ui_right_clicked(sig) ? sub_2f32(ui_mouse(), sig.box->rect.p0) : v2f32(dim_2f32(rect).x, 0);
     if(has_node) { uishell_row_menu_open(b->ws, node, uishell_sidebar_is_subject(node), key, at, 0); }
-    else if(slot.size) { ui_ctx_menu_open(ui_key_from_string(key, str8_lit("view_menu")), key, at); }
+    else if(!rd_view_address_is_nil(view)) { ui_ctx_menu_open(ui_key_from_string(key, str8_lit("view_menu")), key, at); }
   }
   if(slot.size)
   {
-    RD_ViewAddress view = uishell_store_placed_view(b->owner, slot);
     if(!has_node && !rd_view_address_is_nil(view)) { uishell_tool_strip_view_menu(ui_key_from_string(key, str8_lit("view_menu")), sig.box, view); }
     uishell_tool_strip_view_drag(b->ws, sig, b->owner, slot);
   }

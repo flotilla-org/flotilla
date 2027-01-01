@@ -2803,6 +2803,23 @@ uishell_store_thread_read(RD_ViewAddress view, String8 kind)
   return str8_match(kind, str8_lit("checklist"), 0) || str8_match(kind, str8_lit("agent_tasks"), 0) ? uishell_agent_document_thread_read(view) : 0;
 }
 
+// What `view` calls itself, as its tab does, in text alone: the strip is read
+// before a window's first UI build, which a tab's title takes its colors from.
+internal String8
+uishell_store_view_title(Arena *arena, CFG_Node *view)
+{
+  String8 title = rd_view_label_from_cfg(view), expr = rd_expr_from_cfg(view);
+  if(title.size == 0 && expr.size != 0 && str8_match(view->string, str8_lit("table"), 0)) { return uishell_table_title(arena, expr); }
+  if(title.size == 0) { title = rd_name_from_cfg(view); }
+  if(title.size == 0) { title = str8_skip_last_slash(rd_path_from_cfg(view)); }
+  if(title.size == 0 && expr.size != 0)
+  {
+    RD_Source source = rd_source_from_expr(arena, expr);
+    if(source.kind != WHEELHOUSE_SOURCE_QUERY) { title = str8_skip_last_slash(source.name); }
+  }
+  return title;
+}
+
 internal const WheelhouseStrip *
 uishell_store_strip(CFG_Node *owner)
 {
@@ -2820,10 +2837,7 @@ uishell_store_strip(CFG_Node *owner)
     views[i].kind = uishell_sidebar_text(doc.views[i]->string);
     // Only a View of the person's own goes by its tab's title.
     if(!str8_match(str8_prefix(doc.keys[i], 2), str8_lit("t:"), 0))
-    {
-      DR_FStrList title = rd_title_fstrs_from_cfg_ex(arena, doc.views[i], 0, 0);
-      views[i].title = uishell_sidebar_text(dr_string_from_fstrs(arena, &title));
-    }
+    { views[i].title = uishell_sidebar_text(uishell_store_view_title(arena, doc.views[i])); }
     views[i].showing = rd_view_is_selected(view);
     views[i].focused = views[i].showing && rd_panel_address_match(rd_panel_from_view(view), ws->active_panel);
     views[i].thread = uishell_store_thread_read(view, doc.views[i]->string);
