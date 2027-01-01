@@ -168,7 +168,10 @@ impl LocalImageCache for DockerImageCache {
             .await
             .map_err(|error| self.explain(error))?;
         if !output.success() {
-            return Ok(None);
+            return match super::runner::docker_has_no_image(&output.stderr) {
+                true => Ok(None),
+                false => Err(self.explain(output.stderr.trim().to_owned())),
+            };
         }
         let value: serde_json::Value = serde_json::from_str(&output.stdout).map_err(|error| error.to_string())?;
         let image = value.get(0).ok_or("Docker inspection returned no image")?;

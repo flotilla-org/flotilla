@@ -224,6 +224,23 @@ impl CapabilityNeed {
         }
     }
 
+    /// Why `facts` do not say whether this need is met, where a look was made for it that did not.
+    pub fn unknown_in<'a>(
+        &self,
+        declared: &crate::capabilities::CapabilityDeclarations,
+        facts: &'a crate::FulfilmentFacts,
+    ) -> Option<&'a crate::CapabilityFinding> {
+        if declared.host_gives(self) {
+            return declared.finding(self, Some(facts)).filter(|finding| finding.value == crate::ConditionValue::Unknown);
+        }
+        match self {
+            Self::Harness { adapter, .. } => facts.unknown(&format!("harness:{adapter}")),
+            Self::Toolchain(_) | Self::GuiSession => facts.unknown(crate::unversioned_capability(&self.capability_string())),
+            Self::Capability(value) if value.starts_with("harness:") => facts.unknown(crate::unversioned_capability(value)),
+            _ => None,
+        }
+    }
+
     pub fn conflicts_with(&self, other: &Self) -> bool {
         matches!((self, other), (Self::Platform(left), Self::Platform(right)) if left != right)
     }
@@ -352,9 +369,10 @@ impl FulfilmentKindSpec {
     /// Bring the observation-derived grants in line with the host's latest
     /// facts: a host-direct kind holds `display:gui-session` exactly while
     /// its probe observes a usable GUI session (#4002). Returns whether the
-    /// grants changed.
+    /// grants changed: a probe that got no answer changes none.
     pub fn observe_grants(&mut self, facts: &crate::FulfilmentFacts) -> bool {
-        if !matches!(self.realisation, FulfilmentRealisation::HostDirect) {
+        let unknown = facts.unknown(&FulfilmentGrant::gui_session().0).is_some();
+        if unknown || !matches!(self.realisation, FulfilmentRealisation::HostDirect) {
             return false;
         }
         if facts.gui_session_logged_in {

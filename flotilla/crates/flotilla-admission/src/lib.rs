@@ -9,6 +9,7 @@ pub mod convoy_title;
 pub mod homes;
 pub mod image_build;
 pub mod kinds;
+pub mod placement_wait;
 pub mod ports;
 pub mod preview;
 pub mod project_image_layers;
