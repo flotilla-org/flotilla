@@ -370,7 +370,8 @@ fn a_video_track_without_forms_serves_cpu_frames() {
     let (accepted, connected) = exchange(offer(), None, &[select(1, true, false)]);
     let (accepted, connected) = (accepted.unwrap(), connected.unwrap());
     assert_eq!(accepted.admissions, vec![admitted_video(1, Form::Cpu)]);
-    assert_eq!((accepted.video_form, connected.video_form), (Some(Form::Cpu), Some(Form::Cpu)));
+    assert_eq!(connected.admissions, vec![admitted_video(1, Form::Cpu)]);
+    assert_eq!(accepted.video_form, Some(Form::Cpu));
     let (host, peer) = pair();
     let worker = thread::spawn(move || handshake::accept(host, &offer(), None, &[]));
     let offered = handshake::connect(peer).unwrap();
@@ -400,11 +401,11 @@ fn the_consumer_selects_one_offered_form_and_both_sides_know_it() {
     let accepted = worker.join().unwrap().unwrap();
     let expected = vec![admitted_video(1, Form::D3d11), admitted(3)];
     assert_eq!((&accepted.admissions, &connected.admissions), (&expected, &expected));
-    assert_eq!((accepted.video_form, connected.video_form), (Some(Form::D3d11), Some(Form::D3d11)));
+    assert_eq!(accepted.video_form, Some(Form::D3d11));
 
     // No form selects CPU frames, which this track offers too.
     let (accepted, connected) = exchange(offer, None, &[select(1, true, false)]);
-    assert_eq!(connected.unwrap().video_form, Some(Form::Cpu));
+    assert_eq!(connected.unwrap().admissions[0].form, Some(Form::Cpu));
     assert_eq!(accepted.unwrap().video_form, Some(Form::Cpu));
 }
 
@@ -424,7 +425,7 @@ fn a_form_the_track_does_not_offer_is_unavailable() {
     let (accepted, connected) = exchange(video_offer(&only_d3d11), None, &selection);
     let (accepted, connected) = (accepted.unwrap(), connected.unwrap());
     assert_eq!(connected.admissions, vec![refused(1, Refusal::Unavailable), admitted(3)]);
-    assert_eq!((accepted.video_form, connected.video_form), (None, None));
+    assert_eq!(accepted.video_form, None);
 
     // CPU, by naming no form, is not offered here either.
     let (accepted, connected) = exchange(video_offer(&only_d3d11), None, &[select(1, true, false)]);
