@@ -4,7 +4,8 @@ What `+` opens: a workspace whose one view chooses what to start in it. The
 sketches beside this page show its layout and behaviour; open them in a
 browser and click. The names, machines and percentages in them are made up.
 The same view is a part of [Home](../home.md): beside other views it stays after a
-start, and what it starts opens in a workspace of its own.
+start, and what it starts opens in a workspace of its own once flotilla
+publishes it.
 
 | Sketch | Shows |
 |---|---|
@@ -76,10 +77,29 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
 
 Start is ready when there is a message and flotilla would take the start.
 `flotilla convoy start` runs with the same flags and the message as its
-instruction. The picker then waits; once flotilla publishes the convoy, its
-own workspace replaces the picker's, and the choices are remembered for that
-project and workflow, all but the title. A start flotilla refuses gives the
-picker back with the reason.
+instruction. The workspace `+` opened becomes what was started: from Start on it
+is that convoy's, with the same identity and place, and takes its title. The
+choices are remembered for that project and workflow, all but the title. A start
+flotilla refuses gives the picker back with the reason.
+
+- **While it starts**, the page shows the message and, under it, what is
+  happening and on which machine. Both come from the convoy's own row (its
+  phase, readiness and host), read afresh each time: Wheelhouse keeps no state of
+  a start.
+- **Once an agent is up**, when flotilla lists a live session of the convoy, the
+  workspace shows what any workspace of a convoy does.
+- **If it fails**, the page and the row say so, with flotilla's reason, until the
+  person acts. It is never among the ended, nor closed by itself. A failure that
+  was not watched, such as one before Wheelhouse last started, is read by the
+  convoy's address, and says "This failed". Where flotilla has no answer, it says
+  that it has ended and that flotilla didn't say how.
+- **Try again** makes the same start, under a new name, in the same workspace.
+  **Change something first** gives the picker back with the message and choices
+  as they were. The attempt before is flotilla's to remember; the inbox has its
+  message.
+
+The message and choices are in the workspace's record (`started`) from Start
+until an agent is up, so that both work after a restart, and are then deleted.
 
 A picker left without starting anything closes. What was typed in its message
 box waits for the window's next picker.

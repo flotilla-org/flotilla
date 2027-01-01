@@ -177,7 +177,7 @@ illustrative. They show the shape, not the final grammar.
     - Its row ends with how it ended, Landed or Abandoned, in place of the
       ended mark. A retired record is in no listing, so its row is read once
       by its address. Where that says neither, or can't be read, the row says
-      Finished.
+      Ended, and its workspace that flotilla didn't say how.
     - Its workspace closes 4 hours after it was last shown, or after the
       crew finished if that is later (`CLOSE_FINISHED_AFTER_MS`,
       `lifecycle.rs`). The time is kept in the workspace's record. It doesn't
@@ -186,9 +186,12 @@ illustrative. They show the shape, not the final grammar.
     - A crew that failed can be run again while its fleet lists it, so it
       hasn't finished: it stays in the list. Its row says Failed, and why,
       in its fleet's words (#997). Once its fleet drops it, it has finished
-      as Failed. If its workspace never held more than its own empty page,
-      it closes at once rather than after 4 hours, with the same exceptions.
-      One that had an agent, or that the person changed, waits.
+      as Failed. What `+` started and failed before an agent was up stays in
+      the list, in place, until the person acts
+      ([The picker](new-picker/README.md#starting)). If another's workspace
+      never held more than its own empty page, it closes at once rather than
+      after 4 hours, with the same exceptions. One that had an agent, or that
+      the person changed, waits.
     - Crews of one project with the same name, such as the attempts at a
       standing role, are told apart by the number of their launch:
       "governor #5973".
