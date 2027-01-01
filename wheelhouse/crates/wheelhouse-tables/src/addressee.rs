@@ -107,7 +107,7 @@ impl Addressee {
 
     /// How the last message sent stands.
     pub(crate) fn sending(&mut self) -> Acting<'_> {
-        self.sent.map_or(Acting::Idle, |row| acting(&mut self.marks, row))
+        self.sent.map_or(Acting::Idle, |row| acting(&self.marks, row))
     }
 
     fn sends(&self, row: Key, verbs: &Verbs) -> Option<Acts> {

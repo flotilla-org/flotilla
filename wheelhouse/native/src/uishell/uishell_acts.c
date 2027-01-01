@@ -114,7 +114,7 @@ uishell_acts_settle(UIShell_Acts *a)
   UIShell_ActsState *s = a->state;
   WheelhouseCore *core = a->core;
   if(s->sent_size == 0) { return 0; }
-  U32 acting = a->message ? wheelhouse_table_message_sending(a->table) : wheelhouse_table_acting(a->table, uishell_sidebar_text(str8(s->sent, s->sent_item)));
+  U32 acting = a->message ? wheelhouse_table_message_sending(a->table) : wheelhouse_table_acting(a->table, uishell_sidebar_text(str8(s->sent, s->sent_item)), 0);
   if(acting == WHEELHOUSE_ACTING_PENDING) { return 0; }
   B32 done = acting != WHEELHOUSE_ACTING_FAILED;
   if(done && !s->sent_form) { uishell_acts_draft_set(core, str8(s->sent, s->sent_item), str8_zero()); }
@@ -174,6 +174,7 @@ uishell_acts_layout(UIShell_Acts *a, B32 done, F32 width)
   F32 w = width - 2*l->space_s, inner = w - 2*l->space_m, y = l->space_m;
   a->width = w;
   a->said = s->error_size ? str8(s->error, s->error_size) :
+            a->form && a->form->unavailable.len ? uishell_sidebar_string(a->form->unavailable) :
             a->acts.acting == WHEELHOUSE_ACTING_FAILED ? uishell_sidebar_string(a->acts.reason) :
             a->acts.acting == WHEELHOUSE_ACTING_PENDING ? str8_lit("Sending…") : str8_zero();
   if(a->said.size) { y += uishell_text_lines(arena, a->said, l->font, l->size, inner).count*l->line + l->space_s; }
@@ -342,7 +343,7 @@ uishell_acts_run_form(UIShell_Acts *a)
   {
     WheelhouseText *drafts = push_array(ui_build_arena(), WheelhouseText, act->fields_len);
     for(U64 i = 0; i < act->fields_len; i += 1) { drafts[i] = uishell_sidebar_text(uishell_acts_draft_key(ui_build_arena(), a->item, act, i)); }
-    if(wheelhouse_row_menu_run(a->row, a->core, a->provider, a->form_index, given, act->fields_len, drafts, act->fields_len, a->window, &error))
+    if(wheelhouse_row_menu_run(a->row, a->core, a->provider, a->in_table, a->table, a->form_index, given, act->fields_len, drafts, act->fields_len, a->window, &error))
     { uishell_acts_open(s, a->core, a->item, 0); }
   }
   else if(wheelhouse_table_act_run(a->table, a->form_index, given, act->fields_len, &error)) { uishell_acts_ran(s, a->item, act); }
@@ -399,7 +400,7 @@ uishell_acts_form(UIShell_Acts *a, UI_Box *card)
     run = run || frame->enter;
   }
   if(act->confirm.len) { uishell_text(l, card, v2f32(l->space_m, a->confirm_y), inner, uishell_sidebar_string(act->confirm), l->text, str8_lit("acts_confirm"), 0); }
-  B32 busy = a->acts.acting == WHEELHOUSE_ACTING_PENDING, cancel = s->close_form;
+  B32 busy = a->acts.acting == WHEELHOUSE_ACTING_PENDING || act->unavailable.len != 0, cancel = s->close_form;
   s->close_form = 0;
   UI_Parent(card)
   {
@@ -495,7 +496,7 @@ uishell_acts_end(UIShell_Acts *a, Rng2F32 rect)
   if(a->said.size)
   {
     uishell_text(l, card, v2f32(l->space_m, l->space_m), a->width - 2*l->space_m, a->said,
-                 a->acts.acting == WHEELHOUSE_ACTING_PENDING && !a->state->error_size ? l->muted : l->refusal, str8_lit("acts_said"), 0);
+                 a->acts.acting == WHEELHOUSE_ACTING_PENDING && !a->state->error_size && !(a->form && a->form->unavailable.len) ? l->muted : l->refusal, str8_lit("acts_said"), 0);
   }
   if(a->form) { uishell_acts_form(a, card); }
   else { uishell_acts_box(a, card); }

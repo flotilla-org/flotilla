@@ -25,7 +25,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, oneshot};
 use wheelhouse_core::presentation::VerbRun;
 use wheelhouse_core::{EntityRef, Sidebar};
-use wheelhouse_tables::{Answer, RowMenu, Standing};
+use wheelhouse_tables::{Answer, Owner, RowMenu, Standing};
 use wheelhouse_tables_http::{Binding, ServedProvider, Tender};
 
 const PUBLICATION: &str = "tender/ab12:flotilla/http";
@@ -557,7 +557,7 @@ impl Remote {
         remote.provider.read_verbs();
         let mut menu = RowMenu::open(&remote.sidebar, &EntityRef::new(PROVIDER, "convoy", CONVOY));
         remote.until("its verbs", |r| r.provider.acts_wait().is_none());
-        menu.read(&remote.sidebar, Some(&remote.provider));
+        menu.read(&remote.sidebar, Owner::Fleet(Some(&remote.provider)));
         (remote, menu)
     }
 
@@ -688,10 +688,10 @@ fn a_menu_of_a_fleet_that_is_away_says_so() {
     remote.until("no route", status("waiting: no route to its host"));
     remote.provider.read_verbs();
     let mut menu = RowMenu::open(&remote.sidebar, &EntityRef::new(PROVIDER, "convoy", CONVOY));
-    menu.read(&remote.sidebar, Some(&remote.provider));
+    menu.read(&remote.sidebar, Owner::Fleet(Some(&remote.provider)));
     assert_eq!((menu.acts().len(), menu.wait()), (0, "the fleet can't be reached (waiting: no route to its host)"));
     remote.tender.set(available());
     remote.until("its verbs", |r| r.provider.acts_wait().is_none());
-    menu.read(&remote.sidebar, Some(&remote.provider));
+    menu.read(&remote.sidebar, Owner::Fleet(Some(&remote.provider)));
     assert_eq!((menu.acts().len(), menu.wait()), (1, ""));
 }

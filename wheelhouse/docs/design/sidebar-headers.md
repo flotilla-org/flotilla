@@ -118,6 +118,14 @@ between groups and an empty group left out:
 - The server's verbs are read when a menu first opens, never for a row or a
   frame. Until they are there the menu says it is waiting, or why the fleet
   can't be reached.
+- **A table's row** (a section that lists a table, as Inbox does) has the same
+  menu (#1012). Open does what choosing the row does. Its verbs are those the
+  table's server lists for the row's own kind, not for what the row is about,
+  and the table runs them without selecting the row. A refusal's lines
+  move the rows below down.
+- **A form outlives its act.** When the row leaves, or its server no longer
+  offers the act, the form stays with what was typed and says it can't be done
+  any more.
 - Detach Workspace and Close Workspace are commands in the palette, on the
   shown workspace. A workspace of no subject has Close workspace in its row's
   menu too, as nothing else would.
