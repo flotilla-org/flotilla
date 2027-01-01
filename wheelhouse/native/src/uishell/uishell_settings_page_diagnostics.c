@@ -359,6 +359,7 @@ uishell_settings_page_diagnostics(RD_WindowState *ws)
       uishell_themes_read();
       rd_setting_change(theme, WHEELHOUSE_CHANGE_EVERYWHERE, str8_zero());
       rd_setting_change(accent, WHEELHOUSE_CHANGE_TO, pink);
+      rd_setting_change(UISHELL_TOOL_STRIP_WIDE, WHEELHOUSE_CHANGE_TO, str8_lit("1"));
       uishell_settings_diag_open(d, "theme");
       rd_setting_choose_saved_theme(name);
       uishell_settings_diag_frames(d, 3);

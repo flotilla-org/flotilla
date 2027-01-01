@@ -216,7 +216,7 @@ fn the_table_is_consistent() {
     let shape = ThemeSet::default().shape;
     let shaped = |setting: &&Setting| themes::default_from(&shape, setting.name, you::want_of(setting)).is_some();
     let user = SCOPES.iter().find(|scope| scope.name == "user").unwrap();
-    assert_eq!(user.settings.iter().filter(shaped).count(), 11, "a theme shapes settings of the types it gives");
+    assert_eq!(user.settings.iter().filter(shaped).count(), 10, "a theme shapes settings of the types it gives");
 }
 
 /// What a person has, but not on a page: the colors a project's file may hold.

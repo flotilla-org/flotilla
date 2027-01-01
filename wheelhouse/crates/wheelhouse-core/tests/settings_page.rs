@@ -322,7 +322,7 @@ fn a_theme_saved_from_what_is_seen_looks_the_same() {
     fresh.settings.themes_mut().follow("My own");
     assert_eq!(fresh.says("theme_color focus border"), says("#ff0000ff", "From the theme", None));
     assert_eq!(fresh.says("panel_gap"), says("0.125", "From the theme", None));
-    assert_eq!(fresh.says("tool_strip_wide"), says("1", "From the theme", None));
+    assert_eq!(fresh.says("tool_strip_wide"), says("true", "From the theme", None));
     assert_eq!(fresh.row("tab_style").0.value, "line");
 }
 

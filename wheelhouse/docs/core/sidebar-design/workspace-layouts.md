@@ -135,7 +135,7 @@ workspace kind="harbours" name="Harbours" {
 }
 ```
 
-- `kind` is a View kind from `data/views.kdl`; `link` is what it opens and may
+- `kind` is a View kind that `data/views.kdl` gives `slot=true`; `link` is what it opens and may
   name facts in braces. `scope` narrows its rows ([how](following-panels.md#narrowing-a-table-by-one)). A fact
   in a `scope` is written as a quoted string.
 - `sets "<variable>" from="<output>"` sets a variable from one of the kind's
