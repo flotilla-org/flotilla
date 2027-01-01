@@ -2434,3 +2434,14 @@ wm_increase_contrast(void)
 {
   return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldIncreaseContrast];
 }
+
+internal B32
+wm_on_battery(void)
+{
+  CFTypeRef info = IOPSCopyPowerSourcesInfo();
+  if(info == 0) { return 0; }
+  CFStringRef source = IOPSGetProvidingPowerSourceType(info);
+  B32 result = source != 0 && CFStringCompare(source, CFSTR(kIOPMBatteryPowerKey), 0) == kCFCompareEqualTo;
+  CFRelease(info);
+  return result;
+}

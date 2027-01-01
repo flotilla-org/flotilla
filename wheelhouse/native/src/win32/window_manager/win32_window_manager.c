@@ -2245,3 +2245,10 @@ wm_increase_contrast(void)
   HIGHCONTRASTW high_contrast = {sizeof(high_contrast)};
   return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(high_contrast), &high_contrast, 0) && (high_contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
+
+internal B32
+wm_on_battery(void)
+{
+  SYSTEM_POWER_STATUS status = {0};
+  return GetSystemPowerStatus(&status) && status.ACLineStatus == 0;
+}

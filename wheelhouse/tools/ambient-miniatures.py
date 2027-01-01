@@ -76,7 +76,7 @@ def trial(out, mode, theme, seconds, verify):
         (dashboard / 'id').write_text('test')
         settings = '// uishell 0.1.0 user file\n\ninactive_panel_dim: 0\n'
         if mode == 'saved':
-            settings += 'welcome_background: "still:eddy"\n'
+            settings += 'background: "eddy"\nbackground_moves: 0\n'
         elif mode != 'plain':
             env['WHEELHOUSE_AMBIENT'] = 'eddy' if mode == 'hidden' else mode
         (root / 'user').write_text(settings)

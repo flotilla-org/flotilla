@@ -11,6 +11,8 @@
 #undef global
 #define FileInfo MACOS_SDK_FileInfo
 #import <Foundation/NSArray.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <Foundation/NSDate.h>
 #import <Foundation/NSDistributedNotificationCenter.h>
 #import <Foundation/NSString.h>

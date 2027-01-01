@@ -435,10 +435,10 @@ uishell_card_key(UI_Box *parent, String8 id)
 // Filled, rounded, thinly edged, and no focus ring around it; `focus` makes
 // it the box a text box in it takes its focus through.
 internal UI_Box *
-uishell_card(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, Vec4F32 color, String8 id, B32 focus)
+uishell_card_of(UIShell_Look *l, U32 part, UI_Box *parent, Rng2F32 rect, Vec4F32 color, String8 id, B32 focus)
 {
   UI_Box *card = &ui_nil_box;
-  UI_Parent(parent) UI_Rect(rect) UI_Focus(focus ? UI_FocusKind_On : UI_FocusKind_Null) UI_CornerRadius(l->radius_card) UI_BackgroundColor(color)
+  UI_FillScope(uishell_part_fill(l, part, color, (Rng2F32){0})) UI_Parent(parent) UI_Rect(rect) UI_Focus(focus ? UI_FocusKind_On : UI_FocusKind_Null) UI_CornerRadius(l->radius_card) UI_BackgroundColor(color)
   {
     ui_set_next_border_color(l->edge);
     card = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|(focus ? UI_BoxFlag_DefaultFocusNav : 0)|
@@ -447,11 +447,18 @@ uishell_card(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, Vec4F32 color, Strin
   return card;
 }
 
+internal UI_Box *
+uishell_card(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, Vec4F32 color, String8 id, B32 focus)
+{
+  return uishell_card_of(l, WHEELHOUSE_PART_CARD, parent, rect, color, id, focus);
+}
+
 // A card drawn where no box is, as a custom draw lays one out.
 internal void
-uishell_card_draw(UIShell_Look *l, Rng2F32 rect, Vec4F32 color)
+uishell_card_draw(UIShell_Look *l, UI_Fill *fill, Rng2F32 rect, Vec4F32 color)
 {
-  dr_rect(rect, color, ui_corner_radius_fit(rect, l->radius_card), 0, 1.f);
+  F32 r = ui_corner_radius_fit(rect, l->radius_card), radii[Corner_COUNT] = {r, r, r, r};
+  uishell_fill_draw(fill, rect, color, 0, radii, 0, 1.f);
 }
 
 ////////////////////////////////

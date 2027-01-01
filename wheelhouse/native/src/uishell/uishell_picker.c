@@ -581,7 +581,7 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
     x += needs[i] + l->space_xs;
   }
   F32 card_h = y + l->control_h + l->space_s, end_x = w - l->space_s - end_w;
-  UI_Box *card = uishell_card(l, p->root, r2f32p(p->x0, p->y, p->x1, p->y + card_h), l->surface, str8_lit("picker_message"), 0);
+  UI_Box *card = uishell_card_of(l, WHEELHOUSE_PART_MESSAGE_BOX, p->root, r2f32p(p->x0, p->y, p->x1, p->y + card_h), l->surface, str8_lit("picker_message"), 0);
   B32 start = field.enter;
   UI_Parent(card)
   {

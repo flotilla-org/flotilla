@@ -3506,7 +3506,7 @@ struct UIShell_RtChromeDraw
 internal UI_BOX_CUSTOM_DRAW(uishell_rt_chrome_draw)
 {
   UIShell_RtChromeDraw *d = (UIShell_RtChromeDraw *)user_data;
-  uishell_card_draw(d->look, box->rect, d->color);
+  uishell_card_draw(d->look, box->fill, box->rect, d->color);
 }
 
 // A Section's header row: what it shows, for the diagnostics, and its
@@ -6473,7 +6473,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
 
   //- The card: the text box and its button. The field takes focus through
   // the card, as the web View's address bar does through that View's root.
-  UI_Box *card = uishell_card(&look, root, card_rect, look.surface, str8_lit("rich_text"), 1);
+  UI_Box *card = uishell_card_of(&look, WHEELHOUSE_PART_MESSAGE_BOX, root, card_rect, look.surface, str8_lit("rich_text"), 1);
   B32 clicked_button = 0;
   UI_Parent(card)
   {
@@ -7224,7 +7224,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
         UIShell_RtChromeDraw *d = push_array(ui_build_arena(), UIShell_RtChromeDraw, 1);
         *d = chromes[i];
         UI_Box *box = &ui_nil_box;
-        UI_Rect(rects[i]) { box = ui_build_box_from_stringf(UI_BoxFlag_Floating, "###rt_chrome_%llx", (unsigned long long)d->key); }
+        UI_Rect(rects[i]) UI_FillScope(uishell_part_fill(d->look, WHEELHOUSE_PART_CARD, d->color, (Rng2F32){0})) { box = ui_build_box_from_stringf(UI_BoxFlag_Floating, "###rt_chrome_%llx", (unsigned long long)d->key); }
         ui_box_equip_custom_draw(box, uishell_rt_chrome_draw, d);
       }
     }

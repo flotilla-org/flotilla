@@ -179,3 +179,29 @@ lnx_wm_open_in_browser(String8 url)
   }
   scratch_end(scratch);
 }
+
+internal B32
+lnx_wm_on_battery(void)
+{
+  char *supplies = "/sys/class/power_supply";
+  DIR *dir = opendir(supplies);
+  B32 discharging = 0, mains = 0;
+  for(struct dirent *entry = dir ? readdir(dir) : 0; entry != 0; entry = readdir(dir))
+  {
+    if(entry->d_name[0] == '.') { continue; }
+    char *names[] = {"status", "online"}, said[2][16] = {{0}};
+    for EachElement(i, names)
+    {
+      char path[512];
+      snprintf(path, sizeof(path), "%s/%s/%s", supplies, entry->d_name, names[i]);
+      int file = open(path, O_RDONLY|O_CLOEXEC);
+      if(file < 0) { continue; }
+      if(read(file, said[i], sizeof(said[i]) - 1) < 0) { said[i][0] = 0; }
+      close(file);
+    }
+    discharging |= strncmp(said[0], "Discharging", 11) == 0;
+    mains |= said[1][0] == '1';
+  }
+  if(dir) { closedir(dir); }
+  return discharging && !mains;
+}

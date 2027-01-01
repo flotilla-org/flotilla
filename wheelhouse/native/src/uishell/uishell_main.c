@@ -66,6 +66,7 @@
 #include "uishell/uishell_terminal_environment.h"
 #include "uishell/uishell_terminal_glyph.h"
 #include "uishell/uishell_parts.h"
+#include "uishell/uishell_background.h"
 #include "uishell/uishell_notices.h"
 #include "uishell/uishell_views.h"
 #include "uishell/uishell_follow.h"

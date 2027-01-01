@@ -567,13 +567,8 @@ uishell_tool_strip_reveal(UI_Box *clip, F32 y, F32 height, F32 margin)
 // top and solid at the bottom, over entries that wait below its end.
 internal UI_BOX_CUSTOM_DRAW(uishell_tool_strip_fade_draw)
 {
-  Vec4F32 solid = *(Vec4F32 *)user_data, clear = solid;
-  clear.w = 0;
-  R_Rect2DInst *inst = dr_rect(box->rect, solid, 0, 0, 0);
-  inst->colors[Corner_00] = clear;
-  inst->colors[Corner_10] = clear;
-  inst->colors[Corner_01] = solid;
-  inst->colors[Corner_11] = solid;
+  F32 alphas[Corner_COUNT] = {[Corner_01] = 1, [Corner_11] = 1};
+  uishell_fill_draw(box->fill, box->rect, *(Vec4F32 *)user_data, alphas, 0, 0, 0);
 }
 
 // The entry whose name shows this frame.
@@ -733,6 +728,7 @@ uishell_tool_strip_build(RD_WindowState *ws, Rng2F32 rect, CFG_Node *owner, cons
 
   B32 keys = ws->tool_strip_focused && !ui_any_ctx_menu_is_open() && !ws->query_is_active;
   UI_Box *root = &ui_nil_box;
+  ui_push_fill(uishell_part_fill(&b.look, WHEELHOUSE_PART_TOOL_STRIP, b.look.background, rect));
   UI_Focus(keys ? UI_FocusKind_On : UI_FocusKind_Off) UI_Rect(rect) UI_BackgroundColor(b.look.background)
   {
     ui_set_next_child_layout_axis(Axis2_Y);
@@ -753,7 +749,7 @@ uishell_tool_strip_build(RD_WindowState *ws, Rng2F32 rect, CFG_Node *owner, cons
   UI_Parent(root) UI_Focus(UI_FocusKind_Null)
   {
     // The strip's seam with the workspace.
-    if(border >= 1.f) UI_Rect(r2f32p(width, 0, width+border, dim_2f32(rect).y)) UI_BackgroundColor(b.look.rule)
+    if(border >= 1.f && uishell_sidebar_style() == WHEELHOUSE_SIDEBAR_FLAT) UI_Rect(r2f32p(width, 0, width+border, dim_2f32(rect).y)) UI_BackgroundColor(b.look.rule)
     { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_from_string(root->key, str8_lit("seam"))); }
     F32 content = uishell_tool_strip_list_height(m, strip);
     UI_Key list = ui_key_from_string(root->key, str8_lit("list"));
@@ -824,6 +820,7 @@ uishell_tool_strip_build(RD_WindowState *ws, Rng2F32 rect, CFG_Node *owner, cons
   state->strip_keyed = b.keyed;
   ui_signal_from_box(clip);
   ui_signal_from_box(root);
+  ui_pop_fill();
 }
 
 internal void

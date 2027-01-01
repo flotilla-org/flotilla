@@ -400,3 +400,9 @@ wm_increase_contrast(void)
 {
   return 0;
 }
+
+internal B32
+wm_on_battery(void)
+{
+  return 0;
+}

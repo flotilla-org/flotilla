@@ -26,5 +26,7 @@ internal WM_Key lnx_wm_key_from_keysym(U32 keysym, B32 *right_sided);
 internal int lnx_wm_moveresize_code_from_border(Rng2F32 window_rect, F32 edge, F32 title_bar_thickness, B32 maximized, B32 in_client_area, Vec2F32 pos);
 internal WM_Cursor lnx_wm_cursor_from_moveresize_code(int code, WM_Cursor otherwise);
 internal void lnx_wm_open_in_browser(String8 url);
+// A battery discharges and no mains supplies power.
+internal B32 lnx_wm_on_battery(void);
 
 #endif // LINUX_WM_SHARED_H

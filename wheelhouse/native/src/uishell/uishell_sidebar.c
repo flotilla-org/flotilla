@@ -3397,13 +3397,10 @@ internal UI_BOX_CUSTOM_DRAW(uishell_sidebar_fade_draw)
     }
     break;
   }
-  Vec4F32 clear = color;
-  clear.w = 0;
   dr_truncated_fancy_run_list(ui_box_text_position(box), &box->display_fruns, 100000.f, (FNT_Run){0});
   F32 width = Min(dim_2f32(box->rect).x, floor_f32(box->font_size*2.5f));
-  R_Rect2DInst *inst = dr_rect(r2f32p(box->rect.x1-width, box->rect.y0, box->rect.x1, box->rect.y1), color, 0, 0, 0);
-  inst->colors[Corner_00] = inst->colors[Corner_01] = clear;
-  inst->colors[Corner_10] = inst->colors[Corner_11] = color;
+  F32 alphas[Corner_COUNT] = {[Corner_10] = 1, [Corner_11] = 1};
+  uishell_fill_draw(box->fill, r2f32p(box->rect.x1-width, box->rect.y0, box->rect.x1, box->rect.y1), color, alphas, 0, 0, 0);
 }
 
 internal void
@@ -3512,6 +3509,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
       Vec4F32 *background = push_array(arena, Vec4F32, 1);
       *background = r->background;
       ui_box_equip_custom_draw(label, uishell_sidebar_fade_draw, background);
+      label->fill = r->selected ? 0 : uishell_fill_over(0, ui_state->fill, r->background);
       // A row's rich hover names it in full; a header's title has none, and
       // the shell's truncated-text hover only reads text it draws itself.
       if(r->project && ui_pointed_at(label)) UI_Tooltip RD_Font(RD_FontSlot_Main)
@@ -4194,7 +4192,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   UI_Box *root;
   UI_Focus(section_panel ? UI_FocusKind_Null : UI_FocusKind_On) UI_Rect(section_panel ? r2f32p(0, 0, dim.x, dim.y) : rect)
   {
-    root = ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav,
+    root = ui_build_box_from_key((uishell_sidebar_has_base() ? 0 : UI_BoxFlag_DrawBackground)|UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav,
       section_panel ? ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", only_section) :
       ui_key_from_string(ui_active_seed_key(), str8_lit("###wheelhouse_sidebar")));
   }
@@ -4745,7 +4743,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       {
         UI_Rect(r2f32p(0, y-row_height, dim.x, y-row_height+6.f)) UI_HoverCursor(WM_Cursor_UpDown)
         {
-          UI_Box *divider = ui_build_box_from_stringf(UI_BoxFlag_Clickable|UI_BoxFlag_DrawSideTop, "###resize_%S", key);
+          UI_Box *divider = ui_build_box_from_stringf(UI_BoxFlag_Clickable|(uishell_sidebar_style() == WHEELHOUSE_SIDEBAR_FLAT ? UI_BoxFlag_DrawSideTop : 0), "###resize_%S", key);
           UI_Signal sig = ui_signal_from_box(divider);
           if(ui_dragging(sig))
           {
@@ -5071,7 +5069,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             // Keep rounded strokes and their antialiasing inside the viewport clip.
             UI_FixedX(2.f+card_inset) UI_PrefWidth(ui_px(Max(0.f, dim_2f32(region.viewport).x-4.f-side_margin-card_inset), 1))
             UI_PrefHeight(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(uishell_corner_group())
-            UI_BackgroundColor(uishell_sidebar_card_fill(node))
+            UI_BackgroundColor(uishell_sidebar_card_fill(node)) UI_FillScope(uishell_fill_over(0, ui_state->fill, uishell_sidebar_card_fill(node)))
             {
               project_box = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground, "###project_%S", node_key);
             }

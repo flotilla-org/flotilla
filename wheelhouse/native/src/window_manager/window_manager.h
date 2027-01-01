@@ -617,5 +617,7 @@ internal B32            wm_reduce_motion(void);
 // Windows high contrast); glass is capped for them (shell_glass.h).
 internal B32            wm_reduce_transparency(void);
 internal B32            wm_increase_contrast(void);
+// The machine runs on its battery: what moves only to be looked at holds still.
+internal B32            wm_on_battery(void);
 
 #endif // WINDOW_MANAGER_H
