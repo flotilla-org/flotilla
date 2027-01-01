@@ -4026,14 +4026,15 @@ impl InProcessDaemon {
         let started = self
             .admit_once_ready(command_id, ready, |cancelled| {
                 let tell = self.telling_waits(command_id);
-                let start = self.run_convoy_start(intent);
-                async move {
+                // Boxed twice, so none of the admission's large future lies on the stack of what waits.
+                let start = Box::pin(async move { Box::pin(self.run_convoy_start(intent)).await });
+                Box::pin(async move {
                     match flotilla_admission::placement_wait::telling(tell, cancelled.clone(), start).await {
                         // A cancel that ended its wait for a host's look.
                         CommandValue::Error { .. } if cancelled.is_cancelled() => CommandValue::Cancelled,
                         result => result,
                     }
-                }
+                })
             })
             .await;
         let result = started.unwrap_or_else(|stopped| stopped);
@@ -4144,10 +4145,22 @@ impl InProcessDaemon {
         match &command.action {
             CommandAction::ConvoyRoll { .. } => admission.execute_action_convoy_roll(id, command, &self.standing, self).await,
             _ => {
-                let create = admission.execute_action_convoy_create(id, command);
+                let create = Box::pin(async { Box::pin(admission.execute_action_convoy_create(id, command)).await });
                 flotilla_admission::placement_wait::telling(self.telling_waits(id), cancelled, create).await
             }
         }
+    }
+
+    /// [`Self::run_admitting`], which a cancel of the command ends where it waits.
+    async fn run_cancellable_admission(&self, id: u64, command: &Command) -> Result<u64, flotilla_protocol::DispatcherError> {
+        let admit = |cancelled| Box::pin(self.run_admitting(id, command, cancelled));
+        let stopped = match self.admit_once_ready(id, std::future::ready(()), admit).await {
+            Ok(admitted) => return admitted.map_err(flotilla_protocol::DispatcherError::from),
+            Err(stopped) => stopped,
+        };
+        let identity = self.start_context_free_command(id, command.description().to_string());
+        self.finish_context_free_command(id, identity, stopped);
+        Ok(id)
     }
 
     fn admission_actions(&self) -> AdmissionActions<'_> {
@@ -6097,15 +6110,7 @@ impl InProcessDaemon {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
             CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => {
-                let admit = |cancelled| Box::pin(self.run_admitting(id, &command, cancelled));
-                let admitted = Box::pin(self.admit_once_ready(id, std::future::ready(()), admit)).await;
-                let refused = match admitted {
-                    Ok(admitted) => return admitted.map_err(flotilla_protocol::DispatcherError::from),
-                    Err(stopped) => stopped,
-                };
-                let identity = self.start_context_free_command(id, command.description().to_string());
-                self.finish_context_free_command(id, identity, refused);
-                return Ok(id);
+                return boxed_action!(typed self.run_cancellable_admission(id, &command))
             }
             CommandAction::StandingRolesDeclare { .. } => {
                 return boxed_action!(admission.execute_action_standing_roles_declare(id, &command, &self.standing))

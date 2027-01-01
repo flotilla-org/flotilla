@@ -122,6 +122,9 @@ pub(crate) async fn reported_harness_version(runner: &dyn CommandRunner, binary:
     Ok(version)
 }
 
+/// How a tool's version is read from what its `--version` printed.
+type ReadVersion = fn(&CommandOutput) -> String;
+
 /// What a look for a tool found: its version, or none where it is not there; or why that is unknown.
 type Look = Result<Option<String>, CapabilityFinding>;
 
@@ -129,7 +132,7 @@ type Look = Result<Option<String>, CapabilityFinding>;
 /// target, by item. One whose look got no answer is as it was known to be before, or unknown.
 async fn tools_found(
     target: &DetectionTarget<'_>,
-    tools: Vec<(String, &str, fn(&CommandOutput) -> String)>,
+    tools: Vec<(String, &str, ReadVersion)>,
     known: Known<'_>,
     scratch: &Path,
 ) -> Vec<(String, Look)> {
@@ -155,11 +158,11 @@ async fn tool_facts(target: &DetectionTarget<'_>, known: Known<'_>, scratch: &Pa
     facts.harnesses = target.pinned_harnesses.iter().map(|(adapter, version)| (adapter.clone(), of_version(version.clone()))).collect();
     let harnesses = target.harnesses.iter().filter(|harness| !target.pinned_harnesses.contains_key(harness.adapter));
     let harnesses = harnesses.map(|harness| {
-        let version: fn(&CommandOutput) -> String = |output| harness_version(&output.stdout);
+        let version: ReadVersion = |output| harness_version(&output.stdout);
         (format!("harness:{}", harness.adapter), harness.binary, version)
     });
     let toolchains = TOOLCHAINS.iter().map(|tool| {
-        let version: fn(&CommandOutput) -> String =
+        let version: ReadVersion =
             |output| output.stdout.lines().next().or_else(|| output.stderr.lines().next()).unwrap_or_default().trim().to_owned();
         (format!("toolchain:{tool}"), *tool, version)
     });

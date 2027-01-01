@@ -3141,7 +3141,7 @@ impl AdmissionReadContext<'_> {
         let mut wait = placement_wait::LookWait::following(&*self.kinds.hosts, context.namespace).await;
         loop {
             let mut looks = Vec::new();
-            let refused = match self.decide_capability_placement_once(context, workflow, needs, &mut looks).await {
+            let refused = match Box::pin(self.decide_capability_placement_once(context, workflow, needs, &mut looks)).await {
                 Ok(placed) => return Ok(placed),
                 Err(refused) => refused,
             };
@@ -3173,7 +3173,7 @@ impl AdmissionReadContext<'_> {
         loop {
             // A decision may split vessels before it is refused.
             let mut decided = workflow.clone();
-            let refused = match self.decide_vessel_placements(context, &mut decided, github).await {
+            let refused = match Box::pin(self.decide_vessel_placements(context, &mut decided, github)).await {
                 Ok(placements) => {
                     *workflow = decided;
                     return Ok(placements);
