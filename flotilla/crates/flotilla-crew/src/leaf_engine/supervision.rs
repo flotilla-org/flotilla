@@ -74,6 +74,17 @@ fn declared_policy(
     })
 }
 
+/// How each reason [`add_evidence`] adds to a stall's evidence begins.
+const NO_LIVE: &str = "; no live ";
+pub(super) const DELIVERY_FAILED: &str = "; supervisor delivery failed: ";
+
+/// Whether `held` is `evidence`, with or without why no supervisor was reached: what a prompt asks may
+/// begin with what another does.
+pub(super) fn is_evidence(held: &str, evidence: &str) -> bool {
+    let why = held.strip_prefix(evidence);
+    why.is_some_and(|why| why.is_empty() || why.starts_with(NO_LIVE) || why.starts_with(DELIVERY_FAILED))
+}
+
 /// Says `why` a supervisor was not reached after a stall's `evidence`, once however often it is
 /// judged: evidence read back after a restart already says it.
 pub(super) fn add_evidence(evidence: &mut String, why: &str) {
@@ -120,7 +131,7 @@ pub(super) fn resolve_target(
                         "matching convoys are terminal or the stalled convoy itself".to_string()
                     }
                 };
-                add_evidence(evidence, &format!("; no live {convoy_role}{missing} for project {project} ({detail})"));
+                add_evidence(evidence, &format!("{NO_LIVE}{convoy_role}{missing} for project {project} ({detail})"));
             }
             supervisor
         }
