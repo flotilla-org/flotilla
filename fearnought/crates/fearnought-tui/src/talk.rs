@@ -332,7 +332,7 @@ impl Talk {
     }
 
     /// A snapshot follows that restates the thread. What is shown stays until
-    /// it reaches as far back.
+    /// it reaches further back.
     fn restart(&mut self) {
         self.stale_pages += u32::from(self.asking);
         (self.asking, self.page_failures) = (false, 0);
@@ -362,9 +362,11 @@ impl Talk {
         // Of a thread with nothing in it, only its status comes.
         let empty = doc.entries().is_empty() && !(newest.told && newest.rich.conversation_earlier().0 == 0);
         let reached = kept.anchor.is_none_or(|anchor| doc.entry_of(anchor.key, anchor.part).is_some());
+        // The first entry has no blank row above it until what is before it is read.
+        let settled = kept.anchor.is_none_or(|anchor| doc.entry_of(anchor.key, anchor.part).is_some_and(|entry| entry > 0));
         let whole = newest.rich.earlier_wanted(newest.view).is_none();
         if self.next.is_some() {
-            if empty || !(reached || whole) {
+            if empty || !(settled || whole) {
                 self.kept = Some(kept);
                 return;
             }
@@ -442,6 +444,7 @@ impl Talk {
                 self.place_rows(usize::from(width));
             }
         }
+        self.hold_header();
         self.page.retain(&self.window);
         let asked = self.control.as_ref().filter(|_| editing).and_then(|control| {
             let editor = self.field.as_ref().filter(|(of, _)| of == control).map(|(_, editor)| editor);
@@ -466,6 +469,18 @@ impl Talk {
             view.relayout_anchor(line.top);
             self.place_rows(width);
         }
+    }
+
+    /// Anchors a header by its bottom. The blank row above it comes and goes
+    /// with what is before it, as older items are read, and what is below it
+    /// is to stay where it is.
+    fn hold_header(&mut self) {
+        let Some(mut anchor) = self.place().filter(|anchor| anchor.part == Part::Header) else { return };
+        let (Position::Fraction(from), Some(entry)) = (anchor.position, self.doc().entry_of(anchor.key, anchor.part)) else { return };
+        anchor.viewport_offset += f64::from(1.0 - from) * self.shown().heights().get(entry).size();
+        anchor.position = Position::Fraction(1.0);
+        let (doc, view) = self.view();
+        let _ = view.scroll_to(doc, anchor);
     }
 
     /// How far to scroll for the control to be in view.
