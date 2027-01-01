@@ -15,6 +15,8 @@ pub(crate) struct MemoryApi {
     pub egress: Mutex<BTreeMap<String, EgressCaptureRequest>>,
     /// Each observe call's cursor.
     pub cursors: Mutex<Vec<Option<String>>>,
+    /// Whether it tells of a change in its declaration, as a drydockd before that did not.
+    pub tells_declarations: std::sync::atomic::AtomicBool,
     /// What each observe call returns; an empty queue answers a closed stream error.
     pub streams: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<ObservationStream>>,
     /// How many of the next outward exposures are made with their answer lost.
@@ -65,6 +67,7 @@ impl MemoryApi {
             outwards: Default::default(),
             egress: Default::default(),
             cursors: Default::default(),
+            tells_declarations: true.into(),
             streams: tokio::sync::Mutex::new(receiver),
             refuse_provision: Default::default(),
             lost_outwards: Default::default(),
@@ -108,6 +111,7 @@ impl ProviderApi for MemoryApi {
             compatible: true,
             host_version: "memory-1".into(),
             loadable_modules: vec![LoadableModule { name: module, version: "module-1".into() }],
+            tells_declarations: self.tells_declarations.load(std::sync::atomic::Ordering::Relaxed),
         })
     }
     async fn provider(&self, provider: &str) -> ApiResult<ProviderDeclaration> {

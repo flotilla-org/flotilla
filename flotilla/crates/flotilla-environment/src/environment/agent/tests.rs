@@ -132,3 +132,27 @@ async fn a_connection_made_anew_has_another_number() {
     next.ready().await.unwrap();
     assert_eq!(std::collections::BTreeSet::from([connected, again, next.connection()]).len(), 3);
 }
+
+/// A vessel that is gone: nothing there ever answers.
+struct Gone;
+
+#[async_trait]
+impl AgentConnector for Gone {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
+        std::future::pending().await
+    }
+}
+
+// A vessel's teardown closes its agent's handle once the vessel is gone. One that a look is just then
+// connecting is closed at once, and the look told so.
+#[tokio::test(start_paused = true)]
+async fn closing_a_handle_gives_up_a_connection_being_made() {
+    let runner = Arc::new(AgentRunner::without_attach_forwards(Arc::new(Gone)));
+    let mut look = Box::pin(runner.ready());
+    assert!(futures::poll!(&mut look).is_pending());
+    let (closed, look) = tokio::time::timeout(Duration::from_secs(1), futures::future::join(runner.close(), look))
+        .await
+        .map_or((false, None), |((), look)| (true, Some(look)));
+    assert!(closed, "closing waits for the connection");
+    assert!(look.expect("ended").expect_err("closed").to_string().contains("closed"));
+}

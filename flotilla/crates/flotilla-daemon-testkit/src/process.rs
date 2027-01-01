@@ -245,8 +245,12 @@ impl EnvironmentProvider for Vendor {
         self.0.detection()
     }
 
-    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
-        self.0.agent_readiness()
+    fn changes(&self) -> Option<flotilla_environment::environment::EnvironmentChanges> {
+        self.0.changes()
+    }
+
+    fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
+        self.0.declarations()
     }
 
     async fn prepare(

@@ -411,6 +411,31 @@ async fn only_this_hosts_vessel_follows_its_files_here() {
     assert!(RunnerVesselAgent(runner).follows_files().is_err());
 }
 
+// The system tells of each change: with the clock paused, a look made on a timer would move it.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_followed_file_of_the_host_is_told_of_not_looked_at_on_a_timer() {
+    use futures::StreamExt;
+    use std::io::Write;
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("transcript");
+    std::fs::write(&path, "before").expect("write");
+    let started = tokio::time::Instant::now();
+    let mut follow = super::host_files::follow_file(&path, 3).await.expect("follow");
+    let mut next = async || follow.next().await.transpose().expect("followed").map(|bytes| String::from_utf8(bytes).expect("text"));
+    assert_eq!(next().await.as_deref(), Some("ore"));
+    let append = |text: &str| std::fs::OpenOptions::new().append(true).open(&path).expect("open").write_all(text.as_bytes());
+    for text in ["one", "two"] {
+        let (told, ()) = tokio::join!(next(), async { append(text).expect("append") });
+        assert_eq!(told.as_deref(), Some(text));
+    }
+    let replacement = directory.path().join("replacement");
+    std::fs::write(&replacement, "another").expect("write");
+    let (told, ()) = tokio::join!(next(), async { std::fs::rename(&replacement, &path).expect("rename") });
+    assert_eq!(told, None, "its path names another file");
+    assert_eq!(tokio::time::Instant::now(), started);
+}
+
 // Host adoption returns the injected runner and never starts or stops the host.
 // A preparation cannot cross instances, even when they implement the same kind.
 #[tokio::test]

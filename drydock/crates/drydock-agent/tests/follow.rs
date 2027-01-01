@@ -82,3 +82,25 @@ async fn a_follow_ends_cleanly_when_the_file_shrinks() {
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(4).unwrap();
     ends(&mut download).await;
 }
+
+// Behaviour: a follow ends as its path stops naming the file, whichever part of the path changed.
+#[tokio::test]
+async fn a_follow_ends_when_a_directory_above_the_file_or_a_link_to_it_moves() {
+    let h = harness(false, "test-build").await;
+    let root = h.vessel();
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    let (path, link) = (root.join("a/b/log"), root.join("link"));
+    append(&path, b"one\n");
+    append(&root.join("other"), b"two\n");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let mut linked = h.client.follow_file(&link, 0, None).await.unwrap();
+    let mut direct = h.client.follow_file(&path, 0, None).await.unwrap();
+    assert_eq!(receive(&mut linked, 4).await, b"one\n");
+    assert_eq!(receive(&mut direct, 4).await, b"one\n");
+
+    std::os::unix::fs::symlink(root.join("other"), root.join("next")).unwrap();
+    std::fs::rename(root.join("next"), &link).unwrap();
+    ends(&mut linked).await;
+    std::fs::rename(root.join("a"), root.join("moved")).unwrap();
+    ends(&mut direct).await;
+}

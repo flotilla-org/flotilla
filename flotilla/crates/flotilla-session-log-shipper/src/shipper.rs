@@ -5,41 +5,42 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use futures::StreamExt;
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch, Notify},
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior},
+    time::Instant,
 };
 use tracing::{Instrument, Span};
 
 use crate::{
-    source::ByteSource,
+    follow::Followed,
+    source::{ByteSource, SourceFile},
     stream::{FailedAt, ShipError, Stream},
 };
 
 /// When chunks are written: once `chunk_bytes` are waiting, once `flush_interval` has passed
 /// with any waiting, or at a turn's end ([`Shipping::flush`]), whichever comes first. A harness
 /// can write a turn's last lines just after reporting its end, so the first look after a turn's
-/// end that finds lines waiting ships them too. The transcript is looked at every
-/// `poll_interval`. `now` dates each flush in [`Progress`].
+/// end that finds lines waiting ships them too. The transcript is followed, and looked at `settle`
+/// after something is appended to it, its session acts or it is another file. One that could not be
+/// read, followed or shipped is tried again after `settle`, and twice as long after each failure
+/// that follows, up to [`LONGEST_RETRY`]. `now` dates each flush in [`Progress`].
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub chunk_bytes: usize,
     pub flush_interval: Duration,
-    pub poll_interval: Duration,
+    pub settle: Duration,
     pub now: fn() -> SystemTime,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            chunk_bytes: 256 * 1024,
-            flush_interval: Duration::from_secs(30),
-            poll_interval: Duration::from_secs(1),
-            now: SystemTime::now,
-        }
+        Self { chunk_bytes: 256 * 1024, flush_interval: Duration::from_secs(30), settle: Duration::from_secs(1), now: SystemTime::now }
     }
 }
+
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
 /// Why a stream is not shipping.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +108,7 @@ enum Command {
 pub struct Shipping {
     commands: mpsc::Sender<Command>,
     source: Arc<dyn ByteSource>,
+    acted: Arc<Notify>,
     task: JoinHandle<()>,
     progress: watch::Receiver<Progress>,
 }
@@ -116,13 +118,26 @@ pub struct Shipping {
 pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings) -> Shipping {
     let (commands, mut received) = mpsc::channel(4);
     let (progress, watched) = watch::channel(Progress::of(&stream));
-    let handle = Arc::clone(&source);
+    let (handle, acted) = (Arc::clone(&source), Arc::new(Notify::new()));
+    let acts = Arc::clone(&acted);
     let shipping = async move {
         let mut flushed = Instant::now();
         let mut turn_ended = false;
-        let mut poll = tokio::time::interval(settings.poll_interval);
-        poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut following: Option<(SourceFile, Followed)> = None;
+        // When it is next looked at, if nothing tells of it before.
+        let mut look_at = Some(Instant::now());
+        let mut failures = 0;
+        let soon = |look_at: &mut Option<Instant>| {
+            let settled = Instant::now() + settings.settle;
+            *look_at = Some(look_at.map_or(settled, |at| at.min(settled)));
+        };
         loop {
+            let appended = async {
+                match following.as_mut() {
+                    Some((_, appends)) => appends.next().await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 command = received.recv() => match command {
                     None => return,
@@ -132,6 +147,7 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                         turn_ended = true;
                         progress.send_modify(|progress| progress.record(&stream, result.as_ref().err(), (settings.now)()));
                         let _ = reply.send(result);
+                        soon(&mut look_at);
                     }
                     Some(Command::Close(reply)) => {
                         let result = stream.close(source.as_ref()).await;
@@ -143,9 +159,28 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                         return;
                     }
                 },
-                _ = poll.tick() => {
+                () = acts.notified() => soon(&mut look_at),
+                more = appended => {
+                    if !matches!(more, Some(Ok(_))) {
+                        following = None;
+                    }
+                    soon(&mut look_at);
+                }
+                () = tokio::time::sleep_until(look_at.unwrap_or_else(Instant::now)), if look_at.is_some() => {
+                    look_at = None;
+                    let mut failed = false;
                     let due = match source.transcript().await {
                         Ok(Some(file)) => {
+                            if following.as_ref().is_none_or(|(followed, _)| followed.path != file.path) {
+                                following = match source.follow(&file).await {
+                                    Ok(appends) => Some((file.clone(), appends)),
+                                    Err(error) => {
+                                        tracing::debug!(stream = %stream.key().prefix(), %error, "session log: transcript not followed yet");
+                                        failed = true;
+                                        None
+                                    }
+                                };
+                            }
                             let pending = stream.pending(&file);
                             let mut unread = false;
                             progress.send_if_modified(|progress| {
@@ -156,10 +191,16 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                                 }
                                 std::mem::replace(&mut progress.unshipped, pending) != pending || recovered
                             });
-                            pending >= settings.chunk_bytes as u64
-                                || (pending > 0 && (unread || turn_ended || flushed.elapsed() >= settings.flush_interval))
+                            let due = pending >= settings.chunk_bytes as u64
+                                || (pending > 0 && (unread || turn_ended || flushed.elapsed() >= settings.flush_interval));
+                            if pending > 0 && !due {
+                                look_at = Some(flushed + settings.flush_interval);
+                            }
+                            due
                         }
                         Ok(None) => {
+                            // Its harness writes it before it tells of its first turn.
+                            following = None;
                             // Read again, and there is nothing to ship.
                             progress.send_if_modified(|progress| {
                                 let unread = progress.failure.take_if(|failure| failure.at == FailedAt::Transcript).is_some();
@@ -168,6 +209,8 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                             false
                         }
                         Err(error) => {
+                            failed = true;
+                            following = None;
                             let failure = Failure::from(&ShipError::Source(error));
                             progress.send_if_modified(|progress| {
                                 let changed = progress.failure.as_ref() != Some(&failure);
@@ -181,20 +224,28 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                         }
                     };
                     if due {
-                        // A failed flush moved nothing on; the next poll tries again.
+                        // A failed flush moved nothing on; the next look tries again.
                         let result = stream.flush(source.as_ref()).await;
                         match &result {
                             Ok(_) => (flushed, turn_ended) = (Instant::now(), false),
-                            Err(error) => tracing::warn!(stream = %stream.key().prefix(), %error, "session log: flush failed"),
+                            Err(error) => {
+                                failed = true;
+                                tracing::warn!(stream = %stream.key().prefix(), %error, "session log: flush failed");
+                            }
                         }
                         progress.send_modify(|progress| progress.record(&stream, result.as_ref().err(), (settings.now)()));
+                    }
+                    failures = if failed { failures + 1 } else { 0 };
+                    if failed {
+                        let retry = settings.settle.saturating_mul(1 << (failures - 1).min(16)).min(LONGEST_RETRY.max(settings.settle));
+                        look_at = Some(Instant::now() + retry);
                     }
                 }
             }
         }
     };
     let task = tokio::spawn(shipping.instrument(Span::current()));
-    Shipping { commands, source: handle, task, progress: watched }
+    Shipping { commands, source: handle, acted, task, progress: watched }
 }
 
 impl Shipping {
@@ -206,6 +257,7 @@ impl Shipping {
     /// The stream's session did something, as at a turn's start: see [`ByteSource::acted`].
     pub fn acted(&self) {
         self.source.acted();
+        self.acted.notify_one();
     }
 
     /// Ships every finished line now, as at a turn's end.

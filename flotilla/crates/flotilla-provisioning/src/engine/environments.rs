@@ -16,7 +16,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     controller::Backing,
-    reads::{backing_of, indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    reads::{backing_of, ended_of, indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, EACH_CREW},
     Lifecycles, LiveKind,
 };
@@ -344,6 +344,12 @@ impl EnvironmentRecords for EngineEnvironments {
     fn ready(&self, name: &str, home: &str) -> Result<bool, String> {
         self.reads
             .read(|read| Ok(ready_of::<EnvironmentKind>(&read.in_place(), name, home)?))
+            .map_err(|error| format!("engine Environment/{name}: {error}"))
+    }
+
+    fn ended(&self, name: &str) -> Result<bool, String> {
+        self.reads
+            .read(|read| Ok(ended_of::<EnvironmentKind>(&read.in_place(), name, self.home())?))
             .map_err(|error| format!("engine Environment/{name}: {error}"))
     }
 

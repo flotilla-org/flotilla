@@ -453,20 +453,16 @@ impl Shipments {
         self.ends().unclosed.remove(launch);
     }
 
-    /// Whether every crew's conversation in `environment` is known to be in a store. False while one
-    /// is still shipped or being closed, and where none is known of.
-    pub(super) fn saved(&self, environment: &str) -> bool {
-        let Ok(streams) = self.streams.try_lock() else { return false };
-        if streams.shipped.values().any(|shipped| shipped.environment == environment) {
-            return false;
-        }
-        drop(streams);
+    /// The environments whose every crew's conversation is known to be in a store. Not one with a
+    /// log still shipped or being closed, nor one no log is known of.
+    pub(super) async fn saved(&self) -> BTreeSet<String> {
+        let mut held: BTreeSet<String> = self.streams.lock().await.shipped.values().map(|shipped| shipped.environment.clone()).collect();
         let closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
-        if closing.iter().any(|(closing, close)| closing.environment == environment && close.has_changed().is_ok()) {
-            return false;
-        }
+        held.extend(closing.iter().filter(|(_, close)| close.has_changed().is_ok()).map(|(closing, _)| closing.environment.clone()));
         drop(closing);
-        self.ends().unsaved.get(environment).is_some_and(BTreeSet::is_empty)
+        let ends = self.ends();
+        let whole = ends.unsaved.iter().filter(|(environment, unsaved)| unsaved.is_empty() && !held.contains(*environment));
+        whole.map(|(environment, _)| environment.clone()).collect()
     }
 
     /// `environment`'s backing is destroyed: whether its logs were saved is not asked again.
@@ -1305,6 +1301,7 @@ async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { launch, ending, e
     if !behind && !working {
         if let (Saved::Start(_), Some(logs)) = (saved, state.session_logs.get()) {
             logs.note(environment, launch, true);
+            logs.ended.send_replace(());
         }
         return true;
     }

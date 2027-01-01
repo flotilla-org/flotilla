@@ -329,6 +329,11 @@ impl Feeder {
     /// has exited and its threads are settled.
     pub async fn stop(&self) {
         self.stop.notify_one();
+        self.until_exited().await;
+    }
+
+    /// Returns once the feeder has exited and its threads are settled.
+    pub async fn until_exited(&self) {
         let _ = self.done.subscribe().wait_for(|done| *done).await;
     }
 

@@ -7,6 +7,7 @@ use crate::{
     query::{DirQuery, LinkQuery, ReadQuery, RemoveQuery, WithBlob},
     rest::{check_path, header_value, if_match, tail_path},
     server::Shared,
+    watch::Watch,
 };
 use axum::{
     Json,
@@ -596,12 +597,14 @@ async fn read(path: &Path, headers: &HeaderMap, head: bool, follow: bool) -> Ref
     let stream = tokio_util::io::ReaderStream::with_capacity(file.take(length), 256 * 1024);
     Ok(response.body(Body::from_stream(stream)).unwrap())
 }
+/// How often a followed file is looked at where the kernel tells of no change to it.
 const FOLLOW_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The most bytes read at once of a followed file.
 const FOLLOW_CHUNK: u64 = 256 * 1024;
 /// The file's bytes from where it was opened, then each append, until the
-/// path names another file or the file shrinks below what was sent. Appends
-/// are noticed by polling, which works alike on every platform.
+/// path names another file or the file shrinks below what was sent. The file is
+/// looked at when the kernel tells of a change, or every [`FOLLOW_POLL`] where
+/// it will not be watched.
 fn follow_file(
     file: std::fs::File,
     opened: std::fs::Metadata,
@@ -609,16 +612,26 @@ fn follow_file(
     start: u64,
 ) -> impl futures_util::Stream<Item = io::Result<bytes::Bytes>> {
     let opened = (opened.dev(), opened.ino());
+    // Made before the first look, so no change falls between them.
+    let watch = Watch::of(&path).inspect_err(|error| tracing::debug!(path = %path.display(), %error, "followed by polling")).ok();
+    let watch = std::sync::Arc::new(watch);
     let (file, path) = (std::sync::Arc::new(file), std::sync::Arc::new(path));
     futures_util::stream::unfold(Some(start), move |sent| {
-        let (file, path) = (file.clone(), path.clone());
+        let (file, path, watch) = (file.clone(), path.clone(), watch.clone());
         async move {
             let sent = sent?;
             loop {
                 let (file, path) = (file.clone(), path.clone());
                 match tokio::task::spawn_blocking(move || appended(&file, &path, opened, sent)).await.map_err(io::Error::other).flatten() {
                     Ok(None) => return None,
-                    Ok(Some(bytes)) if bytes.is_empty() => tokio::time::sleep(FOLLOW_POLL).await,
+                    Ok(Some(bytes)) if bytes.is_empty() => match &*watch {
+                        Some(watch) => {
+                            if let Err(error) = watch.changed().await {
+                                return Some((Err(error), None));
+                            }
+                        }
+                        None => tokio::time::sleep(FOLLOW_POLL).await,
+                    },
                     Ok(Some(bytes)) => {
                         let sent = sent + bytes.len() as u64;
                         return Some((Ok(bytes.into()), Some(sent)));

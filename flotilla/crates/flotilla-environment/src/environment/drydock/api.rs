@@ -153,6 +153,8 @@ pub struct Hello {
     pub compatible: bool,
     pub host_version: String,
     pub loadable_modules: Vec<LoadableModule>,
+    /// Whether its event stream tells of a change in what an instance declares.
+    pub tells_declarations: bool,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoadableModule {
@@ -526,6 +528,8 @@ pub enum EventKind {
     Exposure {
         name: String,
     },
+    /// What the event's provider declares changed; the event is about no vessel.
+    Declared,
     /// One this client does not read, such as `egress` and `disk_space`: the
     /// stream goes on past it.
     #[serde(other)]

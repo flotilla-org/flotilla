@@ -59,6 +59,10 @@ impl Scoped {
     /// `record` as this caller may see it.
     fn shown(&self, record: ObserveRecord) -> Option<ObserveRecord> {
         match record {
+            // What a provider declares is every caller's to read who sees the provider.
+            ObserveRecord::Event { event } if event.event == EventKind::Declared => {
+                self.sees(&event.provider).then_some(ObserveRecord::Event { event })
+            }
             ObserveRecord::Event { event } => {
                 (self.caller.owns(event.caller.as_ref()) && self.sees(&event.provider)).then_some(ObserveRecord::Event { event })
             }

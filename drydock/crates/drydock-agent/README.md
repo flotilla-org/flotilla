@@ -274,9 +274,12 @@ control bodies are capped at 16 MiB, and nothing else is.
   an optional `Range: bytes=N-` (default 0) to the end, then each append
   within a fraction of a second, until the client closes it. The body ends
   cleanly once the path names a different inode, or nothing, or the file
-  shrinks below what was sent; the client re-stats and decides. Appends are
-  polled every 100 ms, so a truncation followed by regrowth past that point
-  within one poll (`copytruncate` rotation) is not seen. A broken
+  shrinks below what was sent; the client re-stats and decides. The kernel
+  tells the agent of a change (inotify); on macOS, on a filesystem written to
+  from elsewhere (NFS, SMB, 9p, FUSE, virtiofs) and where the kernel allows no
+  more watches, the agent looks every 100 ms. A truncation followed by regrowth
+  past that point before the agent looks (`copytruncate` rotation) is not seen,
+  nor is a symbolic link above the file's directory pointed elsewhere. A broken
   connection is an error, not an end. An offset past the end is 416; a
   missing file and a non-regular one are refused as for any read.
 - Stat, list, remove, rename, symlink, mkdir and chmod/chown have their own

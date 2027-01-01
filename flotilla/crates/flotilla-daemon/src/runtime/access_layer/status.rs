@@ -387,12 +387,9 @@ async fn remove_requester_state(runner: &dyn CommandRunner, convoy: &str) -> Res
         .map_err(|error| format!("remove requester state of convoy `{convoy}`: {error}"))
 }
 
-/// How often each SSH host is looked at for requester state no access serves: the provider edge.
-pub(in crate::runtime) const REQUESTER_ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(600);
-
 /// Removes from each SSH host the requester state of every convoy that has ended here and that no
 /// live access delivery of that host serves: what a release could not remove. A host whose state
-/// cannot be listed is left for the next pass. The failures, as errors.
+/// cannot be listed is left for the next try. The failures, as errors.
 pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntimeState) -> Vec<String> {
     if state.ssh_host.every().is_empty() {
         return Vec::new();

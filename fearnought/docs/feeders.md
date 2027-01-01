@@ -17,7 +17,7 @@ fearnought serve --socket "$XDG_RUNTIME_DIR/fearnought/s.sock" \
 | Socket | Serves | For |
 |---|---|---|
 | `--socket` | conversations: `/threads` and what is under it | whoever reads or joins them; it may be published, as Flotilla does through Tender |
-| `--control-socket` | feeders: `GET` and `POST /feeders`, `DELETE /feeders/{id}` | the program that runs the server; never published |
+| `--control-socket` | feeders: `GET` and `POST /feeders`, `GET` and `DELETE /feeders/{id}` | the program that runs the server; never published |
 
 Each route is served on its own socket and is unknown (404) on the other. A
 server given no control socket has no feeder control: its feeders are those
@@ -43,7 +43,10 @@ thread, or for its exit (its entry then says why), so a caller can give that
 thread a run as soon as the reply comes: a thread takes no run before its
 feeder declares it, and a feeder may load its harness for a while first.
 `GET /feeders/<id>` gives one feeder's entry, and with `?until=declared` waits
-the same way: for a caller that lost the reply to its `POST`.
+the same way: for a caller that lost the reply to its `POST`. With
+`?until=exited` it waits for the feeder's exit, however long the feeder runs:
+its entry then says why it exited. A server told to stop refuses the wait
+(503), and a reply that breaks off says that the server may have ended.
 
 ## stdout
 
