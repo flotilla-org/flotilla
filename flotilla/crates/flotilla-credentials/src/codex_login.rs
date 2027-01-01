@@ -825,7 +825,7 @@ mod tests {
     /// [`run`] on `clock`, for a test that writes a login's expiry after time has moved.
     fn run_on(
         path: PathBuf,
-        refresher: Arc<FakeCodexTokenRefresher>,
+        refresher: Arc<dyn CodexTokenRefresher>,
         clock: Arc<dyn Clock>,
     ) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedReceiver<()>) {
         let (rotations, rotated) = mpsc::unbounded_channel();
@@ -1078,31 +1078,6 @@ mod tests {
         task.abort();
     }
 
-    // Behaviour: a refused refresh token is not sent again because its login comes back after another.
-    #[tokio::test(start_paused = true)]
-    async fn a_refused_login_is_not_sent_again_after_another() {
-        let dir = TempDir::new().expect("tempdir");
-        let now = flotilla_resources::clock::now();
-        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(now + Duration::hours(8)));
-        let refused = std::fs::read(&path).expect("login");
-        let refresher = fake(vec![Err(CodexRefreshFailure::DeadRefreshToken("refresh_token_reused".into()))]);
-        let (task, mut rotated) = run(path.clone(), refresher.clone());
-        tokio::time::sleep(std::time::Duration::from_secs(5 * 60 * 60)).await;
-        assert_eq!(requests(&refresher), 1);
-
-        // Time must not jump to the other login's refresh while the watch's thread reports.
-        let watching = busy();
-        write_auth_file(&dir, "refresh-token-new", &jwt_with_exp(now + Duration::hours(48)));
-        rotated.recv().await.expect("the other login is announced");
-        std::fs::write(&path, refused).expect("login");
-        rotated.recv().await.expect("the refused login, still live, is announced");
-        drop(watching);
-
-        tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
-        assert_eq!(requests(&refresher), 1);
-        task.abort();
-    }
-
     #[tokio::test(start_paused = true)]
     async fn run_retries_a_transient_failure_at_a_backoff() {
         let dir = TempDir::new().expect("tempdir");
@@ -1243,6 +1218,33 @@ mod tests {
 
         assert!(matches!(refreshed, Err(CodexRefreshFailure::Superseded)));
         assert!(std::fs::read_to_string(&path).expect("login").contains("refresh-operator"));
+    }
+
+    // Behaviour: a login moved away while it is refreshed, and then back over what the refresh wrote,
+    // is not sent again: its refresh token is spent.
+    #[tokio::test(start_paused = true)]
+    async fn a_spent_login_moved_back_is_not_sent_again() {
+        let dir = TempDir::new().expect("tempdir");
+        let now = flotilla_resources::clock::now();
+        let path = write_auth_file(&dir, "refresh-one", &jwt_with_exp(now + Duration::hours(8)));
+        let aside = dir.path().join("aside");
+        let response = rotated_to(now + Duration::hours(48)).ok();
+        let endpoint = Arc::new(HeldRefresher { asked: Default::default(), answer: Default::default(), response: StdMutex::new(response) });
+        let (task, mut rotated) = run_on(path.clone(), endpoint.clone(), Arc::new(PausedClock::start()));
+        endpoint.asked.notified().await;
+        std::fs::rename(&path, &aside).expect("move away");
+        endpoint.answer.notify_one();
+        rotated.recv().await.expect("the refresh is announced");
+
+        // Time must not jump to the next refresh while the watch's thread reports.
+        let watching = busy();
+        std::fs::rename(&aside, &path).expect("move back");
+        rotated.recv().await.expect("the spent login, still live, is announced");
+        drop(watching);
+
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(24 * 60 * 60), endpoint.asked.notified()).await;
+        assert!(asked.is_err(), "the endpoint was asked again");
+        task.abort();
     }
 
     // Behaviour: a refresh that brings no longer-lived token is retried at the backoff, not at once.
