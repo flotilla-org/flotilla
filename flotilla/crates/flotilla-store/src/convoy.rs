@@ -319,6 +319,7 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
             Described::Titled { title: "Projects", holds: "The projects known here, each with the repositories it works in." },
             Described::Link { table: "project", fields: &[("metadata.name", "resource.name")] },
             Described::Role { column: "spec.display_name", role: "caption" },
+            Described::Heading { column: "spec.display_name", title: "Title" },
             Described::Command { label: "Open", argv: &["flotilla", "view", "{address}"], presentation: Some("tui"), reach: None },
         ],
         parent: None,

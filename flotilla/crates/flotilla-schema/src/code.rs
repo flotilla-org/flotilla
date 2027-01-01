@@ -32,6 +32,12 @@ pub const ADDRESS_DOMAIN: Code = Code::new("ad");
 pub const RESOURCE_NAME_DOMAIN: Code = Code::new("rn");
 /// Home and host names.
 pub const HOME_DOMAIN: Code = Code::new("hm");
+
+/// The domain of the names a kind's launches share.
+pub const LAUNCH_DOMAIN: Code = Code::new("ln");
+
+/// The domain of Repository keys.
+pub const REPOSITORY_DOMAIN: Code = Code::new("rk");
 /// Writer/principal names.
 pub const WRITER_DOMAIN: Code = Code::new("wr");
 

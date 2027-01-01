@@ -59,7 +59,7 @@ impl flotilla_engine_messages::ports::PersonNames for Names {
 
 impl MemoryTable for PeopleTable {
     fn description(&self) -> TableSet {
-        let mut set = layout(PEOPLE, ID, PERSON_COLUMNS, &[ADDRESS]).finish();
+        let mut set = layout(PEOPLE, ID, PERSON_COLUMNS, &[ADDRESS], &[]).finish();
         set.kind = "FleetPerson".into();
         set.tables[0].described.extend([
             Described::Titled {
@@ -94,7 +94,7 @@ impl MemoryTable for PeopleTable {
 
 impl MemoryTable for DevicesTable {
     fn description(&self) -> TableSet {
-        let mut set = layout(DEVICES, KEY, DEVICE_COLUMNS, &[]).finish();
+        let mut set = layout(DEVICES, KEY, DEVICE_COLUMNS, &[], &[]).finish();
         set.kind = "FleetDevice".into();
         set.tables[0].described.extend([
             Described::Titled {

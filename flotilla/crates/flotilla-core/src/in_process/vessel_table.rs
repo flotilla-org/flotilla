@@ -7,8 +7,9 @@ use flotilla_protocol::table::Row;
 use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     vessel_reads::{self, VesselRead},
+    VesselPhase,
 };
-use flotilla_schema::{ColumnType, Described, TableSet};
+use flotilla_schema::{ColumnType, Describe, Described, TableSet};
 use flotilla_store::{ConvoyIdentity, CONVOYS, VESSELS};
 use serde_json::json;
 use tokio::sync::watch;
@@ -23,18 +24,21 @@ const CONVOY: &str = "convoy";
 const ADDRESS: &str = "address";
 const CONVOY_NAME: &str = "spec.convoy_ref";
 const WORK: &str = "spec.vessel_name";
+const HOST: &str = "host";
 const PHASE: &str = "status.phase";
 const CREATED: &str = "metadata.creationTimestamp";
 
 const COLUMNS: &[Column] = &[
     (ADDRESS, ColumnType::Text, false, "Address"),
     (CONVOY, ColumnType::Text, false, "Parent"),
-    (CONVOY_NAME, ColumnType::Text, true, "Convoy"),
+    (CONVOY_NAME, ColumnType::Text, true, "Convoy record"),
+    ("convoy_name", ColumnType::Text, false, "Convoy"),
     (WORK, ColumnType::Text, true, "Vessel"),
     (PHASE, ColumnType::Text, true, "Phase"),
     ("message", ColumnType::Text, false, "Message"),
     ("home", ColumnType::Text, true, "Home"),
-    ("host", ColumnType::Text, true, "Host"),
+    (HOST, ColumnType::Text, true, "Host record"),
+    ("host_name", ColumnType::Text, false, "Host"),
     ("environment", ColumnType::Text, false, "Environment"),
     ("suspended", ColumnType::Bool, true, "Suspended"),
     (CREATED, ColumnType::Timestamp, true, "Created"),
@@ -54,7 +58,7 @@ impl VesselTable {
 
 impl MemoryTable for VesselTable {
     fn description(&self) -> TableSet {
-        let mut layout = layout(VESSELS, NAME, COLUMNS, &[ADDRESS, CONVOY]);
+        let mut layout = layout(VESSELS, NAME, COLUMNS, &[ADDRESS, CONVOY], &[(PHASE, <VesselPhase as Describe>::describe)]);
         layout.subject(flotilla_address::Kind::Vessel, ADDRESS);
         let mut set = layout.finish();
         set.kind = "Vessel".into();
@@ -67,6 +71,9 @@ impl MemoryTable for VesselTable {
             Described::Link { table: "host", fields: &[("host", "resource.name")] },
             Described::Link { table: "environment", fields: &[("environment", "resource.name")] },
             Described::Role { column: PHASE, role: "state" },
+            Described::Role { column: "home", role: "identity" },
+            Described::Role { column: CONVOY_NAME, role: "identity" },
+            Described::Role { column: HOST, role: "identity" },
             Described::Role { column: WORK, role: "caption" },
             Described::Parent { column: CONVOY_NAME, table: CONVOYS, key: NAME },
         ]);
@@ -93,6 +100,14 @@ impl MemoryTable for VesselTable {
     }
 }
 
+/// What the placement that chose the vessel's host calls it.
+fn host_name(vessel: &VesselRead) -> Option<&str> {
+    let admission = vessel.convoy.as_ref()?.admission.as_ref();
+    let pins = admission.into_iter().flat_map(|admission| admission.vessel_placements.values().map(|pin| &pin.decision));
+    let hosts = pins.chain(vessel.convoy.as_ref()?.placement()).map(|decision| &decision.target_host);
+    hosts.filter(|host| host.reference.as_str() == vessel.launch.host).map(|host| host.display_name.as_str()).next()
+}
+
 fn row(vessel: &VesselRead) -> Row {
     let convoy = vessel.convoy.as_ref().and_then(|convoy| {
         let role = convoy.role();
@@ -104,11 +119,13 @@ fn row(vessel: &VesselRead) -> Row {
         (ADDRESS.into(), json!(address.as_ref().map(flotilla_address::Address::as_str))),
         (CONVOY.into(), json!(convoy.as_ref().map(flotilla_address::Address::as_str))),
         (CONVOY_NAME.into(), json!(vessel.launch.convoy)),
+        ("convoy_name".into(), json!(vessel.convoy.as_ref().map(|convoy| convoy.role()))),
         (WORK.into(), json!(vessel.work())),
         (PHASE.into(), json!(format!("{:?}", vessel.phase))),
         ("message".into(), json!(vessel.message)),
         ("home".into(), json!(vessel.launch.home)),
-        ("host".into(), json!(vessel.launch.host)),
+        (HOST.into(), json!(vessel.launch.host)),
+        ("host_name".into(), json!(host_name(vessel))),
         ("environment".into(), json!(vessel.environment_name())),
         ("suspended".into(), json!(vessel.is_suspended())),
         (CREATED.into(), json!(vessel.launch.requested_at)),

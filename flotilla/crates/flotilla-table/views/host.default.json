@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "display_name", "direction": "ascending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "image_builds_reservation_cpu",
+        "image_builds_reservation_disk_bytes",
+        "made_by"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "display_name"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "display_name",
+      "connection",
+      "max_vessels",
+      "single_tenant",
+      "image_builds",
+      "image_builds_architecture",
+      "image_builds_slots"
+    ]
+  }
+}

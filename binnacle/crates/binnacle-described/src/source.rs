@@ -13,6 +13,7 @@ use binnacle_core::{
     Located, ParamType, ParamValue, PickSubject, Picks, Position, ROW_SUBJECT, RowAction,
     SortColumn, SortSpec, Support, TextQuery, TextSupport, Totals, ViewSpec,
 };
+use binnacle_format::palette::Level;
 use binnacle_format::{
     FixedOffset, FormatContext, FormatOptions, Role, Timestamp, Value, ValueType, Zone,
     format_stable,
@@ -190,6 +191,16 @@ impl Column {
     /// The role the formatter draws its values with.
     pub fn role(&self) -> Role {
         self.role
+    }
+
+    /// The level the field's categories give `value`, if any.
+    pub fn level_of(&self, value: &Value) -> Option<Level> {
+        let Value::Category { value, .. } = value else {
+            return None;
+        };
+        (self.categories()?.iter())
+            .find(|c| c.value == *value)?
+            .level
     }
 
     pub fn categories(&self) -> Option<&[Category]> {
@@ -834,6 +845,12 @@ impl DescribedSource {
         let r = *self.row_at.get(&row)?;
         let c = *self.column_at.get(&col)?;
         self.rows[r].get(c)
+    }
+
+    /// The level the description gives row `row`'s value in column `col`: its
+    /// category's.
+    pub fn level(&self, row: Key, col: Key) -> Option<Level> {
+        self.column(col)?.level_of(self.cell(row, col)?)
     }
 
     /// How many rows the source holds, filtered or not.

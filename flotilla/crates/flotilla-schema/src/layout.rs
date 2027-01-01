@@ -15,7 +15,8 @@
 use crate::{
     code::Code,
     descriptor::{
-        ColumnDef, ColumnType, Described, Expansion, FieldColumns, Guard, Index, SchemaMode, Subject, Table, TableRole, TableSet, When,
+        ColumnDef, ColumnType, Described, Expansion, FieldColumns, Guard, Index, Level, SchemaMode, Subject, Table, TableRole, TableSet,
+        When,
     },
     value::KindCode,
     OpenKind,
@@ -186,6 +187,8 @@ impl Layout {
                 column.reference = Some("resource_identity".into());
             }
             ColumnType::Timestamp => column.add_role("time"),
+            // Ids programs join by, which no person reads.
+            ColumnType::Interned(crate::HOME_DOMAIN | crate::LAUNCH_DOMAIN | crate::REPOSITORY_DOMAIN) => column.add_role("identity"),
             _ => {}
         }
         table.columns.push(column);
@@ -202,6 +205,27 @@ impl Layout {
     pub fn categories(&mut self, name: &str, categories: Vec<(String, String)>, required: bool) {
         self.column(name, ColumnType::Code(categories.iter().map(|(code, _)| code.clone()).collect()), required);
         self.last_column().categories = categories;
+    }
+
+    /// Gives the values of the enum column just declared their levels, by variant name.
+    pub fn levels(&mut self, levels: &[(&'static str, Level)]) {
+        self.last_column().levels = levels.to_vec();
+    }
+
+    /// Runs `declare`, then titles and gives a role to each column it declared in the current table.
+    pub fn meaning(&mut self, title: Option<&str>, role: Option<&str>, declare: impl FnOnce(&mut Layout)) {
+        let at = self.frames.last().expect("current table").table;
+        let (keys, columns) = (self.set.tables[at].key.len(), self.set.tables[at].columns.len());
+        declare(self);
+        let table = &mut self.set.tables[at];
+        for column in table.key[keys..].iter_mut().chain(&mut table.columns[columns..]) {
+            if let Some(title) = title {
+                column.properties.insert("title".into(), title.into());
+            }
+            if let Some(role) = role {
+                column.add_role(role);
+            }
+        }
     }
 
     fn last_column(&mut self) -> &mut ColumnDef {

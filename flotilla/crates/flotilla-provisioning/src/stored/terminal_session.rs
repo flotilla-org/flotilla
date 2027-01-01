@@ -57,6 +57,17 @@ impl LifecycleKind for TerminalSessionKind {
         // A held launch's convoy is its vessel's; a tool's launch, which no AgentSession has, is
         // its own subject under it.
         Described::Joined { table: "vessel", on: Some("vessel"), columns: &[("convoy", "convoy")] },
+        Described::Joined { table: "convoy", on: Some("convoy"), columns: &[("convoy_name", "role")] },
+        Described::Role { column: "convoy", role: "identity" },
+        Described::Role { column: "vessel", role: "identity" },
+        Described::Role { column: "cwd", role: "path" },
+        Described::Heading { column: "convoy_name", title: "Convoy" },
+        Described::Heading { column: "cwd", title: "Directory" },
+        Described::Heading { column: "state_since", title: "Since" },
+        Described::Heading { column: "source_command", title: "Command" },
+        Described::Heading { column: "source_adapter", title: "Agent" },
+        Described::Heading { column: "source_model", title: "Model" },
+        Described::Heading { column: "name", title: "Publication" },
         Described::Parent { column: "convoy", table: "convoys", key: "metadata.name" },
         // The Tender publication of the session's Cleat daemon: a vessel's, as
         // `CleatEndpoint::publication` names it; for a session in no vessel, the home's, as

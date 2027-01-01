@@ -514,15 +514,18 @@ states! {
         Open {
             #[store(child)] retired_duties: BTreeSet<DutyId>,
         } = "op",
+        #[store(level = "ok")]
         Delivered {
             #[store(child)] retired_duties: BTreeSet<DutyId>,
             disposition: Text,
         } = "de",
+        #[store(level = "neutral")]
         Abandoned {
             #[store(child)] retired_duties: BTreeSet<DutyId>,
             cause: AbandonCause,
             reason: Text,
         } = "ab",
+        #[store(level = "neutral")]
         Retired {
             /// Absent where it was delivered, and where a build that kept no cause retired it.
             cause: Option<AbandonCause>,

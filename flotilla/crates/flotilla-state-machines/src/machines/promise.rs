@@ -125,7 +125,9 @@ states! {
     pub enum PromiseState => PromiseLabel {
         Pending = "pe",
         Submitted = "su",
+        #[store(level = "ok")]
         Kept = "ke",
+        #[store(level = "neutral")]
         Dropped = "dr",
     }
 }
