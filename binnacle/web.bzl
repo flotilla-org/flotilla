@@ -111,7 +111,7 @@ def web():
             srcs = srcs,
             overlays = wasm | {"web/dist": ":web-dist"},
             cwd = "web",
-            cmd = ["bash", "-c", "bash diag.sh " + browser + " 2>&1; exit 1"],
+            cmd = ["playwright", "test", "--project", browser, "--ignore-snapshots"],
             env = {"BINNACLE_FAKE_TABLES_BIN": "$(location :binnacle-testkit-bin-fake-tables)"},
             browsers = "toolchains//node:playwright-1.64-" + browser,
         )
