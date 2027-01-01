@@ -336,7 +336,7 @@ impl Module for E2bModule {
 fn classify(f: &Failure) -> ProtocolError {
     let message = f.message();
     if f.status == 429 && message.to_ascii_lowercase().contains("concurrent") {
-        return ProtocolError::QuotaExhausted { reason: f.reason(&message) };
+        return ProtocolError::QuotaExhausted { reason: f.reason(&message), refusals: vec![] };
     }
     f.standard(f.reason(&message))
 }

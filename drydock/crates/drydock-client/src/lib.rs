@@ -335,6 +335,11 @@ impl Client {
         let response = request.send().await.map_err(|e| Error::transport(&e))?;
         Ok(Records::new(success(response).await?))
     }
+    /// drydockd's `/v1/room`: a [`RoomFreed`] line each time room may have opened.
+    pub async fn room(&self) -> Result<Records> {
+        let response = self.request(Method::GET, &["v1", "room"])?.send().await.map_err(|e| Error::transport(&e))?;
+        Ok(Records::new(success(response).await?))
+    }
 }
 /// How long an answer due within `limit` is waited for.
 fn allowing(limit: Option<Duration>) -> Duration {

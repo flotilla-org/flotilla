@@ -31,7 +31,12 @@ pub struct EnvironmentRecord {
     pub launch: Option<LaunchFacts>,
     /// Whether its backing runs or is suspended, and since when; none for a launch never suspended.
     pub power: Option<crate::VesselPower>,
+    /// Why its provider has no room for it, while it waits for room (#6089).
+    pub room_wait: Option<String>,
 }
+
+/// What the recorded cause of a try that found no room begins with.
+pub const ROOM_WAIT: &str = "waits for room: ";
 
 impl EnvironmentRecord {
     /// The identity it is realised under: its container, cloud backing or host-direct root.

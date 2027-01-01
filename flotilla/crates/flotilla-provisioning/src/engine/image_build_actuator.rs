@@ -276,6 +276,7 @@ fn infrastructure(reason: String) -> ProviderFailure {
         retry_at: Some(Timestamp::from_datetime(&flotilla_resources::clock::now())),
         unreached: None,
         awaiting: None,
+        no_room: false,
     }
 }
 

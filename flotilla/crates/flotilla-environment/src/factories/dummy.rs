@@ -79,6 +79,11 @@ impl DummyEnvironmentFactory {
         self.provider.vanish(environment)
     }
 
+    /// Act as the vendor: see [`DummyEnvironmentProvider::limit_room`].
+    pub fn limit_room(&self, backings: Option<u64>) {
+        self.provider.limit_room(backings);
+    }
+
     /// See [`DummyEnvironmentProvider::devices`].
     pub fn devices(&self, environment: &str) -> Vec<String> {
         self.provider.devices(environment)

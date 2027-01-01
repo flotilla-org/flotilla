@@ -287,6 +287,7 @@ impl LiveEnvironments {
     /// Host-direct environments, each `(name, host, root)`.
     fn host_direct<'a>(environments: impl IntoIterator<Item = (&'a str, &'a str, &'a Path)>) -> Self {
         let record = |(name, host, root): (&str, &str, &Path)| EnvironmentRecord {
+            room_wait: None,
             name: name.into(),
             home: "home".into(),
             spec: EnvironmentSpec {

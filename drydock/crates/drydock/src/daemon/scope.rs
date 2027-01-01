@@ -56,6 +56,16 @@ impl Scoped {
     pub(super) async fn shell(&self, provider: &str, id: &str) -> Result<crate::shell::Session, Error> {
         self.environment(provider, id).await?.shell(provider, id).await
     }
+    /// Every machine's freed room, told by an instance on it that this caller
+    /// sees: whose environment went is not said.
+    pub(super) fn room(&self) -> futures::stream::BoxStream<'static, RoomFreed> {
+        let scope = self.clone();
+        Box::pin(self.daemon.room_stream().filter_map(move |freed| {
+            let root = scope.daemon.root(&freed.provider);
+            let seen = scope.daemon.names().into_iter().find(|name| scope.sees(name) && scope.daemon.root(name) == root);
+            std::future::ready(seen.map(|provider| RoomFreed { provider }))
+        }))
+    }
     /// `record` as this caller may see it.
     fn shown(&self, record: ObserveRecord) -> Option<ObserveRecord> {
         match record {

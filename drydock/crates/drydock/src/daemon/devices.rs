@@ -140,7 +140,7 @@ impl Daemon {
             let reason = format!("{provider}'s {name} has {free} of memory free and this environment asks for {asks}: {holding} {held}");
             Some(Refusal {
                 dimension: name.clone(),
-                error: ProtocolError::QuotaExhausted { reason },
+                error: ProtocolError::QuotaExhausted { reason, refusals: vec![] },
                 asked: device.memory_bytes,
                 free: total.zip(taken).map(|(total, taken)| total.saturating_sub(taken)),
                 lasting,

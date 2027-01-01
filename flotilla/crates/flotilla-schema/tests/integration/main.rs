@@ -8,6 +8,7 @@ mod event;
 mod inline;
 mod rows;
 mod serde_description;
+mod shape;
 mod tables;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;

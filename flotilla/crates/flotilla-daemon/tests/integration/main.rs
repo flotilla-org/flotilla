@@ -39,6 +39,7 @@ mod gone_homes;
 mod handoffs_between_homes;
 mod host_cap;
 mod host_faults;
+mod host_room;
 mod host_units;
 mod inbox_view;
 mod later_build;
