@@ -44,11 +44,11 @@ pub const PROVISIONING_RETRY_BACKOFF: RetryBackoff =
     RetryBackoff { initial: Duration::from_secs(30), maximum: Duration::from_secs(15 * 60) };
 
 /// A host-local loop's retries after a failure (a failed sync pass, a watch that fails or ends):
-/// 2 s doubling to 5 min, at most [`LOCAL_RETRY_LIMIT`] times in a row.
+/// 2 s doubling to 5 min. Some stop after [`LOCAL_RETRY_LIMIT`] failures in a row.
 pub const LOCAL_RETRY_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::from_secs(2), maximum: Duration::from_secs(5 * 60) };
 
-/// Failures in a row after which a host-local loop stops retrying on time and waits for its
-/// event alone.
+/// Failures in a row after which a loop that is told again of what it missed stops retrying on time
+/// and waits for its event alone.
 pub const LOCAL_RETRY_LIMIT: u32 = 10;
 
 /// A controller's tries at recording what it found while the store does not take it, as on a full

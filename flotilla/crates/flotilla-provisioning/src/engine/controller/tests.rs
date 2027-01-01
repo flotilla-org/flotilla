@@ -1192,11 +1192,13 @@ async fn an_unreadable_start_set_ends_the_controller_with_the_error() {
     assert!(world.actuator.script().released.is_empty(), "nothing is released without its start set");
 }
 
-/// The environments' records, whose store takes no step while `full`, and how many it did not take.
+/// The environments' records, whose store takes no step while `full`, and how many it did not take;
+/// and which reads none while `unread`.
 struct Unwritable {
     records: super::LifecycleRecords<EnvironmentKind>,
     full: std::sync::atomic::AtomicBool,
     untaken: std::sync::atomic::AtomicUsize,
+    unread: std::sync::atomic::AtomicBool,
 }
 
 impl super::ControlledRecords<EnvironmentKind> for Unwritable {
@@ -1209,6 +1211,9 @@ impl super::ControlledRecords<EnvironmentKind> for Unwritable {
     }
 
     fn get(&self, name: &str) -> Result<Option<super::Controlled<EnvironmentRequest>>, String> {
+        if self.unread.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the store does not read".into());
+        }
         self.records.get(name)
     }
 
@@ -1242,7 +1247,7 @@ impl Filling {
     /// Over `world`, whose store is `full` from the start or takes writes yet.
     fn start(world: World, full: bool) -> Self {
         let records = super::LifecycleRecords(Arc::clone(&world.environments) as Arc<dyn Lifecycles<EnvironmentKind>>);
-        let records = Arc::new(Unwritable { records, full: full.into(), untaken: 0.into() });
+        let records = Arc::new(Unwritable { records, full: full.into(), untaken: 0.into(), unread: false.into() });
         let controller = Controller::over(
             Arc::clone(&records) as Arc<dyn super::ControlledRecords<EnvironmentKind>>,
             Arc::clone(&world.actuator),
@@ -1296,6 +1301,38 @@ async fn a_pushed_loss_that_was_not_written_is_kept_until_it_is() {
     filling.until("a lost", |world| world.state("a").gone()).await;
     let LifecycleState::Gone { ending } = filling.world.state("a") else { unreachable!() };
     assert_eq!(ending, flotilla_state_machines::machines::lifecycle::Ending::Lost);
+}
+
+// Behaviour (#6191): a pushed loss is kept as long where the store does not read either.
+#[tokio::test(start_paused = true)]
+async fn a_pushed_loss_is_kept_while_the_store_does_not_read() {
+    let world = World::open();
+    world.actuator.script().present.insert("a".into(), "id-a".into());
+    world.request("a");
+    let filling = Filling::start(world, false);
+    filling.until("a realised", |world| world.state("a").realised()).await;
+    filling.records.unread.store(true, std::sync::atomic::Ordering::SeqCst);
+    let observed = Backing::Absent { reason: Some("container gone".into()) };
+    filling.backing.send(BackingEvent { name: "a".into(), observed }).await.expect("send");
+    tokio::time::sleep(FULL_FOR).await;
+    filling.records.unread.store(false, std::sync::atomic::Ordering::SeqCst);
+    filling.until("a lost", |world| world.state("a").gone()).await;
+}
+
+// A failure the store did not take keeps the time its provider said to try again at.
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_was_not_written_waits_for_its_providers_time() {
+    let world = World::open();
+    let clock = PausedClock::start();
+    let mut limited = failure("rate limited", true);
+    limited.retry_at = Some(Timestamp::from_datetime(&(clock.now() + FULL_FOR)));
+    world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(limited)]));
+    world.request("a");
+    let filling = Filling::start(world, true);
+    tokio::time::sleep(FULL_FOR - Duration::from_secs(1)).await;
+    assert_eq!(filling.world.actuator.script().realised.len(), 1, "not asked before its time");
+    filling.records.full.store(false, std::sync::atomic::Ordering::SeqCst);
+    filling.until("a realised", |world| world.state("a").realised()).await;
 }
 
 // Behaviour (#6191): a try's success the store did not take is not tried again at once, over and

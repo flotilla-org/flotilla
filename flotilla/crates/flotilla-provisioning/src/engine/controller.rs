@@ -41,7 +41,8 @@
 //! ([`Actuator::told_about`]).
 //!
 //! A resource whose read or observation fails is looked at again on [`LOCAL_RETRY_BACKOFF`], at
-//! most [`LOCAL_RETRY_LIMIT`] times in a row; then it waits for its next event.
+//! most [`LOCAL_RETRY_LIMIT`] times in a row; then it waits for its next event. One with a loss
+//! still to record has no such limit.
 //!
 //! What the store does not take, as on a full disk, is written again on
 //! [`UNWRITTEN_RETRY_BACKOFF`], without end, and sooner at an event of its resource: a loss as it was
@@ -1359,6 +1360,11 @@ where
                 let outcome = Outcome::Failed { cause, retryable };
                 let step = if kept { Step::Kept(outcome) } else { Step::Attempted(outcome) };
                 if self.record(runner, name, step).await.as_ref().is_some_and(is_untaken) {
+                    // No sooner than the provider said.
+                    if let Some(at) = retry_at {
+                        let due = runner.unschedule(name);
+                        runner.retry_at(name, due.map_or(at, |due| due.max(at)));
+                    }
                     return true;
                 }
                 self.schedule(runner, name, retry_at);
@@ -1403,7 +1409,7 @@ where
         error
     }
 
-    /// The store did not take a step of `name`: it is looked at again on [`UNWRITTEN_RETRY_BACKOFF`].
+    /// The store did not take a step of `name`, or not read for one: it is looked at again on [`UNWRITTEN_RETRY_BACKOFF`].
     fn untaken(&mut self, runner: &mut Runner<Done>, name: &str) {
         let failures = self.unwritten.entry(name.to_owned()).or_default();
         *failures += 1;
@@ -1459,6 +1465,10 @@ where
 
     /// A read of `name`, woken for `trigger`, failed: it is looked at again on the backoff.
     fn read_failed(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger) {
+        // A loss not recorded yet is told by nothing else, however long the store does not read.
+        if self.unrecorded.contains_key(name) {
+            return self.untaken(runner, name);
+        }
         let failures = self.read_failures.entry(name.to_owned()).or_default();
         *failures += 1;
         let failures = *failures;
