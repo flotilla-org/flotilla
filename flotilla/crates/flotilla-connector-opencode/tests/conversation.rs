@@ -143,6 +143,24 @@ fn what_is_missing_or_failed_is_shown() {
     assert_eq!((error.message.as_str(), error.code.as_deref()), ("Usage limit reached", Some("provider.quota")));
 }
 
+// A turn OpenCode ended in the middle of is over, with why, whatever it was doing: before its model
+// had said anything, and while it compacted the conversation.
+#[test]
+fn a_turn_cut_off_ends_where_it_was() {
+    let prompt = json!({"id": "msg_1", "type": "user", "text": "Go.", "time": {"created": 1}});
+    let compaction = json!({"id": "msg_2", "type": "compaction", "status": "failed", "time": {"created": 2}});
+    for (cut, why) in [
+        (json!({"of": "ses_t", "missing": "Ended early."}), "System: Ended early."),
+        (json!({"of": "ses_t", "cutOff": "Cut off.", "message": compaction}), "System: Cut off."),
+    ] {
+        let log = format!("{}\n{cut}\n", json!({"of": "ses_t", "turn": true, "message": prompt}));
+        let mut thread = opencode().translate(&ThreadId::new("ses_t").expect("a thread id"));
+        let events: Vec<Event> = lines(&log).into_iter().flat_map(|(at, line)| thread.line(at, line)).collect();
+        assert_eq!(shown(&events), ["User: Go.", why, "cancelled"]);
+        assert!(matches!(events.last(), Some(Event::StateSnapshot(status)) if status.snapshot == "idle"), "{events:?}");
+    }
+}
+
 #[test]
 fn a_call_cut_off_is_cancelled_and_an_edit_is_its_diff() {
     let tool = |name: &str, state| json!({"type": "tool", "id": name, "name": name, "state": state, "time": {"created": 1}});

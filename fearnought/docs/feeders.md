@@ -262,8 +262,9 @@ ACP harnesses, so the feeder holds the queue itself.
   finished message is written once, in the shape OpenCode imports, with its subagents' among them. The turn
   under way is ended and the last of it written before the feeder exits. On a resume the saved messages are
   read once, through a server of OpenCode's own that then ends, and the file is given what it lacks; a
-  message that was cut off is marked `cutOff`, and what could not be read is marked `missing`. A session the
-  home does not have is imported from the file, and one OpenCode will not take is said on stderr. The
+  message that was cut off is marked `cutOff`; a turn that ended before its reply began, and messages that
+  could not be read, are marked `missing`. A session that the home does not have, or has only the start of,
+  is imported from the file, and one OpenCode will not take is said on stderr. The
   account's key is written `[key]`.
 - `--approval never` answers each permission with the harness's own allow option.
 
