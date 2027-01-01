@@ -3,7 +3,6 @@
 //! futures drive it, on any runtime or none.
 
 use std::{
-    fmt::{self, Debug, Formatter},
     future::{Future, poll_fn},
     io,
     pin::{Pin, pin},
@@ -70,7 +69,6 @@ pub trait Platform: Send + Sync {
 /// A watch ends with [`Unanswered::NotTrusted`] once the machine stops trusting
 /// this key. A Tender from before that was told ends nothing: its list becomes
 /// empty, which alone means no more than that, and the next thing asked is refused.
-#[derive(Clone)]
 pub struct Machine(Arc<Inner>);
 
 struct Inner {
@@ -84,12 +82,6 @@ impl Machine {
     /// `key` is this program's own, and `machine` the key that must answer.
     pub fn new(key: Key, machine: Fingerprint, dialer: impl Dialer + 'static, platform: impl Platform + 'static) -> Self {
         Self(Arc::new(Inner { key, machine, dialer: Box::new(dialer), platform: Box::new(platform) }))
-    }
-}
-
-impl Debug for Machine {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "Machine({})", self.0.machine.0)
     }
 }
 
