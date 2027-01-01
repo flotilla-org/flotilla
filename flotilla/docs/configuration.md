@@ -821,8 +821,11 @@ clone one of its repositories there:
   be granted signs in to that server. The refusal names the repository. The project's home asks the
   server, with none of its own credentials, as it observes the repository and as a start needs to know;
   a preview only uses the last answer. A repository served without a sign-in is no obstacle.
-- The last such clone with the same grants, in a vessel on the same host, was refused. That stands for a
-  day, and a start with other grants is not held to it.
+- The last such clone by a vessel of the kind, with the same grants, was refused. A start with other
+  grants is not held to it. Nothing records that a credential's secret was mended where it is, so
+  declare it anew to have the kind offered again: `flotilla manifest delete CredentialSpec <name>`, then
+  apply its manifest. This holds too for a kind whose provider stores on the host, when its vessels
+  could not use the host's checkouts and cloned.
 
 When the server gave no answer and no granted credential signs in there, the kind is still offered, and
 the preview and the start say that it is not known.

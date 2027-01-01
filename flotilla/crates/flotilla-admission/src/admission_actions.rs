@@ -286,12 +286,6 @@ impl AdmissionActions<'_> {
                 adopted_checkout_refs.insert(repo_ref, checkout_ref);
                 adopted_checkout_spec = Some(spec);
             }
-            // An adopted checkout is worked in as it is, so its repository needs nothing of the host.
-            let needed = repositories
-                .iter()
-                .filter(|repository| !adopted_checkout_refs.contains_key(&repository.repo_ref))
-                .cloned()
-                .collect::<Vec<_>>();
             // A create names no promises, so its task crew owes no pull request.
             let github = GithubAccess::of(workflow_ref, &[]);
             let mut placement = match self
@@ -299,7 +293,8 @@ impl AdmissionActions<'_> {
                 .resolve_created_convoy_placement(
                     &namespace,
                     project_identity,
-                    &needed,
+                    &repositories,
+                    &adopted_checkout_refs,
                     &workflow.spec,
                     placement_policy.as_deref(),
                     github,

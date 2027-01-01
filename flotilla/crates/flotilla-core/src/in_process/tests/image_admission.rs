@@ -423,7 +423,7 @@ async fn drydock_composed_image_without_an_image_cache_is_refused() {
     let refused = match fixture
         .daemon
         .admission
-        .resolve_created_convoy_placement(NS, "flotilla", &[], &workflow, Some("crew-policy"), GithubAccess::AsGranted)
+        .resolve_created_convoy_placement(NS, "flotilla", &[], &BTreeMap::new(), &workflow, Some("crew-policy"), GithubAccess::AsGranted)
         .await
     {
         Ok(placement) => {

@@ -1,28 +1,23 @@
-//! Whether a vessel that clones inside itself can clone its repositories (#6172). A host clones
+//! Whether a vessel that clones inside itself can clone its repositories. A host clones
 //! with its own sign-in; such a vessel has only what its crews are granted.
 
 use std::{
-    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use flotilla_discovery::anonymous_reads::{AnonymousRead, AnonymousReads};
 use flotilla_protocol::LifecycleReading;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::{
-    clone_records, lifecycle_reads::LifecycleReads, vessel_reads, CheckoutSpec, CloneCredentials, ConvoyRepositorySpec, CredentialConsumer,
+    clone_records, lifecycle_reads::LifecycleReads, CheckoutSpec, CloneCredentials, ConvoyRepositorySpec, CredentialConsumer,
     CredentialSpec, Forge, RepositoryKey, WorkflowTemplateSpec,
 };
 use flotilla_store::{
     kind_ports::{KindListed, KindQueried},
     StoreQuery,
 };
-
-/// How long a refused clone stands against starts with the same grants. Nothing tells admission
-/// that a credential was mended under its own name, so one start in this time finds out.
-const REFUSAL_STANDS: Duration = Duration::hours(24);
 
 /// One repository a vessel would clone, and the grants it would clone it with.
 struct NeededClone {
@@ -33,15 +28,18 @@ struct NeededClone {
     grants: CloneCredentials,
     /// One of `grants` signs in to `forge` and may read code there.
     signs_in: bool,
+    /// When the newest of `grants` was declared.
+    declared: Option<DateTime<Utc>>,
     /// What its server answers a reader with no credential, where that matters; none when not known.
     anonymous: Option<AnonymousRead>,
-    /// How the last such clone with the same grants was refused, by the host whose vessel it was in.
-    refused: BTreeMap<String, Refusal>,
+    /// Git's error in the last such clone with the same grants, by the kind of its vessel.
+    refused: BTreeMap<String, String>,
 }
 
-#[derive(Clone)]
-struct Refusal {
-    cause: String,
+/// A granted credential, as it is declared.
+struct Declared {
+    /// The server it signs Git in to. One for anything else (a registry, a harness's account) has none.
+    server: Option<String>,
     at: DateTime<Utc>,
 }
 
@@ -58,7 +56,6 @@ pub(crate) struct CloneReads<'a> {
     pub anonymous: &'a AnonymousReads,
     /// Asks a repository's server; none for a preview, which reads no forge and takes what is known.
     pub runner: Option<&'a dyn CommandRunner>,
-    pub now: DateTime<Utc>,
 }
 
 impl VesselClones {
@@ -88,25 +85,26 @@ impl VesselClones {
                     url: repository.url.clone(),
                     forge: server_of(&repository.url).unwrap_or_else(|| repository.url.clone()),
                     signs_in: false,
+                    declared: None,
                     grants,
                     anonymous: None,
                     refused: BTreeMap::new(),
                 });
             }
         }
-        let servers = sign_in_servers(&reads, &needed).await?;
+        let credentials = declared_credentials(&reads, &needed).await?;
         for clone in &mut needed {
             clone.signs_in = clone.grants.refs.iter().any(|name| {
-                servers.get(name) == Some(&clone.forge)
+                credentials.get(name).is_some_and(|credential| credential.server.as_ref() == Some(&clone.forge))
                     // A GitHub App's token reads code only with this permission. One that lists none has all its App has.
                     && clone.grants.permissions.get(name).is_none_or(|permissions| permissions.contains_key("contents"))
             });
+            clone.declared = clone.grants.refs.iter().filter_map(|name| credentials.get(name)).map(|credential| credential.at).max();
         }
         let lifecycle = Arc::clone(reads.lifecycle);
-        let now = reads.now;
         let mut needed = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             for clone in &mut needed {
-                clone.refused = standing_refusals(lifecycle.as_ref(), clone, now)?;
+                clone.refused = standing_refusals(lifecycle.as_ref(), clone)?;
             }
             Ok::<_, String>(needed)
         }))
@@ -126,22 +124,23 @@ impl VesselClones {
         Ok(Self(needed))
     }
 
-    /// Why a vessel `host` drives could not make one of these clones; none when nothing known says so.
-    pub fn refusal(&self, host: &str) -> Option<String> {
+    /// Why a vessel of `kind` could not make one of these clones; none when nothing known says so.
+    /// One not known to clone inside itself (`clones_itself`) is refused only for having done so and failed.
+    pub fn refusal(&self, kind: &str, clones_itself: bool) -> Option<String> {
         self.0.iter().filter(|clone| clone.anonymous != Some(AnonymousRead::Served)).find_map(|clone| {
             let NeededClone { url, forge, .. } = clone;
-            if !clone.signs_in && clone.anonymous == Some(AnonymousRead::Refused) {
+            if clones_itself && !clone.signs_in && clone.anonymous == Some(AnonymousRead::Refused) {
                 return Some(format!(
                     "its vessel clones {url} itself, {forge} serves that only to a sign-in, and the crew would be granted {}",
                     clone.granted()
                 ));
             }
-            let Refusal { cause, at } = clone.refused.get(host)?;
-            Some(format!(
-                "its vessel clones {url} itself, and there a clone with the same grants was refused: {cause}; starts with these grants \
-                 are offered this again from {}, and starts with other grants now",
-                (*at + REFUSAL_STANDS).to_rfc3339_opts(SecondsFormat::Secs, true)
-            ))
+            let cause = clone.refused.get(kind)?;
+            let again = match clone.grants.refs.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().as_slice() {
+                [] => format!("one granted a credential for {forge} may have it"),
+                names => format!("one granted another credential may have it, as may these once {} is declared anew", names.join(" or ")),
+            };
+            Some(format!("its vessel clones {url} itself, and the last clone there with the same grants was refused: {cause}; {again}"))
         })
     }
 
@@ -180,15 +179,14 @@ fn server_of(url: &str) -> Option<String> {
     (!server.is_empty()).then(|| server.strip_suffix(":443").unwrap_or(server).to_ascii_lowercase())
 }
 
-/// The server each credential `needed` is granted signs Git in to, by credential. One for anything
-/// else (a registry, a harness's account) has none.
-async fn sign_in_servers(reads: &CloneReads<'_>, needed: &[NeededClone]) -> Result<BTreeMap<String, String>, String> {
+/// The credentials `needed` is granted, by name, as they are declared.
+async fn declared_credentials(reads: &CloneReads<'_>, needed: &[NeededClone]) -> Result<BTreeMap<String, Declared>, String> {
     let names = needed.iter().flat_map(|clone| clone.grants.refs.iter().cloned()).collect::<BTreeSet<_>>();
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
     let specs = reads.credentials.query(reads.namespace, &StoreQuery::names(names, true)).await;
-    let mut servers = BTreeMap::new();
+    let mut declared = BTreeMap::new();
     for credential in specs.map_err(|error| format!("list credential specs: {error}"))? {
         let server = match &credential.object.spec.consumer {
             CredentialConsumer::Gh | CredentialConsumer::GithubApp { .. } => Some("github.com".to_owned()),
@@ -199,16 +197,16 @@ async fn sign_in_servers(reads: &CloneReads<'_>, needed: &[NeededClone]) -> Resu
             }
             _ => None,
         };
-        if let Some(server) = server {
-            servers.insert(credential.object.metadata.name, server);
-        }
+        let metadata = credential.object.metadata;
+        declared.insert(metadata.name, Declared { server, at: metadata.creation_timestamp });
     }
-    Ok(servers)
+    Ok(declared)
 }
 
-/// By host, the refusal of the last clone a vessel there made inside itself of `needed`'s repository
-/// with `needed`'s grants, where its remote refused it and no later one was made.
-fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone, now: DateTime<Utc>) -> Result<BTreeMap<String, Refusal>, String> {
+/// By fulfilment kind, Git's error in the last clone one of its vessels made inside itself of
+/// `needed`'s repository with `needed`'s grants, where that was refused. A clone made before one of
+/// those credentials was last declared says nothing of it as it is now.
+fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone) -> Result<BTreeMap<String, String>, String> {
     let mut launches = reads.checkouts()?.of_repository(&needed.repository)?.found;
     // Only a vessel's own clone is made from no clone of its host.
     launches.retain(|launch| matches!(&launch.spec, CheckoutSpec::FreshClone(clone) if clone.source_clone_ref.is_none()));
@@ -217,22 +215,23 @@ fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone, now: Date
         _ => None,
     };
     launches.retain(|launch| {
-        now - launch.requested_at < REFUSAL_STANDS
+        needed.declared.is_none_or(|declared| launch.requested_at >= declared)
             // An inspection is written of a checkout that was made.
             && (launch.reading.is_ready() || launch.integration.is_some() || refused(&launch.reading).is_some())
     });
     if !launches.iter().any(|launch| refused(&launch.reading).is_some()) {
         return Ok(BTreeMap::new());
     }
-    launches.sort_by_key(|launch| Reverse(launch.requested_at));
-    let mut last = BTreeMap::<String, Option<Refusal>>::new();
+    let mut ended = Vec::new();
     for launch in launches {
         let CheckoutSpec::FreshClone(clone) = &launch.spec else { continue };
         let Some(environment) = reads.environments()?.get(&clone.env_ref, Some(&launch.home))? else { continue };
         let Some(vessel) = environment.vessel else { continue };
-        let Some(host) = reads.vessels()?.find(&vessel)?.map(|vessel| vessel.host) else { continue };
+        let Some(vessel) = reads.vessels()?.find(&vessel)? else { continue };
         // What a clone carried is its vessel's frozen requirement; one no longer held says nothing.
-        let Ok(requirement) = vessel_reads::requirement(reads, &vessel) else { continue };
+        let Some(convoy) = reads.convoys()?.get(&vessel.convoy, Some(&vessel.convoy_home))? else { continue };
+        let Some(requirement) = convoy.workflow().vessels.iter().find(|requirement| requirement.name == vessel.work()) else { continue };
+        let Some(kind) = convoy.placement_of_work(vessel.work()).map(|decision| decision.kind.clone()) else { continue };
         let grants = CloneCredentials::for_repository(
             &needed.repository,
             &requirement.credential_refs,
@@ -240,8 +239,36 @@ fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone, now: Date
             &requirement.credential_permissions,
         );
         if same_grants(&grants, &needed.grants) {
-            last.entry(host).or_insert_with(|| refused(&launch.reading).map(|cause| Refusal { cause, at: launch.requested_at }));
+            ended.push((kind, launch.requested_at, refused(&launch.reading)));
         }
     }
-    Ok(last.into_iter().filter_map(|(host, refusal)| Some((host, refusal?))).collect())
+    Ok(last_refused(ended))
+}
+
+/// Of clones by kind, each with when it was requested and how it was refused if it was: how the
+/// last of each kind was refused, for those whose last was.
+fn last_refused(mut clones: Vec<(String, DateTime<Utc>, Option<String>)>) -> BTreeMap<String, String> {
+    clones.sort_by_key(|(_, requested_at, _)| *requested_at);
+    let last = clones.into_iter().map(|(kind, _, refused)| (kind, refused)).collect::<BTreeMap<_, _>>();
+    last.into_iter().filter_map(|(kind, refused)| Some((kind, refused?))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour: starts that went together may end apart. What stands of a kind is its last clone.
+    #[test]
+    fn a_clone_that_worked_clears_a_refusal_before_it() {
+        let clone = |kind: &str, second, refused: Option<&str>| {
+            (kind.to_owned(), DateTime::from_timestamp(second, 0).expect("a time"), refused.map(str::to_owned))
+        };
+        let clones = vec![
+            clone("mended", 2, None),
+            clone("mended", 1, Some("refused")),
+            clone("broken", 1, None),
+            clone("broken", 2, Some("refused")),
+        ];
+        assert_eq!(last_refused(clones), BTreeMap::from([("broken".to_owned(), "refused".to_owned())]));
+    }
 }

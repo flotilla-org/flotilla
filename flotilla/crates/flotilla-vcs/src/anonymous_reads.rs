@@ -1,5 +1,5 @@
 //! Whether a repository can be read without signing in, as its server answered a read that carried
-//! no credential (#6172): local facts held in memory, never stored or replicated.
+//! no credential: local facts held in memory, never stored or replicated.
 
 use std::{
     collections::BTreeMap,
@@ -9,14 +9,8 @@ use std::{
 };
 
 use flotilla_provider_runtime::{command_channel_label, CommandRunner};
-use flotilla_resources::canonicalize_repo_url;
-use tokio::time::Instant;
+use flotilla_resources::{canonicalize_repo_url, clone_records::access_refused};
 
-/// How long an answer stands before a start asks again.
-const ANSWER_AGE: Duration = Duration::from_secs(10 * 60);
-/// How long a read that got no answer stands before the next is made, so that the starts after one
-/// do not each wait for a server that is down.
-const UNANSWERED_AGE: Duration = Duration::from_secs(60);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a repository's server answered a read that carried no credential.
@@ -32,15 +26,7 @@ pub enum AnonymousRead {
 /// The answers, by repository URL, shared by the Repository controller, which asks for each
 /// repository as it observes it, and admission, whose starts ask again and whose previews only read.
 #[derive(Debug, Clone, Default)]
-pub struct AnonymousReads(Arc<Mutex<BTreeMap<String, Held>>>);
-
-#[derive(Debug, Clone, Copy)]
-struct Held {
-    /// The last answer; none while every read failed to get one.
-    answer: Option<AnonymousRead>,
-    /// When another read may be made.
-    again: Instant,
-}
+pub struct AnonymousReads(Arc<Mutex<BTreeMap<String, AnonymousRead>>>);
 
 impl AnonymousReads {
     /// The last answer for `url`; none when none is known.
@@ -48,30 +34,18 @@ impl AnonymousReads {
         if url.starts_with("file://") {
             return Some(AnonymousRead::Served);
         }
-        self.held(&key(url)).and_then(|held| held.answer)
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&key(url)).copied()
     }
 
-    /// The answer for `url`, read through `runner` unless the last is recent. A read that gets no
-    /// answer leaves the last one standing.
+    /// The answer for `url`, read through `runner`. A read that gets none leaves the last standing.
     pub async fn ask(&self, runner: &dyn CommandRunner, url: &str) -> Option<AnonymousRead> {
         // Only an HTTP server tells an anonymous reader from one that signs in.
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return self.known(url);
+        if url.starts_with("https://") || url.starts_with("http://") {
+            if let Some(answer) = read(runner, url).await {
+                self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(key(url), answer);
+            }
         }
-        let key = key(url);
-        let held = self.held(&key);
-        if let Some(held) = held.filter(|held| Instant::now() < held.again) {
-            return held.answer;
-        }
-        let read = read(runner, url).await;
-        let again = Instant::now() + if read.is_some() { ANSWER_AGE } else { UNANSWERED_AGE };
-        let answer = read.or(held.and_then(|held| held.answer));
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Held { answer, again });
-        answer
-    }
-
-    fn held(&self, key: &str) -> Option<Held> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(key).copied()
+        self.known(url)
     }
 }
 
@@ -105,9 +79,7 @@ async fn read(runner: &dyn CommandRunner, url: &str) -> Option<AnonymousRead> {
 /// Whether `error`, Git's of a read that carried no credential, says the server wants one. A 403
 /// does not: a proxy and a rate limit answer that too.
 fn asks_for_a_sign_in(error: &str) -> bool {
-    let error = error.to_ascii_lowercase();
-    let not_found = error.lines().any(|line| line.contains("repository") && line.contains("not found"));
-    not_found || ["could not read username", "could not read password", "authentication failed"].iter().any(|said| error.contains(said))
+    access_refused(error) && !error.contains("error: 403")
 }
 
 #[cfg(test)]
@@ -130,6 +102,7 @@ mod tests {
             (Ok("abc\tHEAD\n"), Some(AnonymousRead::Served)),
             (Ok(""), Some(AnonymousRead::Served)),
             (Err("fatal: could not read Username for 'https://forge.example': terminal prompts disabled"), Some(AnonymousRead::Refused)),
+            (Err("fatal: unable to access 'x': The requested URL returned error: 404"), Some(AnonymousRead::Refused)),
             (Err("remote: Repository not found."), Some(AnonymousRead::Refused)),
             (Err("fatal: repository 'https://forge.example/acme/widgets/' not found"), Some(AnonymousRead::Refused)),
             (Err("fatal: unable to access 'x': Could not resolve host: forge.example"), None),
@@ -145,20 +118,15 @@ mod tests {
         assert_eq!(AnonymousReads::default().ask(&answers([]), "git@forge.example:acme/widgets").await, None, "a key is not asked of");
     }
 
-    // Behaviour: a recent answer is not asked for again, a repository that became private is noticed
-    // once the answer is old, and a server that is down for a while changes nothing known.
+    // Behaviour: a repository that became private is noticed, and a server that is down changes
+    // nothing known.
     #[tokio::test(start_paused = true)]
-    async fn an_answer_stands_until_it_is_old_and_a_failed_read_does_not_replace_it() {
+    async fn an_answer_stands_until_the_next_and_a_failed_read_does_not_replace_it() {
         let reads = AnonymousReads::default();
         let runner = answers([Ok("abc\tHEAD\n"), Err("Connection refused"), Err("could not read Username")]);
         assert_eq!(reads.ask(&runner, URL).await, Some(AnonymousRead::Served));
-        assert_eq!(reads.ask(&runner, &format!("{URL}.git")).await, Some(AnonymousRead::Served), "the same repository");
-        assert_eq!(runner.remaining(), 2, "a recent answer is not read again");
-        tokio::time::advance(ANSWER_AGE).await;
+        assert_eq!(reads.known(&format!("{URL}.git")), Some(AnonymousRead::Served), "the same repository");
         assert_eq!(reads.ask(&runner, URL).await, Some(AnonymousRead::Served), "no answer changes nothing");
-        assert_eq!(reads.ask(&runner, URL).await, Some(AnonymousRead::Served));
-        assert_eq!(runner.remaining(), 1, "a server that is down is not asked at once again");
-        tokio::time::advance(UNANSWERED_AGE).await;
         assert_eq!(reads.ask(&runner, URL).await, Some(AnonymousRead::Refused));
     }
 

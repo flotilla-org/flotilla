@@ -100,6 +100,9 @@ struct PlacementContext<'a> {
     namespace: &'a str,
     project_ref: &'a str,
     repositories: &'a [ConvoyRepositorySpec],
+    /// Those of `repositories` whose checkout the convoy adopts, and works in where it is. A vessel
+    /// that clones inside itself still clones them.
+    adopted: &'a BTreeMap<RepositoryKey, String>,
     intent: &'a flotilla_protocol::ConvoyStartIntent,
     /// How far its crews' grants will reach on GitHub.
     github: GithubAccess,
@@ -798,6 +801,7 @@ impl ConvoyAdmission {
                     namespace,
                     project_ref,
                     repositories: &[],
+                    adopted: &BTreeMap::new(),
                     intent: &intent,
                     github: GithubAccess::AsGranted,
                     purpose: PlacementPurpose::Routing,
@@ -855,6 +859,7 @@ impl ConvoyAdmission {
                 namespace,
                 project_ref,
                 repositories,
+                adopted: &BTreeMap::new(),
                 intent,
                 github: GithubAccess::AsGranted,
                 purpose: PlacementPurpose::Admission,
@@ -1526,6 +1531,7 @@ impl ConvoyAdmission {
         namespace: &str,
         project_ref: &str,
         repositories: &[ConvoyRepositorySpec],
+        adopted: &BTreeMap<RepositoryKey, String>,
         workflow: &WorkflowTemplateSpec,
         pin: Option<&str>,
         github: GithubAccess,
@@ -1537,8 +1543,15 @@ impl ConvoyAdmission {
             .maybe_escalation_reason(pin.map(|pin| format!("convoy create pins `{pin}`")))
             .build();
         let needs = workflow.vessels.iter().flat_map(VesselRequirement::every_need).cloned().collect();
-        let context =
-            PlacementContext { namespace, project_ref, repositories, intent: &intent, github, purpose: PlacementPurpose::Admission };
+        let context = PlacementContext {
+            namespace,
+            project_ref,
+            repositories,
+            adopted,
+            intent: &intent,
+            github,
+            purpose: PlacementPurpose::Admission,
+        };
         self.decide_capability_placement(&context, workflow, &needs).await.map(|(placement, _)| placement)
     }
 }
@@ -2899,6 +2912,7 @@ impl AdmissionReadContext<'_> {
             namespace,
             project_ref,
             repositories,
+            adopted: &BTreeMap::new(),
             intent,
             github: GithubAccess::AsGranted,
             purpose: PlacementPurpose::Admission,
@@ -3201,10 +3215,11 @@ impl AdmissionReadContext<'_> {
     /// environment each is in: its host cannot make a checkout of one.
     async fn refused_clones(
         &self,
-        repositories: &[ConvoyRepositorySpec],
+        context: &PlacementContext<'_>,
         workflow: &WorkflowTemplateSpec,
     ) -> Result<BTreeMap<String, clone_records::CloneRecord>, String> {
-        let needed = repositories.iter().map(|repository| &repository.repo_ref).filter(|key| {
+        let needed = context.repositories.iter().map(|repository| &repository.repo_ref).filter(|key| !context.adopted.contains_key(key));
+        let needed = needed.filter(|key| {
             workflow.vessels.is_empty()
                 || workflow.vessels.iter().any(|vessel| vessel.repository_refs.as_ref().is_none_or(|refs| refs.contains(key)))
         });
@@ -3242,7 +3257,6 @@ impl AdmissionReadContext<'_> {
             lifecycle: self.runtime.lifecycle_reads,
             anonymous: &discovery.anonymous_reads,
             runner: (!self.previewing()).then_some(&*discovery.runner),
-            now: self.runtime.clock.now(),
         };
         VesselClones::read(reads, repositories, &workflow).await
     }
@@ -3308,7 +3322,7 @@ impl AdmissionReadContext<'_> {
         }
         // Routing takes the records of another home as hints, and refuses on none of them.
         let refused_clones =
-            if purpose == PlacementPurpose::Admission { self.refused_clones(repositories, workflow).await? } else { BTreeMap::new() };
+            if purpose == PlacementPurpose::Admission { self.refused_clones(context, workflow).await? } else { BTreeMap::new() };
         let vessel_clones = tokio::sync::OnceCell::new();
         // The kinds whose vessels clone inside themselves what it is not known they can, and why.
         let mut clones_not_known = BTreeMap::new();
@@ -3491,12 +3505,12 @@ impl AdmissionReadContext<'_> {
                             clone.clone_name()
                         ));
                     }
-                    if drydock && !host_clones {
+                    if drydock {
                         let clones = vessel_clones.get_or_try_init(|| self.vessel_clones(context, workflow)).await?;
-                        if let Some(reason) = clones.refusal(target_host.reference.as_str()) {
+                        if let Some(reason) = clones.refusal(&kind_name, !host_clones) {
                             return Err(reason);
                         }
-                        if let Some(unknown) = clones.not_known() {
+                        if let Some(unknown) = clones.not_known().filter(|_| !host_clones) {
                             clones_not_known.insert(kind_name.clone(), unknown);
                         }
                     }
@@ -3744,7 +3758,7 @@ impl AdmissionReadContext<'_> {
         ),
         String,
     > {
-        let PlacementContext { namespace, project_ref, repositories, intent, github, purpose } = *context;
+        let PlacementContext { namespace, project_ref, repositories, intent, github, purpose, .. } = *context;
         let mut vessel_placements = BTreeMap::new();
         let mut image_builds = Vec::new();
         let (placement, minimal_alternatives) = if !workflow.vessels.is_empty() {
@@ -4184,6 +4198,7 @@ impl AdmissionReadContext<'_> {
                     namespace,
                     project_ref,
                     repositories: &repositories_snapshot,
+                    adopted: &BTreeMap::new(),
                     intent,
                     github,
                     purpose: PlacementPurpose::Admission,
@@ -5801,7 +5816,7 @@ pub fn parse_ad_hoc_capability_need(value: &str) -> Result<CapabilityNeed, Strin
 /// A composed placement costs its most expensive vessel image: Held when the
 /// host's inventory holds the Built digest, RegistryPull when the build was
 /// pushed to the registry, otherwise Build. A drydock's provider instance that
-/// has published no inventory is NotKnown (#6172).
+/// has published no inventory is NotKnown.
 async fn image_placement_cost(
     designations: &dyn KindKeyed<flotilla_resources::FleetDesignation>,
     namespace: &str,
@@ -6452,7 +6467,15 @@ mod tests {
         kinds.create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker")).await.unwrap();
         let placement = fixture
             .owner
-            .resolve_created_convoy_placement("flotilla", "flotilla", &[], &tool_workflow(), None, GithubAccess::AsGranted)
+            .resolve_created_convoy_placement(
+                "flotilla",
+                "flotilla",
+                &[],
+                &BTreeMap::new(),
+                &tool_workflow(),
+                None,
+                GithubAccess::AsGranted,
+            )
             .await
             .expect("placed");
         let selected = placement.selected.expect("the drydock kind");
@@ -6508,7 +6531,7 @@ mod tests {
 
         let placement = fixture
             .owner
-            .resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, None, GithubAccess::AsGranted)
+            .resolve_created_convoy_placement("flotilla", "flotilla", &[], &BTreeMap::new(), &workflow, None, GithubAccess::AsGranted)
             .await
             .expect("placed");
         let selected = placement.selected.expect("the drydock kind");
@@ -6545,11 +6568,12 @@ mod tests {
         const MISPLACED: &str = "clone target /work/private already exists with origin x, expected y";
         let repository = RepositorySpec::remote("https://git.example/acme/private").expect("repository");
         let other = RepositorySpec::remote("https://git.example/acme/other").expect("repository").key();
-        for (error, storage, scope, refused) in [
-            (REFUSED, "host", repository.key(), true),
-            (MISPLACED, "host", repository.key(), false),
-            (REFUSED, "elsewhere", repository.key(), false),
-            (REFUSED, "host", other, false),
+        for (error, storage, scope, adopted, refused) in [
+            (REFUSED, "host", repository.key(), false, true),
+            (REFUSED, "host", repository.key(), true, false),
+            (MISPLACED, "host", repository.key(), false, false),
+            (REFUSED, "elsewhere", repository.key(), false, false),
+            (REFUSED, "host", other, false, false),
         ] {
             let mut fixture = handler_contract_fixture().await;
             register_drydock_host(&fixture.engine.engine, "host", storage).await;
@@ -6589,9 +6613,10 @@ mod tests {
                 workspace_slug: "private".into(),
                 subpaths: Vec::new(),
             };
+            let adopted = adopted.then(|| (repository.key(), "checkout".to_owned())).into_iter().collect();
             let placed = fixture
                 .owner
-                .resolve_created_convoy_placement("flotilla", "flotilla", &[needed], &workflow, None, GithubAccess::AsGranted)
+                .resolve_created_convoy_placement("flotilla", "flotilla", &[needed], &adopted, &workflow, None, GithubAccess::AsGranted)
                 .await;
             match placed {
                 Ok(_) => assert!(!refused, "{error}, stored at {storage}, scoped to {scope}: placed"),
@@ -6600,7 +6625,7 @@ mod tests {
         }
     }
 
-    // Behaviour (#6172): a kind whose vessels clone inside themselves is refused to a crew no
+    // Behaviour: a kind whose vessels clone inside themselves is refused to a crew no
     // credential of which signs in to a private repository's own server and may read code there.
     #[tokio::test(start_paused = true)]
     async fn a_vessel_that_clones_itself_needs_a_credential_that_signs_in_to_a_private_repository() {
@@ -6670,9 +6695,19 @@ mod tests {
                 workspace_slug: "private".into(),
                 subpaths: Vec::new(),
             };
+            // An adopted checkout is on the host: the vessel clones its repository all the same.
+            let adopted = BTreeMap::from([(needed.repo_ref.clone(), "checkout".to_owned())]);
             let decided = fixture
                 .owner
-                .resolve_created_convoy_placement("flotilla", "flotilla", &[needed], &tool_workflow(), None, GithubAccess::AsGranted)
+                .resolve_created_convoy_placement(
+                    "flotilla",
+                    "flotilla",
+                    &[needed],
+                    &adopted,
+                    &tool_workflow(),
+                    None,
+                    GithubAccess::AsGranted,
+                )
                 .await;
             match decided {
                 Ok(_) => assert!(placed, "{consumer:?} for {url}: placed"),
@@ -6697,7 +6732,15 @@ mod tests {
         kinds.create("flotilla", &InputMeta::builder().name("reached".into()).build(), drydock_kind(lab(), "feta-docker")).await.unwrap();
         let placement = fixture
             .owner
-            .resolve_created_convoy_placement("flotilla", "flotilla", &[], &tool_workflow(), None, GithubAccess::AsGranted)
+            .resolve_created_convoy_placement(
+                "flotilla",
+                "flotilla",
+                &[],
+                &BTreeMap::new(),
+                &tool_workflow(),
+                None,
+                GithubAccess::AsGranted,
+            )
             .await
             .expect("placed");
         assert_eq!(placement.selected.map(|kind| kind.metadata.name), Some("reached".to_string()));
@@ -6732,7 +6775,7 @@ mod tests {
             .build();
         let placement = fixture
             .owner
-            .resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, None, GithubAccess::AsGranted)
+            .resolve_created_convoy_placement("flotilla", "flotilla", &[], &BTreeMap::new(), &workflow, None, GithubAccess::AsGranted)
             .await
             .expect("live kind places");
         assert_eq!(placement.selected.as_ref().map(|kind| kind.metadata.name.as_str()), Some("host-direct-host"));
@@ -6746,7 +6789,15 @@ mod tests {
         assert!(!considered.contains(&"frozen-by-label"), "snapshots must not be considered: {considered:?}");
         let error = fixture
             .owner
-            .resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, Some("frozen-by-label"), GithubAccess::AsGranted)
+            .resolve_created_convoy_placement(
+                "flotilla",
+                "flotilla",
+                &[],
+                &BTreeMap::new(),
+                &workflow,
+                Some("frozen-by-label"),
+                GithubAccess::AsGranted,
+            )
             .await
             .err();
         assert_eq!(error, Some("fulfilment kind `frozen-by-label` does not exist".to_owned()));
@@ -6796,8 +6847,10 @@ mod tests {
             }];
             status.capabilities.insert(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers));
             hosts.set_status("flotilla", "host", &host.metadata.resource_version, &status).await.unwrap();
-            let placement =
-                fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, None, GithubAccess::AsGranted).await;
+            let placement = fixture
+                .owner
+                .resolve_created_convoy_placement("flotilla", "flotilla", &[], &BTreeMap::new(), &workflow, None, GithubAccess::AsGranted)
+                .await;
             match readiness {
                 ProviderReadiness::Ready => {
                     let placement = placement.expect("a ready Docker provider places");
@@ -7098,7 +7151,7 @@ mod tests {
         });
     }
 
-    // #6172: a drydock kind's image cost is what is known of its own provider instance's images,
+    // A drydock kind's image cost is what is known of its own provider instance's images,
     // and not known where that instance published none, whatever another instance holds.
     #[tokio::test]
     async fn a_drydock_kinds_image_cost_is_what_is_known_of_its_instance() {
@@ -7271,7 +7324,7 @@ mod tests {
             left.host_ready = false;
             assert!(placement_tiebreak.compare(&left, &right).is_gt(), "host liveness comes before image cost");
         }
-        // #6172: an image not known to be held is no advantage over one a host must build, so the
+        // An image not known to be held is no advantage over one a host must build, so the
         // cost class decides, and a known pull goes first.
         for (known, drydock_class, host_class, host_first) in [
             (
@@ -7494,6 +7547,7 @@ mod tests {
                 namespace: "flotilla",
                 project_ref: "project",
                 repositories: &[],
+                adopted: &BTreeMap::new(),
                 intent: &intent,
                 github: GithubAccess::AsGranted,
                 purpose: PlacementPurpose::Admission,
