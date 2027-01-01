@@ -457,13 +457,13 @@ static int select_tracks(js_local_connection **local, const viewer_options *opti
       audio = selected;
       playback->track = tracks[i].id;
       playback->descriptor = tracks[i].audio;
-      selection[selected++] = (js_track_selection){tracks[i].id, 0, 0};
+      selection[selected++] = (js_track_selection){.id = tracks[i].id};
       continue;
     }
     uint32_t policy = !strcmp(tracks[i].kind, JS_TRACK_KIND_VIDEO) ? 2
         : !strcmp(tracks[i].kind, JS_TRACK_KIND_INPUT) && !have_input++ ? options->input_policy
         : !strcmp(tracks[i].kind, JS_TRACK_KIND_AFFORDANCES) && !have_affordances++ ? options->affordances : 0;
-    if (policy) selection[selected++] = (js_track_selection){tracks[i].id, policy == 2, !strcmp(tracks[i].kind, JS_TRACK_KIND_INPUT)};
+    if (policy) selection[selected++] = (js_track_selection){.id = tracks[i].id, .required = policy == 2, .write = !strcmp(tracks[i].kind, JS_TRACK_KIND_INPUT)};
   }
   const char *missing = options->input_policy == 2 && !have_input ? "input"
       : options->affordances == 2 && !have_affordances ? "affordances" : NULL;

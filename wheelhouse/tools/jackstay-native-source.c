@@ -53,8 +53,8 @@ int main(int argc, char **argv)
   // The v3 track handshake: video, and input this source authorizes.
   js_local_connection *connection = NULL;
   js_track_offer tracks[2] = {
-      {1, JS_TRACK_KIND_VIDEO, "default", NULL, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}},
-      {2, JS_TRACK_KIND_INPUT, "default", NULL, 0, JS_TRACK_TO_SOURCE, 0, {{0}, 0, 0}}};
+      {.id = 1, .kind = JS_TRACK_KIND_VIDEO, .label = "default", .direction = JS_TRACK_FROM_SOURCE},
+      {.id = 2, .kind = JS_TRACK_KIND_INPUT, .label = "default", .direction = JS_TRACK_TO_SOURCE}};
   js_track_admission admissions[2];
   size_t admitted = 0;
   js_affordances_producer *affordances = NULL;

@@ -850,8 +850,9 @@ fn finish_mirror_readback(shared: &Shared, engine_id: u64, device: &D3d11Device,
     }
 }
 
-/// A CPU consumer has begun on a D3D11 publication whose content may not
-/// change again: copy the newest published frame into the mirror once.
+/// Copy the newest published frame into the mirror when a CPU consumer has
+/// just begun, or while the mirror's last copy was dropped: the content may
+/// not change again.
 fn prime_mirror(shared: &Shared, inner: &mut Inner) {
     if inner.status.state != CaptureState::Running || inner.lost.is_some() {
         return;
