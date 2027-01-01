@@ -567,7 +567,8 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     /// Each resource's failed reads in a row, and its failed observations in a row.
     read_failures: BTreeMap<String, u32>,
     flight_failures: BTreeMap<String, u32>,
-    /// Each release under way, woken from its backoff when a record it depends on changes: a
+    /// Each release under way, woken from its backoff when a record it depends on changes, or as a
+    /// host probe saw what it lacked arrive: a
     /// release refused while its Clone is not yet realised tries again once it is (#4853 D10).
     release_wakes: BTreeMap<String, Arc<tokio::sync::Notify>>,
     /// The resources their provider had no room for: tried again once room opens, and by nothing
@@ -947,7 +948,7 @@ where
             let usable_now = found.usable();
             let usable_again = self.usable.insert(name.clone(), usable_now) == Some(false) && usable_now;
             if runner.flying(&name) {
-                if trigger == Trigger::Dependency {
+                if matches!(trigger, Trigger::Dependency | Trigger::Recheck) {
                     // A release waiting out its backoff tries again now; one trying now tries
                     // again as soon as that try fails, since it may not have seen the change.
                     if let Some(wake) = self.release_wakes.get(&name) {
@@ -1441,7 +1442,7 @@ where
 /// One release's teardown, tried until the thing is gone.
 struct Teardown<K: LifecycleKind, A: Actuator<K>> {
     actuator: Arc<A>,
-    /// Ends a backoff early: a record the release depends on changed.
+    /// Ends a backoff early: a record the release depends on changed, or a host probe asks for it.
     wake: Arc<tokio::sync::Notify>,
     told: Option<Told>,
     reads: StoreReads,
@@ -1488,7 +1489,7 @@ where
                     tokio::select! {
                         () = tokio::time::sleep(RELEASE_RETRY_BACKOFF.delay(failures)) => {}
                         () = self.wake.notified() => {
-                            debug!(kind = K::NAME, name = self.name, failures, "release tried again: a record it depends on changed");
+                            debug!(kind = K::NAME, name = self.name, failures, "release tried again: what it waits on changed");
                         }
                     }
                 }

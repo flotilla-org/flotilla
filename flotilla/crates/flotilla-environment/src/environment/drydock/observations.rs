@@ -50,6 +50,17 @@ impl Watch {
     pub fn connection(&self) -> u64 {
         *self.hub.connections.borrow()
     }
+    /// See [`Hub::changes`].
+    pub fn changes(&self) -> crate::environment::EnvironmentChanges {
+        self.hub.changes()
+    }
+    /// The state last reported, where it can be relied on.
+    pub fn reported(&self) -> Option<ObservationState> {
+        let reported = self.state.read().expect("observation lock").clone();
+        // A snapshot may have been collected before this handle was created: absence from it is
+        // confirmed directly before work is declared lost.
+        reported.filter(|state| !matches!(state, ObservationState::Gone { cause: Some(GoneCause::MissingOnList) }))
+    }
 }
 impl Hub {
     /// Each watched environment whose state the stream reports anew.

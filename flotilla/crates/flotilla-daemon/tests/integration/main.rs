@@ -86,6 +86,7 @@ mod unreadable_checkouts;
 mod unreadable_records;
 mod unsaved_conversations;
 mod unstarted_convoys;
+mod vessel_clones;
 mod vessel_providers;
 mod work_given_at_landing;
 

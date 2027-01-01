@@ -391,7 +391,15 @@ impl Provider for Added {
                     self.observed.released_now.notify_one();
                     (e, true)
                 }
-                Provisioned::Existing(e) => (e, false),
+                Provisioned::Existing(e) => {
+                    // The provision that made it may have been cut off before it answered, so the
+                    // observer may not have seen it yet.
+                    if self.ours(&e) && self.observed.row(&e.id).is_none() {
+                        self.observed.claimed.recover().insert(e.id.clone(), e.clone());
+                        self.observed.released_now.notify_one();
+                    }
+                    (e, false)
+                }
             },
         };
         let left = |error| ProvisionFailure::made(error, &self.observed.provider, &e.id);

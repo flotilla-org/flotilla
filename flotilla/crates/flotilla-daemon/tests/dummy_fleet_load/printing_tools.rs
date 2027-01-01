@@ -14,20 +14,12 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use flotilla_daemon::runtime::RuntimeOptions;
-use flotilla_dummy_fleet::{
-    catalog::{self, CrewMix},
-    CrewScript,
-};
+use flotilla_dummy_fleet::{catalog, CrewScript, DUMMY_PRINTS};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_resources::{convoy_reads, crew_sessions, CrewSource, CrewSpec, SupervisionTarget};
 use flotilla_store::load_metrics::{callers, KindReadCounts, ReadCounts};
 
-use crate::{
-    as_flotillad, crews_of,
-    edge_costs::until,
-    edges::{terminals, Edges},
-    env_or, InProcessFleet, NAMESPACE,
-};
+use crate::{as_flotillad, crews_of, edge_costs::until, edges::Edges, env_or, InProcessFleet, NAMESPACE};
 
 /// The processor time this process has used, which Linux tells in hundredths of a second.
 fn processor() -> Duration {
@@ -62,7 +54,6 @@ async fn printing_tools_run() {
     let convoys = env_or("FLOTILLA_LOAD_RUNNING", 24usize);
     let printing = env_or("FLOTILLA_LOAD_PRINTING", convoys);
     let seconds = |name: &str, default| Duration::from_secs(env_or(name, default));
-    terminals::let_print(printing);
     let fleet = InProcessFleet::start(1, "", RuntimeOptions::default()).await;
     let home = &fleet.homes[0];
     assert!(Edges::chosen().terminals, "run with FLOTILLA_LOAD_EDGES=terminals");
@@ -70,17 +61,19 @@ async fn printing_tools_run() {
     let script = if stalled { CrewScript::Reporter { ask: Some("Which-way?".into()) } } else { CrewScript::Supervisor };
     let mut workflow = catalog::governor_workflow_running(script);
     workflow.supervision = Some(vec![SupervisionTarget::Address { address: "person:operator".into() }]);
-    let tool = CrewSource::Tool { command: terminals::PRINTS.into() };
-    workflow.roles.push(CrewSpec::builder().role("tool".into()).source(tool).build());
-    let document = serde_json::json!({
-        "apiVersion": "flotilla.work/v1", "kind": "WorkflowTemplate",
-        "metadata": { "name": CrewMix::Coder.workflow_name(), "namespace": NAMESPACE }, "spec": workflow,
-    });
-    let applied = home.operator.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-    assert!(matches!(applied, Ok(CommandValue::ResourceObject(_))), "apply the workflow: {applied:?}");
+    for (name, command) in [("printing", DUMMY_PRINTS), ("quiet", "sleep infinity")] {
+        let mut workflow = workflow.clone();
+        workflow.roles.push(CrewSpec::builder().role("tool".into()).source(CrewSource::Tool { command: command.into() }).build());
+        let document = serde_json::json!({
+            "apiVersion": "flotilla.work/v1", "kind": "WorkflowTemplate",
+            "metadata": { "name": name, "namespace": NAMESPACE }, "spec": workflow,
+        });
+        let applied = home.operator.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+        assert!(matches!(applied, Ok(CommandValue::ResourceObject(_))), "apply the workflow: {applied:?}");
+    }
     for n in 0..convoys {
-        let started =
-            home.operator.execute(catalog::dispatch(&format!("printing-{n}"), CrewMix::Coder.workflow_name(), &crews_of(0))).await;
+        let workflow = if n < printing { "printing" } else { "quiet" };
+        let started = home.operator.execute(catalog::dispatch(&format!("running-{n}"), workflow, &crews_of(0))).await;
         assert!(matches!(started, Ok(CommandValue::ConvoyStarted { .. })), "start {n}: {started:?}");
     }
     let tools = || {

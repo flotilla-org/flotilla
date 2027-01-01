@@ -39,7 +39,7 @@ use flotilla_resources::attentions::{Attention, Attentions, Fact, Reclaiming, Se
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
     clone_records::gave_up,
-    relaunches::closed,
+    relaunches::{closed, stopped},
     CheckoutSpec, CloneCredentials, HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::CodeEnum;
@@ -982,7 +982,8 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
 
     /// Tells a person that checkout launch `name` went with its vessel, and what was last found of the
     /// work in it. One whose vessel was lost under its crew is not told of while its convoy goes on: that
-    /// crew works on in its next vessel. Nor is one a look found nothing in.
+    /// crew works on in its next vessel. Nor is one a look found nothing in, or one whose vessel only
+    /// stopped: that is kept, and who keeps it tells of it.
     async fn tell_lost(&self, name: &str, request: &CheckoutRequest) -> Result<(), String> {
         let Some(told) = &self.told else { return Ok(()) };
         let Some(CheckoutHolder::Convoy(convoy)) = request.holder.as_ref().and_then(super::checkouts::checkout_holder) else {
@@ -1005,6 +1006,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             })))
         });
         let Some(why) = read.map_err(|error| format!("read what became of checkout {name}: {error}"))? else { return Ok(()) };
+        if why.as_ref().is_some_and(|why| why.contains(&stopped(&environment.name))) {
+            return Ok(());
+        }
         let fact = Fact::CheckoutLost { convoy, host: self.home.clone(), checkout: launched(name).to_owned() };
         let subject = fact.subject();
         // What its removal was last refused for, while its vessel still had it: open, or acknowledged.

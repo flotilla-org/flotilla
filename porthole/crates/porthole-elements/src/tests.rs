@@ -71,6 +71,20 @@ fn a_tree_is_flat_with_each_parent_first_and_each_place_said() {
 }
 
 #[test]
+fn a_node_with_no_identity_is_left_out_with_what_is_under_it() {
+    let window = window();
+    let all = window.tree().elements.len();
+    let error = Error::Unsupported {
+        feature: "identity".into(),
+    };
+    window.app.fail_identity("Navigation", error);
+    let tree = window.tree();
+    assert!(tree.truncated);
+    assert_eq!(tree.elements.len(), all - 3, "the toolbar and its two buttons");
+    assert!(tree.elements.iter().all(|row| row.name.as_deref() != Some("Back")));
+}
+
+#[test]
 fn bounds_are_from_the_windows_corner() {
     let tree = window().tree();
     let bounds = tree.elements[0].bounds.unwrap();

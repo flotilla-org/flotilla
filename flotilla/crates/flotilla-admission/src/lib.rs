@@ -22,6 +22,7 @@ pub mod repository_inspection;
 pub mod rooms;
 pub mod standing;
 pub mod support;
+mod vessel_clones;
 pub mod weights_verbs;
 
 #[cfg(test)]

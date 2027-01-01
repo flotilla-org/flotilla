@@ -852,6 +852,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         for refusal in &placement.refused_candidates {
             let _ = writeln!(output, "  Refused {} on {}: {}", refusal.kind, refusal.target_host.display_name, refusal.reason);
         }
+        for passed in &placement.viable_not_selected {
+            let _ = writeln!(output, "  Passed over {} on {}: {}", passed.kind, passed.target_host.display_name, passed.reason);
+        }
         if let Some(allocation) = &placement.allocation {
             if let Some(reason) = &allocation.reservation_reason {
                 let _ = writeln!(output, "Reserved platform capacity used: {reason}");
