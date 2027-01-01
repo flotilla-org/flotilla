@@ -4127,40 +4127,84 @@ impl InProcessDaemon {
             let AwaitedBranches { namespace, project_ref, selected } = awaited;
             info!(command_id = id, %project_ref, "the command waits for its repositories' default branches to be looked up");
             let ready = daemon.admission.default_branches_looked_up(&namespace, &project_ref, selected.as_deref());
-            let admitted = daemon.admit_once_ready(id, ready, |cancelled| Box::pin(daemon.run_admitting(id, &command, cancelled))).await;
-            let refused = match admitted {
-                Ok(Ok(_)) => return,
-                Ok(Err(message)) => CommandValue::Error { message },
-                Err(stopped) => stopped,
-            };
-            let identity = daemon.start_context_free_command(id, command.description().to_string());
-            daemon.finish_context_free_command(id, identity, refused);
+            let admitted = daemon
+                .admit_once_ready(id, ready, |cancelled| Box::pin(daemon.run_admitting(id, &command, cancelled, Default::default())))
+                .await;
+            daemon.finish_unadmitted(id, &command, admitted);
         });
         tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), run));
     }
 
     /// Runs one of the commands [`Self::awaited_branches`] names.
-    async fn run_admitting(&self, id: u64, command: &Command, cancelled: CancellationToken) -> Result<u64, String> {
+    /// `waits` is told when it comes to wait for a look at a host.
+    async fn run_admitting(
+        &self,
+        id: u64,
+        command: &Command,
+        cancelled: CancellationToken,
+        waits: Arc<tokio::sync::Notify>,
+    ) -> Result<u64, String> {
         let admission = self.admission_actions();
         match &command.action {
             CommandAction::ConvoyRoll { .. } => admission.execute_action_convoy_roll(id, command, &self.standing, self).await,
             _ => {
                 let create = Box::pin(async { Box::pin(admission.execute_action_convoy_create(id, command)).await });
-                flotilla_admission::placement_wait::telling(self.telling_waits(id), cancelled, create).await
+                let tell = self.telling_waits(id);
+                let tell = move |waits_for: &str| {
+                    tell(waits_for);
+                    waits.notify_one();
+                };
+                flotilla_admission::placement_wait::telling(Arc::new(tell), cancelled, create).await
             }
         }
     }
 
-    /// [`Self::run_admitting`], which a cancel of the command ends where it waits.
-    async fn run_cancellable_admission(&self, id: u64, command: &Command) -> Result<u64, flotilla_protocol::DispatcherError> {
-        let admit = |cancelled| Box::pin(self.run_admitting(id, command, cancelled));
-        let stopped = match self.admit_once_ready(id, std::future::ready(()), admit).await {
-            Ok(admitted) => return admitted.map_err(flotilla_protocol::DispatcherError::from),
+    /// [`Self::run_admitting`] in answer to the command itself. One that comes to wait for a look at
+    /// a host goes on by itself, so its client can ask for more meanwhile, and cancel it.
+    async fn run_admitting_until_it_waits(&self, id: u64, command: Command) -> Result<u64, flotilla_protocol::DispatcherError> {
+        let Some(daemon) = self.self_weak.upgrade() else { return Err("the daemon is shutting down".to_owned().into()) };
+        let waits = Arc::new(tokio::sync::Notify::new());
+        let (answer, mut answered) = tokio::sync::oneshot::channel();
+        let told = Arc::clone(&waits);
+        let run = asking(By::current(), async move {
+            let admit = |cancelled| Box::pin(daemon.run_admitting(id, &command, cancelled, told));
+            let admitted = daemon.admit_once_ready(id, std::future::ready(()), admit).await;
+            let Err(unanswered) = answer.send(admitted) else { return };
+            daemon.finish_unadmitted(id, &command, unanswered);
+        });
+        tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), run));
+        let stopped = tokio::select! {
+            biased;
+            admitted = &mut answered => admitted,
+            () = waits.notified() => {
+                // From here its end finds nobody waiting, unless it came just now.
+                answered.close();
+                match answered.try_recv() {
+                    Ok(admitted) => Ok(admitted),
+                    Err(_) => return Ok(id),
+                }
+            }
+        };
+        match stopped {
+            Ok(Ok(admitted)) => admitted.map_err(flotilla_protocol::DispatcherError::from),
+            Ok(Err(stopped)) => {
+                let identity = self.start_context_free_command(id, "convoy admission".to_owned());
+                self.finish_context_free_command(id, identity, stopped);
+                Ok(id)
+            }
+            Err(_) => Err("convoy admission broke off".to_owned().into()),
+        }
+    }
+
+    /// Ends command `id`, which nobody waits for, where its admission did not end it itself.
+    fn finish_unadmitted(&self, id: u64, command: &Command, admitted: Result<Result<u64, String>, CommandValue>) {
+        let refused = match admitted {
+            Ok(Ok(_)) => return,
+            Ok(Err(message)) => CommandValue::Error { message },
             Err(stopped) => stopped,
         };
         let identity = self.start_context_free_command(id, command.description().to_string());
-        self.finish_context_free_command(id, identity, stopped);
-        Ok(id)
+        self.finish_context_free_command(id, identity, refused);
     }
 
     fn admission_actions(&self) -> AdmissionActions<'_> {
@@ -6110,7 +6154,7 @@ impl InProcessDaemon {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
             CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => {
-                return boxed_action!(typed self.run_cancellable_admission(id, &command))
+                return boxed_action!(typed self.run_admitting_until_it_waits(id, command))
             }
             CommandAction::StandingRolesDeclare { .. } => {
                 return boxed_action!(admission.execute_action_standing_roles_declare(id, &command, &self.standing))
