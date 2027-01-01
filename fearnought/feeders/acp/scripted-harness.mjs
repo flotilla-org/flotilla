@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // A small ACP harness for the feeder's tests, with nothing of its own beyond the protocol.
 //   scripted-harness.mjs [--steer] [--load STATE] [--late]
-// Every prompt is echoed: `echo: TEXT`. `slow TEXT` takes a while, `hang` runs until it is
-// cancelled, `ask` asks a permission, `later` starts a turn of the harness's own after its end, and
-// `limit` ends at the usage limit. --steer has the steering extension; with --late a steer finds its
-// turn over. --load keeps the session's prompts in the file STATE and tells them again on a load.
+// Every prompt is echoed: `echo: TEXT`. `held TEXT` ends once the test makes the file $REPLAY_LOG.go,
+// `hang` runs until it is cancelled, `ask` asks a permission, `later` starts a turn of the harness's
+// own once that file is there, and `limit` ends at the usage limit. --steer has the steering
+// extension; with --late a steer finds its turn over. --load keeps the session's prompts in the file
+// STATE and tells them again on a load.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,6 +20,9 @@ const say = (text, more) => update({ sessionUpdate: 'agent_message_chunk', conte
 let turn = null;
 let asked = null;
 let n = 0;
+
+// Until the test says so, by making this file.
+const go = async () => { while (!existsSync(`${process.env.REPLAY_LOG}.go`)) await sleep(10); };
 
 async function prompt(id, text) {
   const mine = turn = { cancelled: false };
@@ -35,11 +39,11 @@ async function prompt(id, text) {
     say(`answered: ${outcome.optionId ?? outcome.outcome}`);
   }
   if (text === 'hang') { say('hanging'); while (!mine.cancelled) await sleep(10); }
-  if (text.startsWith('slow')) await sleep(400);
+  if (text.startsWith('held')) await go();
   if (!mine.cancelled) say(`echo: ${text}`);
   turn = null;
   write({ id, result: { stopReason: mine.cancelled ? 'cancelled' : 'end_turn' } });
-  if (text === 'later') { await sleep(100); say('by myself'); }
+  if (text === 'later') { await go(); say('by myself'); }
 }
 
 createInterface({ input: process.stdin }).on('line', (line) => {
