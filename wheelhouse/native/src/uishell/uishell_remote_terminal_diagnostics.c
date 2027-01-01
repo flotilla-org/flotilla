@@ -104,6 +104,9 @@ uishell_remote_terminal_diagnostics(RD_WindowState *ws)
   };
   for(U64 i = 0; i < ArrayCount(settings); i++)
   { cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, view, settings[i][0]), settings[i][1]); }
+  // Nothing here reads the events that say the window has come on screen, and
+  // only Views on screen size the grid.
+  wm_window_facts(ws->os)->visible = 1;
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
   ui_select_state(test_ui);
   UIShell_RegsScope(.window = ws->cfg_id, .panel = panel, .tab = rd_view_address_from_cfg(view), .view = rd_view_address_from_cfg(view))
