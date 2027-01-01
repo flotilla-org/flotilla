@@ -28,6 +28,20 @@ pub const CLEAT_ROLE_WATCHER: u32 = 1;
 pub const CLEAT_ROLE_CONTROLLER: u32 = 2;
 /// To attach with no default view (see `cleat_session_open_view`).
 pub const CLEAT_ROLE_NO_VIEW: u32 = 3;
+/// To ask for control without a say in the terminal's size.
+pub const CLEAT_ROLE_TYPIST: u32 = 4;
+pub const CLEAT_SIZE_VOTE_NONE: u32 = 0;
+pub const CLEAT_SIZE_VOTE_COUNTED: u32 = 1;
+pub const CLEAT_SIZE_VOTE_LAPSED: u32 = 2;
+pub const CLEAT_LIMIT_ALL_SESSIONS: u32 = 1;
+pub const CLEAT_LIMIT_NAMED_SESSIONS: u32 = 2;
+pub const CLEAT_LIMIT_TAGGED_SESSIONS: u32 = 3;
+pub const CLEAT_REFUSAL_NONE: u32 = 0;
+pub const CLEAT_REFUSAL_CLIENT_TOO_OLD: u32 = 1;
+pub const CLEAT_REFUSAL_DAEMON_TOO_OLD: u32 = 2;
+pub const CLEAT_REFUSAL_INVALID_LIMIT: u32 = 3;
+pub const CLEAT_REFUSAL_NOT_ALLOWED: u32 = 4;
+pub const CLEAT_REFUSAL_STALE_HOLDER: u32 = 5;
 pub const CLEAT_ATTACHMENT_PRINCIPAL: u32 = 0;
 pub const CLEAT_ATTACHMENT_SUPERVISOR: u32 = 1;
 pub const CLEAT_ATTACHMENT_TOOL: u32 = 2;
@@ -163,6 +177,21 @@ impl From<DirtyState> for CleatDirtyState {
 pub struct CleatStr {
     pub ptr: *const u8,
     pub len: usize,
+}
+
+/// The most a connection may do. `size` is `sizeof(cleat_limit)`; later
+/// versions may append fields.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CleatLimit {
+    pub size: usize,
+    /// `CLEAT_LIMIT_*_SESSIONS`.
+    pub sessions: u32,
+    /// `CLEAT_ROLE_WATCHER`, `CLEAT_ROLE_TYPIST` or `CLEAT_ROLE_CONTROLLER`.
+    pub role: u32,
+    /// The ids of the sessions, or the tags that each of them has.
+    pub names: *const CleatStr,
+    pub name_count: usize,
 }
 
 /// How a daemon provider reaches a daemon it does not manage. `size` is

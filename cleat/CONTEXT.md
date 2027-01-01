@@ -161,6 +161,14 @@ history gets its own. Roles, size votes, focus and take control belong to views.
 An attachment may hold none, showing nothing until its first view opens.
 _Avoid_: pane, window, attachment.
 
+**History**:
+The rows that have scrolled off a screen. Each has a **position**, counted from the
+first row the history ever had, so eviction does not renumber the rest. Its
+**identity** changes when its rows are no longer the same ones: after a clear, a
+reset, another width or another screen. Rows a client keeps stand only for the
+identity they came with.
+_Avoid_: scrollback offset (which every new line changes).
+
 **Ensure Session**:
 Making a durable session id usable for a client by attaching to the live session,
 recreating it from recording, or creating it fresh. Attach is one possible
@@ -203,10 +211,27 @@ What the session advertises *to the PTY child* in answer to its capability queri
   **primary controller** (below); with no controller it falls back to the default.
 
 **Controller**:
-A view allowed to drive the session — its input reaches the PTY. In the
+A view allowed to drive the session — its input reaches the PTY. Whether its size
+counts is a separate right (see Size vote). In the
 first cut a session has at most one controller (see Take control); concurrent
 co-controllers are a **deferred** extension, and when they arrive, interference
 between them is the controllers' own responsibility, not cleat's.
+
+**Size vote**:
+A controller view's say in the grid geometry. A view may ask to type without one,
+as a phone does, and then leaves the size alone. A vote **lapses** while the view's
+client is silent, and counts again once it is heard. The view is told of both.
+_Avoid_: resize permission.
+
+**Limit**:
+The most that one connection may do, stated as it opens: which sessions, and
+whether to watch, type, or type and size. The daemon refuses what is past it, and
+refuses the connection if it cannot read the limit.
+_Avoid_: role (a view's, which the limit caps), filter.
+
+**Refusal**:
+Why a daemon turned something down, from a closed set that clients put into words.
+_Avoid_: error message (the daemon's own text, for a log).
 
 **Watcher**:
 A view that consumes the Update Packet read-only. It renders the session
@@ -227,7 +252,7 @@ detaches entirely does Passthrough fall back to the default (engine) policy.
 The PTY grid is one `(rows, cols)` the child lays out to. Who decides it:
 - **Control-driven** (default): the grid is sized by control. With one controller
   view the grid is that view's size; with several it is the **intersection** (min
-  rows, min cols) of every controller view's size, across all attachments, so every
+  rows, min cols) of every size that counts (see Size vote), across all attachments, so every
   driver can see and type into every cell. Two controller views of one attachment
   each vote.
 - **Watchers never vote.** A watcher view reconciles its own window against the grid

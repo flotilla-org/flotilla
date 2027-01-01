@@ -72,7 +72,7 @@ pub struct Inspect {
     pub observation: Observation,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "packets"))]
 mod tests {
     use super::*;
 

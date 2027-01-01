@@ -91,6 +91,8 @@ impl HeldSession {
             recreatable: false,
             cols: self.record.terminal.cols,
             rows: self.record.terminal.rows,
+            epoch: None,
+            protocol: cleat_protocol::packet::PROTOCOL_VERSION,
         }
     }
 }
@@ -874,8 +876,8 @@ fn release_transferred_session(
         let channels: Vec<u32> =
             client.channels.iter().filter(|(_, channel)| channel.session_id == *id).map(|(channel, _)| *channel).collect();
         for channel in channels {
-            let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: message.clone() }));
-            client.channels.remove(&channel);
+            let _ = client.send(DaemonMessage::ChannelError(ControlError::new(channel, message.clone())));
+            client.take_channel(channel);
             if same_daemon {
                 client.disconnect();
             }

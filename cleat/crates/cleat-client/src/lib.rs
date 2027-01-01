@@ -4,8 +4,8 @@
 //!   and reconnecting. It takes and gives messages
 //!   ([`cleat_protocol::message`]) and does no I/O.
 //! - [`handshake`] and [`wire`] turn a connection's bytes into messages and
-//!   back, and agree the protocol version. Only a connection that carries bytes
-//!   uses them.
+//!   back, and agree the protocol. Only a connection that carries bytes uses
+//!   them. [`speech`] is the one place that knows there are two formats.
 //! - [`connection`] runs a client over any blocking byte stream, with a thread
 //!   that reads. [`transport`] opens the streams a desktop has: a local socket,
 //!   or a command's stdin and stdout.
@@ -22,10 +22,12 @@ pub mod connection;
 #[cfg(not(target_family = "wasm"))]
 pub mod ffi;
 pub mod handshake;
+mod history;
 #[cfg(all(feature = "local-images", not(target_family = "wasm")))]
 pub mod image_shm;
 #[cfg(windows)]
 pub mod pipe;
+pub mod speech;
 #[cfg(not(target_family = "wasm"))]
 pub mod transport;
 pub mod wire;

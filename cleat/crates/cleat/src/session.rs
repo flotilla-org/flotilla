@@ -17,22 +17,26 @@ use std::{
 use cleat_protocol::image_delivery::{self, ImageReceiver, ImageTransfer, RenderBundle};
 use cleat_protocol::{
     codec,
+    compact::Stamped,
+    limit::{Limit, Refusal, Rights},
     message::{ClientMessage, DaemonMessage},
     packet::{
         Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
         ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, ObservationEvent, OpenChannel, PacketFrame,
-        PacketSubscribeRequest, RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, SessionObservation, CHANNEL_CONTROL,
-        MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_SNAPSHOT,
-        MSG_CONTROL_ERROR, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER,
-        MSG_SESSION_RESIZE, MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
+        PacketSubscribeRequest, RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, SessionObservation, SizeVote,
+        CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_HELLO,
+        MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
+        MSG_SESSION_VIEWPORT,
     },
     protocol::{AttachmentIdentity, ChildExit, Frame, RecordingState, SeatState},
     provider::{DirtyState, TerminalInputEvent, TerminalMouseEventKind, TerminalRenderUpdate},
+    render_cache::Shown,
     screen_activity::ScreenActivity,
     vt::{ScreenGrid, VtEngineKind},
 };
 use http::StatusCode;
 
+use self::session_line::{Incoming, Speech};
 use crate::{
     cast_reader::CastError,
     deadline::{self, Bounded},
@@ -1024,9 +1028,11 @@ fn relay_packet_stdio(
                 }
                 Action::Command(action @ (Command::Watch | Command::Drive | Command::Exclusive)) => {
                     let role = if action == Command::Watch { ChannelRole::Watcher } else { ChannelRole::Controller };
-                    if let Err(err) =
-                        link.write(PacketFrame::new(channel, MSG_SESSION_ROLE, &RoleRequest { role, take: action == Command::Exclusive }))
-                    {
+                    if let Err(err) = link.write(PacketFrame::new(
+                        channel,
+                        MSG_SESSION_ROLE,
+                        &RoleRequest { role, take: action == Command::Exclusive, size_vote: true },
+                    )) {
                         break 'input Err(err);
                     }
                     hint = Some(String::new());
@@ -1841,6 +1847,7 @@ fn open_foreground_channel(
             role: options.role,
             take: options.take,
             identity: options.identity.clone(),
+            size_vote: true,
         },
     )
     .map_err(|err| format!("encode foreground packet channel: {err}"))?
@@ -2582,8 +2589,17 @@ fn flush_watchers(watchers: &mut Vec<ActiveClient>) {
     watchers.retain_mut(|watcher| watcher.flush_pending_output().unwrap_or(false));
 }
 
+/// What time it is, for what a client has to do in time.
+pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 #[cfg(any(unix, windows))]
 pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Result<(), String> {
+    run_session_daemon_at(root, daemon_name, replace, Arc::new(Instant::now))
+}
+
+/// As [`run_session_daemon`], by another clock.
+#[cfg(any(unix, windows))]
+pub fn run_session_daemon_at(root: &Path, daemon_name: &str, replace: bool, clock: Clock) -> Result<(), String> {
     let layout = RuntimeLayout::new(root.to_path_buf()).with_daemon(daemon_name.to_string())?;
     let pid = std::process::id();
     let socket_path = layout.process_socket_path(pid);
@@ -2740,6 +2756,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
                 draining: &mut draining,
                 sessions: &mut sessions,
                 packet_clients: &mut packet_clients,
+                now: clock(),
                 next_packet_client_id: &mut next_packet_client_id,
                 #[cfg(unix)]
                 transfers: &mut transfers,
@@ -2773,7 +2790,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
             #[cfg(unix)]
             &mut transfers,
         )?;
-        did_work |= service_packet_clients(&layout, &mut sessions, &mut packet_clients, &older)?;
+        did_work |= service_packet_clients(&layout, &mut sessions, &mut packet_clients, &older, clock())?;
         let session_ids: Vec<String> = sessions.keys().cloned().collect();
         for session_id in session_ids {
             let Some(hosted) = sessions.get_mut(&session_id) else {
@@ -2959,6 +2976,9 @@ fn service_older(
         broadcast_directory_remove(&id, packet_clients)?;
     }
     for entry in changes.upserted {
+        for client in packet_clients.iter_mut() {
+            older_processes::close_relays_past_limit(client, &entry.session_id, &entry.tags)?;
+        }
         broadcast_directory_upsert(entry, packet_clients)?;
     }
     http_requests.extend(changes.requests);
@@ -3012,14 +3032,13 @@ fn remove_packet_channels_for_session(
         // is already dead and its teardown path will reap it.
         let closed: Vec<u32> = client.channels.iter().filter(|(_, ch)| ch.session_id == session_id).map(|(id, _)| *id).collect();
         for channel in closed {
-            client.channels.remove(&channel);
-            if moved == Some(channel) {
-                continue;
+            if moved != Some(channel) {
+                if let Some(exit) = exit {
+                    let _ = client.send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
+                }
+                let _ = client.send(DaemonMessage::ChannelError(ControlError::new(channel, reason)));
             }
-            if let Some(exit) = exit {
-                let _ = client.send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
-            }
-            let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: reason.into() }));
+            client.take_channel(channel);
         }
     }
 }
@@ -3149,6 +3168,55 @@ fn packet_presence(
     (participants, exclusive)
 }
 
+/// Who has a session, as every view's role state says.
+struct Seats {
+    controller: Option<AttachmentIdentity>,
+    participants: Vec<cleat_protocol::packet::Participant>,
+    exclusive: Option<AttachmentIdentity>,
+    clipboard_writes: bool,
+    fixed_size: Option<Resize>,
+}
+
+impl Seats {
+    fn of(hosted: &HostedSession, packet_clients: &[PacketClient]) -> Self {
+        let (participants, exclusive) = packet_presence(hosted, packet_clients);
+        Self {
+            controller: controller_identity(hosted, packet_clients),
+            participants,
+            exclusive,
+            clipboard_writes: hosted.actor.clipboard().supported(),
+            fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
+        }
+    }
+
+    fn state(&self, client: &PacketClient, view: &PacketView) -> RoleState {
+        let size_vote = match view.role {
+            ChannelRole::Controller if view.size_vote && client.silent => SizeVote::Lapsed,
+            ChannelRole::Controller if view.size_vote => SizeVote::Counted,
+            _ => SizeVote::None,
+        };
+        RoleState {
+            clipboard_writes: self.clipboard_writes,
+            role: view.role,
+            controller: self.controller.clone(),
+            denial_reason: view.denial_reason,
+            participants: self.participants.clone(),
+            exclusive: self.exclusive.clone(),
+            fixed_size: self.fixed_size,
+            size_vote,
+            limited: client.is_at_limit(Rights::new(view.role, view.size_vote)),
+        }
+    }
+}
+
+/// Tell one view where it stands.
+fn send_seat_state(packet_clients: &mut [PacketClient], key: PacketChannelRef, seats: &Seats) -> Result<(), String> {
+    let Some(client) = packet_clients.iter_mut().find(|client| client.id == key.client_id) else { return Ok(()) };
+    let Some(view) = client.channels.get(&key.channel).and_then(|channel| channel.views.get(&key.view)) else { return Ok(()) };
+    let state = seats.state(client, view);
+    client.send(DaemonMessage::Role { channel: key.channel, view: key.view, state })
+}
+
 fn announce_seat_state(hosted: &mut HostedSession, packet_clients: &mut [PacketClient]) -> Result<(), String> {
     announce_seat_state_except(hosted, packet_clients, None)
 }
@@ -3158,42 +3226,31 @@ fn announce_seat_state_except(
     packet_clients: &mut [PacketClient],
     excluded: Option<PacketChannelRef>,
 ) -> Result<(), String> {
-    let controller = controller_identity(hosted, packet_clients);
-    let (participants, exclusive) = packet_presence(hosted, packet_clients);
+    let seats = Seats::of(hosted, packet_clients);
     let holder_kind = if hosted.active_client.is_some() { ControllerHolder::Stream } else { ControllerHolder::Packet };
     for watcher in &mut hosted.watchers {
         if watcher.denial_reason.is_some() {
             watcher.denial_reason = Some(RoleDenialReason { held_by: holder_kind });
         }
-        watcher.enqueue_frame(&Frame::SeatState(SeatState { role: "watcher".to_string(), controller: controller.clone() }))?;
+        watcher.enqueue_frame(&Frame::SeatState(SeatState { role: "watcher".to_string(), controller: seats.controller.clone() }))?;
     }
     for client in packet_clients {
-        let views: Vec<(u32, u32)> = client
+        let views: Vec<_> = client
             .channels
             .iter()
             .filter(|(_, channel)| channel.session_id == hosted.metadata.id)
-            .flat_map(|(id, channel)| channel.views.keys().map(move |view| (*id, *view)))
+            .flat_map(|(id, channel)| channel.views.keys().map(|view| (*id, *view)))
             .collect();
         for (channel, view) in views {
             if excluded == Some(PacketChannelRef::new(client.id, channel, view)) {
                 continue;
             }
-            let session_channel = client.channels.get_mut(&channel).expect("announced channel exists");
-            let packet_view = session_channel.views.get_mut(&view).expect("announced view exists");
-            let role = packet_view.role;
-            let denial_reason =
-                (exclusive.is_some() && role == ChannelRole::Watcher && packet_view.requested_role == ChannelRole::Controller)
-                    .then_some(RoleDenialReason { held_by: holder_kind });
-            packet_view.denial_reason = denial_reason;
-            let state = RoleState {
-                clipboard_writes: hosted.actor.clipboard().supported(),
-                role,
-                controller: controller.clone(),
-                denial_reason,
-                participants: participants.clone(),
-                exclusive: exclusive.clone(),
-                fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-            };
+            let packet_view = client.channels.get_mut(&channel).and_then(|channel| channel.views.get_mut(&view)).expect("listed above");
+            let held = seats.exclusive.is_some()
+                && packet_view.role == ChannelRole::Watcher
+                && packet_view.requested_role == ChannelRole::Controller;
+            packet_view.denial_reason = held.then_some(RoleDenialReason { held_by: holder_kind });
+            let state = seats.state(client, &client.channels[&channel].views[&view]);
             client.send(DaemonMessage::Role { channel, view, state })?;
         }
     }
@@ -3253,6 +3310,8 @@ fn directory_entry_for_session(
         recreatable: crate::recreate::session_is_recreatable(&layout.session_dir(&inspect.session.id)),
         cols: inspect.terminal.cols,
         rows: inspect.terminal.rows,
+        epoch: Some(hosted.hosting_epoch),
+        protocol: cleat_protocol::compact::VERSION,
     })
 }
 
@@ -3286,17 +3345,18 @@ fn activity_snapshot_for_sessions(
     selectors: &[String],
     stable_threshold_ms: u64,
 ) -> ActivitySnapshot {
-    ActivitySnapshot { stable_threshold_ms, sessions: matching_activity_sessions(sessions, selectors, stable_threshold_ms) }
+    let selects = |_: &str, tags: &[String]| selectors.iter().all(|selector| tags.contains(selector));
+    ActivitySnapshot { stable_threshold_ms, sessions: matching_activity_sessions(sessions, selects, stable_threshold_ms) }
 }
 
 fn matching_activity_sessions(
     sessions: &HashMap<String, HostedSession>,
-    selectors: &[String],
+    selects: impl Fn(&str, &[String]) -> bool,
     stable_threshold_ms: u64,
 ) -> Vec<ActivitySession> {
     let mut activity_sessions = sessions
         .values()
-        .filter(|hosted| selectors.iter().all(|selector| hosted.metadata.tags.contains(selector)))
+        .filter(|hosted| selects(&hosted.metadata.id, &hosted.metadata.tags))
         .map(|hosted| hosted.activity_session(stable_threshold_ms))
         .collect::<Vec<_>>();
     activity_sessions.sort_by(|left, right| left.session_id.cmp(&right.session_id));
@@ -3320,7 +3380,7 @@ fn service_observations(
 ) -> Result<(), String> {
     let stable_ms =
         client.screen_activity_stable_ms.unwrap_or(crate::screen_activity::JSON_SCREEN_ACTIVITY_STABLE_AFTER.as_millis() as u64);
-    let mut selected = matching_activity_sessions(sessions, &client.selectors, stable_ms);
+    let mut selected = matching_activity_sessions(sessions, |id, tags| client.selects(id, tags), stable_ms);
     client.told_exits.retain(|id| sessions.contains_key(id));
     // A session kept after its program ended: a client that connected since has yet to hear.
     for session in selected.extract_if(.., |session| sessions[&session.session_id].exit_finalized) {
@@ -3331,7 +3391,7 @@ fn service_observations(
         client.observations = false;
         client.known_observations.clear();
         client.activity_output_leases.clear();
-        return client.send(DaemonMessage::ChannelError(ControlError { channel: CHANNEL_CONTROL, message }));
+        return client.send(DaemonMessage::ChannelError(ControlError::new(CHANNEL_CONTROL, message)));
     }
     client.known_observations.retain(|id, _| selected.iter().any(|session| session.session_id == *id));
     for session in selected {
@@ -3415,10 +3475,10 @@ fn service_activity_subscriptions(
             continue;
         }
         if client.program_status {
-            let selected = matching_activity_sessions(sessions, &client.selectors, 500);
+            let selected = matching_activity_sessions(sessions, |id, tags| client.selects(id, tags), 500);
             let Some(admitted) = client.admit_activity(layout, &selected) else { continue };
             if let Err(message) = admitted {
-                client.send(DaemonMessage::ChannelError(ControlError { channel: CHANNEL_CONTROL, message }))?;
+                client.send(DaemonMessage::ChannelError(ControlError::new(CHANNEL_CONTROL, message)))?;
                 client.program_status = false;
                 client.known_program_status.clear();
                 client.known_program_status_generation.clear();
@@ -3489,10 +3549,10 @@ fn service_activity_subscriptions(
         let Some(stable_threshold_ms) = client.screen_activity_stable_ms else {
             continue;
         };
-        let current = matching_activity_sessions(sessions, &client.selectors, stable_threshold_ms);
+        let current = matching_activity_sessions(sessions, |id, tags| client.selects(id, tags), stable_threshold_ms);
         let Some(admitted) = client.admit_activity(layout, &current) else { continue };
         if let Err(message) = admitted {
-            client.send(DaemonMessage::ChannelError(ControlError { channel: CHANNEL_CONTROL, message }))?;
+            client.send(DaemonMessage::ChannelError(ControlError::new(CHANNEL_CONTROL, message)))?;
             client.screen_activity_stable_ms = None;
             client.known_activity_sessions.clear();
             client.activity_output_leases.clear();
@@ -3541,7 +3601,7 @@ fn directory_entry_matches_selectors(entry: &DirectoryEntry, selectors: &[String
 
 fn broadcast_directory_upsert(entry: DirectoryEntry, packet_clients: &mut Vec<PacketClient>) -> Result<(), String> {
     for client in packet_clients {
-        if directory_entry_matches_selectors(&entry, &client.selectors) {
+        if client.selects(&entry.session_id, &entry.tags) {
             client.known_directory_sessions.insert(entry.session_id.clone());
             client.send(DaemonMessage::DirectoryChanged(DirectoryDelta {
                 daemon: None,
@@ -3943,6 +4003,7 @@ struct HttpRequestState<'a> {
     draining: &'a mut bool,
     sessions: &'a mut HashMap<String, HostedSession>,
     packet_clients: &'a mut Vec<PacketClient>,
+    now: Instant,
     next_packet_client_id: &'a mut u64,
     #[cfg(unix)]
     transfers: &'a mut transfer_host::TransferHub,
@@ -4348,22 +4409,17 @@ fn handle_http_request(
             if *state.draining && !http_uds::is_relayed(request) {
                 return write_superseded(stream);
             }
-            if !http_uds::request_has_upgrade_token(request, "cleat-packet/1") {
-                http_uds::write_error(stream, StatusCode::BAD_REQUEST, "missing Upgrade: cleat-packet/1")
-                    .map_err(|err| format!("write HTTP packet upgrade error: {err}"))?;
-                return Ok(());
-            }
-
-            let subscribe = if request.body().is_empty() {
-                PacketSubscribeRequest::default()
-            } else {
-                serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP directory subscribe request: {err}"))?
+            let session_line::Agreed { speech, subscribe } = match session_line::agree(request) {
+                Ok(agreed) => agreed,
+                Err(refused) => {
+                    return match refused.reason {
+                        Some(reason) => http_uds::write_refusal(stream, refused.status, reason, &refused.message),
+                        None => http_uds::write_error(stream, refused.status, &refused.message),
+                    }
+                    .map_err(|err| format!("write HTTP packet upgrade error: {err}"));
+                }
             };
-            if subscribe.screen_activity_stable_ms == Some(0) {
-                http_uds::write_error(stream, StatusCode::BAD_REQUEST, "screen activity stability threshold must be greater than zero")
-                    .map_err(|err| format!("write HTTP activity subscribe error: {err}"))?;
-                return Ok(());
-            }
+            let compact = speech.is_compact();
             let mut selectors = subscribe.selectors;
             crate::runtime::normalize_tags(&mut selectors);
             let mut directory = directory_snapshot_for_sessions(state.layout, state.sessions, state.packet_clients, &selectors)?;
@@ -4375,11 +4431,14 @@ fn handle_http_request(
                     directory.sessions.push(entry.clone());
                 }
             }
-            directory.sessions.retain(|entry| directory_entry_matches_selectors(entry, &selectors));
+            directory.sessions.retain(|entry| {
+                let allowed = subscribe.limit.as_ref().is_none_or(|limit| limit.allows(&entry.session_id, &entry.tags));
+                allowed && directory_entry_matches_selectors(entry, &selectors)
+            });
             directory.sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
             let activity = subscribe
                 .screen_activity_stable_ms
-                .filter(|_| !subscribe.observations)
+                .filter(|_| !subscribe.observations && !compact)
                 .map(|stable_threshold_ms| activity_snapshot_for_sessions(state.sessions, &selectors, stable_threshold_ms));
             let output_context = output_context.expect("validated packet output context");
             let observed: Vec<_> = activity.iter().flat_map(|activity| &activity.sessions).map(|session| &*session.session_id).collect();
@@ -4404,22 +4463,32 @@ fn handle_http_request(
                 activity.as_ref(),
                 output_context,
             )?;
+            client.heard_at = state.now;
+            client.limit = subscribe.limit;
+            client.stream_line().speech = speech;
             client.virtual_placements = subscribe.virtual_placements;
-            client.program_status = subscribe.program_status || subscribe.recognizer_roles;
-            client.recognizer_roles = subscribe.recognizer_roles;
-            client.views = subscribe.views && advertised_hello().version >= cleat_protocol::packet::VIEWS_PROTOCOL_VERSION;
             client.observations = subscribe.observations;
             client.activity_output_leases = activity_output_leases;
-            client.enqueue_control(
-                MSG_CONTROL_HELLO,
-                &hello_for_subscription(client.virtual_placements, client.program_status, client.recognizer_roles, client.views),
-            )?;
-            client.enqueue_control(MSG_CONTROL_DIRECTORY_SNAPSHOT, &directory)?;
+            if compact {
+                client.views = true;
+                client.screen_activity_stable_ms = client.screen_activity_stable_ms.filter(|_| client.observations);
+                client.enqueue_bytes(&session_line::hello()?)?;
+            } else {
+                client.program_status = subscribe.program_status || subscribe.recognizer_roles;
+                client.recognizer_roles = subscribe.recognizer_roles;
+                client.views = subscribe.views && advertised_hello().version >= cleat_protocol::packet::VIEWS_PROTOCOL_VERSION;
+                client.enqueue_control(
+                    MSG_CONTROL_HELLO,
+                    &hello_for_subscription(client.virtual_placements, client.program_status, client.recognizer_roles, client.views),
+                )?;
+            }
+            client.send(DaemonMessage::Directory(directory))?;
             if let Some(activity) = activity {
                 client.enqueue_control(MSG_CONTROL_ACTIVITY_SNAPSHOT, &activity)?;
             }
             *response_committed = true;
-            http_uds::write_packet_switching_protocols(stream, &client.output_context)
+            let upgrade = if compact { cleat_protocol::compact::UPGRADE } else { "cleat-packet/1" };
+            http_uds::write_packet_switching_protocols(stream, upgrade, &client.output_context)
                 .map_err(|err| format!("write HTTP packet upgrade response: {err}"))?;
             maybe_fail_after_http_upgrade("packet")?;
             *state.next_packet_client_id += 1;
@@ -4626,7 +4695,7 @@ fn handle_http_request(
                     hosted.actor.release_input(key.view_id())?;
                     hosted.actor.release_attachment_view(key.view_id());
                 }
-                client.send(DaemonMessage::ChannelError(ControlError { channel, message: format!("session {id} detached") }))?;
+                client.send(DaemonMessage::ChannelError(ControlError::new(channel, format!("session {id} detached"))))?;
             }
             hosted.actor.set_query_passthrough(false)?;
             hosted.active_client = None;
@@ -4871,8 +4940,7 @@ fn handle_http_request(
             let body: http_uds::TagRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP tag request: {err}"))?;
             let tags = hosted.actor.update_tags(body.add, body.remove)?;
-            hosted.metadata.tags.clone_from(&tags);
-            broadcast_directory_upsert(directory_entry_for_session(state.layout, hosted, state.packet_clients)?, state.packet_clients)?;
+            retag_session(state.layout, state.sessions, state.packet_clients, &id, &tags)?;
             http_uds::write_json(stream, StatusCode::OK, &http_uds::TagResponse { tags })
                 .map_err(|err| format!("write HTTP tag response: {err}"))
         }
@@ -4889,8 +4957,7 @@ fn handle_http_request(
                         .map_err(|err| format!("write HTTP recognizer error: {err}"))
                 }
             };
-            hosted.metadata.tags.clone_from(&tags);
-            broadcast_directory_upsert(directory_entry_for_session(state.layout, hosted, state.packet_clients)?, state.packet_clients)?;
+            retag_session(state.layout, state.sessions, state.packet_clients, &id, &tags)?;
             http_uds::write_json(stream, StatusCode::OK, &http_uds::TagResponse { tags })
                 .map_err(|err| format!("write HTTP recognizer response: {err}"))
         }
@@ -5323,6 +5390,7 @@ enum Line {
 /// A client's connection, and what is on its way in and out.
 struct StreamLine {
     stream: SessionStream,
+    speech: Speech,
     pending_output: PendingOutput,
     input_reader: ActiveClientReader,
     input_buffer: Vec<u8>,
@@ -5330,6 +5398,12 @@ struct StreamLine {
 }
 
 struct PacketClient {
+    /// The most that it may do, if it said.
+    limit: Option<Limit>,
+    /// When something last came from it, and whether that is too long ago.
+    /// Only clients that say that they are still there are ever silent.
+    heard_at: Instant,
+    silent: bool,
     /// Opted in to views (protocol 16): channels open with a default view and
     /// may open more.
     views: bool,
@@ -5349,14 +5423,16 @@ struct PacketClient {
     id: u64,
     line: Line,
     waiting_open: Option<WaitingOpen>,
-    /// Frames that depend on `waiting_open`, or on one another's order.
-    deferred_frames: VecDeque<PacketFrame>,
+    /// What depends on `waiting_open`, or on one another's order.
+    deferred: VecDeque<Incoming>,
     channels: HashMap<u32, PacketSessionChannel>,
     /// Onward connections, for channels on sessions of older processes.
     relays: Vec<older_processes::Relay>,
     selectors: Vec<String>,
     screen_activity_stable_ms: Option<u64>,
     known_activity_sessions: HashMap<String, ActivitySession>,
+    /// What older processes without observations said, for a client of these.
+    older_observations: cleat_client::client::Observations,
     known_directory_sessions: HashSet<String>,
     /// Marked when this client's transport fails or its output backlog
     /// overflows. Client failures are never daemon-fatal: the client is
@@ -5394,6 +5470,9 @@ struct PacketSessionChannel {
     clipboard_loss: u64,
     local_images: bool,
     image_resident: HashSet<cleat_protocol::image_delivery::ImageKey>,
+    /// What the live stream has shown a client whose format can say that rows
+    /// moved.
+    shown: Shown,
     /// Render deliveries in send order; the front one is being written.
     image_transfers: VecDeque<ImageTransfer>,
 }
@@ -5416,6 +5495,8 @@ impl RenderCredit {
 struct PacketView {
     role: ChannelRole,
     requested_role: ChannelRole,
+    /// Its size counts while it has control.
+    size_vote: bool,
     denial_reason: Option<RoleDenialReason>,
     history: bool,
     view_changed: bool,
@@ -5427,7 +5508,21 @@ struct PacketView {
 
 impl PacketView {
     fn new(role: ChannelRole, requested_role: ChannelRole, denial_reason: Option<RoleDenialReason>, credit: RenderCredit) -> Self {
-        Self { role, requested_role, denial_reason, history: false, view_changed: false, view_state: Default::default(), credit }
+        Self {
+            role,
+            requested_role,
+            size_vote: true,
+            denial_reason,
+            history: false,
+            view_changed: false,
+            view_state: Default::default(),
+            credit,
+        }
+    }
+
+    fn voting(mut self, size_vote: bool) -> Self {
+        self.size_vote = size_vote;
+        self
     }
 }
 
@@ -5451,6 +5546,10 @@ impl PacketSessionChannel {
 
     fn has_controller(&self) -> bool {
         self.views.values().any(|view| view.role == ChannelRole::Controller)
+    }
+
+    fn has_sizer(&self) -> bool {
+        self.views.values().any(|view| view.role == ChannelRole::Controller && view.size_vote)
     }
 
     /// Presence counts attachments that show the session in at least one view.
@@ -5482,7 +5581,7 @@ impl PacketClient {
     fn tell_exit(&mut self, hosted: &HostedSession) -> Result<(), String> {
         let session_id = &hosted.metadata.id;
         let Some(exit) = hosted.actor.observation().exit() else { return Ok(()) };
-        let selected = self.selectors.iter().all(|selector| hosted.metadata.tags.contains(selector));
+        let selected = self.selects(session_id, &hosted.metadata.tags);
         if !selected || !self.told_exits.insert(session_id.clone()) {
             return Ok(());
         }
@@ -5499,8 +5598,14 @@ impl PacketClient {
         output_context: crate::output_admission::OutputContext,
     ) -> Result<Self, String> {
         let input_reader = ActiveClientReader::new(&stream)?;
-        let line =
-            StreamLine { stream, pending_output: PendingOutput::new(), input_reader, input_buffer: Vec::new(), image_output_cursor: 0 };
+        let line = StreamLine {
+            stream,
+            speech: Speech::Packets,
+            pending_output: PendingOutput::new(),
+            input_reader,
+            input_buffer: Vec::new(),
+            image_output_cursor: 0,
+        };
         let mut client = Self::on(id, Line::Stream(line), selectors, output_context);
         client.screen_activity_stable_ms = screen_activity_stable_ms;
         client.known_activity_sessions = initial_activity
@@ -5516,6 +5621,9 @@ impl PacketClient {
         Self {
             id,
             line,
+            limit: None,
+            heard_at: Instant::now(),
+            silent: false,
             virtual_placements: false,
             views: false,
             observations: false,
@@ -5530,12 +5638,13 @@ impl PacketClient {
             activity_output_leases: HashMap::new(),
             activity_admission: Default::default(),
             waiting_open: None,
-            deferred_frames: VecDeque::new(),
+            deferred: VecDeque::new(),
             channels: HashMap::new(),
             relays: Vec::new(),
             selectors,
             screen_activity_stable_ms: None,
             known_activity_sessions: HashMap::new(),
+            older_observations: Default::default(),
             known_directory_sessions: HashSet::new(),
             dead: false,
         }
@@ -5547,8 +5656,50 @@ impl PacketClient {
             messages.push(message);
             return Ok(());
         }
-        let frame = codec::encode_daemon(&message, self.views).map_err(|err| format!("encode packet frame: {err}"))?;
-        self.enqueue_frame(&frame)
+        let Line::Stream(line) = &mut self.line else { unreachable!("checked above") };
+        if self.dead {
+            return Ok(());
+        }
+        let bytes = line.speech.encode(&message, self.views, self.virtual_placements)?;
+        self.enqueue_bytes(&bytes)
+    }
+
+    /// Whether it is told of a session: it asked for it, and its limit has it.
+    fn selects(&self, session_id: &str, tags: &[String]) -> bool {
+        self.allows(session_id, tags) && self.selectors.iter().all(|selector| tags.contains(selector))
+    }
+
+    fn allows(&self, session_id: &str, tags: &[String]) -> bool {
+        self.limit.as_ref().is_none_or(|limit| limit.allows(session_id, tags))
+    }
+
+    fn may_size(&self) -> bool {
+        self.limit.as_ref().is_none_or(|limit| limit.rights.size_vote())
+    }
+
+    fn is_at_limit(&self, rights: Rights) -> bool {
+        !self.may_size() && self.limit.as_ref().is_some_and(|limit| rights >= limit.rights)
+    }
+
+    /// Cut what a view asks for down to the connection's limit.
+    fn limit_request(&self, role: &mut ChannelRole, take: &mut bool, size_vote: &mut bool) {
+        let Some(limit) = &self.limit else { return };
+        let rights = Rights::new(*role, *size_vote).min(limit.rights);
+        (*role, *size_vote) = (rights.role(), rights.size_vote());
+        *take &= *role == ChannelRole::Controller;
+    }
+
+    fn take_channel(&mut self, channel: u32) -> Option<PacketSessionChannel> {
+        if let Line::Stream(line) = &mut self.line {
+            line.speech.close_channel(channel);
+        }
+        self.channels.remove(&channel)
+    }
+
+    fn close_view(&mut self, channel: u32, view: u32) {
+        if let Line::Stream(line) = &mut self.line {
+            line.speech.close_view(channel, view);
+        }
     }
 
     /// Send a render, for `view` alone or on the attachment's stream, after
@@ -5560,7 +5711,7 @@ impl PacketClient {
                 let mut transfer = ImageTransfer::negotiated(channel, bundle, &mut session.image_resident, self.virtual_placements)?
                     .local_files(session.local_images);
                 if let Some(view) = view {
-                    transfer = transfer.for_view(view)?;
+                    transfer = transfer.for_view(view);
                 }
                 session.image_transfers.push_back(transfer);
             }
@@ -5574,6 +5725,21 @@ impl PacketClient {
             }
         }
         Ok(())
+    }
+
+    /// Send a whole live frame, as what changed since the last where the format
+    /// can say that rows moved.
+    fn send_live(&mut self, channel: u32, mut bundle: RenderBundle) -> Result<(), String> {
+        if self.speaks_compact() {
+            if let Some(session) = self.channels.get_mut(&channel) {
+                session.shown.bring_to(&mut bundle.packet.update);
+            }
+        }
+        self.send_render(channel, None, bundle)
+    }
+
+    fn speaks_compact(&self) -> bool {
+        matches!(&self.line, Line::Stream(line) if line.speech.is_compact())
     }
 
     /// Close the connection once this pass ends. The client connects again to
@@ -5593,6 +5759,7 @@ impl PacketClient {
             observations: self.observations,
             selectors: self.selectors.clone(),
             screen_activity_stable_ms: self.screen_activity_stable_ms,
+            ..Default::default()
         }
     }
 
@@ -5616,36 +5783,39 @@ impl PacketClient {
     /// backlog is a client-scoped failure: the client is marked dead and
     /// reaped later, never surfaced as a daemon-level error.
     fn enqueue_frame(&mut self, frame: &PacketFrame) -> Result<(), String> {
-        let Line::Stream(line) = &mut self.line else {
-            return Err("a client in this process takes no frames".into());
-        };
+        if self.speaks_compact() {
+            return Err("this client takes no packet frames".into());
+        }
+        let mut bytes = Vec::with_capacity(frame.encoded_len());
+        frame.write(&mut bytes).map_err(|err| format!("buffer packet frame: {err}"))?;
+        self.enqueue_bytes(&bytes)
+    }
+
+    fn enqueue_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let Line::Stream(line) = &mut self.line else { return Err("a client in this process takes no bytes".into()) };
         if self.dead {
             return Ok(());
         }
-        if line.pending_output.len().saturating_add(frame.encoded_len()) > MAX_PENDING_CLIENT_OUTPUT_BYTES {
+        if line.pending_output.len().saturating_add(bytes.len()) > MAX_PENDING_CLIENT_OUTPUT_BYTES {
             self.dead = true;
             line.pending_output = PendingOutput::new();
             return Ok(());
         }
-        frame.write(&mut line.pending_output).map_err(|err| format!("buffer packet frame: {err}"))
+        line.pending_output.write_all(bytes).map_err(|err| format!("buffer a message: {err}"))
     }
 
-    /// Whether `frame` has to wait behind a waiting channel open: control frames
-    /// keep their order, and a channel's frames follow the one that addresses it.
-    fn must_defer(&self, frame: &PacketFrame) -> bool {
+    /// Whether `incoming` has to wait behind a waiting channel open: opens and
+    /// closes keep their order, and the rest of a channel follows them.
+    fn must_defer(&self, incoming: &Incoming) -> bool {
         let opening = self.waiting_open.as_ref().map(|waiting| waiting.open.channel);
-        if opening.is_none() && self.deferred_frames.is_empty() {
+        if opening.is_none() && self.deferred.is_empty() {
             return false;
         }
-        frame.channel == CHANNEL_CONTROL
-            || opening == Some(frame.channel)
-            || self
-                .deferred_frames
-                .iter()
-                .any(|earlier| earlier.channel == frame.channel || controlled_channel(earlier) == Some(frame.channel))
+        let subject = incoming.subject();
+        incoming.controls() || opening == Some(subject) || self.deferred.iter().any(|earlier| earlier.subject() == subject)
     }
 
-    fn drain_input_frames(&mut self, pending: &mut VecDeque<PacketFrame>, timeout: Duration) -> Result<bool, std::io::Error> {
+    fn drain_input(&mut self, pending: &mut VecDeque<Incoming>, timeout: Duration, now: Instant) -> Result<bool, std::io::Error> {
         let Line::Stream(line) = &mut self.line else { return Ok(true) };
         let mut first_poll = true;
         loop {
@@ -5657,15 +5827,23 @@ impl PacketClient {
             };
             match chunk {
                 Some(bytes) if bytes.is_empty() => return Ok(false),
-                Some(bytes) => line.input_buffer.extend_from_slice(&bytes),
+                Some(bytes) => {
+                    self.heard_at = now;
+                    line.input_buffer.extend_from_slice(&bytes);
+                }
                 None => break,
             }
         }
 
-        while let Some(frame) = PacketFrame::read_from_buffer(&mut line.input_buffer)? {
-            pending.push_back(frame);
+        while let Some(incoming) = line.speech.take(&mut line.input_buffer).map_err(io::Error::other)? {
+            pending.push_back(incoming);
         }
         Ok(true)
+    }
+
+    /// Whether it has said nothing for so long that it may be gone.
+    fn is_overdue(&self, now: Instant) -> bool {
+        self.speaks_compact() && now.saturating_duration_since(self.heard_at) >= Duration::from_millis(session_line::SILENT_AFTER_MS)
     }
 
     #[cfg(unix)]
@@ -5714,18 +5892,12 @@ impl PacketClient {
             index = (index + 1) % channels.len();
             self.stream_line().image_output_cursor = id;
             let channel = self.channels.get_mut(&id).expect("channel exists");
-            let frame = match channel.image_transfers.front_mut() {
-                Some(transfer) => {
-                    let frame = transfer.next(id)?;
-                    if transfer.complete() {
-                        channel.image_transfers.pop_front();
-                    }
-                    frame
-                }
-                None => None,
-            };
-            if let Some(frame) = frame {
-                self.enqueue_frame(&frame)?;
+            let message = channel.image_transfers.front_mut().and_then(|transfer| transfer.next(id));
+            if channel.image_transfers.front().is_some_and(ImageTransfer::complete) {
+                channel.image_transfers.pop_front();
+            }
+            if let Some(message) = message {
+                self.send(message)?;
                 idle = 0;
             } else {
                 idle += 1;
@@ -5764,6 +5936,7 @@ fn service_packet_clients(
     sessions: &mut HashMap<String, HostedSession>,
     packet_clients: &mut Vec<PacketClient>,
     older: &older_processes::OlderProcesses,
+    now: Instant,
 ) -> Result<bool, String> {
     use older_processes::Place;
     let mut did_work = false;
@@ -5776,12 +5949,18 @@ fn service_packet_clients(
         // A transport read error is a client-scoped failure, exactly like a
         // clean disconnect: drop the one client, never the daemon.
         let connected =
-            !packet_clients[index].dead && packet_clients[index].drain_input_frames(&mut pending, Duration::ZERO).unwrap_or(false);
+            !packet_clients[index].dead && packet_clients[index].drain_input(&mut pending, Duration::ZERO, now).unwrap_or(false);
         if !connected {
             let removed = packet_clients.swap_remove(index);
             release_packet_client_roles(layout, sessions, &removed, packet_clients)?;
             did_work = true;
             continue;
+        }
+
+        let silent = packet_clients[index].is_overdue(now);
+        if silent != packet_clients[index].silent {
+            set_silent(layout, sessions, packet_clients, index, silent)?;
+            did_work = true;
         }
 
         // A channel open whose verdict has arrived goes first, then the frames
@@ -5794,18 +5973,21 @@ fn service_packet_clients(
             arrived && waiting.admission.ready()
         });
         let mut arrived = std::mem::take(&mut pending);
-        pending.append(&mut client.deferred_frames);
+        pending.append(&mut client.deferred);
         pending.append(&mut arrived);
         loop {
             let requested = match resumed.take() {
                 Some(waiting) => Some(waiting),
                 None => match pending.front() {
-                    Some(frame) if !packet_clients[index].must_defer(frame) => requested_open(older, sessions, frame),
+                    Some(incoming) if !packet_clients[index].must_defer(incoming) => requested_open(older, sessions, incoming),
                     _ => None,
                 }
                 .inspect(|_| drop(pending.pop_front())),
             };
             let handled = if let Some(mut waiting) = requested {
+                if !limit_open(sessions, Some(older), &mut packet_clients[index], &mut waiting.open)? {
+                    continue;
+                }
                 let place =
                     if sessions.contains_key(&waiting.open.session_id) { Place::Nowhere } else { older.place(&waiting.open.session_id) };
                 let mut updates = Vec::new();
@@ -5820,15 +6002,18 @@ fn service_packet_clients(
                     }
                     Place::Nowhere => open_packet_channel(layout, sessions, packet_clients, index, waiting, &mut updates).map(|()| updates),
                 }
-            } else if let Some(frame) = pending.pop_front() {
-                if packet_clients[index].must_defer(&frame) {
-                    packet_clients[index].deferred_frames.push_back(frame);
+            } else if let Some(incoming) = pending.pop_front() {
+                if packet_clients[index].must_defer(&incoming) {
+                    packet_clients[index].deferred.push_back(incoming);
                     continue;
                 }
-                if older_processes::relay_frame(&mut packet_clients[index], &frame) {
+                if older_processes::relay(&mut packet_clients[index], &incoming) {
                     continue;
                 }
-                handle_packet_frame(layout, sessions, packet_clients, index, frame)
+                match incoming {
+                    Incoming::Packet(frame) => handle_packet_frame(layout, sessions, packet_clients, index, frame),
+                    Incoming::Message(stamped) => handle_stamped(layout, sessions, packet_clients, index, stamped),
+                }
             } else {
                 break;
             };
@@ -5854,39 +6039,108 @@ fn service_packet_clients(
     Ok(did_work)
 }
 
-/// The channel open that `frame` asks for, if its session is not here but with
-/// an older process, or on its way from one.
+/// The channel open that `incoming` asks for, if its session is not here but
+/// with an older process, or on its way from one.
 fn requested_open(
     older: &older_processes::OlderProcesses,
     sessions: &HashMap<String, HostedSession>,
-    frame: &PacketFrame,
+    incoming: &Incoming,
 ) -> Option<WaitingOpen> {
-    if older.is_empty() || frame.channel != CHANNEL_CONTROL {
+    if older.is_empty() {
         return None;
     }
-    let (open, default_view) = match frame.msg_type {
-        MSG_CONTROL_OPEN_CHANNEL => (frame.decode::<OpenChannel>().ok()?, true),
-        cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT => {
-            let open = frame.decode::<cleat_protocol::packet::OpenAttachment>().ok()?;
-            let (channel, session_id, identity) = (open.channel, open.session_id, open.identity);
-            (OpenChannel { channel, session_id, role: ChannelRole::Watcher, take: false, identity }, false)
-        }
-        _ => return None,
-    };
+    let (open, default_view) = incoming.open()?;
     let elsewhere = !sessions.contains_key(&open.session_id) && !matches!(older.place(&open.session_id), older_processes::Place::Nowhere);
     elsewhere.then(|| WaitingOpen { open, default_view, admission: Default::default(), moving: false })
 }
 
-/// The channel a client's control frame opens or closes.
-fn controlled_channel(frame: &PacketFrame) -> Option<u32> {
-    match (frame.channel, frame.msg_type) {
-        (CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL) => frame.decode::<OpenChannel>().ok().map(|open| open.channel),
-        (CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
-            frame.decode::<cleat_protocol::packet::OpenAttachment>().ok().map(|open| open.channel)
-        }
-        (CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL) => frame.decode::<CloseChannel>().ok().map(|close| close.channel),
-        _ => None,
+/// Hold an open to the client's limit. False when that refuses it, which the
+/// client then has been told. It learns no more of a session that does not
+/// exist than of one that it may not open.
+fn limit_open(
+    sessions: &HashMap<String, HostedSession>,
+    older: Option<&older_processes::OlderProcesses>,
+    client: &mut PacketClient,
+    open: &mut OpenChannel,
+) -> Result<bool, String> {
+    if client.limit.is_none() {
+        return Ok(true);
     }
+    let here = sessions.get(&open.session_id).map(|hosted| &*hosted.metadata.tags);
+    let tags = here.or_else(|| older?.tags(&open.session_id));
+    if !client.allows(&open.session_id, tags.unwrap_or_default()) {
+        client.send(DaemonMessage::ChannelError(past_limit(open.channel, &open.session_id)))?;
+        return Ok(false);
+    }
+    client.limit_request(&mut open.role, &mut open.take, &mut open.size_vote);
+    Ok(true)
+}
+
+fn past_limit(channel: u32, session_id: &str) -> ControlError {
+    ControlError::refused(channel, Refusal::NotAllowed, format!("session {session_id} is outside this connection's limit"))
+}
+
+/// Give a session its new tags, and close it to the clients whose limit they
+/// take it out of.
+fn retag_session(
+    layout: &RuntimeLayout,
+    sessions: &mut HashMap<String, HostedSession>,
+    packet_clients: &mut Vec<PacketClient>,
+    session_id: &str,
+    tags: &[String],
+) -> Result<(), String> {
+    sessions.get_mut(session_id).ok_or("no such session")?.metadata.tags = tags.to_vec();
+    for index in 0..packet_clients.len() {
+        let client = &packet_clients[index];
+        if client.allows(session_id, tags) {
+            continue;
+        }
+        let open: Vec<u32> =
+            client.channels.iter().filter(|(_, open)| open.session_id == session_id).map(|(channel, _)| *channel).collect();
+        for channel in open {
+            packet_clients[index].send(DaemonMessage::ChannelError(past_limit(channel, session_id)))?;
+            let close = ClientMessage::CloseChannel(CloseChannel { channel, reason: None });
+            handle_client_message(layout, sessions, packet_clients, index, close)?;
+        }
+    }
+    broadcast_directory_upsert(directory_entry_for_session(layout, &sessions[session_id], packet_clients)?, packet_clients)
+}
+
+/// A client that has said nothing for a while keeps its roles, and no longer
+/// holds the size. What it says next gives it its votes back.
+fn set_silent(
+    layout: &RuntimeLayout,
+    sessions: &mut HashMap<String, HostedSession>,
+    packet_clients: &mut Vec<PacketClient>,
+    index: usize,
+    silent: bool,
+) -> Result<(), String> {
+    let client = &mut packet_clients[index];
+    client.silent = silent;
+    for relay in &client.relays {
+        relay.set_silent(silent);
+    }
+    let id = client.id;
+    let mut affected: Vec<String> = Vec::new();
+    for (channel, attachment) in &client.channels {
+        let Some(hosted) = sessions.get_mut(&attachment.session_id) else { continue };
+        for view in attachment.views.keys() {
+            hosted.packet_control.set_silent(PacketChannelRef::new(id, *channel, *view), silent);
+        }
+        affected.push(attachment.session_id.clone());
+    }
+    affected.sort();
+    affected.dedup();
+    for session_id in affected {
+        let hosted = sessions.get_mut(&session_id).expect("listed above");
+        // A failing session is found out as it is serviced.
+        let _ = sync_packet_geometry(hosted);
+        announce_seat_state(hosted, packet_clients)?;
+        if let Ok(entry) = directory_entry_for_session(layout, hosted, packet_clients) {
+            broadcast_directory_upsert(entry, packet_clients)?;
+        }
+    }
+    Ok(())
 }
 
 /// Free controller slots held by a disconnected packet client and re-announce
@@ -5947,8 +6201,7 @@ fn grant_packet_role(
     hosted: &mut HostedSession,
     packet_clients: &mut [PacketClient],
     requester: PacketChannelRef,
-    role: ChannelRole,
-    take: bool,
+    RoleRequest { role, take, size_vote }: RoleRequest,
 ) -> Result<(ChannelRole, Option<RoleDenialReason>), String> {
     vacate_dead_packet_controller(hosted, packet_clients);
     if role == ChannelRole::Controller && hosted.active_client.is_some() {
@@ -5962,6 +6215,7 @@ fn grant_packet_role(
         }
     }
     let granted = hosted.packet_control.request(requester, role == ChannelRole::Controller, take);
+    hosted.packet_control.set_vote(requester, size_vote);
     if granted && take {
         for client in packet_clients.iter_mut() {
             for (channel, session) in &mut client.channels {
@@ -6006,6 +6260,31 @@ fn handle_packet_frame(
     }
 }
 
+/// A message that may say which host of its session it was meant for. One meant
+/// for another host changes nothing here.
+fn handle_stamped(
+    layout: &RuntimeLayout,
+    sessions: &mut HashMap<String, HostedSession>,
+    packet_clients: &mut [PacketClient],
+    index: usize,
+    Stamped { message, epoch }: Stamped,
+) -> Result<Vec<DirectoryEntry>, String> {
+    let channel = message.channel();
+    let session_id = match &message {
+        ClientMessage::OpenChannel(open) => Some(&open.session_id),
+        ClientMessage::OpenAttachment(open) => Some(&open.session_id),
+        _ => packet_clients[index].channels.get(&channel).map(|open| &open.session_id),
+    };
+    let hosted = session_id.and_then(|id| sessions.get(id));
+    if let Some((hosted, epoch)) = hosted.zip(epoch).filter(|(hosted, epoch)| *epoch != hosted.hosting_epoch) {
+        let message = format!("session {} is at hosting epoch {}, not {epoch}", hosted.metadata.id, hosted.hosting_epoch);
+        packet_clients[index].send(DaemonMessage::ChannelError(ControlError::refused(channel, Refusal::StaleHolder, message)))?;
+        let close = ClientMessage::CloseChannel(CloseChannel { channel, reason: None });
+        return handle_client_message(layout, sessions, packet_clients, index, close);
+    }
+    handle_client_message(layout, sessions, packet_clients, index, message)
+}
+
 /// Do what a client asks. The result is the sessions whose directory entries
 /// changed.
 fn handle_client_message(
@@ -6017,31 +6296,31 @@ fn handle_client_message(
 ) -> Result<Vec<DirectoryEntry>, String> {
     let mut updates = Vec::new();
     match message {
-        ClientMessage::OpenChannel(open) => {
+        ClientMessage::OpenChannel(mut open) => {
+            if !limit_open(sessions, None, &mut packet_clients[index], &mut open)? {
+                return Ok(updates);
+            }
             let requested = WaitingOpen { open, default_view: true, admission: Default::default(), moving: false };
             open_packet_channel(layout, sessions, packet_clients, index, requested, &mut updates)?;
         }
         ClientMessage::OpenAttachment(open) => {
             if !packet_clients[index].views {
-                packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
-                    channel: open.channel,
-                    message: "an attachment without a default view needs the views protocol".to_string(),
-                }))?;
+                packet_clients[index].send(DaemonMessage::ChannelError(ControlError::new(
+                    open.channel,
+                    "an attachment without a default view needs the views protocol",
+                )))?;
                 return Ok(updates);
             }
-            let open = OpenChannel {
-                channel: open.channel,
-                session_id: open.session_id,
-                role: ChannelRole::Watcher,
-                take: false,
-                identity: open.identity,
-            };
+            let mut open = session_line::without_view(open);
+            if !limit_open(sessions, None, &mut packet_clients[index], &mut open)? {
+                return Ok(updates);
+            }
             let requested = WaitingOpen { open, default_view: false, admission: Default::default(), moving: false };
             open_packet_channel(layout, sessions, packet_clients, index, requested, &mut updates)?;
         }
         ClientMessage::CloseChannel(close) => {
             let client_id = packet_clients[index].id;
-            if let Some(removed) = packet_clients[index].channels.remove(&close.channel) {
+            if let Some(removed) = packet_clients[index].take_channel(close.channel) {
                 if let Some(hosted) = sessions.get_mut(&removed.session_id) {
                     let previously_had_controller = hosted.active_client.is_some() || hosted.packet_control.has_controllers();
                     for view in removed.views.keys() {
@@ -6078,9 +6357,13 @@ fn handle_client_message(
         }
         ClientMessage::SizePolicy { channel, fixed } => {
             if let Some(session) = packet_clients[index].channels.get(&channel) {
-                // Pinning is session-wide; any controller view may set it.
-                if session.has_controller() {
-                    if let Some(hosted) = sessions.get_mut(&session.session_id) {
+                // Pinning is session-wide; any view that sizes it may set it.
+                // Whoever may not is told where it stands.
+                let may = session.has_sizer();
+                if let Some(hosted) = sessions.get_mut(&session.session_id) {
+                    if !may {
+                        announce_seat_state(hosted, packet_clients)?;
+                    } else {
                         hosted.fixed_size = fixed.map(|size| (size.cols.max(1), size.rows.max(1)));
                         sync_packet_geometry(hosted)?;
                         announce_seat_state(hosted, packet_clients)?;
@@ -6089,7 +6372,8 @@ fn handle_client_message(
                 }
             }
         }
-        ClientMessage::OpenView { channel, open } => {
+        ClientMessage::OpenView { channel, mut open } => {
+            packet_clients[index].limit_request(&mut open.role, &mut open.take, &mut open.size_vote);
             open_packet_view(layout, sessions, packet_clients, index, channel, open, &mut updates)?;
         }
         ClientMessage::CloseView { channel, view } => {
@@ -6117,12 +6401,42 @@ fn handle_client_message(
                 move_packet_view(hosted, packet_clients, index, key, command)?;
             }
         }
-        ClientMessage::Role { channel, view, request } => {
+        ClientMessage::Role { channel, view, mut request } => {
+            packet_clients[index].limit_request(&mut request.role, &mut request.take, &mut request.size_vote);
             if packet_clients[index].channels.get(&channel).is_some_and(|session| session.views.contains_key(&view)) {
                 let key = PacketChannelRef::new(packet_clients[index].id, channel, view);
                 apply_packet_role_request(layout, sessions, packet_clients, index, key, request, &mut updates)?;
             }
         }
+        ClientMessage::ViewportAt { channel, view, history, row } => {
+            let Some(session) = packet_clients[index].channels.get(&channel).filter(|session| session.views.contains_key(&view)) else {
+                return Ok(updates);
+            };
+            if let Some(hosted) = sessions.get(&session.session_id) {
+                let key = PacketChannelRef::new(packet_clients[index].id, channel, view);
+                let placed = hosted.actor.request_result(|reply| crate::host::actor::SessionCommand::SetAttachmentViewAt {
+                    id: key.view_id(),
+                    history,
+                    row,
+                    reply,
+                });
+                if let Some(placed) = placed.transpose() {
+                    note_packet_view_move(packet_clients, index, key, placed)?;
+                }
+            }
+        }
+        ClientMessage::History { channel, request } => {
+            let hosted = packet_clients[index].channels.get(&channel).and_then(|session| sessions.get(&session.session_id));
+            let Some(hosted) = hosted else {
+                return Ok(updates);
+            };
+            let answer = match hosted.actor.request_result(|reply| crate::host::actor::SessionCommand::HistoryRows { request, reply }) {
+                Ok(rows) => DaemonMessage::History { channel, rows },
+                Err(err) => DaemonMessage::ChannelError(ControlError::new(channel, err)),
+            };
+            packet_clients[index].send(answer)?;
+        }
+        ClientMessage::Alive => {}
     }
     Ok(updates)
 }
@@ -6189,7 +6503,7 @@ fn handle_view_input(
                 event.x_px = event.x_px.clamp(0.0, (f32::from(hosted.applied_size.0) * hosted.applied_cell_size.0 as f32 - 1.0).max(0.0));
                 event.y_px = event.y_px.clamp(0.0, (f32::from(hosted.applied_size.1) * hosted.applied_cell_size.1 as f32 - 1.0).max(0.0));
                 if let Err(message) = route_packet_input_event(&hosted.actor, key.view_id(), TerminalInputEvent::Mouse(event)) {
-                    packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel, message }))?;
+                    packet_clients[index].send(DaemonMessage::ChannelError(ControlError::new(channel, message)))?;
                 }
             }
         }
@@ -6213,7 +6527,7 @@ fn handle_view_input(
                 }
             }
             if let Err(message) = route_packet_input_event(&hosted.actor, key.view_id(), event) {
-                packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel, message }))?;
+                packet_clients[index].send(DaemonMessage::ChannelError(ControlError::new(channel, message)))?;
             }
         }
         _ => {}
@@ -6232,6 +6546,15 @@ fn move_packet_view(
 ) -> Result<(), String> {
     let result =
         hosted.actor.request_result(|reply| crate::host::actor::SessionCommand::SetAttachmentView { id: key.view_id(), command, reply });
+    note_packet_view_move(packet_clients, index, key, result)
+}
+
+fn note_packet_view_move(
+    packet_clients: &mut [PacketClient],
+    index: usize,
+    key: PacketChannelRef,
+    result: Result<bool, String>,
+) -> Result<(), String> {
     let client = &mut packet_clients[index];
     let Some(session) = client.channels.get_mut(&key.channel) else {
         return Ok(());
@@ -6271,25 +6594,16 @@ fn apply_packet_role_request(
         return Ok(());
     }
     let previously_had_controller = hosted.active_client.is_some() || hosted.packet_control.has_controllers();
-    let (granted, denial_reason) = grant_packet_role(hosted, packet_clients, requester, request.role, request.take)?;
-    let controller = controller_identity(hosted, packet_clients);
+    let (granted, denial_reason) = grant_packet_role(hosted, packet_clients, requester, request)?;
     let client = &mut packet_clients[index];
     if let Some(packet_view) = client.channels.get_mut(&requester.channel).and_then(|session| session.views.get_mut(&requester.view)) {
         packet_view.role = granted;
         packet_view.requested_role = request.role;
+        packet_view.size_vote = request.size_vote;
         packet_view.denial_reason = denial_reason;
     }
-    let (participants, exclusive) = packet_presence(hosted, packet_clients);
-    let state = RoleState {
-        clipboard_writes: hosted.actor.clipboard().supported(),
-        role: granted,
-        controller,
-        denial_reason,
-        participants,
-        exclusive,
-        fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-    };
-    packet_clients[index].send(DaemonMessage::Role { channel: requester.channel, view: requester.view, state })?;
+    let seats = Seats::of(hosted, packet_clients);
+    send_seat_state(packet_clients, requester, &seats)?;
     sync_packet_geometry(hosted)?;
     sync_packet_controller_presence(layout, hosted, previously_had_controller)?;
     if let Some(hosted) = sessions.get(&session_id) {
@@ -6311,10 +6625,7 @@ fn open_packet_channel(
 ) -> Result<(), String> {
     let WaitingOpen { mut open, default_view, mut admission, .. } = requested;
     if open.channel == CHANNEL_CONTROL {
-        packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
-            channel: open.channel,
-            message: "session channel must be non-zero".to_string(),
-        }))?;
+        packet_clients[index].send(DaemonMessage::ChannelError(ControlError::new(open.channel, "session channel must be non-zero")))?;
         return Ok(());
     }
     if packet_clients[index].channels.contains_key(&open.channel) {
@@ -6322,25 +6633,20 @@ fn open_packet_channel(
     }
     open.identity = normalize_attachment_identity(open.identity);
     let Some(hosted) = sessions.get_mut(&open.session_id) else {
-        packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
-            channel: open.channel,
-            message: format!("unknown session {}", open.session_id),
-        }))?;
+        packet_clients[index]
+            .send(DaemonMessage::ChannelError(ControlError::new(open.channel, format!("unknown session {}", open.session_id))))?;
         return Ok(());
     };
     if hosted.exit_finalized {
         if let Some(exit) = hosted.actor.observation().exit() {
             packet_clients[index].send(DaemonMessage::Exited(ChannelExit { channel: open.channel, exit_code: exit.code() }))?;
         }
-        packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
-            channel: open.channel,
-            message: format!("session {} has exited", open.session_id),
-        }))?;
+        packet_clients[index]
+            .send(DaemonMessage::ChannelError(ControlError::new(open.channel, format!("session {} has exited", open.session_id))))?;
         return Ok(());
     }
     if hosted.transferring {
-        packet_clients[index]
-            .send(DaemonMessage::ChannelError(ControlError { channel: open.channel, message: transferring_message(&open.session_id) }))?;
+        packet_clients[index].send(DaemonMessage::ChannelError(ControlError::new(open.channel, transferring_message(&open.session_id))))?;
         return Ok(());
     }
 
@@ -6351,7 +6657,7 @@ fn open_packet_channel(
         }
         Some(Ok(mut leases)) => leases.remove(&open.session_id).flatten(),
         Some(Err(message)) => {
-            packet_clients[index].send(DaemonMessage::ChannelError(ControlError { channel: open.channel, message }))?;
+            packet_clients[index].send(DaemonMessage::ChannelError(ControlError::new(open.channel, message)))?;
             return Ok(());
         }
     };
@@ -6372,13 +6678,14 @@ fn open_packet_channel(
     let (update, fresh) = match rendered {
         Ok(rendered) => rendered,
         Err(err) => {
-            packet_clients[index].send(DaemonMessage::ChannelError(ControlError {
-                channel: open.channel,
-                message: format!("open channel for session {}: {err}", open.session_id),
-            }))?;
+            packet_clients[index].send(DaemonMessage::ChannelError(ControlError::new(
+                open.channel,
+                format!("open channel for session {}: {err}", open.session_id),
+            )))?;
             return Ok(());
         }
     };
+    packet_clients[index].send(DaemonMessage::Opened { channel: open.channel, epoch: hosted.hosting_epoch })?;
     if !default_view {
         // No view, no reader: the attachment's live stream starts with a full
         // frame when its first view opens.
@@ -6400,6 +6707,7 @@ fn open_packet_channel(
                 clipboard_loss: 0,
                 local_images: true,
                 image_resident: HashSet::new(),
+                shown: Shown::default(),
                 image_transfers: VecDeque::new(),
             },
         );
@@ -6408,7 +6716,8 @@ fn open_packet_channel(
     let previously_had_controller = hosted.active_client.is_some() || hosted.packet_control.has_controllers();
     // The channel opens with its default view.
     let requester = PacketChannelRef::new(packet_clients[index].id, open.channel, cleat_protocol::packet::DEFAULT_VIEW);
-    let (granted, denial_reason) = grant_packet_role(hosted, packet_clients, requester, open.role, open.take)?;
+    let (granted, denial_reason) =
+        grant_packet_role(hosted, packet_clients, requester, RoleRequest { role: open.role, take: open.take, size_vote: open.size_vote })?;
     let session_id = open.session_id;
     let generation = update.packet.update.render_generation;
     let controller =
@@ -6435,29 +6744,20 @@ fn open_packet_channel(
             views_protocol,
             views: BTreeMap::from([(
                 cleat_protocol::packet::DEFAULT_VIEW,
-                PacketView::new(granted, open.role, denial_reason, view_credit),
+                PacketView::new(granted, open.role, denial_reason, view_credit).voting(open.size_vote),
             )]),
             live,
             last_sent_generation: generation,
             clipboard_loss: 0,
             local_images: true,
             image_resident: HashSet::new(),
+            shown: Shown::default(),
             image_transfers: VecDeque::new(),
         },
     );
-    let (participants, exclusive) = packet_presence(hosted, packet_clients);
-    let client = &mut packet_clients[index];
-    let state = RoleState {
-        clipboard_writes: hosted.actor.clipboard().supported(),
-        role: granted,
-        controller,
-        denial_reason,
-        participants,
-        exclusive,
-        fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-    };
-    client.send(DaemonMessage::Role { channel: open.channel, view: cleat_protocol::packet::DEFAULT_VIEW, state })?;
-    client.send_render(open.channel, None, update)?;
+    let seats = Seats { controller, ..Seats::of(hosted, packet_clients) };
+    send_seat_state(packet_clients, requester, &seats)?;
+    packet_clients[index].send_live(open.channel, update)?;
     sync_packet_geometry(hosted)?;
     sync_packet_controller_presence(layout, hosted, previously_had_controller)?;
     if let Some(hosted) = sessions.get(&session_id) {
@@ -6506,22 +6806,14 @@ fn open_packet_view(
         hosted.packet_control.request(requester, false, false);
         (ChannelRole::Watcher, None)
     } else {
-        grant_packet_role(hosted, packet_clients, requester, open.role, open.take)?
+        let request = RoleRequest { role: open.role, take: open.take, size_vote: open.size_vote };
+        grant_packet_role(hosted, packet_clients, requester, request)?
     };
     let session = packet_clients[index].channels.get_mut(&channel).expect("channel checked above");
-    session.views.insert(open.view, PacketView::new(granted, open.role, denial_reason, RenderCredit::new(None, last_sent_generation)));
-    let controller = controller_identity(hosted, packet_clients);
-    let (participants, exclusive) = packet_presence(hosted, packet_clients);
-    let state = RoleState {
-        clipboard_writes: hosted.actor.clipboard().supported(),
-        role: granted,
-        controller,
-        denial_reason,
-        participants,
-        exclusive,
-        fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-    };
-    packet_clients[index].send(DaemonMessage::Role { channel, view: open.view, state })?;
+    let view = PacketView::new(granted, open.role, denial_reason, RenderCredit::new(None, last_sent_generation));
+    session.views.insert(open.view, view.voting(open.size_vote));
+    let seats = Seats::of(hosted, packet_clients);
+    send_seat_state(packet_clients, requester, &seats)?;
     sync_packet_geometry(hosted)?;
     sync_packet_controller_presence(layout, hosted, previously_had_controller)?;
     updates.push(directory_entry_for_session(layout, hosted, packet_clients)?);
@@ -6548,6 +6840,7 @@ fn close_packet_view(
         return Ok(());
     }
     let session_id = session.session_id.clone();
+    packet_clients[index].close_view(channel, view);
     let Some(hosted) = sessions.get_mut(&session_id) else {
         return Ok(());
     };
@@ -6722,6 +7015,7 @@ fn push_due_packet_renders(
                                 status: cleat_protocol::provider::ViewStatus::History,
                                 notice: frame.discarded.then(|| "Earlier history was discarded".into()),
                             },
+                            history: Some(frame.history),
                         },
                     }),
                     // A views attachment returns the view to its live stream
@@ -6735,7 +7029,9 @@ fn push_due_packet_renders(
                 },
             )
         } else if target == RenderTarget::Live {
-            Ok(Some(render_cache.since(session.live.last_source_generation).expect("cache generation checked above")))
+            // What moved is found in whole frames.
+            let since = if packet_clients[index].speaks_compact() { 0 } else { session.live.last_source_generation };
+            Ok(Some(render_cache.since(since).expect("cache generation checked above")))
         } else if session.views[&key.view].view_changed {
             Ok(Some(render_cache.since(0).expect("cache generation checked above")))
         } else {
@@ -6748,8 +7044,11 @@ fn push_due_packet_renders(
             };
             packet.packet.update.render_generation = next_generation;
             let view = packet.packet.view.clone();
-            let own = (target == RenderTarget::History).then_some(key.view);
-            packet_clients[index].send_render(key.channel, own, packet)?;
+            match target {
+                RenderTarget::Live => packet_clients[index].send_live(key.channel, packet)?,
+                RenderTarget::Legacy => packet_clients[index].send_render(key.channel, None, packet)?,
+                RenderTarget::History => packet_clients[index].send_render(key.channel, Some(key.view), packet)?,
+            }
             Ok(Some(view))
         });
         let client = &mut packet_clients[index];
@@ -7947,6 +8246,8 @@ mod tests {
                 participants: vec![],
                 exclusive: None,
                 fixed_size: Some(cleat_protocol::packet::Resize { cols: 120, rows: 40 }),
+                size_vote: Default::default(),
+                limited: false,
             },
             view: Default::default(),
             hint: None,
@@ -8963,6 +9264,9 @@ pub(crate) mod in_app;
 #[cfg(unix)]
 #[path = "session_transfer.rs"]
 mod transfer_host;
+
+#[path = "session_line.rs"]
+mod session_line;
 
 #[path = "session_older.rs"]
 mod older_processes;

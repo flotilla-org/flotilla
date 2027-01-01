@@ -174,6 +174,8 @@ fn opening() -> Vec<Vec<u8>> {
         recreatable: false,
         cols: 80,
         rows: 24,
+        epoch: None,
+        protocol: cleat_protocol::packet::PROTOCOL_VERSION,
     };
     let role = RoleState {
         clipboard_writes: false,
@@ -183,6 +185,8 @@ fn opening() -> Vec<Vec<u8>> {
         participants: Vec::new(),
         exclusive: None,
         fixed_size: None,
+        size_vote: Default::default(),
+        limited: false,
     };
     let update = TerminalRenderUpdate { cols: 80, rows: 24, render_generation: 1, ..Default::default() };
     vec![

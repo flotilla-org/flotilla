@@ -113,6 +113,7 @@ followed by a send cannot provide this guarantee. `--wait-if` is not implemented
 | --- | --- | --- | --- |
 | Sent | 0 | 200 | — |
 | Wrong value or no structural match | 1 | 409 | `not-matched` |
+| Selector names a role while the program is still drawing the frame | 1 | 409 | `not-matched` |
 | Supported role absent from this frame | 1 | 409 | `role-absent` |
 | Controller fence, quiet-time check, or submission busy | 1 | 409 | `controller-active` |
 | No VT, or role without an active source | 2 | 422 | `unsupported` |
