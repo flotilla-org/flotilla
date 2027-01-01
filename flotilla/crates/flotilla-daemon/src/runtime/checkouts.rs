@@ -271,56 +271,27 @@ pub(super) async fn recheck_on_discovered_refresh(state: Arc<super::state::Contr
         }
         known = now;
         for path in paths {
-            if !recheck_launches(&state, Some(&path)).await {
+            if !recheck_launches(&state, &path).await {
                 return;
             }
         }
     }
 }
 
-/// Names the checkout launches in each environment this daemon takes up to the Checkout controller,
-/// or whose agent answers again, which could neither make nor observe them before.
-pub(super) async fn recheck_on_take_up(
-    state: Arc<super::state::ControllerRuntimeState>,
-    mut taken_up: tokio::sync::broadcast::Receiver<flotilla_protocol::EnvironmentId>,
-) {
-    use tokio::sync::broadcast::error::RecvError;
-    loop {
-        let environment = match taken_up.recv().await {
-            Ok(environment) => environment,
-            Err(RecvError::Lagged(_)) => {
-                // Which it missed is not known: every launch, whichever they are in.
-                if !recheck_launches(&state, None).await {
-                    return;
-                }
-                continue;
+/// The checkout launches in `environment` of this home that have not ended, or everywhere here for none.
+pub(super) fn unended_in(reads: &dyn LifecycleReads, environment: Option<&str>) -> Result<Vec<String>, String> {
+    let held = match environment {
+        Some(environment) => {
+            let held = reads.checkouts()?.in_environment(environment, None)?;
+            // The controller reads one that does not decode at its next entry, not before.
+            for unread in &held.unreadable {
+                warn!(%environment, checkout = %unread, "a checkout in an environment that answers is not rechecked");
             }
-            Err(RecvError::Closed) => return,
-        };
-        let reads = state.daemon.lifecycle_reads();
-        let within = environment.clone();
-        let held =
-            tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.checkouts()?.in_environment(within.as_str(), None)))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|held| held);
-        let held = match held {
-            Ok(held) => held,
-            Err(error) => {
-                warn!(%environment, %error, "the checkouts in an environment taken up could not be read for a recheck");
-                continue;
-            }
-        };
-        // The controller reads one that does not decode at its next entry, not before.
-        for unread in &held.unreadable {
-            warn!(%environment, checkout = %unread, "a checkout in an environment taken up is not rechecked");
+            held.found
         }
-        for launch in held.found.into_iter().filter(|checkout| !checkout.reading.ended()) {
-            if state.checkout_rechecks.send(launch.name).await.is_err() {
-                return;
-            }
-        }
-    }
+        None => flotilla_resources::checkout_records::latest_launches(reads.checkouts()?.here()?).into_values().collect(),
+    };
+    Ok(held.into_iter().filter(|checkout| !checkout.reading.ended()).map(|checkout| checkout.name).collect())
 }
 
 fn discovered_by_name(
@@ -329,9 +300,8 @@ fn discovered_by_name(
     discovered.all().into_iter().map(|checkout| (checkout.name, checkout.spec)).collect()
 }
 
-/// Names this home's ready launches at `path` (every launch that has not ended when `None`) to the Checkout
-/// controller; false once the controller has stopped.
-async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: Option<&str>) -> bool {
+/// Names this home's ready launches at `path` to the Checkout controller; false once the controller has stopped.
+async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: &str) -> bool {
     let reads = state.daemon.lifecycle_reads();
     let here = match tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.checkouts()?.here()))
         .await
@@ -346,10 +316,7 @@ async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: Op
     };
     let launches = flotilla_resources::checkout_records::latest_launches(here)
         .into_values()
-        .filter(|checkout| match path {
-            Some(path) => checkout.reading.is_ready() && checkout.ready_path() == Some(path),
-            None => !checkout.reading.ended(),
-        })
+        .filter(|checkout| checkout.reading.is_ready() && checkout.ready_path() == Some(path))
         .map(|checkout| checkout.name);
     for launch in launches {
         if state.checkout_rechecks.send(launch).await.is_err() {

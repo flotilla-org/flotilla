@@ -1500,14 +1500,15 @@ fn spawn_terminal_controller(
                 retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, arrivals, rechecks.clone()),
             )));
             let launched = Arc::clone(&records);
-            let running = move |environment: Option<String>| {
+            let running = move |environment: Option<&str>| {
                 let launches = match environment {
-                    Some(environment) => launched.of_environment(&environment, launched.home()),
+                    Some(environment) => launched.of_environment(environment, launched.home()),
                     None => launched.live(),
                 }?;
                 Ok(launches.into_iter().filter(|launch| launch.reading.is_ready()).map(|launch| launch.name).collect())
             };
-            tasks.push(tokio::spawn(attributed(caller("terminal agent waits"), recheck_on_return(state, running, rechecks))));
+            let returned = tasks::environments_named([state.agents_returned.subscribe()]);
+            tasks.push(tokio::spawn(attributed(caller("terminal agent waits"), recheck_in(returned, running, rechecks))));
             let reads = state.daemon.lifecycle_reads();
             let codes = records.codes();
             let failed = move |error: &str| match refused_by(reads.as_ref(), &codes, error) {
@@ -1531,30 +1532,27 @@ fn spawn_terminal_controller(
     }
 }
 
-/// Asks on `rechecks` for another look at each of the crew launches `running` names in an
-/// environment, or anywhere for none, as that environment's agent answers again: a release that could
-/// not reach it is tried then. Ends once the controller has stopped.
-fn recheck_on_return(
-    state: &Arc<ControllerRuntimeState>,
-    running: impl Fn(Option<String>) -> Result<Vec<String>, String> + Clone + Send + 'static,
+/// Asks on `rechecks` for another look at each of the launches `named` gives for each of `environments`,
+/// or gives for none where one was missed: what could not reach its vessel is tried then. Ends once the
+/// controller has stopped.
+async fn recheck_in(
+    mut environments: futures::stream::BoxStream<'static, Option<String>>,
+    named: impl Fn(Option<&str>) -> Result<Vec<String>, String> + Clone + Send + 'static,
     rechecks: tokio::sync::mpsc::Sender<String>,
-) -> impl std::future::Future<Output = ()> + Send {
-    let mut returned = tasks::environments_named([state.agents_returned.subscribe()]);
-    async move {
-        while let Some(environment) = futures::StreamExt::next(&mut returned).await {
-            let running = running.clone();
-            let named = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || running(environment))).await;
-            let launches = match named.map_err(|error| error.to_string()).and_then(|named| named) {
-                Ok(launches) => launches,
-                Err(error) => {
-                    warn!(%error, "the crew launches in an environment whose agent answers again could not be read for a recheck");
-                    continue;
-                }
-            };
-            for launch in launches {
-                if rechecks.send(launch).await.is_err() {
-                    return;
-                }
+) {
+    while let Some(environment) = futures::StreamExt::next(&mut environments).await {
+        let (named, within) = (named.clone(), environment.clone());
+        let launches = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || named(within.as_deref()))).await;
+        let launches = match launches.map_err(|error| error.to_string()).and_then(|launches| launches) {
+            Ok(launches) => launches,
+            Err(error) => {
+                warn!(?environment, %error, "the launches in an environment that answers could not be read for a recheck");
+                continue;
+            }
+        };
+        for launch in launches {
+            if rechecks.send(launch).await.is_err() {
+                return;
             }
         }
     }
@@ -1593,14 +1591,15 @@ fn spawn_feeder_controller(
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
             tasks.push(tokio::spawn(attributed(caller("feeder adoption waits"), provider.retry_on_take_up(rechecks.clone()))));
             let launched = Arc::clone(&records);
-            let running = move |environment: Option<String>| {
+            let running = move |environment: Option<&str>| {
                 let launches = match environment {
-                    Some(environment) => launched.of_environment(&environment),
+                    Some(environment) => launched.of_environment(environment),
                     None => launched.live(),
                 }?;
                 Ok(launches.into_iter().filter(|launch| launch.reading.is_ready()).map(|launch| launch.name).collect())
             };
-            tasks.push(tokio::spawn(attributed(caller("feeder agent waits"), recheck_on_return(state, running, rechecks))));
+            let returned = tasks::environments_named([state.agents_returned.subscribe()]);
+            tasks.push(tokio::spawn(attributed(caller("feeder agent waits"), recheck_in(returned, running, rechecks))));
             let exits = FeederExits::new(provider, records, backings);
             tasks.push(tokio::spawn(attributed(caller("FeederExits"), exits.run())));
             Some(tokio::spawn(counted(state, "engine Process", reported(controller.run_with(backing_events, recheck_events)))))
@@ -1660,10 +1659,12 @@ fn spawn_checkout_controller(
     let observer = Arc::new(checkouts::ForgeObserver { daemon: Arc::clone(&state.daemon) });
     tasks.push(tokio::spawn(attributed(caller("forge observer"), role_consumer::serve_role(primitives, observer))));
     tasks.push(tokio::spawn(attributed(caller("checkout rechecks"), checkouts::recheck_on_discovered_refresh(Arc::clone(state)))));
-    let taken_up = state.environments_taken_up.subscribe();
-    tasks.push(tokio::spawn(attributed(caller("checkout adoption waits"), checkouts::recheck_on_take_up(Arc::clone(state), taken_up))));
-    let returned = state.agents_returned.subscribe();
-    tasks.push(tokio::spawn(attributed(caller("checkout agent waits"), checkouts::recheck_on_take_up(Arc::clone(state), returned))));
+    // A checkout in a vessel not taken up yet, or whose agent is silent, could be neither made nor observed.
+    let answering = tasks::environments_named([state.environments_taken_up.subscribe(), state.agents_returned.subscribe()]);
+    let reads = state.daemon.lifecycle_reads();
+    let unended = move |environment: Option<&str>| checkouts::unended_in(reads.as_ref(), environment);
+    let waits = recheck_in(answering, unended, state.checkout_rechecks.clone());
+    tasks.push(tokio::spawn(attributed(caller("checkout adoption waits"), waits)));
     match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes)
         .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
     {
