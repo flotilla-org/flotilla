@@ -549,11 +549,11 @@ async fn controllers_use_the_providers_activated_since_the_start() {
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
     let profile = own_host_profile(&daemon, false);
     let startup = Arc::new(ProviderRegistry::new());
-    let host = LocalHost::published(Arc::clone(&startup), profile.clone(), None);
+    let host = LocalHost::published(Arc::clone(&startup), profile.clone(), None, Default::default());
     let state = ControllerRuntimeState::new(daemon, config, startup, None, "local".into(), "env".into()).with_local_host(host.subscribe());
     let runtime = TerminalControllerRuntime { state: Arc::new(state) };
     let gained = pooled_registry();
-    host.send_replace(Arc::new(LocalHost { registry: Arc::clone(&gained), profile, images: None }));
+    host.send_replace(Arc::new(LocalHost { registry: Arc::clone(&gained), profile, images: None, away: Default::default() }));
     assert!(Arc::ptr_eq(&runtime.registry_for_env("env").expect("this host's registry"), &gained));
 }
 
@@ -578,7 +578,7 @@ async fn a_feeder_waits_for_its_adapter_beyond_its_probes_answer() {
     let mut facts = daemon.environment_manager().local_facts();
     let profile = own_host_profile(&daemon, false);
     let startup = Arc::new(ProviderRegistry::new());
-    let host = LocalHost::published(Arc::clone(&startup), profile.clone(), None);
+    let host = LocalHost::published(Arc::clone(&startup), profile.clone(), None, Default::default());
     let state = ControllerRuntimeState::new(daemon, config, startup, None, "local".into(), "env".into()).with_local_host(host.subscribe());
     let servers = Arc::new(FearnoughtServers::new(Arc::new(state), Arc::new(DiscoveryMockRunner::builder().build())));
     let (rechecks, mut rechecked) = tokio::sync::mpsc::channel(4);
@@ -599,7 +599,7 @@ async fn a_feeder_waits_for_its_adapter_beyond_its_probes_answer() {
     let found = EnvironmentBag::new().with(EnvironmentAssertion::binary("claude", "/tools/claude"));
     let mut registry = ProviderRegistry::new();
     registry.agent_adapters = AgentAdapterRegistry::discover(&found, Arc::new(ProcessCommandRunner));
-    host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images: None }));
+    host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images: None, away: Default::default() }));
     let again = tokio::time::timeout(Duration::from_secs(60), rechecked.recv()).await.expect("tried again");
     assert_eq!(again, Some(feeder.name));
     retry.abort();

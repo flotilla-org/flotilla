@@ -28,6 +28,7 @@ use sha2::Digest;
 use tracing::warn;
 
 use super::docker::{discard_failed_environment, drydock_image_pull_auth, lacking, probe_provisioned_environment};
+use super::drydock_instances::Away;
 use super::environments::register_running_environment;
 use super::state::ControllerRuntimeState;
 use super::suspension::{is_suspended, recorded_power};
@@ -57,10 +58,17 @@ pub(super) async fn provision(
     name: &str,
     spec: &EnvironmentSpec,
 ) -> Result<EnvironmentProvisioning, EnvironmentProvisionError> {
+    // Before the provider is looked up, so that one registered meanwhile is a change yet to be heard.
+    let away = state.drydockds_away();
+    let registered = spec.provider_address.as_ref().is_some_and(|address| state.environment_providers().get(address).is_ok());
     let error = match set_up(state, name, spec).await {
         Ok(provisioned) => return Ok(provisioned),
         Err(error) => error,
     };
+    // It waits for its drydockd, and is tried again once that answers (#6195).
+    if let Some(awaited) = awaited_drydockd(&away, registered, spec, &error) {
+        return Err(EnvironmentProvisionError::Held(awaited));
+    }
     let Some(cloud) = &spec.cloud_sandbox else { return Err(error) };
     // One that failed for good has no backing left to ask of.
     if matches!(error, EnvironmentProvisionError::Failed(_)) {
@@ -86,6 +94,16 @@ pub(super) async fn provision(
         image_ref: cloud.image.clone(),
         provider_descriptor: Box::new(provider_descriptor),
     }))
+}
+
+/// The drydockd, among those `away`, whose silence is why `spec`, whose provider was `registered` or
+/// not, was not set up for `error`.
+fn awaited_drydockd(away: &Away, registered: bool, spec: &EnvironmentSpec, error: &EnvironmentProvisionError) -> Option<String> {
+    spec.cloud_sandbox.as_ref()?;
+    if registered && !matches!(error, EnvironmentProvisionError::Unanswered(_)) {
+        return None;
+    }
+    away.awaited(spec.provider_address.as_ref()?.name(), registered)
 }
 
 /// How a backing being set up stopped, as its provider tells it.

@@ -136,7 +136,7 @@ impl Host {
             .expect("heartbeat");
 
         let images = HostImages { instance: "docker".into(), cache: command_image_cache(docker.clone()), builder: None };
-        let host = LocalHost::published(providers(docker), profile, Some(images)).subscribe();
+        let host = LocalHost::published(providers(docker), profile, Some(images), Default::default()).subscribe();
         let beat = spawn_heartbeat_task_with_credentials(
             Arc::clone(&daemon),
             NAMESPACE.to_owned(),

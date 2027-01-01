@@ -40,6 +40,8 @@ pub(crate) struct MemoryApi {
     pub provisions: Mutex<Vec<ProvisionRequest>>,
     /// Every suspend, and resume with its token, in order.
     pub power: Mutex<Vec<String>>,
+    /// Why it does not answer the next listing of its instances.
+    pub unlisted: Mutex<Option<String>>,
     pub agent_socket: std::path::PathBuf,
     /// The user it reports its environments' images declare.
     pub image_user: Mutex<Option<String>>,
@@ -87,6 +89,7 @@ impl MemoryApi {
             prepares: Default::default(),
             provisions: Default::default(),
             power: Default::default(),
+            unlisted: Default::default(),
             agent_socket,
             image_user: Mutex::new(Some("1234:1234".into())),
             next: Default::default(),
@@ -123,6 +126,13 @@ impl ProviderApi for MemoryApi {
             loadable_modules: vec![LoadableModule { name: module, version: "module-1".into() }],
             tells_declarations: self.tells_declarations.load(std::sync::atomic::Ordering::Relaxed),
         })
+    }
+    async fn providers(&self) -> ApiResult<Vec<Instance>> {
+        if let Some(reason) = self.unlisted.lock().expect("unlisted").take() {
+            return Err(ApiError::Unanswered(reason));
+        }
+        let module = self.declaration.lock().expect("declaration").module.clone();
+        Ok(vec![Instance { name: module.clone(), module }])
     }
     async fn provider(&self, provider: &str) -> ApiResult<ProviderDeclaration> {
         let declaration = self.declaration.lock().expect("declaration").clone();
