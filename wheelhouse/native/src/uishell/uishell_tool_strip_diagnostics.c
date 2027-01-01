@@ -91,7 +91,7 @@ uishell_tool_strip_diagnostics(RD_WindowState *ws)
                                .layout_name = StripText("Agents and overview"), .layout_says = StripText(""), .shown = 1};
   UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui;
   B32 saved_focus = ws->tool_strip_focused;
-  F32 em = rd_font_size(), narrow = uishell_tool_strip_narrow_px(em), wide = ceil_f32(em*18);
+  F32 em = rd_font_size(), narrow = uishell_tool_strip_narrow_px(em), wide = ceil_f32(em*19);
   struct { char *theme; char *name; } themes[] = {{"Default (Dark)", "dark"}, {"Default (Light)", "light"}};
   for EachElement(t, themes) for(U32 w = 0; w < 2; w += 1)
   {
@@ -108,7 +108,12 @@ uishell_tool_strip_diagnostics(RD_WindowState *ws)
 
     U64 cut = uishell_diag_labels_cut(&look, root, where), short_of_room = 0;
     for(UI_Box *b = root; w && !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next)
-    { short_of_room += b->flags & UI_BoxFlag_DrawText && !(b->flags & UI_BoxFlag_DisableTextTrunc) && b->display_fruns.dim.x > dim_2f32(b->rect).x; }
+    {
+      if(!(b->flags & UI_BoxFlag_DrawText) || b->flags & UI_BoxFlag_DisableTextTrunc) { continue; }
+      F32 needs = b->display_fruns.dim.x, has = dim_2f32(b->rect).x;
+      String8 text = ui_box_display_string(b);
+      if(needs > has) { short_of_room += 1; fprintf(stderr, "  %s: \"%.*s\" needs %.2f and has %.2f\n", where, str8_varg(text), needs, has); }
+    }
     StripCheck(cut == 0 && short_of_room == 0, "every name and state fits");
     B32 icon_font = 0;
     String8 mark = uishell_tool_strip_glyph(str8_lit("nobody knows this"), &icon_font);
