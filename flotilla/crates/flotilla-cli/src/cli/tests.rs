@@ -529,7 +529,11 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             refused_candidates: Vec::new(),
-            viable_not_selected: Vec::new(),
+            viable_not_selected: vec![flotilla_protocol::PlacementViableCandidate {
+                kind: "docker-b2".into(),
+                target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("b2"), display_name: "b2".into() },
+                reason: "minimal alternative; image to pull, for macos-scarce image held".into(),
+            }],
             allocation: Some(FulfilmentAllocation {
                 chosen_kind: "macos-scarce".into(),
                 candidates: vec![flotilla_protocol::FulfilmentAllocationCandidate {
@@ -591,6 +595,10 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     };
 
     let output = format_convoy_explanation_human(&explanation);
+    assert!(
+        output.contains("  Passed over docker-b2 on b2: minimal alternative; image to pull, for macos-scarce image held\n"),
+        "{output}"
+    );
     // Each hold is named by its kind and what it names.
     assert!(
         output.contains("Held by:\n  - change-request: forge:dummy-forge/repo:dummy%2Ffleet/cr:1\n  - message: message-1\n"),

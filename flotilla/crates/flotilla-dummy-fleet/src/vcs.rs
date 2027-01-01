@@ -238,6 +238,9 @@ impl Vcs for DummyVcs {
         _base_ref: Option<&str>,
         target: &str,
     ) -> Result<CheckoutMaterialisation, String> {
+        if let Some(error) = &self.fleet.config.vcs.clone_error {
+            return Err(error.clone());
+        }
         self.record(branch, target).await?;
         Ok(Self::materialised(target, CheckoutBranchProvenance::CreatedForConvoy))
     }
