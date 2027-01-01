@@ -154,10 +154,8 @@ fn text_is_readable_over_white_black_and_a_busy_picture_in_every_theme() {
         for over in ["ground background", "background"] {
             let over = color(&theme, over);
             for behind in [&[1.0][..], &[0.0], &busy] {
-                let seen = Seen {
-                    darkest: behind.iter().copied().fold(1.0, f32::min),
-                    brightest: behind.iter().copied().fold(0.0, f32::max),
-                };
+                let seen =
+                    Seen { darkest: behind.iter().copied().fold(1.0, f32::min), brightest: behind.iter().copied().fold(0.0, f32::max) };
                 let share = tint(0.0, over, &texts, seen);
                 for text in texts {
                     // Solarized's own text is under it on its own panel, and is no worse here.
@@ -166,7 +164,9 @@ fn text_is_readable_over_white_black_and_a_busy_picture_in_every_theme() {
                     assert!(found >= solid.min(READABLE) - 0.01, "{}: {found} at {share}, {solid} solid", name.label);
                 }
                 // No more than it takes: a little less, and one of them can't be.
-                let less = texts.iter().map(|text| worst(*text, over, share - 0.02, behind) - contrast(luminance(*text), luminance(over)).min(READABLE));
+                let less = texts
+                    .iter()
+                    .map(|text| worst(*text, over, share - 0.02, behind) - contrast(luminance(*text), luminance(over)).min(READABLE));
                 assert!(share == 0.0 || less.fold(f32::INFINITY, f32::min) < 0.0, "{}: {share} is more than it takes", name.label);
             }
         }

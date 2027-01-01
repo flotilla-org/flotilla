@@ -33,6 +33,10 @@ pub static REMOVED: &[&str] = &[
 pub static SCOPES: &[Scope] = &[
 Scope { name: "user", inherits: None, settings: &[
     text("theme", Some("Default (Dark)")).on(Theme, "Themes").label("Theme").about("The colors used throughout Wheelhouse, and the shape of the window where you haven't set it."),
+    text("background", Some("")).on(Theme, "Background").label("Background").about("Behind the window, where the theme lets it show, and behind empty panels.")
+        .choices(&[("", "As the theme says"), ("off", "Off"), ("garden", "Garden"), ("eddy", "Eddy"), ("spool", "Spool"), ("vesper", "Vesper"), ("copper", "Copper")]),
+    switch("background_moves", true).on(Theme, "Background").label("Moving").about("Off, a moving background holds still. It does on battery too, and where the system reduces motion."),
+    switch("see_through", true).on(Theme, "Background").label("See-through").about("The sidebar and panels let the background through as far as their text stays readable. Off, they are solid."),
     colors("theme_colors").on(Theme, "Colors").label("Colors"),
     amount("panel_gap", 0.0, 0.0, 1.0).on(Theme, "Shape").label("Space between panels").about("In ems. 0 joins them with one line."),
     amount("panel_border_px", 1.0, 0.0, 4.0).on(Theme, "Shape").label("Panel border").about("In whole pixels. 0 draws none."),
@@ -62,9 +66,6 @@ Scope { name: "user", inherits: None, settings: &[
     amount("inactive_panel_dim", 0.3, 0.0, 0.8).on(Window, "Panels").label("Fade other panels").about("How far those without the keyboard fade toward their background."),
     text("panel_actions", Some("auto")).on(Window, "Panels").label("Panel menu").about("When the ⋯ at the end of a panel's tabs shows.")
         .choices(&[("auto", "In use or pointed at"), ("always", "Always")]),
-    text("welcome_background", Some("off")).on(Window, "Panels").label("Welcome background").about("Behind Welcome and empty panels.")
-        .choices(&[("off", "Off"), ("garden", "Garden"), ("still:garden", "Garden, still"), ("eddy", "Eddy"), ("still:eddy", "Eddy, still"), ("spool", "Spool"), ("still:spool", "Spool, still"),
-                   ("vesper", "Vesper"), ("still:vesper", "Vesper, still"), ("copper", "Copper"), ("still:copper", "Copper, still")]),
 
     commands(super::footer::SETTING, super::footer::DEFAULT).on(Sidebar, "Sidebar").label("Footer shortcuts").about("The buttons at the sidebar's foot. Add, move and remove them there, while arranging.")
         .choices(super::footer::COMMANDS),

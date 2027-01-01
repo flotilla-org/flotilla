@@ -2,8 +2,10 @@
 use super::*;
 use std::ffi::c_void;
 use wheelhouse_core::settings::shortcuts::{Chord, Platform};
+use wheelhouse_core::settings::theme::{tint, Background, Fill, Part as ThemePart, Resolved, Seen, Sidebar};
 use wheelhouse_core::settings::{
-    footer, is_path, part_of, Change, Keep, Level, NotOfItsType, Old, Part, Query, Settings, ThemeName, Value, Want, LEVELS,
+    footer, from_welcome_background, is_path, part_of, Change, Keep, Level, NotOfItsType, Old, Part, Query, Settings, ThemeName, Value,
+    Want, LEVELS,
 };
 
 /// Where a setting's value comes from, most specific first: the first level
@@ -490,6 +492,73 @@ pub struct WheelhouseTheme {
     /// How floating surfaces are drawn; empty for the host's own choice.
     pub glass: Text,
     pub color_count: usize,
+    /// WHEELHOUSE_SIDEBAR_FLAT to _FLOATING.
+    pub sidebar: u32,
+}
+
+/// Where the sidebar has boxes, edges and shadows: lines between its sections,
+/// none at all, a panel a section, or one pane.
+pub const WHEELHOUSE_SIDEBAR_FLAT: u32 = 0;
+pub const WHEELHOUSE_SIDEBAR_BACKGROUND: u32 = 1;
+pub const WHEELHOUSE_SIDEBAR_CARDS: u32 = 2;
+pub const WHEELHOUSE_SIDEBAR_FLOATING: u32 = 3;
+const _: () = assert!(Sidebar::Floating as u32 == WHEELHOUSE_SIDEBAR_FLOATING);
+
+/// The parts of a window, and after them the window.
+pub const WHEELHOUSE_PART_SIDEBAR: u32 = 0;
+pub const WHEELHOUSE_PART_TOOL_STRIP: u32 = 1;
+pub const WHEELHOUSE_PART_PANEL: u32 = 2;
+pub const WHEELHOUSE_PART_CARD: u32 = 3;
+pub const WHEELHOUSE_PART_MESSAGE_BOX: u32 = 4;
+pub const WHEELHOUSE_PART_EMPTY_PANEL: u32 = 5;
+pub const WHEELHOUSE_PARTS: usize = 6;
+pub const WHEELHOUSE_PART_WINDOW: u32 = 6;
+const _: () = assert!(ThemePart::ALL.len() == WHEELHOUSE_PARTS && ThemePart::EmptyPanel as u32 == WHEELHOUSE_PART_EMPTY_PANEL);
+
+/// What a part is made of: it hides what is behind it, shows the window's
+/// background, or has one of its own.
+pub const WHEELHOUSE_FILL_SOLID: u32 = 0;
+pub const WHEELHOUSE_FILL_THROUGH: u32 = 1;
+pub const WHEELHOUSE_FILL_OWN: u32 = 2;
+
+pub const WHEELHOUSE_BACKGROUND_NONE: u32 = 0;
+/// Soft lights, drawn in order on the theme's ground.
+pub const WHEELHOUSE_BACKGROUND_WASH: u32 = 1;
+/// A file beside the theme's.
+pub const WHEELHOUSE_BACKGROUND_PICTURE: u32 = 2;
+/// One of Wheelhouse's moving ones.
+pub const WHEELHOUSE_BACKGROUND_MOVING: u32 = 3;
+
+#[repr(C)]
+pub struct WheelhouseThemeBackground {
+    pub kind: u32,
+    /// The picture's file, or the moving one's name.
+    pub name: Text,
+    pub glow_count: usize,
+    /// The luminance of a wash's darkest and brightest.
+    pub darkest: f32,
+    pub brightest: f32,
+}
+
+/// What a theme says a part is made of.
+#[repr(C)]
+pub struct WheelhouseThemePart {
+    pub fill: u32,
+    /// What it asks for: wheelhouse_part_tint says what it gets.
+    pub tint: f32,
+    /// In ems.
+    pub blur: f32,
+    /// For WHEELHOUSE_FILL_OWN.
+    pub own: WheelhouseThemeBackground,
+}
+
+/// A light of a wash (rigging-theme's Glow).
+#[repr(C)]
+pub struct WheelhouseThemeGlow {
+    pub color: [f32; 4],
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
 }
 
 /// The theme `name`, with a person's own `colors` over it. Where there is
@@ -508,8 +577,94 @@ pub unsafe extern "C" fn wheelhouse_theme(
     let name = name.borrow().unwrap_or("");
     let Some(finished) = themes.finished(name, theme_colors(colors, color_count), instead != 0) else { return 0 };
     let theme = &finished.theme;
-    *out = WheelhouseTheme { key: finished.key, glass: Text::borrowed(&theme.glass), color_count: theme.colors.len() };
+    *out = WheelhouseTheme {
+        key: finished.key,
+        glass: Text::borrowed(&theme.glass),
+        color_count: theme.colors.len(),
+        sidebar: theme.sidebar as u32,
+    };
     1
+}
+
+fn background_out(theme: &Resolved, background: Option<&Background>) -> WheelhouseThemeBackground {
+    let nothing = Text::borrowed("");
+    let mut out =
+        WheelhouseThemeBackground { kind: WHEELHOUSE_BACKGROUND_NONE, name: nothing, glow_count: 0, darkest: 0.0, brightest: 1.0 };
+    match background {
+        None => {}
+        Some(Background::Wash(glows)) => (out.kind, out.glow_count) = (WHEELHOUSE_BACKGROUND_WASH, glows.len()),
+        Some(Background::Picture(name)) => (out.kind, out.name) = (WHEELHOUSE_BACKGROUND_PICTURE, Text::borrowed(name)),
+        Some(Background::Moving(moving)) => (out.kind, out.name) = (WHEELHOUSE_BACKGROUND_MOVING, Text::borrowed(moving.name())),
+    }
+    let ground = theme.colors.iter().find(|color| color.tags == "ground background").map(|color| color.linear);
+    if let Some(seen) = background.zip(ground).and_then(|(background, ground)| background.seen(ground)) {
+        (out.darkest, out.brightest) = (seen.darkest, seen.brightest);
+    }
+    out
+}
+
+/// What is behind the window in the theme last asked for.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_background(h: *const WheelhouseSettings, out: *mut WheelhouseThemeBackground) -> u32 {
+    let Some(latest) = (*h).settings.themes().latest() else { return 0 };
+    *out = background_out(&latest.theme, latest.theme.background.as_ref());
+    1
+}
+
+/// What WHEELHOUSE_PART_SIDEBAR to _EMPTY_PANEL is made of in the theme last
+/// asked for.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_part(h: *const WheelhouseSettings, part: u32, out: *mut WheelhouseThemePart) -> u32 {
+    let Some(theme) = (*h).settings.themes().latest().map(|latest| &latest.theme) else { return 0 };
+    let Some(fill) = theme.parts.get(part as usize) else { return 0 };
+    let (fill, tint, blur, own) = match fill {
+        Fill::Solid => (WHEELHOUSE_FILL_SOLID, 1.0, 0.0, None),
+        Fill::Through { tint, blur } => (WHEELHOUSE_FILL_THROUGH, *tint, *blur, None),
+        Fill::Own(own) => (WHEELHOUSE_FILL_OWN, 0.0, 0.0, Some(own)),
+    };
+    *out = WheelhouseThemePart { fill, tint, blur, own: background_out(theme, own) };
+    1
+}
+
+/// A light of the wash behind `of`, a part or WHEELHOUSE_PART_WINDOW, in the
+/// theme last asked for. Returns 0 past the last.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_theme_glow(h: *const WheelhouseSettings, of: u32, index: usize, out: *mut WheelhouseThemeGlow) -> u32 {
+    let Some(theme) = (*h).settings.themes().latest().map(|latest| &latest.theme) else { return 0 };
+    let background = match theme.parts.get(of as usize) {
+        Some(Fill::Own(own)) => Some(own),
+        Some(_) => None,
+        None => theme.background.as_ref(),
+    };
+    let Some(Background::Wash(glows)) = background else { return 0 };
+    let Some(glow) = glows.get(index) else { return 0 };
+    *out = WheelhouseThemeGlow { color: glow.color, x: glow.x, y: glow.y, size: glow.size };
+    1
+}
+
+/// How much of a part's own color, `over`, is to lie over what is behind it:
+/// `asked`, or as much more as keeps each of `texts` readable over its darkest
+/// and brightest luminance. Colors are linear light.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_part_tint(
+    asked: f32,
+    over: *const [f32; 4],
+    texts: *const [f32; 4],
+    text_count: usize,
+    darkest: f32,
+    brightest: f32,
+) -> f32 {
+    tint(asked, *over, slice(texts, text_count).unwrap_or_default(), Seen { darkest, brightest })
+}
+
+/// What `value` of the setting `welcome_background`, which older builds had,
+/// says in `background` (empty for nothing), and whether it holds still.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_welcome_background(value: Text, still: *mut u32) -> Text {
+    let mut said = from_welcome_background(value.borrow().unwrap_or(""));
+    let background = said.next().map_or("", |(_, background)| background);
+    *still = said.next().is_some() as u32;
+    Text::borrowed(background)
 }
 
 /// A color as it is drawn: linear light, and the tags of what it is for, with

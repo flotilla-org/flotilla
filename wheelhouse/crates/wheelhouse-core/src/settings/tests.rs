@@ -590,3 +590,37 @@ fn every_default_shortcut_names_a_key_and_no_two_share_one() {
     }
     assert!(KEYS.iter().all(|key| Chord::parse(key).is_some_and(|chord| chord.to_string() == *key)));
 }
+
+#[test]
+fn what_someone_chose_as_their_welcome_background_is_carried_over() {
+    let read = |text: &str| {
+        let mut settings = Settings::default();
+        settings.you_mut().load(Some(text));
+        settings
+    };
+    for (old, background, moves) in [
+        ("still:eddy", Some("eddy"), Some("0")),
+        ("copper", Some("copper"), None),
+        ("off", Some("off"), None),
+        ("lava", None, None),
+        ("", None, None),
+    ] {
+        let mut settings = read(&format!("// Mine.\nwelcome_background \"{old}\"\nfont_size 13\n"));
+        assert_eq!((settings.you().get("background"), settings.you().get("background_moves")), (background, moves), "{old}");
+        assert!(settings.you().problems().is_empty() && !settings.you().unsaved(), "{old}");
+        // The next save has it in the newer lines, and nothing else is lost.
+        settings.you_mut().set("font_size", Some("14"));
+        let saved = settings.you_mut().save(Some(&format!("// Mine.\nwelcome_background \"{old}\"\nfont_size 13\n"))).unwrap();
+        assert!(!saved.contains("welcome") && saved.starts_with("// Mine.\n") && saved.contains("font_size 14"), "{saved}");
+        assert_eq!(read(&saved).you().get("background"), background);
+        // Their Background can go back to the theme's.
+        settings.you_mut().set("background", None);
+        assert_eq!(settings.you().get("background"), None);
+        // An older user file says the same.
+        let mut imported = Settings::default();
+        imported.import(&Old { settings: &[("welcome_background", old)], ..Old::default() });
+        assert_eq!((imported.you().get("background"), imported.you().get("background_moves")), (background, moves), "{old}");
+    }
+    let newer = read("background \"spool\"\nwelcome_background \"still:eddy\"\n");
+    assert_eq!((newer.you().get("background"), newer.you().get("background_moves")), (Some("spool"), None));
+}

@@ -783,6 +783,12 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Close the menu that is open.
 #define WHEELHOUSE_PICKER_CLOSE_MENU 11
 
+#define WHEELHOUSE_PICTURE_WAITING 0
+
+#define WHEELHOUSE_PICTURE_READY 1
+
+#define WHEELHOUSE_PICTURE_FAILED 2
+
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
 
@@ -1162,6 +1168,52 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_MODIFIER_ALT 4
 
 #define WHEELHOUSE_MODIFIER_SUPER 8
+
+// Where the sidebar has boxes, edges and shadows: lines between its sections,
+// none at all, a panel a section, or one pane.
+#define WHEELHOUSE_SIDEBAR_FLAT 0
+
+#define WHEELHOUSE_SIDEBAR_BACKGROUND 1
+
+#define WHEELHOUSE_SIDEBAR_CARDS 2
+
+#define WHEELHOUSE_SIDEBAR_FLOATING 3
+
+// The parts of a window, and after them the window.
+#define WHEELHOUSE_PART_SIDEBAR 0
+
+#define WHEELHOUSE_PART_TOOL_STRIP 1
+
+#define WHEELHOUSE_PART_PANEL 2
+
+#define WHEELHOUSE_PART_CARD 3
+
+#define WHEELHOUSE_PART_MESSAGE_BOX 4
+
+#define WHEELHOUSE_PART_EMPTY_PANEL 5
+
+#define WHEELHOUSE_PARTS 6
+
+#define WHEELHOUSE_PART_WINDOW 6
+
+// What a part is made of: it hides what is behind it, shows the window's
+// background, or has one of its own.
+#define WHEELHOUSE_FILL_SOLID 0
+
+#define WHEELHOUSE_FILL_THROUGH 1
+
+#define WHEELHOUSE_FILL_OWN 2
+
+#define WHEELHOUSE_BACKGROUND_NONE 0
+
+// Soft lights, drawn in order on the theme's ground.
+#define WHEELHOUSE_BACKGROUND_WASH 1
+
+// A file beside the theme's.
+#define WHEELHOUSE_BACKGROUND_PICTURE 2
+
+// One of Wheelhouse's moving ones.
+#define WHEELHOUSE_BACKGROUND_MOVING 3
 
 // How a row is answered, and so what its value is: `true` or `false`; an
 // amount, `along` its range; one of its choices; text; a color; text that is
@@ -1659,6 +1711,8 @@ typedef struct WheelhouseEffects WheelhouseEffects;
 typedef struct WheelhouseList WheelhouseList;
 
 typedef struct WheelhouseNotices WheelhouseNotices;
+
+typedef struct WheelhousePicture WheelhousePicture;
 
 typedef struct WheelhouseRichDelta WheelhouseRichDelta;
 
@@ -3244,6 +3298,17 @@ typedef struct {
   uint32_t over;
 } WheelhouseStart;
 
+// A decoded picture: width*height*4 linear 16-bit channels with straight
+// alpha, rows top to bottom with no padding. It lives as long as its handle.
+typedef struct {
+  uint32_t width;
+  uint32_t height;
+  const uint16_t *rgba;
+  // The luminance of its darkest and brightest pixel.
+  float darkest;
+  float brightest;
+} WheelhousePictureView;
+
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
 typedef struct {
@@ -3585,7 +3650,38 @@ typedef struct {
   // How floating surfaces are drawn; empty for the host's own choice.
   WheelhouseText glass;
   size_t color_count;
+  // WHEELHOUSE_SIDEBAR_FLAT to _FLOATING.
+  uint32_t sidebar;
 } WheelhouseTheme;
+
+typedef struct {
+  uint32_t kind;
+  // The picture's file, or the moving one's name.
+  WheelhouseText name;
+  size_t glow_count;
+  // The luminance of a wash's darkest and brightest.
+  float darkest;
+  float brightest;
+} WheelhouseThemeBackground;
+
+// What a theme says a part is made of.
+typedef struct {
+  uint32_t fill;
+  // What it asks for: wheelhouse_part_tint says what it gets.
+  float tint;
+  // In ems.
+  float blur;
+  // For WHEELHOUSE_FILL_OWN.
+  WheelhouseThemeBackground own;
+} WheelhouseThemePart;
+
+// A light of a wash (rigging-theme's Glow).
+typedef struct {
+  float color[4];
+  float x;
+  float y;
+  float size;
+} WheelhouseThemeGlow;
 
 // A color as it is drawn: linear light, and the tags of what it is for, with
 // a space between them. Of two with as many tags in common with a thing, the
@@ -6268,6 +6364,15 @@ uint32_t wheelhouse_picker_start_refusal(WheelhouseCore *h,
                                          WheelhouseWorkspaceId workspace,
                                          WheelhouseText *out);
 
+// Starts decoding the PNG, JPEG or WebP at `path`. Free it with
+// wheelhouse_picture_free, which doesn't wait for it.
+WheelhousePicture *wheelhouse_picture_open(WheelhouseText path);
+
+void wheelhouse_picture_free(WheelhousePicture *h);
+
+// WHEELHOUSE_PICTURE_WAITING to _FAILED; `out` is set when it is ready.
+uint32_t wheelhouse_picture_poll(WheelhousePicture *h, WheelhousePictureView *out);
+
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4
 // GiB or more) or if parsing panicked.
@@ -6903,6 +7008,36 @@ uint32_t wheelhouse_theme(WheelhouseSettings *h,
                           size_t color_count,
                           uint32_t instead,
                           WheelhouseTheme *out);
+
+// What is behind the window in the theme last asked for.
+uint32_t wheelhouse_theme_background(const WheelhouseSettings *h, WheelhouseThemeBackground *out);
+
+// What WHEELHOUSE_PART_SIDEBAR to _EMPTY_PANEL is made of in the theme last
+// asked for.
+uint32_t wheelhouse_theme_part(const WheelhouseSettings *h,
+                               uint32_t part,
+                               WheelhouseThemePart *out);
+
+// A light of the wash behind `of`, a part or WHEELHOUSE_PART_WINDOW, in the
+// theme last asked for. Returns 0 past the last.
+uint32_t wheelhouse_theme_glow(const WheelhouseSettings *h,
+                               uint32_t of,
+                               size_t index,
+                               WheelhouseThemeGlow *out);
+
+// How much of a part's own color, `over`, is to lie over what is behind it:
+// `asked`, or as much more as keeps each of `texts` readable over its darkest
+// and brightest luminance. Colors are linear light.
+float wheelhouse_part_tint(float asked,
+                           const float (*over)[4],
+                           const float (*texts)[4],
+                           size_t text_count,
+                           float darkest,
+                           float brightest);
+
+// What `value` of the setting `welcome_background`, which older builds had,
+// says in `background` (empty for nothing), and whether it holds still.
+WheelhouseText wheelhouse_welcome_background(WheelhouseText value, uint32_t *still);
 
 // A color of the theme last asked for. Returns 0 past the last.
 uint32_t wheelhouse_theme_drawn(const WheelhouseSettings *h,
