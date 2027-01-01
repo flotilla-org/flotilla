@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use drydock_host::module::{self, ByteStream, Credentials, HttpClient, Module, Operations, Provider, ProvisionResult, Provisioned};
+use drydock_host::module::{self, ByteStream, Credentials, Module, Network, Operations, Provider, ProvisionResult, Provisioned};
 use drydock_protocol::{
     Capabilities, Environment, PrepareRequest, Prepared, ProtocolError, ProviderConfiguration, ProvisionRequest, Reach, Readiness,
     VendorState, WayIn,
@@ -296,9 +296,9 @@ impl Module for Unanswering {
         &self,
         name: &str,
         settings: &ProviderConfiguration,
-        http: Arc<dyn HttpClient>,
+        network: Arc<dyn Network>,
     ) -> module::Result<Arc<dyn Provider>> {
-        let reference = drydock_host::reference::ReferenceModule.configure(name, settings, http).await?;
+        let reference = drydock_host::reference::ReferenceModule.configure(name, settings, network).await?;
         Ok(Arc::new(UnansweringVendor { reference, vendor: self.clone() }))
     }
 }
