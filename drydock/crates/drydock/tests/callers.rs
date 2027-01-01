@@ -462,6 +462,44 @@ async fn a_whole_machine_is_one_environments() {
     provision_as_told(&client, "box", "vessel", GIB).await.unwrap();
 }
 
+// flotilla#6089: a size the machine could never hold is refused as that, not
+// as a quota to wait on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_size_the_machine_could_never_hold_is_not_a_quota() {
+    let drydock = Drydock::start(&machine(10), None).await;
+    let client = drydock.local();
+    let refused = |failure: ProvisionError| match failure.error {
+        Error::Protocol(error) => error,
+        other => panic!("not a protocol refusal: {other:?}"),
+    };
+    let never = refused(provision(&client, "box", "huge", 11 * GIB).await.unwrap_err());
+    assert!(matches!(&never, ProtocolError::Refused { reason } if reason.contains("more than the")), "{never:?}");
+    let first = provision(&client, "box", "one", 10 * GIB).await.unwrap().id;
+    let full = refused(provision(&client, "box", "two", GIB).await.unwrap_err());
+    assert!(matches!(full, ProtocolError::QuotaExhausted { .. }), "{full:?}");
+    client.destroy("box", &first).await.unwrap();
+}
+
+// flotilla#6089: a caller refused for room hears when another caller's
+// environment ends, which its own observation never shows it, and is told the
+// provider it asked of and nothing about whose it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn room_made_by_another_caller_is_reported() {
+    let (home, one) = (Tender::start().await, Tender::start().await);
+    home.trust(&one).await;
+    one.trust(&home).await;
+    let config = format!("[publication]\naudience=['{}']\n{}", one.fingerprint(), machine(10));
+    let drydock = Drydock::start(&config, Some(&home)).await;
+    let (local, other) = (drydock.local(), one.client(&home).await);
+    let theirs = provision(&other, "rootless", "theirs", 10 * GIB).await.unwrap().id;
+    let mut room = ProviderApi::room(&local).await.unwrap();
+    assert!(provision(&local, "rootful", "mine", GIB).await.is_err());
+    other.destroy("rootless", &theirs).await.unwrap();
+    let freed = tokio::time::timeout(PATIENCE, room.next()).await.unwrap().unwrap().unwrap();
+    assert!(!freed.provider.is_empty());
+    provision(&local, "rootful", "mine", GIB).await.unwrap();
+}
+
 // #4982: memory that cannot be read is said, never counted as none: a size
 // the vendor does not state, and an instance on the machine that does not
 // answer. A module with no machine of ours has nothing to refuse by.
