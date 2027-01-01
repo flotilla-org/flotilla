@@ -71,13 +71,11 @@ Scope { name: "user", inherits: None, settings: &[
     amount("tab_gap", 0.4, 0.0, 1.0).on(Sidebar, "Tabs").label("Space between tabs").about("In ems. 0 joins them."),
     amount("tab_height", 3.0, 1.75, 5.0).on(Sidebar, "Tabs").label("Tab height").about("In multiples of the text size, in every window that has none of its own."),
     switch("tabs_in_title_bar", false).on(Sidebar, "Tabs").label("Tabs in the title bar").about("The top row of panels."),
-    switch("show_tool_strip", true).on(Sidebar, "Tool strip").label("Tool strip").about("Icons at the workspace's left edge, when it holds something besides the View on screen."),
+    switch("show_tool_strip", true).on(Sidebar, "Tool strip").label("Tool strip").about("At the workspace's left edge: its agents, its Views, where it goes and its layout, when it holds something besides the View on screen."),
     text("view_dock_style", Some("sectioned")).on(Sidebar, "Tool strip").label("Its sections").about("How a View Dock draws them.")
         .choices(&[("sectioned", "One shape, with rules"), ("pills", "A shape each"), ("tabs", "Tab strips")]),
-    amount("tool_strip_subject_size", 1.0, 0.0, 64.0).on_device().label("Tool strip subject size").about("In items."),
-    amount("tool_strip_layouts_size", 2.0, 0.0, 64.0).on_device().label("Tool strip layouts size").about("In items; it scrolls past that."),
-    amount("tool_strip_views_size", 6.0, 0.0, 64.0).on_device().label("Tool strip Views size").about("In items; it scrolls past that."),
-    amount("tool_strip_related_size", 4.0, 0.0, 64.0).on_device().label("Tool strip related size").about("In items; it scrolls past that. The linked items take the rest."),
+    switch("tool_strip_wide", false).on(Sidebar, "Tool strip").on_device().label("Wide").about("Shows each entry's name and state beside its icon. Dragging the strip's edge changes it too."),
+    amount("tool_strip_width", 15.0, 9.0, 40.0).on(Sidebar, "Tool strip").on_device().label("Its width while wide").about("In multiples of the text size."),
 
     text("terminal_fallback_fonts", Some("")).on(Terminal, "Terminals").on_device().label("Fallback fonts").about("Paths of font files for what the code font lacks, with a comma between them."),
     switch("direct_cleat_attach", true).on(Terminal, "Terminals").on_device().label("Attach straight to Cleat").about("Off, a vessel's terminal opens through its attach command when there is one. Changing it reopens open terminals."),

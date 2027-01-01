@@ -281,6 +281,7 @@ impl Settings {
         let amount = |name| read_amount(&seen(name)).unwrap_or_default();
         let shape = Shape {
             ground: seen("panel_ground") == "1",
+            strip_wide: seen("tool_strip_wide") == "1",
             corner: amount("panel_corner_radius"),
             gap: amount("panel_gap"),
             border: amount("panel_border_px"),

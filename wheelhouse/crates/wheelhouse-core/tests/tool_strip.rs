@@ -1,244 +1,333 @@
-//! The tool strip (docs/core/sidebar-design/tool-strip.md): a subject kind's
-//! `strip` lists the subject's related workspaces and linked items by
-//! placement loops, with the subject bound by its kind's name.
+//! The tool strip (docs/core/sidebar-design/tool-strip.md): one list of a
+//! workspace's agents, views and what it goes to, under the sections its
+//! template declares, each entry saying what it is or its state.
 mod common;
-use common::{entity, patch, refs, text, worker, Feed, CONFIG};
+use common::{entity, list, patch, refs, text, worker, Feed, CONFIG};
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
-use wheelhouse_core::tool_strip::{shown, StripEntry, StripSection};
-use wheelhouse_core::{EntityRef, Sidebar};
+use wheelhouse_core::tool_strip::{DocumentTally, Opens, ShownView, StripEntry};
+use wheelhouse_core::{EntityRef, MetadataPatch, MetadataValue, Sidebar};
 
-const STRIP: &str = r#"
-workspace kind="project"
-workspace kind="convoy" {
-  strip {
-    related {
-      for "project" kind="project" in="flotilla.project" of="convoy";
-      for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; order "display.label"; };
-    };
-    linked {
-      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; order "subject.number" natural=true; };
-      for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
-    };
-  }
-}
-workspace kind="vessel" {
-  strip {
-    related {
-      for "project" kind="project" in="flotilla.project" of="vessel";
-      for "convoy" kind="convoy" in="flotilla.convoy" of="vessel";
-    };
-    linked { for "issue" kind="issue" in="test.tickets" of="vessel"; };
-  }
-}
-"#;
+const DAILY: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
 
-fn sidebar() -> Sidebar {
-    let mut sidebar = Sidebar::new(&format!("{CONFIG}\n{STRIP}")).unwrap();
-    let label = |value: &str| ("display.label", text(value));
-    sidebar.feed(
-        100,
-        [
-            patch(entity("project", "p"), &[label("P")]),
-            patch(entity("convoy", "c"), &[label("C"), ("flotilla.project", refs(entity("project", "p")))]),
-            patch(entity("convoy", "other"), &[label("Other"), ("flotilla.project", refs(entity("project", "p")))]),
-            vessel("v1", "Bravo", "c"),
-            vessel("v2", "Alpha", "c"),
-            vessel("v3", "Charlie", "other"),
-            subject_of("cr", "pr10", "10", "c"),
-            subject_of("cr", "pr9", "9", "c"),
-            subject_of("issue", "i1", "1", "c"),
-            subject_of("issue", "i2", "2", "other"),
-        ],
-    );
-    sidebar
-}
-
-fn vessel(id: &str, label: &str, convoy: &str) -> wheelhouse_core::MetadataPatch {
-    patch(
-        entity("vessel", id),
-        &[
-            ("display.label", text(label)),
-            ("flotilla.project", refs(entity("project", "p"))),
-            ("flotilla.convoy", refs(entity("convoy", convoy))),
-        ],
-    )
-}
-
-fn subject_of(kind: &str, id: &str, number: &str, convoy: &str) -> wheelhouse_core::MetadataPatch {
-    patch(entity(kind, id), &[("subject.number", text(number)), ("flotilla.subject_of", refs(entity("convoy", convoy)))])
-}
-
-fn listed(sidebar: &Sidebar, subject: EntityRef) -> Vec<(StripSection, String)> {
-    sidebar
-        .strip(&subject)
-        .into_iter()
-        .map(|StripEntry { section, entity, .. }| (section, format!("{}/{}", entity.kind, entity.id)))
-        .collect()
-}
-
-fn related(id: &str) -> (StripSection, String) {
-    (StripSection::Related, id.to_owned())
-}
-
-fn linked(id: &str) -> (StripSection, String) {
-    (StripSection::Linked, id.to_owned())
-}
-
-#[test]
-fn a_convoy_lists_its_project_vessels_and_linked_items_in_order() {
-    let sidebar = sidebar();
-    assert_eq!(
-        listed(&sidebar, entity("convoy", "c")),
-        [related("project/p"), related("vessel/v2"), related("vessel/v1"), linked("cr/pr9"), linked("cr/pr10"), linked("issue/i1")],
-        "ancestors, then children by label; change requests by number before issues; the other convoy's are not listed"
-    );
-}
-
-#[test]
-fn a_vessel_lists_its_ancestors_and_not_its_siblings() {
-    let sidebar = sidebar();
-    assert_eq!(listed(&sidebar, entity("vessel", "v1")), [related("project/p"), related("convoy/c")]);
-}
-
-#[test]
-fn the_strip_follows_the_facts() {
-    let mut sidebar = sidebar();
-    sidebar.feed(200, [vessel("v4", "Delta", "c"), vessel("v1", "Bravo", "other")]);
-    let vessels: Vec<_> = listed(&sidebar, entity("convoy", "c")).into_iter().filter(|(_, id)| id.starts_with("vessel/")).collect();
-    assert_eq!(vessels, [related("vessel/v2"), related("vessel/v4")], "v1 moved to the other convoy, v4 joined");
-    assert_eq!(listed(&sidebar, entity("vessel", "v1")), [related("project/p"), related("convoy/other")]);
-}
-
-#[test]
-fn a_kind_without_a_strip_or_an_unknown_subject_lists_nothing() {
-    let sidebar = sidebar();
-    assert_eq!(listed(&sidebar, entity("project", "p")), []);
-    assert_eq!(listed(&sidebar, entity("convoy", "missing")), []);
-    assert_eq!(listed(&sidebar, entity("cr", "pr9")), []);
-}
-
-#[test]
-fn a_strip_shows_when_its_kind_declares_one_or_it_holds_more_than_the_view_on_screen() {
-    let sidebar = sidebar();
-    assert!(sidebar.strip_declared(&entity("convoy", "c")));
-    assert!(sidebar.strip_declared(&entity("convoy", "not-yet-in-the-catalog")));
-    assert!(!sidebar.strip_declared(&entity("project", "p")));
-    assert!(shown(true, 0, 1, false));
-    assert!(!shown(false, 0, 1, false));
-    assert!(!shown(false, 0, 0, false));
-    assert!(shown(false, 1, 1, false));
-    assert!(shown(false, 0, 2, false));
-    assert!(shown(false, 0, 1, true), "a rearranged layout is reset there");
-}
-
-#[test]
-fn an_entity_two_loops_match_is_listed_once_where_it_first_appears() {
-    let strip = r#"
-workspace kind="project"
-workspace kind="convoy" {
-  strip {
-    related {
-      for "project" kind="project" in="flotilla.project" of="convoy";
-      for "again" kind="project" in="flotilla.project" of="convoy";
-    };
-    linked {
-      for "project" kind="project" in="flotilla.project" of="convoy";
-      for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
-      for "again" kind="issue" { match "flotilla.subject_of" of="convoy"; };
-    };
-  }
-}
-"#;
-    let mut sidebar = Sidebar::new(&format!("{CONFIG}\n{strip}")).unwrap();
-    sidebar.feed(
-        100,
-        [
-            patch(entity("project", "p"), &[("display.label", text("P"))]),
-            patch(entity("convoy", "c"), &[("display.label", text("C")), ("flotilla.project", refs(entity("project", "p")))]),
-            subject_of("issue", "i1", "1", "c"),
-        ],
-    );
-    assert_eq!(listed(&sidebar, entity("convoy", "c")), [related("project/p"), linked("issue/i1")]);
-}
-
-#[test]
-fn a_strip_read_before_any_snapshot_matches_one_read_after() {
-    // The strip builds the placement index itself when no snapshot has.
-    let cold = listed(&sidebar(), entity("convoy", "c"));
-    let warm = sidebar();
-    let _ = warm.snapshot();
-    assert_eq!(cold, listed(&warm, entity("convoy", "c")));
-    assert_eq!(cold.len(), 6);
-}
-
-#[test]
-fn an_entity_without_the_ref_lists_nothing_for_it() {
-    let mut sidebar = sidebar();
-    // A vessel that names no convoy has no convoy to list.
-    sidebar.feed(200, [patch(entity("vessel", "loose"), &[("flotilla.project", refs(entity("project", "p")))])]);
-    assert_eq!(listed(&sidebar, entity("vessel", "loose")), [related("project/p")]);
-}
-
-#[test]
-fn invalid_strips_are_rejected() {
-    let cases = [
-        ("a property on strip", r#"workspace kind="convoy" { strip open=true { }; }"#),
-        ("an unknown section", r#"workspace kind="convoy" { strip { pinned { }; }; }"#),
-        ("a section twice", r#"workspace kind="convoy" { strip { related { }; related { }; }; }"#),
-        ("strip twice", r#"workspace kind="convoy" { strip { }; strip { }; }"#),
-        ("a field in a section", r#"workspace kind="convoy" { strip { related { field "x" key="y"; }; }; }"#),
-        (
-            "a nested loop",
-            r#"workspace kind="convoy" { strip { related { for "vessel" kind="vessel" { for "issue" kind="issue"; }; }; }; }"#,
-        ),
-        ("a field in a loop", r#"workspace kind="convoy" { strip { related { for "vessel" kind="vessel" { field "x" key="y"; }; }; }; }"#),
-        ("an unbound of", r#"workspace kind="convoy" { strip { related { for "vessel" kind="vessel" { match "k" of="vessel"; }; }; }; }"#),
-        ("the subject's own binding", r#"workspace kind="convoy" { strip { related { for "convoy" kind="convoy"; }; }; }"#),
-        (
-            "an undeclared visibility policy",
-            r#"workspace kind="convoy" { strip { related { for "vessel" kind="vessel" visibility="nope"; }; }; }"#,
-        ),
-    ];
-    for (what, config) in cases {
-        assert!(Sidebar::new(&format!("{CONFIG}\n{config}")).is_err(), "{what} should be rejected");
-    }
-}
-
-#[test]
-fn a_removed_subject_keeps_its_strip_in_its_workspace_and_across_a_restart() {
-    let mut sidebar = sidebar();
-    let v1 = entity("vessel", "v1");
-    sidebar.feed(150, [patch(v1.clone(), &[("test.tickets", refs(entity("issue", "i1")))])]);
-    let effects = sidebar.dispatch(Action::Activate { entity: v1.clone() }).unwrap();
+/// Opens `subject`'s workspace as the host does.
+fn open(sidebar: &mut Sidebar, subject: EntityRef) {
+    let effects = sidebar.dispatch(Action::Activate { entity: subject }).unwrap();
     let [HostEffect::Materialize { request_id, .. }] = effects[..] else {
         panic!("expected materialize: {effects:?}");
     };
     sidebar.complete(request_id, Ok(Some(worker())));
-    sidebar.observe(vec![Workspace { id: worker(), position: 0, name: "Bravo".into(), selected: true }], vec![]);
-    // The provider removes the vessel: its workspace keeps the facts its
-    // strip reads, as it keeps those the sidebar places it by.
-    let mut removal = vessel("v1", "Bravo", "c");
-    removal.unset = removal.set.keys().cloned().chain(["test.tickets".to_owned()]).collect();
-    removal.set = [("source".to_owned(), common::update(text("flotilla")))].into();
-    sidebar.feed(200, [removal]);
-    let kept = [related("project/p"), related("convoy/c"), linked("issue/i1")];
-    assert_eq!(listed(&sidebar, v1.clone()), kept);
+    observe(sidebar);
+}
 
-    // After a restart, the workspace's record holds those facts.
-    let name = format!("workspace/{}", common::WORKER);
-    let record = sidebar.export_record(&name).unwrap();
-    let mut restarted = Sidebar::new(&format!("{CONFIG}\n{STRIP}")).unwrap();
-    restarted.feed(
-        300,
+fn observe(sidebar: &mut Sidebar) {
+    sidebar.observe(vec![Workspace { id: worker(), position: 0, name: "W".into(), selected: true }], vec![]);
+}
+
+fn subject(kind: &str, id: &str, label: &str, parent: Option<EntityRef>, more: &[(&str, MetadataValue)]) -> MetadataPatch {
+    let mut facts = vec![("display.label", text(label))];
+    facts.extend(parent.map(|parent| ("subject.parent", refs(parent))));
+    facts.extend(more.iter().cloned());
+    patch(entity(kind, id), &facts)
+}
+
+fn convoy() -> EntityRef {
+    entity("convoy", "c")
+}
+
+fn session(id: &str, label: &str, state: &str, doing: &str) -> MetadataPatch {
+    subject("session", id, label, Some(convoy()), &[("subject.state", text(state)), ("card.badges", list(&[doing]))])
+}
+
+/// The convoy, with a seat for each of `agents`, as its fleet's tables give
+/// it: each shows what its session's primary does.
+fn seats(agents: &[&str]) -> MetadataPatch {
+    let mut facts = vec![
+        ("display.label".to_owned(), text("Strip")),
+        ("subject.parent".to_owned(), refs(entity("project", "p"))),
+        ("layout.version".to_owned(), text(&agents.join(" "))),
+        ("layout.slots".to_owned(), list(agents)),
+    ];
+    for id in agents {
+        for (field, value) in [("role", text("agent")), ("entity", refs(entity("session", id))), ("facet", text("primary"))] {
+            facts.push((format!("layout.slot.{id}.{field}"), value));
+        }
+    }
+    let facts: Vec<(&str, MetadataValue)> = facts.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    patch(convoy(), &facts)
+}
+
+/// What attaches to session `id`: its terminal and, for one with a `thread`,
+/// its conversation, which says what it is doing.
+fn attach(id: &str, thread: bool) -> MetadataPatch {
+    let mut facts =
+        vec![("workspace.primary.state", text("ready")), ("workspace.primary.target", text(id)), ("action.primary.recipe", text("attach"))];
+    if thread {
+        facts.extend([
+            ("layout.version", text("1")),
+            ("layout.slots", list(&["conversation"])),
+            ("layout.slot.conversation.state", text("ready")),
+            ("layout.slot.conversation.target", text(id)),
+            ("layout.slot.conversation.kind", text("agent-session")),
+            ("layout.slot.conversation.endpoint", text("/run/a.sock")),
+            ("layout.slot.conversation.thread", text(id)),
+        ]);
+    }
+    patch(entity("session", id), &facts)
+}
+
+/// A convoy's workspace, open, with two agents in seats and one in none.
+fn crew() -> Sidebar {
+    let mut sidebar = Sidebar::new(DAILY).unwrap();
+    sidebar.feed(
+        100,
         [
-            patch(entity("project", "p"), &[("display.label", text("P"))]),
-            patch(entity("convoy", "c"), &[("display.label", text("C")), ("flotilla.project", refs(entity("project", "p")))]),
-            subject_of("issue", "i1", "1", "c"),
+            subject("project", "p", "Wheelhouse", None, &[]),
+            seats(&["a", "b"]),
+            attach("a", true),
+            attach("b", false),
+            session("a", "coder", "Live", "NeedsInput"),
+            session("b", "reviewer", "Live", "Working"),
+            session("extra", "helper", "Live", "Idle"),
+            session("old", "gone", "Ended", "Idle"),
+            subject("cr", "pr9", "#9", Some(convoy()), &[("change_request.readiness", text("ready_to_merge"))]),
+            subject("issue", "i1", "#484", Some(convoy()), &[("subject.state", text("Open"))]),
         ],
     );
-    restarted.observe(vec![Workspace { id: worker(), position: 0, name: "Bravo".into(), selected: true }], vec![]);
+    open(&mut sidebar, convoy());
+    sidebar
+}
+
+fn view(slot: &str, showing: bool, focused: bool) -> ShownView {
+    ShownView { slot: slot.into(), showing, focused, ..ShownView::default() }
+}
+
+fn read(slot: &str, tallies: &[(&str, u32, u32)]) -> ShownView {
+    let tallies = tallies.iter().map(|(key, done, of)| DocumentTally { key: (*key).into(), done: *done, of: *of }).collect();
+    ShownView { documents: Some(tallies), ..view(slot, true, true) }
+}
+
+/// Each section's title, and `name: says` of each of its entries.
+fn listed(sidebar: &Sidebar, views: &[ShownView]) -> Vec<(String, Vec<String>)> {
+    let strip = sidebar.strip(worker(), views);
+    let says = |entry: &StripEntry| format!("{}: {}", entry.name, entry.says);
+    strip.sections.into_iter().map(|section| (section.title, section.entries.iter().map(says).collect())).collect()
+}
+
+fn entries(sidebar: &Sidebar, views: &[ShownView]) -> Vec<StripEntry> {
+    sidebar.strip(worker(), views).sections.into_iter().flat_map(|section| section.entries).collect()
+}
+
+fn entry(sidebar: &Sidebar, views: &[ShownView], name: &str) -> StripEntry {
+    entries(sidebar, views).into_iter().find(|entry| entry.name == name).unwrap_or_else(|| panic!("no entry {name}"))
+}
+
+fn section(title: &str, entries: &[&str]) -> (String, Vec<String>) {
+    (title.into(), entries.iter().map(|entry| (*entry).to_owned()).collect())
+}
+
+#[test]
+fn a_convoy_lists_its_agents_its_views_and_where_it_goes() {
+    let sidebar = crew();
+    let views = [read("a", &[("checklist", 2, 4)]), view("b", false, false)];
+    assert_eq!(
+        listed(&sidebar, &views),
+        [
+            section("Agents", &["coder: Waiting", "reviewer: Working", "helper: Idle"]),
+            section("Views", &["Tasks: None yet", "Checklist: 2 of 4"]),
+            section("Go to", &["Wheelhouse: Project", "#9: Ready to merge", "#484: Issue"]),
+        ],
+        "an agent in a seat is listed once, with its state, and not again as a related workspace; an ended one isn't"
+    );
+    let coder = entry(&sidebar, &views, "coder");
+    assert_eq!((coder.attention, coder.focused, coder.opens), (true, true, Opens::Slot("a".into())));
+    assert_eq!(coder.entity, Some(entity("session", "a")), "its card and menu are its session's");
+    let helper = entry(&sidebar, &views, "helper");
+    assert_eq!((helper.attention, helper.opens), (false, Opens::Entity), "one with no seat opens as its row does");
+    let layout = sidebar.strip(worker(), &views).layout.unwrap();
+    assert_eq!((layout.title.as_str(), layout.name.as_str(), layout.says.as_str()), ("Layout", "Agents and overview", ""));
+}
+
+#[test]
+fn tasks_and_checklist_say_none_yet_then_count_and_nothing_moves() {
+    let sidebar = crew();
+    let keys = |views: &[ShownView]| entries(&sidebar, views).into_iter().map(|entry| entry.key).collect::<Vec<_>>();
+    let empty = [read("a", &[])];
+    let tasks = entry(&sidebar, &empty, "Tasks");
+    assert_eq!((tasks.says.as_str(), tasks.weak, tasks.count), ("None yet", true, None));
+    let opens = Opens::Document { host: "a".into(), key: "tasks".into() };
+    assert_eq!(tasks.opens, opens, "an empty view opens all the same");
+    let filled = [read("a", &[("tasks", 1, 3)])];
+    let tasks = entry(&sidebar, &filled, "Tasks");
+    assert_eq!((tasks.says.as_str(), tasks.weak, tasks.count), ("1 of 3", false, Some(2)));
+    let done = entry(&sidebar, &[read("a", &[("tasks", 3, 3)])], "Tasks");
+    assert_eq!((done.says.as_str(), done.count), ("3 of 3", None), "nothing is left to count");
+    assert_eq!(keys(&empty), keys(&filled));
+}
+
+#[test]
+fn what_an_agent_cannot_report_is_not_called_empty() {
+    let sidebar = crew();
+    let tasks = |sidebar: &Sidebar, views: &[ShownView]| {
+        let entry = entry(sidebar, views, "Tasks");
+        (entry.says, entry.opens == Opens::Nothing, !entry.why.is_empty())
+    };
+    // The agent in a terminal is in front.
+    let terminal = [view("a", false, false), view("b", true, true)];
+    assert_eq!(tasks(&sidebar, &terminal), ("Not reported".into(), true, true));
+    // One whose thread the host hasn't read says so, and opens.
+    assert_eq!(tasks(&sidebar, &[view("a", true, true)]), ("Not read yet".into(), false, false));
+    let mut empty = Sidebar::new(DAILY).unwrap();
+    empty.feed(100, [subject("convoy", "c", "Strip", None, &[])]);
+    open(&mut empty, convoy());
+    assert_eq!(tasks(&empty, &[]), ("No agent".into(), true, true));
+    assert_eq!(listed(&empty, &[])[0].0, "Views", "a convoy with no agents isn't one itself");
+}
+
+#[test]
+fn documents_are_of_the_agent_in_front() {
+    let mut sidebar = crew();
+    sidebar.feed(200, [attach("b", true)]);
+    let of = |views: &[ShownView]| entry(&sidebar, views, "Tasks").says;
+    let (a, b) = (read("a", &[("tasks", 1, 2)]), read("b", &[("tasks", 3, 9)]));
+    let unfocused = |view: &ShownView| ShownView { focused: false, ..view.clone() };
+    assert_eq!(of(&[unfocused(&a), b.clone()]), "3 of 9", "the focused one's");
+    assert_eq!(of(&[unfocused(&a), unfocused(&b)]), "1 of 2", "else the first on screen");
+
+    // A document's own View keeps its agent in front, and is what the entry
+    // shows rather than a second View.
+    let slot = sidebar.add_host_document_slot(worker(), "b", "tasks", 0).unwrap();
+    let views = [unfocused(&a), unfocused(&b), view(&slot, true, true)];
+    let tasks = entry(&sidebar, &views, "Tasks");
+    assert_eq!((tasks.says.as_str(), tasks.focused, tasks.opens), ("3 of 9", true, Opens::Slot(slot)));
+    assert_eq!(entries(&sidebar, &views).iter().filter(|entry| entry.name == "Tasks").count(), 1);
+}
+
+#[test]
+fn a_session_and_a_project_list_what_they_have() {
+    let mut sidebar = crew();
+    // The session's own workspace: its agent is itself, and its crew is where
+    // it goes.
+    let mut alone = Sidebar::new(DAILY).unwrap();
+    alone.feed(
+        100,
+        [
+            subject("convoy", "c", "Strip", None, &[("subject.state", text("Active"))]),
+            subject(
+                "session",
+                "a",
+                "coder",
+                Some(convoy()),
+                &[
+                    ("subject.state", text("Live")),
+                    ("card.badges", list(&["Working"])),
+                    ("workspace.primary.state", text("ready")),
+                    ("workspace.primary.target", text("a")),
+                    ("action.primary.recipe", text("attach")),
+                ],
+            ),
+        ],
+    );
+    open(&mut alone, entity("session", "a"));
+    assert_eq!(
+        listed(&alone, &[view("primary", true, true)]),
+        [
+            section("Agents", &["coder: Working"]),
+            section("Views", &["Tasks: Not reported", "Checklist: Not reported"]),
+            section("Go to", &["Strip: Active"]),
+        ]
+    );
+
+    sidebar.feed(200, [subject("convoy", "done", "Done", Some(entity("project", "p")), &[("subject.state", text("Landed"))])]);
+    sidebar.forget_workspace(worker());
+    open(&mut sidebar, entity("project", "p"));
+    let go_to = listed(&sidebar, &[]).pop().unwrap();
+    assert_eq!(go_to, section("Go to", &["Strip: Convoy"]), "its unfinished crews");
+}
+
+#[test]
+fn a_workspace_with_no_subject_lists_its_views_and_shows_when_one_is_hidden() {
+    use wheelhouse_core::suggested_layout::{CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
+    let mut sidebar = Sidebar::new(DAILY).unwrap();
+    observe(&mut sidebar);
+    sidebar.register_workspace(worker());
+    for (slot, line) in [("u:1", "zsh"), ("u:2", "htop")] {
+        let content = Content::Local(LocalRecipe::Command { line: CommandLine::Shell(line.into()), cwd: None });
+        sidebar.set_slot(worker(), slot, ViewSpec { content, presentation: None, role: None }, RebindPolicy::Replace).unwrap();
+    }
+    let tab = |slot: &str, title: &str, showing| ShownView { title: title.into(), kind: "terminal".into(), ..view(slot, showing, showing) };
+    let both = [tab("u:1", "~/src", true), tab("u:2", "", true)];
+    assert_eq!(listed(&sidebar, &both), [section("Views", &["~/src: ", "Terminal: "])]);
+    assert!(entries(&sidebar, &both).iter().all(|entry| entry.icon.as_deref() == Some("terminal")));
+    let strip = sidebar.strip(worker(), &both);
+    assert!(!strip.shown && strip.layout.is_none(), "all it holds is on screen");
+    assert!(sidebar.strip(worker(), &[tab("u:1", "~/src", true), tab("u:2", "", false)]).shown);
+}
+
+/// A view whose kind and role nobody here knows.
+#[test]
+fn what_nobody_has_heard_of_still_has_a_name_and_says_what_it_is() {
+    let config = format!(
+        r#"{CONFIG}
+workspace kind="ship" {{
+  strip {{ section "Crew" {{ for "x" kind="star_chart" {{ match "flotilla.subject_of" of="ship"; }}; }}; }}
+}}"#
+    );
+    let mut sidebar = Sidebar::new(&config).unwrap();
+    let ship = entity("ship", "s");
+    sidebar.feed(
+        100,
+        [
+            patch(ship.clone(), &[("display.label", text("Ship"))]),
+            patch(entity("star_chart", "north"), &[("flotilla.subject_of", refs(ship.clone()))]),
+        ],
+    );
+    open(&mut sidebar, ship);
+    let chart = entry(&sidebar, &[], "north");
+    assert_eq!((chart.says.as_str(), chart.icon.as_deref()), ("Star chart", None), "a frontend gives it the plain mark");
+    assert!(sidebar.strip(worker(), &[]).shown, "its kind declares a strip");
+}
+
+#[test]
+fn a_removed_subject_keeps_its_strip_in_its_workspace_and_across_a_restart() {
+    let mut sidebar = crew();
+    let before = listed(&sidebar, &[]);
+    let name = format!("workspace/{}", common::WORKER);
+    let record = sidebar.export_record(&name).unwrap();
+    let mut restarted = Sidebar::new(DAILY).unwrap();
+    restarted.feed(300, [subject("project", "p", "Wheelhouse", None, &[])]);
+    observe(&mut restarted);
     restarted.import_record(&name, &record).unwrap();
-    assert_eq!(listed(&restarted, v1), kept, "a key only the strip reads is kept too");
+    let after = listed(&restarted, &[]);
+    assert_eq!(after.last().unwrap().1[0], "Wheelhouse: Project", "{after:?}");
+    assert_eq!(before.last().unwrap().0, after.last().unwrap().0);
+}
+
+#[test]
+fn invalid_strips_are_rejected() {
+    let convoy = |strip: &str| format!(r#"workspace kind="convoy" {{ strip {{ {strip} }}; }}"#);
+    let of = |item: &str| convoy(&format!(r#"section "A" {{ {item}; }};"#));
+    let cases = [
+        ("a property on strip", r#"workspace kind="convoy" { strip open=true { }; }"#.to_owned()),
+        ("an entry outside a section", convoy(r#"document "tasks";"#)),
+        ("a section without a title", convoy("section { slots rest=true; };")),
+        ("a section twice", convoy(r#"section "A" { }; section "A" { };"#)),
+        ("strip twice", r#"workspace kind="convoy" { strip { }; strip { }; }"#.to_owned()),
+        ("the default strip twice", "strip { }\nstrip { }".to_owned()),
+        ("a layout title for a kind", convoy(r#"layout "Layout";"#)),
+        ("a word for a kind", convoy(r#"word "a" text="b";"#)),
+        ("a word without text", r#"strip { word "a"; }"#.to_owned()),
+        ("a document twice", of(r#"document "tasks"; document "tasks""#)),
+        ("a field in a section", of(r#"field "x" key="y""#)),
+        ("an unknown matcher", of(r#"slots colour="red""#)),
+        ("a nested loop", of(r#"for "vessel" kind="vessel" { for "issue" kind="issue"; }"#)),
+        ("a field in a loop", of(r#"for "vessel" kind="vessel" { field "x" key="y"; }"#)),
+        ("an unbound of", of(r#"for "vessel" kind="vessel" { match "k" of="vessel"; }"#)),
+        ("the subject's own binding", of(r#"for "convoy" kind="convoy""#)),
+        ("an undeclared visibility policy", of(r#"for "vessel" kind="vessel" visibility="nope""#)),
+    ];
+    for (what, config) in cases {
+        assert!(Sidebar::new(&format!("{CONFIG}\n{config}")).is_err(), "{what} should be rejected");
+    }
 }
 
 /// A sidebar placing convoys, their vessels and their change requests, each
@@ -282,8 +371,8 @@ template "issue/compact" slot="compact" node-kind="entity" {
 }
 workspace kind="convoy" {
   strip {
-    related { for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; }; };
-    linked {
+    section "Related" { for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; }; };
+    section "Linked" {
       for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; };
       for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
     };
@@ -306,7 +395,6 @@ workspace kind="convoy" {
 #[hegel::test(test_cases = 100)]
 fn a_strip_entry_presents_its_entity_as_its_chip_does(tc: hegel::TestCase) {
     use hegel::generators as gs;
-    use wheelhouse_core::MetadataValue;
     let mut sidebar = Sidebar::new(CHIPS).unwrap();
     let convoy = entity("convoy", "c");
     let mut patches = vec![patch(convoy.clone(), &[("display.label", text("C"))])];
@@ -327,12 +415,13 @@ fn a_strip_entry_presents_its_entity_as_its_chip_does(tc: hegel::TestCase) {
         expected.push((format!("{kind}/x"), icon.or(override_icon).map(str::to_owned), status.map(str::to_owned), attention == Some(true)));
     }
     sidebar.feed(100, patches);
-    let strip = sidebar.strip(&convoy);
+    open(&mut sidebar, convoy);
+    let strip = entries(&sidebar, &[]);
     let presented: Vec<_> = strip
         .iter()
         .map(|entry| {
-            let p = &entry.presented;
-            (format!("{}/{}", entry.entity.kind, entry.entity.id), p.icon.clone(), p.status.clone(), p.attention)
+            let entity = entry.entity.as_ref().unwrap();
+            (format!("{}/{}", entity.kind, entity.id), entry.icon.clone(), entry.status.clone(), entry.attention)
         })
         .collect();
     assert_eq!(presented, expected);
@@ -340,14 +429,16 @@ fn a_strip_entry_presents_its_entity_as_its_chip_does(tc: hegel::TestCase) {
     let snapshot = sidebar.snapshot();
     let placed = common::nodes(&snapshot.surface);
     for entry in &strip {
-        let node = placed.iter().find(|node| node.entity == entry.entity);
-        match entry.entity.kind.as_str() {
+        let entity = entry.entity.as_ref().unwrap();
+        let drawn = |of: &wheelhouse_core::presentation::Presented| (of.icon.clone(), of.status.clone(), of.attention);
+        let ours = (entry.icon.clone(), entry.status.clone(), entry.attention);
+        let node = placed.iter().find(|node| node.entity == *entity);
+        match entity.kind.as_str() {
             "issue" => assert!(node.is_none(), "the sidebar never places an issue"),
-            _ => assert_eq!(Some(&entry.presented), node.map(|node| &node.content.presented), "{} as its chip", entry.entity.kind),
+            _ => assert_eq!(Some(&ours), node.map(|node| drawn(&node.content.presented)).as_ref(), "{} as its chip", entity.kind),
         }
-        // Its card presents the same, for the hover card and the strip's
-        // own subject item, which draw the entity's icon from it.
-        let card = sidebar.detail_card(&entry.entity).expect("a listed entity has a card");
-        assert_eq!(card.presented, entry.presented, "{}'s card as its entry", entry.entity.kind);
+        // Its card, which opens beside it, presents the same.
+        let card = sidebar.detail_card(entity).expect("a listed entity has a card");
+        assert_eq!(drawn(&card.presented), ours, "{}'s card as its entry", entity.kind);
     }
 }

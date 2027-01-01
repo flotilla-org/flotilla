@@ -462,6 +462,8 @@ pub struct Presented {
     pub short_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub medium_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
 }
 
 impl Presented {
@@ -486,6 +488,7 @@ impl Presented {
             Presents::Icon => &mut self.icon,
             Presents::ShortLabel => &mut self.short_label,
             Presents::MediumLabel => &mut self.medium_label,
+            Presents::Says => &mut self.says,
             Presents::Attention => {
                 self.attention = self.attention || value == "true";
                 return;
