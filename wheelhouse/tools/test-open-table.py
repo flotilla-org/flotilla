@@ -82,6 +82,8 @@ class Screen:
         self.x11.XDefaultRootWindow.restype = ctypes.c_ulong
         self.x11.XStringToKeysym.restype = ctypes.c_ulong
         self.display = ctypes.c_void_p(self.x11.XOpenDisplay(None))
+        if not self.display:
+            raise RuntimeError('no X display')
 
     def close(self):
         self.x11.XCloseDisplay(self.display)

@@ -23,8 +23,7 @@ impl Machine {
     }
 
     async fn connect(&self, ask_service: &AskService) -> Result<Arc<SocketDaemon>, String> {
-        let surface = SurfaceDeclaration::focal_for_namespace("test");
-        connect_or_ask_service(&self.socket, &self.config, &self.state, &surface, ask_service).await
+        connect_or_ask_service(&self.socket, &self.config, &self.state, None, ask_service).await
     }
 
     async fn refusal(&self, ask_service: &AskService) -> String {
@@ -61,7 +60,7 @@ fn listen(socket: &Path) -> tokio::task::JoinHandle<()> {
                 display_name: flotilla_protocol::hello_display_name("daemon", build_id()),
                 session_id: uuid::Uuid::nil(),
                 connection_role: Some(ConnectionRole::Client),
-                surface: None,
+                agent: None,
                 crew_claims: Default::default(),
             })
             .await

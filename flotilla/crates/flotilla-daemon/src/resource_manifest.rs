@@ -16,6 +16,7 @@ use std::{
 
 use flotilla_admission::project_ops::ProjectOperations;
 use flotilla_charter::charter_store::{read_charter_at, source_head, AuthoringLocks, DirectoryListing, SourceHead};
+use flotilla_muster::People;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     engine_records::{LogPosition, Since, Stamps},
@@ -29,6 +30,7 @@ use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use crate::charter_delegation::BoundCharterReader;
@@ -138,6 +140,8 @@ pub struct ResourceManifestReconciler {
     follow_cache: Option<PathBuf>,
     /// The fleet this host belongs to, which a FleetDesignation document must name (#4980).
     fleet: Option<String>,
+    /// Where a FleetDesignation's roster must be held before it is taken (#5370).
+    people: Option<Arc<People>>,
     /// The daemon's charter-authoring locks, which its project registration and refresh share.
     authoring: AuthoringLocks,
     /// Sends the standing roles registered charters declare to their projects' homes (#5633).
@@ -206,6 +210,16 @@ pub(crate) async fn materialize_bound_manifest_root(
         .map(drop)
 }
 
+/// Waits out `interval`, or until the fleet's people change.
+async fn pause(interval: Duration, people: Option<&mut watch::Receiver<u64>>) {
+    match people {
+        Some(people) => {
+            let _ = tokio::time::timeout(interval, people.changed()).await;
+        }
+        None => tokio::time::sleep(interval).await,
+    }
+}
+
 impl ResourceManifestReconciler {
     /// A reconciler of the manifests under `root`, recording each pass through `roots` (the
     /// daemon's ManifestRoots) under `authoring` (the daemon's charter-authoring locks).
@@ -231,6 +245,7 @@ impl ResourceManifestReconciler {
             warned_drift: HashSet::new(),
             follow_cache: None,
             fleet: None,
+            people: None,
             operations: None,
             settled: None,
         }
@@ -264,6 +279,12 @@ impl ResourceManifestReconciler {
         self
     }
 
+    /// Refuses a revision whose FleetDesignation names a roster `people` doesn't hold, until it does.
+    pub fn with_people(mut self, people: Arc<People>) -> Self {
+        self.people = Some(people);
+        self
+    }
+
     /// Why a FleetDesignation document of `files` is not one this host's fleet takes.
     fn fleet_refusal(&self, files: &[LoadedManifestFile]) -> Option<String> {
         let fleet = self.fleet.as_ref()?;
@@ -273,7 +294,11 @@ impl ResourceManifestReconciler {
                 .ok()?
                 .iter()
                 .filter(|document| document.get("kind").and_then(Value::as_str) == Some("FleetDesignation"))
-                .find_map(|document| designation_refusal(document, Some(fleet)))
+                .find_map(|document| {
+                    let roster = document.pointer("/spec/roster").and_then(Value::as_str);
+                    let not_held = || self.people.as_ref().and_then(|people| people.charter_refusal(roster));
+                    designation_refusal(document, Some(fleet)).or_else(not_held)
+                })
                 .map(|refusal| format!("{}: the charter's FleetDesignation {refusal}", path.display()))
         })
     }
@@ -313,7 +338,12 @@ impl ResourceManifestReconciler {
 
     pub async fn run(mut self, interval: Duration) -> Result<(), ResourceError> {
         let mut last_root_error = None;
+        // A charter waiting for its fleet's roster is read again as the roster comes.
+        let mut people = self.people.as_ref().map(|people| people.changes());
         loop {
+            if let Some(people) = &mut people {
+                people.borrow_and_update();
+            }
             // A deleted declaration is restored by the daemon materializer on
             // the next supervised start, not by the status-only reconciler.
             if self.roots.root(&self.default_namespace, &self.root_name()).await.map_err(ResourceError::other)?.is_none() {
@@ -331,7 +361,7 @@ impl ResourceManifestReconciler {
                         warn!(root = %self.root.display(), %error, "manifest directory unavailable; reconciliation will retry");
                         last_root_error = Some(error);
                     }
-                    tokio::time::sleep(interval).await;
+                    pause(interval, people.as_mut()).await;
                     continue;
                 }
             };
@@ -352,7 +382,7 @@ impl ResourceManifestReconciler {
                     "manifest reconciliation pass applied desired state"
                 );
             }
-            tokio::time::sleep(interval).await;
+            pause(interval, people.as_mut()).await;
         }
     }
 
@@ -1721,7 +1751,7 @@ mod tests {
     /// Requests `action` for `key` on the root, as `flotilla manifest` does; returns its token.
     async fn set_resolution(home: &EngineReads, key: DocumentKey, action: ResolutionAction) -> String {
         let root = test_root(home).await;
-        roots(home).request_resolution(NAMESPACE, &root.metadata.name, &key, action, "test").await.expect("set resolution")
+        roots(home).request_resolution(NAMESPACE, &root.metadata.name, &key, action).await.expect("set resolution")
     }
 
     /// Suspends `key` on the root, or resumes it, as `flotilla manifest` does.
@@ -2324,7 +2354,7 @@ mod tests {
         assert_eq!(root.charter_refusal(), None);
         assert_eq!(root.status.documents.keys().collect::<Vec<_>>(), [&key("sync-me")]);
 
-        let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync, "operator").await.expect("request");
+        let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync).await.expect("request");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("sync pass").updated, 1);
         assert_eq!(resolver.get(NAMESPACE, "sync-me").await.expect("policy").spec.pool, "manifest-2");
         let root = roots.root(NAMESPACE, &name).await.expect("read").expect("root");

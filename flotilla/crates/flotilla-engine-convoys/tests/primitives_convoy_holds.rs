@@ -29,7 +29,6 @@ use flotilla_engine_store::{
 };
 use flotilla_log_testkit::{capture, Logs};
 use flotilla_messaging::IntentExpectation;
-use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
     engine::{
         access_deliveries::EngineAccessDeliveries, account::EngineAccounts, observations::EngineObservations, LifecycleHome, Lifecycles,
@@ -43,8 +42,9 @@ use flotilla_provisioning::{
     },
 };
 use flotilla_provisioning_testkit::{
+    environments::EnvironmentFixture,
     other_home::{replicate_home, replicate_home_tail},
-    EngineReads,
+    EngineReads, OtherHome, VesselsFixture,
 };
 use flotilla_resources::{
     access_delivery::access_key,
@@ -64,14 +64,15 @@ use flotilla_resources::{
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
-    MessageRelation, Observation, ObservedChangeRequestState, StandingAdmission, WorkflowSnapshot,
+    EnvironmentSpec, HostDirectEnvironmentSpec, MessageRelation, Observation, ObservedChangeRequestState, StandingAdmission,
+    WorkflowSnapshot,
 };
-use flotilla_schema::{read::EngineRead, Address, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
+use flotilla_schema::{read::EngineRead, Address, By, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
 use flotilla_schema_sqlite_testkit::{engine::resource, on_both_states, states::BothStates};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, EndReason, StartedBy},
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, EndReason},
         awaiting_reply::{Awaited, AwaitingReplySpec},
         convoy::{
             Abandon, AbandonCause, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyId, ConvoyLabel, ConvoyRequest, ConvoySpec,
@@ -113,7 +114,7 @@ fn document() -> AdmissionDocument {
         role: "fixer".into(),
         standing: None,
         naming: None,
-        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
+        dispatching_principal_ref: None,
         continuation: None,
         inputs: BTreeMap::new(),
         repositories: Vec::new(),
@@ -145,7 +146,6 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
     let prs = PRS.map(|id| (PromiseId(id), promise(format!("pr-{id}"), "pr")));
     ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
@@ -240,12 +240,7 @@ impl Fixture {
 
     fn link(&self, number: u64) -> Address {
         let change = stored_change_request_address("github.com", "flotilla-org/flotilla", number, &[]).expect("change request");
-        let link = Link {
-            subject: change.clone(),
-            source: LinkSource::Claim,
-            by: Some(SeatName::new("coder", "")),
-            authority: Ref::new("granted"),
-        };
+        let link = Link { subject: change.clone(), source: LinkSource::Claim, authority: Ref::new("granted") };
         self.convoys.apply("fix-it", link, Timestamp(3_000_000)).expect("linked");
         change
     }
@@ -443,6 +438,27 @@ async fn each_unreleased_dependent_holds_the_convoy() {
     assert_eq!(fixture.holds(), expected);
 }
 
+// Behaviour: the environment held for a convoy's vessel is at that vessel's home. Each home numbers
+// its own launches, so another home's vessel may have the same name: its environment holds nothing here.
+#[tokio::test(start_paused = true)]
+async fn an_environment_of_a_namesake_vessel_at_another_home_holds_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::new(&dir);
+    let work = &document().workflow_snapshot.vessels[0].name;
+    let vessel = VesselsFixture::over_service(&fixture.service).request(&fixture.launch, work, "host-a");
+    let spec = EnvironmentSpec {
+        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host-a".into(), repo_default_dir: "/work".into() }),
+        ..EnvironmentSpec::default()
+    };
+    let there = OtherHome::open("home-b");
+    EnvironmentFixture::over("home-b", there.service().store()).request("env-there", &spec, Some(&vessel));
+    replicate_home_tail(there.service(), "home-b", &fixture.service);
+    assert_eq!(fixture.holds(), BTreeSet::from([format!("vessel:{vessel}")]));
+
+    EnvironmentFixture::over(HOME, fixture.service.store()).request("env-here", &spec, Some(&vessel));
+    assert_eq!(fixture.holds(), BTreeSet::from([format!("vessel:{vessel}"), "environment:env-here".to_owned()]));
+}
+
 impl Fixture {
     fn checkouts(&self) -> Arc<dyn Lifecycles<CheckoutKind>> {
         Arc::new(LifecycleHome::new(HOME, Home::with_log(HOME, StoreLog::new(self.service.store())).expect("home")))
@@ -466,12 +482,7 @@ impl Fixture {
     }
 
     fn abandon(&self) {
-        let abandon = Abandon {
-            by: Some(SeatName::new("coder", "")),
-            cause: AbandonCause::Operator,
-            reason: "stopped".into(),
-            authority: Ref::new("granted"),
-        };
+        let abandon = Abandon { cause: AbandonCause::Operator, reason: "stopped".into(), authority: Ref::new("granted") };
         self.convoys.apply("fix-it", abandon, Timestamp(4_000_000)).expect("abandoned");
     }
 
@@ -714,7 +725,7 @@ async fn a_session_retires_once_another_home_drops_the_message_it_received() {
     replicate_home(there.service(), "home-b", &fixture.service);
 
     let convoy = flotilla_schema::Ref::new(fixture.launch.as_str(), HOME);
-    let request = AgentSessionRequest { started_by: None, convoy, role: "coder".into(), vessel: None };
+    let request = AgentSessionRequest { convoy, role: "coder".into(), vessel: None };
     let session = here.primitives().register("coder#1", request, Timestamp(0)).await.expect("session");
     here.primitives().receive(&session, &MessageRef::new(id.as_str(), "home-b"), Transport::Turn).await.expect("received");
     let sessions = here.primitives().sessions();
@@ -863,7 +874,7 @@ async fn a_session_whose_convoy_the_archive_removed_retires() {
         designate_fleet(&definitions, NAMESPACE).await;
         let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
         let convoy = flotilla_schema::Ref::new(fixture.launch.as_str(), HOME);
-        let request = AgentSessionRequest { started_by: None, convoy, role: "coder".into(), vessel: None };
+        let request = AgentSessionRequest { convoy, role: "coder".into(), vessel: None };
         let processes: Arc<dyn Lifecycles<ProcessKind>> =
             Arc::new(LifecycleHome::new(HOME, Home::with_log(HOME, StoreLog::new(fixture.service.store())).expect("home")));
         let session = processes.request("feeder", feeder(), Timestamp(0)).expect("requested").name().to_owned();
@@ -958,12 +969,7 @@ async fn the_home_retires_a_standing_run_once_a_newer_one_replaces_it() {
     assert_eq!(fixture.holds(), held);
 
     let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
-    let ad_hoc = Abandon {
-        by: Some(SeatName::new("coder", "")),
-        cause: AbandonCause::Operator,
-        reason: "stopped".into(),
-        authority: Ref::new("granted"),
-    };
+    let ad_hoc = Abandon { cause: AbandonCause::Operator, reason: "stopped".into(), authority: Ref::new("granted") };
     fixture.convoys.apply("ad-hoc", ad_hoc, Timestamp(6_000_000)).expect("abandoned");
     let newer = admit(&fixture.convoys, of_role(&standing, Fixture::of_the_role()), Timestamp(7_000_000));
     let retired = async {
@@ -988,12 +994,7 @@ async fn a_role_with_no_open_run_holds_only_its_newest() {
     for at in [6_000_000, 8_000_000] {
         let run = ConvoyRequest { launch_of: standing.clone(), role: "coder".into(), ..request(Fixture::of_the_role()) };
         runs.push(admit(&fixture.convoys, run, Timestamp(at)));
-        let stopped = Abandon {
-            by: Some(SeatName::new("coder", "")),
-            cause: AbandonCause::Failed,
-            reason: "failed".into(),
-            authority: Ref::new("granted"),
-        };
+        let stopped = Abandon { cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new("granted") };
         fixture.convoys.apply(&standing, stopped, Timestamp(at + 1_000_000)).expect("ended");
     }
     let held: Vec<bool> = runs.iter().map(|run| fixture.holds_of(run).contains("standing-role:coder")).collect();
@@ -1049,16 +1050,9 @@ async fn a_standing_run_is_held_until_it_is_replaced_and_its_news_is_sent() {
         let session = connection.address.clone();
 
         let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
-        let run =
-            |started_by| ConvoyRequest { launch_of: standing.clone(), role: "coder".into(), started_by, ..request(Fixture::of_the_role()) };
-        let starter = StartedBy { harness: "claude".into(), thread: "thread".into(), call: None, session: session.clone() };
-        let ended = admit(&fixture.convoys, run(Some(starter)), Timestamp(5_000_000));
-        let stop = Abandon {
-            by: Some(SeatName::new("coder", "")),
-            cause: AbandonCause::Operator,
-            reason: "stopped".into(),
-            authority: Ref::new("granted"),
-        };
+        let run = || ConvoyRequest { launch_of: standing.clone(), role: "coder".into(), ..request(Fixture::of_the_role()) };
+        let ended = flotilla_schema::by::asked(By::known(&session), || admit(&fixture.convoys, run(), Timestamp(5_000_000)));
+        let stop = Abandon { cause: AbandonCause::Operator, reason: "stopped".into(), authority: Ref::new("granted") };
         fixture.convoys.apply(&standing, stop, Timestamp(6_000_000)).expect("abandoned");
         let (role, news) = ("standing-role:coder".to_owned(), format!("news:{ended}"));
         assert_eq!(fixture.holds_of(&ended), BTreeSet::from([role.clone(), news.clone()]));
@@ -1067,7 +1061,7 @@ async fn a_standing_run_is_held_until_it_is_replaced_and_its_news_is_sent() {
         let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
         for (step, replace) in [replaced_first, !replaced_first].into_iter().enumerate() {
             if replace {
-                admit(&fixture.convoys, run(None), Timestamp(7_000_000));
+                admit(&fixture.convoys, run(), Timestamp(7_000_000));
             } else {
                 let convoy = fixture.convoys.launch(&ended).expect("the log reads").expect("launch");
                 let key = flotilla_resources::child_ended_key(&ended, convoy.since().to_datetime().expect("a time"));

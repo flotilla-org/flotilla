@@ -70,6 +70,17 @@ pub fn send(stream: &mut UnixStream, manifest: &FdTransferManifest, fds: &[Borro
     receive_ack(stream)
 }
 
+/// On a socket with a timeout, a process that was stopped and continued finds
+/// its call interrupted, with nothing sent or received.
+fn uninterrupted<T>(mut call: impl FnMut() -> nix::Result<T>) -> nix::Result<T> {
+    loop {
+        match call() {
+            Err(nix::errno::Errno::EINTR) => {}
+            result => return result,
+        }
+    }
+}
+
 /// Send `fds` with the marker byte that carries them.
 pub(crate) fn send_descriptors(stream: &UnixStream, fds: &[BorrowedFd<'_>]) -> Result<(), String> {
     let marker = [TRANSFER_MARKER];
@@ -81,7 +92,7 @@ pub(crate) fn send_descriptors(stream: &UnixStream, fds: &[BorrowedFd<'_>]) -> R
     let flags = MsgFlags::from_bits_retain(libc::MSG_NOSIGNAL);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let flags = MsgFlags::empty();
-    let sent = sendmsg::<()>(stream.as_raw_fd(), &iov, &[ControlMessage::ScmRights(&raw_fds)], flags, None)
+    let sent = uninterrupted(|| sendmsg::<()>(stream.as_raw_fd(), &iov, &[ControlMessage::ScmRights(&raw_fds)], flags, None))
         .map_err(|err| format!("send FD transfer descriptors: {err}"))?;
     if sent != marker.len() {
         return Err(format!("short FD transfer descriptor send: wrote {sent} of {} bytes", marker.len()));
@@ -170,10 +181,8 @@ pub(crate) fn receive_descriptors(stream: &UnixStream) -> Result<(u8, Vec<OwnedF
     #[cfg(not(target_os = "linux"))]
     let flags = 0;
     // SAFETY: message describes the live buffers above; stream is borrowed.
-    let count = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, flags) };
-    if count < 0 {
-        return Err(format!("receive descriptors: {}", std::io::Error::last_os_error()));
-    }
+    let count = uninterrupted(|| nix::errno::Errno::result(unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, flags) }))
+        .map_err(|err| format!("receive descriptors: {err}"))?;
     let mut fds = Vec::new();
     // SAFETY: the kernel initialized the bounded ancillary buffer. Only the
     // complete SCM_RIGHTS entries are read; even on truncation these are owned.

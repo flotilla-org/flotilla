@@ -82,6 +82,10 @@ pub fn agree_api_version(stated: &str, group: &str) -> Result<u32, String> {
 /// by its code, [`UNREADABLE_COMMAND`](crate::call::UNREADABLE_COMMAND).
 pub const HOSTS_NAME_UNREADABLE: u32 = 26;
 
+/// The version of [`Interface::Hosts`] from which a host says who a call is asked for by as
+/// [`CommandCaller::by`](crate::CommandCaller).
+pub const HOSTS_NAME_WHO_ASKED: u32 = 27;
+
 /// The version of [`Interface::ClientSocket`] from which a daemon knows the query
 /// [`FleetHosts`](crate::QueryId::FleetHosts). An older one cannot read a request that names it.
 pub const CLIENT_READS_FLEET_HOSTS: u32 = 24;
@@ -108,7 +112,7 @@ impl Interface {
             Interface::ClientSocket => VersionRange::new(23, CLIENT_READS_FLEET_HOSTS),
             // The first versions whose builds read an artifact's address ending `about:<subject>`,
             // which this build writes.
-            Interface::Hosts => VersionRange::new(25, HOSTS_NAME_UNREADABLE),
+            Interface::Hosts => VersionRange::new(25, HOSTS_NAME_WHO_ASKED),
             Interface::Vessel => VersionRange::new(23, 23),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),
         }

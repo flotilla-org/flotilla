@@ -121,7 +121,7 @@ uishell_row_menu_list(RD_WindowState *ws, WheelhouseRowMenuView *view)
       {
         if(uishell_row_menu_button(&l, inbox, str8_zero(), view->items_len, 0))
         {
-          uishell_inbox_open_of(state, cfg_node_from_id(ws->cfg_id), m->entity, m->label);
+          uishell_template_open_inbox_of(state, cfg_node_from_id(ws->cfg_id), m->entity, m->label);
           ui_ctx_menu_close();
         }
         inbox = str8_zero(), any = 1;

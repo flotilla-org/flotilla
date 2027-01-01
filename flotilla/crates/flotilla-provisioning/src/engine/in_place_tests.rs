@@ -25,7 +25,7 @@ use super::{
     clone_actuator::{environment_host, environment_host_name},
     controller::Backing,
     environment_actuator::{latest_label_of, live},
-    hosts::observer,
+    hosts::{candidate, Candidate},
     image_builds::builder_home,
     provenance::{declaring_roots, reading_generation},
     reads::{backing_of, failures_of, label_of},
@@ -423,7 +423,7 @@ fn an_accounts_records_tell_whose_they_are() {
     });
 }
 
-// Behaviour: a daemon's Host is an observer's candidate, heard from where it has an observation, and
+// Behaviour: a daemon's Host is an observer's candidate, observed where it has an observation, and
 // withdrawn by a false condition that blocks forge observation, whatever it does to admission. An
 // SSH host is none.
 #[test]
@@ -444,7 +444,6 @@ fn an_observers_host_tells_what_withdraws_it() {
         blocks_forge_observation,
     };
     let fine = || condition(Value::True, true, true);
-    let heard = chrono::DateTime::from_timestamp(5, 0);
     let all = [Value::True, Value::False, Value::Unknown]
         .into_iter()
         .flat_map(|value| [(value, false, false), (value, false, true), (value, true, false), (value, true, true)]);
@@ -458,12 +457,12 @@ fn an_observers_host_tells_what_withdraws_it() {
             .plain(HERE, "ssh", HostObservation::default())
             .held();
         on_both_states!(&mut held.states(), |backend, read| {
-            let found = observer(read, "own", HERE, || heard).expect("it reads").expect("a daemon's");
+            let found = candidate(read, "own", HERE).expect("it reads").expect("a daemon's");
             let withdrawn = value == Value::False && forges;
-            assert_eq!((found.home.as_str(), found.heard, found.withdrawn), (HERE, heard, withdrawn), "{value:?} {backend}");
-            let new = observer(read, "new", THERE, || heard).expect("it reads").expect("a daemon's");
-            assert_eq!((new.home.as_str(), new.heard, new.withdrawn), (THERE, None, false), "{backend}");
-            assert_eq!(observer(read, "ssh", HERE, || heard), Ok(None), "{backend}");
+            assert_eq!(found, Candidate { observed: true, withdrawn }, "{value:?} {backend}");
+            let new = candidate(read, "new", THERE).expect("it reads").expect("a daemon's");
+            assert_eq!(new, Candidate { observed: false, withdrawn: false }, "{backend}");
+            assert_eq!(candidate(read, "ssh", HERE), Ok(None), "{backend}");
         });
     }
 }

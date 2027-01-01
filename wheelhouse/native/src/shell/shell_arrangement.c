@@ -286,6 +286,19 @@ rd_panel_tree_from_arrangement(Arena *arena, RD_PanelOwner owner, RD_Arrangement
     }
     s = s == root ? &rd_nil_arrangement_panel : s->next;
   }
+  // A layout can split the panel that had the focus. It shows nothing itself
+  // then, so its first panel with a View has the focus, or its first.
+  if(tree.focused->first != &rd_nil_panel_node)
+  {
+    RD_PanelNode *split = tree.focused, *leaf = &rd_nil_panel_node;
+    for(RD_PanelNode *p = split; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(split, p).next)
+    {
+      if(p->first != &rd_nil_panel_node) { continue; }
+      if(leaf == &rd_nil_panel_node) { leaf = p; }
+      if(!rd_view_address_is_nil(p->selected_tab)) { leaf = p; break; }
+    }
+    tree.focused = leaf;
+  }
   return tree;
 }
 

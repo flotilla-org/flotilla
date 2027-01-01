@@ -5,11 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_schema::{
+    by::asked,
     engine::{
         snapshot::{part_documents, PartWriter, SnapshotDocument, SnapshotDocumentError, SnapshotRecord, SnapshotTable},
         EngineState, Entry, SnapshotPart, StateRecord, Why,
     },
-    Hash, Kind, KindCode, KindRegistry, Value,
+    By, Hash, Kind, KindCode, KindRegistry, Value,
 };
 use flotilla_schema_sqlite::{MemoryState, ResourceId, SqliteState, Stamp, Store, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
@@ -111,7 +112,8 @@ fn write_run(tc: &TestCase, most: usize, mut committed: Option<&mut dyn FnMut(&m
         let slot = tc.draw(gs::integers::<usize>().min_value(0).max_value(slots.len() - 1));
         let (code, name) = &slots[slot];
         let (live, gone) = (&mut live[slot], &mut gone[slot]);
-        match *code {
+        let by = tc.draw(gs::sampled_from(vec![By::Nobody, By::NotKnown, By::person("ada"), By::person("grace")]));
+        asked(by, || match *code {
             Resource::<Message>::CODE => step::<Resource<Message>>(tc, &mut write, live, gone, name),
             Resource::<AgentSession>::CODE => step::<Resource<AgentSession>>(tc, &mut write, live, gone, name),
             Resource::<Person>::CODE => step::<Resource<Person>>(tc, &mut write, live, gone, name),
@@ -124,7 +126,7 @@ fn write_run(tc: &TestCase, most: usize, mut committed: Option<&mut dyn FnMut(&m
             Dossier::CODE => step::<Dossier>(tc, &mut write, live, gone, name),
             Resource::<Vessel>::CODE => step::<Resource<Vessel>>(tc, &mut write, live, gone, name),
             _ => step::<TerminalSession>(tc, &mut write, live, gone, name),
-        }
+        });
         if let Some(committed) = &mut committed {
             write.commit().expect("commit");
             committed(&mut source);
@@ -154,6 +156,7 @@ fn source_kind(source: &mut Store, home: &str, code: KindCode) -> (Vec<StateReco
                     name: snapshot.name,
                     position: snapshot.version,
                     created: read.created(id).expect("created"),
+                    made_by: snapshot.made_by,
                     why: read.last_change(id).expect("change").as_ref().map(Why::from),
                     rows,
                     unread: snapshot.unread,
@@ -546,7 +549,8 @@ fn a_part_written_a_record_at_a_time_is_the_document_whole() {
 // the part, naming the record; so does a part that ends with fewer records than it said.
 #[test]
 fn a_record_that_would_not_read_back_the_same_refuses_the_part() {
-    let record = |n: &str| SnapshotRecord { n: n.into(), s: 1, c: None, w: None, r: vec![vec![vec![Value::Int(1)]]], u: false };
+    let record =
+        |n: &str| SnapshotRecord { n: n.into(), s: 1, c: None, m: By::Nobody, w: None, r: vec![vec![vec![Value::Int(1)]]], u: false };
     let mut parts: Vec<SnapshotPart> = Vec::new();
     let mut part = PartWriter::begin(&mut parts, "k9", &[], std::iter::empty(), 3).expect("begin");
     part.record(&record("same"), Ok).expect("the same");

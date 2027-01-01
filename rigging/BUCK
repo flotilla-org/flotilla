@@ -431,6 +431,63 @@ rust_test(
 )
 
 rust_test(
+    name = "muster-test-reading",
+    srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
+    crate = "reading",
+    crate_root = "crates/muster/tests/reading.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "reading",
+        "CARGO_MANIFEST_DIR": "$(location :muster.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Muster: one shared record of people, their devices, and the agents and services in a fleet",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:rigging-address",
+        "//third-party:bip39",
+        "//third-party:ed25519-dalek",
+        "//third-party:hegeltest",
+        "//third-party:hkdf",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:sha2",
+        "//third-party:thiserror",
+        "//third-party:zeroize",
+        ":muster",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("muster"),
+    use_content_based_paths = not incremental("muster"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/muster",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
     name = "muster-test-rules",
     srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
     crate = "rules",
@@ -548,7 +605,113 @@ rustfmt_check(
     name = "muster-rustfmt",
     srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/muster/src/lib.rs", "crates/muster/tests/merging.rs", "crates/muster/tests/rules.rs", "crates/muster/tests/vectors.rs"],
+        "2024": ["crates/muster/src/lib.rs", "crates/muster/tests/merging.rs", "crates/muster/tests/reading.rs", "crates/muster/tests/rules.rs", "crates/muster/tests/vectors.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "muster-sqlite.Cargo.toml",
+    src = "crates/muster-sqlite/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "muster-sqlite",
+    srcs = glob(["crates/muster-sqlite/**"], exclude = ["crates/muster-sqlite/target/**", "crates/muster-sqlite/**/node_modules/**", "crates/muster-sqlite/tests/**", "crates/muster-sqlite/benches/**"]),
+    crate = "muster_sqlite",
+    crate_root = "crates/muster-sqlite/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "muster_sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :muster-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Keeps Muster's signed changes in a SQLite file",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:muster",
+        "//rigging:rigging-sqlite",
+        "//third-party:thiserror",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("muster-sqlite"),
+    use_content_based_paths = not incremental("muster-sqlite"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "muster-sqlite-unittest",
+    srcs = glob(["crates/muster-sqlite/**"], exclude = ["crates/muster-sqlite/target/**", "crates/muster-sqlite/**/node_modules/**"]),
+    crate = "muster_sqlite",
+    crate_root = "crates/muster-sqlite/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "muster_sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :muster-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Keeps Muster's signed changes in a SQLite file",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:muster",
+        "//rigging:rigging-sqlite",
+        "//third-party:tempfile",
+        "//third-party:thiserror",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("muster-sqlite"),
+    use_content_based_paths = not incremental("muster-sqlite"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/muster-sqlite",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "muster-sqlite-rustfmt",
+    srcs = glob(["crates/muster-sqlite/**"], exclude = ["crates/muster-sqlite/target/**", "crates/muster-sqlite/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/muster-sqlite/src/lib.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -6161,6 +6324,7 @@ rust_library(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6236,6 +6400,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6322,6 +6487,7 @@ rust_binary(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6406,6 +6572,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6494,6 +6661,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6582,6 +6750,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6670,6 +6839,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6758,6 +6928,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6846,6 +7017,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -6934,6 +7106,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -7022,6 +7195,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -7110,6 +7284,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -7198,6 +7373,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -7286,6 +7462,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -7374,6 +7551,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -7462,6 +7640,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -7930,6 +8109,7 @@ rust_library(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -8011,6 +8191,7 @@ rust_binary(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -8103,6 +8284,7 @@ rust_test(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:muster",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
@@ -8308,6 +8490,18 @@ filegroup(
 filegroup(
     name = "flotilla-cbor-srcs",
     srcs = glob(["crates/flotilla-cbor/Cargo.toml", "crates/flotilla-cbor/build.rs", "crates/flotilla-cbor/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "muster-srcs",
+    srcs = glob(["crates/muster/Cargo.toml", "crates/muster/build.rs", "crates/muster/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "muster-sqlite-srcs",
+    srcs = glob(["crates/muster-sqlite/Cargo.toml", "crates/muster-sqlite/build.rs", "crates/muster-sqlite/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

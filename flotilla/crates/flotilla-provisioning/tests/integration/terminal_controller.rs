@@ -1,6 +1,6 @@
 //! The TerminalSession controller (#3108) over a decided store, with a recording terminal
 //! provider: sessions are requested through the terminal port, held for a vessel's lease or their
-//! environment, and looked at by this home's probe; the outcomes are read back through the port
+//! environment, and followed by this home; the outcomes are read back through the port
 //! and from the provider.
 
 use std::{
@@ -17,8 +17,8 @@ use flotilla_provisioning::{
         controller::Controller,
         reads::StoreReads,
         terminal_actuator::{
-            retry_on_adoption, LaunchFailure, ScreenReading, TerminalActuator, TerminalLaunched, TerminalLiveness, TerminalProbe,
-            TerminalProvider,
+            retry_on_adoption, LaunchFailure, ScreenReading, Taken, TerminalActuator, TerminalFollower, TerminalLaunched, TerminalLiveness,
+            TerminalProvider, TerminalSight,
         },
     },
     stored::decided_registry,
@@ -28,7 +28,8 @@ use flotilla_resources::{
     environment_records::LaunchFacts,
     terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord, TerminalRecords},
     vessel_records::VesselStep,
-    DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalOccupancy,
+    DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+    TerminalOccupancy,
 };
 use flotilla_store_testkit::PausedClock;
 use tokio::sync::Notify;
@@ -57,10 +58,10 @@ struct Asked {
     exit_code: Option<i32>,
     /// Why the harness says its exit failed it.
     exit_failure: Option<String>,
+    /// The code the agent exits with just before its session is next asked about.
+    exits_when_asked: Option<i32>,
     /// Why the crew cannot reach the daemon.
     unreachable: Option<String>,
-    /// Why the agent's settled screen says it cannot work.
-    screen_failure: Option<String>,
     /// Why the session cannot be reached to kill it, as when its environment was not adopted.
     unreachable_pool: Option<String>,
     /// The sessions the pool runs, by id.
@@ -80,8 +81,6 @@ impl RecordingProvider {
 
 #[async_trait]
 impl TerminalProvider for RecordingProvider {
-    type Listings = ();
-
     async fn launch_waits_for(&self, _: &TerminalRecord) -> Result<Option<String>, String> {
         let asked = self.asked();
         Ok(asked.waits_for.clone())
@@ -99,8 +98,13 @@ impl TerminalProvider for RecordingProvider {
         })
     }
 
-    async fn liveness(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<TerminalLiveness, String> {
-        Ok(self.asked().liveness.clone().unwrap_or(TerminalLiveness::Running))
+    async fn liveness(&self, _: &TerminalRecord, _: &str) -> Result<TerminalLiveness, String> {
+        let mut asked = self.asked();
+        if let Some(code) = asked.exits_when_asked.take() {
+            asked.exit_code = Some(code);
+            asked.liveness = Some(TerminalLiveness::Stopped);
+        }
+        Ok(asked.liveness.clone().unwrap_or(TerminalLiveness::Running))
     }
 
     async fn exit_code(&self, _: &TerminalRecord) -> Result<Option<i32>, String> {
@@ -111,16 +115,8 @@ impl TerminalProvider for RecordingProvider {
         Ok(self.asked().exit_failure.clone())
     }
 
-    async fn screen_failure(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<Option<String>, String> {
-        Ok(self.asked().screen_failure.clone())
-    }
-
     async fn daemon_reach(&self, _: &TerminalRecord) -> Result<Option<String>, String> {
         Ok(self.asked().unreachable.clone())
-    }
-
-    async fn read_screen(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<Option<ScreenReading>, String> {
-        Ok(Some(ScreenReading { output_digest: None, attention: None, obstruction: None, occupancy: TerminalOccupancy::default() }))
     }
 
     async fn settle_turn(&self, session_id: &str) {
@@ -158,8 +154,8 @@ struct World {
     /// The vessel leases sessions are held for, and the environments they run in.
     vessels: EngineFixture,
     terminals: TerminalsFixture,
-    /// This home's probe, passed by hand.
-    probe: TerminalProbe<RecordingProvider>,
+    /// What this home takes in of its terminals, told by hand.
+    follower: TerminalFollower<RecordingProvider>,
     /// This home's taking an environment up.
     adopted: tokio::sync::watch::Sender<()>,
     service: Arc<Service>,
@@ -205,7 +201,17 @@ fn tool(session: &str) -> TerminalLaunchRequest {
     }
 }
 
+/// A screen that shows nothing.
+fn blank() -> ScreenReading {
+    ScreenReading { output_changed_at: None, attention: None, obstruction: None, occupancy: TerminalOccupancy::default(), failure: None }
+}
+
 impl World {
+    /// This home is told `sight` of `launch`.
+    async fn sees(&self, launch: &str, sight: TerminalSight) -> Taken {
+        self.follower.take(&self.terminals.record(launch), sight).await
+    }
+
     /// A decided store with its TerminalSession controller started over `provider`, and this
     /// host's direct environment requested, realised when `ready`.
     fn start(provider: RecordingProvider, ready: bool) -> Self {
@@ -259,8 +265,8 @@ impl World {
             adoptions.changed().await.ok().map(|()| ((), adoptions))
         }));
         tokio::spawn(retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adoptions, rechecks));
-        let probe = TerminalProbe::new(Arc::clone(&provider), records, backings);
-        Self { _directory: directory, provider, vessels, terminals, probe, adopted, service, commits, _listener: listener }
+        let follower = TerminalFollower::new(Arc::clone(&provider), records, backings);
+        Self { _directory: directory, provider, vessels, terminals, follower, adopted, service, commits, _listener: listener }
     }
 
     /// A crew's agent session for a launch of work `work`, its lease held here; the session and
@@ -367,12 +373,7 @@ async fn a_session_waits_untried_while_its_convoy_does_not_read() {
     };
     let mut later = LaterBuild::over(&path, registry());
     let convoy = later.record("convoy", &unread);
-    let started_by = [
-        ("started_by_harness", Cell::Text("claude-code")),
-        ("started_by_thread", Cell::Text("t1")),
-        ("started_by_session", Cell::Text("berth:later/session:s1")),
-    ];
-    later.write("convoy", &convoy, &started_by);
+    later.write("convoy", &convoy, &[("priority", Cell::Int(-1))]);
     drop(later);
 
     let world = World::over(directory, RecordingProvider::default(), true, &host_direct());
@@ -525,7 +526,7 @@ async fn an_exited_agent_ends_awaiting_its_resume() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
     world.provider.asked().exit_code = Some(0);
-    assert!(world.probe.pass().await);
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
     world.until("ended", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
     assert!(world.terminals.record(&launch).exited());
     assert!(world.terminals.terminals.observations().get(&launch).is_none());
@@ -541,7 +542,22 @@ async fn a_harness_failure_on_exit_fails_the_launch() {
         asked.exit_code = Some(1);
         asked.exit_failure = Some("credential refused".into());
     }
-    assert!(world.probe.pass().await);
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
+    world.until("failed", |world| matches!(world.reading(&launch), LifecycleReading::Failed { .. })).await;
+}
+
+// Behaviour (#6027): an agent that exits after its receipt was looked for, and before its session was, ends
+// with the code it left all the same.
+#[tokio::test(start_paused = true)]
+async fn an_exit_while_it_is_looked_for_keeps_its_code() {
+    let world = World::start(RecordingProvider::default(), true);
+    let (launch, _lease) = world.running_agent("v1").await;
+    {
+        let mut asked = world.provider.asked();
+        asked.exits_when_asked = Some(1);
+        asked.exit_failure = Some("credential refused".into());
+    }
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
     world.until("failed", |world| matches!(world.reading(&launch), LifecycleReading::Failed { .. })).await;
 }
 
@@ -551,8 +567,8 @@ async fn a_harness_failure_on_exit_fails_the_launch() {
 async fn a_refused_credential_on_screen_fails_a_running_agent() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
-    world.provider.asked().screen_failure = Some("credential `anthropic` was refused".into());
-    assert!(world.probe.pass().await);
+    let refused = ScreenReading { failure: Some("credential `anthropic` was refused".into()), ..blank() };
+    assert_eq!(world.sees(&launch, TerminalSight::Seen(refused)).await, Taken::Settled);
     world.until("failed", |world| matches!(world.reading(&launch), LifecycleReading::Failed { .. })).await;
 }
 
@@ -564,47 +580,48 @@ async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
     world.provider.asked().liveness = Some(TerminalLiveness::Unavailable("cleat socket refused".into()));
-    assert!(world.probe.pass().await);
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Again, "to be asked again");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(world.ready(&launch), "held while the pool cannot be asked");
     assert!(world.provider.asked().forgotten.is_empty(), "it may still report");
     assert_eq!(world.provider.asked().launches.len(), 1);
     world.provider.asked().liveness = Some(TerminalLiveness::Lost("session gone from the pool".into()));
-    assert!(world.probe.pass().await);
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
     world.until("lost", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
     assert!(!world.terminals.record(&launch).exited());
     world.until("its hook state dropped", |world| world.provider.asked().forgotten == [launch.clone()]).await;
 }
 
-// Behaviour: the probe records, in memory, why a running crew cannot reach the daemon.
+// Behaviour: once a running launch's terminal cannot be seen, what was last seen of its screen is not
+// read as what it shows, and why its crew cannot reach the daemon is recorded, in memory. It holds,
+// to be looked at again; seen again, it reads as its screen does.
 #[tokio::test(start_paused = true)]
-async fn the_probe_records_what_it_observes_of_a_running_launch() {
+async fn a_terminal_that_is_not_seen_reads_unobservable_until_it_is() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
-    world.provider.asked().unreachable = Some("no route to the daemon".into());
-    assert!(world.probe.pass().await);
-    let observation = world.terminals.terminals.observations().get(&launch).expect("observed");
-    assert_eq!(observation.daemon_unreachable.as_deref(), Some("no route to the daemon"));
-    assert!(world.ready(&launch));
-}
+    let idle = || {
+        let attention = TerminalAttention {
+            state: TerminalAttentionState::Idle,
+            as_of: flotilla_resources::clock::now(),
+            source: TerminalAttentionSource::Screen,
+        };
+        TerminalSight::Seen(ScreenReading { attention: Some(attention), occupancy: TerminalOccupancy::Occupied, ..blank() })
+    };
+    let observed = || {
+        let observation = world.terminals.terminals.observations().get(&launch).expect("observed");
+        (observation.attention.expect("attention").state, observation.occupancy, observation.daemon_unreachable)
+    };
+    assert_eq!(world.sees(&launch, idle()).await, Taken::Settled);
+    assert_eq!(observed(), (TerminalAttentionState::Idle, TerminalOccupancy::Occupied, None));
 
-// Behaviour (d9): the probe reads only the launches that can still change. Ended launches are
-// retained history; with three ended and one running, a pass reads the running one alone, so an
-// idle home's probe costs nothing per launch it has ever run.
-#[tokio::test(start_paused = true)]
-async fn the_probe_reads_only_the_launches_that_have_not_ended() {
-    let world = World::start(RecordingProvider::default(), true);
-    for vessel in ["v1", "v2", "v3"] {
-        let (launch, lease) = world.running_agent(vessel).await;
-        world.vessels.vessels.ready(&lease, &format!("vessel-{vessel}"));
-        world.vessels.vessels.step(&lease, VesselStep::Released);
-        world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
-    }
-    let (running, _lease) = world.running_agent("v4").await;
-    let before = world.terminals.terminals.launches_read();
-    assert!(world.probe.pass().await);
-    assert_eq!(world.terminals.terminals.launches_read() - before, 1, "only the running launch is read");
-    assert!(world.terminals.terminals.observations().get(&running).is_some(), "the running launch is still looked at");
+    world.provider.asked().unreachable = Some("no route to the daemon".into());
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Again);
+    assert_eq!(observed(), (TerminalAttentionState::Unobservable, TerminalOccupancy::Unknown, Some("no route to the daemon".into())));
+    assert!(world.ready(&launch));
+
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(world.sees(&launch, idle()).await, Taken::Settled);
+    assert_eq!(observed(), (TerminalAttentionState::Idle, TerminalOccupancy::Occupied, None));
 }
 
 // Behaviour: a crew's session whose vessel lease this store does not read (its replica missing or

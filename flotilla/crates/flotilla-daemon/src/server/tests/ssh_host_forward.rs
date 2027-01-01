@@ -130,7 +130,7 @@ impl Fixture {
                 display_name: flotilla_protocol::hello_display_name("client", flotilla_daemon_api::build_info::build_id()),
                 session_id: uuid::Uuid::new_v4(),
                 connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-                surface: None,
+                agent: None,
                 crew_claims: claims.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect::<BTreeMap<_, _>>(),
             })
             .await
@@ -409,6 +409,7 @@ async fn designate_fleet(daemon: &flotilla_core::in_process::InProcessDaemon) {
         image_cache: None,
         homes: vec!["0".repeat(64)],
         people: Vec::new(),
+        ..Default::default()
     };
     reads
         .keyed::<FleetDesignation>()
@@ -448,14 +449,7 @@ async fn a_crew_sends_acknowledges_and_answers_messages_as_itself() {
     let address = |value: &serde_json::Value, field: &str| value[field].as_str().expect("an address").parse::<Address>().expect("parses");
 
     // The operator asks each crew a question (the user's route to these verbs is `person_push`'s).
-    let operator = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
-    };
+    let operator = flotilla_protocol::CommandCaller { by: flotilla_protocol::By::NotKnown, ..Default::default() };
     let ask = async |launch: &str, invocation: &str| {
         fixture
             .daemon
@@ -545,7 +539,7 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert_eq!(context.address, Some(crew_context(Some("flotilla"), &launch, "coder").unwrap()), "its own crew list names its project");
     let sessions = || fixture.daemon.message_primitives().sessions().live().1;
     let before = sessions();
-    let conversation = || Some(Conversation { harness: "claude-code", id: "the-crews-own".into() });
+    let conversation = || Some(Conversation { harness: "claude-code".into(), id: "the-crews-own".into() });
     let asking = SocketVerbs::new(DaemonEndpoint::Local(fixture.guest.clone()), claims_of_crew);
     let asking = Server::new(asking, context.clone(), Caller::User).in_conversation(conversation());
     let server = Server::new(verbs, context, caller).in_conversation(conversation());
@@ -695,7 +689,7 @@ async fn a_crew_lists_the_convoys_it_reads_in_the_table() {
     let reason = "unable to access 'https://crew:made-up@forge.example/team/app/': 403";
     for convoy in [&failing, &gone] {
         let launch = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), convoy).expect("the convoy").launch;
-        fixture.daemon.convoy_engine_path().fail(&launch, "operator", reason).await.expect("fail it");
+        fixture.daemon.convoy_engine_path().fail(&launch, reason).await.expect("fail it");
     }
     let project = flotilla_resources::InputMeta::builder().name("flotilla".into()).build();
     let projects = fixture.daemon.resource_reads().keyed::<flotilla_resources::Project>();

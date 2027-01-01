@@ -128,8 +128,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Copy the URL in recipe; needs no completion.
 #define WHEELHOUSE_EFFECT_COPY_URL 4
 
-// Make a workspace with workspace_id, named name, with default panels, and
-// show it; needs no completion.
+// Make a workspace with workspace_id, named name, and show it, with default
+// panels unless it is arranged; needs no completion.
 #define WHEELHOUSE_EFFECT_OPEN_WORKSPACE 5
 
 // Close workspace_id: keep its layout when kept (a Kept Workspace), else
@@ -150,6 +150,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // (wheelhouse_tables_provider_read_state of its provider), then
 // wheelhouse_complete_outcome with it.
 #define WHEELHOUSE_EFFECT_READ_OUTCOME 11
+
+// Reopen the Kept Workspace workspace_id and show it; needs no completion.
+#define WHEELHOUSE_EFFECT_REOPEN_WORKSPACE 12
 
 // Text of several lines.
 #define WHEELHOUSE_FIELD_TEXT 0
@@ -1191,8 +1194,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 // WHEELHOUSE_SLOT_AGENT_SESSION's is: a subagent's, or a pinned View's.
 #define WHEELHOUSE_SLOT_AGENT_DOCUMENT 8
 
-// What the slot relative_to has selected (wheelhouse_select): HELD while it
-// has nothing. A plan resolves it to what the item is about, or to
+// What the workspace's variable relative_to holds (wheelhouse_select): HELD
+// while that is nothing. A plan resolves it to what the item is about, or to
 // WHEELHOUSE_SLOT_TEXT.
 #define WHEELHOUSE_SLOT_SELECTION 9
 
@@ -1331,6 +1334,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_CLOSE_FINISHED 14
 
+#define WHEELHOUSE_INTENT_OPEN_TEMPLATE 15
+
 // How a level menu item shows: a Show filter, on or off; or one of the
 // level's orders, the chosen one checked.
 #define WHEELHOUSE_LEVEL_MENU_CHECK 0
@@ -1366,13 +1371,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_ROLE_CONTAINER 4
 
 #define WHEELHOUSE_ROLE_PASS_THROUGH 5
-
-// What choosing a table section's heading or a row of it opens
-// (`WheelhouseStreamNode.opens`): nothing, or the inbox of whoever is here, at
-// the row chosen.
-#define WHEELHOUSE_OPENS_NONE 0
-
-#define WHEELHOUSE_OPENS_INBOX 1
 
 // wheelhouse_apply_intent's result: the intent was malformed, or the
 // sidebar unusable (error_out says why), and nothing changed.
@@ -1441,6 +1439,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The host's flotillad refuses a table, or lists them in a form this can't
 // read: the fleet isn't followed.
 #define WHEELHOUSE_STANDING_REFUSED 4
+
+// The host is reached, and offers this machine another front door than the
+// publication, which the status names.
+#define WHEELHOUSE_STANDING_MISNAMED 5
 
 #define WH_TEXT_FAMILY_MAIN 0
 
@@ -1773,14 +1775,16 @@ typedef struct {
   // WHEELHOUSE_EFFECT_*.
   uint32_t kind;
   uint64_t request_id;
-  // A FOCUS, OPEN_WORKSPACE, CLOSE_WORKSPACE or SHOW_WORKSPACE effect's
-  // workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
+  // A FOCUS, OPEN_WORKSPACE, REOPEN_WORKSPACE, CLOSE_WORKSPACE or
+  // SHOW_WORKSPACE effect's workspace, or a MATERIALIZE effect's Kept Workspace when `kept`;
   // zeroes otherwise.
   WheelhouseWorkspaceId workspace_id;
   // CLOSE_WORKSPACE: the workspace is kept. MATERIALIZE: its subject has a
   // Kept Workspace, workspace_id, which the host reopens and completes
   // with rather than making a new one.
   uint32_t kept;
+  // OPEN_WORKSPACE: its slots and arrangement are the core's already.
+  uint32_t arranged;
   // A MATERIALIZE, INSPECT, OPEN_IN_SPLIT or READ_OUTCOME effect's entity; empty otherwise.
   WheelhouseEntity entity;
   // The workspace's name.
@@ -2498,8 +2502,11 @@ typedef struct {
   WheelhouseText agent_transport;
   WheelhouseText agent_host;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
-  // WHEELHOUSE_SLOT_SELECTION: the followed slot's.
+  // WHEELHOUSE_SLOT_SELECTION: the name of the variable it shows.
   WheelhouseText relative_to;
+  // WHEELHOUSE_SLOT_SELECTION: the Facet of what the item is about to show
+  // before what it opens on; empty for none.
+  WheelhouseText prefer;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
   // document's key, such as "checklist".
   WheelhouseText document_key;
@@ -3727,10 +3734,10 @@ typedef struct {
   // collapsed row, where its siblings don't.
   uint32_t open_line;
   // The link of the table whose rows a section lists in place of nodes
-  // (wheelhouse_tables_provider_open_table), else empty; and what choosing one
-  // opens (WHEELHOUSE_OPENS_*).
+  // (wheelhouse_tables_provider_open_table), else empty; and the workspace
+  // template that choosing one opens, empty for none.
   WheelhouseText table;
-  uint32_t opens;
+  WheelhouseText opens;
 } WheelhouseStreamNode;
 
 // A list op (WHEELHOUSE_LIST_*): INSERT reads `at` and `key`, REMOVE `at`,
@@ -3774,7 +3781,10 @@ typedef struct {
 // leaving its group). ADOPT_STARTED_CONVOY reads `workspace_id`, a
 // picker's that started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
 // `workspace_id`, and `value`, the name or the mood's theme code name,
-// when `has_value` (none drops the user's).
+// when `has_value` (none drops the user's). OPEN_TEMPLATE shows the
+// workspace opened from the workspace template `name` on `key` (empty: on
+// nothing), or opens it as `workspace_id`, named `value` when `has_value`
+// (none: the template's name).
 typedef struct {
   uint32_t kind;
   WheelhouseText key;
@@ -4600,14 +4610,10 @@ size_t wheelhouse_table_lines(WheelhouseTable *table,
 // 1 when an entity has an inbox: messages can be sent to it.
 uint32_t wheelhouse_has_inbox(WheelhouseText kind, WheelhouseText id);
 
-// Whose inbox entity's is, the address wheelhouse_inbox_link takes. Free it
+// Whose inbox entity's is, by address. Free it
 // with wheelhouse_string_free; NULL, with error_out set, while its tables
 // don't say.
 char *wheelhouse_inbox_participant(WheelhouseCore *h, WheelhouseEntity entity, char **error_out);
-
-// The table link of the inbox of the participant at address, or of whoever
-// is reading when empty. Free it with wheelhouse_string_free.
-char *wheelhouse_inbox_link(WheelhouseText address);
 
 // The thread's state documents, unknown keys included; none for markdown.
 // Free them with wheelhouse_agent_documents_free.
@@ -5214,27 +5220,40 @@ uint64_t wheelhouse_core_identity(WheelhouseCore *h);
 
 // Add the user's own slot showing what slot `of` has selected
 // (WHEELHOUSE_SLOT_SELECTION), keyed as wheelhouse_slot_add_host_document's
-// is; the key goes to key_out.
-uint32_t wheelhouse_slot_add_selection(WheelhouseCore *h,
+// is; the key goes to key_out. view_kind is the kind of of's View, refused
+// where that sets nothing.
+uint32_t wheelhouse_slot_add_following(WheelhouseCore *h,
                                        WheelhouseWorkspaceId workspace,
                                        WheelhouseText of,
+                                       WheelhouseText view_kind,
                                        uint64_t at_least,
                                        WheelhouseBytes *key_out,
                                        char **error_out);
 
-// Report what slot `of`'s View has selected (NULL: nothing), once each time
-// that changes. A View that closes reports nothing.
+// Whether Views of a kind set anything another can follow.
+uint32_t wheelhouse_view_kind_sets(WheelhouseText view_kind);
+
+// Report what a person chose in slot `of`'s View (NULL: nothing) as its
+// `output`, once each time that changes. A View that closes reports nothing.
 uint32_t wheelhouse_select(WheelhouseCore *h,
                            WheelhouseWorkspaceId workspace,
                            WheelhouseText of,
+                           WheelhouseText output,
                            const WheelhouseSelection *selection,
                            char **error_out);
 
-// Whether slot `of`'s View has reported a selection: a View that outlives
+// Whether slot `of`'s View has reported its `output`: a View that outlives
 // the core it told reports to the next. Allocates nothing.
 uint32_t wheelhouse_selection_known(WheelhouseCore *h,
                                     WheelhouseWorkspaceId workspace,
-                                    WheelhouseText of);
+                                    WheelhouseText of,
+                                    WheelhouseText output);
+
+// The first slot of a workspace whose View sets a variable: where what it
+// shows is chosen. The key goes to key_out; 0, writing nothing, without one.
+uint32_t wheelhouse_choosing_slot(WheelhouseCore *h,
+                                  WheelhouseWorkspaceId workspace,
+                                  WheelhouseBytes *key_out);
 
 // What slot `key` shows of the selection it follows: 0, writing nothing,
 // for a slot that follows none. Cheap enough to read every frame.
@@ -6923,6 +6942,13 @@ void wheelhouse_table_set_metrics(WheelhouseTable *table, float line, float digi
 // binnacle_grid_snapshot after it. Returns the microseconds until the
 // table changes by itself, or WHEELHOUSE_TABLE_NEVER.
 uint64_t wheelhouse_table_frame(WheelhouseTable *table, float width, float height, uint64_t now_us);
+
+// Narrows the table by the variables of the workspace it is in that its link
+// names: before each wheelhouse_table_frame. With none changed it compares
+// and allocates nothing.
+void wheelhouse_table_bind(WheelhouseTable *table,
+                           WheelhouseCore *core,
+                           WheelhouseWorkspaceId workspace);
 
 // Selects the row whose subject has address item, now or when it comes: a
 // View restores what it had selected with this.

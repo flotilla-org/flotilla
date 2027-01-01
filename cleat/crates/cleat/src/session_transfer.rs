@@ -23,7 +23,8 @@ use super::{
     inspect_hosted_session, sync_packet_geometry, HostedSession, PacketClient, PendingHttpRequest,
 };
 use cleat_protocol::{
-    packet::{ChannelRole, ControlError, DirectoryEntry, MSG_CONTROL_ERROR},
+    message::DaemonMessage,
+    packet::{ChannelRole, ControlError, DirectoryEntry},
     protocol::{InspectResult, TransferResult},
 };
 
@@ -46,6 +47,9 @@ pub(super) struct TransferHub {
     commits_tx: Sender<CommitOutcome>,
     commits_rx: Receiver<CommitOutcome>,
     pending_adoptions: HashMap<String, PendingAdoption>,
+    /// Offers of a session whose last offer has not ended here yet: its source
+    /// gave up on that one and tries again. They wait for that end.
+    early_offers: Vec<AdoptionOffer>,
     /// Requests held back until an adoption ends, and those that one released.
     waiting: Vec<PendingHttpRequest>,
     pub(super) released: Vec<PendingHttpRequest>,
@@ -152,6 +156,7 @@ impl TransferHub {
             commits_tx,
             commits_rx,
             pending_adoptions: HashMap::new(),
+            early_offers: Vec::new(),
             waiting: Vec::new(),
             released: Vec::new(),
             seen_epochs: HashMap::new(),
@@ -354,13 +359,20 @@ impl TransferHub {
                 }
             }
         }
-        while let Ok(offer) = self.offers_rx.try_recv() {
-            did_work = true;
-            self.consider_offer(layout, sessions, offer);
-        }
         while let Ok((id, outcome)) = self.commits_rx.try_recv() {
             did_work = true;
             self.finish_adoption(layout, sessions, packet_clients, &id, outcome)?;
+        }
+        let mut offers = std::mem::take(&mut self.early_offers);
+        let early = offers.len();
+        offers.extend(self.offers_rx.try_iter());
+        did_work |= offers.len() > early;
+        for offer in offers {
+            if self.pending_adoptions.contains_key(&offer.received.manifest.session.id) {
+                self.early_offers.push(offer);
+            } else {
+                self.consider_offer(layout, sessions, offer);
+            }
         }
         Ok(did_work)
     }
@@ -496,8 +508,10 @@ impl TransferHub {
         }
         let tail = match hosted.actor.release_transfer() {
             Ok(tail) => tail,
+            // The target took so long that more was printed than a move carries.
+            // Another try starts from the screen as it is then.
             Err(err) => {
-                abort_outgoing(hosted, transfer, packet_clients, layout, StatusCode::CONFLICT, &err);
+                abort_outgoing(hosted, transfer, packet_clients, layout, StatusCode::BAD_GATEWAY, &err);
                 return Ok(None);
             }
         };
@@ -616,7 +630,7 @@ impl TransferHub {
         maybe_refuse_adoption_for_test(&manifest.session.id)?;
         let id = &manifest.session.id;
         crate::session_name::validate_session_name(id)?;
-        if sessions.contains_key(id) || self.pending_adoptions.contains_key(id) || (self.held.contains_key(id) && !returning) {
+        if sessions.contains_key(id) || (self.held.contains_key(id) && !returning) {
             return Err(format!("session {id} is already live on this daemon"));
         }
         if layout.session_dir(id).exists() && !returning && !self.expected.contains(id) && !self.lent.contains(id) {
@@ -698,7 +712,8 @@ impl TransferHub {
 pub(super) fn take_held(socket: &std::path::Path) -> Result<Option<(Vec<HeldSession>, UnixStream)>, String> {
     let failed = |err: std::io::Error| err.to_string();
     let mut stream = UnixStream::connect(socket).map_err(failed)?;
-    stream.set_read_timeout(Some(transfer::DEFAULT_HANDSHAKE_TIMEOUT)).map_err(failed)?;
+    // No limit, on this thread that only follows the process: it may be stopped,
+    // and is asked for these only once.
     http_uds::write_request(&mut stream, http::Method::POST, "/held-sessions", &[]).map_err(failed)?;
     let response = http_uds::read_transfer_response_head(&mut stream).map_err(failed)?;
     if response.status != StatusCode::SWITCHING_PROTOCOLS {
@@ -786,6 +801,7 @@ fn prepare_outgoing(
         replay_snapshot: source.replay_snapshot,
         markers: source.markers,
         submitted_keys: source.submitted_keys,
+        set_aside_drafts: source.set_aside_drafts,
         recording_paused: source.recording_paused,
         controller_input_history: source.controller_input_history,
         program_status: source.program_status,
@@ -858,7 +874,7 @@ fn release_transferred_session(
         let channels: Vec<u32> =
             client.channels.iter().filter(|(_, channel)| channel.session_id == *id).map(|(channel, _)| *channel).collect();
         for channel in channels {
-            let _ = client.enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel, message: message.clone() });
+            let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: message.clone() }));
             client.channels.remove(&channel);
             if same_daemon {
                 client.disconnect();
@@ -940,6 +956,7 @@ fn adopt_session(
         replay_snapshot: manifest.replay_snapshot,
         markers: manifest.markers,
         submitted_keys: manifest.submitted_keys,
+        set_aside_drafts: manifest.set_aside_drafts,
         recording_paused: manifest.recording_paused,
         controller_input_history: manifest.controller_input_history,
         program_status: manifest.program_status,
@@ -989,6 +1006,152 @@ fn test_manifest_version() -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ghostty-vt")]
+    fn running(layout: &RuntimeLayout, id: &str) -> HostedSession {
+        let metadata = SessionMetadata {
+            id: id.into(),
+            vt_engine: cleat_protocol::vt::VtEngineKind::Ghostty,
+            cwd: None,
+            cmd: Some("cat".into()),
+            argv: None,
+            tags: Vec::new(),
+            environment_policy: Default::default(),
+            environment: Vec::new(),
+            record: false,
+            initial_size: Default::default(),
+            colors: Default::default(),
+        };
+        let directory = layout.session_dir(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        HostedSession::spawn(directory, metadata, layout.session_coordinates(id).unwrap()).unwrap()
+    }
+
+    // flotilla-org/flotilla#6052: whenever this target comes to read a request,
+    // its clock is past the limit for one, and it cuts the first connection as
+    // a daemon does that heard nothing in time.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_terminal_moves_to_a_target_that_is_held_up_past_its_limit() {
+        use super::super::{HttpHandshakePoll, PendingHttpHandshake, SESSION_HTTP_HANDSHAKE_DEADLINE};
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let hosted = running(&layout, "moving");
+        let program = nix::unistd::Pid::from_raw(inspect_hosted_session(&hosted, &[]).unwrap().process.leader_pid as i32);
+        let listener = std::os::unix::net::UnixListener::bind(layout.socket_path()).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let (mut source, mut target) = (TransferHub::new(), TransferHub::new());
+        target.expected.insert("moving".into());
+        let (mut left, mut arrived) = (HashMap::from([("moving".to_string(), hosted)]), HashMap::new());
+        let (response, mut answer) = UnixStream::pair().unwrap();
+        source.start_outgoing(left.get_mut("moving").unwrap(), response, layout.clone(), true, Duration::from_secs(600));
+        let mut connections = 0;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while source.busy() {
+            assert!(Instant::now() < deadline, "the move did not end");
+            source.service(&layout, &mut left, &mut Vec::new()).unwrap();
+            target.service(&layout, &mut arrived, &mut Vec::new()).unwrap();
+            let Ok((stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            connections += 1;
+            if connections == 1 {
+                continue;
+            }
+            stream.set_nonblocking(false).unwrap();
+            let mut ready = [nix::poll::PollFd::new(stream.as_fd(), nix::poll::PollFlags::POLLIN)];
+            nix::poll::poll(&mut ready, nix::poll::PollTimeout::NONE).unwrap();
+            let mut handshake = PendingHttpHandshake::new(stream).unwrap();
+            let late = Instant::now() + SESSION_HTTP_HANDSHAKE_DEADLINE * 2;
+            let Ok(HttpHandshakePoll::Ready(request)) = handshake.poll(late) else { panic!("the request was there") };
+            let mut stream = handshake.into_stream();
+            stream.set_nonblocking(false).unwrap();
+            match http_uds::route(&request) {
+                http_uds::Route::Root => http_uds::write_json(&mut stream, StatusCode::OK, &serde_json::json!({})).unwrap(),
+                http_uds::Route::Transfer => {
+                    http_uds::write_transfer_switching_protocols(&mut stream).unwrap();
+                    target.accept_incoming(stream, false);
+                }
+                route => panic!("{route:?}"),
+            }
+        }
+        assert_eq!(http_uds::read_response(&mut answer).unwrap().status, StatusCode::OK);
+        assert!(left.is_empty() && arrived.contains_key("moving"));
+        assert!(nix::sys::signal::kill(program, None).is_ok(), "its program runs on");
+        assert_eq!(connections, 3, "one was cut; one asked whether it is there, one carried the terminal");
+    }
+
+    // A source that gave up on a target that was held up tries again, perhaps
+    // before the target has learnt that the first try is over.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_second_try_waits_until_the_first_has_ended() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let hosted = running(&layout, "moving");
+        let mut target = TransferHub::new();
+        target.expected.insert("moving".into());
+        let mut arrived = HashMap::new();
+
+        // Each try as the source's own hub makes it, up to its descriptors.
+        let offer = || {
+            let (near, far) = UnixStream::pair().unwrap();
+            let source = hosted.actor.prepare_transfer().unwrap();
+            let manifest = FdTransferManifest {
+                version: MANIFEST_VERSION,
+                min_supported_version: MIN_SUPPORTED_VERSION,
+                fds: vec![FdManifestEntry { index: 0, role: FdRole::pty_master() }],
+                session: source.session,
+                size: source.size,
+                cell_pixel_size: source.cell_pixel_size,
+                child_pid: source.child_pid,
+                hosting_epoch: source.hosting_epoch + 1,
+                replay_snapshot: source.replay_snapshot,
+                markers: source.markers,
+                submitted_keys: source.submitted_keys,
+                set_aside_drafts: source.set_aside_drafts,
+                recording_paused: source.recording_paused,
+                controller_input_history: source.controller_input_history,
+                program_status: source.program_status,
+                program_reported: source.program_reported,
+            };
+            let pty = source.pty_master;
+            let sending = thread::spawn(move || {
+                let mut near = near;
+                crate::fd_transfer::send(&mut near, &manifest, &[pty.as_fd()]).unwrap();
+                near
+            });
+            let mut far = far;
+            let received = crate::fd_transfer::receive(&mut far).unwrap();
+            hosted.actor.abort_transfer().unwrap();
+            (sending.join().unwrap(), AdoptionOffer { embedded: false, received, stream: far })
+        };
+        let (mut first, offered) = offer();
+        target.offers_tx.send(offered).unwrap();
+        target.service(&layout, &mut arrived, &mut Vec::new()).unwrap();
+        let mut ready = [0; 5];
+        first.read_exact(&mut ready).unwrap();
+        assert_eq!(ready[0], 1, "ready");
+
+        let (mut second, offered) = offer();
+        target.offers_tx.send(offered).unwrap();
+        target.service(&layout, &mut arrived, &mut Vec::new()).unwrap();
+        second.set_nonblocking(true).unwrap();
+        assert_eq!(second.read(&mut ready).unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "neither taken nor refused");
+
+        drop(first);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while target.early_offers.len() == 1 {
+            assert!(Instant::now() < deadline, "the first did not end");
+            target.service(&layout, &mut arrived, &mut Vec::new()).unwrap();
+        }
+        second.set_nonblocking(false).unwrap();
+        second.read_exact(&mut ready).unwrap();
+        assert_eq!(ready[0], 1, "ready");
+        assert!(arrived.is_empty(), "neither source has committed");
+    }
 
     #[test]
     fn a_list_waits_for_an_adoption_to_end_and_is_not_asked_again_before() {

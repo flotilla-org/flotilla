@@ -120,7 +120,7 @@ fn the_observation_keeps_the_facts_admission_and_health_read() {
                 ("image_digests".to_owned(), json!({"docker": ["sha256:a"]})),
             ]),
             fulfilment_facts: serde_json::from_value(json!({"docker-on-kiwi": {
-                "gui_session_logged_in": false, "observed_at": "2026-10-29T00:00:00Z", "free_vessel_slots": 2, "image_present": true,
+                "gui_session_logged_in": false, "observed_at": "2026-10-29T00:00:00Z", "image_present": true,
                 "image": {"image_ref": "crew:1", "local_image_id": "sha256:b"}, "toolchains": {"rust": "1.99.0"},
                 "harnesses": {"claude-code": {"version": "2.1", "models": {"opus": {"usable": true, "source": "probe"}}}}}}))
             .expect("facts"),
@@ -149,11 +149,11 @@ fn the_observation_keeps_the_facts_admission_and_health_read() {
     }
 }
 
-/// The crew-pool fact the kind `host-direct` keeps from a probe that found `slots` and said `missing`.
-fn pool_missing(spec: HostSpec, slots: Option<u32>, missing: Option<bool>) -> Option<bool> {
+/// The crew-pool fact the kind `host-direct` keeps from a probe that said `missing`.
+fn pool_missing(spec: HostSpec, missing: Option<bool>) -> Option<bool> {
     let status = HostStatus {
         fulfilment_facts: serde_json::from_value(json!({"host-direct": {
-            "gui_session_logged_in": false, "observed_at": "2026-10-29T00:00:00Z", "free_vessel_slots": slots,
+            "gui_session_logged_in": false, "observed_at": "2026-10-29T00:00:00Z",
             "crew_pool_missing": missing}}))
         .expect("facts"),
         ..HostStatus::default()
@@ -163,15 +163,13 @@ fn pool_missing(spec: HostSpec, slots: Option<u32>, missing: Option<bool>) -> Op
 }
 
 // Behaviour: whether a kind's crew pool is missing is the probe's fact, kept as it says and absent
-// when it says nothing; free slots, a judgement under a cap or not, never stand in for it.
+// when it says nothing, on a capped host or not.
 #[test]
 fn a_kinds_crew_pool_is_missing_only_as_the_probe_says() {
     let capped = HostSpec { max_vessels: Some(2), ..HostSpec::default() };
     for spec in [HostSpec::default(), capped, ssh("kiwi")] {
-        for slots in [Some(0), Some(3), None] {
-            for missing in [Some(true), Some(false), None] {
-                assert_eq!(pool_missing(spec.clone(), slots, missing), missing, "{slots:?} {missing:?}");
-            }
+        for missing in [Some(true), Some(false), None] {
+            assert_eq!(pool_missing(spec.clone(), missing), missing);
         }
     }
 }

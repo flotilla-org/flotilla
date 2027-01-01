@@ -9,8 +9,8 @@ use std::sync::Arc;
 use flotilla_protocol::{AgentOverride, ConvoyStartIntent};
 use flotilla_resources::{
     dispatch_weights::FLEET_WEIGHTS, CredentialConsumer, CrewSource, CrewSpec, DispatchSurface, DispatchWeights, DispatchWeightsSpec,
-    FamilyNames, FeatureRow, FeatureSource, HarnessWeights, InputMeta, PrincipalRef, Project, ProjectRepositorySpec, ProjectSpec,
-    Repository, RepositorySpec, ResolvedSetting, Selector, VesselRequirement, Weight, WorkflowTemplate, WorkflowTemplateSpec,
+    FamilyNames, FeatureRow, FeatureSource, HarnessWeights, InputMeta, Project, ProjectRepositorySpec, ProjectSpec, Repository,
+    RepositorySpec, ResolvedSetting, Selector, VesselRequirement, Weight, WorkflowTemplate, WorkflowTemplateSpec,
 };
 
 use crate::convoy_admission::{handler_contract_fixture, register_host_direct_kind_with, HandlerContractFixture, PreparedConvoyAdmission};
@@ -79,7 +79,6 @@ async fn fixture_without_accounts(
             toolchains: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             gui_session_logged_in: false,
-            free_vessel_slots: None,
             crew_pool_missing: None,
             image: None,
             image_present: None,
@@ -137,7 +136,7 @@ fn intent(features: &[&str], surface: Option<&str>) -> ConvoyStartIntent {
 
 async fn admit(fixture: &HandlerContractFixture, seed: u64, intent: &ConvoyStartIntent) -> Result<PreparedConvoyAdmission, String> {
     fixture.owner.set_account_random(Arc::new(SeededRandom::new(seed)));
-    fixture.owner.prepare_convoy_admission("flotilla", intent, &PrincipalRef::implicit_for_namespace("flotilla")).await
+    fixture.owner.prepare_convoy_admission("flotilla", intent).await
 }
 
 fn setting(prepared: &PreparedConvoyAdmission, field: &str) -> Option<ResolvedSetting> {
@@ -604,14 +603,7 @@ async fn a_feature_row_added_through_the_verbs_changes_the_draw_for_a_task_carry
         ("metadata.namespace".to_owned(), serde_json::json!("flotilla")),
     ]);
     let subjects = [flotilla_verbs::Subject { address: fleet, row }];
-    let caller = flotilla_protocol::CommandCaller {
-        principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
-    };
+    let caller = flotilla_protocol::CommandCaller { by: flotilla_protocol::By::NotKnown, ..Default::default() };
     let call = flotilla_verbs::Call { caller: &caller, subjects: &subjects, invocation: "i-1" };
     const NEW: &str = "touches-the-wire-format";
     let sentence = "The task changes bytes another build reads.";

@@ -10,7 +10,7 @@ use flotilla_address::Address;
 use flotilla_engine_messages::ports::{Delivery, Undelivered};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
-    Command, CommandAction, CommandValue,
+    Command, CommandAction, CommandCaller, CommandValue,
 };
 use flotilla_schema::Tokens;
 use futures::stream::BoxStream;
@@ -80,7 +80,7 @@ pub(crate) struct CallDelivery(pub(crate) Arc<dyn OwnerCalls>);
 impl Delivery for CallDelivery {
     async fn admit(&self, home: &str, namespace: &str, document: serde_json::Value) -> Result<flotilla_messaging::Admitted, Undelivered> {
         let command = Command::builder().action(CommandAction::ResourceApply { namespace: namespace.to_owned(), document }).build();
-        match self.0.call(home, CommandCall { command, on_behalf_of: None }, &mut |_| {}).await {
+        match self.0.call(home, CommandCall { command, on_behalf_of: CommandCaller::asking() }, &mut |_| {}).await {
             Called::Answered(answer, _) => match *answer {
                 CommandValue::ResourceObject(object) => admitted(&object.value).map_err(Undelivered::Refused),
                 CommandValue::Error { message } => Err(Undelivered::Refused(message)),

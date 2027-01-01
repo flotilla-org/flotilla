@@ -96,6 +96,7 @@ impl Command {
             | Command::Mark { id, .. }
             | Command::Send { id, .. }
             | Command::ClearComposer { id, .. }
+            | Command::RestoreComposer { id, .. }
             | Command::Escape { id }
             | Command::Interrupt { id }
             | Command::Wait { id, .. }
@@ -136,6 +137,7 @@ impl Command {
             Command::Mark { .. } => "mark",
             Command::Send { .. } => "send",
             Command::ClearComposer { .. } => "clear-composer",
+            Command::RestoreComposer { .. } => "restore-composer",
             Command::Interrupt { .. } => "interrupt",
             Command::Escape { .. } => "escape",
             Command::Wait { .. } => "wait",
@@ -753,6 +755,23 @@ resolved through the live daemon socket. \n\
         controller_idle: Duration,
         #[arg(long, value_name = "NAME", help = "Set a named marker before clearing (requires recording)")]
         mark_before: Option<String>,
+        /// Keep the draft with the session, in the same step, until restore-composer types it back.
+        #[arg(long)]
+        set_aside: bool,
+    },
+    /// Type back the drafts `clear-composer --set-aside` keeps, without submitting them
+    #[command(after_long_help = "Types them only into an empty composer, once controller input has been \
+                           quiet for --controller-idle, and forgets them in the same step. With \
+                           nothing set aside it writes nothing and succeeds. `list --json` and \
+                           `inspect --json` report draft_set_aside while any are kept; they go with \
+                           the session when its program ends.\n\n\
+                           Exit codes: 0 typed back or nothing to do, 1 refused and still set aside \
+                           (retryable: not-matched, role-absent, controller-active), 2 unsupported or error.")]
+    RestoreComposer {
+        id: String,
+        /// Refuse unless controller input has been quiet for this duration.
+        #[arg(long, value_name = "DURATION", value_parser = crate::duration_parser::parse_humantime_or_seconds)]
+        controller_idle: Duration,
     },
     /// Send Ctrl-C to a session
     Interrupt { id: String },
@@ -1625,20 +1644,15 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                 Err(error) => ExecResult::Err(error.to_string()),
             }
         }
-        Command::ClearComposer { id, draft, controller_idle, mark_before } => {
-            let controller_idle_ms = match controller_idle_millis(controller_idle) {
-                Ok(ms) => ms,
-                Err(error) => return ExecResult::Err(error),
-            };
-            match service
-                .send_transaction(&id, &http_uds::InputRequest::GuardedClear { draft, controller_idle_ms, marker_name: mark_before })
-            {
-                Ok(outcome) => ExecResult::Ok(outcome.marker_offset.map(|offset| offset.to_string())),
-                Err(error) => {
-                    ExecResult::Exit { code: if error.status == 409 { 1 } else { 2 }, message: Some(error.to_string()), output: None }
-                }
-            }
+        Command::ClearComposer { id, draft, controller_idle, mark_before, set_aside } => {
+            composer_transaction(service, &id, controller_idle, |controller_idle_ms| match set_aside {
+                true => http_uds::InputRequest::SetDraftAside { draft, controller_idle_ms, marker_name: mark_before },
+                false => http_uds::InputRequest::GuardedClear { draft, controller_idle_ms, marker_name: mark_before },
+            })
         }
+        Command::RestoreComposer { id, controller_idle } => composer_transaction(service, &id, controller_idle, |controller_idle_ms| {
+            http_uds::InputRequest::RestoreDrafts { controller_idle_ms }
+        }),
         Command::Interrupt { id } => match service.send_keys(&id, &[0x03]) {
             Ok(()) => ExecResult::Ok(None),
             Err(e) => ExecResult::Err(e),
@@ -1735,6 +1749,22 @@ struct WaitOptions {
     states: Vec<ProgramState>,
     timeout: f64,
     json: bool,
+}
+
+fn composer_transaction(
+    service: &SessionService,
+    id: &str,
+    controller_idle: Duration,
+    request: impl FnOnce(u64) -> http_uds::InputRequest,
+) -> ExecResult {
+    let controller_idle_ms = match controller_idle_millis(controller_idle) {
+        Ok(ms) => ms,
+        Err(error) => return ExecResult::Err(error),
+    };
+    match service.send_transaction(id, &request(controller_idle_ms)) {
+        Ok(outcome) => ExecResult::Ok(outcome.marker_offset.map(|offset| offset.to_string())),
+        Err(error) => ExecResult::Exit { code: if error.status == 409 { 1 } else { 2 }, message: Some(error.to_string()), output: None },
+    }
 }
 
 /// Durations round up to whole milliseconds so a guard is never shorter than requested.

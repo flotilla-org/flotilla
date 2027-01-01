@@ -86,7 +86,7 @@ pub fn resolve_title<'a>(convoys: impl IntoIterator<Item = &'a ListedConvoy>, ca
 }
 
 fn level_of(name: &str, convoy: &ListedRecord, caller: &TitleCaller<'_>) -> TitleLevel {
-    if convoy.started_by.as_ref().is_some_and(|starter| started_by(starter, caller)) {
+    if convoy.made_by.address().is_some_and(|maker| of_seat(&maker, caller)) {
         TitleLevel::StartedByYou
     } else if name == caller.convoy {
         TitleLevel::OwnConvoy
@@ -97,10 +97,8 @@ fn level_of(name: &str, convoy: &ListedRecord, caller: &TitleCaller<'_>) -> Titl
     }
 }
 
-/// Whether the starter's session address names a session of the caller's seat: its convoy and
-/// role. A crew restarted in its seat still finds what its seat started.
-fn started_by(session: &str, caller: &TitleCaller<'_>) -> bool {
-    session
-        .parse::<Address>()
-        .is_ok_and(|address| address.get(AddressKind::Convoy) == Some(caller.convoy) && address.get(AddressKind::Role) == Some(caller.role))
+/// Whether `maker` is a session of the caller's seat: its convoy and role. A crew restarted in its
+/// seat still finds what its seat started.
+fn of_seat(maker: &Address, caller: &TitleCaller<'_>) -> bool {
+    maker.get(AddressKind::Convoy) == Some(caller.convoy) && maker.get(AddressKind::Role) == Some(caller.role)
 }

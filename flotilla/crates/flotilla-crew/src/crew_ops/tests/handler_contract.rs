@@ -1,6 +1,6 @@
 use super::*;
 use crate::crew_operations::{ConvoySubjects, CrewOperations, Ruling};
-use flotilla_protocol::{CommandCaller, CommandValue, CrewCommandContext, PrincipalRef};
+use flotilla_protocol::{By, CommandCaller, CommandValue, CrewCommandContext};
 
 /// The operations of `crew` over `surface`; these lifecycle scenarios make no subject edit.
 fn operations(crew: Arc<CrewService>, surface: &ResourceReads, held: &Held) -> CrewOperations {
@@ -29,17 +29,9 @@ fn context(held: &Held) -> CrewCommandContext {
 async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
     let crew = operations(crew, &surface, &held);
-    let operator = CommandCaller {
-        principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
-        process: None,
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
-    };
+    let operator = CommandCaller { by: By::NotKnown, ..Default::default() };
     let crew_caller = CommandCaller {
-        principal_ref: operator.principal_ref.clone(),
-        process: None,
+        by: operator.by.clone(),
         crew: Some(
             flotilla_protocol::CallerCrew::builder()
                 .namespace("flotilla".into())
@@ -49,9 +41,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
                 .crew_id(held.session.clone())
                 .build(),
         ),
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
     let fail = |caller: Option<&CommandCaller>| {
         let (crew, context, caller) = (crew.clone(), context(&held), caller.cloned());
@@ -59,7 +49,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     };
     for caller in [None, Some(&crew_caller)] {
         let refused = fail(caller).await.expect_err("only an operator fails a crew");
-        assert!(refused.contains("requires an operator principal"), "{refused}");
+        assert!(refused.contains("requires an operator"), "{refused}");
         let convoy = held.convoy();
         assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working);
     }
@@ -126,14 +116,7 @@ async fn an_escalation_with_no_receiver_is_refused() {
         .operation(flotilla_protocol::CrewSupervisionAction::Escalate)
         .message("raise this".into())
         .build();
-    let operator = CommandCaller {
-        principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
-    };
+    let operator = CommandCaller { by: By::NotKnown, ..Default::default() };
     let refused = crew.resolve_stall(&ruling, Some(&operator)).await.expect("an answer");
     assert!(matches!(refused, CommandValue::CrewEscalationRefused { rung: flotilla_protocol::StallRung::Operator, .. }), "{refused:?}");
     assert_eq!(held.convoy(), convoy);

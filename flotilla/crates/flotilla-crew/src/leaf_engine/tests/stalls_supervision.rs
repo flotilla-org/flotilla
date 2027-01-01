@@ -578,7 +578,7 @@ async fn unavailable_governor_tells_the_operator_once() {
             GovernorUnavailable::DeliveryError => case.delivery.unavailable.store(true, Ordering::SeqCst),
             GovernorUnavailable::NoLiveGeneration => {
                 let governor = case.home.view(&governor);
-                case.home.engine().abandon(&governor.launch, "operator", "abandoned").await.expect("abandon the governor");
+                case.home.engine().abandon(&governor.launch, "abandoned").await.expect("abandon the governor");
             }
             GovernorUnavailable::CrewMissing => {}
         }

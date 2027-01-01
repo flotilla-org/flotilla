@@ -1192,6 +1192,63 @@ async fn an_unreadable_start_set_ends_the_controller_with_the_error() {
     assert!(world.actuator.script().released.is_empty(), "nothing is released without its start set");
 }
 
+/// The environments' records, whose store does not take the next so many findings of a loss.
+struct Unwritable(super::LifecycleRecords<EnvironmentKind>, std::sync::atomic::AtomicUsize);
+
+impl super::ControlledRecords<EnvironmentKind> for Unwritable {
+    fn code(&self) -> KindCode {
+        self.0.code()
+    }
+
+    fn home(&self) -> &str {
+        self.0.home()
+    }
+
+    fn get(&self, name: &str) -> Result<Option<super::Controlled<EnvironmentRequest>>, String> {
+        self.0.get(name)
+    }
+
+    fn live(&self) -> Result<Vec<String>, String> {
+        self.0.live()
+    }
+
+    fn step(&self, name: &str, step: &Step, at: Timestamp) -> Result<(), crate::engine::EngineError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if matches!(step, Step::Vanished { .. }) && self.1.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok() {
+            return Err(crate::engine::EngineError::Failed("the disk is full".into()));
+        }
+        self.0.step(name, step, at)
+    }
+
+    fn finish_launch_request(&self, name: &str, at: Timestamp) -> Result<(), crate::engine::EngineError> {
+        self.0.finish_launch_request(name, at)
+    }
+}
+
+// Behaviour (#6027): a pushed absence the store did not take, told only once, is found again on the
+// backoff and recorded once the store takes it.
+#[tokio::test(start_paused = true)]
+async fn a_pushed_absence_that_was_not_written_is_found_again() {
+    let world = World::open();
+    world.request("a");
+    let records = super::LifecycleRecords(Arc::clone(&world.environments) as Arc<dyn Lifecycles<EnvironmentKind>>);
+    let records = Arc::new(Unwritable(records, 3.into()));
+    let controller = Controller::over(
+        Arc::clone(&records) as Arc<dyn super::ControlledRecords<EnvironmentKind>>,
+        Arc::clone(&world.actuator),
+        Arc::new(PausedClock::start()),
+        Arc::clone(&world.service),
+        &DoorChanges::default(),
+    )
+    .expect("controller");
+    let (backing, receiver) = mpsc::channel(8);
+    let _running = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(controller.run(receiver)));
+    world.until("a realised", |world| world.state("a").realised()).await;
+    backing.send(BackingEvent { name: "a".into(), observed: Backing::Absent { reason: None } }).await.expect("send");
+    world.until_within(Duration::from_secs(60), "a lost", |world| world.state("a").gone()).await;
+    assert_eq!(records.1.load(std::sync::atomic::Ordering::SeqCst), 0, "the store refused it first");
+}
+
 /// A try that waits on record `awaited`, such as a request another role has not answered.
 fn awaiting(awaited: &str) -> ProviderFailure {
     ProviderFailure::awaiting(Cause::new(CauseCategory::Transient, format!("waiting on {awaited}")), record(awaited))

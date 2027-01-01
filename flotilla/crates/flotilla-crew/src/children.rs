@@ -35,7 +35,7 @@ impl ArtifactBodies for NoArtifactBodies {
     }
 }
 
-/// The seat that started a convoy, as its `started_by` names it: a role of a convoy record.
+/// The seat that started a convoy, as its record says who made it: a role of a convoy record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartingSeat {
     pub convoy: String,
@@ -45,8 +45,7 @@ pub struct StartingSeat {
 /// The seat whose session started `convoy`, when one did: a person's or an ensure's start names
 /// none.
 pub fn starting_seat(convoy: &ConvoyRead) -> Option<StartingSeat> {
-    let starter = convoy.launch.started_by.as_ref()?;
-    let session: flotilla_address::Address = starter.session.parse().ok()?;
+    let session = convoy.launch.starter()?;
     let parent = session.get(flotilla_address::Kind::Convoy)?;
     let role = session.get(flotilla_address::Kind::Role)?;
     // A convoy never reports to itself.
@@ -68,7 +67,7 @@ pub fn starter(convoy: &ConvoyRead) -> Option<Starter> {
     if let Some(seat) = starting_seat(convoy) {
         return Some(Starter::Seat(seat));
     }
-    let session: flotilla_address::Address = convoy.launch.started_by.as_ref()?.session.parse().ok()?;
+    let session = convoy.launch.starter()?;
     flotilla_resources::outside_session(&session).is_some().then_some(Starter::Session(session))
 }
 
@@ -154,8 +153,7 @@ impl ChildState {
         let address = flotilla_address::Address::project(&convoy.launch.project)
             .and_then(|project| project.child(flotilla_address::Kind::Convoy, convoy.role()))
             .map_err(|error| format!("convoy `{}`: {error}", convoy.name()))?;
-        let title = convoy.launch.title.clone().filter(|title| !title.trim().is_empty());
-        let called = title.unwrap_or_else(|| convoy.role().to_owned());
+        let called = convoy.launch.called();
         let (phase, finished_at) = (convoy.phase, convoy.finished_at());
         let asked = |waits: fn(&StalledCondition) -> bool| {
             let mut asked: Vec<_> = convoy

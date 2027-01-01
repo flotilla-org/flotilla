@@ -12,7 +12,7 @@ use flotilla_daemon_testkit::{daemon::TestDaemon, daemon::NAMESPACE, tender::Tes
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{
     result_set::{front_door, front_door_publication_name},
-    Command, CommandAction, CommandValue, PrincipalRef,
+    By, Command, CommandAction, CommandValue,
 };
 use flotilla_resources::{
     FleetDesignation, FleetDesignationSpec, FleetPerson, Host, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
@@ -36,6 +36,7 @@ fn designation(homes: &[&Instance], people: &[(&str, &Instance)]) -> FleetDesign
             .iter()
             .map(|(name, instance)| FleetPerson { name: (*name).to_owned(), instances: vec![instance.fingerprint.0.clone()] })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -173,12 +174,9 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         client
     };
     let started = first.wait_convoy("james's convoy", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
-    assert_eq!(
-        started.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        Some(PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() })
-    );
+    assert_eq!(started.launch.made_by, By::person("james"));
     // The connection's spans and the command's record name the person and the instance.
-    logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=james via studio"]).await;
+    logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=person:james via studio"]).await;
     second.wait_convoy("the person's convoy followed", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
     second.apply::<WorkflowTemplate>("written-at-second", CrewMix::Coder.workflow(0)).await;
     first
@@ -314,5 +312,53 @@ async fn written_at_each_reaches_the_other(first: &TestDaemon, second: &TestDaem
     for (at, to, name) in [(first, second, format!("{after}-at-first")), (second, first, format!("{after}-at-second"))] {
         at.apply::<WorkflowTemplate>(&name, CrewMix::Coder.workflow(0)).await;
         to.wait(&name, |template: &ResourceObject<WorkflowTemplate>| template.metadata.name == name).await;
+    }
+}
+
+// Three homes that all reach each other, and a person's machine that dials the first alone and that
+// each home trusts by its key. Through the first the person is bound to every home's front door and
+// is themselves at each.
+#[tokio::test(start_paused = true)]
+async fn a_persons_machine_reaches_every_home_through_the_one_it_dials() {
+    let mut homes = Vec::new();
+    for name in ["first", "second", "third"] {
+        homes.push(TestDaemon::builder().settings(&format!("host_name = \"{name}\"\n")).tender(true).start().await);
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    let [first, second, third] = &homes[..] else { panic!("three homes") };
+    TestDaemon::trust(first, second).await;
+    TestDaemon::trust(first, third).await;
+    TestDaemon::trust(second, third).await;
+    let dir = tempfile::tempdir_in("/tmp").expect("instance's directory");
+    let machine = TestTender::start(&dir.path().join("m"));
+    let kiwi = machine.identity().await;
+    let mut instances = Vec::new();
+    for home in &homes {
+        instances.push(home.account_tender().identity().await);
+    }
+    machine.trust(&instances[0], "first").await;
+    machine.trust_key(&instances[1], "second").await;
+    machine.trust_key(&instances[2], "third").await;
+    let listed: Vec<&Instance> = instances.iter().collect();
+    for (at, home) in homes.iter().enumerate() {
+        home.account_tender().trust_key(&kiwi, "kiwi").await;
+        home.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&listed, &[("ada", &kiwi)])).await;
+        until_bound(&machine, &instances[at], true).await;
+        let door = front_door_binding(&machine, &instances[at]).await.expect("the person's Binding");
+        let name = format!("adas-{at}");
+        let document = serde_json::json!({
+            "apiVersion": "flotilla.work/v1",
+            "kind": "WorkflowTemplate",
+            "metadata": { "name": name, "namespace": NAMESPACE },
+            "spec": CrewMix::Coder.workflow(0),
+        });
+        {
+            let _busy = rigging_process::busy::busy();
+            let client = SocketDaemon::connect(&door).await.expect("the person connects");
+            let apply = CommandAction::ResourceApply { namespace: NAMESPACE.into(), document };
+            client.execute(Command::builder().action(apply).build()).await.expect("the person writes there");
+        }
+        let written = home.wait_row("ada's template", "workflow_template", &format!("resource.name == \"{name}\""), |_| true).await;
+        assert_eq!(written["made_by"], "person:ada", "{written:?}");
     }
 }

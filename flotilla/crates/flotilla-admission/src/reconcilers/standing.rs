@@ -18,7 +18,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_charter::ops_entry::materialized_workflow_name;
-use flotilla_protocol::{NodeId, PrincipalRef};
+use flotilla_protocol::NodeId;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, OpenAttention, Sender, Subject},
     convoy::engine::{launch_of, standing_name, EngineConvoys, OpenStanding, RelaunchCause},
@@ -482,8 +482,7 @@ impl StandingReconciler {
         let reason = format!("standing role {role}@{project} is held by its earlier convoy {holder} at {home}");
         for convoy in &superseded {
             warn!(%project, %role, %convoy, %holder, %home, "abandoning a superseded standing convoy");
-            let principal = PrincipalRef::implicit_for_namespace(namespace);
-            self.written.collecting(self.teardown.abandon(namespace, convoy, &reason, Some(&principal))).await?;
+            self.written.collecting(self.teardown.abandon(namespace, convoy, &reason)).await?;
             self.forget(convoy);
         }
         Ok(Some(format!("{role}@{project}: retired superseded convoy {}", superseded.into_iter().collect::<Vec<_>>().join(", "))))
@@ -745,7 +744,7 @@ impl StandingReconciler {
             let fact = Fact::Refused { project: project.clone(), role: role.clone(), convoy: convoy.to_owned() };
             // The same refusal is one open attention; a person's acknowledgement answers the
             // refusals before it, and a later one tells them again.
-            self.attentions.raise(namespace, &Attention::new(fact, format!("AdmissionRefused: {reason}"), now)).await?;
+            self.attentions.raise(namespace, &Attention::new(fact, reason.clone(), now)).await?;
             return Ok(format!("admission refused ({refusals} consecutive refusals); waiting for {REFUSED_NEEDS}: {reason}"));
         };
         self.due_at(convoy, retry_at);
@@ -1283,8 +1282,8 @@ mod tests {
 
     #[async_trait]
     impl ConvoyTeardown for Admission {
-        async fn abandon(&self, _: &str, name: &str, reason: &str, _: Option<&PrincipalRef>) -> Result<(), String> {
-            self.home.convoys.path().abandon(&self.home.convoy(name).launch, "operator", reason).await
+        async fn abandon(&self, _: &str, name: &str, reason: &str) -> Result<(), String> {
+            self.home.convoys.path().abandon(&self.home.convoy(name).launch, reason).await
         }
         async fn withdraw(&self, _: &str, name: &str, reason: &str) -> Result<(), String> {
             self.home.convoys.path().withdraw(&self.home.convoy(name).launch, reason).await.map(drop)
@@ -1377,7 +1376,7 @@ mod tests {
 
         async fn end(&self, convoy: &str) {
             let convoy = self.admission.home.convoy(convoy).launch;
-            self.admission.home.convoys.path().fail(&convoy, "operator", "failed").await.expect("end the convoy");
+            self.admission.home.convoys.path().fail(&convoy, "failed").await.expect("end the convoy");
         }
 
         async fn attentions(&self) -> Vec<OpenAttention> {
@@ -1446,7 +1445,7 @@ mod tests {
                 let role = if index == 0 || index >= 58 { "wanted" } else { "other" };
                 let opened = flotilla_engine_convoys_testkit::open_role(&path, PROJECT, role).await;
                 if index < 59 {
-                    path.abandon(&home.convoy(&opened).launch, "operator", "ended").await.expect("end the run");
+                    path.abandon(&home.convoy(&opened).launch, "ended").await.expect("end the run");
                 }
             }
         }
@@ -1462,6 +1461,17 @@ mod tests {
         assert!(held.iter().all(|convoy| convoy.role() == "wanted"), "{held:?}");
         assert!(fixture.controller.of_role(&(PROJECT.into(), "absent".into())).expect("no role").is_empty());
         assert_eq!(home.convoys.convoy_listings(), listings);
+    }
+
+    // Behaviour (#5696): git declares a role, so flotilla made its convoy, whoever's command had git
+    // read; and what waits on whoever started it goes to the operator.
+    #[tokio::test(start_paused = true)]
+    async fn a_roles_convoy_is_made_by_nobody_whoever_had_it_declared() {
+        let fixture = Fixture::new().await;
+        let declared = [role(ROLE, "standing")];
+        flotilla_schema::by::asking(flotilla_schema::By::person("ada"), fixture.declare(&declared)).await;
+        let opened = fixture.open();
+        assert_eq!((&opened.made_by, opened.dispatcher()), (&flotilla_schema::By::Nobody, None));
     }
 
     // Behaviour: a pass a change named visits those convoys alone: another role waits for a pass

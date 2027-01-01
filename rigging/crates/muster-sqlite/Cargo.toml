@@ -1,0 +1,20 @@
+[package]
+name = "muster-sqlite"
+version = "0.1.0"
+publish = false
+description = "Keeps Muster's signed changes in a SQLite file"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+flotilla-cbor = {workspace = true}
+muster = {workspace = true}
+rigging-sqlite = {workspace = true}
+thiserror = {workspace = true}
+
+[dev-dependencies]
+tempfile = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

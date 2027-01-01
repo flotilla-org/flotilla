@@ -141,12 +141,7 @@ impl Conformance for RootConformance {
             "Unsuspend" => step(home.apply(NAME, Unsuspend { document: document() }, &(), at)),
             "RequestResolution" => step(home.apply(
                 NAME,
-                RequestResolution {
-                    document: document(),
-                    act: act_of(&o["act"]),
-                    token: text(&o["token"]).to_owned(),
-                    by: Some(text(&o["by"]).to_owned()),
-                },
+                RequestResolution { document: document(), act: act_of(&o["act"]), token: text(&o["token"]).to_owned() },
                 &(),
                 at,
             )),
@@ -180,7 +175,7 @@ impl Conformance for RootConformance {
                     Act::Sync => "Sync",
                     Act::Adopt => "Adopt",
                 };
-                (key(document), json!({ "act": variant(act, unit()), "token": record.token, "by": record.by.0, "outcome": outcome_value(&record.outcome) }))
+                (key(document), json!({ "act": variant(act, unit()), "token": record.token, "outcome": outcome_value(&record.outcome) }))
             })),
         });
         match state {

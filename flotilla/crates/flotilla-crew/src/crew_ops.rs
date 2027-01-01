@@ -30,7 +30,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_messaging::Intent;
 use flotilla_protocol::{
-    CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, LifecycleReading, PrincipalRef,
+    By, CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, LifecycleReading,
     ResourceRef,
 };
 use flotilla_resources::checkout_integration::change_request_subjects_from_claim;
@@ -239,7 +239,8 @@ pub struct CrewSupervisionRequest<'a> {
     pub operation: flotilla_protocol::CrewSupervisionAction,
     pub message: &'a str,
     pub actor_crew_id: Option<&'a str>,
-    pub principal: Option<&'a PrincipalRef>,
+    /// Who asks, where an operator may rule: anyone but a crew's own command.
+    pub operator: Option<&'a By>,
 }
 
 pub struct CrewTurnDeliveryActuator {
@@ -430,7 +431,6 @@ pub(crate) fn turn_intent(request: &CrewTurnIntent, sender: flotilla_address::Ad
     intent.references = request.references.clone();
     intent.expectation = request.expectation.clone();
     intent.delivery_condition = request.delivery_condition.clone();
-    intent.principal = request.sender.principal();
     intent
 }
 
@@ -464,10 +464,8 @@ pub struct MessageAttribution {
 impl MessageAttribution {
     /// An operator as sender: a person from the role they hold, or the session a caller is
     /// recorded as ([`Party::operator`]) from its own address.
-    pub fn operator(principal: Option<&PrincipalRef>) -> Self {
-        let name = principal.map_or(PrincipalRef::IMPLICIT_NAME, |principal| principal.name.as_str());
-        let party = Party::operator(name);
-        Self { sender: party.operator_name(name), party, in_reply_to: None, invocation: None }
+    pub fn operator(by: &By) -> Self {
+        Self { sender: by.who().to_owned(), party: Party::operator(by), in_reply_to: None, invocation: None }
     }
 
     /// A crew member as sender (#4967): its role in its convoy, in `project`, sending as itself.
@@ -1084,20 +1082,19 @@ impl CrewService {
             .await?;
         // An operator's unlink stands against a claim's rediscovery.
         if let Some(subject) = produced.filter(|subject| !convoy.launch.unlinked.contains(subject)) {
-            let principal = format!("crew:{}/{}", context.vessel, context.caller_role);
-            engine.link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Claim, &principal).await?;
+            engine.link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Claim).await?;
         }
         Ok(())
     }
 
-    /// An operator's forced completion of the caller's part: a verdict keeping its open promises,
-    /// attributed to `principal`. Crews report their work with `crew submit` instead.
+    /// An operator's forced completion of the caller's part: a verdict keeping its open promises.
+    /// Crews report their work with `crew submit` instead.
     pub async fn complete(
         &self,
         requested: &CrewCommandContext,
         message: Option<String>,
         disposition: Option<String>,
-        principal: Option<PrincipalRef>,
+        operator: bool,
     ) -> Result<flotilla_protocol::CommandValue, String> {
         let routing = self.resolve_crew_routing_context(requested).await?;
         let namespace = routing.command_context.namespace.as_deref().expect("resolved crew routing context has a namespace");
@@ -1111,7 +1108,9 @@ impl CrewService {
             .is_some_and(|session| session.is_running() && !session.is_idle(self.agent_view(session).as_ref()));
         let convoy = self.convoy(convoy_name)?;
         ensure_crew_work_is_defined(&convoy, &context)?;
-        let principal = principal.ok_or_else(|| "a forced completion requires an operator principal".to_string())?;
+        if !operator {
+            return Err("a forced completion requires an operator".to_string());
+        }
         let engine = self.deciding(&convoy)?;
         // `--force` is an operator's attributed verdict on the crew's open promises (#3574
         // decision 8); the engine refuses what it may not keep. The crew's completion is its
@@ -1120,27 +1119,20 @@ impl CrewService {
             flotilla_resources::convoy::engine::VerdictScope { vessel: context.vessel.clone(), role: Some(context.caller_role.clone()) };
         let reason = message.unwrap_or_else(|| "operator forced completion".to_string());
         tracing::info!(convoy = %convoy_name, vessel = %context.vessel, role = %context.caller_role, ?disposition,
-            completed_while_crew_active, principal = %principal.name, "operator forced crew completion");
-        engine.keep_by_verdict(&convoy.launch, &scope, &principal.name, &reason).await?;
+            completed_while_crew_active, by = %By::current().who(), "operator forced crew completion");
+        engine.keep_by_verdict(&convoy.launch, &scope, &reason).await?;
         Ok(CommandValue::Ok)
     }
 
-    pub async fn fail(
-        &self,
-        requested: &CrewCommandContext,
-        message: String,
-        force: bool,
-        principal: Option<&PrincipalRef>,
-    ) -> Result<(), String> {
-        if !force || principal.is_none() || requested.crew_id.is_some() {
-            return Err("crew fail requires an operator principal with --force; crew members should use `flotilla crew stall --reason <infra|scope|decision|access|other> --message '...'` and supervisors should use `flotilla crew supervise … convert-to-failed`".to_string());
+    pub async fn fail(&self, requested: &CrewCommandContext, message: String, force: bool, operator: bool) -> Result<(), String> {
+        if !force || !operator || requested.crew_id.is_some() {
+            return Err("crew fail requires an operator with --force; crew members should use `flotilla crew stall --reason <infra|scope|decision|access|other> --message '...'` and supervisors should use `flotilla crew supervise … convert-to-failed`".to_string());
         }
-        let principal = principal.expect("checked above");
         let context = self.resolve_crew_context(requested).await?;
         let convoy = self.convoy(&context.convoy)?;
         ensure_crew_work_is_defined(&convoy, &context)?;
         let engine = self.deciding(&convoy)?;
-        engine.fail_seat(&convoy.launch, &context.vessel, &context.caller_role, &principal.name, &message).await
+        engine.fail_seat(&convoy.launch, &context.vessel, &context.caller_role, &message).await
     }
 
     pub async fn stall(
@@ -1181,13 +1173,13 @@ impl CrewService {
     }
 
     pub async fn supervise(&self, request: CrewSupervisionRequest<'_>, catalog: &CascadeCatalog) -> Result<CommandValue, String> {
-        let CrewSupervisionRequest { namespace, convoy_name, vessel, role, operation: action, message, actor_crew_id, principal } = request;
+        let CrewSupervisionRequest { namespace, convoy_name, vessel, role, operation: action, message, actor_crew_id, operator } = request;
         if message.trim().is_empty() {
             return Err("crew supervision requires a non-empty message".to_string());
         }
         off_frame(|| self.leaf_subscriptions.restore_stalls(namespace)).await?;
         let convoy = self.convoy(convoy_name)?;
-        if let Some(principal) = principal.filter(|_| {
+        if let Some(by) = operator.filter(|_| {
             convoy.notes.stalls.naming(vessel, role).is_none()
                 && actor_crew_id.is_none()
                 && action == flotilla_protocol::CrewSupervisionAction::Resume
@@ -1198,7 +1190,7 @@ impl CrewService {
                     convoy_name,
                     message,
                     (Some(vessel), Some(role)),
-                    MessageAttribution::operator(Some(principal)),
+                    MessageAttribution::operator(by),
                     ResumeIntent::Reminder,
                 )
             })
@@ -1206,7 +1198,8 @@ impl CrewService {
             return Ok(CommandValue::Ok);
         }
         let stalled = convoy.notes.stalls.naming(vessel, role).ok_or_else(|| format!("crew `{vessel}/{role}` is not stalled"))?;
-        let actor = off_frame(|| self.authorize_supervision(catalog, namespace, &convoy, stalled, actor_crew_id, principal)).await?;
+        let actor =
+            off_frame(|| self.authorize_supervision(catalog, namespace, &convoy, stalled, actor_crew_id, operator.is_some())).await?;
         if action == flotilla_protocol::CrewSupervisionAction::Escalate && stalled.rung == flotilla_resources::StallRung::Operator {
             return Ok(CommandValue::CrewEscalationRefused {
                 rung: flotilla_resources::StallRung::Operator,
@@ -1214,7 +1207,7 @@ impl CrewService {
             });
         }
         let project = convoy.launch.project.as_str();
-        let (sender, party) = off_frame(|| self.supervision_sender(actor.as_ref(), principal)).await?;
+        let (sender, party) = off_frame(|| self.supervision_sender(actor.as_ref(), operator)).await?;
         let seat = Party::Seat { project: project.to_owned(), convoy: convoy_name.to_owned(), role: role.to_owned() };
         let parties =
             Parties { from: self.party_inbox(namespace, &party, project).await?, to: self.party_inbox(namespace, &seat, project).await? };
@@ -1240,7 +1233,6 @@ impl CrewService {
             let mut intent =
                 Intent::new(parties.from.clone(), parties.to.clone(), flotilla_resources::MessageRelation::Supervisor, message);
             intent.in_reply_to = in_reply_to.clone();
-            intent.principal = party.principal();
             let name = intent_record_name(&intent, &format!("supervision:{}", uuid::Uuid::new_v4()));
             self.publish_message_intent(namespace, &name, &intent).await?;
         }
@@ -1261,7 +1253,7 @@ impl CrewService {
             SupervisorRuling::Fail => {
                 let convoy = self.convoy(convoy_name)?;
                 let engine = self.deciding(&convoy)?;
-                off_frame(|| engine.fail_seat(&convoy.launch, vessel, role, &sender, message)).await?;
+                off_frame(|| engine.fail_seat(&convoy.launch, vessel, role, message)).await?;
             }
             SupervisorRuling::Escalate { receiver, condition } => {
                 let escalated = condition.clone();
@@ -1282,7 +1274,7 @@ impl CrewService {
     /// A crew may rule when supervision reaches it: it is the stall's recorded supervisor, or
     /// it holds a rung of the Project's supervision ladder, by the rule that routes the stall's
     /// supervision turns ([`supervises`](crate::leaf_engine::supervises)), escalated stalls
-    /// included. Without a crew, an operator principal rules.
+    /// included. Without a crew, an operator rules.
     async fn authorize_supervision(
         &self,
         catalog: &CascadeCatalog,
@@ -1290,11 +1282,11 @@ impl CrewService {
         convoy: &ConvoyRead,
         stalled: &flotilla_resources::StalledCondition,
         actor_crew_id: Option<&str>,
-        principal: Option<&PrincipalRef>,
+        operator: bool,
     ) -> Result<Option<flotilla_resources::StallSupervisor>, String> {
         let Some(crew_id) = actor_crew_id else {
-            if principal.is_none() {
-                return Err("crew supervision requires the named supervisor or an operator principal".to_string());
+            if !operator {
+                return Err("crew supervision requires the named supervisor or an operator".to_string());
             }
             return Ok(None);
         };
@@ -1340,7 +1332,7 @@ impl CrewService {
     async fn supervision_sender(
         &self,
         seat: Option<&flotilla_resources::StallSupervisor>,
-        principal: Option<&PrincipalRef>,
+        operator: Option<&By>,
     ) -> Result<(String, Party), String> {
         if let Some(supervisor) = seat {
             let supervisor_convoy = self.convoy(&supervisor.convoy)?;
@@ -1349,9 +1341,8 @@ impl CrewService {
             let party = Party::Seat { project: project.to_owned(), convoy: supervisor.convoy.clone(), role: supervisor.role.clone() };
             return Ok((sender, party));
         }
-        let name = &principal.expect("authenticated operator").name;
-        let party = Party::operator(name);
-        Ok((party.operator_name(name), party))
+        let by = operator.expect("authenticated operator");
+        Ok((by.who().to_owned(), Party::operator(by)))
     }
 
     /// The escalation a supervision ruling replies to.
@@ -1469,17 +1460,11 @@ impl CrewService {
         engine.end_delivered(&current.launch, &ender, reason).await
     }
 
-    pub async fn abandon(&self, name: &str, reason: &str, principal_ref: Option<&PrincipalRef>) -> Result<(), String> {
-        self.abandon_convoy_internal_with_hook(name, reason, principal_ref, || async {}).await
+    pub async fn abandon(&self, name: &str, reason: &str) -> Result<(), String> {
+        self.abandon_convoy_internal_with_hook(name, reason, || async {}).await
     }
 
-    pub async fn abandon_convoy_internal_with_hook<F, Fut>(
-        &self,
-        name: &str,
-        reason: &str,
-        principal_ref: Option<&PrincipalRef>,
-        before_update: F,
-    ) -> Result<(), String>
+    pub async fn abandon_convoy_internal_with_hook<F, Fut>(&self, name: &str, reason: &str, before_update: F) -> Result<(), String>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = ()>,
@@ -1490,9 +1475,8 @@ impl CrewService {
         let current = self.convoy(name)?;
         let engine = self.deciding(&current)?;
         before_update().await;
-        let principal = principal_ref.map_or("unattributed", |principal| principal.name.as_str());
         // Its checkouts' release archives any work no remote holds.
-        engine.abandon(&current.launch, principal, reason).await
+        engine.abandon(&current.launch, reason).await
     }
 
     /// Traces who changed convoy `name`'s lifecycle, and how: the record of a mutation is its trace
@@ -2101,7 +2085,7 @@ impl CrewService {
             name,
             prompt,
             (requested_vessel, requested_role),
-            MessageAttribution::operator(None),
+            MessageAttribution::operator(&By::NotKnown),
             ResumeIntent::Reminder,
         )
         .await
@@ -2151,11 +2135,10 @@ impl CrewService {
         let receiver = self.party_inbox(namespace, &seat, &project).await?;
         let sender = self.party_inbox(namespace, &attribution.party, &project).await?;
         let relation = match attribution.party {
-            Party::Person(_) | Party::Session(_) => flotilla_resources::MessageRelation::Supervisor,
+            Party::Person(_) | Party::Named(_) | Party::Session(_) => flotilla_resources::MessageRelation::Supervisor,
             _ => flotilla_resources::MessageRelation::Peer,
         };
         let mut intent = Intent::new(sender, receiver, relation, text.to_owned());
-        intent.principal = attribution.party.principal();
         if expects_reply {
             intent.expectation = flotilla_messaging::IntentExpectation::Reply;
         }
@@ -2331,7 +2314,6 @@ impl CrewService {
         let (from, to) = (self.party_inbox(namespace, &party, project).await?, self.party_inbox(namespace, &seat, project).await?);
         let mut intent = Intent::new(from, to, flotilla_resources::MessageRelation::Supervisor, body);
         intent.in_reply_to = in_reply_to;
-        intent.principal = party.principal();
         Ok(intent)
     }
 
@@ -2590,7 +2572,7 @@ impl CrewService {
     /// project of the turn's convoy.
     async fn turn_inbox(&self, request: &CrewTurnIntent, party: &Party) -> Result<flotilla_address::Address, String> {
         let project = match party {
-            Party::Person(_) => self.convoy(&request.convoy)?.launch.project,
+            Party::Person(_) | Party::Named(_) => self.convoy(&request.convoy)?.launch.project,
             _ => String::new(),
         };
         self.party_inbox(&request.namespace, party, &project).await
@@ -2642,17 +2624,18 @@ impl CrewService {
         if request.stall_of.is_some() || request.sender.is_operator() {
             return reason;
         }
-        let evidence = format!(
-            "`{}` turn to {}/{} in convoy `{}` cannot be delivered: {reason}",
-            request.source, request.vessel, request.role, request.convoy
-        );
         if let Party::Seat { convoy, role, .. } = &request.sender {
+            // The same refusal is the same stall whatever its convoy is called by then.
+            let evidence = format!(
+                "A message to {} cannot be delivered.\n\nIts `{}` turn to {}/{0} in convoy `{}`: {reason}",
+                request.role, request.source, request.vessel, request.convoy
+            );
             match self.stall_sender_seat(&request.namespace, convoy, role, &evidence).await {
                 Ok(()) => return reason,
                 Err(error) => warn!(%convoy, %role, %error, "an undeliverable turn's sender could not stall; telling the operator"),
             }
         }
-        if let Err(error) = self.tell_operator_undeliverable(request, evidence).await {
+        if let Err(error) = self.tell_operator_undeliverable(request, &reason).await {
             warn!(convoy = %request.convoy, role = %request.role, %error, "an undeliverable turn could not be told to the operator");
         }
         reason
@@ -2700,13 +2683,15 @@ impl CrewService {
     /// Tells the operator of `request`'s convoy's project that its turn cannot be delivered, once
     /// per turn. A system turn to a convoy that has ended tells no one: the operator heard of its
     /// end, and the turn's condition outlived it.
-    async fn tell_operator_undeliverable(&self, request: &CrewTurnIntent, evidence: String) -> Result<(), String> {
+    async fn tell_operator_undeliverable(&self, request: &CrewTurnIntent, reason: &str) -> Result<(), String> {
         let convoy = self.convoy(&request.convoy)?;
         if convoy.is_over() {
             return Ok(());
         }
+        let to = convoy.launch.crew_called(&request.role);
+        let evidence = format!("A message to {to} cannot be delivered.\n\nIts `{}` turn: {reason}", request.source);
         let project = convoy.launch.project;
-        let operator = self.party_inbox(&request.namespace, &Party::Person("operator".into()), &project).await?;
+        let operator = self.party_inbox(&request.namespace, &Party::Person(None), &project).await?;
         let sender = self.party_inbox(&request.namespace, &request.sender, &project).await?;
         let turn =
             format!("undeliverable:{}:{}:{}:{}:{}", request.convoy, request.vessel, request.role, request.source, request.subject_revision);
@@ -2790,7 +2775,7 @@ impl CrewService {
         let inbox = self.turn_inbox(request, receiver).await?;
         // A person and a fleet role hold no terminal session.
         let spelled = match receiver {
-            Party::Person(_) | Party::Fleet(_) | Party::Session(_) => None,
+            Party::Person(_) | Party::Named(_) | Party::Fleet(_) | Party::Session(_) => None,
             Party::Seat { .. } | Party::Inbox(_) => {
                 flotilla_messaging::inbox_receiver(self.lifecycle_reads.as_ref(), &inbox).map_err(|error| error.to_string())?
             }
@@ -3143,7 +3128,7 @@ impl CrewService {
                 },
             ]
         });
-        let operator = || Party::Person("operator".into());
+        let operator = || Party::Person(None);
         let receiver = policy
             .iter()
             .find_map(|target| match target {
@@ -3207,6 +3192,7 @@ impl CrewService {
         let body = flotilla_agent::prompts::render(
             flotilla_agent::prompts::HOLD_SIGNAL,
             serde_json::json!({
+                "crew": convoy.launch.crew_called(&request.role),
                 "convoy": request.convoy,
                 "vessel": request.vessel,
                 "role": request.role,

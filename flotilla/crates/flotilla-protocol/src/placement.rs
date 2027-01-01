@@ -129,18 +129,6 @@ pub struct FulfilmentAllocationCandidate {
     pub available: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::FulfilmentAllocation;
-
-    #[test]
-    fn previous_generation_allocation_decodes_without_reservation_reason() {
-        let allocation: FulfilmentAllocation =
-            serde_json::from_str(r#"{"chosen_kind":"linux","candidates":[]}"#).expect("previous generation allocation");
-        assert_eq!(allocation.reservation_reason, None);
-    }
-}
-
 /// Limits actually configured at provisioning or terminal launch; absence means
 /// unknown, rather than unlimited. These are configuration facts, not usage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
@@ -164,5 +152,17 @@ impl ConfiguredResourceLimits {
             build_jobs: overrides.build_jobs.or(self.build_jobs),
             linker_threads: overrides.linker_threads.or(self.linker_threads),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FulfilmentAllocation;
+
+    #[test]
+    fn previous_generation_allocation_decodes_without_reservation_reason() {
+        let allocation: FulfilmentAllocation =
+            serde_json::from_str(r#"{"chosen_kind":"linux","candidates":[]}"#).expect("previous generation allocation");
+        assert_eq!(allocation.reservation_reason, None);
     }
 }

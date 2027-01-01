@@ -7,6 +7,7 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
 
 [dependencies]
+muster = {workspace = true}
 rigging-stream = {workspace = true}
 tender-types = {workspace = true}
 flotilla-cbor = {workspace = true}

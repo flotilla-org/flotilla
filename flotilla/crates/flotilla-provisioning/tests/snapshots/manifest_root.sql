@@ -118,7 +118,6 @@ CREATE TABLE "manifest_root_resolutions" (
   "key" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "act" TEXT NOT NULL,
   "token" TEXT NOT NULL,
-  "by" TEXT NOT NULL,
   "outcome" TEXT NOT NULL,
   "outcome_reason" TEXT,
   PRIMARY KEY ("manifest_root", "key"),
@@ -206,7 +205,6 @@ CREATE VIEW "manifest_root_resolutions_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "manifest_root_resolutions"."key") AS "key",
   (SELECT "name" FROM "codes" WHERE "kind" = 'mr' AND "field" = 'resolutions.act' AND "code" = "manifest_root_resolutions"."act") AS "act",
   "manifest_root_resolutions"."token",
-  "manifest_root_resolutions"."by",
   (SELECT "name" FROM "codes" WHERE "kind" = 'mr' AND "field" = 'resolutions.outcome' AND "code" = "manifest_root_resolutions"."outcome") AS "outcome",
   "manifest_root_resolutions"."outcome_reason"
 FROM "manifest_root_resolutions";

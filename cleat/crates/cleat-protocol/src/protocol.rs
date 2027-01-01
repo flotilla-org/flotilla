@@ -43,6 +43,13 @@ pub struct SessionInfo {
     /// uses this path; how cleat spells a name on disk is its own business.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
+    /// Whether composer text is set aside, waiting for `restore-composer`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft_set_aside: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Which ConPTY implementation hosts a Windows session, chosen when the
@@ -181,6 +188,9 @@ pub struct InspectResult {
     pub controller_input_generation: u64,
     #[serde(default)]
     pub controller_fence: ControllerFence,
+    /// Whether composer text is set aside, waiting for `restore-composer`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft_set_aside: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

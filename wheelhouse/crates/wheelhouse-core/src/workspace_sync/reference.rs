@@ -32,7 +32,7 @@ pub(crate) fn sync_tab(slot: Option<&SlotInfo>, view: Option<&ViewSpec>, docked:
     }
     let mut follows = slot.is_some_and(|slot| {
         (slot.in_baseline && !slot.detached)
-            || matches!(slot.spec.content, Content::ProviderFacet { .. } | Content::HostDocument { .. } | Content::Selection { .. })
+            || matches!(slot.spec.content, Content::ProviderFacet { .. } | Content::HostDocument { .. } | Content::Variable { .. })
     });
     if follows && overridden {
         follows = false;
@@ -77,7 +77,7 @@ fn flat(spec: &ViewSpec) -> Flat {
                 presentation: spec.presentation.clone().unwrap_or_default(),
             };
         }
-        Content::Selection { of } => ("selection", vec![of], false),
+        Content::Variable { name, prefer } => ("variable", vec![name, prefer.as_deref().unwrap_or_default()], false),
         Content::Local(LocalRecipe::Text { markdown }) => ("text", vec![markdown], false),
         Content::Local(LocalRecipe::File { path }) => ("file", vec![path], false),
         Content::Local(LocalRecipe::Url { url }) => ("url", vec![url], false),

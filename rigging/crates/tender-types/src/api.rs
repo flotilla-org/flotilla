@@ -24,6 +24,7 @@ pub const READ_REPLY: &str = "/v1/replies/read";
 pub const APPROVE_REPLY: &str = "/v1/replies/approve";
 pub const DIAGNOSTICS: &str = "/v1/diagnostics";
 pub const BINDINGS: &str = "/v1/bindings";
+pub const SIGN_DEVICE: &str = "/v1/identity/sign-device";
 /// Followed by a client socket's path: see [`caller_path`].
 pub const CALLERS: &str = "/v1/callers";
 /// A JSON Lines or CBOR sequence of [`Event`]s.
@@ -35,6 +36,23 @@ pub struct Instance {
     pub fingerprint: Fingerprint,
     /// Where other instances reach this one on its own machine.
     pub peer_socket: PathBuf,
+}
+
+/// `POST /v1/identity/sign-device`: asks for this instance's signature on a Muster device's first
+/// change, or on its offer of itself, that lists this instance's key among the device's. Tender
+/// signs nothing else, and only its own account can ask.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct SignDevice {
+    pub payload_type: String,
+    /// The payload's bytes, in lowercase hex.
+    pub payload: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct DeviceSignature {
+    pub key: PublicKey,
+    /// An Ed25519 signature over the payload's DSSE encoding, in lowercase hex.
+    pub signature: String,
 }
 
 /// Publish an existing Unix socket on this machine. Tender never starts it.

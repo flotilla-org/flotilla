@@ -10,11 +10,11 @@ use super::{
 const SEEN_TYPED: Duration = Duration::from_secs(30);
 
 async fn codex(scenario: &str) -> Playback {
-    codex_showing(scenario, ScreenActivity::Stable).await
+    codex_showing(scenario, AgentSight::Idle).await
 }
 
 /// [`codex`], over a screen that looks `screen` throughout: a busy one has each turn seen typed.
-async fn codex_showing(scenario: &str, screen: ScreenActivity) -> Playback {
+async fn codex_showing(scenario: &str, screen: AgentSight) -> Playback {
     let recording = include_str!("../../../../../flotilla-connector-codex/tests/fixtures/prompts-0.179.0.json");
     let recording = serde_json::from_str(recording).expect("a recording");
     // The version flotilla-org/flotilla#5671 was seen with, whose log is not declared.
@@ -104,7 +104,7 @@ async fn messages_still_waiting_as_the_next_daemon_starts_are_each_typed_once() 
         tokio::time::sleep(SEEN_TYPED).await;
         crew.send("second", "Waiting message 2.").await;
         crew.kill_daemon().await;
-        crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+        crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Untyped.").await;
         tokio::time::sleep(down).await;
         crew.start_daemon().await;
         tokio::time::sleep(SEEN_TYPED).await;
@@ -149,14 +149,14 @@ async fn messages_typed_together_that_wait_between_two_turns_are_typed_once() {
     crew.play_through("PreToolUse").await;
     crew.send("alone", "Alone.").await;
     for name in ["one", "other"] {
-        crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+        crew.crew.send(name, "person:operator", MessageRelation::Supervisor, name).await;
     }
     tokio::time::sleep(SEEN_TYPED).await;
     let typed = crew.typed().await;
     assert!(typed.len() == 2 && typed[1].contains("one") && typed[1].contains("other"), "{typed:?}");
     crew.kill_daemon().await;
     crew.play_through("turn_aborted").await;
-    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+    crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Untyped.").await;
     crew.start_daemon().await;
     tokio::time::sleep(HOLD / 2).await;
     let typed = crew.typed().await;
@@ -172,7 +172,7 @@ async fn a_message_not_typed_yet_is_not_received_by_an_equal_ones_prompt() {
     crew.play_through("PreToolUse").await;
     crew.send("typed", "Waiting message 1.").await;
     crew.kill_daemon().await;
-    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Waiting message 1.").await;
+    crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Waiting message 1.").await;
     crew.start_daemon().await;
     tokio::time::sleep(SEEN_TYPED).await;
     assert_eq!(crew.typed().await.len(), 2, "the pool knows the first alone");
@@ -208,7 +208,7 @@ async fn a_turn_an_earlier_launch_never_ended_holds_nothing_back() {
     crew.relaunch();
     crew.settle().await;
     crew.kill_daemon().await;
-    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+    crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Untyped.").await;
     crew.start_daemon().await;
     tokio::time::sleep(SEEN_TYPED).await;
     assert_eq!(crew.typed().await.len(), 1);
@@ -232,7 +232,7 @@ async fn assert_held_until_the_launch_ends(crew: &Playback, name: &str, case: &s
 #[tokio::test(start_paused = true)]
 async fn a_message_dropped_behind_a_turn_that_ended_unheard_is_held_until_its_launch_ends() {
     for graceful in [false, true] {
-        let mut crew = codex_showing("absorbed_mid_turn", ScreenActivity::Active).await;
+        let mut crew = codex_showing("absorbed_mid_turn", AgentSight::Working).await;
         crew.play_through("PreToolUse").await;
         crew.send("dropped", "Dropped.").await;
         tokio::time::sleep(SEEN_TYPED).await;
@@ -283,7 +283,7 @@ async fn a_message_codex_never_took_up_is_held_until_its_launch_ends() {
 // stop. Its launch ends without it, and it is typed to the next launch, once.
 #[tokio::test(start_paused = true)]
 async fn a_message_waiting_at_a_graceful_stop_is_typed_to_the_next_launch_where_its_own_ends_without_it() {
-    let mut crew = codex_showing("absorbed_mid_turn", ScreenActivity::Active).await;
+    let mut crew = codex_showing("absorbed_mid_turn", AgentSight::Working).await;
     crew.play_through("PreToolUse").await;
     crew.send("waiting", "Waiting message 1.").await;
     tokio::time::sleep(SEEN_TYPED).await;
@@ -301,7 +301,7 @@ async fn a_message_waiting_at_a_graceful_stop_is_typed_to_the_next_launch_where_
 // each is typed once and received by its own prompt.
 #[tokio::test(start_paused = true)]
 async fn a_message_waiting_at_a_graceful_stop_is_received_once_its_launch_takes_it_up() {
-    let mut crew = codex_showing("absorbed_mid_turn", ScreenActivity::Active).await;
+    let mut crew = codex_showing("absorbed_mid_turn", AgentSight::Working).await;
     crew.play_through("PreToolUse").await;
     crew.send("waiting", "Waiting message 1.").await;
     tokio::time::sleep(SEEN_TYPED).await;

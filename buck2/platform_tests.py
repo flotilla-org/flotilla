@@ -171,7 +171,9 @@ PLATFORMS = {
         # nothing else compiles their C.
         "build": ["//porthole:PortholeHelper", "//wheelhouse:wheelhouse-prism", "//wheelhouse:wheelhouse-prism-pages-controls"],
         "test": [],
-        "scripts": ["//wheelhouse:", "//jackstay:", "//luchs:"],
+        # flotilla's siblings answer with their build: pull requests run no Linux tests, and
+        # the app above builds these programs anyway.
+        "scripts": ["//wheelhouse:", "//jackstay:", "//luchs:", "//flotilla:sibling-builds"],
     },
     # script_test's own smoke tests too: test_slots failed here alone (#5441).
     "windows-apps": {

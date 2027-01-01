@@ -103,7 +103,6 @@ fn request(n: usize) -> ConvoyRequest {
     };
     ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),

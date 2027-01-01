@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::{Address, Kind};
+use flotilla_resources::attentions::sentence;
 use flotilla_schema::{read::EngineRead, ReadError};
 use flotilla_state_machines::{
     machines::{
@@ -18,7 +19,7 @@ use flotilla_state_machines::{
 };
 
 use super::{
-    attention::{convoy_of, Attention, Cause, Read},
+    attention::{Attention, Cause, Read},
     roles::{FleetRoles, OPERATOR, TURN_RULES},
     MessagePrimitives,
 };
@@ -112,8 +113,7 @@ impl MessagePrimitives {
         if let Some((convoy, role)) = &seat {
             if let Some((held, convoy)) = self.convoy_read(convoy).await? {
                 let launch = &held.convoy.launch;
-                let principal = format!("principal:{}", launch.dispatcher_name());
-                let person = self.person_inbox(namespace, roles, &principal, Some(&launch.project)).await?;
+                let person = self.person_inbox(namespace, roles, launch.dispatcher().as_deref(), Some(&launch.project)).await?;
                 let address = convoy.address.child(Kind::Role, role).map_err(|error| format!("role `{role}`: {error}"))?;
                 return Ok((Read { address, revision: convoy.revision }, person));
             }
@@ -161,7 +161,18 @@ impl MessagePrimitives {
                 Ok(Read { address, revision: message.version().0.to_string() })
             })
             .collect::<Result<_, String>>()?;
-        let reason = notice(&session.address, crew, &person, &told);
+        let seat = match session.address.parent() {
+            Some(seat) => self.party_called(&seat).await,
+            None => String::new(),
+        };
+        let mut from = BTreeMap::from([(person.clone(), "you".to_owned())]);
+        for message in &told {
+            let sender = &message.spec().sender;
+            if !from.contains_key(sender) {
+                from.insert(sender.clone(), self.party_called(sender).await);
+            }
+        }
+        let reason = notice(&seat, session.address.name(), crew, &from, &told);
         let spec = Attention { cause: Cause::Unconfirmed { session: session.clone(), messages }, reason }.spec(roles, person)?;
         self.send_replacing(spec, &open, None).await
     }
@@ -177,34 +188,24 @@ fn unconfirmed(message: &Resource<Message>) -> bool {
     matches!(message.state(), MessageState::Pending | MessageState::Dropped { reason: DropReason::Failed { .. }, .. })
 }
 
-/// What `person` reads of `messages`, which `session` cannot confirm.
-fn notice(session: &Address, crew: &Unconfirmable, person: &Address, messages: &[Resource<Message>]) -> String {
-    let seat = session.parent().map(|seat| party(&seat)).unwrap_or_default();
+/// What a person reads of `messages`, whose senders `from` names, which `session` of the crew
+/// they call `seat` cannot confirm.
+fn notice(seat: &str, session: &str, crew: &Unconfirmable, from: &BTreeMap<Address, String>, messages: &[Resource<Message>]) -> String {
     let (missed, them) = match messages.len() {
         1 => ("a message".to_owned(), "it"),
         many => (format!("{many} messages"), "them"),
     };
     let mut text = format!(
-        "{seat} may have missed {missed}.\n\
-         Why: flotilla can't tell whether its session {} got {them}: {}.\n\
+        "{}\n\
+         Why: flotilla can't tell whether its session {session} got {them}: {}.\n\
          What to do: look at what the crew did, and send again whatever it missed. Flotilla won't send {them} again.\n",
-        session.name(),
+        sentence(&format!("{seat} may have missed {missed}.")),
         crew.why
     );
-    for message in messages {
-        let spec = message.spec();
-        let from = if spec.sender == *person { "you".to_owned() } else { party(&spec.sender) };
-        text.push_str(&format!("\n- From {from}: {}", flotilla_inbox::beginning(spec)));
+    for spec in messages.iter().map(Resource::spec) {
+        text.push_str(&format!("\n- From {}: {}", from[&spec.sender], flotilla_inbox::beginning(spec)));
     }
     text
-}
-
-/// A role as a person names it: with its convoy, where it is a crew's.
-pub(crate) fn party(role: &Address) -> String {
-    match convoy_of(role) {
-        Some(convoy) => format!("{} in convoy {}", role.name(), convoy.name()),
-        None => role.name().to_owned(),
-    }
 }
 
 /// The convoy and role session `session` acts for, at whichever home recorded it; none for one not

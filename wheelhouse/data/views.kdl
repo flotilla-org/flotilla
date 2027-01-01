@@ -1,0 +1,14 @@
+// What each kind of View can set a workspace's variables from, and what types
+// of variable it can be narrowed by (docs/core/sidebar-design/following-panels.md).
+// A kind not here does neither.
+
+// Its chosen row.
+view "table" {
+  sets "row" type="item"
+  narrowed-by "item"
+}
+
+// The cell pressed.
+view "scroll_region_fixture" {
+  sets "cell" type="item"
+}

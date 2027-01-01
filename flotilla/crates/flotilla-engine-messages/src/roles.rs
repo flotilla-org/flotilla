@@ -80,7 +80,7 @@ pub const FLEET_ROLES: [FleetRole; 9] =
 /// escalated past every supervisor, held turns waiting on a ruling, and the
 /// rulings and messages a person sends to crews.
 pub const OPERATOR: FleetRole = FleetRole {
-    name: flotilla_protocol::PrincipalRef::OPERATOR_ROLE,
+    name: flotilla_resources::OPERATOR_ROLE,
     purpose: "Hears crew stalls escalated past every supervisor and held turns, and sends a person's rulings and messages to crews.",
 };
 
@@ -182,7 +182,7 @@ impl FleetRoles {
         if receiver.starts_with("system:") {
             return self.system_sender(receiver).ok_or_else(|| format!("`{receiver}` names no declared fleet role"));
         }
-        if receiver.starts_with("principal:") {
+        if flotilla_resources::person_name(receiver).is_some() {
             return Err(format!("`{receiver}` is a person, whose role depends on the message's context"));
         }
         if receiver.starts_with("topic:") {
@@ -204,31 +204,31 @@ impl FleetRoles {
     }
 
     /// A person's inbox in `project`, or under the fleet with no project (#3938). `held` are the
-    /// roles `project`'s own charter declares `principal` holds: one is theirs, and several are
+    /// roles `project`'s own charter declares `person` holds: one is theirs, and several are
     /// refused rather than guessed between. With none declared, the message goes to the person's
-    /// own fleet inbox, never a project role nobody holds (#4720): `principal:<role>` names that
-    /// person role and anyone else holds the operator role, as one person consumer holds every
-    /// person role at the roll.
-    pub fn principal_role(&self, principal: &str, project: Option<&str>, mut held: Vec<String>) -> Result<Address, String> {
-        let name =
-            principal.strip_prefix("principal:").filter(|name| !name.is_empty()).ok_or_else(|| format!("`{principal}` is no person"))?;
-        let default = PERSON_ROLES.iter().find(|role| role.name == name).unwrap_or(&OPERATOR).name;
+    /// own fleet inbox, never a project role nobody holds (#4720): `person:<role>` names that
+    /// person role and anyone else, one not known by name among them, holds the operator role, as
+    /// any person may take what is sent to another.
+    pub fn person_role(&self, person: Option<&str>, project: Option<&str>, mut held: Vec<String>) -> Result<Address, String> {
+        let default = PERSON_ROLES.iter().find(|role| Some(role.name) == person).unwrap_or(&OPERATOR).name;
         let own = || self.person(default).expect("a declared person role");
         let Some(project) = project else {
             return Ok(own());
         };
+        let called = || person.map_or_else(|| "a person not known".to_owned(), |name| format!("`person:{name}`"));
         held.sort();
         let role = match held.as_slice() {
             [] => return Ok(own()),
             [role] => role.as_str(),
             several => {
                 return Err(format!(
-                    "`{principal}` holds roles {} in project `{project}`; the message names no one of them",
+                    "{} holds roles {} in project `{project}`; the message names no one of them",
+                    called(),
                     several.iter().map(|role| format!("`{role}`")).collect::<Vec<_>>().join(", ")
                 ))
             }
         };
-        Address::project(project).and_then(|project| project.child(Kind::Role, role)).map_err(|error| format!("`{principal}`: {error}"))
+        Address::project(project).and_then(|project| project.child(Kind::Role, role)).map_err(|error| format!("{}: {error}", called()))
     }
 }
 
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(roles.system_sender("system:legacy"), Some(turn_rules.clone()));
         assert_eq!(roles.system_sender("system:nudge").map(|a| a.to_string()), Some("fleet:fleet/role:nudge".into()));
         assert_eq!(roles.system_sender("system:unknown"), None);
-        assert_eq!(roles.system_sender("principal:alice"), None);
+        assert_eq!(roles.system_sender("person:alice"), None);
         let other = FleetRoles::declared("ops").expect("roles");
         assert_eq!(other.address("nudge").map(|a| a.to_string()), Some("fleet:ops/role:nudge".into()));
         assert_eq!(other.role_of(&turn_rules), None, "another fleet names other inboxes");
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(roles.inbox("flotilla/gui-approver").expect("standing role").as_str(), "project:flotilla/role:gui-approver");
         assert_eq!(roles.inbox("system:turn-rules").expect("fleet role").as_str(), "fleet:fleet/role:turn-rules");
         assert_eq!(roles.inbox("system:hold").expect("held turns").as_str(), "fleet:fleet/role:turn-rules");
-        assert!(roles.inbox("principal:alice").is_err(), "a person has no address outside a message's context");
+        assert!(roles.inbox("person:alice").is_err(), "a person has no address outside a message's context");
         assert!(roles.inbox("topic:flotilla/reviews").is_err());
         assert!(roles.inbox("system:unknown").is_err());
     }
@@ -313,15 +313,14 @@ mod tests {
     #[test]
     fn a_person_is_the_role_they_hold_in_a_project() {
         let roles = FleetRoles::declared("fleet").expect("roles");
-        let role = |principal: &str, project: Option<&str>, held: &[&str]| {
-            roles.principal_role(principal, project, held.iter().map(|role| (*role).to_owned()).collect())
+        let role = |person: &str, project: Option<&str>, held: &[&str]| {
+            roles.person_role(Some(person), project, held.iter().map(|role| (*role).to_owned()).collect())
         };
-        assert_eq!(role("principal:alice", Some("flotilla"), &[]).expect("operator").as_str(), "fleet:fleet/role:operator");
-        assert_eq!(role("principal:operator", Some("flotilla"), &[]).expect("operator").as_str(), "fleet:fleet/role:operator");
-        assert_eq!(role("principal:bob", Some("flotilla"), &["owner"]).expect("owner").as_str(), "project:flotilla/role:owner");
-        let ambiguous = role("principal:eve", Some("flotilla"), &["owner", "lead"]).expect_err("ambiguous");
+        assert_eq!(role("alice", Some("flotilla"), &[]).expect("operator").as_str(), "fleet:fleet/role:operator");
+        assert_eq!(role("operator", Some("flotilla"), &[]).expect("operator").as_str(), "fleet:fleet/role:operator");
+        assert_eq!(role("bob", Some("flotilla"), &["owner"]).expect("owner").as_str(), "project:flotilla/role:owner");
+        let ambiguous = role("eve", Some("flotilla"), &["owner", "lead"]).expect_err("ambiguous");
         assert!(ambiguous.contains("`lead`, `owner`"), "{ambiguous}");
-        assert_eq!(role("principal:alice", None, &[]).expect("fleet").as_str(), "fleet:fleet/role:operator");
-        assert!(role("flotilla/demo/work/coder", None, &[]).is_err(), "no person");
+        assert_eq!(role("alice", None, &[]).expect("fleet").as_str(), "fleet:fleet/role:operator");
     }
 }

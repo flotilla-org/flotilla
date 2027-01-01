@@ -57,14 +57,12 @@ fn convoy_meta(name: &str) -> InputMeta {
 
 fn convoy_spec(workflow_ref: &str) -> ConvoySpec {
     ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: workflow_ref.to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: Vec::new(),
@@ -641,6 +639,7 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await

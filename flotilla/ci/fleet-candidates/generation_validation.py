@@ -2709,8 +2709,9 @@ def host_preflight(state_dir, floor, platform, pressure=None):
 
 
 # `flotilla fleet check` exits with this when the daemon serves the host and only its charter is
-# refused (CHARTER_REFUSED_EXIT in src/fleet_health.rs): no fault of the build, so no failed probe.
-CHARTER_REFUSED = 3
+# refused, or a program its projects need is missing (NOT_THE_BUILD_EXIT in src/fleet_health.rs):
+# no fault of the build, so no failed probe.
+NOT_THE_BUILD = 3
 
 
 def daemon_health(cli, socket, timeout):
@@ -2720,7 +2721,7 @@ def daemon_health(cli, socket, timeout):
     try:
         result = subprocess.run([cli, "--socket", socket, "fleet", "check"],
                                 stdout=subprocess.DEVNULL, timeout=max(0.1, min(5, timeout)), check=False)
-        return result.returncode in (0, CHARTER_REFUSED)
+        return result.returncode in (0, NOT_THE_BUILD)
     except subprocess.TimeoutExpired:
         print("daemon health probe timed out", file=sys.stderr)
         return False

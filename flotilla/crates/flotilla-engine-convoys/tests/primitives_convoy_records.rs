@@ -17,7 +17,7 @@ use flotilla_engine_store::{
     store::{Applied, Stamp},
     stream::{Follower, Received, Service},
 };
-use flotilla_protocol::{PrincipalRef, Relationship};
+use flotilla_protocol::Relationship;
 use flotilla_resources::{
     address::{stored_change_request_address, subject_for},
     convoy::{admission::AdmissionDocument, engine::seat_address},
@@ -27,6 +27,7 @@ use flotilla_resources::{
     ConvoyPhase, SubjectDiscoverySource, WorkflowSnapshot,
 };
 use flotilla_schema::{Address, Frozen, Kind, NewChange, Timestamp};
+use flotilla_schema_sqlite_testkit::steps::{count_steps, steps_of};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
@@ -66,7 +67,7 @@ fn document() -> AdmissionDocument {
         role: "fixer".into(),
         standing: None,
         naming: None,
-        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
+        dispatching_principal_ref: None,
         continuation: None,
         inputs: BTreeMap::new(),
         repositories: Vec::new(),
@@ -87,7 +88,6 @@ fn request() -> ConvoyRequest {
     let bytes = document().encode().expect("encode");
     ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
@@ -180,22 +180,14 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     let by = SeatName::new("coder", "");
     convoys.world(|world| world.authority.put(&Ref::new("granted"), true));
     convoys
-        .apply(
-            "fix-it",
-            Link { subject: change.clone(), source: LinkSource::Claim, by: Some(by.clone()), authority: Ref::new("granted") },
-            Timestamp(3_000_000),
-        )
+        .apply("fix-it", Link { subject: change.clone(), source: LinkSource::Claim, authority: Ref::new("granted") }, Timestamp(3_000_000))
         .expect("linked");
     // Read between the two links: a reader that has the first link's time still finds the second's.
     settled(&service).await;
     assert_eq!(records.get(&launch, None).expect("read").expect("held").subjects[0].sources[0].at, time(3));
     let second = stored_change_request_address("github.com", "flotilla-org/flotilla", 13, &[]).expect("change request");
     convoys
-        .apply(
-            "fix-it",
-            Link { subject: second, source: LinkSource::Claim, by: Some(by.clone()), authority: Ref::new("granted") },
-            Timestamp(3_500_000),
-        )
+        .apply("fix-it", Link { subject: second, source: LinkSource::Claim, authority: Ref::new("granted") }, Timestamp(3_500_000))
         .expect("linked");
     convoys
         .apply(
@@ -207,7 +199,7 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     convoys
         .apply(
             "fix-it",
-            Abandon { by: Some(by), cause: AbandonCause::Failed, reason: "coder failed".into(), authority: Ref::new("granted") },
+            Abandon { cause: AbandonCause::Failed, reason: "coder failed".into(), authority: Ref::new("granted") },
             Timestamp(5_000_000),
         )
         .expect("abandoned");
@@ -330,15 +322,42 @@ fn admitted(convoys: &Convoys) -> String {
 
 /// Ends `launch` as failed at two seconds and retires it at three; the version of its end.
 fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
-    let abandon = Abandon {
-        by: Some(SeatName::new("coder", "")),
-        cause: AbandonCause::Failed,
-        reason: "coder failed".into(),
-        authority: Ref::new("granted"),
-    };
+    let abandon = Abandon { cause: AbandonCause::Failed, reason: "coder failed".into(), authority: Ref::new("granted") };
     let ended = convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned").0;
     assert_eq!(convoys.retire(launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
     ended
+}
+
+/// The steps SQLite took to find and read the one launch that failed at a home that has also retired
+/// `others`.
+async fn steps_to_find_the_failed_beside(others: usize) -> u64 {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service_at(&dir, HOME);
+    let convoys = Convoys::open(HOME, &service).expect("open");
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
+    let failed = admitted(&convoys);
+    failed_and_retired(&convoys, &failed);
+    for _ in 0..others {
+        let launch = admitted(&convoys);
+        let abandon = Abandon { cause: AbandonCause::Operator, reason: "not wanted".into(), authority: Ref::new("granted") };
+        convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned");
+        assert_eq!(convoys.retire(&launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
+    }
+    settled(&service).await;
+    let (found, steps) = steps_of(|| records.failed_since(time(0)));
+    let found = found.expect("read").into_iter().map(|record| record.name).collect::<Vec<_>>();
+    assert_eq!(found, [failed]);
+    steps
+}
+
+// Behaviour: the launches that failed are found without the log of any other that has retired.
+#[tokio::test]
+async fn the_failed_are_found_without_the_log_of_any_other_retired() {
+    count_steps();
+    let few = steps_to_find_the_failed_beside(3).await;
+    assert!(few > 0, "the failed launch's end is read from the log");
+    assert_eq!(steps_to_find_the_failed_beside(60).await, few);
 }
 
 // Behaviour: a launch's admission document is read when it is asked for and kept by no one, open or
@@ -564,7 +583,7 @@ async fn a_convoy_read_by_name_for_its_own_fields_fetches_no_document() {
     let listed = ListedConvoy {
         name: launch.clone(),
         home: HOME.into(),
-        read: Some(ListedRecord { open: true, project: "fleet".into(), title: None, started_by: None }),
+        read: Some(ListedRecord { open: true, project: "fleet".into(), title: None, made_by: Default::default() }),
     };
     assert_eq!(records.copies(&launch), Ok(vec![listed.clone()]));
     assert_eq!(records.unretired(), Ok(vec![listed]));
@@ -603,11 +622,11 @@ async fn a_followed_launch_naming_no_one_reads_open_and_retired() {
     };
     let authority = || Ref::new("granted");
     let subject = |number| stored_change_request_address("github.com", "o/r", number, &[]).expect("change request");
-    let link = |number| Link { subject: subject(number), source: LinkSource::Operator, by: None, authority: authority() };
+    let link = |number| Link { subject: subject(number), source: LinkSource::Operator, authority: authority() };
     convoys.apply("fix-it", link(1), Timestamp(1_500_000)).expect("linked");
     convoys.apply("fix-it", link(2), Timestamp(1_500_000)).expect("linked");
-    convoys.apply("fix-it", Unlink { subject: subject(2), by: None, authority: authority() }, Timestamp(1_500_000)).expect("unlinked");
-    convoys.apply("fix-it", Rename { title: "renamed".into(), by: None, authority: authority() }, Timestamp(1_500_000)).expect("renamed");
+    convoys.apply("fix-it", Unlink { subject: subject(2), authority: authority() }, Timestamp(1_500_000)).expect("unlinked");
+    convoys.apply("fix-it", Rename { title: "renamed".into(), authority: authority() }, Timestamp(1_500_000)).expect("renamed");
     follow(&follower);
 
     let copied = service_at(&dirs[2], "home-c");
@@ -619,13 +638,13 @@ async fn a_followed_launch_naming_no_one_reads_open_and_retired() {
         // A listing holds the launches not retired.
         let open = usize::from(ended.is_none());
         assert_eq!(record.ended, ended);
-        assert_eq!(record.dispatching_principal(), None);
+        assert_eq!(record.dispatcher(), None);
         let listed = records.every().expect("every");
         assert_eq!((listed.records.len(), listed.unreadable.len()), (open, 0));
     };
     check(&follower, None).await;
 
-    let abandon = Abandon { by: None, cause: AbandonCause::Failed, reason: "coder failed".into(), authority: authority() };
+    let abandon = Abandon { cause: AbandonCause::Failed, reason: "coder failed".into(), authority: authority() };
     convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned");
     assert_eq!(convoys.retire(&launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
     follow(&follower);

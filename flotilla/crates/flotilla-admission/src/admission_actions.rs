@@ -11,7 +11,6 @@ use flotilla_protocol::CommandValue;
 use flotilla_protocol::ConvoyStartIntent;
 use flotilla_protocol::DaemonEvent;
 use flotilla_protocol::PlacementDecision;
-use flotilla_protocol::PrincipalRef;
 use flotilla_resources::normalize_project_spec;
 use flotilla_resources::DeclaredRole;
 use flotilla_resources::InputMeta;
@@ -43,27 +42,15 @@ pub struct AdmissionActions<'a> {
     pub events: flotilla_daemon_api::action_events::ActionEvents<'a>,
 }
 
-/// The start of `intent` by `principal`, or by `acting_namespace`'s own, as its admission runs
-/// it; `Err` is why the intent makes none.
-pub fn start_task(
-    command_id: u64,
-    acting_namespace: &str,
-    intent: &ConvoyStartIntent,
-    principal: Option<&PrincipalRef>,
-) -> Result<ConvoyStartTask, String> {
+/// The start of `intent` in its own namespace, or in `acting_namespace`, as its admission runs it; `Err` is why the intent makes none.
+pub fn start_task(command_id: u64, acting_namespace: &str, intent: &ConvoyStartIntent) -> Result<ConvoyStartTask, String> {
     let intent = normalize_convoy_start_intent(intent.namespace.as_deref().unwrap_or(acting_namespace), intent)?;
-    let principal = principal.cloned().unwrap_or_else(|| PrincipalRef::implicit_for_namespace(acting_namespace));
-    Ok(ConvoyStartTask::builder().command_id(command_id).intent(intent).dispatching_principal_ref(principal).build())
+    Ok(ConvoyStartTask::builder().command_id(command_id).intent(intent).build())
 }
 
-/// What a start of `intent` by `principal` would use and refuse: nothing is admitted, and the
+/// What a start of `intent` would use and refuse: nothing is admitted, and the
 /// preview waits for no home.
-pub async fn preview(
-    admission: &ConvoyAdmission,
-    acting_namespace: &str,
-    intent: &ConvoyStartIntent,
-    principal: Option<&PrincipalRef>,
-) -> Result<serde_json::Value, String> {
+pub async fn preview(admission: &ConvoyAdmission, acting_namespace: &str, intent: &ConvoyStartIntent) -> Result<serde_json::Value, String> {
     // Naming no project previews a start in the fleet's own, which the preview resolves.
     let normalized = match intent.project_ref.is_empty() {
         true => Ok(intent.clone()),
@@ -71,9 +58,8 @@ pub async fn preview(
     };
     let preview = match normalized {
         Ok(intent) => {
-            let principal = principal.cloned().unwrap_or_else(|| PrincipalRef::implicit_for_namespace(acting_namespace));
             let namespace = intent.namespace.as_deref().unwrap_or(acting_namespace);
-            admission.preview_convoy_start(namespace, &intent, &principal).await
+            admission.preview_convoy_start(namespace, &intent).await
         }
         Err(reason) => crate::preview::refused(reason),
     };
@@ -166,17 +152,12 @@ impl AdmissionActions<'_> {
         Ok(id)
     }
 
-    pub async fn execute_action_convoy_start(
-        &self,
-        id: u64,
-        command: &Command,
-        dispatching_principal_ref: &Option<PrincipalRef>,
-    ) -> Result<u64, String> {
+    pub async fn execute_action_convoy_start(&self, id: u64, command: &Command) -> Result<u64, String> {
         let CommandAction::ConvoyStart { intent } = &command.action else {
             return Err("ConvoyStart action selected the wrong handler".to_string());
         };
         let identity = self.events.start(id, command.description().to_string());
-        let refused = match start_task(id, &self.provisioning_namespace().await, intent, dispatching_principal_ref.as_ref()) {
+        let refused = match start_task(id, &self.provisioning_namespace().await, intent) {
             Ok(task) => match self.port.spawn_convoy_start(task) {
                 true => return Ok(id),
                 false => "convoy start worker is unavailable".to_string(),
@@ -189,18 +170,13 @@ impl AdmissionActions<'_> {
 
     /// What a start of the command's intent would use and refuse, answered at once: nothing is
     /// admitted, and the preview waits for no home.
-    pub async fn execute_action_convoy_preview(
-        &self,
-        id: u64,
-        command: &Command,
-        dispatching_principal_ref: &Option<PrincipalRef>,
-    ) -> Result<u64, String> {
+    pub async fn execute_action_convoy_preview(&self, id: u64, command: &Command) -> Result<u64, String> {
         let CommandAction::ConvoyPreview { intent } = &command.action else {
             return Err("ConvoyPreview action selected the wrong handler".to_string());
         };
         let identity = self.events.start(id, command.description().to_string());
         let namespace = self.provisioning_namespace().await;
-        let result = match preview(self.admission, &namespace, intent, dispatching_principal_ref.as_ref()).await {
+        let result = match preview(self.admission, &namespace, intent).await {
             Ok(preview) => CommandValue::ConvoyPreviewed { preview },
             Err(message) => CommandValue::Error { message },
         };
@@ -208,13 +184,7 @@ impl AdmissionActions<'_> {
         Ok(id)
     }
 
-    pub async fn execute_action_convoy_create(
-        &self,
-        id: u64,
-        command: &Command,
-        dispatching_principal_ref: &Option<PrincipalRef>,
-    ) -> Result<u64, String> {
-        let dispatching_principal_ref = dispatching_principal_ref.clone();
+    pub async fn execute_action_convoy_create(&self, id: u64, command: &Command) -> Result<u64, String> {
         if let CommandAction::ConvoyCreate { name, workflow_ref, inputs, r#ref, project_ref, placement_policy, adopted_checkout } =
             &command.action
         {
@@ -408,7 +378,6 @@ impl AdmissionActions<'_> {
                         .project_ref(project_ref.clone())
                         .adopted_checkout_refs(adopted_checkout_refs)
                         .maybe_adopted_checkout(adopted_checkout_spec)
-                        .maybe_dispatching_principal_ref(dispatching_principal_ref)
                         .vessel_placements(vessel_placements)
                         .image_builds(image_builds)
                         .build(),

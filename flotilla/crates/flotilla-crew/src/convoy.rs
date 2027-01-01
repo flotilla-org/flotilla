@@ -32,8 +32,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-/// The principal this controller acts as on the engine.
-const CONVOY_CONTROLLER: &str = "convoy-controller";
 
 #[derive(Clone)]
 pub struct ConvoyReconciler {
@@ -396,7 +394,6 @@ impl ConvoyReconciler {
         });
         let Some(vessel) = failed else { return };
         let fact = Fact::VesselFailed { convoy: convoy.name().to_owned(), vessel: vessel.work().to_owned() };
-        let reason = format!("{} failed: {reason}", convoy.name());
         if let Err(error) = attentions.raise(&self.namespace, &Attention::new(fact, reason, vessel.since)).await {
             tracing::warn!(convoy = %convoy.name(), %error, "a failed convoy could not be told to a person");
         }
@@ -517,7 +514,8 @@ fn has_vessel(launches: &[VesselRecord]) -> bool {
 }
 
 /// Why a convoy that reads Failed failed: the first failed work's reason, as its vessel
-/// or failed seat says it. The convoy's end keeps it after the vessel that said it is gone.
+/// or failed seat says it, after the work's name in a convoy of several. The convoy's end keeps it
+/// after the vessel that said it is gone.
 pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
     let failed = convoy.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed);
     for (name, work) in failed {
@@ -526,7 +524,7 @@ pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
             .and_then(|(role, crew)| crew.message.as_deref().map(|message| format!("crew {role} failed: {message}")))
             .or_else(|| work.message.clone());
         if let Some(reason) = reason {
-            return format!("work {name} failed: {reason}");
+            return if convoy.work.len() > 1 { format!("work {name} failed: {reason}") } else { reason };
         }
     }
     format!("the convoy's work {:?}", convoy.phase)
@@ -562,7 +560,7 @@ impl ConvoyReconciler {
                 // It reads Failed from a failed work; the launch has not ended yet.
                 let reason = failed_work_reason(convoy);
                 self.tell_vessel_failed(convoy, &reason).await;
-                engine.fail(&convoy.launch, CONVOY_CONTROLLER, &reason).await.map_err(ResourceError::other)?;
+                engine.fail(&convoy.launch, &reason).await.map_err(ResourceError::other)?;
                 return Ok(ConvoyPass::default());
             }
             self.tear_down(engine.as_ref(), convoy).await?;
@@ -639,7 +637,7 @@ impl ConvoyReconciler {
             if convoy.launch.unlinked.contains(&subject) || convoy.produces_any(|held| *held == subject) {
                 continue;
             }
-            if let Err(error) = engine.link(&convoy.launch, &subject, SubjectDiscoverySource::Branch, CONVOY_CONTROLLER).await {
+            if let Err(error) = engine.link(&convoy.launch, &subject, SubjectDiscoverySource::Branch).await {
                 tracing::debug!(convoy = %convoy.name(), ?subject, %error, "the engine did not link a branch's change request");
             }
         }

@@ -4,26 +4,6 @@
 // Native managed-content diagnostic using the core's slot plans.
 // Uses isolated configuration, real terminal view rendering and in-process Cleat.
 #if OS_MAC || OS_LINUX
-#include <unistd.h>
-
-internal B32
-uishell_managed_diagnostic_marker(cleat_session *session, U32 marker)
-{
-  for(U32 attempt = 0; session && attempt < 200; attempt++)
-  {
-    cleat_snapshot snapshot = {0};
-    B32 found = 0;
-    if(cleat_session_snapshot(session, &snapshot))
-    {
-      if(snapshot.cell_count && snapshot.cells[0].grapheme_count)
-      { found = snapshot.cells[0].graphemes[0] == marker; }
-      cleat_session_release_snapshot(session, &snapshot);
-    }
-    if(found) { return 1; }
-    usleep(10000);
-  }
-  return 0;
-}
 
 // The View Dock toggle at or under `box`, if any.
 internal UI_Box *
@@ -159,7 +139,7 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
   ManagedCheck(!rd_view_has_dock(rd_view_address_from_cfg(view)) && uishell_managed_diagnostic_dock_place(ws, workspace) == UIShell_ManagedDockPlace_None,
                "a terminal View without Facets builds no dock");
   UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(view))->user_data;
-  ManagedCheck(tv && uishell_managed_diagnostic_marker(tv->session, 'A'), "original live terminal emits A");
+  ManagedCheck(tv && uishell_terminal_session_shows(uishell_terminal_session(tv), str8_lit("A"), 2*Million(1)), "original live terminal emits A");
   UIShell_RegsScope(.window = window->id, .panel = panels, .dst_panel = panels,
                    .view = rd_view_address_from_cfg(view), .dir2 = Dir2_Right)
   { uishell_dispatch_panel_command(str8_lit("split_panel")); }
@@ -167,9 +147,9 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
   uishell_managed_diagnostic_frame(ws, view);
   ManagedCheck(!rd_panel_address_match(moved_panel, rd_panel_from_cfg(personal)), "production split command moves managed view beside user view");
   // Its first plan finds it showing its resolution already: nothing restarts.
-  cleat_session *first = tv->session;
+  cleat_session *first = uishell_terminal_session(tv);
   uishell_sidebar_reconcile_workspace(&state, workspace);
-  ManagedCheck(tv->session == first && cfg_node_child_from_string(view, str8_lit("applied")) != &cfg_nil_node,
+  ManagedCheck(uishell_terminal_session(tv) == first && cfg_node_child_from_string(view, str8_lit("applied")) != &cfg_nil_node,
                "first plan for freshly opened content applies without restarting it");
 
   // Exercise real producer facts -> slot plan -> native commit -> completion.
@@ -184,7 +164,7 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
   wheelhouse_string_free(error);
   uishell_sidebar_reconcile_workspace(&state, workspace);
   uishell_managed_diagnostic_frame(ws, view);
-  ManagedCheck(uishell_managed_diagnostic_marker(tv->session, 'B'), "same terminal view now receives B via its slot plan");
+  ManagedCheck(uishell_terminal_session_shows(uishell_terminal_session(tv), str8_lit("B"), 2*Million(1)), "same terminal view now receives B via its slot plan");
   ManagedCheck(workspace->id == workspace_id && view->id == view_id && rd_panel_address_match(rd_panel_from_cfg(view), moved_panel),
                "workspace, view identity and moved panel survive replacement");
   ManagedCheck(cfg_node_from_id(personal_id) == personal && !rd_panel_address_match(rd_panel_from_cfg(personal), moved_panel),
@@ -193,23 +173,23 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
                str8_match(rd_expr_from_cfg(view), str8_lit("printf B; read answer"), 0),
                "saved config resolves new command without obsolete session ID");
   ManagedCheck(str8_match(slot->first->string, str8_lit("primary"), 0), "managed slot identity retained");
-  cleat_session *unchanged = tv->session;
+  cleat_session *unchanged = uishell_terminal_session(tv);
   uishell_sidebar_reconcile_workspace(&state, workspace);
-  ManagedCheck(tv->session == unchanged, "repeated observation does not restart terminal");
+  ManagedCheck(uishell_terminal_session(tv) == unchanged, "repeated observation does not restart terminal");
   facts[0].text = uishell_sidebar_text(str8_lit("held"));
   error = 0;
   wheelhouse_apply_entity(state.core, 2, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("role")),
     uishell_sidebar_text(str8_lit("p/governor")), uishell_sidebar_text(str8_lit("fixture")), facts, 1, &error);
   wheelhouse_string_free(error);
   uishell_sidebar_reconcile_workspace(&state, workspace);
-  ManagedCheck(tv->session == unchanged, "explicit held state retains existing content");
+  ManagedCheck(uishell_terminal_session(tv) == unchanged, "explicit held state retains existing content");
   facts[0].text = uishell_sidebar_text(str8_lit("ready"));
   error = 0;
   wheelhouse_apply_entity(state.core, 3, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("role")),
     uishell_sidebar_text(str8_lit("p/governor")), uishell_sidebar_text(str8_lit("fixture")), facts, 3, &error);
   wheelhouse_string_free(error);
   uishell_sidebar_reconcile_workspace(&state, workspace);
-  ManagedCheck(tv->session == unchanged, "unchanged resolution after held interval does not restart");
+  ManagedCheck(uishell_terminal_session(tv) == unchanged, "unchanged resolution after held interval does not restart");
   // A daemon-backed terminal is never replaced in place: it stays beside the
   // new View as the Slot's previous instance, its content and command intact.
   {
@@ -222,7 +202,7 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
       uishell_sidebar_text(str8_lit("p/governor")), uishell_sidebar_text(str8_lit("fixture")), facts, 3, &error);
     wheelhouse_string_free(error);
     uishell_sidebar_reconcile_workspace(&state, workspace);
-    ManagedCheck(tv->session == unchanged && str8_match(rd_expr_from_cfg(view), str8_lit("printf B; read answer"), 0) &&
+    ManagedCheck(uishell_terminal_session(tv) == unchanged && str8_match(rd_expr_from_cfg(view), str8_lit("printf B; read answer"), 0) &&
                  str8_match(rd_cfg_setting_child(view, str8_lit("managed_target"))->first->string, str8_lit("two"), 0) &&
                  str8_match(cfg_node_child_from_string(view, str8_lit("previous_of"))->first->string, str8_lit("primary"), 0),
                  "daemon-backed primary view is kept as the previous instance, not replaced");
@@ -324,7 +304,7 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
                  "materialized producer terminal saves git.root");
     uishell_managed_diagnostic_frame(ws, worktree_view);
     UIShell_TerminalViewState *worktree_tv = rd_view_state_from_view(rd_view_address_from_cfg(worktree_view))->user_data;
-    ManagedCheck(worktree_tv && uishell_managed_diagnostic_marker(worktree_tv->session, 'W'),
+    ManagedCheck(worktree_tv && uishell_terminal_session_shows(uishell_terminal_session(worktree_tv), str8_lit("W"), 2*Million(1)),
                  "materialized producer terminal actually runs at git.root");
     // As in the UI frame, acknowledge the new topology before closing it.
     split = uishell_root_controlled_split_from_window(scratch.arena, window);

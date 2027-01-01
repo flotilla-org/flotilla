@@ -258,6 +258,7 @@ pub fn documents(
         image_cache: None,
         homes: homes.to_vec(),
         people: Vec::new(),
+        ..Default::default()
     };
     let forge = forge(forge_service_url);
     // A dispatched repository is tracked first; admission reads its resolved default branch.

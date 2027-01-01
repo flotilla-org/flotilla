@@ -263,7 +263,7 @@ async fn a_question_handed_to_a_session_that_never_takes_it_goes_to_a_person_lat
 async fn a_session_that_works_for_nobody_leaves_its_questions_to_the_projects_operator() {
     let fleet = Fleet::start().await;
     let mut project = fleet.fleet.get::<Project>(catalog::FLEET_PROJECT).await.expect("the project").spec;
-    let holder = RoleDefinition { principal: Some("principal:alice".into()), ..Default::default() };
+    let holder = RoleDefinition { principal: Some("person:alice".into()), ..Default::default() };
     project.role_definitions.insert("operator".into(), holder);
     fleet.fleet.apply::<Project>(catalog::FLEET_PROJECT, project).await;
     let operator = format!("project:{}/role:operator", catalog::FLEET_PROJECT);

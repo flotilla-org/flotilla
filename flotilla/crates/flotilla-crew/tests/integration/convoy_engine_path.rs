@@ -71,10 +71,10 @@ impl EngineConvoys for Recording {
     async fn reassign(&self, _: &ConvoyRecord, _: (&str, &str), _: (&str, &str), _: &[String]) -> Result<(), String> {
         Ok(())
     }
-    async fn keep_by_verdict(&self, _: &ConvoyRecord, _: &VerdictScope, _: &str, _: &str) -> Result<Vec<String>, String> {
+    async fn keep_by_verdict(&self, _: &ConvoyRecord, _: &VerdictScope, _: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
-    async fn verdict(&self, _: &ConvoyRecord, _: &str, _: bool, _: &str, _: &str) -> Result<(), String> {
+    async fn verdict(&self, _: &ConvoyRecord, _: &str, _: bool, _: &str) -> Result<(), String> {
         Ok(())
     }
     fn position(&self) -> Result<BTreeMap<String, u64>, String> {
@@ -91,23 +91,23 @@ impl EngineConvoys for Recording {
     fn delivered(&self, _: &ConvoyRecord) -> Option<String> {
         self.delivered.clone()
     }
-    async fn abandon(&self, _: &ConvoyRecord, _: &str, _: &str) -> Result<(), String> {
+    async fn abandon(&self, _: &ConvoyRecord, _: &str) -> Result<(), String> {
         Ok(())
     }
     async fn end_delivered(&self, _: &ConvoyRecord, _: &flotilla_resources::convoy::engine::ConvoyEnder, _: &str) -> Result<(), String> {
         Ok(())
     }
-    async fn delete(&self, _: &ConvoyRecord, _: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    async fn delete(&self, _: &ConvoyRecord) -> Result<std::collections::BTreeSet<String>, String> {
         Ok(Default::default())
     }
-    async fn fail(&self, _: &ConvoyRecord, _: &str, reason: &str) -> Result<(), String> {
+    async fn fail(&self, _: &ConvoyRecord, reason: &str) -> Result<(), String> {
         self.failures.lock().expect("failures").push(reason.to_owned());
         Ok(())
     }
     fn memory(&self) -> &flotilla_resources::convoy_records::ConvoyMemory {
         &self.memory
     }
-    async fn fail_seat(&self, _: &ConvoyRecord, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+    async fn fail_seat(&self, _: &ConvoyRecord, _: &str, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
     async fn link(
@@ -115,15 +115,14 @@ impl EngineConvoys for Recording {
         _: &ConvoyRecord,
         _: &flotilla_protocol::Subject,
         _: flotilla_resources::SubjectDiscoverySource,
-        _: &str,
     ) -> Result<(), String> {
         Ok(())
     }
-    async fn unlink(&self, _: &ConvoyRecord, _: &flotilla_protocol::Subject, _: &str) -> Result<(), String> {
+    async fn unlink(&self, _: &ConvoyRecord, _: &flotilla_protocol::Subject) -> Result<(), String> {
         Ok(())
     }
 
-    async fn rename(&self, _: &ConvoyRecord, _: &str, _: &str) -> Result<(), String> {
+    async fn rename(&self, _: &ConvoyRecord, _: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -423,7 +422,7 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler(&store, Arc::clone(&engine));
     reconciler.pass(&convoy).await.expect("prepare failed");
-    assert_eq!(*engine.failures.lock().expect("failures"), ["work work failed: crew coder failed: coder failed"]);
+    assert_eq!(*engine.failures.lock().expect("failures"), ["crew coder failed: coder failed"]);
 
     engine.memory.update(LAUNCH, |notes| notes.branch_subject_scan_error = Some("held".into()));
     let convoy = ended(convoy.launch, ConvoyEnd::Failed { reason: "coder failed".into() });
@@ -441,9 +440,9 @@ async fn a_capacity_wait_is_a_note() {
     use flotilla_resources::{HostStatus, StallCause};
     let store = store();
     let hosts = Arc::new(HeldHosts::default());
-    let slots = |free| host_with_slots("feta", free).status.expect("status");
-    let at = |status: HostStatus| HostFacts { status: Some(status), ..host_with_slots("feta", 0) };
-    hosts.put(at(HostStatus { ready: false, ..slots(1) }));
+    let ready = || ready_host("feta").status.expect("status");
+    let at = |status: HostStatus| HostFacts { status: Some(status), ..ready_host("feta") };
+    hosts.put(at(HostStatus { ready: false, ..ready() }));
     let mut convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
@@ -456,7 +455,7 @@ async fn a_capacity_wait_is_a_note() {
     assert!(engine.promises.lock().expect("promises").is_empty(), "a waiting convoy observes nothing yet");
 
     // The host sleeps for an hour: its wake is the deadline.
-    let asleep = HostStatus { sleeping_until: Some(flotilla_resources::clock::now() + chrono::Duration::hours(1)), ..slots(1) };
+    let asleep = HostStatus { sleeping_until: Some(flotilla_resources::clock::now() + chrono::Duration::hours(1)), ..ready() };
     hosts.put(at(asleep));
     let prepared = reconciler.pass(&convoy).await.expect("prepare asleep");
     let requeue = prepared.requeue_after().expect("the host's wake");
@@ -464,7 +463,7 @@ async fn a_capacity_wait_is_a_note() {
 
     // The convoy reads with the note; the host wakes with a free slot.
     convoy.notes = engine.memory.get(LAUNCH);
-    hosts.put(at(slots(1)));
+    hosts.put(at(ready()));
     let prepared = reconciler.pass(&convoy).await.expect("prepare free");
     assert!(prepared.requeue_after().is_some_and(|after| after.abs_diff(silent) < std::time::Duration::from_secs(1)), "{prepared:?}");
     assert_eq!(engine.memory.get(LAUNCH).stalls.about(None), None, "the capacity stall is cleared");
@@ -480,10 +479,10 @@ async fn a_silent_host_is_a_capacity_wait() {
     let convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
-    hosts.put(HostFacts { here: true, ..host_with_slots("feta", 1) });
+    hosts.put(HostFacts { here: true, ..ready_host("feta") });
     assert_eq!(reconciler.pass(&convoy).await.expect("pass").requeue_after(), None, "this home's own host");
 
-    let mut silent = host_with_slots("feta", 1);
+    let mut silent = ready_host("feta");
     silent.status.as_mut().expect("status").heartbeat_at = Some(flotilla_resources::clock::now() - chrono::Duration::seconds(61));
     hosts.put(silent);
     assert_eq!(reconciler.pass(&convoy).await.expect("pass").requeue_after(), None);
@@ -511,7 +510,7 @@ async fn a_lease_its_host_refuses_is_a_capacity_wait() {
     let ssh = || HostFacts {
         connection: flotilla_resources::HostConnection::SshHost { owning_daemon: "kiwi".into(), destination: "crew@feta".into() },
         max_vessels: Some(2),
-        ..host_with_slots("feta", 0)
+        ..ready_host("feta")
     };
 
     let mut full_disk = ssh();
@@ -560,7 +559,7 @@ async fn each_host_a_convoy_waits_on_gives_its_reason() {
     let convoy = ConvoyRead::derived(launch, &BTreeMap::new(), &Default::default(), None, true);
     let hosts = Arc::new(HeldHosts::default());
     let changed = |name: &str, change: fn(&mut flotilla_resources::HostStatus)| {
-        let mut host = host_with_slots(name, 0);
+        let mut host = ready_host(name);
         change(host.status.as_mut().expect("status"));
         hosts.put(host);
     };
@@ -617,8 +616,8 @@ fn placement_on(host: &str) -> flotilla_protocol::PlacementDecision {
     }
 }
 
-/// Host `name`, ready, with `free` docker vessel slots.
-fn host_with_slots(name: &str, free: u32) -> HostFacts {
+/// Host `name`, ready, with facts of its docker kind.
+fn ready_host(name: &str) -> HostFacts {
     use flotilla_resources::{FulfilmentFacts, HostConnection, HostStatus};
     let status = HostStatus {
         ready: true,
@@ -626,7 +625,7 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
         below_free_space_floor: Some(false),
         fulfilment_facts: BTreeMap::from([(
             "docker".to_string(),
-            FulfilmentFacts { free_vessel_slots: Some(free), observed_at: flotilla_resources::clock::now(), ..Default::default() },
+            FulfilmentFacts { observed_at: flotilla_resources::clock::now(), ..Default::default() },
         )]),
         ..Default::default()
     };
@@ -647,7 +646,7 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
 async fn a_capacity_wait_notes_the_host_it_waits_on() {
     let store = store();
     let hosts = Arc::new(HeldHosts::default());
-    let unready = host_with_slots("feta", 1);
+    let unready = ready_host("feta");
     hosts.put(HostFacts { status: unready.status.map(|status| flotilla_resources::HostStatus { ready: false, ..status }), ..unready });
     let mut convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
@@ -659,7 +658,7 @@ async fn a_capacity_wait_notes_the_host_it_waits_on() {
 
     // The convoy reads with the note; the host is ready.
     convoy.notes = engine.memory.get(LAUNCH);
-    hosts.put(host_with_slots("feta", 1));
+    hosts.put(ready_host("feta"));
     reconciler.pass(&convoy).await.expect("prepare ready");
     assert!(!engine.memory.get(LAUNCH).waits_for_capacity());
     assert_eq!(engine.memory.reading("Host", "feta"), [LAUNCH], "its vessel is not leased yet");
@@ -882,7 +881,12 @@ impl flotilla_messaging::EngineMessages for Turns {
     async fn fleet_role(&self, _: &str, _: &str) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
         unreachable!("the convoy reconciler sends nothing")
     }
-    async fn person(&self, _: &str, _: &str, _: Option<&str>) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
+    async fn person(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
         unreachable!("the convoy reconciler sends nothing")
     }
     async fn queued_briefs(

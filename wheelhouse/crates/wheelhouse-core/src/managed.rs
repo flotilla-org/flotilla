@@ -235,6 +235,10 @@ impl ManagedContent {
     }
 
     /// The entities with published resolutions.
+    pub fn has_published(&self, entity: &EntityRef) -> bool {
+        self.desired.contains_key(entity)
+    }
+
     pub fn published(&self) -> impl Iterator<Item = &EntityRef> {
         self.desired.keys()
     }

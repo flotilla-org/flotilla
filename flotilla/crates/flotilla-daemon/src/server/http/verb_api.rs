@@ -6,12 +6,20 @@
 //! `GET /verbs` lists the catalog to the same callers.
 use std::sync::Arc;
 
-use axum::{extract::Path, http::StatusCode, response::Response, Extension};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+    Extension,
+};
 use flotilla_protocol::verbs::Invocation;
 use rigging_http_wire::{Encoding, Wire};
 
-use super::auth::VerbCaller;
-use crate::server::verbs::{Arrival, Refusal, Verbs};
+use super::{auth::VerbCaller, RouterState};
+use crate::server::{
+    caller::agent_caller,
+    verbs::{Arrival, Refusal, Verbs},
+};
 
 /// An invocation names subjects and a few parameters; a larger body is not one.
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -21,9 +29,19 @@ pub(super) async fn invoke(
     Path(name): Path<String>,
     encoding: Encoding,
     // The caller is checked and resolved before `Wire` reads the body.
-    VerbCaller { caller, namespace }: VerbCaller,
+    State(RouterState(router)): State<RouterState>,
+    VerbCaller { caller, agent, namespace }: VerbCaller,
     Wire(request): Wire<Invocation, BODY_LIMIT>,
 ) -> Response {
+    // An agent's session is attached while its call runs; one that only reads needs none.
+    let agent = agent.filter(|_| verbs.changes(&name)).zip(router.daemon.as_ref());
+    let (caller, _attached) = match agent {
+        None => (caller, None),
+        Some((agent, daemon)) => match agent_caller(daemon, &caller, agent).await {
+            Ok(called) => called,
+            Err(refusal) => return encoding.error_code(StatusCode::BAD_REQUEST, "invalid_request", refusal),
+        },
+    };
     match verbs.invoke(Arrival::Client, &caller, &namespace, &name, request).await {
         Ok(invoked) => encoding.render(StatusCode::OK, invoked),
         Err(Refusal::UnknownVerb(name)) => encoding.error_code(StatusCode::NOT_FOUND, "not_found", format!("no verb `{name}`")),

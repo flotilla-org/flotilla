@@ -11,13 +11,10 @@ use std::{path::Path, sync::Arc};
 pub fn host_daemon_socket_required(marker: Option<&std::ffi::OsStr>) -> bool {
     marker.is_some()
 }
-pub fn cli_surface_from(role: Option<&str>, namespace: Option<&str>) -> flotilla_protocol::SurfaceDeclaration {
-    let namespace = namespace.unwrap_or("flotilla");
-    let principal_ref = match role.filter(|role| !role.trim().is_empty()) {
-        Some(role) => flotilla_protocol::PrincipalRef { namespace: namespace.into(), name: format!("{role} agent") },
-        None => flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace),
-    };
-    flotilla_protocol::SurfaceDeclaration { principal_ref }
+
+/// The agent this process runs in, where its harness names its conversation.
+pub fn running_agent() -> Option<flotilla_protocol::SessionOpen> {
+    flotilla_protocol::agent_from(|key| std::env::var(key).ok())
 }
 #[cfg(unix)]
 pub fn reset_sigpipe() {
@@ -31,10 +28,8 @@ pub fn reset_sigpipe() {}
 /// Connects to the daemon at `endpoint` as this process's caller, whose directories are
 /// `config_dir` and `state_dir`. A contained process requires its host's daemon.
 pub async fn connect_endpoint(endpoint: &DaemonEndpoint, config_dir: &Path, state_dir: &Path) -> Result<Arc<SocketDaemon>, String> {
-    let surface =
-        cli_surface_from(std::env::var("FLOTILLA_CREW_ROLE").ok().as_deref(), std::env::var("FLOTILLA_NAMESPACE").ok().as_deref());
     let contained = host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref());
-    flotilla_client::connect_client(endpoint, config_dir, state_dir, contained, surface).await
+    flotilla_client::connect_client(endpoint, config_dir, state_dir, contained, running_agent()).await
 }
 
 /// Connects to the daemon `cli` names.
@@ -61,21 +56,6 @@ pub async fn answering(cli: &Cli) -> Result<DaemonEndpoint, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crew_cli_surface_identifies_the_agent_role() {
-        let surface = cli_surface_from(Some("governor"), Some("fleet"));
-
-        assert_eq!(surface.principal_ref.namespace, "fleet");
-        assert_eq!(surface.principal_ref.name, "governor agent");
-    }
-
-    #[test]
-    fn human_cli_surface_uses_the_implicit_principal() {
-        let surface = cli_surface_from(None, Some("fleet"));
-
-        assert_eq!(surface.principal_ref, flotilla_protocol::PrincipalRef::implicit_for_namespace("fleet"));
-    }
 
     #[test]
     fn contained_cli_socket_environment_requires_the_host_daemon() {

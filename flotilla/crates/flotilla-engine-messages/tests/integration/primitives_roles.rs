@@ -50,6 +50,7 @@ async fn primitives_at(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resource
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await
@@ -600,10 +601,7 @@ async fn a_role_senders_awaiting_is_recorded_as_theirs() {
         (flotilla_resources::message_record_name("fleet/governor", sender, "ask"), ask)
     };
     for sender in ["system:stall-judge", "project:fleet/role:operator"] {
-        let (name, mut recorded) = ask(sender);
-        if sender.starts_with("project:") {
-            recorded.principal = Some("alice".into());
-        }
+        let (name, recorded) = ask(sender);
         assert!(
             primitives.await_reply(NAMESPACE, &name, &recorded, "home-a", "reply", None).await.expect("the sender's record"),
             "{sender}"

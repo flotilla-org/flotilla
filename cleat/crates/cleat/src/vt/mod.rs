@@ -11,7 +11,7 @@ use cleat_protocol::{
         DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
         ViewportCommand, ViewportCommandOutcome,
     },
-    vt::{ScreenGrid, TerminalColors, TerminalModeState, VtEngineKind},
+    vt::{CursorState, ScreenGrid, TerminalColors, TerminalModeState, VtEngineKind},
 };
 use serde::{Deserialize, Serialize};
 pub use support::{
@@ -124,6 +124,15 @@ pub struct MouseModifiers {
     pub alt: bool,
 }
 
+/// What output did to the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenChange {
+    /// Rows were damaged. A cursor move within a row damages none.
+    pub damaged: bool,
+    /// The cursor now, whether or not it moved.
+    pub cursor: CursorState,
+}
+
 // NOTE: VtEngine is intentionally not Send. Engines may wrap foreign terminal-state
 // handles that are only accessed from the single session daemon event loop.
 pub trait VtEngine {
@@ -138,9 +147,9 @@ pub trait VtEngine {
         (Vec::new(), 0)
     }
     fn feed(&mut self, bytes: &[u8]) -> Result<(), String>;
-    /// Report whether output fed since the engine's render state was last
-    /// consumed caused screen damage. `None` means activity is unobservable.
-    fn screen_activity_changed(&mut self) -> Result<Option<bool>, String> {
+    /// Report what output fed since the engine's render state was last
+    /// consumed did to the screen. `None` means that is unobservable.
+    fn screen_change(&mut self) -> Result<Option<ScreenChange>, String> {
         Ok(None)
     }
     fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String>;

@@ -273,7 +273,7 @@ impl GhosttyVtEngine {
         Ok(TerminalRenderRow {
             row,
             col_count: cols,
-            cells: render_cells,
+            cells: render_cells.into(),
             wrap: ghostty_ffi::row_get_bool(raw_row, GhosttyRowData::Wrap, "ghostty_row_get(Wrap)")?,
             wrap_continuation: ghostty_ffi::row_get_bool(raw_row, GhosttyRowData::WrapContinuation, "ghostty_row_get(WrapContinuation)")?,
             has_graphemes: ghostty_ffi::row_get_bool(raw_row, GhosttyRowData::Grapheme, "ghostty_row_get(Grapheme)")?,
@@ -381,8 +381,9 @@ impl VtEngine for GhosttyVtEngine {
         Ok(())
     }
 
-    fn screen_activity_changed(&mut self) -> Result<Option<bool>, String> {
-        self.capture_activity_damage().map(Some)
+    fn screen_change(&mut self) -> Result<Option<super::ScreenChange>, String> {
+        let damaged = self.capture_activity_damage()?;
+        Ok(Some(super::ScreenChange { damaged, cursor: self.read_cursor_state()? }))
     }
 
     fn clipboard_supported(&self) -> bool {

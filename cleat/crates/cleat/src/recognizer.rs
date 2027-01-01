@@ -37,6 +37,9 @@ struct Declaration {
     state: Option<ProgramState>,
     kind: Option<RoleKind>,
     value: Option<Value>,
+    /// What it matches moves by itself while the harness works: a change there is not output.
+    #[serde(default)]
+    animation: bool,
 }
 enum Value {
     Template(String),
@@ -141,8 +144,8 @@ impl Rules {
             let offset = declaration.span().start;
             let fail = |message| error(offset, Some(index), message);
             let declaration: Declaration = declaration.into_inner().try_into().map_err(|e: toml::de::Error| fail(e.message().into()))?;
-            if declaration.role.is_none() && declaration.state.is_none() {
-                return Err(fail("a rule needs role or state".into()));
+            if declaration.role.is_none() && declaration.state.is_none() && !declaration.animation {
+                return Err(fail("a rule needs role, state or animation".into()));
             }
             if declaration.role.as_ref().is_some_and(|r| !valid_id(r)) {
                 return Err(fail("invalid role".into()));
@@ -361,6 +364,9 @@ impl Recognizer for Rules {
                         kind: rule.declaration.kind,
                     });
                 }
+                if rule.declaration.animation {
+                    observation.animated.push((node.bounds.row, node.bounds.height));
+                }
                 if let Some(state) = rule.declaration.state {
                     observation.state = Some(state);
                     observation.kind = rule.declaration.kind.map(RoleKind::program_kind);
@@ -424,6 +430,77 @@ impl Recognizer for Unavailable {
         Err(self.error.clone())
     }
 }
+/// The screen a recognizer reads, and when it must read it again: after output that
+/// damaged rows or shows the cursor elsewhere, and after a resize. Live
+/// sessions and [`check_fixture`] share the decision; a session may join reads that a
+/// recording keeps apart. While the cursor is only hidden, the last reading stands.
+#[derive(Default)]
+pub(crate) struct RecognizedScreen {
+    generation: u64,
+    /// The cursor of this generation; `None` where it was not seen.
+    cursor: Option<cleat_protocol::vt::CursorState>,
+    tree: Option<ScreenTree>,
+}
+impl RecognizedScreen {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// Call after feeding output to `vt`. Returns whether it damaged rows, which a
+    /// cursor move within a row does not.
+    pub(crate) fn output_fed(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<bool, String> {
+        let Some(change) = vt.screen_change()? else {
+            return Ok(false);
+        };
+        // Programs hide the cursor in a write of its own before they draw. That alone moves
+        // nothing, and to read it would take the composer away until the next write.
+        if change.damaged || (change.cursor.visible && self.cursor != Some(change.cursor)) {
+            self.changed();
+            self.cursor = Some(change.cursor);
+        } else if !change.cursor.visible && self.tree.is_none() {
+            // The tree will be read without the cursor, so showing it again is a change.
+            self.cursor = None;
+        }
+        Ok(change.damaged)
+    }
+    /// The screen changed: read it again. A resize calls this itself.
+    pub(crate) fn changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.cursor = None;
+        self.tree = None;
+    }
+    /// The current screen, read from `vt` once per generation.
+    pub(crate) fn tree(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<&ScreenTree, String> {
+        if self.tree.is_none() {
+            self.tree = Some(vt.recognition_tree(self.generation)?);
+        }
+        Ok(self.tree.as_ref().expect("read above"))
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OutputDigest {
+    /// Every row's text.
+    text: u64,
+    /// The text without what animates or is being typed.
+    output: u64,
+}
+fn output_digest(tree: &ScreenTree, observation: &Observation) -> OutputDigest {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let own =
+        observation.roles.iter().filter(|role| matches!(role.role.as_str(), "composer" | "status")).map(|role| (role.row, role.height));
+    let own: Vec<_> = own.chain(observation.animated.iter().copied()).collect();
+    let (mut all, mut output) = (DefaultHasher::new(), DefaultHasher::new());
+    for row in tree.select("row").unwrap_or_default() {
+        let text = row.text.trim_end();
+        if text.is_empty() {
+            continue;
+        }
+        text.hash(&mut all);
+        if !own.iter().any(|(first, height)| (*first..first + height).contains(&row.bounds.row)) {
+            text.hash(&mut output);
+        }
+    }
+    OutputDigest { text: all.finish(), output: output.finish() }
+}
 /// One instance per session. Time is injected as monotonic milliseconds.
 pub struct Engine {
     recognizer: Box<dyn Recognizer>,
@@ -433,6 +510,8 @@ pub struct Engine {
     state: Option<ProgramState>,
     last_status: Option<(ProgramState, Option<ProgramKind>, ProgramStatusSource)>,
     candidate: Observation,
+    output: Option<OutputDigest>,
+    output_changed: bool,
 }
 impl Engine {
     #[cfg(unix)]
@@ -461,10 +540,25 @@ impl Engine {
     pub fn new(recognizer: Box<dyn Recognizer>) -> Self {
         let inspect =
             Inspect { id: recognizer.id().into(), revision: recognizer.revision(), error: None, observation: Observation::default() };
-        Self { recognizer, key: None, inspect, pending: None, state: None, last_status: None, candidate: Observation::default() }
+        Self {
+            recognizer,
+            key: None,
+            inspect,
+            pending: None,
+            state: None,
+            last_status: None,
+            candidate: Observation::default(),
+            output: None,
+            output_changed: false,
+        }
     }
     pub(crate) fn supported_roles(&self) -> std::collections::BTreeSet<String> {
         self.recognizer.supported_roles()
+    }
+    /// Whether the screen changed since the last call other than by animation or by typing
+    /// into the composer. The first screen is where it starts from.
+    pub fn take_output_changed(&mut self) -> bool {
+        std::mem::take(&mut self.output_changed)
     }
     pub fn stop_confirmations(&mut self) {
         self.pending = None;
@@ -479,7 +573,8 @@ impl Engine {
     /// Returns a status only on a confirmed change. Repeated frames reuse the cached observation.
     pub fn evaluate(&mut self, tree: &mut ScreenTree, title: Option<&str>, now: u64) -> Option<ProgramStatusRecord> {
         let key = (tree.generation, title.map(str::to_owned));
-        if self.key.as_ref() != Some(&key) {
+        let evaluated = self.key.as_ref() != Some(&key);
+        if evaluated {
             self.key = Some(key);
             match catch_unwind(AssertUnwindSafe(|| self.recognizer.evaluate(tree, title))) {
                 Ok(Ok(observation)) => {
@@ -495,6 +590,14 @@ impl Engine {
                     self.pending = None;
                 }
             }
+        }
+        // A failed evaluation has marked nothing, so it says nothing about output.
+        if evaluated && self.inspect.error.is_none() {
+            let output = output_digest(tree, &self.candidate);
+            // A cursor that is shown again brings the composer back: the same text, counted
+            // differently, is not output.
+            self.output_changed |=
+                self.output.replace(output).is_some_and(|before| before.text != output.text && before.output != output.output);
         }
         let observation = &self.candidate;
         if !observation.roles.is_empty() {
@@ -690,30 +793,22 @@ pub fn check_fixture(
     }
     let mut recognizer = Engine::new(recognizer);
     let mut time = std::time::Duration::ZERO;
-    let mut generation = 0;
-    let mut tree = None;
+    let mut screen = RecognizedScreen::default();
     for line in lines.filter(|line| !line.trim().is_empty()) {
         let event = decode_event(line, &mut time)?;
         match event.code {
             EventCode::Output => {
                 engine.feed(event.data.as_bytes())?;
-                if engine.screen_activity_changed()?.unwrap_or(false) {
-                    generation += 1;
-                    tree = None;
-                }
+                screen.output_fed(engine)?;
             }
             EventCode::Resize => {
                 let (cols, rows) = event.data.split_once('x').ok_or("invalid cast resize")?;
                 engine.resize(cols.parse().map_err(|_| "invalid cast columns")?, rows.parse().map_err(|_| "invalid cast rows")?)?;
-                generation += 1;
-                tree = None;
+                screen.changed();
             }
             _ => {}
         }
-        if tree.is_none() {
-            tree = Some(engine.recognition_tree(generation)?);
-        }
-        let mut annotated = tree.as_ref().unwrap().clone();
+        let mut annotated = screen.tree(engine)?.clone();
         recognizer.evaluate(&mut annotated, engine.title().as_deref(), event.time.as_millis() as u64);
         if let Some(error) = &recognizer.inspect.error {
             return Err(format!("{}: {error}", cast.display()));
@@ -784,6 +879,79 @@ mod tests {
     }
     fn tree(generation: u64) -> ScreenTree {
         ScreenTree::from_root(generation, Node::new("screen", Rect { col: 0, row: 0, width: 80, height: 24 }, ""))
+    }
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn the_screen_is_read_again_only_when_cells_or_the_cursor_changed() {
+        use crate::vt::VtEngine;
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(20, 5);
+        let mut screen = RecognizedScreen::default();
+        vt.feed(b"\x1b[Hdraft").unwrap();
+        assert!(screen.output_fed(&mut vt).unwrap());
+        screen.tree(&mut vt).unwrap();
+        for (output, damaged, read_again) in [
+            ("\x1b[3C", false, true),
+            ("\x1b[6n", false, false),
+            // It goes elsewhere and comes back within one read.
+            ("\x1b[?25l\x1b[H\x1b[1;9H\x1b[?25h", false, false),
+            ("\x1b[?25l", false, false),
+            ("\x1b[?25h", false, false),
+            ("\x1b[?25l\x1b[3G", false, false),
+            ("\x1b[?25h", false, true),
+            // The engine damages the rows a cursor leaves and enters.
+            ("\x1b[2;1H", true, true),
+            ("x", true, true),
+        ] {
+            let before = screen.generation();
+            vt.feed(output.as_bytes()).unwrap();
+            assert_eq!(screen.output_fed(&mut vt).unwrap(), damaged, "{output:?}");
+            assert_eq!(screen.generation() != before, read_again, "{output:?}");
+            let shown = vt.screen_grid().unwrap().cursor;
+            if shown.visible {
+                let cursor = screen.tree(&mut vt).unwrap().select("cursor").unwrap()[0].bounds;
+                assert_eq!((cursor.col, cursor.row), (shown.col, shown.row), "{output:?}");
+            }
+        }
+    }
+    // The session may first read the screen after the cursor was hidden, as when a recognizer
+    // is set then. Showing the cursor where it was must still bring it into the tree.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_cursor_hidden_before_the_first_reading_is_read_when_shown() {
+        use crate::vt::VtEngine;
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(20, 5);
+        let mut screen = RecognizedScreen::default();
+        for output in ["draft", "\x1b[?25l"] {
+            vt.feed(output.as_bytes()).unwrap();
+            screen.output_fed(&mut vt).unwrap();
+        }
+        assert!(screen.tree(&mut vt).unwrap().select("cursor").unwrap().is_empty());
+        vt.feed(b"\x1b[?25h").unwrap();
+        screen.output_fed(&mut vt).unwrap();
+        assert_eq!(screen.tree(&mut vt).unwrap().select("cursor").unwrap().len(), 1);
+    }
+    // The composer's rows are not output while the cursor is in them. Neither hiding the
+    // cursor in a read of its own nor showing it in one makes its draft output.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_cursor_that_comes_or_goes_is_not_output() {
+        use crate::vt::VtEngine;
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(20, 5);
+        let mut screen = RecognizedScreen::default();
+        let mut engine = Engine::new(Box::new(rules("[[rule]]\nselect='row:has(cursor)'\nrole='composer'")));
+        for (output, composers, changed) in [
+            ("answer\r\ndraft", 1, false),
+            ("\x1b[?25l", 1, false),
+            ("s\x1b[?25h", 1, false),
+            ("\x1b[?25l\x1b[Hanother\x1b[2;7H", 0, true),
+            ("\x1b[?25h", 1, false),
+        ] {
+            vt.feed(output.as_bytes()).unwrap();
+            screen.output_fed(&mut vt).unwrap();
+            engine.evaluate(&mut screen.tree(&mut vt).unwrap().clone(), None, 0);
+            assert_eq!(engine.inspect.observation.roles.len(), composers, "{output:?}");
+            assert_eq!(engine.take_output_changed(), changed, "{output:?}");
+        }
     }
     // A cached observation can attach again after a caller supplies valid geometry.
     #[test]
@@ -931,13 +1099,14 @@ mod tests {
     #[test]
     fn codex_recorded_casts() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recognizers");
-        for prefix in ["codex", "auth"] {
+        let prefixes = ["codex", "auth", "v0179-startup", "v0179-trust", "v0179-signin", "v0179-login", "v0179-prompts", "v0179-turn"];
+        for prefix in prefixes {
             assert_eq!(
                 std::fs::read(root.join(format!("fixtures/codex/{prefix}-80x24.toml"))).unwrap(),
                 std::fs::read(root.join(format!("fixtures/codex/{prefix}-120x40.toml"))).unwrap()
             );
         }
-        for name in ["codex-80x24", "codex-120x40", "auth-80x24", "auth-120x40"] {
+        for name in prefixes.iter().flat_map(|prefix| ["80x24", "120x40"].map(|size| format!("{prefix}-{size}"))) {
             let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(80, 24);
             check_fixture(
                 &root.join(format!("fixtures/codex/{name}.cast")),
@@ -1103,6 +1272,43 @@ state='idle'"#,
             .unwrap();
         }
     }
+    // In a recorded crew session, a screen where only the working line moved is not output,
+    // and an answer is.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_recorded_spinner_is_not_output() {
+        use crate::{
+            asciicast::{decode_event, decode_header, EventCode},
+            vt::VtEngine,
+        };
+        let cast = include_str!("../../../recognizers/fixtures/claude-code/crew-200x50.cast");
+        let mut lines = cast.lines();
+        let header = decode_header(lines.next().unwrap()).unwrap();
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(header.cols, header.rows);
+        let mut engine = Engine::new(Box::new(load_selected_in(&["recognizer:claude-code".into()], None).unwrap().unwrap()));
+        let spinner = |row: &String| row.starts_with(['·', '✢', '✳', '✶', '✻', '✽', '*']) && row.contains('…');
+        let mut time = std::time::Duration::ZERO;
+        let (mut before, mut spins, mut outputs) = (Vec::<String>::new(), 0, 0);
+        for (generation, line) in lines.enumerate() {
+            let event = decode_event(line, &mut time).unwrap();
+            if event.code != EventCode::Output {
+                continue;
+            }
+            vt.feed(event.data.as_bytes()).unwrap();
+            let mut tree = vt.recognition_tree(generation as u64).unwrap();
+            let rows: Vec<String> = tree.select("row").unwrap().iter().map(|row| row.text.trim_end().to_string()).collect();
+            engine.evaluate(&mut tree, vt.title().as_deref(), event.time.as_millis() as u64);
+            let changed: Vec<_> = rows.iter().zip(&before).filter(|(now, before)| now != before).collect();
+            let output = engine.take_output_changed();
+            if !changed.is_empty() && changed.iter().all(|(now, before)| spinner(now) && spinner(before)) {
+                spins += 1;
+                assert!(!output, "{changed:?}");
+            }
+            outputs += usize::from(output);
+            before = rows;
+        }
+        assert!(spins > 10 && outputs > 0, "{spins} {outputs}");
+    }
     // Header-shaped text in comments and strings cannot renumber semantic errors.
     #[test]
     fn rule_diagnostics_use_spans_instead_of_header_substrings() {
@@ -1189,7 +1395,7 @@ state='idle'"#,
                 cols,
                 rows,
                 ops: vec![TerminalRenderUpdateOp {
-                    rows: vec![TerminalRenderRow { row, cells: vec![TerminalRenderCell::default(); count], ..Default::default() }],
+                    rows: vec![TerminalRenderRow { row, cells: vec![TerminalRenderCell::default(); count].into(), ..Default::default() }],
                     ..Default::default()
                 }],
                 ..Default::default()

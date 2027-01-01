@@ -15,7 +15,7 @@ async fn hello_result(daemon: VersionRange) -> Result<Option<String>, String> {
                 display_name: flotilla_protocol::hello_display_name("daemon", "daemon-build"),
                 session_id: uuid::Uuid::nil(),
                 connection_role: Some(ConnectionRole::Client),
-                surface: None,
+                agent: None,
                 crew_claims: Default::default(),
             })
             .await
@@ -63,7 +63,7 @@ async fn an_older_daemon_is_not_asked_for_the_fleets_hosts() {
                     display_name: flotilla_protocol::hello_display_name("daemon", "daemon-build"),
                     session_id: uuid::Uuid::nil(),
                     connection_role: Some(ConnectionRole::Client),
-                    surface: None,
+                    agent: None,
                     crew_claims: Default::default(),
                 })
                 .await

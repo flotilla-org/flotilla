@@ -36,7 +36,7 @@ use flotilla_schema::{
 };
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, StartedBy},
+        agent_session::AgentSession,
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         consumer::ConsumerKind,
         convoy::{Convoy, ConvoyId, ConvoySpec},
@@ -386,14 +386,12 @@ fn names(
         let convoy = read.get::<ConvoySpec>(name, at)?;
         // Who started one that does not read is not known: every held session is tried.
         let starter = match &convoy {
-            Some(convoy) if held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))) => {
-                convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?
-            }
+            Some(convoy) if held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))) => convoy.made_by()?.address(),
             _ => None,
         };
         return Ok(Some(where_seat(&|seat| match seat {
             Seat::Crew { convoy, .. } => convoy.name == identity.name && convoy.home == identity.home,
-            Seat::Outside(address) => starter.is_some_and(|starter| starter == *address),
+            Seat::Outside(address) => starter.as_ref() == Some(address),
         })));
     }
     if kind == <Resource<Message> as Kind>::CODE {

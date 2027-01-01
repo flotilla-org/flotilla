@@ -1112,7 +1112,7 @@ wm_window_popup_rect(WM_Window popup_handle)
 }
 
 internal B32
-wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
+wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity, B32 dark)
 {
   return 0;
 }

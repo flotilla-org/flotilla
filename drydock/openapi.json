@@ -470,6 +470,16 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          },
+          "507": {
+            "description": "The parent environment's disk is full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolError"
+                }
+              }
+            }
           }
         },
         "x-drydock-server-only": true
@@ -2059,6 +2069,16 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          },
+          "507": {
+            "description": "The space reserved for the system's writes has no room for the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolError"
+                }
+              }
+            }
           }
         }
       }
@@ -2825,6 +2845,16 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          },
+          "507": {
+            "description": "The vessel's disk is full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolError"
+                }
+              }
+            }
           }
         },
         "x-drydock-server-only": true
@@ -6549,6 +6579,25 @@
                 "type": "string",
                 "enum": [
                   "refused"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The vessel's disk has no room for what the request writes there. The\nsame request may succeed once there is.",
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "storage_full"
                 ]
               },
               "reason": {

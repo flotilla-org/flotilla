@@ -56,7 +56,7 @@ pub async fn person_messages(primitives: &MessagePrimitives, namespace: &str) ->
 /// The person acknowledges `message`.
 pub async fn acknowledge(primitives: &MessagePrimitives, namespace: &str, message: &Resource<Message>) {
     let address: Address = message.name().parse().expect("message address");
-    primitives.acknowledge_as(namespace, &address, &Taker::Person).await.expect("acknowledge");
+    primitives.acknowledge_as(namespace, &address, &Taker::Person(None)).await.expect("acknowledge");
 }
 
 impl EngineMessagesHome {
@@ -254,6 +254,7 @@ pub async fn designate_fleet(reads: &ResourceReads, namespace: &str) {
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await

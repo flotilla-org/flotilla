@@ -27,6 +27,8 @@ use object_store::{
 pub const INSTALL: &str = "rehearsal";
 /// Small, so a listing of a few objects pages.
 const PAGE_KEYS: usize = 3;
+/// How much a stand-in keeps, far over what a test writes: a load run of hours ships logs all along.
+const KEPT_BYTES: usize = 1_000_000_000;
 
 /// The running relay the environment names, which answers at a network's pace.
 pub fn running() -> Option<String> {
@@ -52,6 +54,49 @@ struct Object {
     media_type: Option<String>,
 }
 
+/// The bucket's objects by key, the oldest written dropped to keep within `limit` bytes.
+#[derive(Debug)]
+struct Objects {
+    limit: usize,
+    held: usize,
+    written: u64,
+    /// Each with which write it was.
+    by_key: BTreeMap<String, (u64, Object)>,
+    by_age: BTreeMap<u64, String>,
+}
+
+impl Default for Objects {
+    fn default() -> Self {
+        Self { limit: KEPT_BYTES, held: 0, written: 0, by_key: BTreeMap::new(), by_age: BTreeMap::new() }
+    }
+}
+
+impl Objects {
+    fn get(&self, key: &str) -> Option<&Object> {
+        self.by_key.get(key).map(|(_, object)| object)
+    }
+
+    fn insert(&mut self, key: String, object: Object) {
+        self.remove(&key);
+        self.held += object.body.len();
+        self.written += 1;
+        self.by_age.insert(self.written, key.clone());
+        self.by_key.insert(key, (self.written, object));
+        while self.held > self.limit {
+            let Some((_, oldest)) = self.by_age.first_key_value() else { break };
+            let oldest = oldest.clone();
+            self.remove(&oldest);
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some((write, object)) = self.by_key.remove(key) {
+            self.by_age.remove(&write);
+            self.held -= object.body.len();
+        }
+    }
+}
+
 /// A multipart upload under way, its parts by number.
 #[derive(Debug, Default)]
 struct Upload {
@@ -65,8 +110,10 @@ struct State {
     down: bool,
     failing_part: Option<usize>,
     refusal: Option<(StatusCode, String)>,
-    objects: BTreeMap<String, Object>,
+    objects: Objects,
     uploads: BTreeMap<String, Upload>,
+    /// How many uploads have begun, which names each.
+    uploads_begun: usize,
     /// The size of each body written, a part's included.
     writes: Vec<usize>,
 }
@@ -219,14 +266,15 @@ impl State {
                 self.uploads.get_mut(upload).expect("an upload under way").parts.insert(part, body);
                 stored()
             }
-            ("PUT", None) if create && self.objects.contains_key(&key) => refused(StatusCode::PRECONDITION_FAILED, "the object exists"),
+            ("PUT", None) if create && self.objects.get(&key).is_some() => refused(StatusCode::PRECONDITION_FAILED, "the object exists"),
             ("PUT", None) => {
                 self.writes.push(body.len());
                 self.objects.insert(key, Object { body, media_type: media_type(&request.headers) });
                 stored()
             }
             ("POST", None) => {
-                let id = format!("upload-{}", self.uploads.len());
+                let id = format!("upload-{}", self.uploads_begun);
+                self.uploads_begun += 1;
                 self.uploads.insert(id.clone(), Upload { media_type: media_type(&request.headers), ..Upload::default() });
                 respond(StatusCode::OK, format!("<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>"))
             }
@@ -263,7 +311,7 @@ impl State {
         let from = query.get("continuation-token").map_or(Bound::Unbounded, |token| Bound::Excluded(token.clone()));
         let (mut entries, mut last, mut next) = (String::new(), None::<String>, None);
         let mut count = 0;
-        for (key, object) in self.objects.range((from, Bound::Unbounded)).filter(|(key, _)| key.starts_with(prefix.as_str())) {
+        for (key, (_, object)) in self.objects.by_key.range((from, Bound::Unbounded)).filter(|(key, _)| key.starts_with(prefix.as_str())) {
             let group = query.get("delimiter").and_then(|delimiter| key[prefix.len()..].find(delimiter.as_str()));
             // `~` sorts after every character of a key, so a group's cursor passes all of it.
             let cursor = group.map_or_else(|| key.clone(), |at| format!("{}~", &key[..prefix.len() + at + 1]));
@@ -287,5 +335,46 @@ impl State {
         }
         let next = next.map(|token| format!("<NextContinuationToken>{}</NextContinuationToken>", escape(&token))).unwrap_or_default();
         respond(StatusCode::OK, format!("<ListBucketResult>{next}{entries}</ListBucketResult>"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use object_store::MultipartUpload;
+
+    #[test]
+    fn the_oldest_written_go_past_the_limit() {
+        let mut objects = Objects { limit: 10, ..Objects::default() };
+        let mut write = |key: &str, size| {
+            objects.insert(key.to_owned(), Object { body: vec![0; size], media_type: None });
+            (objects.by_key.keys().cloned().collect::<Vec<_>>().join(" "), objects.held)
+        };
+        assert_eq!(write("a", 4), ("a".to_owned(), 4));
+        assert_eq!(write("b", 4), ("a b".to_owned(), 8));
+        assert_eq!(write("a", 6), ("a b".to_owned(), 10), "written again, `a` counts once");
+        assert_eq!(write("c", 1), ("a c".to_owned(), 7), "and is newer than `b`");
+        assert_eq!(objects.by_age.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_upload_begun_after_another_ends_is_its_own() {
+        let store = Relay::stand_in().store();
+        let begin = |key: &'static str| {
+            let store = Arc::clone(&store);
+            async move { store.put_multipart(&Path::from(key)).await.expect("an upload") }
+        };
+        let (mut a, mut b) = (begin("a").await, begin("b").await);
+        a.put_part("of a".into()).await.expect("a part");
+        a.complete().await.expect("a");
+        b.put_part("of b".into()).await.expect("a part");
+        let mut c = begin("c").await;
+        c.put_part("of c".into()).await.expect("a part");
+        b.complete().await.expect("b");
+        c.complete().await.expect("c");
+        for (key, body) in [("a", "of a"), ("b", "of b"), ("c", "of c")] {
+            let read = store.get(&Path::from(key)).await.expect("the object").bytes().await.expect("its body");
+            assert_eq!(read, body.as_bytes());
+        }
     }
 }

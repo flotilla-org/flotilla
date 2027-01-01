@@ -35,6 +35,7 @@ mod last_output;
 mod launch_asks;
 mod local_host;
 mod passed_on;
+mod people_trust;
 mod ports;
 mod primitives;
 mod provider_path;
@@ -52,6 +53,7 @@ mod tasks;
 mod tender_events;
 pub(crate) mod tender_link;
 mod terminal;
+mod terminal_following;
 mod typed_prompt;
 mod unadopted;
 mod vessel_requests_controller;
@@ -286,6 +288,7 @@ impl DaemonRuntime {
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;
+        let named_for_pushes: Vec<String> = ntfy.iter().filter_map(|topic| topic.person_name().ok().map(str::to_owned)).collect();
         let link_prefix = daemon_config.web.link_prefix;
         let forge_default_branches = crate::dummy_fleet::dummy_forge_default_branches(daemon_config.dummy_fleet.as_ref());
         let blob_store = Arc::new(TieredBlobStore::over(config.state_dir().as_path(), &fleet_stores));
@@ -714,6 +717,7 @@ impl DaemonRuntime {
                 .maybe_front_door(front_door.clone())
                 .maybe_drydock_scope(drydock_scope)
                 .maybe_replication(replication)
+                .named_for_pushes(named_for_pushes)
                 .fleet(fleet)
                 .build(),
         ));
@@ -746,6 +750,8 @@ struct StartupRestoration {
     replication: Option<Arc<Replication>>,
     /// This host's fleet, whose front doors alone are followed.
     fleet: String,
+    /// The people `[[notify.ntfy]]` names.
+    named_for_pushes: Vec<String>,
     /// The credential delivery controller, once its start pass has run.
     #[builder(skip)]
     credential_delivery: std::sync::Mutex<Option<CredentialDelivery>>,
@@ -846,6 +852,20 @@ impl StartupRestoration {
                 runtime_health.clone(),
             ));
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
+        }
+        let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
+        controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_charter_reading(members)));
+        controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_typed_names(people_trust::TypedNames {
+            daemon: Arc::clone(&state.daemon),
+            members: crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon)),
+            health: runtime_health.clone(),
+            configured: self.named_for_pushes.clone(),
+        })));
+        if let Some(runtime) = &options.tender_runtime {
+            let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
+            let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
+            let trust = people_trust::PeopleTrust::new(tender, members, Arc::clone(state.daemon.fleet_people()));
+            controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_people_trust(trust)));
         }
         if let (Some(Ok(runtime)), Some(replication)) = (&options.tender_runtime, &self.replication) {
             let doors = state.door_changes.clone();
@@ -1392,7 +1412,7 @@ async fn run_image_builds(
 
 /// The TerminalSession controller (#3108): the single writer of this home's terminal launches,
 /// starting each in its environment's terminal pool and killing it once its holder has ended. This
-/// host's probe looks at the running launches at an interval, pushing each one it finds ended, and
+/// host follows its running launches' terminals, pushing each one it finds ended, and
 /// its orphan sweep kills what its pool runs under a name no live launch holds.
 fn spawn_terminal_controller(
     state: &Arc<ControllerRuntimeState>,
@@ -1402,7 +1422,7 @@ fn spawn_terminal_controller(
     use flotilla_provisioning::engine::{
         controller::Controller,
         reads::StoreReads,
-        terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalProbe, TERMINAL_PROBE_EVERY},
+        terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalFollower},
     };
     use flotilla_provisioning::terminal_orphans::{sweep_terminal_orphans, TERMINAL_ORPHAN_SWEEP_INTERVAL};
     use flotilla_resources::unreadable::refused_by;
@@ -1463,8 +1483,9 @@ fn spawn_terminal_controller(
                     }
                 },
             ));
-            let probe = TerminalProbe::new(provider, records, backings).with_progress(state.daemon.crew_progress());
-            tasks.push(tokio::spawn(attributed(caller("TerminalProbe"), probe.run(TERMINAL_PROBE_EVERY))));
+            let follower = TerminalFollower::new(Arc::clone(&provider), records, backings).with_progress(state.daemon.crew_progress());
+            let following = terminal_following::follow_terminals(provider, Arc::new(follower));
+            tasks.push(tokio::spawn(attributed(caller("terminal following"), following)));
             Some(tokio::spawn(counted(state, "engine TerminalSession", reported(controller.run_with(backing_events, recheck_events)))))
         }
         Err(error) => {
@@ -2131,12 +2152,14 @@ async fn register_drydock_provider(
     settings: &flotilla_config::drydock::DrydockConfig,
 ) {
     use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
-    use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider};
+    use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider, InstanceCapture};
     let adapter: Arc<dyn EnvironmentProvider> = Arc::new(
         DrydockEnvironmentProvider::new(flotilla_drydock::api::provider_api(api), flotilla_drydock::agent::link(), name.clone(), module)
             .with_publication(publication)
             .with_lab_reach(settings.lab_reach(&name).map(|reach| (reach.hostname.clone(), reach.port)))
-            .with_capture(settings.capture(&name).map(|capture| capture.purser.clone())),
+            .with_capture(
+                settings.capture(&name).map(|capture| InstanceCapture { purser: capture.purser.clone(), private: capture.private.clone() }),
+            ),
     );
     adapter.detect_readiness().await;
     registry.environment_providers.insert(name.clone(), ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, &name), adapter);

@@ -67,7 +67,7 @@ pub enum CrewGrant {
     /// The crew's own convoy.
     Own,
     /// A convoy the crew started, or one started from a convoy it started, to any depth,
-    /// followed down `started_by` (#4959).
+    /// followed down who made each (#4959).
     Started,
     /// The project the crew's convoy works in.
     Project,

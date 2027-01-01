@@ -86,7 +86,6 @@ fn started_convoy() -> Resource<Convoy> {
     let project = Address::project("fleet").expect("project");
     let request = ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: "fixer".into(),

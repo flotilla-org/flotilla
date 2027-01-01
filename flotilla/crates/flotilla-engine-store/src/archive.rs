@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::encode;
-use flotilla_schema::{engine::Entry, Cause, ChangeHeader, Code, CodeEnum, Event, Identity, Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema::{engine::Entry, By, Cause, ChangeHeader, Code, CodeEnum, Event, Identity, Kind, KindCode, NewChange, Timestamp};
 use flotilla_schema_sqlite::{Read, ResourceId, Snapshot, Stamp, Store, StoreError, Write, MAX_PAGE};
 use flotilla_state_machines::{Machine, Resource};
 use serde::{Deserialize, Serialize};
@@ -111,7 +111,8 @@ impl Bundle {
         for entry in &entries {
             for seq in next..entry.position() {
                 let writer = "another resource's".to_owned();
-                write.record_change(&ChangeHeader { home: identity.home.clone(), seq, writer, at: Timestamp(0), items: Vec::new() })?;
+                let (home, at) = (identity.home.clone(), Timestamp(0));
+                write.record_change(&ChangeHeader { home, seq, writer, at, items: Vec::new(), by: By::Nobody })?;
             }
             next = entry.position() + 1;
             match entry {

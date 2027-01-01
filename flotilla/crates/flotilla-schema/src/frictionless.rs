@@ -102,7 +102,7 @@ impl Table {
                     ColumnType::Frozen | ColumnType::Cbor => "object",
                     _ => "string",
                 };
-                let mut field = json!({"name":column.name,"type":ty,"constraints":{"required":!column.may_lack()}});
+                let mut field = json!({"name":column.name,"type":ty,"constraints":{"required":!column.nullable}});
                 if column.ty == ColumnType::Blob {
                     field["format"] = json!("binary");
                 }
@@ -308,6 +308,8 @@ impl crate::TableSet {
         layout.categories("to", named("to"), false);
         layout.role("transition-to");
         layout.column("at", ColumnType::Timestamp, true);
+        // Who asked for the change: null where flotilla made it itself, or its change does not say.
+        layout.column("by", ColumnType::Text, false);
         layout.finish().tables.remove(0)
     }
 }

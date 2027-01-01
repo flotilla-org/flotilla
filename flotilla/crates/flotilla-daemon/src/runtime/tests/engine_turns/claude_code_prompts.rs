@@ -74,11 +74,11 @@ impl Playback {
         .find(|recording| recording["scenarios"].get(scenario).is_some())
         .expect("a recorded scenario");
         // The screen looks busy throughout, which is evidence of nothing.
-        Self::of_recording(&fixture, scenario, version, ScreenActivity::Active).await
+        Self::of_recording(&fixture, scenario, version, AgentSight::Working).await
     }
 
     /// Plays `scenario` of recording `fixture`, over a screen that looks `screen` throughout.
-    pub(super) async fn of_recording(fixture: &Value, scenario: &str, version: Option<&str>, screen: ScreenActivity) -> Self {
+    pub(super) async fn of_recording(fixture: &Value, scenario: &str, version: Option<&str>, screen: AgentSight) -> Self {
         let harness = fixture["harness"].as_str().expect("a harness").to_owned();
         let events: VecDeque<Event> = fixture["scenarios"][scenario]
             .as_array()
@@ -100,10 +100,11 @@ impl Playback {
             .collect();
         let thread = events.iter().find_map(|event| event.hook.as_ref()?["session_id"].as_str()).expect("a session").to_owned();
         let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
-        let session = |name: &str| {
-            ProviderTerminalSession::builder().session_name(name.into()).status(TerminalStatus::Running).screen_activity(screen).build()
-        };
+        let session = |name: &str| ProviderTerminalSession::builder().session_name(name.into()).status(TerminalStatus::Running).build();
         pool.inner.add_sessions(vec![session("agent"), session("next-agent")]).await;
+        for name in ["agent", "next-agent"] {
+            pool.inner.shown.show(name, SessionSight::of(screen));
+        }
         let home = TempDir::new().expect("a harness home");
         let agent = flotilla_resources::terminal_records::AgentLaunch {
             home: Some(home.path().to_string_lossy().into_owned()),
@@ -111,6 +112,7 @@ impl Playback {
             ..agent_launch(&harness)
         };
         let crew = engine_crew_running(&agent, pool.clone()).await;
+        crew.shown.show("agent", SessionSight::of(screen));
         let delivery = tokio::spawn(crew.delivery().run(Arc::default()));
         let shift = crew.now() - events[0].at;
         let hooks = flotilla_agent::shared_in_memory_agent_state_store();
@@ -218,7 +220,7 @@ impl Playback {
     /// The operator sends message `name`, and flotilla types it.
     pub(super) async fn send(&self, name: &str, body: &str) {
         let before = self.typed().await.len();
-        self.crew.send(name, "principal:operator", MessageRelation::Supervisor, body).await;
+        self.crew.send(name, "person:operator", MessageRelation::Supervisor, body).await;
         self.settle().await;
         assert_eq!(
             self.typed().await[before..],
@@ -281,7 +283,7 @@ impl Playback {
     /// Messages `names` arrive while no daemon runs.
     async fn send_unseen(&self, names: &[&str]) {
         for name in names {
-            self.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+            self.crew.send(name, "person:operator", MessageRelation::Supervisor, name).await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -340,7 +342,13 @@ impl Playback {
             cap: None,
             units: Default::default(),
         });
-        let launch = away.engine.engine.terminals.request(&crew_request(vessel.clone(), "away-environment", "claude-code", "away-agent"));
+        let launch = away.engine.engine.terminals.request(&crew_request(
+            vessel.clone(),
+            "away-environment",
+            "/workspace",
+            "claude-code",
+            "away-agent",
+        ));
         let reads = away.engine.lifecycle();
         let seat = flotilla_engine_messages::session_request(reads.vessels().expect("vessels"), Some(&vessel), "coder");
         let now = Timestamp::from_datetime(&self.crew.now());
@@ -352,7 +360,7 @@ impl Playback {
 
     /// The messages crew launch `launch` is due at the home of `messages`.
     async fn due(&self, messages: &MessagePrimitives, launch: &str) -> Vec<MessageRef> {
-        let inbox = self.crew.intent_to(&self.crew.convoy, "principal:operator", MessageRelation::Supervisor, "").await.inbox;
+        let inbox = self.crew.intent_to(&self.crew.convoy, "person:operator", MessageRelation::Supervisor, "").await.inbox;
         let (consumer, none) = (messages.consumer(launch), BTreeSet::new());
         let due =
             messages.waiting_for(&consumer, &BTreeSet::from([inbox]), &delivery_rules(), &none, |_| false).await.expect("what is due");
@@ -475,6 +483,30 @@ async fn a_message_queued_until_the_turn_ends_is_received_as_it_gets_a_turn() {
     assert_eq!(crew.typed().await.len(), 1);
 }
 
+// The daemon was down as the turn ended and the message got one of its own: it hears no end of that
+// turn, so as it reads the message taken up it has the crew at work, until a hook or the screen says otherwise.
+#[tokio::test(start_paused = true)]
+async fn a_message_given_a_turn_while_no_daemon_ran_has_the_crew_at_work() {
+    let mut crew = Playback::of("taken_up_at_turn_end").await;
+    crew.play_through("UserPromptSubmit").await;
+    crew.send("waiting", "Waiting message 3.").await;
+    crew.play_through("enqueue").await;
+    crew.play_through("Stop").await;
+    crew.kill_daemon().await;
+    crew.play_through("queued").await;
+    crew.start_daemon().await;
+    crew.settle().await;
+    assert!(crew.crew.delivered("waiting").await);
+    let session = crew.crew.primitives.sessions().get(&crew.crew.launch).expect("a read").expect("the crew's session");
+    let seen = session.state().observation().expect("its activity");
+    assert_eq!(seen.activity, flotilla_state_machines::machines::agent_session::Activity::Working);
+    crew.unheard = false;
+    crew.play_through("Stop").await;
+    let session = crew.crew.primitives.sessions().get(&crew.crew.launch).expect("a read").expect("the crew's session");
+    let seen = session.state().observation().expect("its activity");
+    assert_eq!(seen.activity, flotilla_state_machines::machines::agent_session::Activity::Idle);
+}
+
 // The launch ends with the message queued: killed with its daemon running, or in a roll that first
 // stops the daemon.
 #[tokio::test(start_paused = true)]
@@ -545,7 +577,7 @@ async fn messages_still_queued_across_a_daemon_restart_are_typed_once() {
     crew.stop_daemon().await;
     assert!(!crew.crew.delivered("first").await, "a stop is no evidence");
     tokio::time::sleep(2 * HOLD).await;
-    crew.crew.send("new", "principal:operator", MessageRelation::Supervisor, "A message no daemon typed yet.").await;
+    crew.crew.send("new", "person:operator", MessageRelation::Supervisor, "A message no daemon typed yet.").await;
     crew.start_daemon().await;
     crew.play_through("PostToolUse").await;
     assert!(!crew.crew.delivered("first").await && !crew.crew.delivered("second").await);
@@ -680,7 +712,7 @@ async fn a_stop_that_receives_a_message_withdraws_what_was_told_of_it() {
     crew.play_through("SessionStart").await;
     crew.delivery.abort();
     let mut delivery = crew.crew.delivery();
-    crew.crew.send("late", "principal:operator", MessageRelation::Supervisor, "Idle message 1.").await;
+    crew.crew.send("late", "person:operator", MessageRelation::Supervisor, "Idle message 1.").await;
     settled_passes(&crew, &mut delivery).await;
     tokio::time::sleep(2 * HOLD).await;
     settled_passes(&crew, &mut delivery).await;
@@ -709,7 +741,7 @@ async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed
         crew.delivery.abort();
         let mut delivery = crew.crew.delivery();
         for name in ["one", "another"] {
-            crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+            crew.crew.send(name, "person:operator", MessageRelation::Supervisor, name).await;
             settled_passes(&crew, &mut delivery).await;
         }
         assert_eq!(crew.typed().await.len(), 2);
@@ -1120,7 +1152,7 @@ async fn a_message_stored_on_another_host_waits_while_this_vessel_cannot_follow_
     let crew = Playback::of("idle").await;
     crew.vessel(&crew.crew.state, &crew.environment(), Arc::new(TestAgent::blind(RunnerVesselAgent(crew.runner())))).await;
     let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
-    let intent = crew.crew.intent_to(&crew.crew.convoy, "principal:operator", MessageRelation::Supervisor, "stored-away").await;
+    let intent = crew.crew.intent_to(&crew.crew.convoy, "person:operator", MessageRelation::Supervisor, "stored-away").await;
     away.messages.primitives().admit("stored-away", &intent).await.expect("admitted there");
     crew.hears(&away);
     crew.send("stored-here", "stored-here").await;

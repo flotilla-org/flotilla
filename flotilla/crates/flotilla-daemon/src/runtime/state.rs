@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_admission::standing::StandingConvoyBackingInspector;
-use flotilla_agent::{adapter::AgentAdapter, process::ExitReceiptObserver};
+use flotilla_agent::adapter::AgentAdapter;
 use flotilla_config::ConfigStore;
 use flotilla_config::DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY;
 use flotilla_core::in_process::InProcessDaemon;
@@ -121,7 +121,7 @@ pub(super) struct RuntimeFields {
     pub(super) terminal_deliveries: StdMutex<HashMap<String, PendingTerminalDelivery>>,
     /// A graceful stop asks message delivery to settle its turns through this.
     pub(super) delivery_stop: Arc<super::primitives::DeliveryStop>,
-    /// Composer drafts set aside for machinery turns, held only in memory.
+    /// Composer drafts cleared for machinery turns and typed back after them.
     pub(super) composer_drafts: Arc<flotilla_terminal::drafts::ComposerDrafts>,
     /// The runs given to feeders and not yet read to their end.
     pub(super) feeder_runs: super::feeder_runs::FeederRuns,
@@ -129,7 +129,8 @@ pub(super) struct RuntimeFields {
     /// one (#3910 review), keyed by the place and the material directory both write: a rebound
     /// requester's bindings share it (#5169).
     pub(super) account_deliveries: StdMutex<AccountDeliveryLocks>,
-    pub(super) exit_receipts: ExitReceiptObserver,
+    /// What this home's terminals are followed by.
+    pub(super) terminal_feeds: super::terminal_following::TerminalFeeds,
     pub(super) checkout_removal_concurrency: NonZeroUsize,
     pub(super) checkout_removals: Semaphore,
     /// Forge default-branch observations consulted before the GitHub CLI.
@@ -586,7 +587,7 @@ impl ControllerRuntimeState {
             composer_drafts: Arc::default(),
             feeder_runs: Default::default(),
             account_deliveries: StdMutex::new(HashMap::new()),
-            exit_receipts: ExitReceiptObserver::default(),
+            terminal_feeds: Default::default(),
             checkout_removal_concurrency: DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY,
             checkout_removals: Semaphore::new(DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY.get()),
             forge_default_branches: None,

@@ -26,7 +26,7 @@ use flotilla_state_machines::{
 
 use super::{
     attention::{convoy_of, Attention, Cause, Read},
-    keyed_reads::HeldConvoy,
+    keyed_reads::{party_called, unread, HeldConvoy},
     moot,
     roles::FleetRoles,
     sweep::already_ended,
@@ -206,7 +206,7 @@ impl MessagePrimitives {
             .into_iter()
             .filter_map(|(home, sender, subject_address, reason, message)| {
                 Some(Held {
-                    reason,
+                    reason: attentions::reason_of(&reason).to_owned(),
                     home,
                     sender,
                     sender_address: message.spec().sender.clone(),
@@ -250,51 +250,58 @@ impl MessagePrimitives {
         Ok(held.into_iter().filter(|held| held.sender == sender && &held.subject == subject).collect())
     }
 
-    /// `principal`'s role in `project`, on the project's declaration read by its name.
+    /// The role in `project` of the person records say as `person`, on the project's declaration read
+    /// by its name.
     pub(crate) async fn person_inbox(
         &self,
         namespace: &str,
         roles: &FleetRoles,
-        principal: &str,
+        person: Option<&str>,
         project: Option<&str>,
     ) -> Result<Address, String> {
         let declared: Option<ResourceObject<Project>> = match project {
             Some(project) => self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?,
             None => None,
         };
-        // The roles the project's own charter declares the principal holds.
+        let person = person.map(|person| self.person_names().recorded(person));
+        // The roles the project's own charter declares the person holds.
         let held = declared
             .into_iter()
             .flat_map(|declared| declared.spec.role_definitions)
-            .filter(|(_, definition)| definition.holder().as_deref() == Some(principal))
+            .filter(|(_, definition)| {
+                let holder = definition.holder();
+                let holder = holder.as_deref().and_then(flotilla_resources::person_name).map(|holder| self.person_named(holder));
+                person.is_some() && holder == person
+            })
             .map(|(role, _)| role)
             .collect();
-        roles.principal_role(principal, project, held)
+        roles.person_role(person.as_deref(), project, held)
     }
 
-    /// The engine's cause and person inbox for a fact, read from the records it names.
-    async fn cause(&self, namespace: &str, roles: &FleetRoles, attention: &attentions::Attention) -> Result<(Cause, Address), String> {
+    /// The engine's attention for a fact, as a person reads it, and their inbox, read from the
+    /// records it names.
+    async fn told(&self, namespace: &str, roles: &FleetRoles, attention: &attentions::Attention) -> Result<(Attention, Address), String> {
         let fact = &attention.fact;
         let Some(name) = fact.convoy() else {
-            // The fact is of many convoys: the principal admission would have stamped hears it.
-            let principal = format!("principal:{}", flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace).name);
+            // The fact is of many convoys: the operator hears it.
             return match fact {
                 // A host's crews are of any project: under the fleet. A host has no record every
                 // home versions alike, so it is read as of when this episode began.
                 Fact::ConversationsUnsaved { host } => {
                     let address = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
                     let host = Read { address, revision: attention.began_at.timestamp_micros().to_string() };
-                    Ok((Cause::ConversationsUnsaved { host }, self.person_inbox(namespace, roles, &principal, None).await?))
+                    let told = Attention { cause: Cause::ConversationsUnsaved { host }, reason: attention.told(None) };
+                    Ok((told, self.person_inbox(namespace, roles, None, None).await?))
                 }
                 _ => unreachable!("every other fact names its convoy"),
             };
         };
         let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
-        let principal = match fact {
-            Fact::Stalled { person: Some(person), .. } => person.clone(),
-            _ => format!("principal:{}", convoy.convoy.launch.dispatcher_name()),
+        let person = match fact {
+            Fact::Stalled { person: Some(person), .. } => flotilla_resources::person_name(person).map(|person| self.person_named(person)),
+            _ => convoy.convoy.launch.dispatcher(),
         };
-        let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.convoy.launch.project)).await?;
+        let inbox = self.person_inbox(namespace, roles, person.as_deref(), Some(&convoy.convoy.launch.project)).await?;
         let cause = match fact {
             Fact::Hold { .. } => Cause::Hold { convoy: held },
             // What could not be removed is read at the convoy's revision that finished it, as a
@@ -344,7 +351,17 @@ impl MessagePrimitives {
                 Cause::ConversationEndLost { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
         };
-        Ok((cause, inbox))
+        Ok((Attention { cause, reason: attention.told(Some(&convoy.convoy.launch)) }, inbox))
+    }
+
+    /// [`party_called`], read off the async workers. A name only words a sentence: one that can't be
+    /// read stops nothing.
+    pub(crate) async fn party_called(&self, address: &Address) -> String {
+        let of = address.clone();
+        self.keyed_reads().blocking(move |reads| party_called(reads, &of)).await.unwrap_or_else(|error| {
+            tracing::debug!(%address, %error, "what a person calls a message's party could not be read");
+            unread(address.name())
+        })
     }
 
     /// Convoy `name` as this home reads it, and its address at that revision.
@@ -427,8 +444,8 @@ impl Attentions for MessagePrimitives {
             return Ok(());
         }
         let roles = self.roles(namespace).await?;
-        let (cause, inbox) = self.cause(namespace, &roles, attention).await?;
-        let spec = Attention { cause, reason: attention.reason.clone() }.spec(&roles, inbox)?;
+        let (told, inbox) = self.told(namespace, &roles, attention).await?;
+        let spec = told.spec(&roles, inbox)?;
         let replaced: Vec<_> = open.into_iter().filter(|held| held.home == self.home).map(|held| held.message).collect();
         let while_open = match &attention.fact {
             Fact::Stalled { convoy, .. } => Some(convoy.as_str()),

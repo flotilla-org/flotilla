@@ -1,9 +1,10 @@
 pub mod cleat;
 pub mod drafts;
 pub mod environment;
+pub mod feed;
 pub mod generation;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
@@ -51,7 +52,20 @@ pub struct TerminalSession {
     pub session_name: String,
     pub status: TerminalStatus,
     pub working_directory: Option<ExecutionEnvironmentPath>,
-    pub screen_activity: Option<ScreenActivity>,
+    /// Whether the pool keeps drafts of this session to be typed back ([`TerminalPool::restore_drafts`]).
+    #[builder(default)]
+    pub draft_set_aside: bool,
+}
+
+/// What clearing a draft from a composer did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftClear {
+    /// Cleared, and kept by the pool in the same step until [`TerminalPool::restore_drafts`] types it back.
+    SetAside,
+    /// Cleared by a pool that cannot keep it: only the caller has it now.
+    Cleared,
+    /// The composer had changed, and nothing was written.
+    Changed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,12 +97,6 @@ impl SessionListing {
             None => self.ended.get(name).unwrap_or(&self.unlisted).clone(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScreenActivity {
-    Active,
-    Stable,
 }
 
 /// The atomic submission result. Refusals prove no input was written; only
@@ -134,8 +142,12 @@ pub trait TerminalPool: Send + Sync {
         Ok(SessionListing { sessions: self.list_sessions().await?, ended: BTreeMap::new(), unlisted })
     }
 
+    /// What the pool sees of its sessions, told as it changes, through the local socket `find` finds
+    /// its daemon at. A session's end is heard of nowhere else, so every pool tells.
+    async fn follow(&self, find: feed::FindSocket) -> feed::SessionFeed;
+
     /// Install the harness recognizer on an existing crew session.
-    async fn ensure_recognizer(&self, _session: &str, _harness: &str) -> Result<(), String> {
+    async fn set_recognizer(&self, _session: &str, _harness: &str) -> Result<(), String> {
         Ok(())
     }
 
@@ -145,8 +157,15 @@ pub trait TerminalPool: Send + Sync {
     }
 
     /// Clear exactly the observed draft, atomically guarded against intervening input.
-    async fn clear_draft(&self, _session: &str, _draft: &str) -> Result<bool, String> {
-        Ok(false)
+    async fn clear_draft(&self, _session: &str, _draft: &str) -> Result<DraftClear, String> {
+        Ok(DraftClear::Changed)
+    }
+
+    /// Type the drafts the pool set aside for a session back into its composer without submitting
+    /// them, once it reads empty within `settle`. Nothing is written while it holds other text or
+    /// someone is typing: they stay set aside, and the error says why.
+    async fn restore_drafts(&self, _session: &str, _settle: Duration) -> Result<(), String> {
+        Ok(())
     }
 
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String>;

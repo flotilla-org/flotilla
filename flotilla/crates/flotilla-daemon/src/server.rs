@@ -4,14 +4,16 @@ mod client_connection;
 mod environment_connection;
 pub mod environment_sockets;
 mod http;
+mod people;
 pub mod remote_commands;
 mod request_dispatch;
 mod tables;
 mod tender_callers;
 mod verbs;
 
+pub use caller::{account_caller, home_account_caller, person_caller};
 pub use http::{HookEndpoint, HookLaunch};
-pub use tender_callers::{main_socket_caller, CallerPerson, MainSocketCaller};
+pub use tender_callers::{main_socket_caller, CallerPerson, MainSocketCaller, GIVES_BACK_ONLY};
 
 use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -875,6 +877,7 @@ async fn handle_client_with_caller(
             (Some(environment), _) => http::CallerAuth::Environment { environment, peer: Some(peer) },
             (None, MainSocketCaller::Host(host)) => http::CallerAuth::Host(host),
             (None, MainSocketCaller::Person(person)) => http::CallerAuth::Person(person),
+            (None, MainSocketCaller::GivingBack(host)) => http::CallerAuth::GivingBack(host),
             (None, MainSocketCaller::Local) => http::CallerAuth::Socket(Some(peer)),
         };
         let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown_rx.clone()));
@@ -882,14 +885,10 @@ async fn handle_client_with_caller(
         return;
     }
     let identity = match tender_caller {
-        MainSocketCaller::Host(host) => {
-            let principal_ref = flotilla_protocol::PrincipalRef::implicit_for_namespace(daemon.provisioning_namespace().await);
-            let caller =
-                flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host), via: None, session: None };
-            CallerIdentity::Supplied(Some(Box::new(caller)))
-        }
-        MainSocketCaller::Person(person) => {
-            CallerIdentity::Supplied(Some(Box::new(person_caller(daemon.provisioning_namespace().await, person))))
+        MainSocketCaller::Host(host) => CallerIdentity::Supplied(Box::new(home_account_caller(&daemon, host).await)),
+        MainSocketCaller::Person(person) => CallerIdentity::Supplied(Box::new(person_caller(person))),
+        MainSocketCaller::GivingBack(_) => {
+            return refuse_client_session(unix_message_session_with_prefix(stream, vec![first_byte]), GIVES_BACK_ONLY.to_owned()).await;
         }
         MainSocketCaller::Local => {
             let peer = caller::socket_peer_credential(&stream);
@@ -957,7 +956,7 @@ async fn handle_client_session(
         client_notify,
         agent_state_store,
         environment_context,
-        None,
+        flotilla_protocol::CommandCaller { by: flotilla_protocol::By::NotKnown, ..Default::default() },
     )
     .await;
 }
@@ -1039,6 +1038,7 @@ impl MainHttp {
         let caller = move |peer| match caller {
             MainSocketCaller::Host(host) => http::CallerAuth::Host(host),
             MainSocketCaller::Person(person) => http::CallerAuth::Person(person),
+            MainSocketCaller::GivingBack(host) => http::CallerAuth::GivingBack(host),
             MainSocketCaller::Local => http::CallerAuth::Socket(Some(peer)),
         };
         http::serve_sniffed(stream, first_byte, self.0.clone(), caller, std::future::pending()).await
@@ -1056,7 +1056,7 @@ pub async fn handle_client_session_with_caller(
     client_notify: Arc<Notify>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
-    caller: Option<flotilla_protocol::CommandCaller>,
+    caller: flotilla_protocol::CommandCaller,
 ) {
     handle_client_session_with_identity(
         session,
@@ -1068,31 +1068,14 @@ pub async fn handle_client_session_with_caller(
         client_notify,
         agent_state_store,
         environment_context,
-        CallerIdentity::Supplied(caller.map(Box::new)),
+        CallerIdentity::Supplied(Box::new(caller)),
     )
     .await;
 }
 
-/// The command caller a person of the fleet is: that person of `namespace`, through their instance.
-pub fn person_caller(namespace: String, person: CallerPerson) -> flotilla_protocol::CommandCaller {
-    let principal_ref = flotilla_protocol::PrincipalRef { namespace, name: person.person };
-    flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None, via: Some(person.via), session: None }
-}
-
-fn bind_surface_principal(
-    surface: &mut flotilla_protocol::SurfaceDeclaration,
-    caller: &flotilla_protocol::CommandCaller,
-    transport_bound: bool,
-) {
-    // A person acts as themselves, whatever principal their client declares.
-    if transport_bound || caller.via.is_some() {
-        surface.principal_ref = caller.principal_ref.clone();
-    }
-}
-
 enum CallerIdentity {
     // In-process callers have already crossed their authentication boundary.
-    Supplied(Option<Box<flotilla_protocol::CommandCaller>>),
+    Supplied(Box<flotilla_protocol::CommandCaller>),
     UnixPeer { peer: Option<caller::PeerCredential> },
 }
 
@@ -1136,16 +1119,7 @@ async fn handle_client_session_with_identity(
     match first_msg {
         // The main socket derives identity from kernel peer evidence; in-band
         // claims are honoured only by environment sockets.
-        Message::Hello {
-            protocol_version,
-            oldest_version,
-            node_id,
-            display_name,
-            session_id,
-            connection_role,
-            surface,
-            crew_claims: _,
-        } => {
+        Message::Hello { protocol_version, oldest_version, node_id, display_name, session_id, connection_role, agent, crew_claims: _ } => {
             if environment_context.is_some() {
                 warn!("client hello on per-environment socket is unsupported");
                 return;
@@ -1153,12 +1127,11 @@ async fn handle_client_session_with_identity(
 
             if connection_role == Some(ConnectionRole::Client) {
                 // Only framed clients use crew identity; HTTP authority stays on its own path.
-                let (caller, transport_bound) = match identity {
+                let caller = match identity {
                     CallerIdentity::UnixPeer { peer } => {
-                        let namespace = daemon.provisioning_namespace().await;
                         let evidence = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
                             let claims = caller::claims_from_peer(peer);
-                            let caller = caller::caller_from_peer(peer, &namespace)?;
+                            let caller = caller::caller_from_peer(peer)?;
                             let mounts = caller
                                 .process
                                 .as_ref()
@@ -1184,7 +1157,7 @@ async fn handle_client_session_with_identity(
                                 let _ = session.write(Message::error_response(0, refusal)).await;
                                 return;
                             }
-                            Ok(resolution) => (Some(resolution.caller), resolution.transport_bound),
+                            Ok(resolution) => resolution.caller,
                             Err(error) => {
                                 warn!(%error, "main socket caller refused");
                                 let _ = session.write(Message::error_response(0, error)).await;
@@ -1192,7 +1165,7 @@ async fn handle_client_session_with_identity(
                             }
                         }
                     }
-                    CallerIdentity::Supplied(caller) => (caller.map(|caller| *caller), false),
+                    CallerIdentity::Supplied(caller) => *caller,
                 };
                 // Stateful client handshake: reply with server Hello, then enter
                 // stateful client loop (session_id used for cursor ownership).
@@ -1207,7 +1180,7 @@ async fn handle_client_session_with_identity(
                         display_name: flotilla_protocol::hello_display_name(daemon.host_name().as_str(), build_id),
                         session_id: daemon.session_id(),
                         connection_role: Some(ConnectionRole::Client),
-                        surface: None,
+                        agent: None,
                         crew_claims: Default::default(),
                     })
                     .await
@@ -1223,24 +1196,6 @@ async fn handle_client_session_with_identity(
                         return;
                     }
                 }
-                let mut surface = match surface {
-                    Some(surface) => surface,
-                    None => flotilla_protocol::SurfaceDeclaration::focal_for_namespace(daemon.provisioning_namespace().await),
-                };
-                let caller = caller
-                    .map(|mut caller| {
-                        bind_surface_principal(&mut surface, &caller, transport_bound);
-                        caller.principal_ref = surface.principal_ref.clone();
-                        caller
-                    })
-                    .unwrap_or_else(|| flotilla_protocol::CommandCaller {
-                        principal_ref: surface.principal_ref.clone(),
-                        process: None,
-                        crew: None,
-                        host: None,
-                        via: None,
-                        session: None,
-                    });
                 ClientConnection::new(
                     daemon,
                     shutdown_request_tx,
@@ -1250,8 +1205,9 @@ async fn handle_client_session_with_identity(
                     client_notify,
                     agent_state_store,
                     caller,
+                    agent.map(|agent| *agent),
                 )
-                .run_stateful(Arc::clone(&session), session_id, surface)
+                .run_stateful(Arc::clone(&session), session_id)
                 .await;
             } else {
                 // Hosts reach each other through their front doors, never this framed protocol.

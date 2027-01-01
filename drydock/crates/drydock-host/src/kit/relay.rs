@@ -162,7 +162,7 @@ async fn read_frame(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> std::io
 /// A process's output from a multiplexed stream, appended to `chunks` as
 /// (stderr, bytes) as it arrives, until the server ends the stream. A
 /// server's error frame is the error it carries.
-pub async fn read_output(mut stream: ByteStream, chunks: &mut Vec<(bool, Vec<u8>)>) -> std::io::Result<()> {
+pub async fn read_output(mut stream: impl tokio::io::AsyncRead + Unpin, chunks: &mut Vec<(bool, Vec<u8>)>) -> std::io::Result<()> {
     while let Some((kind, bytes)) = read_frame(&mut stream).await? {
         match kind {
             Stream::Stdout | Stream::Stderr => chunks.push((kind == Stream::Stderr, bytes)),

@@ -661,9 +661,28 @@ def make_batch(checkout, config, forge, holds):
     if candidates:
         # GitHub serves each pull request's head; a rehearsal forge's heads are commits of this
         # repository, fetched by name.
-        refspecs = [f"+refs/pull/{p['number']}/head:refs/lane/pull/{p['number']}" if forge.kind == "github"
-                    else f"+{p['head']}:refs/lane/pull/{p['number']}" for ready in candidates for p in ready]
-        git(checkout, "fetch", "-q", "origin", *refspecs)
+        refspecs = {p["number"]: f"+refs/pull/{p['number']}/head:refs/lane/pull/{p['number']}" if forge.kind == "github"
+                    else f"+{p['head']}:refs/lane/pull/{p['number']}" for ready in candidates for p in ready}
+        try:
+            git(checkout, "fetch", "-q", "origin", *refspecs.values())
+        except subprocess.CalledProcessError:
+            # One head that can't be fetched fails them all, so each is fetched alone to find it.
+            unfetched = {}
+            for number, refspec in refspecs.items():
+                alone = git(checkout, "fetch", "-q", "origin", refspec, check=False)
+                if alone.returncode != 0:
+                    unfetched[number] = (alone.stderr.strip().splitlines() or [f"git fetch exited {alone.returncode}"])[-1]
+            if len(unfetched) == len(refspecs):
+                log(f"no pull request's head could be fetched: {next(iter(unfetched.values()))}")
+                raise
+            fetched = []
+            for ready in candidates:
+                index = next((i for i, p in enumerate(ready) if p["number"] in unfetched), None)
+                if index is not None:
+                    leave_out(ready, index, f"its head could not be fetched ({unfetched[ready[index]['number']]})")
+                    ready = settle(ready[:index])
+                fetched.append(ready)
+            candidates = fetched
     git(checkout, "checkout", "-q", "--detach", "--force", f"origin/{base}")
     for ready in candidates:
         start = git(checkout, "rev-parse", "HEAD").stdout.strip()

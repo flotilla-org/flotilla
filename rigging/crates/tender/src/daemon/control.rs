@@ -13,12 +13,12 @@ use axum::{
 use rigging_http_wire::{Encoding, Wire};
 use serde::Serialize;
 
-use super::{Inner, TrustError, events, joining::JoinError};
+use super::{Inner, NotSigned, TrustError, events, joining::JoinError};
 use crate::{
     Error, PublicationId,
     api::{
-        self, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience, TrustedInstance,
-        Untrust,
+        self, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience, SignDevice,
+        TrustedInstance, Untrust,
     },
 };
 
@@ -27,6 +27,7 @@ type Daemon = State<Arc<Inner>>;
 pub(super) fn router(inner: Arc<Inner>) -> Router {
     Router::new()
         .route(api::IDENTITY, get(identity))
+        .route(api::SIGN_DEVICE, post(sign_device))
         .route(api::PUBLICATIONS, get(publications))
         .route(api::PUBLISH, post(publish))
         .route(api::WITHDRAW, post(withdraw))
@@ -49,6 +50,16 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
 
 async fn identity(State(inner): Daemon, encoding: Encoding) -> Response {
     encoding.ok(inner.instance()).into_response()
+}
+
+async fn sign_device(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<SignDevice>) -> Response {
+    match inner.sign_device(&request) {
+        Ok(signature) => encoding.ok(signature).into_response(),
+        Err(NotSigned::Refused(why)) => encoding.error_code(StatusCode::BAD_REQUEST, "not_a_device", why),
+        Err(NotSigned::NotListed) => {
+            encoding.error_code(StatusCode::FORBIDDEN, "not_listed", "the device does not list this instance's key")
+        }
+    }
 }
 
 async fn publications(State(inner): Daemon, encoding: Encoding) -> Response {

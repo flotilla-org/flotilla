@@ -45,14 +45,21 @@ mod tests {
 
     use flotilla_schema::{
         engine::{Batch, Entry, EntryLog},
-        ChangeHeader, Timestamp,
+        By, ChangeHeader, Timestamp,
     };
     use flotilla_schema_sqlite::{SharedOptions, SqliteLog};
 
     use super::Tail;
 
     fn change(seq: u64) -> Entry {
-        Entry::Change(ChangeHeader { home: "alpha".into(), seq, writer: "writer".into(), at: Timestamp(seq as i64), items: Vec::new() })
+        Entry::Change(ChangeHeader {
+            home: "alpha".into(),
+            seq,
+            writer: "writer".into(),
+            at: Timestamp(seq as i64),
+            items: Vec::new(),
+            by: By::Nobody,
+        })
     }
 
     // Behaviour: a waiter for a log past a position wakes once a commit moves the log past it, and

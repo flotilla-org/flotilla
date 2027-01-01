@@ -2,6 +2,7 @@ use super::*;
 use crate::testkits::engine::runtime_checkouts;
 use flotilla_admission::repository_inspection::{LocalCheckoutInspection, RepositoryInspection, RepositoryInspector};
 use flotilla_resources::convoy_reads;
+use flotilla_terminal::feed::{AgentSight, SessionSight};
 
 /// Every inspected path is a checkout of `repository` on `main`, on host `host_ref`.
 struct CheckoutOf {
@@ -313,7 +314,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     assert_eq!(reviewer.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
     // It has shown that it takes input.
     daemon.crew_progress().working(reviewer.launch().name());
-    pool.set_captured_screen(reviewer.name(), "› Ask Codex to do anything").await;
+    pool.shown.show(reviewer.name(), SessionSight::of(AgentSight::Idle));
     wait_until(|| {
         let pool = Arc::clone(&pool);
         async move {
@@ -326,7 +327,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     })
     .await;
 
-    pool.set_captured_screen(reviewer.name(), "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
+    pool.shown.show(reviewer.name(), SessionSight::of(AgentSight::Working));
     // The coder is done with its brief before it is handed anything more.
     super::engine_turns::finish_brief(&daemon, coder.launch().name()).await;
     // The reviewer declares a follow-up obligation and reassigns it with the hand-back, so the
@@ -365,7 +366,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("running coder handoff should be accepted in its durable inbox")
         .metadata
         .name;
-    pool.set_captured_screen(&coder_name, "› Ask Codex to do anything").await;
+    pool.shown.show(&coder_name, SessionSight::of(AgentSight::Idle));
     wait_until(|| {
         let pool = Arc::clone(&pool);
         async move {
@@ -377,7 +378,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         }
     })
     .await;
-    pool.set_captured_screen(&coder_name, "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
+    pool.shown.show(&coder_name, SessionSight::of(AgentSight::Working));
     wait_until_with_timeout(Duration::from_secs(5), || {
         let messages = Arc::clone(&messages);
         let surface = surface.clone();
@@ -495,6 +496,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let revived_coder_id = session_of(&daemon, "coder").expect("revived coder").crew_id().expect("revived identity").to_owned();
     let reviewer = session_of(&daemon, "reviewer").expect("reviewer session after restart");
     let reviewer_id = reviewer.crew_id().expect("revived reviewer identity").to_owned();
+    let reviewer_name = reviewer.name().to_owned();
     daemon.crew_progress().working(&revived_coder_id);
     daemon.crew_progress().working(reviewer.launch().name());
 
@@ -535,6 +537,19 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .await
         .expect("return to reviewer");
     assert_eq!(wait_for_command_result(&mut rx, return_to_reviewer_id).await, CommandValue::Ok);
+    // The reviewer takes the turn up, which its work shows, and ends it: the convoy can land.
+    pool.shown.show(&reviewer_name, SessionSight::of(AgentSight::Working));
+    let messages = daemon.message_primitives();
+    wait_until_with_timeout(Duration::from_secs(5), || {
+        let (messages, surface) = (Arc::clone(&messages), surface.clone());
+        async move {
+            let views = flotilla_engine_messages_testkit::views(&messages, &surface, NAMESPACE).await.unwrap_or_default();
+            let asked = views.into_iter().find(|message| message.object.spec.body == "Please verify the fixes");
+            asked.and_then(|message| message.object.status).is_some_and(|status| status.phase.has_delivery_evidence())
+        }
+    })
+    .await;
+    pool.shown.show(&reviewer_name, SessionSight::of(AgentSight::Idle));
 
     // The engine holds the adopted checkout; its home's inspection records that its branch landed
     // with no change request.
@@ -570,7 +585,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
                 &CrewCommandContext { crew_id: Some(reviewer_id), ..Default::default() },
                 Some("changes accepted".into()),
                 None,
-                Some(flotilla_protocol::PrincipalRef::implicit_for_namespace(NAMESPACE)),
+                true,
             )
             .await
             .unwrap(),

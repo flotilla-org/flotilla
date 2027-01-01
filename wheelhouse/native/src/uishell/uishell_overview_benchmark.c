@@ -304,7 +304,7 @@ uishell_overview_benchmark_feed(CFG_Node *view, UIShell_TerminalCellCache *cache
     update.ops=ops; update.op_count=op_count;
   }
   uishell_terminal_cell_cache_apply_render_update(cache, &update);
-  uishell_terminal_image_cache_apply_render_update(images, 0, 0, &update);
+  uishell_terminal_image_cache_apply_render_update(images, 0, &update);
   b->terminal_metrics.updates++;
   scratch_end(scratch);
 }
@@ -512,7 +512,7 @@ uishell_overview_benchmark_end(void)
         B32 matches = 1;
         for(U32 col = 0; col < marker.size; col += 1)
         {
-          cleat_cell *cell = &cache->cells[row*cache->cols+col];
+          UIShell_TerminalCell *cell = &cache->cells[row*cache->cols+col];
           matches = matches && cell->grapheme_count != 0 && cell->graphemes[0] == marker.str[col];
         }
         if(matches)

@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_change_request::observation::ChangeRequestKey;
-use flotilla_protocol::Leaf;
+use flotilla_protocol::{By, Leaf};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{HoldAct, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung};
 use flotilla_store::{
@@ -70,9 +70,11 @@ pub struct CrewTurnIntent {
 /// One end of a crew message: whom it is from or to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Party {
-    /// A person, by their principal's name: they send and receive as the role they hold in the
-    /// project the message concerns.
-    Person(String),
+    /// A person, as records say them where they are known: they send and receive as the role they hold
+    /// in the project the message concerns.
+    Person(Option<String>),
+    /// A person, as a charter names them.
+    Named(String),
     /// A crew member: role `role` of convoy `convoy` in `project`.
     Seat { project: String, convoy: String, role: String },
     /// A fleet role, by name: read on the FleetDesignation where the message is sent.
@@ -85,26 +87,27 @@ pub enum Party {
 }
 
 impl Party {
-    /// The operator recorded as `name` ([`flotilla_protocol::CommandCaller::recorded`]): the session
-    /// of that address, else the person of that name.
-    pub fn operator(name: &str) -> Self {
-        match name.parse::<flotilla_address::Address>() {
-            Ok(address) if address.kind() == flotilla_address::Kind::Session => Self::Session(address),
-            _ => Self::Person(name.to_owned()),
+    /// Whoever asks as an operator does, `by`: a session flotilla did not start, or a person.
+    pub fn operator(by: &By) -> Self {
+        match by.address() {
+            Some(address) if flotilla_resources::outside_session(&address).is_some() => Self::Session(address),
+            Some(address) if address.kind() == flotilla_address::Kind::Person => Self::Person(Some(address.name().to_owned())),
+            _ => Self::Person(None),
         }
     }
 
-    /// How record names and logs spell the operator `name` this party was read from.
-    pub(crate) fn operator_name(&self, name: &str) -> String {
-        match self {
-            Self::Session(address) => address.to_string(),
-            _ => format!("principal:{name}"),
+    /// Whoever had `convoy` started, as they send: a session flotilla did not start, or the person
+    /// it was started for.
+    pub(crate) fn dispatcher(convoy: &flotilla_resources::convoy_records::ConvoyRecord) -> Self {
+        match convoy.starter().filter(|starter| flotilla_resources::outside_session(starter).is_some()) {
+            Some(session) => Self::Session(session),
+            None => Self::Person(convoy.dispatcher()),
         }
     }
 
     /// Whether what it sends is an operator's: a person's, or a session's acting as one may.
     pub fn is_operator(&self) -> bool {
-        matches!(self, Self::Person(_) | Self::Session(_))
+        matches!(self, Self::Person(_) | Self::Named(_) | Self::Session(_))
     }
 
     /// A fleet role, by name.
@@ -112,11 +115,11 @@ impl Party {
         Self::Fleet(role.to_owned())
     }
 
-    /// The party a supervision policy's address names: a person by `principal:<name>`, else the
+    /// The party a supervision policy's address names: a person by `person:<name>`, else the
     /// role inbox a crew role address names.
     pub fn of_policy_address(address: &str) -> Result<Self, String> {
-        match address.strip_prefix("principal:") {
-            Some(principal) => Ok(Self::Person(principal.to_owned())),
+        match flotilla_resources::person_name(address) {
+            Some(person) => Ok(Self::Named(person.to_owned())),
             None => flotilla_resources::convoy::engine::role_inbox(address).map(Self::Inbox),
         }
     }
@@ -131,20 +134,16 @@ impl Party {
         project: &str,
     ) -> Result<flotilla_address::Address, String> {
         match self {
-            Self::Person(principal) => messages.person(namespace, principal, Some(project)).await.map_err(|error| error.to_string()),
+            Self::Person(person) => messages.person(namespace, person.as_deref(), Some(project)).await.map_err(|error| error.to_string()),
+            Self::Named(name) => {
+                let person = messages.person_named(name);
+                messages.person(namespace, Some(&person), Some(project)).await.map_err(|error| error.to_string())
+            }
             Self::Fleet(role) => messages.fleet_role(namespace, role).await.map_err(|error| error.to_string()),
             Self::Seat { project, convoy, role } => flotilla_address::Address::project(project)
                 .map_err(|error| error.to_string())
                 .and_then(|project| flotilla_resources::convoy::engine::seat_address(&project, convoy, role)),
             Self::Inbox(inbox) | Self::Session(inbox) => Ok(inbox.clone()),
-        }
-    }
-
-    /// The person who sends as this party, when one does: admission traces them.
-    pub fn principal(&self) -> Option<String> {
-        match self {
-            Self::Person(principal) => Some(principal.clone()),
-            _ => None,
         }
     }
 }

@@ -5,7 +5,7 @@
 //! fleet, which outlives the daemon, through its providers: each call here goes no further once the
 //! process has ended, so a daemon that died launches, delivers and destroys nothing more.
 
-use std::{future::Future, sync::Arc};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_discovery::{FactoryRegistry, ProviderFactory};
@@ -18,7 +18,8 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, EnvironmentId};
 use flotilla_provider_runtime::{execution_context::AccountState, CommandRunner};
 use flotilla_terminal::{
-    SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionTag, TerminalSize, TerminalSubmission,
+    feed::{FindSocket, SessionFeed},
+    DraftClear, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionTag, TerminalSize, TerminalSubmission,
 };
 use tokio::sync::watch;
 
@@ -116,16 +117,24 @@ impl TerminalPool for Pool {
         self.1.run(self.0.listing()).await
     }
 
-    async fn ensure_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
-        self.1.run(self.0.ensure_recognizer(session, harness)).await
+    async fn follow(&self, find: FindSocket) -> SessionFeed {
+        self.0.follow(find).await
+    }
+
+    async fn set_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
+        self.1.run(self.0.set_recognizer(session, harness)).await
     }
 
     async fn abandoned_draft(&self, session: &str) -> Result<Option<String>, String> {
         self.1.run(self.0.abandoned_draft(session)).await
     }
 
-    async fn clear_draft(&self, session: &str, draft: &str) -> Result<bool, String> {
+    async fn clear_draft(&self, session: &str, draft: &str) -> Result<DraftClear, String> {
         self.1.run(self.0.clear_draft(session, draft)).await
+    }
+
+    async fn restore_drafts(&self, session: &str, settle: Duration) -> Result<(), String> {
+        self.1.run(self.0.restore_drafts(session, settle)).await
     }
 
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {
@@ -208,7 +217,7 @@ impl EnvironmentProvider for Vendor {
         self.0.capabilities()
     }
 
-    fn capture(&self) -> Option<String> {
+    fn capture(&self) -> Option<flotilla_environment::environment::InstanceCapture> {
         self.0.capture()
     }
 

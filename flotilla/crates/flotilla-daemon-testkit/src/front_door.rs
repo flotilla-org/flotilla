@@ -11,11 +11,10 @@ use flotilla_daemon::{
     fleet_members::FleetMembers,
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
-        build_remote_command_router, connection_preface, main_socket_caller, person_caller, refuse_main_socket, speaks_http, MainHttp,
-        MainSocketCaller, RemoteCommandRouter,
+        account_caller, build_remote_command_router, connection_preface, home_account_caller, main_socket_caller, person_caller,
+        refuse_client_session, refuse_main_socket, speaks_http, MainHttp, MainSocketCaller, RemoteCommandRouter, GIVES_BACK_ONLY,
     },
 };
-use flotilla_protocol::{CommandCaller, PrincipalRef};
 use flotilla_transport::message::MessageSession;
 use tokio::sync::{mpsc, watch, Notify};
 
@@ -30,25 +29,11 @@ pub async fn serve_session(session: MessageSession, daemon: Arc<InProcessDaemon>
 async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>, router: RemoteCommandRouter, caller: MainSocketCaller) {
     let (_shutdown, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_requests) = mpsc::unbounded_channel();
-    let namespace = daemon.provisioning_namespace().await;
     let caller = match caller {
-        MainSocketCaller::Person(person) => person_caller(namespace, person),
-        MainSocketCaller::Host(host) => CommandCaller {
-            session: None,
-            principal_ref: PrincipalRef::implicit_for_namespace(&namespace),
-            process: None,
-            crew: None,
-            host: Some(host),
-            via: None,
-        },
-        MainSocketCaller::Local => CommandCaller {
-            session: None,
-            principal_ref: PrincipalRef::implicit_for_namespace(&namespace),
-            process: None,
-            crew: None,
-            host: None,
-            via: None,
-        },
+        MainSocketCaller::Person(person) => person_caller(person),
+        MainSocketCaller::Host(host) => home_account_caller(&daemon, host).await,
+        MainSocketCaller::Local => account_caller(&daemon).await,
+        MainSocketCaller::GivingBack(_) => return refuse_client_session(session, GIVES_BACK_ONLY.to_owned()).await,
     };
     flotilla_daemon::server::handle_client_session_with_caller(
         session,
@@ -60,7 +45,7 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
         Arc::new(Notify::new()),
         flotilla_agent::shared_in_memory_agent_state_store(),
         None,
-        Some(caller),
+        caller,
     )
     .await;
 }

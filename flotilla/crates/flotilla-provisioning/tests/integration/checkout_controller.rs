@@ -23,7 +23,9 @@ use flotilla_provisioning::{
     },
     stored::decided_registry,
 };
-use flotilla_provisioning_testkit::{checkouts::CheckoutFixture, environments::EnvironmentFixture, CloneFixture};
+use flotilla_provisioning_testkit::{
+    checkouts::CheckoutFixture, environments::EnvironmentFixture, CloneFixture, TerminalsFixture, VesselsFixture,
+};
 use flotilla_provisioning_testkit::{replicate_home, replicate_home_tail, OtherHome};
 use flotilla_resources::{
     checkout_records::{CheckoutHolder, CheckoutRecords, Inspection},
@@ -453,6 +455,89 @@ async fn an_ended_convoys_worktree_is_removed_from_its_clone() {
     );
     assert!(world.provider.asked().inspected.is_empty(), "a release judges its work in its removal");
     assert!(world.ready(&other), "another convoy's checkout is still held");
+}
+
+/// A clone made for convoy `c1` in a vessel's environment `vessel`, and realised.
+async fn ready_clone_in_a_vessel(world: &World, environments: &EnvironmentFixture) -> String {
+    environments.put_ready("vessel", &host_direct(), None, "backing", LaunchFacts::default());
+    world.checkouts.open_convoy("c1");
+    let spec = CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
+        source_clone_ref: None,
+        repo_ref: repository().key(),
+        env_ref: "vessel".into(),
+        r#ref: "feature".into(),
+        base_ref: Some("main".into()),
+        target_path: "/workspace/widgets".into(),
+        url: URL.into(),
+    });
+    let launch = world.checkouts.request("feature", &spec, Some(&world.checkouts.holder("c1")));
+    world.until("ready", |world| world.ready(&launch)).await;
+    launch
+}
+
+// Behaviour: an ended convoy's checkout in a vessel that cannot be reached is tried again for as
+// long as the vessel's environment is not known to have ended, and is released once it has.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_is_released_without_its_removal_only_once_its_environment_has_ended() {
+    let world = World::start(RecordingProvider::default());
+    let environments = EnvironmentFixture::over(HOME, world.service.store());
+    let launch = ready_clone_in_a_vessel(&world, &environments).await;
+    world.provider.asked().refusals = usize::MAX;
+    world.checkouts.deliver_convoy("c1");
+    world.until("its removal tried again", |world| world.provider.asked().removal_tries >= 3).await;
+    assert!(!world.released(&launch), "its vessel may only be out of reach");
+    environments.lose("vessel", "cgroup_oom");
+    world.until("released", |world| world.released(&launch)).await;
+    assert!(world.provider.asked().removals.is_empty(), "nothing was left to remove");
+}
+
+// Behaviour: a vessel's end takes its own checkout with it while the convoy goes on, and leaves the
+// convoy's worktree on the host.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_goes_with_its_vessel_and_a_worktree_on_the_host_does_not() {
+    let world = World::start(RecordingProvider::default());
+    let environments = EnvironmentFixture::over(HOME, world.service.store());
+    let launch = ready_clone_in_a_vessel(&world, &environments).await;
+    let worktree = world.ready_worktree("c1", "other").await;
+    environments.lose("vessel", "cgroup_oom");
+    world.until("released", |world| world.released(&launch)).await;
+    assert!(world.provider.asked().removals.is_empty(), "nothing was left to remove");
+    assert!(world.ready(&worktree), "the host still has its worktree");
+}
+
+// Behaviour: a host's own environment that ends leaves its worktrees on the host's disk, so an ended
+// convoy's is still removed from its clone.
+#[tokio::test(start_paused = true)]
+async fn a_worktree_outlives_its_hosts_environment_and_is_still_removed() {
+    let world = World::start(RecordingProvider::default());
+    world.checkouts.open_convoy("c1");
+    let launch = world.ready_worktree("c1", "feature").await;
+    EnvironmentFixture::over(HOME, world.service.store()).lose(ENVIRONMENT, "gone");
+    world.checkouts.deliver_convoy("c1");
+    world.until("released", |world| world.released(&launch)).await;
+    assert_eq!(world.provider.asked().removals.len(), 1);
+}
+
+// Behaviour: an ended convoy's checkout waits for its own crew's live session. Each home numbers
+// its own launches, so another home's vessel may have the same name: its crew's session holds nothing here.
+#[tokio::test(start_paused = true)]
+async fn a_release_waits_for_its_own_crew_and_not_for_a_namesake_vessels() {
+    let world = World::start(RecordingProvider::default());
+    let convoy = world.checkouts.open_convoy("c1");
+    let vessel = VesselsFixture::over_service(&world.service).request(&convoy, "work", HOME);
+    let agent = TerminalsFixture::agent(&vessel, "coder", ENVIRONMENT);
+    let crew = TerminalsFixture::over_service(&world.service);
+    let own = crew.request(&agent);
+    let beta = OtherHome::open("beta");
+    TerminalsFixture::over_service(beta.service()).request(&agent);
+    beta.replicate_to(&world.service);
+
+    let launch = world.ready_worktree("c1", "feature").await;
+    world.checkouts.deliver_convoy("c1");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(world.ready(&launch), "its own crew's session is live");
+    crew.release(&own);
+    world.until("released", |world| world.released(&launch)).await;
 }
 
 // Behaviour (#4853 D10): a worktree whose convoy ended while its clone was still being made is

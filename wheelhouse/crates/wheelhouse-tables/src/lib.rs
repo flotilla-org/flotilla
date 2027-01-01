@@ -123,7 +123,7 @@ impl Record {
         Record {
             id: i as i64,
             name: format!("{} {}", NAMES_[(h % 8) as usize], h % 97),
-            weight: (!i.is_multiple_of(7)).then(|| (h % 10_000) as f64 / 10.0),
+            weight: (!i.is_multiple_of(7)).then_some((h % 10_000) as f64 / 10.0),
             crew: (h % 13) as i64,
             port: (!i.is_multiple_of(11)).then(|| PORTS[((h >> 4) % 9) as usize]),
             shipped: (!i.is_multiple_of(13)).then(|| {
@@ -632,6 +632,15 @@ impl Table {
     /// until the next.
     pub fn take_copy(&mut self) -> Option<String> {
         self.copied.take()
+    }
+
+    /// Narrows a described table by the variables its link names, as `value`
+    /// gives what each holds; one that holds nothing narrows it by nothing.
+    /// Before each [`Table::tick`]: with none changed it only compares.
+    pub fn bind<'a>(&mut self, value: impl Fn(&str) -> Option<&'a str>) {
+        if let Kind::Described(described) = &mut self.kind {
+            described.bind(value);
+        }
     }
 
     /// Advances the table's own clock to `now` (the host's, from any fixed

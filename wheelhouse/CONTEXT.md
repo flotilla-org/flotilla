@@ -203,6 +203,10 @@ _Avoid_: Window config, wheelhouse_records
 A **Workspace** the user closed but chose to keep. It keeps its **Workspace ID** and **Workspace Overlay**, and activating its subject again reopens it rather than creating a new Workspace.
 _Avoid_: Detached workspace, archived workspace
 
+**Workspace Variable**:
+A named, typed value the **Views** of a **Workspace** share. One View sets it when a person chooses something there; others show it or are narrowed by it. Its name and what sets it are saved with the workspace; what it holds is **Presentation State**.
+_Avoid_: selection, binding, filter
+
 **Workspace Home**:
 Where a local (subjectless) **Workspace** lives in the sidebar: a local group, or a project, which wins over the group. A Workspace whose group is gone lives in the default group. A **Workspace** with a **Workspace Subject** lives where its subject is placed, and has no home.
 _Avoid_: lives_in, lives_with, parent group

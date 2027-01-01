@@ -8,9 +8,12 @@
 //! arrangement document. Keeping that arrangement, with the user's edits, is
 //! [`crate::slots`]' business.
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 use kdl::KdlNode;
+use rigging_address::encode;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::slots::{ArrangementDoc, Panel, PanelNode};
 use crate::suggested_layout::{
@@ -19,6 +22,8 @@ use crate::suggested_layout::{
 };
 use crate::template_config::{TemplateConfigError, VisibilityPredicate, WorkspaceDefinition};
 use crate::tool_strip::StripDefinition;
+use crate::variables::{bound, Variable, VariableType};
+use crate::view_kinds::{view_kind, Output, ViewKind};
 use crate::{EntityRef, FactMap, MetadataValue};
 
 /// The prefix of a template slot's key (`t:files`). Provider keys never
@@ -36,11 +41,25 @@ pub struct TemplateSlot {
     #[serde(default)]
     pub presentation: Option<String>,
     pub recipe: RecipeTemplate,
+    /// The variables its View sets, each with the output it sets it from.
+    #[serde(default)]
+    pub sets: BTreeMap<String, String>,
 }
 
 impl TemplateSlot {
     pub fn key(&self) -> String {
         format!("{TEMPLATE_PREFIX}{}", self.name)
+    }
+
+    fn view_kind(&self) -> Option<&'static ViewKind> {
+        match &self.recipe {
+            RecipeTemplate::View { kind, .. } => view_kind(kind),
+            _ => None,
+        }
+    }
+
+    fn output(&self, from: &str) -> Option<&'static Output> {
+        self.view_kind()?.sets.iter().find(|output| output.name == from)
     }
 }
 
@@ -88,6 +107,21 @@ pub enum RecipeTemplate {
         scope: String,
         name: String,
         thread: String,
+    },
+    /// A View of a kind [`view_kind`] knows, showing what `link` names,
+    /// narrowed by the condition `scope`. A fact in `scope` is written as one
+    /// of the condition's texts, and `bind.<name>` is what a variable holds.
+    View {
+        kind: String,
+        link: String,
+        #[serde(default)]
+        scope: Option<String>,
+    },
+    /// What a variable holds, on the Facet `prefer` where that has it.
+    Variable {
+        name: String,
+        #[serde(default)]
+        prefer: Option<String>,
     },
 }
 
@@ -294,6 +328,8 @@ pub enum Quoting {
     None,
     /// As one POSIX shell word, so a fact's text is never shell syntax.
     Shell,
+    /// As one text of a condition.
+    Text,
 }
 
 /// Replace each `{fact}` in `text` with the fact's text (a boolean or
@@ -314,6 +350,7 @@ pub fn substitute(text: &str, facts: &FactMap, quoting: Quoting) -> Option<Strin
                 };
                 match quoting {
                     Quoting::None => out.push_str(&value),
+                    Quoting::Text => out.push_str(&json!(value).to_string()),
                     Quoting::Shell => {
                         out.push('\'');
                         out.push_str(&value.replace('\'', r"'\''"));
@@ -457,22 +494,39 @@ pub fn template_slots(subject: &EntityRef, slots: &[TemplateSlot], facts: &FactM
     slots
         .iter()
         .map(|slot| {
-            let resolution = match slot.recipe.build(facts) {
-                Some(recipe) => SlotResolution::Ready { target: None, recipe },
-                None => SlotResolution::Unavailable,
+            let (content, resolution) = match &slot.recipe {
+                RecipeTemplate::Variable { name, prefer } => {
+                    (Content::Variable { name: name.clone(), prefer: prefer.clone() }, SlotResolution::Held)
+                }
+                recipe => {
+                    let resolution = match recipe.build(facts) {
+                        Some(recipe) => SlotResolution::Ready { target: None, recipe },
+                        None => SlotResolution::Unavailable,
+                    };
+                    (Content::ProviderFacet { entity: subject.clone(), facet: slot.key() }, resolution)
+                }
             };
             Slot {
                 key: slot.key(),
-                spec: ViewSpec {
-                    content: Content::ProviderFacet { entity: subject.clone(), facet: slot.key() },
-                    presentation: slot.presentation.clone(),
-                    role: slot.role.clone(),
-                },
+                spec: ViewSpec { content, presentation: slot.presentation.clone(), role: slot.role.clone() },
                 rebind: RebindPolicy::Replace,
                 resolution,
             }
         })
         .collect()
+}
+
+/// The variables `slots` set, by name.
+pub fn template_variables(slots: &[TemplateSlot]) -> BTreeMap<String, Variable> {
+    let mut variables = BTreeMap::new();
+    for slot in slots {
+        for (name, from) in &slot.sets {
+            let Some(output) = slot.output(from) else { continue };
+            let variable = variables.entry(name.clone()).or_insert_with(|| Variable { holds: output.holds, set_by: BTreeMap::new() });
+            variable.set_by.insert(slot.key(), from.clone());
+        }
+    }
+    variables
 }
 
 impl RecipeTemplate {
@@ -528,6 +582,16 @@ impl RecipeTemplate {
                 }
                 LocalRecipe::AgentSession { transport, host, endpoint, thread }
             }
+            RecipeTemplate::View { kind, link, scope } => {
+                let mut link = text(link)?;
+                if let Some(scope) = scope {
+                    let scope = substitute(scope, facts, Quoting::Text)?;
+                    link.push(if link.contains('?') { '&' } else { '?' });
+                    link.push_str(&format!("scope={}", encode(&scope)));
+                }
+                LocalRecipe::Url { url: format!("wheelhouse:{kind}?expression={}", encode(&link)) }
+            }
+            RecipeTemplate::Variable { .. } => return None,
         })
     }
 }
@@ -574,17 +638,52 @@ fn parse_slot(node: &KdlNode) -> Result<TemplateSlot, TemplateConfigError> {
             "session",
             "label",
             "thread",
+            "link",
+            "show",
+            "prefer",
         ],
         &format!("template slot {name}"),
     )?;
     let text = |key: &str| string(node, key);
     let required = |key: &str| text(key)?.ok_or_else(|| invalid(format!("template slot {name} needs {key}")));
+    let (role, presentation) = (text("role")?, text("presentation")?);
+    let mut children = Vec::new();
+    let mut sets = BTreeMap::new();
+    for child in node.children().map(|children| children.nodes()).unwrap_or_default() {
+        if child.name().value() != "sets" {
+            children.push(child);
+            continue;
+        }
+        let at = format!("template slot {name}");
+        only(child, &["from"], &at)?;
+        let variable = arg(child, "variable name")?;
+        let from = string(child, "from")?.ok_or_else(|| invalid(format!("{at} sets {variable} needs from")))?;
+        if sets.insert(variable.clone(), from).is_some() {
+            return Err(invalid(format!("{at} sets {variable} twice")));
+        }
+    }
+    if let Some(shown) = text("show")? {
+        only(node, &["role", "presentation", "show", "prefer"], &format!("template slot {name} shows a variable"))?;
+        if let Some(child) = children.first() {
+            return Err(invalid(format!("template slot {name} shows a variable and takes no {}", child.name().value())));
+        }
+        return Ok(TemplateSlot {
+            name,
+            role,
+            presentation,
+            recipe: RecipeTemplate::Variable { name: shown, prefer: text("prefer")? },
+            sets,
+        });
+    }
+    if text("prefer")?.is_some() {
+        return Err(invalid(format!("template slot {name} takes prefer only with show")));
+    }
     let recipe = match required("kind")?.as_str() {
         "command" => {
             let mut argv = Vec::new();
-            for child in node.children().map(|children| children.nodes()).unwrap_or_default() {
+            for child in children.drain(..) {
                 if child.name().value() != "argv" {
-                    return Err(invalid(format!("template slot {name} only accepts argv")));
+                    return Err(invalid(format!("template slot {name} only accepts argv and sets")));
                 }
                 for entry in child.entries() {
                     if entry.name().is_some() {
@@ -619,12 +718,13 @@ fn parse_slot(node: &KdlNode) -> Result<TemplateSlot, TemplateConfigError> {
             endpoint: required("endpoint")?,
             thread: required("thread")?,
         },
+        kind if view_kind(kind).is_some() => RecipeTemplate::View { kind: kind.to_owned(), link: required("link")?, scope: text("scope")? },
         other => return Err(invalid(format!("template slot {name} has unknown kind {other}"))),
     };
-    if !matches!(recipe, RecipeTemplate::Command { .. }) && node.children().is_some() {
+    if !children.is_empty() {
         return Err(invalid(format!("template slot {name} takes argv only with kind command")));
     }
-    Ok(TemplateSlot { name, role: text("role")?, presentation: text("presentation")?, recipe })
+    Ok(TemplateSlot { name, role, presentation, recipe, sets })
 }
 
 fn parse_layout(node: &KdlNode) -> Result<LayoutDefinition, TemplateConfigError> {
@@ -768,11 +868,14 @@ pub(crate) fn validate(kind: &str, slots: &[TemplateSlot], layouts: &[LayoutDefi
                 }
                 transport.iter().chain(host).chain([endpoint, thread]).collect()
             }
+            RecipeTemplate::View { link, scope, .. } => iter::once(link).chain(scope).collect(),
+            RecipeTemplate::Variable { .. } => vec![],
         };
         if let Some(text) = texts.into_iter().find(|text| !well_formed(text)) {
             return Err(invalid(format!("workspace {kind} template slot {} has unbalanced braces in {text:?}", slot.name)));
         }
     }
+    check_variables(kind, slots)?;
     let mut names = BTreeSet::new();
     for layout in layouts {
         let at = format!("workspace {kind} layout {}", layout.name);
@@ -808,6 +911,42 @@ pub(crate) fn validate(kind: &str, slots: &[TemplateSlot], layouts: &[LayoutDefi
         }
         layout.hide.iter().try_for_each(|matcher| check_matcher(matcher, &at))?;
         check_predicates(&layout.when, &at)?;
+    }
+    Ok(())
+}
+
+/// Each variable a slot reads is one another slot sets, of a type its reader
+/// takes, from something the setting View has.
+fn check_variables(kind: &str, slots: &[TemplateSlot]) -> Result<(), TemplateConfigError> {
+    let at = |slot: &TemplateSlot| format!("workspace {kind} template slot {}", slot.name);
+    let variables = template_variables(slots);
+    for slot in slots {
+        for (name, from) in &slot.sets {
+            check_name(name).map_err(|_| invalid(format!("{}: variable name {name:?} is invalid", at(slot))))?;
+            let output = slot.output(from).ok_or_else(|| invalid(format!("{} has no {from} to set {name} from", at(slot))))?;
+            if output.holds != variables[name].holds {
+                return Err(invalid(format!("{} sets {name} to another type than an earlier slot does", at(slot))));
+            }
+        }
+        let reads = |name: &str, takes: &dyn Fn(VariableType) -> bool| match variables.get(name) {
+            None => Err(invalid(format!("{} reads {name}, which no slot sets", at(slot)))),
+            Some(_) if slot.sets.contains_key(name) => Err(invalid(format!("{} reads {name}, which it sets", at(slot)))),
+            Some(variable) if !takes(variable.holds) => Err(invalid(format!("{} can't use what {name} holds", at(slot)))),
+            Some(_) => Ok(()),
+        };
+        match &slot.recipe {
+            RecipeTemplate::Variable { name, prefer } => {
+                reads(name, &|holds| holds == VariableType::Item)?;
+                if let Some(prefer) = prefer {
+                    check_name(prefer).map_err(|_| invalid(format!("{} prefers {prefer:?}, which is no facet", at(slot))))?;
+                }
+            }
+            RecipeTemplate::View { scope: Some(scope), .. } => {
+                let narrowed_by = slot.view_kind().map_or(&[][..], |kind| &kind.narrowed_by);
+                bound(scope).try_for_each(|name| reads(name, &|holds| narrowed_by.contains(&holds)))?;
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

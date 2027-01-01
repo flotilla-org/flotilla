@@ -21,7 +21,7 @@ use crate::dummy_fleet::convoy_named;
 const LADDERED: &str = "laddered";
 
 /// A fleet whose turns take a minute, so a crew that carries on works long enough to be seen at it,
-/// and the task workflow with a ladder from an absent governor to `principal:operator`.
+/// and the task workflow with a ladder from an absent governor to `person:operator`.
 pub(crate) async fn fleet() -> TestDaemon {
     fleet_whose_vcs("").await
 }
@@ -347,6 +347,9 @@ async fn an_unreached_receiver_is_one_message_saying_what_was_not_delivered() {
     for says in [format!("To: {seat}"), "From: fleet:lab/role:standing".into(), "no session held".into(), "Read the second part.".into()] {
         assert!(letter.body.contains(&says), "`{says}`: {}", letter.body);
     }
+    let called = fleet.convoy(&convoy).expect("the convoy").launch.called();
+    let first = letter.body.lines().next().unwrap_or_default();
+    assert_eq!(first, format!("A message to {called} was undeliverable."), "{}", letter.body);
     end(&fleet, &convoy, End::Abandoned).await;
     inbox_holds(&fleet, 0).await;
 }

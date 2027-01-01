@@ -21,14 +21,15 @@
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
+    sync::{mpsc, Arc, Mutex, PoisonError, RwLock, Weak},
+    thread,
     time::{Duration, Instant},
 };
 
 use flotilla_schema::{
     engine::{What, Written},
     reads::ReadShape,
-    ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
+    By, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
 };
 use flotilla_schema_sqlite::{
     nodes::TreeMap,
@@ -36,6 +37,7 @@ use flotilla_schema_sqlite::{
     trees, MemoryReading, Moment, Packed, StoreError, StoreHandle,
 };
 use rigging_alloc::held::{self, HeapBytes, Holds, Parts};
+use rigging_process::busy::{busy, Busy};
 use tokio::sync::Notify;
 
 use crate::unreadable::{sets, texts, Selected, Unreadable};
@@ -128,6 +130,8 @@ pub struct Found<K> {
     pub value: Arc<K>,
     /// When it was created at its home.
     pub created_at: CreatedAt,
+    /// Who asked for the change that created it.
+    pub made_by: By,
     /// Its place in the order the store first held its records, across every home: a home's own are
     /// in the order it wrote them.
     pub arrival: i64,
@@ -252,6 +256,7 @@ impl ViewRead {
             version: held.version,
             value: Arc::new(value.with_identity(held.packed.name(), held.version)),
             created_at: held.created_at,
+            made_by: held.packed.made_by(),
             arrival: held.arrival,
         })
     }
@@ -618,8 +623,6 @@ struct Inner {
     published: RwLock<Arc<Published>>,
     /// Why each unreadable record held does not read, as last logged: each is logged once.
     logged: Mutex<BTreeMap<Identity, flotilla_schema::DecodeError>>,
-    /// Where the materialiser runs: its blocking threads.
-    runtime: tokio::runtime::Handle,
     moved: Mutex<Moved>,
     /// Held while the views are brought up to the store.
     applying: Mutex<()>,
@@ -648,16 +651,16 @@ pub struct Views {
 
 impl Views {
     /// Views of every home `source` holds, brought to its state now and kept current by a
-    /// materialiser on the runtime's blocking threads from now on. Blocking: it reads every record.
+    /// materialiser on a thread of its own from now on. Blocking: it reads every record.
     pub fn open(source: Arc<dyn LogSource>, kinds: Arc<KindRegistry>) -> Result<Self, StoreError> {
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|error| StoreError::Stream(format!("the views' materialiser has no runtime: {error}")))?;
         let published = Arc::new(Published { moment: source.moment(), partitions: BTreeMap::new() });
         let inner = Arc::new(Inner {
             source,
             kinds,
             published: RwLock::new(published),
             logged: Mutex::default(),
-            runtime: tokio::runtime::Handle::try_current()
-                .map_err(|error| StoreError::Stream(format!("the views' materialiser has no runtime: {error}")))?,
             moved: Mutex::default(),
             applying: Mutex::default(),
             reached: Notify::new(),
@@ -666,6 +669,7 @@ impl Views {
             _listener: Mutex::default(),
         });
         held::register(&inner);
+        let scheduled = Self::materialiser(&inner)?;
         // Listening first: a commit while the homes load is read after.
         let listener: Arc<CommitListener> = {
             let weak = Arc::downgrade(&inner);
@@ -682,10 +686,9 @@ impl Views {
                     (!moved.homes.is_empty() || moved.rescan) && !std::mem::replace(&mut moved.following, true)
                 };
                 if schedule {
-                    let views = Arc::downgrade(&inner);
-                    inner.runtime.spawn_blocking(move || {
-                        flotilla_schema::reads::operation("views follower").in_scope(|| views.upgrade().inspect(Inner::follow))
-                    });
+                    // A clock paused for a test waits for it, as for the runtime's own work.
+                    let _runtime = runtime.enter();
+                    let _ = scheduled.send(busy());
                 }
             })
         };
@@ -693,6 +696,22 @@ impl Views {
         *inner._listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
         inner.catch_up()?;
         Ok(Self { inner })
+    }
+
+    /// Starts `views`' materialiser, which makes its passes each time it is told to and ends with
+    /// them. Under steady commits a pass follows the last without end, so it has a thread to itself.
+    fn materialiser(views: &Arc<Inner>) -> Result<mpsc::Sender<Busy>, StoreError> {
+        let (schedule, scheduled) = mpsc::channel::<Busy>();
+        let views = Arc::downgrade(views);
+        let run = move || {
+            for _busy in scheduled {
+                let Some(views) = views.upgrade() else { return };
+                flotilla_schema::reads::operation("views follower").in_scope(|| views.follow());
+            }
+        };
+        let started = thread::Builder::new().name("views-follower".into()).spawn(run);
+        started.map_err(|error| StoreError::Stream(format!("start the views' materialiser: {error}")))?;
+        Ok(schedule)
     }
 
     /// The views of `service`'s log: the one its holders share, opened here when none is held.
@@ -863,9 +882,8 @@ impl Views {
 }
 
 impl Inner {
-    /// The materialiser, scheduled by the commit that finds none running: passes on a blocking
-    /// thread, straight from the commit, until no home has moved since. A pass that cannot read
-    /// the log ends it, and the next commit schedules it again.
+    /// The materialiser, scheduled by the commit that finds it idle: passes until no home has moved
+    /// since. A pass that cannot read the log ends it, and the next commit schedules it again.
     fn follow(self: &Arc<Self>) {
         loop {
             {

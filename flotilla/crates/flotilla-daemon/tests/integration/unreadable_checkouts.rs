@@ -136,9 +136,9 @@ async fn a_turn_beside_an_unreadable_checkout_has_its_own_inspected() {
 }
 
 // Behaviour: an environment that is gone is recorded lost though a checkout in it does not read, and
-// that checkout is among those named as still holding work.
+// that checkout is among those named as having held work.
 #[tokio::test(start_paused = true)]
-async fn an_environment_lost_with_an_unreadable_checkout_names_it_as_retained() {
+async fn an_environment_lost_with_an_unreadable_checkout_names_it() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent(STAYS).start().await;
@@ -157,6 +157,6 @@ async fn an_environment_lost_with_an_unreadable_checkout_names_it_as_retained() 
             text(row, "resource.name").ends_with(&environment.name) && text(row, "state") == "Gone"
         })
         .await;
-    let lost: Vec<_> = logs.lines().into_iter().filter(|line| line.contains("retained checkout")).collect();
+    let lost: Vec<_> = logs.lines().into_iter().filter(|line| line.contains("it held checkout")).collect();
     assert!(lost.iter().any(|line| line.contains(&path)), "{path} is named: {lost:?}");
 }

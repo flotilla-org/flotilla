@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_protocol::{CrewCommandContext, PrincipalRef, ResourceRef, StallReason};
+use flotilla_protocol::{By, CrewCommandContext, ResourceRef, StallReason};
 use flotilla_resources::{
     convoy::engine::{EngineConvoyPath, EngineConvoys},
     convoy_notes::NotePatch,
@@ -133,7 +133,7 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
             assert_eq!(record.spec.body, "review this");
         }
     }
-    for invalid in [format!("{launch}/missing/reviewer"), "other/review/reviewer".into(), "principal:operator".into(), "coder".into()] {
+    for invalid in [format!("{launch}/missing/reviewer"), "other/review/reviewer".into(), "person:operator".into(), "coder".into()] {
         crew.handoff(&context, &invalid, "review", &catalog(&surface)).await.expect_err("invalid crew target");
     }
     crew.handoff(&context, &short, "", &catalog(&surface)).await.expect_err("empty handoff");
@@ -232,7 +232,8 @@ async fn a_system_turn_no_holder_will_come_for_tells_the_operator() {
         .collect();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].receiver.contains("operator"), "{}", told[0].receiver);
-    assert!(told[0].body.contains("review/reviewer"), "{}", told[0].body);
+    let first = told[0].body.lines().next().unwrap_or_default();
+    assert!(first.starts_with("A message to reviewer in ") && !told[0].body.contains(&held.launch), "{}", told[0].body);
     let convoy = held.convoy();
     assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working, "a system sender stalls no seat");
 }
@@ -241,7 +242,7 @@ async fn a_system_turn_no_holder_will_come_for_tells_the_operator() {
 #[tokio::test(start_paused = true)]
 async fn operator_supervision_messages_working_crew() {
     let (crew, surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
-    let principal = PrincipalRef { namespace: "flotilla".into(), name: "operator-alice".into() };
+    let person = By::person("operator-alice");
     crew.supervise(
         CrewSupervisionRequest {
             namespace: "flotilla",
@@ -251,7 +252,7 @@ async fn operator_supervision_messages_working_crew() {
             operation: flotilla_protocol::CrewSupervisionAction::Resume,
             message: "please follow up",
             actor_crew_id: None,
-            principal: Some(&principal),
+            operator: Some(&person),
         },
         &catalog(&surface),
     )
@@ -259,7 +260,7 @@ async fn operator_supervision_messages_working_crew() {
     .expect("operator guidance");
     let messages = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");
     assert_eq!(messages.len(), 1);
-    // The engine stores a person as the role they send in; the principal goes to the trace. The
+    // The engine stores a person as the role they send in; who asked is on the change that sent it. The
     // project's charter declares no role they hold, so it is their own fleet role (#4720).
     assert_eq!(messages[0].spec.sender, "fleet:lab/role:operator");
     let viewed = held.messages().views().await.expect("inbox");
@@ -276,7 +277,7 @@ fn operator_supervision(snapshot: &mut WorkflowSnapshot) {
 
 // Every governor ruling is a Message reply to the exact crew's open escalation.
 #[hegel::test]
-#[ignore = "engine admission refuses principal: supervision addresses; see decisions 03:20"]
+#[ignore = "engine admission refuses person: supervision addresses; see decisions 03:20"]
 fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
     use flotilla_protocol::CrewSupervisionAction;
     use flotilla_resources::{MessageRelation, StallRung, StallSupervisor};
@@ -326,7 +327,7 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
                 operation: action,
                 message: "ruling",
                 actor_crew_id: Some(&governor_crew),
-                principal: None,
+                operator: None,
             },
             &catalog(&reads),
         )
@@ -355,7 +356,7 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
 // A durable ruling survives its convoy ending after publication as a notification; Message
 // delivery never applies Fail/Escalate workflow transitions itself.
 #[tokio::test(start_paused = true)]
-#[ignore = "engine admission refuses principal: supervision addresses; see decisions 03:20"]
+#[ignore = "engine admission refuses person: supervision addresses; see decisions 03:20"]
 async fn supervisor_decision_survives_authority_disappearing_after_publication() {
     use flotilla_messaging::EngineMessages;
 
@@ -375,7 +376,7 @@ async fn supervisor_decision_survives_authority_disappearing_after_publication()
             let intent: flotilla_messaging::Intent = serde_json::from_value(document["spec"].clone()).expect("intent");
             self.messages.admit(&name, &intent).await.map_err(|error| error.to_string())?;
             let convoy = convoy_reads::held(self.reads.as_ref(), &self.launch)?;
-            self.engine.abandon(&convoy.launch, "operator", "torn down").await?;
+            self.engine.abandon(&convoy.launch, "torn down").await?;
             Ok(ResourceRef::new("flotilla.work/v1", "Message", namespace, name))
         }
     }
@@ -392,7 +393,7 @@ async fn supervisor_decision_survives_authority_disappearing_after_publication()
             launch: held.launch.clone(),
         });
         crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
-        let principal = PrincipalRef::implicit_for_namespace("flotilla");
+        let person = By::NotKnown;
         crew.supervise(
             CrewSupervisionRequest {
                 namespace: "flotilla",
@@ -402,7 +403,7 @@ async fn supervisor_decision_survives_authority_disappearing_after_publication()
                 operation: action,
                 message: "durable ruling",
                 actor_crew_id: None,
-                principal: Some(&principal),
+                operator: Some(&person),
             },
             &catalog(&surface),
         )
@@ -661,7 +662,7 @@ async fn escalation_without_receiver_preserves_owner() {
                 operation: flotilla_protocol::CrewSupervisionAction::Escalate,
                 message: "raise this",
                 actor_crew_id: None,
-                principal: Some(&PrincipalRef { namespace: "flotilla".into(), name: "alice".into() }),
+                operator: Some(&By::person("alice")),
             },
             &catalog(&reads),
         )
@@ -747,7 +748,7 @@ impl TurnDeliveryActuator for Delivery {
         if self.conflict {
             let source = convoy_reads::held(self.reads.as_ref(), &self.launch).expect("the launch");
             let engine = &self.path;
-            engine.fail_seat(&source.launch, "work", "coder", "operator", "concurrent ruling").await.expect("concurrent ruling");
+            engine.fail_seat(&source.launch, "work", "coder", "concurrent ruling").await.expect("concurrent ruling");
         }
         if self.resume_coder {
             flotilla_store::note_convoy(
@@ -805,12 +806,12 @@ async fn run_escalation_scenarios(
         let (crew, surface, _, held) = prelude_fixture(CrewWorkPhase::Working, prelude, |snapshot, admitted| {
             let next = admitted.first().map_or("next#1", |(launch, _)| launch.as_str());
             let next = flotilla_resources::crew_role_address("flotilla", next, "watch", "governor");
-            escalation_shape(snapshot, operator, collocated, bound, if operator { "principal:operator" } else { &next })
+            escalation_shape(snapshot, operator, collocated, bound, if operator { "person:operator" } else { &next })
         })
         .await;
         let next = held.prelude.first().map(|(launch, _)| launch.clone());
         let receiver = if operator {
-            "principal:operator".to_owned()
+            "person:operator".to_owned()
         } else if collocated {
             held.receiver("work", "deputy")
         } else {
@@ -841,7 +842,7 @@ async fn run_escalation_scenarios(
                     operation: flotilla_protocol::CrewSupervisionAction::Escalate,
                     message: "please handle this",
                     actor_crew_id: Some(&bosun),
-                    principal: None,
+                    operator: None,
                 },
                 &catalog(&surface),
             )
@@ -879,7 +880,7 @@ async fn run_escalation_scenarios(
                             operation: flotilla_protocol::CrewSupervisionAction::Escalate,
                             message: "repeat",
                             actor_crew_id: Some(&bosun),
-                            principal: None,
+                            operator: None,
                         },
                         &catalog(&surface),
                     )
@@ -930,7 +931,7 @@ async fn collocated_escalation_refuses_a_concurrent_change_to_the_seat() {
                     operation: flotilla_protocol::CrewSupervisionAction::Escalate,
                     message: "please handle this",
                     actor_crew_id: Some(&bosun),
-                    principal: None,
+                    operator: None,
                 },
                 &catalog(&surface),
             )
@@ -997,7 +998,7 @@ async fn seed_escalation_stall(held: &Held, cursor: bool, operator: bool) -> Str
 #[tokio::test(start_paused = true)]
 async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
     let (crew, reads, probe, held) =
-        shaped_fixture(CrewWorkPhase::Working, |snapshot| escalation_shape(snapshot, false, false, true, "principal:operator")).await;
+        shaped_fixture(CrewWorkPhase::Working, |snapshot| escalation_shape(snapshot, false, false, true, "person:operator")).await;
     probe.fail.store(false, Ordering::SeqCst);
     let bosun = seed_escalation_stall(&held, true, false).await;
     held.stall(|stall| {
@@ -1013,7 +1014,7 @@ async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
             operation: flotilla_protocol::CrewSupervisionAction::Resume,
             message: "carry on",
             actor_crew_id: Some(&bosun),
-            principal: None,
+            operator: None,
         },
         &catalog(&reads),
     )
@@ -1036,7 +1037,7 @@ async fn escalation_resolution_error_is_not_a_receiver_refusal() {
         .escalate_stall(
             "flotilla",
             &before,
-            ("principal:operator", &crate::leaf_engine::Party::Person("operator".into())),
+            ("person:alice", &crate::leaf_engine::Party::Named("alice".into())),
             "handle this",
             "work",
             "coder",
@@ -1218,7 +1219,7 @@ async fn the_governor_resumes_a_stall_escalated_past_the_crew_rungs() {
             operation: CrewSupervisionAction::Resume,
             message: "Carry on.",
             actor_crew_id: Some(actor),
-            principal: None,
+            operator: None,
         }
     }
     for (actor, refusal) in
@@ -1277,7 +1278,7 @@ async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
     let mut open = OpenMessages::default();
     held.messages().sweep(&mut open).await.expect("sweep");
 
-    let principal = PrincipalRef::implicit_for_namespace("flotilla");
+    let person = By::NotKnown;
     crew.supervise(
         CrewSupervisionRequest {
             namespace: "flotilla",
@@ -1287,7 +1288,7 @@ async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
             operation: CrewSupervisionAction::Resume,
             message: "Carry on.",
             actor_crew_id: None,
-            principal: Some(&principal),
+            operator: Some(&person),
         },
         &catalog(&reads),
     )
@@ -1326,7 +1327,7 @@ async fn a_stall_only_just_declared_outlives_a_restart() {
             assert_eq!(stall.supervisor.map(|supervisor| supervisor.role), supervised.then(|| "governor".to_owned()), "{case}");
             assert_eq!(held.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Stalled, "{case}");
         }
-        let principal = PrincipalRef::implicit_for_namespace("flotilla");
+        let person = By::NotKnown;
         let answer = CrewSupervisionRequest {
             namespace: "flotilla",
             convoy_name: &held.launch,
@@ -1335,7 +1336,7 @@ async fn a_stall_only_just_declared_outlives_a_restart() {
             operation: CrewSupervisionAction::Resume,
             message: "Go left.",
             actor_crew_id: None,
-            principal: Some(&principal),
+            operator: Some(&person),
         };
         let answered = crew.supervise(answer, &catalog(&reads)).await;
         assert_eq!(answered, Ok(flotilla_protocol::CommandValue::Ok), "{case}");
@@ -1411,7 +1412,7 @@ async fn a_slow_send_holds_up_its_own_convoys_stalls_alone() {
     let again = tokio::spawn(stall(&held.launch));
     assert_eq!(noted(&held.launch), None, "it is noted once it is told");
 
-    let principal = PrincipalRef::implicit_for_namespace("flotilla");
+    let person = By::NotKnown;
     let answer = |launch| CrewSupervisionRequest {
         namespace: "flotilla",
         convoy_name: launch,
@@ -1420,7 +1421,7 @@ async fn a_slow_send_holds_up_its_own_convoys_stalls_alone() {
         operation: CrewSupervisionAction::Resume,
         message: "Go left.",
         actor_crew_id: None,
-        principal: Some(&principal),
+        operator: Some(&person),
     };
     let minute = std::time::Duration::from_secs(60);
     let meanwhile = "it does not wait for another convoy's send";

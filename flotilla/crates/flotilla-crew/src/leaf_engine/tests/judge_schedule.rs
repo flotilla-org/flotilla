@@ -55,9 +55,14 @@ impl EngineMessages for CountedMessages {
         self.count("fleet_role");
         self.inner.fleet_role(namespace, role).await
     }
-    async fn person(&self, namespace: &str, principal: &str, project: Option<&str>) -> Result<flotilla_address::Address, ResourceError> {
+    async fn person(
+        &self,
+        namespace: &str,
+        person: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<flotilla_address::Address, ResourceError> {
         self.count("person");
-        self.inner.person(namespace, principal, project).await
+        self.inner.person(namespace, person, project).await
     }
     async fn admitted(&self, inbox: &flotilla_address::Address, record: &str) -> Result<Option<AdmittedMessage>, ResourceError> {
         self.count("admitted");
@@ -394,8 +399,7 @@ async fn a_seat_change_reads_only_that_seat() {
     let reads = (agents.reads(&coder), agents.reads(&reviewer));
     let inbox = flotilla_resources::convoy::engine::role_inbox(&reviewer_seat).expect("the reviewer's inbox");
     let operator = flotilla_engine_messages_testkit::party("project:wheelhouse/role:operator");
-    let mut spec = flotilla_messaging::Intent::new(operator, inbox, flotilla_resources::MessageRelation::Supervisor, "Review the plan.");
-    spec.principal = Some("implicit".into());
+    let spec = flotilla_messaging::Intent::new(operator, inbox, flotilla_resources::MessageRelation::Supervisor, "Review the plan.");
     case.home.messages().primitives().admit("note-to-reviewer", &spec).await.expect("message accepted");
     elapse(1, &loop_task).await;
     let after = standings();

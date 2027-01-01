@@ -129,7 +129,7 @@ impl Home {
 
     /// Ends `launch` failed, as a standing generation ends before its successor is admitted.
     async fn end(&self, launch: &str) {
-        self.home.convoys.path().fail(&self.home.convoy(launch).launch, "operator", "failed").await.expect("end the launch");
+        self.home.convoys.path().fail(&self.home.convoy(launch).launch, "failed").await.expect("end the launch");
     }
 
     fn meters(&self) -> (u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts) {

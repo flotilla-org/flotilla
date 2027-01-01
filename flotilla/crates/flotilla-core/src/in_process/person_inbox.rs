@@ -10,10 +10,10 @@ use flotilla_crew::{crew_ops::MessageAttribution, verbs::MessageSend};
 use flotilla_daemon_api::action_events::ActionEvents;
 use flotilla_engine_messages::{
     inbox_view::{waiting_on, INBOX},
-    Taker, PERSON,
+    Taker, PEOPLE,
 };
 use flotilla_messaging::{Intent, IntentReference, QuestionStanding};
-use flotilla_protocol::CommandCaller;
+use flotilla_protocol::{By, CommandCaller};
 use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem, PersonInboxResponse};
 use flotilla_resources::{
     attentions::Attentions,
@@ -46,18 +46,18 @@ impl InProcessDaemon {
         };
         match action {
             CommandAction::PersonInbox { .. } => {
-                let rows = waiting_on(self.inbox_table()?.as_ref(), PERSON).await?;
+                let rows = waiting_on(self.inbox_table()?.as_ref(), PEOPLE).await?;
                 let items = rows.iter().filter_map(PersonInboxItem::of_row).collect();
                 Ok(CommandValue::PersonInbox(Box::new(PersonInboxResponse { items })))
             }
             CommandAction::PersonAcknowledge { message, .. } => {
                 let message = self.message_named(&namespace, message).await?;
-                self.acknowledge_in(&namespace, &message, &Taker::Person).await?;
+                self.acknowledge_in(&namespace, &message, &self.person(&By::current())?).await?;
                 Ok(CommandValue::Ok)
             }
             CommandAction::PersonAnswer { message, body, .. } => {
                 let message = self.message_named(&namespace, message).await?;
-                self.answer_in(&namespace, &message, &Taker::Person, body).await?;
+                self.answer_in(&namespace, &message, &self.person(&By::current())?, body).await?;
                 Ok(CommandValue::Ok)
             }
             _ => Err("a person action selected the wrong handler".into()),
@@ -93,12 +93,25 @@ impl InProcessDaemon {
     /// Who `caller` takes `message` as: a crew as its own session; an agent flotilla did not start
     /// as its session, for a message to that session; anyone else, and that agent for any other
     /// message, as the person.
-    fn taker(caller: &CommandCaller, message: &Address) -> Taker {
+    fn taker(&self, caller: &CommandCaller, message: &Address) -> Result<Taker, String> {
         if let Some(crew) = &caller.crew {
-            return Taker::Crew { session: crew.crew_id.clone() };
+            return Ok(Taker::Crew { session: crew.crew_id.clone() });
         }
-        let own = caller.session.as_ref().and_then(|own| message.parent().filter(|inbox| inbox.as_str() == own.session));
-        own.map_or(Taker::Person, |session| Taker::Outside { session })
+        match caller.session().filter(|own| message.parent().as_ref() == Some(own)) {
+            Some(session) => Ok(Taker::Outside { session }),
+            None => self.person(&caller.by),
+        }
+    }
+
+    /// The person `by` takes a message as: themselves, or whom the session of an agent flotilla did
+    /// not start says it works for.
+    fn person(&self, by: &By) -> Result<Taker, String> {
+        let person = match by.address() {
+            Some(address) if address.kind() == AddressKind::Person => Some(address),
+            Some(address) => self.message_primitives().outside_session(&address)?.and_then(|session| session.on_behalf_of),
+            None => None,
+        };
+        Ok(Taker::Person(person.map(|person| person.name().to_owned())))
     }
 
     /// `message.send` (#5002): `send`'s text to the crew member of its convoy in `namespace` that
@@ -115,7 +128,7 @@ impl InProcessDaemon {
     /// Who a message `caller` sends is from: a crew's own seat, an agent flotilla did not start's own
     /// session, else the person.
     pub(super) fn message_sender(&self, caller: &CommandCaller) -> Result<MessageAttribution, String> {
-        let Some(crew) = &caller.crew else { return Ok(MessageAttribution::operator(Some(&caller.recorded()))) };
+        let Some(crew) = &caller.crew else { return Ok(MessageAttribution::operator(&caller.by)) };
         let own = convoy_reads::held(self.lifecycle_reads().as_ref(), &crew.convoy)
             .map_err(|error| format!("the sending crew's convoy `{}` is not read here: {error}", crew.convoy))?;
         Ok(MessageAttribution::seat(&own.launch.project, &crew.convoy, &crew.role))
@@ -126,7 +139,7 @@ impl InProcessDaemon {
     /// role it holds for a crew.
     pub async fn message_acknowledge(&self, caller: &CommandCaller, message: &Address) -> Result<(), String> {
         let namespace = self.message_namespace(caller).await;
-        self.acknowledge_in(&namespace, message, &Self::taker(caller, message)).await
+        self.acknowledge_in(&namespace, message, &self.taker(caller, message)?).await
     }
 
     async fn acknowledge_in(&self, namespace: &str, message: &Address, taker: &Taker) -> Result<(), String> {
@@ -139,7 +152,7 @@ impl InProcessDaemon {
     /// is a no-op, and a different one is refused. The reply's address.
     pub async fn message_answer(&self, caller: &CommandCaller, message: &Address, text: &str) -> Result<Address, String> {
         let namespace = self.message_namespace(caller).await;
-        self.answer_in(&namespace, message, &Self::taker(caller, message), text).await
+        self.answer_in(&namespace, message, &self.taker(caller, message)?, text).await
     }
 
     /// `message.relaunch`: relaunches the standing role `message`, in a person's inbox, says runs
@@ -160,16 +173,12 @@ impl InProcessDaemon {
         // Where the answer goes is settled before the receipt: one no one hears stays waiting.
         let receiver = primitives.answer_receiver(namespace, message).await?;
         let original = primitives.acknowledge_as(namespace, message, taker).await?;
-        let principal = match taker {
-            Taker::Crew { .. } | Taker::Outside { .. } => None,
-            Taker::Person => primitives.person_holding(namespace, &original.spec().inbox).await?,
-        };
-        self.reply(namespace, &original, message.name(), receiver, text, principal).await
+        self.reply(namespace, &original, message.name(), receiver, text).await
     }
 
     /// Sends `body` as the one answer to `original`, whose record name is `message`: from the
     /// inbox it was addressed to, to `receiver` (its sender, or the seat a stall is about), with its
-    /// references, and as `principal` when a person answers. The reply's address.
+    /// references. The reply's address.
     async fn reply(
         &self,
         namespace: &str,
@@ -177,7 +186,6 @@ impl InProcessDaemon {
         message: &str,
         receiver: Address,
         body: &str,
-        principal: Option<String>,
     ) -> Result<Address, String> {
         let primitives = self.message_primitives();
         let original = original.spec();
@@ -194,7 +202,6 @@ impl InProcessDaemon {
         let mut reply = Intent::new(original.inbox.clone(), receiver, MessageRelation::Supervisor, body.to_owned());
         reply.references = references;
         reply.in_reply_to = Some(message.to_owned());
-        reply.principal = principal;
         let name = flotilla_address::message_record_name(reply.inbox.as_str(), reply.sender.as_str(), &format!("answer:{message}"));
         let address = Address::message(&reply.inbox, &name).map_err(|error| error.to_string())?;
         // One answer per message: repeating it is a no-op, and a different one is refused
@@ -218,7 +225,7 @@ impl QuestionMessages for QuestionsOnTheEngine {
     async fn standing(&self, namespace: &str, convoy: &ConvoyRead, question: &ChildQuestion) -> Result<QuestionStanding, String> {
         let supervisor = question.supervisor.as_ref().map(|supervisor| (supervisor.convoy.as_str(), supervisor.role.as_str()));
         let seat = (convoy.name(), question.role.as_str());
-        let starter = convoy.launch.started_by.as_ref().and_then(|starter| starter.session.parse().ok());
+        let starter = convoy.launch.starter();
         self.0.question_standing(namespace, seat, question.began_at, question.message.as_deref(), supervisor, starter.as_ref()).await
     }
 

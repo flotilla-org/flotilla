@@ -76,6 +76,7 @@ impl Wanted {
 /// The records a spelling has read, found or not, and what it asked for since.
 pub struct FramingRecords {
     pub namespace: String,
+    people: std::sync::Arc<dyn super::ports::PersonNames>,
     /// Forges by id, and by service URL.
     forges: BTreeMap<String, ForgeSpec>,
     forges_at: BTreeMap<String, ForgeSpec>,
@@ -93,9 +94,10 @@ pub struct FramingRecords {
 
 impl FramingRecords {
     /// No records read yet: spelling reads what it asks for.
-    pub fn empty(namespace: &str) -> Self {
+    pub fn empty(namespace: &str, people: std::sync::Arc<dyn super::ports::PersonNames>) -> Self {
         Self {
             namespace: namespace.to_owned(),
+            people,
             forges: BTreeMap::new(),
             forges_at: BTreeMap::new(),
             convoys: BTreeMap::new(),
@@ -299,6 +301,9 @@ pub fn snapshot_work(snapshot: &WorkflowSnapshot, role: &str) -> Option<String> 
 }
 
 impl ViewLookups for FramingRecords {
+    fn person_shown(&self, person: &str) -> String {
+        self.people.shown(person)
+    }
     fn principal_of(&self, project: &str, role: &str) -> Option<String> {
         self.principal_backed(project).find(|(declared, _)| *declared == role).map(|(_, principal)| principal.into_owned())
     }

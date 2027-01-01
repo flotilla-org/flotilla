@@ -59,7 +59,10 @@ use flotilla_resources::{
     convoy_records::ConvoyRecords, lifecycle_reads::LifecycleReads, vessel_records::VesselRecords, Message as OldMessage,
     ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
 };
-use flotilla_schema::Text;
+use flotilla_schema::{
+    by::{asked, asking},
+    By, Text,
+};
 use flotilla_schema::{
     read::{EngineRead, HeldRecord, Record},
     reads::{self, carry},
@@ -69,7 +72,7 @@ use flotilla_state_machines::{
     machines::{
         agent_session::{
             is_outside, AgentSession, AgentSessionLabel, AgentSessionRequest, AgentSessionSpec, AgentSessionState, MemoryAgentSessionWorld,
-            Receive, SessionRequest, StartedBy,
+            Receive, SessionRequest,
         },
         consumer::{ConsumerKind, Receiver},
         convoy::ConvoyId,
@@ -116,12 +119,16 @@ impl Observations for GateWorld {
 /// the fleet for a sender in none, sent as turn-rules. A person's own message is not
 /// dead-lettered to a person. The fleet's roles are learned on each sweep, the pass that drops
 /// messages; none is sent before the first.
-#[derive(Default)]
 struct DeadLetters {
+    keyed: Arc<keyed_reads::KeyedReads>,
     roles: std::sync::RwLock<Option<FleetRoles>>,
 }
 
 impl DeadLetters {
+    fn new(keyed: Arc<keyed_reads::KeyedReads>) -> Self {
+        Self { keyed, roles: std::sync::RwLock::default() }
+    }
+
     fn learn(&self, roles: &FleetRoles) {
         *self.roles.write().expect("dead letter roles") = Some(roles.clone());
     }
@@ -143,6 +150,10 @@ impl Supervision for DeadLetters {
         // Asked only after `supervisor` named one, so the roles are learned.
         let roles = self.roles.read().expect("dead letter roles");
         roles.as_ref().and_then(|roles| roles.address(TURN_RULES.name)).expect("turn-rules is a declared fleet role")
+    }
+    fn called(&self, inbox: &Address) -> Option<String> {
+        let called = self.keyed.lifecycle().and_then(|reads| keyed_reads::party_called(reads.as_ref(), inbox));
+        called.inspect_err(|error| tracing::debug!(%inbox, %error, "whom an undelivered message was to could not be read")).ok()
     }
 }
 
@@ -265,7 +276,9 @@ impl Sessions {
     }
 
     /// Creates crew `role`'s session aboard vessel launch `vessel` unless it exists, reading the
-    /// vessel only then ([`session_request`]).
+    /// vessel only then ([`session_request`]). Flotilla makes it itself, but for the first session
+    /// of a seat a handoff added, which the session that handed over asked for
+    /// ([`Self::seat_asker`]).
     pub fn ensure_crew(
         &self,
         name: &str,
@@ -275,63 +288,51 @@ impl Sessions {
         now: Timestamp,
     ) -> Result<(), String> {
         if self.get(name)?.is_none() {
-            self.ensure(name, self.crew_request(reads, vessel, role)?, now)?;
+            let request = session_request(reads.vessels()?, vessel, role)?;
+            let by = self.asker(reads, &request);
+            asked(by, || self.ensure(name, request, now))?;
         }
         Ok(())
     }
 
-    /// What the session of crew `role` aboard vessel launch `vessel` is created with: it works
-    /// for the vessel's convoy, and the first session of a seat a handoff added records the
-    /// session that asked for it ([`Sessions::seat_starter`]).
-    pub fn crew_request(&self, reads: &dyn LifecycleReads, vessel: Option<&str>, role: &str) -> Result<AgentSessionRequest, String> {
-        let mut request = session_request(reads.vessels()?, vessel, role)?;
-        request.started_by = match reads.convoys() {
-            Ok(convoys) => self.seat_starter(convoys, reads.vessels()?, &request).unwrap_or_else(|error| {
-                tracing::warn!(%error, role, "the session that asked for this seat did not read; the session records no starter");
-                None
-            }),
-            Err(_) => None,
-        };
-        Ok(request)
+    /// Who asked for the session `request` makes: [`Self::seat_asker`], or nobody where that does
+    /// not read.
+    fn asker(&self, reads: &dyn LifecycleReads, request: &AgentSessionRequest) -> By {
+        let Ok(convoys) = reads.convoys() else { return By::Nobody };
+        let asker = reads.vessels().and_then(|vessels| self.seat_asker(convoys, vessels, request));
+        asker.unwrap_or_else(|error| {
+            tracing::warn!(%error, role = %request.role, "the session that asked for this seat did not read; the session names no asker");
+            By::Nobody
+        })
     }
 
-    /// The session that asked for the seat `request` creates a session for (#4959): the live
-    /// session of the seat it was added under, its parent, when this is the seat's first session
-    /// here. None for a seat admission created (a person or an ensure asked for it), for a later
-    /// session of the seat (a restart or a replacement, which nobody asked for), and while the
-    /// parent's session is not identified.
-    pub fn seat_starter(
-        &self,
-        convoys: &dyn ConvoyRecords,
-        vessels: &dyn VesselRecords,
-        request: &AgentSessionRequest,
-    ) -> Result<Option<StartedBy>, String> {
-        let Some(vessel) = &request.vessel else { return Ok(None) };
-        let Some(vessel) = vessels.find(&vessel.name)? else { return Ok(None) };
-        let Some(convoy) = convoys.get(&request.convoy.name, Some(&request.convoy.home))? else { return Ok(None) };
+    /// Who asked for the seat `request` creates a session for (#4959): the live session of the seat
+    /// it was added under, its parent, when this is the seat's first session here. Nobody for a seat
+    /// admission created, and for a later session of the seat (a restart or a replacement).
+    fn seat_asker(&self, convoys: &dyn ConvoyRecords, vessels: &dyn VesselRecords, request: &AgentSessionRequest) -> Result<By, String> {
+        let Some(vessel) = &request.vessel else { return Ok(By::Nobody) };
+        let Some(vessel) = vessels.find(&vessel.name)? else { return Ok(By::Nobody) };
+        let Some(convoy) = convoys.get(&request.convoy.name, Some(&request.convoy.home))? else { return Ok(By::Nobody) };
         let parent = convoy.seats.get(vessel.work()).and_then(|roles| roles.get(&request.role)).and_then(|seat| seat.parent.clone());
-        let Some((_, parent_role)) = parent else { return Ok(None) };
-        self.first_session_starter(&request.convoy, &request.role, &parent_role)
+        let Some((_, parent_role)) = parent else { return Ok(By::Nobody) };
+        self.first_session_asker(&request.convoy, &request.role, &parent_role)
     }
 
-    /// What the first session of seat `role` in `convoy`, added under the seat `parent_role`,
-    /// records as its starter: the parent seat's live, identified session. None once the seat has
-    /// had a session here (a later one is a restart or a replacement, which nobody asked for), or
-    /// while the parent has no live identified session.
-    pub fn first_session_starter(
+    /// Who asked for the first session of seat `role` in `convoy`, added under the seat
+    /// `parent_role`: the parent seat's live session, by its address, whether or not its harness has
+    /// reported itself (#5123). Nobody once the seat has had a session here, or while the parent has
+    /// no live one.
+    pub fn first_session_asker(
         &self,
         convoy: &flotilla_state_machines::machines::convoy::ConvoyId,
         role: &str,
         parent_role: &str,
-    ) -> Result<Option<StartedBy>, String> {
+    ) -> Result<By, String> {
         let home = self.home.log().home();
         let parents = self.home.log().asked(|read| crews::live_parents(read, home, convoy, role, parent_role));
-        for parent in parents.map_err(|error| format!("AgentSession home: {error}"))? {
-            if let Some(starter) = self.as_starter(&parent)? {
-                return Ok(Some(starter));
-            }
-        }
-        Ok(None)
+        let parents = parents.map_err(|error| format!("AgentSession home: {error}"))?;
+        let parent = parents.iter().find_map(|parent| session_address(&convoy.home, &convoy.name, parent_role, parent));
+        Ok(parent.map_or(By::Nobody, |parent| By::known(&parent)))
     }
 
     /// Ends a session whose terminal is gone, as observed.
@@ -518,20 +519,6 @@ impl Sessions {
         })
     }
 
-    /// What session `name` records when it starts something (#4959): its harness thread and its
-    /// address. None until the session is identified (no thread to name), and for a session an
-    /// older build created (nothing to address it by).
-    pub fn as_starter(&self, name: &str) -> Result<Option<StartedBy>, String> {
-        let Some(session) = self.get(name)? else { return Ok(None) };
-        let Some((harness, thread)) = session.state().identity() else { return Ok(None) };
-        let address = match (&session.spec().convoy, &session.spec().role) {
-            (Some(convoy), Some(role)) => session_address(&convoy.home, &convoy.name, role, name),
-            _ => outside_address(self.home.log().home(), name),
-        };
-        let Some(address) = address else { return Ok(None) };
-        Ok(Some(StartedBy { harness: harness.into(), thread: thread.into(), call: None, session: address }))
-    }
-
     /// The names of the Ended records at this home: the ones retirement waits on.
     pub fn ended(&self) -> Result<Vec<String>, String> {
         let ended = self.home.log().asked(|read| crews::sessions_in(read, self.home.log().home(), &[AgentSessionLabel::Ended]));
@@ -609,7 +596,6 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
     let vessel = vessel.ok_or("an agent's terminal is aboard no vessel")?;
     let vessel = vessels.find(vessel)?.ok_or_else(|| format!("vessel {vessel} is not read here"))?;
     Ok(AgentSessionRequest {
-        started_by: None,
         convoy: Ref::new(vessel.convoy, vessel.convoy_home),
         role: role.to_owned(),
         vessel: Some(Ref::new(vessel.name, vessel.home)),
@@ -687,10 +673,14 @@ impl ConsumerPort for SessionReceipts {
     }
 }
 
-/// The one person consumer at the roll (#3938): bound to every person role's
-/// inbox of every project and of the fleet. People, teams and identity come
-/// with the principals model (#3457); any operator acts as this consumer.
-pub const PERSON: &str = "operator";
+/// How the inbox table names the people a message is from or to, who are one party there: any
+/// person may take what waits on another.
+pub const PEOPLE: &str = "operator";
+
+/// The person consumer of whoever takes a message and is not known by name. It is bound to every
+/// person role's inbox, of every project and of the fleet, so what is sent there waits for a
+/// person; whoever takes it is recorded by their own name.
+pub const NOT_KNOWN: &str = "not-known";
 
 /// The person consumers' records at this home (#3938), holding their receipts:
 /// an acknowledgement or an answer, never a surface loading the message.
@@ -877,12 +867,12 @@ impl ConsumerPort for ServiceReceipts {
     }
 }
 
-/// Who acknowledges or answers a message (#5002): the person consumer, a crew session by its
-/// launch's name, which takes it with the AgentSession that launch declares, or a session flotilla
-/// did not start by its address, which is its inbox (#5323).
+/// Who acknowledges or answers a message (#5002): a person, by name where they are known, a crew
+/// session by its launch's name, which takes it with the AgentSession that launch declares, or a
+/// session flotilla did not start by its address, which is its inbox (#5323).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Taker {
-    Person,
+    Person(Option<String>),
     Crew { session: String },
     Outside { session: Address },
 }
@@ -1059,6 +1049,8 @@ pub struct MessagePrimitives {
     home_reads: std::sync::OnceLock<Arc<dyn ports::HomeReads>>,
     /// How a home is named to a person, once installed.
     host_names: std::sync::OnceLock<HostNames>,
+    /// How the fleet names its people, once installed.
+    person_names: std::sync::OnceLock<Arc<dyn ports::PersonNames>>,
     /// The messages this host holds back from each session here, each with why, by session.
     held_back: Mutex<BTreeMap<String, BTreeMap<MessageRef, String>>>,
     /// The messages handed to each connected session flotilla did not start that it has not
@@ -1118,7 +1110,8 @@ impl MessagePrimitives {
         let log = flotilla_engine_store::MessageLog::new(store);
         let receipts = log.consumers();
         let world = Arc::new(GateWorld::new(Arc::clone(&clock)));
-        let dead_letters = Arc::new(DeadLetters::default());
+        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), kinds));
+        let dead_letters = Arc::new(DeadLetters::new(Arc::clone(&keyed)));
         let inbox = SqliteInbox::open(home, log, world.clone(), Arc::clone(&dead_letters) as Arc<dyn Supervision>)
             .map_err(|error| error.to_string())?;
         service.carry_receipts(<Resource<AgentSession> as StoredKind>::CODE, Arc::new(crews::needs_receipts));
@@ -1138,7 +1131,6 @@ impl MessagePrimitives {
         }));
         let changes =
             flotilla_engine_store::watch::SharedChanges::new(Arc::clone(&service), [<Resource<Message> as StoredKind>::CODE], "messages");
-        let keyed = Arc::new(keyed_reads::KeyedReads::new(home, Arc::clone(&service), kinds));
         let observation_staleness = Arc::new(std::sync::OnceLock::new());
         Ok(Self {
             home: home.to_owned(),
@@ -1164,6 +1156,7 @@ impl MessagePrimitives {
             observation_staleness,
             home_reads: std::sync::OnceLock::new(),
             host_names: std::sync::OnceLock::new(),
+            person_names: std::sync::OnceLock::new(),
             held_back: Mutex::default(),
             handed: Mutex::default(),
             delivery: std::sync::OnceLock::new(),
@@ -1320,6 +1313,20 @@ impl MessagePrimitives {
         self.host_names.get().and_then(|names| names(home)).unwrap_or_else(|| home.to_owned())
     }
 
+    /// Installs how the fleet names its people; until then everyone is their name.
+    pub fn install_person_names(&self, names: Arc<dyn ports::PersonNames>) -> Result<(), String> {
+        self.person_names.set(names).map_err(|_| "the people's names are already installed".to_owned())
+    }
+
+    fn person_names(&self) -> Arc<dyn ports::PersonNames> {
+        self.person_names.get().map_or_else(|| Arc::new(ports::NamedByCharter) as Arc<dyn ports::PersonNames>, Arc::clone)
+    }
+
+    /// The person a charter means by `name`: as records say them, or `name` where nobody has it.
+    pub fn person_named(&self, name: &str) -> String {
+        self.person_names().typed(name).unwrap_or_else(|_| name.to_owned())
+    }
+
     /// Says why this host holds `messages` back from session `session` here, in place of what it
     /// held back from it before.
     pub fn hold_back(&self, session: &str, messages: BTreeMap<MessageRef, String>) {
@@ -1419,6 +1426,11 @@ impl MessagePrimitives {
         }
     }
 
+    /// The records a turn's framing reads, none read yet, naming people as the fleet does.
+    pub fn framing_records(&self, namespace: &str) -> FramingRecords {
+        FramingRecords::empty(namespace, self.person_names())
+    }
+
     /// `resources`, each with when it was created, in the old shape, each read on the records it
     /// names.
     pub async fn old_views(
@@ -1427,7 +1439,7 @@ impl MessagePrimitives {
         roles: &FleetRoles,
         resources: &[(CreatedAt, Resource<Message>)],
     ) -> Result<Vec<Result<ResourceObject<OldMessage>, String>>, ResourceError> {
-        let mut records = FramingRecords::empty(namespace);
+        let mut records = self.framing_records(namespace);
         let views = self
             .spell(&mut records, |records| {
                 resources.iter().map(|(created, resource)| old_view(resource, *created, namespace, roles, records)).collect()
@@ -1515,24 +1527,20 @@ impl MessagePrimitives {
         Ok(())
     }
 
-    /// The person consumer's identity at this home (#3938).
-    pub fn person(&self) -> Receiver {
-        Receiver { kind: ConsumerKind::Person, id: PERSON.into(), host: self.home.as_str().into() }
-    }
-
-    /// Registers the person consumer: its record exists, and the inbox writes
-    /// its receipts there.
-    pub async fn register_person(&self, now: Timestamp) -> Result<Receiver, String> {
-        let consumer = self.person();
+    /// Registers person `name`'s consumer, or [`NOT_KNOWN`]'s: its record exists, and the inbox
+    /// writes its receipts there.
+    pub async fn register_person(&self, name: Option<&str>, now: Timestamp) -> Result<Receiver, String> {
+        let name = name.unwrap_or(NOT_KNOWN);
+        let consumer = Receiver { kind: ConsumerKind::Person, id: name.into(), host: self.home.as_str().into() };
         // Registered consumers already have their record; skip the blocking hop.
         if self.consumers.lock().expect("consumers").contains(&consumer) {
             return Ok(consumer);
         }
-        let people = Arc::clone(&self.people);
+        let (people, owned) = (Arc::clone(&self.people), name.to_owned());
         // A SQLite write: off the async workers.
-        tokio::task::spawn_blocking(carry(move || people.ensure(PERSON, now))).await.map_err(|error| error.to_string())??;
+        tokio::task::spawn_blocking(carry(move || people.ensure(&owned, now))).await.map_err(|error| error.to_string())??;
         if self.consumers.lock().expect("consumers").insert(consumer.clone()) {
-            let port = PersonReceipts { people: Arc::clone(&self.people), name: PERSON.to_owned(), scope: self.receipts.receipt_scope() };
+            let port = PersonReceipts { people: Arc::clone(&self.people), name: name.to_owned(), scope: self.receipts.receipt_scope() };
             if let Err(error) = self.inbox.register_async(consumer.clone(), port).await {
                 self.consumers.lock().expect("consumers").remove(&consumer);
                 return Err(error.to_string());
@@ -1856,13 +1864,14 @@ impl MessagePrimitives {
             message.parent().filter(|_| message.kind() == AddressKind::Message).ok_or_else(|| format!("`{message}` is not a message"))?;
         let located = self.locate_in(&inbox, message.name())?.ok_or_else(|| format!("message `{message}` is not in this home's replica"));
         match taker {
-            Taker::Person => {
+            Taker::Person(name) => {
                 if !self.person_inboxes(namespace).await?.contains(&inbox) {
                     return Err(format!("message `{message}` is in no person role's inbox"));
                 }
                 let (id, home) = located?;
-                let person = self.register_person(self.world.now()).await?;
-                self.take(&id, &home, message.as_str(), &person, |receiver| receiver == &person).await
+                let person = self.register_person(name.as_deref(), self.world.now()).await?;
+                // One any person took is taken for them all.
+                self.take(&id, &home, message.as_str(), &person, |receiver| receiver.kind == ConsumerKind::Person).await
             }
             Taker::Crew { session } => {
                 let holder = self.holder(namespace, session).await?;
@@ -1926,15 +1935,21 @@ impl MessagePrimitives {
         let (vessel, role) = (launch.vessel().map(str::to_owned), launch.role().to_owned());
         let (sessions, name) = (Arc::clone(&self.sessions), agent_session.to_owned());
         // Store reads: off the async workers.
-        let request = self
+        let (by, request) = self
             .keyed
             .blocking(move |reads| {
                 let held = sessions.readable(&name);
-                Ok(held.and_then(|()| sessions.crew_request(reads, vessel.as_deref(), &role).map_err(Unregistered::NotYet)))
+                Ok(held.and_then(|()| {
+                    let request = reads
+                        .vessels()
+                        .and_then(|vessels| session_request(vessels, vessel.as_deref(), &role))
+                        .map_err(Unregistered::NotYet)?;
+                    Ok((sessions.asker(reads, &request), request))
+                }))
             })
             .await
             .map_err(Unregistered::NotYet)??;
-        self.register(agent_session, request, now).await.map_err(Unregistered::Failed)
+        asking(by, self.register(agent_session, request, now)).await.map_err(Unregistered::Failed)
     }
 
     /// `taker`'s receipt of message `id` homed at `home`, then its deliver. A message already
@@ -2030,14 +2045,14 @@ impl MessagePrimitives {
         roles.address(role).ok_or_else(|| ResourceError::invalid(format!("fleet role `{role}` is not declared")))
     }
 
-    /// The inbox of the role person `principal` holds in `project`, or under the fleet with no
-    /// project, read on the project's declaration by its name.
-    pub async fn person_role(&self, namespace: &str, principal: &str, project: Option<&str>) -> Result<Address, ResourceError> {
+    /// The inbox of the role `person` holds in `project`, or under the fleet with no project, read on
+    /// the project's declaration by its name; the operator's where they are not known by name.
+    pub async fn person_role(&self, namespace: &str, person: Option<&str>, project: Option<&str>) -> Result<Address, ResourceError> {
         let roles = self.roles(namespace).await.map_err(ResourceError::invalid)?;
-        self.person_inbox(namespace, &roles, &format!("principal:{principal}"), project).await.map_err(ResourceError::invalid)
+        self.person_inbox(namespace, &roles, person, project).await.map_err(ResourceError::invalid)
     }
 
-    /// Whether `inbox` is a person's own inbox as [`FleetRoles::principal_role`] names one (#4720):
+    /// Whether `inbox` is a person's own inbox as [`FleetRoles::person_role`] names one (#4720):
     /// a person role under the fleet, or a project role its project's own charter declares a
     /// principal holds. A project role nobody is declared to hold is none.
     pub async fn is_person_inbox(&self, namespace: &str, inbox: &Address) -> Result<bool, String> {
@@ -2063,7 +2078,7 @@ impl MessagePrimitives {
             let declared = self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?;
             let principal = declared.as_ref().and_then(|project| project.spec.role_definitions.get(inbox.name())?.holder());
             if let Some(principal) = principal {
-                return Ok(Some(principal.strip_prefix("principal:").unwrap_or(&principal).to_owned()));
+                return Ok(Some(flotilla_resources::person_name(&principal).unwrap_or(&principal).to_owned()));
             }
         }
         Ok(self.roles(namespace).await?.person_role_of(inbox).map(str::to_owned))
@@ -2168,13 +2183,6 @@ impl MessagePrimitives {
             let supersedes = spec.supersedes.clone();
             (self.inbox.enqueue_as(spec, name).await.map_err(refused)?, supersedes)
         };
-        // Who acted is audit (#3938): a person sends as the role they hold, so the record names the
-        // role and the admission trace names the principal as given, or that none was named.
-        if let Some(principal) = intent.principal.as_deref() {
-            let principal = if principal == flotilla_protocol::PrincipalRef::IMPLICIT_NAME { "none named" } else { principal };
-            flotilla_tracing::queued_span(&id, "principal")
-                .in_scope(|| tracing::info!(message.principal = principal, "message sent by a person"));
-        }
         // A reply landing in its sender's inbox here answers the sender's record (#3587 layer 7).
         if in_reply_to.is_some() {
             let awaiting = Arc::clone(&self.awaiting);
@@ -2685,10 +2693,15 @@ impl MessagePrimitives {
             .collect()
     }
 
+    /// The message `id` homed at `home`, as the store holds it.
+    pub fn found_at(&self, id: &str, home: &str) -> Result<Option<Found<Resource<Message>>>, ResourceError> {
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        read.found::<Resource<Message>>(id, home).map_err(|error| ResourceError::other(error.to_string()))
+    }
+
     /// The message `id` homed at `home`, with its home and when it was created.
     pub fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
-        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
-        let found = read.found::<Resource<Message>>(&id, &home).map_err(|error| ResourceError::other(error.to_string()))?;
+        let found = self.found_at(&id, &home)?;
         Ok(found.map(|found| (home, found.created_at, Resource::clone(&found.value))))
     }
 
@@ -3015,12 +3028,12 @@ impl MessagePrimitives {
     }
 
     /// The inboxes old receivers' messages are in. A person's role depends on the message's
-    /// context, so a principal is read in every person role's inbox.
+    /// context, so a person is read in every person role's inbox.
     async fn inboxes_of(&self, namespace: &str, receivers: &[String]) -> Result<(FleetRoles, BTreeSet<Address>), ResourceError> {
         let roles = self.roles(namespace).await.map_err(ResourceError::invalid)?;
         let mut inboxes = BTreeSet::new();
         for receiver in receivers {
-            if receiver.starts_with("principal:") {
+            if flotilla_resources::person_name(receiver).is_some() {
                 inboxes.extend(self.person_inboxes(namespace).await.map_err(ResourceError::other)?);
                 continue;
             }
@@ -3124,8 +3137,8 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     async fn fleet_role(&self, namespace: &str, role: &str) -> Result<Address, ResourceError> {
         MessagePrimitives::fleet_role(self, namespace, role).await
     }
-    async fn person(&self, namespace: &str, principal: &str, project: Option<&str>) -> Result<Address, ResourceError> {
-        MessagePrimitives::person_role(self, namespace, principal, project).await
+    async fn person(&self, namespace: &str, person: Option<&str>, project: Option<&str>) -> Result<Address, ResourceError> {
+        MessagePrimitives::person_role(self, namespace, person, project).await
     }
     async fn queued_briefs(&self, namespace: &str, seats: &[String]) -> Result<Vec<flotilla_messaging::SentMessage>, ResourceError> {
         MessagePrimitives::queued_briefs(self, namespace, seats).await
@@ -3203,6 +3216,10 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     async fn end_questions(&self, namespace: &str, seats: &[String], reason: &str) -> Result<Vec<String>, String> {
         MessagePrimitives::end_questions(self, namespace, seats, reason).await
     }
+    fn person_named(&self, name: &str) -> String {
+        MessagePrimitives::person_named(self, name)
+    }
+
     async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
         MessagePrimitives::awaited_people(self, namespace, seat).await
     }

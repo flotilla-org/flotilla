@@ -3,15 +3,21 @@ use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 use flotilla_agent::{AgentEntry, SharedAgentStateStore};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
+use flotilla_engine_messages::outside::Connection;
 use flotilla_protocol::{
-    AgentHookEvent, Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message,
-    RepoSelector, Request, Response,
+    AgentHookEvent, By, Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message,
+    RepoSelector, Request, Response, SessionOpen,
 };
 use flotilla_resources::{convoy_reads, Artifact};
+use flotilla_schema::by::asking;
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
 use tracing::{debug, warn, Instrument};
 
-use super::{caller::missing_crew_message, client_connection::QuerySubscriptions, remote_commands::RemoteCommandRouter};
+use super::{
+    caller::{agent_caller, missing_crew_message},
+    client_connection::QuerySubscriptions,
+    remote_commands::RemoteCommandRouter,
+};
 use crate::artifact::{ArtifactBody, ArtifactPutInput, ArtifactService};
 use crate::runtime::archive;
 
@@ -48,6 +54,16 @@ fn is_interactive_request(request: &Request) -> bool {
     // FetchMore performs its side effect only after its last await.
     matches!(request, Request::Execute { command, .. } if command.action.is_query())
         || matches!(request, Request::ListRepos | Request::GetStatus | Request::FetchMore { .. } | Request::RecoverQueries { .. })
+}
+
+/// Whether `request` may change a record.
+fn changes(request: &Request) -> bool {
+    match request {
+        Request::Execute { command, .. } => !command.action.is_query(),
+        Request::Refresh { .. } | Request::AddRepo { .. } | Request::RemoveRepo { .. } => true,
+        // A put is a crew's, known by its own session; a hook's is its terminal's.
+        _ => false,
+    }
 }
 
 fn absolute_crew_path(path: &Path, cwd: &str) -> std::path::PathBuf {
@@ -91,7 +107,10 @@ pub(super) struct RequestDispatcher<'a> {
     query_subscriptions: QuerySubscriptions,
     caller: CommandCaller,
     hook_identity_policy: HookIdentityPolicy,
-    authenticated_user: bool,
+    /// The agent the client says it runs in, and who that makes its caller, once it changes
+    /// something: a client that only reads leaves no session.
+    agent: Option<SessionOpen>,
+    agent_caller: tokio::sync::OnceCell<(CommandCaller, Option<Connection>)>,
     /// What this session's commands wrote: its queries read at least that far.
     written: flotilla_schema::reads::Written,
 }
@@ -111,14 +130,7 @@ impl<'a> RequestDispatcher<'a> {
             agent_state_store,
             session_id,
             query_subscriptions,
-            CommandCaller {
-                principal_ref: flotilla_protocol::PrincipalRef::default(),
-                process: None,
-                crew: None,
-                host: None,
-                via: None,
-                session: None,
-            },
+            CommandCaller { by: By::NotKnown, ..CommandCaller::default() },
         )
     }
 
@@ -138,16 +150,28 @@ impl<'a> RequestDispatcher<'a> {
             query_subscriptions,
             caller,
             hook_identity_policy: HookIdentityPolicy::NativeSession,
-            authenticated_user: false,
+            agent: None,
+            agent_caller: tokio::sync::OnceCell::new(),
             written: flotilla_schema::reads::Written::new(),
         }
     }
 
-    /// The HTTP router authenticates a user independently of a surface connection.
-    /// Framed callers retain their existing connected-principal requirement.
-    pub(super) fn with_authenticated_user(mut self) -> Self {
-        self.authenticated_user = true;
+    /// The client runs in the agent `agent` names, where its harness gives one.
+    pub(super) fn run_by(mut self, agent: Option<SessionOpen>) -> Self {
+        self.agent = agent;
         self
+    }
+
+    /// Who asks for `request`: the agent the client runs in, where it changes something.
+    async fn asker(&self, request: &Request) -> Result<By, String> {
+        let Some(agent) = self.agent.as_ref().filter(|_| changes(request)) else { return Ok(self.caller.by.clone()) };
+        let connect = || agent_caller(self.daemon, &self.caller, agent.clone());
+        Ok(self.agent_caller.get_or_try_init(connect).await?.0.by.clone())
+    }
+
+    /// The caller, as whoever asks for the request being served.
+    fn asking_caller(&self) -> CommandCaller {
+        CommandCaller { by: By::current(), ..self.caller.clone() }
     }
 
     /// Environment transport hooks cannot alias another native agent session.
@@ -162,17 +186,21 @@ impl<'a> RequestDispatcher<'a> {
         Box::pin(inherit_or(
             client_route(&request),
             self.written.collecting(async move {
+                let by = match self.asker(&request).await {
+                    Ok(by) => by,
+                    Err(error) => return Message::error_response(id, error),
+                };
                 if is_interactive_request(&request) {
                     let exceeded = deadline_exceeded(&request);
                     // Attach queries resolve a plan; terminal creation happens after
                     // the client receives that plan, so cancellation cannot leave
                     // a half-created local terminal or session.
-                    match tokio::time::timeout(INTERACTIVE_REQUEST_DEADLINE, self.dispatch_inner(id, request)).await {
+                    match tokio::time::timeout(INTERACTIVE_REQUEST_DEADLINE, asking(by, self.dispatch_inner(id, request))).await {
                         Ok(response) => response,
                         Err(_) => Message::error_response(id, exceeded),
                     }
                 } else {
-                    Box::pin(self.dispatch_inner(id, request)).await
+                    asking(by, self.dispatch_inner(id, request)).await
                 }
             }),
         ))
@@ -197,7 +225,7 @@ impl<'a> RequestDispatcher<'a> {
             .remote_command_router
             .dispatch_execute_for_caller(
                 Command { node_id: Some(node_id.clone()), provisioning_target: None, context_repo: None, action },
-                Some(self.caller.clone()),
+                Some(self.asking_caller()),
             )
             .await?;
         match finished.finished(command_id).await {
@@ -352,11 +380,6 @@ impl<'a> RequestDispatcher<'a> {
                     .map_err(|error| format!("artifact environment {}: {error}", session.environment()))?;
                 (runner, absolute_crew_path(&destination_path, session.cwd()))
             } else {
-                if !self.authenticated_user {
-                    self.daemon.principal_for_surface(self.session_id)?.ok_or_else(|| {
-                        DispatcherError::new(DispatcherErrorClass::Forbidden, "artifact get requires a connected operator principal")
-                    })?;
-                }
                 if !destination_path.is_absolute() {
                     return Err(DispatcherError::new(DispatcherErrorClass::InvalidInput, "operator artifact destination must be absolute"));
                 }
@@ -435,11 +458,6 @@ impl<'a> RequestDispatcher<'a> {
             if self.caller.crew.is_some() {
                 return Err(DispatcherError::new(DispatcherErrorClass::Forbidden, "archive reads are for operators"));
             }
-            if !self.authenticated_user {
-                self.daemon.principal_for_surface(self.session_id)?.ok_or_else(|| {
-                    DispatcherError::new(DispatcherErrorClass::Forbidden, "archive read requires a connected operator principal")
-                })?;
-            }
             let registry = crate::runtime::decided_registry().map_err(|error| format!("decided store registry: {error:?}"))?;
             let targets = archive::targets(crate::blobs::FleetStore::connect_all(&self.daemon.config_store().load_daemon_config()?)?);
             let home = home.unwrap_or_else(|| self.daemon.node_id().as_str().to_owned());
@@ -474,21 +492,15 @@ impl<'a> RequestDispatcher<'a> {
             }
         } else {
             // Non-query commands: existing dispatch path
-            match self.daemon.principal_for_surface(self.session_id) {
-                Ok(principal_ref) => {
-                    let mut caller = self.caller.clone();
-                    caller.principal_ref = principal_ref.unwrap_or_else(|| self.caller.principal_ref.clone());
-                    let start = matches!(command.action, CommandAction::ConvoyStart { .. });
-                    let execute = self.remote_command_router.dispatch_execute_for_caller_typed(command, Some(caller.clone()));
-                    match self.daemon.execute_keyed(request_key.as_deref(), Some(&caller), execute).await {
-                        Ok(command_id) => {
-                            if start {
-                                self.daemon.start_for_session(self.session_id, command_id);
-                            }
-                            Message::ok_response(id, Response::Execute { command_id })
-                        }
-                        Err(e) => Message::error_response(id, e),
+            let caller = self.asking_caller();
+            let start = matches!(command.action, CommandAction::ConvoyStart { .. });
+            let execute = self.remote_command_router.dispatch_execute_for_caller_typed(command, Some(caller.clone()));
+            match self.daemon.execute_keyed(request_key.as_deref(), Some(&caller), execute).await {
+                Ok(command_id) => {
+                    if start {
+                        self.daemon.start_for_session(self.session_id, command_id);
                     }
+                    Message::ok_response(id, Response::Execute { command_id })
                 }
                 Err(e) => Message::error_response(id, e),
             }
@@ -804,6 +816,10 @@ async fn agent_hook(
         Some((daemon, crew)) => Some(daemon.crew_progress().hook_turn(crew).await),
         None => None,
     };
+    let ended = event.prompt_id.as_deref().filter(|_| matches!(event.event_type, AgentEventType::Idle | AgentEventType::Interrupted));
+    if let Some(((daemon, crew), prompt)) = daemon.as_ref().zip(crew).zip(ended) {
+        daemon.crew_progress().turn_ended(crew, prompt);
+    }
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).
     if event.event_type == AgentEventType::Idle && event.hook_event.as_deref() == Some("Stop") {
         if let Some(daemon) = daemon.as_ref() {

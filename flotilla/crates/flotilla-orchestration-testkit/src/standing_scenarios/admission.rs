@@ -377,8 +377,7 @@ pub async fn an_abandoned_role_stays_ended_until_its_entry_changes() {
     let workflow_snapshot_ref =
         first.launch.admission.as_ref().expect("started").workflow_template.clone().expect("workflow archive pointer");
 
-    let principal = PrincipalRef::implicit_for_namespace("flotilla");
-    daemon.crew().abandon(&first_ref, "operator requested replacement", Some(&principal)).await.expect("abandon generation");
+    daemon.crew().abandon(&first_ref, "operator requested replacement").await.expect("abandon generation");
 
     // This note stands for a reconcile that read the generation while it was still active and lost
     // the write race to the abandon command. A note at the convoy's home cannot resurrect it.
@@ -471,6 +470,7 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
                 image_cache: None,
                 homes: vec!["0".repeat(64)],
                 people: Vec::new(),
+                ..Default::default()
             },
         )
         .await

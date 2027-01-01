@@ -128,7 +128,6 @@ impl Client {
             if cleat_session_render_update(self.session, &mut update) {
                 self.frame.apply(&update);
                 self.generation = update.render_generation;
-                cleat_session_mark_observed(self.session, update.render_generation);
                 cleat_session_release_render_update(self.session, &mut update);
             }
         }
@@ -258,18 +257,8 @@ fn daemon_exited_session_keeps_its_frame_and_reports_exit() {
 }
 
 #[test]
-fn program_state_of_null_is_unknown_and_of_mock_is_running() {
+fn program_state_of_null_is_unknown() {
     unsafe {
         assert_eq!(cleat_session_program_state(std::ptr::null(), std::ptr::null_mut()), CLEAT_PROGRAM_UNKNOWN);
-        let provider = cleat_provider_open(&CleatProviderDesc {
-            abi_version: CLEAT_PROVIDER_ABI_VERSION,
-            backend: CLEAT_PROVIDER_BACKEND_MOCK,
-            ..Default::default()
-        });
-        let session = cleat_session_create(provider, &CleatSessionDesc::default());
-        assert!(!session.is_null());
-        assert_eq!(cleat_session_program_state(session, std::ptr::null_mut()), CLEAT_PROGRAM_RUNNING);
-        cleat_session_destroy(session);
-        cleat_provider_close(provider);
     }
 }

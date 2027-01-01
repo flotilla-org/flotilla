@@ -21,10 +21,11 @@ use std::{
 
 use cleat_protocol::{
     packet::{
-        ActivityEvent, ActivitySnapshot, ChannelExit, ControlError, DirectoryDelta, DirectoryEntry, DirectorySnapshot, OpenAttachment,
-        OpenChannel, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT,
-        MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
-        MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_ATTACHMENT, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
+        ActivityEvent, ActivitySnapshot, ChannelExit, ControlError, DirectoryDelta, DirectoryEntry, DirectorySnapshot, ObservationEvent,
+        OpenAttachment, OpenChannel, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
+        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT,
+        MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OBSERVATION, MSG_CONTROL_OPEN_ATTACHMENT,
+        MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
     },
     protocol::{InspectResult, TransferResult},
 };
@@ -32,7 +33,7 @@ use http::{Method, StatusCode};
 
 use super::{PacketClient, PendingHttpRequest, WaitingOpen};
 use crate::{
-    http_uds::{self, StayedSession, UpdateReport},
+    http_uds::{self, StayedSession, UpdateReport, TRIES},
     numbered_layout::{self, NumberedProcess},
     platform::ipc::{set_stream_write_timeout, shutdown_stream, try_connect_session_stream, PeerProcess, SessionStream},
     runtime::RuntimeLayout,
@@ -42,11 +43,10 @@ use crate::{
 const CONCURRENT_MOVES: usize = 16;
 const MOVE_TIMEOUT_MS: u64 = 10_000;
 
-/// How long an update that moves this many sessions may take over them.
-pub(crate) fn update_allowance(sessions: usize) -> Duration {
-    let rounds = u32::try_from(sessions.div_ceil(CONCURRENT_MOVES)).unwrap_or(u32::MAX);
-    Duration::from_millis(MOVE_TIMEOUT_MS).saturating_mul(rounds)
-}
+/// How long an update command waits for the moves. It is then told which
+/// sessions have not moved, and they go on moving. Longer than all tries of a
+/// session take, so that a stall in one round of moves ends within it.
+pub(crate) const UPDATE_LIMIT: Duration = Duration::from_secs(60);
 /// A process of the previous release tells its viewers and callers where a
 /// session went. It gets this long to do so after its last session left.
 const NUMBERED_PROCESS_LINGER: Duration = Duration::from_secs(10);
@@ -93,7 +93,8 @@ pub(super) enum Event {
     },
     Unfollowed {
         process: u64,
-        sessions: Vec<DirectoryEntry>,
+        /// `None` when it would not say.
+        sessions: Option<Vec<DirectoryEntry>>,
         reason: String,
     },
     /// Sessions an older process had lent to other programs. A byte written to
@@ -121,6 +122,9 @@ pub(super) enum NotMoved {
     Busy,
     /// It no longer has it: the session ended, or went to such a process.
     Left(Option<String>),
+    /// The connection was cut, or the time ran out, so it kept the session. That
+    /// says nothing against the session, which is asked for again.
+    Failed(String),
     Refused(String),
 }
 
@@ -142,9 +146,12 @@ pub(super) struct OlderProcesses {
     /// and the ones it reported a change of since it was last asked.
     busy: HashSet<String>,
     changed: HashSet<String>,
+    /// And those whose move has failed, how often and how the last time.
+    failed: HashMap<String, (u32, String)>,
     /// The outcome of the last pass, until an update command has read it.
     unread: Option<UpdateReport>,
-    waiting: Vec<SessionStream>,
+    /// Update commands, each with when it is to be answered at the latest.
+    waiting: Vec<(SessionStream, Instant)>,
     parked: Vec<PendingHttpRequest>,
     warnings: Vec<String>,
     next_process: u64,
@@ -180,8 +187,8 @@ impl OlderProcesses {
         let pass = (!processes.is_empty()).then(Pass::default);
         let next_process = processes.len() as u64 + 1;
         let (moving, waiting, parked) = (HashMap::new(), Vec::new(), Vec::new());
-        let (busy, changed) = (HashSet::new(), HashSet::new());
-        Self { processes, tx, rx, pass, moving, busy, changed, unread: None, waiting, parked, warnings, next_process }
+        let (busy, changed, failed) = (HashSet::new(), HashSet::new(), HashMap::new());
+        Self { processes, tx, rx, pass, moving, busy, changed, failed, unread: None, waiting, parked, warnings, next_process }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -245,7 +252,7 @@ impl OlderProcesses {
 
     /// Answer `stream` with the outcome of moving what is still elsewhere.
     pub(super) fn update(&mut self, layout: &RuntimeLayout, stream: SessionStream, drop_incompatible: bool) {
-        self.waiting.push(stream);
+        self.waiting.push((stream, Instant::now() + UPDATE_LIMIT));
         // A host that went back to the previous release has started numbered
         // processes beside this one. They join when it comes forward again.
         let started = numbered_layout::live(layout);
@@ -276,7 +283,40 @@ impl OlderProcesses {
             return;
         }
         let report = self.unread.take().unwrap_or_default();
-        for mut stream in self.waiting.drain(..) {
+        for (mut stream, _) in self.waiting.drain(..) {
+            let _ = http_uds::write_json(&mut stream, StatusCode::OK, &report);
+        }
+    }
+
+    /// Tell the update commands that have waited long enough what has not moved.
+    /// The moves go on, and the next command reports how they ended.
+    fn answer_late_updates(&mut self, layout: &RuntimeLayout, now: Instant) {
+        let Some(pass) = self.pass.as_mut().filter(|_| self.waiting.iter().any(|(_, at)| now >= *at)) else { return };
+        let limit = UPDATE_LIMIT.as_secs();
+        let late = self.waiting.extract_if(.., |(_, at)| now >= *at).map(|(stream, _)| stream);
+        if let Some(process) = self.processes.iter().find(|process| process.entries.is_none()) {
+            let message = format!(
+                "the older process at {} has not said within {limit} seconds which sessions it has; they stay with it, and move when it answers",
+                process.socket.display()
+            );
+            for mut stream in late {
+                let _ = http_uds::write_error(&mut stream, StatusCode::GATEWAY_TIMEOUT, &message);
+            }
+            return;
+        }
+        let mut report = UpdateReport { moved: std::mem::take(&mut pass.report.moved), ..Default::default() };
+        name_moved(&mut report.moved, layout);
+        let mut ids: Vec<_> = self.moving.keys().chain(pass.queue.iter().map(|(_, id)| id)).collect();
+        ids.sort();
+        report.stayed.extend_from_slice(&pass.report.stayed);
+        report.stayed.extend(ids.into_iter().map(|id| {
+            let last = self.failed.get(id).map(|(tries, reason)| format!("; try {tries} failed: {reason}")).unwrap_or_default();
+            StayedSession {
+                session_id: id.clone(),
+                reason: format!("has not moved within {limit} seconds, and is still being moved{last}"),
+            }
+        }));
+        for mut stream in late {
             let _ = http_uds::write_json(&mut stream, StatusCode::OK, &report);
         }
     }
@@ -288,6 +328,7 @@ impl OlderProcesses {
             self.apply(layout, &is_local, event, &mut changes);
         }
         self.advance(layout, &mut changes);
+        self.answer_late_updates(layout, Instant::now());
         self.retire();
         // Without processes there is nothing left to wait for.
         if changes.did_work || self.is_empty() {
@@ -357,7 +398,12 @@ impl OlderProcesses {
                 if let Some(process) = self.processes.iter_mut().find(|known| known.id == process) {
                     eprintln!("cleat: cannot follow an older process at {}: {reason}", process.socket.display());
                     process.unfollowed = Some(reason);
-                    process.entries = Some(sessions.into_iter().map(|entry| (entry.session_id.clone(), entry)).collect());
+                    match sessions {
+                        Some(sessions) => {
+                            process.entries = Some(sessions.into_iter().map(|entry| (entry.session_id.clone(), entry)).collect());
+                        }
+                        None => drop(process.entries.get_or_insert_default()),
+                    }
                 }
             }
             #[cfg(unix)]
@@ -384,8 +430,20 @@ impl OlderProcesses {
                     let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Refused(reason.into())) });
                 }
             }
+            Event::Moved { id, result: Err(NotMoved::Failed(reason)) } => {
+                let tries = self.failed.get(&id).map_or(0, |(tries, _)| *tries) + 1;
+                self.failed.insert(id.clone(), (tries, reason.clone()));
+                if tries < TRIES {
+                    eprintln!("cleat: the move of session {id} failed, and is tried again: {reason}");
+                    self.request_move(layout, id);
+                } else {
+                    let reason = format!("{reason} (tried {tries} times)");
+                    let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Refused(reason)) });
+                }
+            }
             Event::Moved { id, result } => {
                 self.changed.remove(&id);
+                self.failed.remove(&id);
                 let source = self.moving.remove(&id);
                 let process = self.processes.iter_mut().find(|process| Some(process.id) == source);
                 let pass = self.pass.as_mut();
@@ -401,7 +459,7 @@ impl OlderProcesses {
                             pass.report.moved.push(moved);
                         }
                     }
-                    Err(NotMoved::Busy) => unreachable!("handled above"),
+                    Err(NotMoved::Busy | NotMoved::Failed(_)) => unreachable!("handled above"),
                     Err(NotMoved::Left(whereto)) => {
                         if let Some(entries) = process.and_then(|process| process.entries.as_mut()) {
                             entries.remove(&id);
@@ -461,10 +519,7 @@ impl OlderProcesses {
         if pass.queue.is_empty() && self.moving.is_empty() {
             let Some(mut pass) = self.pass.take() else { return };
             changes.did_work = true;
-            pass.report.moved.sort_by(|a, b| a.session_id.cmp(&b.session_id));
-            for moved in &mut pass.report.moved {
-                moved.address = format!("daemon:{}", layout.daemon_name());
-            }
+            name_moved(&mut pass.report.moved, layout);
             for process in &self.processes {
                 if let Some(reason) = &process.unfollowed {
                     pass.report.warnings.push(format!("an older process at {} was left alone: {reason}", process.socket.display()));
@@ -585,6 +640,26 @@ impl OlderProcesses {
     }
 }
 
+/// As an update command reports them: in order, at the address they are reached.
+fn name_moved(moved: &mut [TransferResult], layout: &RuntimeLayout) {
+    moved.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    for moved in moved {
+        moved.address = format!("daemon:{}", layout.daemon_name());
+    }
+}
+
+/// Ask a process something that may be asked twice. One that was held up may
+/// have cut the connection: it is asked again for as long as it runs.
+fn persist<T>(socket: &Path, mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for _ in 1..TRIES {
+        match ask() {
+            Err(_) if running(socket).is_some() => {}
+            answer => return answer,
+        }
+    }
+    ask()
+}
+
 /// One request to another process of this daemon.
 fn exchange(socket: &Path, method: Method, path: &str, body: &[u8]) -> Result<http_uds::HttpResponse, String> {
     exchange_with(socket, |stream| http_uds::write_request(stream, method, path, body))
@@ -601,7 +676,7 @@ fn request_move(socket: &Path, id: &str, request: &http_uds::SessionTransferRequ
     let body = serde_json::to_vec(request).map_err(|err| NotMoved::Refused(err.to_string()))?;
     let path = format!("/sessions/{}/transfer", crate::session_name::path_segment(id));
     let response = exchange(socket, Method::POST, &path, &body).map_err(|err| match running(socket) {
-        Some(_) => NotMoved::Refused(err),
+        Some(_) => NotMoved::Failed(err),
         None => NotMoved::Left(None),
     })?;
     match response.status {
@@ -611,6 +686,10 @@ fn request_move(socket: &Path, id: &str, request: &http_uds::SessionTransferRequ
         StatusCode::NOT_FOUND => Err(NotMoved::Left(None)),
         StatusCode::MISDIRECTED_REQUEST => Err(NotMoved::Left(Some(super::http_error_message(response)))),
         status if has_left(status, &response.body) => Err(NotMoved::Busy),
+        // The exchange with this process failed; the session was left in place.
+        StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT | StatusCode::INTERNAL_SERVER_ERROR => {
+            Err(NotMoved::Failed(super::http_error_message(response)))
+        }
         _ => Err(NotMoved::Refused(super::http_error_message(response))),
     }
 }
@@ -630,10 +709,10 @@ fn list_sessions(socket: &Path) -> Result<Vec<InspectResult>, String> {
 fn follow(process: u64, socket: PathBuf, numbered: bool, tx: Sender<Event>) {
     let _ = thread::Builder::new().name("cleat-follow".into()).spawn(move || {
         // Both make the process refuse new sessions.
-        let _ = exchange(&socket, Method::POST, if numbered { "/drain" } else { "/supersede" }, &[]);
+        let _ = persist(&socket, || exchange(&socket, Method::POST, if numbered { "/drain" } else { "/supersede" }, &[]));
         #[cfg(unix)]
         if !numbered {
-            match super::transfer_host::take_held(&socket) {
+            match persist(&socket, || super::transfer_host::take_held(&socket)) {
                 Ok(Some((records, accepted))) => {
                     let _ = tx.send(Event::Held { records, accepted });
                 }
@@ -644,7 +723,7 @@ fn follow(process: u64, socket: PathBuf, numbered: bool, tx: Sender<Event>) {
         let ended = follow_directory(process, &socket, &tx);
         if let Some(peer) = running(&socket) {
             let reason = ended.err().unwrap_or_else(|| "it closed the connection".into());
-            let sessions = list_sessions(&socket).unwrap_or_default().iter().map(entry_from_inspect).collect();
+            let sessions = persist(&socket, || list_sessions(&socket)).ok().map(|listed| listed.iter().map(entry_from_inspect).collect());
             let _ = tx.send(Event::Unfollowed { process, sessions, reason });
             if !peer.is_some_and(|peer| peer.exits_within(Duration::MAX)) {
                 return;
@@ -684,7 +763,7 @@ fn entry_from_inspect(inspect: &InspectResult) -> DirectoryEntry {
 }
 
 fn follow_directory(process: u64, socket: &Path, tx: &Sender<Event>) -> Result<(), String> {
-    let mut stream = connect_packets(socket, &PacketSubscribeRequest::default())?;
+    let mut stream = persist(socket, || connect_packets(socket, &PacketSubscribeRequest::default()))?;
     let pid = peer_pid(&stream);
     loop {
         let frame = PacketFrame::read(&mut stream).map_err(|err| format!("read its directory: {err}"))?;
@@ -937,6 +1016,16 @@ fn pass_on(
                 client.enqueue_frame(&frame)?;
             }
         }
+        MSG_CONTROL_OBSERVATION => {
+            let id = match frame.decode::<ObservationEvent>().map_err(|err| err.to_string())? {
+                ObservationEvent::Observed(session) => session.session_id,
+                ObservationEvent::Exited { session_id, .. } => session_id,
+                _ => return Ok(true),
+            };
+            if !is_local(&id) && !older.is_moving(&id) {
+                client.enqueue_frame(&frame)?;
+            }
+        }
         MSG_CONTROL_EXIT => {
             let exit = frame.decode::<ChannelExit>().map_err(|err| err.to_string())?;
             if relay.channels.contains_key(&exit.channel) {
@@ -1008,6 +1097,8 @@ pub(super) fn open_relayed(
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::os::fd::AsRawFd;
+
     use super::*;
 
     #[test]
@@ -1083,6 +1174,124 @@ mod tests {
         older.tx.send(Event::Moved { id: "moving".into(), result: Ok(result) }).unwrap();
         assert_eq!(older.service(&layout, |id| id == "moving").requests.len(), 1);
         assert!(!older.missed_in(&HashSet::new()));
+    }
+
+    fn hosting(socket: PathBuf, id: &str) -> Process {
+        let entry = DirectoryEntry {
+            session_id: id.into(),
+            tags: Vec::new(),
+            state: "running".into(),
+            controller_count: 0,
+            watcher_count: 0,
+            controller: None,
+            recreatable: false,
+            cols: 80,
+            rows: 24,
+        };
+        Process {
+            id: 1,
+            socket,
+            numbered: None,
+            pid: None,
+            entries: Some(HashMap::from([(id.into(), entry)])),
+            unfollowed: None,
+            retire_at: None,
+            retired: false,
+        }
+    }
+
+    // flotilla-org/flotilla#6052: either process may be held up while a session
+    // moves, for longer than the other waits.
+    #[test]
+    fn a_move_that_failed_is_tried_again_within_the_update_and_not_for_ever() {
+        let (moved_it, timed_out, cut) = (Some(StatusCode::OK), Some(StatusCode::GATEWAY_TIMEOUT), None);
+        let cases = [vec![timed_out, cut, moved_it], vec![Some(StatusCode::BAD_GATEWAY), moved_it], vec![timed_out; 9]];
+        for answers in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let layout = RuntimeLayout::new(temp.path().to_path_buf());
+            let socket = temp.path().join("older");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let moves = answers.contains(&Some(StatusCode::OK));
+            let expected = answers.len().min(TRIES as usize);
+            let (asked, requests) = mpsc::channel();
+            thread::spawn(move || {
+                // Not the connections that only see whether it still runs.
+                let asks = |stream: &SessionStream| {
+                    nix::sys::socket::recv(stream.as_raw_fd(), &mut [0], nix::sys::socket::MsgFlags::MSG_PEEK) == Ok(1)
+                };
+                for (mut stream, answer) in listener.incoming().map(Result::unwrap).filter(asks).zip(answers) {
+                    http_uds::read_http_request_for_test(&mut stream);
+                    asked.send(()).unwrap();
+                    let _ = match answer {
+                        Some(StatusCode::OK) => http_uds::write_json(&mut stream, StatusCode::OK, &moved("moving")),
+                        Some(failed) => http_uds::write_error(&mut stream, failed, "held up"),
+                        None => Ok(()),
+                    };
+                }
+            });
+            let mut older = OlderProcesses::take_over(&layout, 1, Vec::new());
+            older.processes.push(hosting(socket, "moving"));
+            let (stream, mut command) = SessionStream::pair().unwrap();
+            older.update(&layout, stream, false);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while older.pass.is_some() {
+                assert!(Instant::now() < deadline, "the update did not end");
+                older.service(&layout, |_| false);
+            }
+            let report: UpdateReport = serde_json::from_slice(&http_uds::read_response(&mut command).unwrap().body).unwrap();
+            assert_eq!(requests.try_iter().count(), expected);
+            assert_eq!((report.moved.len(), report.stayed.len()), if moves { (1, 0) } else { (0, 1) }, "{report:?}");
+            assert!(moves || report.stayed[0].reason.contains("held up (tried 3 times)"), "{report:?}");
+        }
+    }
+
+    fn moved(id: &str) -> TransferResult {
+        TransferResult {
+            session_id: id.into(),
+            address: "daemon:default".into(),
+            hosting_epoch: 2,
+            dropped_clients: Vec::new(),
+            warning: None,
+        }
+    }
+
+    // The older process is stopped, and never answers.
+    #[test]
+    fn an_update_command_is_told_in_time_what_has_not_moved_and_the_move_goes_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let socket = temp.path().join("older");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut older = OlderProcesses::take_over(&layout, 1, Vec::new());
+        older.processes.push(hosting(socket, "stuck"));
+        let ask = |older: &mut OlderProcesses| {
+            let (stream, command) = SessionStream::pair().unwrap();
+            older.update(&layout, stream, false);
+            older.service(&layout, |_| false);
+            command
+        };
+        let mut command = ask(&mut older);
+        let (now, late) = (Instant::now(), Instant::now() + UPDATE_LIMIT);
+        older.answer_late_updates(&layout, now);
+        assert_eq!(older.waiting.len(), 1, "it has time yet");
+        older.answer_late_updates(&layout, late);
+        let report: UpdateReport = serde_json::from_slice(&http_uds::read_response(&mut command).unwrap().body).unwrap();
+        assert_eq!(report.stayed[0].session_id, "stuck");
+        assert!(report.stayed[0].reason.contains("still being moved"), "{report:?}");
+
+        let mut command = ask(&mut older);
+        older.tx.send(Event::Moved { id: "stuck".into(), result: Ok(moved("stuck")) }).unwrap();
+        older.service(&layout, |_| true);
+        let report: UpdateReport = serde_json::from_slice(&http_uds::read_response(&mut command).unwrap().body).unwrap();
+        assert_eq!((report.moved.len(), report.stayed.len()), (1, 0), "{report:?}");
+
+        // One that has not even said what it has.
+        older.processes[0].entries = None;
+        let mut command = ask(&mut older);
+        older.answer_late_updates(&layout, late + UPDATE_LIMIT);
+        let response = http_uds::read_response(&mut command).unwrap();
+        assert_eq!(response.status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(String::from_utf8_lossy(&response.body).contains("has not said within 60 seconds"));
     }
 
     // An update that died left its older process handing over a session. The

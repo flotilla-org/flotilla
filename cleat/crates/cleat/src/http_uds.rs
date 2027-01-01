@@ -193,6 +193,19 @@ pub(crate) enum InputRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker_name: Option<String>,
     },
+    /// A guarded clear that keeps the draft with the session until it is
+    /// restored or the program ends. Its own kind, so an older daemon rejects
+    /// it rather than clearing without keeping.
+    SetDraftAside {
+        draft: String,
+        controller_idle_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker_name: Option<String>,
+    },
+    /// Type the set-aside drafts into the empty composer, without Enter.
+    RestoreDrafts {
+        controller_idle_ms: u64,
+    },
     AcknowledgeProgramStatus,
     Text {
         text: String,
@@ -755,12 +768,25 @@ pub(crate) fn read_raw_head(reader: &mut impl Read) -> std::io::Result<Vec<u8>> 
             return Err(Error::new(ErrorKind::InvalidData, "HTTP response headers exceeded maximum size"));
         }
         let mut byte = [0; 1];
-        if reader.read(&mut byte)? == 0 {
-            return Err(Error::new(ErrorKind::UnexpectedEof, "connection closed before HTTP response headers completed"));
+        match reader.read(&mut byte) {
+            Ok(0) => return Err(Error::new(ErrorKind::UnexpectedEof, "connection closed before HTTP response headers completed")),
+            Ok(_) => head.push(byte[0]),
+            // A process that was stopped and continued, on a socket with a timeout.
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
         }
-        head.push(byte[0]);
     }
     Ok(head)
+}
+
+/// How often another daemon process is asked when its connection is cut or its time
+/// runs out. Either follows from a pause of one daemon, so another try, made as
+/// soon as the last one has ended, meets it running again.
+pub(crate) const TRIES: u32 = 3;
+
+/// Whether the other end closed the connection instead of answering.
+pub(crate) fn was_cut(err: &Error) -> bool {
+    matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof)
 }
 
 pub(crate) fn raw_status(head: &[u8]) -> std::io::Result<StatusCode> {

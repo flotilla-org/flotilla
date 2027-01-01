@@ -28,7 +28,7 @@ use flotilla_resources::{
     relaunches::launch_name,
     standing_branch, Forge, ForgeSpec, StandingConfiguration, SubjectDiscoverySource,
 };
-use flotilla_schema::{reads::carry, Frozen, Identity, Kind, Timestamp};
+use flotilla_schema::{by::asking, reads::carry, By, Frozen, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         AbandonCause, AddSeat, AdmissionBytes, Authority, Configuration, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState,
@@ -202,8 +202,9 @@ fn wanted(configuration: &StandingConfiguration) -> Result<Frozen<AdmissionBytes
     Frozen::new(AdmissionBytes::new(configuration.encode()?)).map_err(|error| error.to_string())
 }
 
-fn operator(principal: &str) -> SeatName {
-    SeatName::new(OPERATOR, principal)
+/// The seat a decision from outside the crew is written as: whoever asked for this work.
+fn operator() -> SeatName {
+    SeatName::new(OPERATOR, By::current().who())
 }
 
 /// The next unused promise id: ids are never reused, retracted ones included.
@@ -237,20 +238,16 @@ fn how_ended(current: &ConvoyState, convoy: &ConvoyRecord) -> String {
 impl ConvoyEngine {
     /// Ends `convoy` without delivering it, for `cause`. One that had already ended is left as it
     /// is, and how it ended is answered.
-    async fn end(&self, convoy: &ConvoyRecord, principal: &str, reason: &str, cause: AbandonCause) -> Result<Option<String>, String> {
-        let (name, by, reason, read) = (convoy.name.clone(), operator(principal), reason.to_owned(), convoy.clone());
+    async fn end(&self, convoy: &ConvoyRecord, reason: &str, cause: AbandonCause) -> Result<Option<String>, String> {
+        let (name, reason, read) = (convoy.name.clone(), reason.to_owned(), convoy.clone());
         self.edit(convoy, move |current, world| {
             if current.label() != ConvoyLabel::Open {
                 return Ok((Vec::new(), Some(how_ended(current.state(), &read))));
             }
             let authority = input(&name, if cause == AbandonCause::Failed { "fail" } else { "abandon" });
             world.authority.put(&Ref::new(authority.as_str()), true);
-            let abandon = flotilla_state_machines::machines::convoy::Abandon {
-                by: Some(by.clone()),
-                cause,
-                reason: reason.clone(),
-                authority: Ref::new(authority),
-            };
+            let abandon =
+                flotilla_state_machines::machines::convoy::Abandon { cause, reason: reason.clone(), authority: Ref::new(authority) };
             Ok((vec![abandon.into()], None))
         })
         .await
@@ -341,7 +338,7 @@ impl EngineConvoys for ConvoyEngine {
             };
             // An operator decides with its own authority; a crew's verbs are its seat's.
             let (decider, authority) = match &actor {
-                Actor::Operator { principal } => (operator(principal), Authority::Operator),
+                Actor::Operator => (operator(), Authority::Operator),
                 Actor::Crew | Actor::Observer => (seat.clone(), Authority::Owner),
             };
             let edges = match (operation.clone(), submitted.clone()) {
@@ -394,7 +391,7 @@ impl EngineConvoys for ConvoyEngine {
                 (PromiseOperation::Verdict { id, verdict, .. }, _) => {
                     let promise = found(&id).ok_or_else(|| format!("unknown promise `{id}`"))?;
                     match (verdict.accepted, &actor) {
-                        (true, Actor::Operator { .. }) => {
+                        (true, Actor::Operator) => {
                             vec![Keep::Verdict { promise: promise.id, by: decider, authority, reason: verdict.why }.into()]
                         }
                         (true, _) => {
@@ -456,16 +453,10 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn keep_by_verdict(
-        &self,
-        convoy: &ConvoyRecord,
-        scope: &VerdictScope,
-        principal: &str,
-        reason: &str,
-    ) -> Result<Vec<String>, String> {
+    async fn keep_by_verdict(&self, convoy: &ConvoyRecord, scope: &VerdictScope, reason: &str) -> Result<Vec<String>, String> {
         let crews = Crews::of(convoy);
         let scope = scope.clone();
-        let by = operator(principal);
+        let by = operator();
         let reason = reason.to_owned();
         self.edit(convoy, move |current, _| {
             let in_scope = |seat: &SeatName| {
@@ -487,8 +478,8 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String> {
-        let (label, by, reason) = (label.to_owned(), operator(principal), reason.to_owned());
+    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, reason: &str) -> Result<(), String> {
+        let (label, by, reason) = (label.to_owned(), operator(), reason.to_owned());
         self.edit(convoy, move |current, _| {
             let promises: Vec<&Promise> = current.spec().promises.iter().map(|row| &row.record).collect();
             // An exact label names one promise; a bare old id must name exactly one.
@@ -540,8 +531,8 @@ impl EngineConvoys for ConvoyEngine {
         }
     }
 
-    async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
-        match self.end(convoy, principal, reason, AbandonCause::Operator).await? {
+    async fn abandon(&self, convoy: &ConvoyRecord, reason: &str) -> Result<(), String> {
+        match self.end(convoy, reason, AbandonCause::Operator).await? {
             None => Ok(()),
             Some(ended) => Err(format!("convoy `{}` has already ended ({ended}); there is nothing to abandon", convoy.name)),
         }
@@ -557,7 +548,7 @@ impl EngineConvoys for ConvoyEngine {
                 ConvoyLabel::Open => {}
             }
             let (by, authority) = match &ender {
-                ConvoyEnder::Operator { principal } => (operator(principal), Authority::Operator),
+                ConvoyEnder::Operator => (operator(), Authority::Operator),
                 ConvoyEnder::Crew { vessel, role } => (crews.seat(vessel, role), Authority::Owner),
             };
             let spec = current.spec();
@@ -600,17 +591,17 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String> {
-        self.end(convoy, principal, "deleted", AbandonCause::Operator).await?;
+    async fn delete(&self, convoy: &ConvoyRecord) -> Result<BTreeSet<String>, String> {
+        self.end(convoy, "deleted", AbandonCause::Operator).await?;
         Ok(self.retire(convoy).await)
     }
 
-    async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
-        self.end(convoy, principal, reason, AbandonCause::Failed).await.map(drop)
+    async fn fail(&self, convoy: &ConvoyRecord, reason: &str) -> Result<(), String> {
+        self.end(convoy, reason, AbandonCause::Failed).await.map(drop)
     }
 
-    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String> {
-        let (name, seat, by, reason) = (convoy.name.clone(), Crews::of(convoy).seat(vessel, role), operator(principal), reason.to_owned());
+    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, reason: &str) -> Result<(), String> {
+        let (name, seat, by, reason) = (convoy.name.clone(), Crews::of(convoy).seat(vessel, role), operator(), reason.to_owned());
         self.edit(convoy, move |current, world| {
             if current.spec().seat(&seat).is_some_and(|(_, seat)| seat.failed.is_some()) {
                 return Ok((Vec::new(), ()));
@@ -623,7 +614,7 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn link(&self, convoy: &ConvoyRecord, subject: &Subject, source: SubjectDiscoverySource, principal: &str) -> Result<(), String> {
+    async fn link(&self, convoy: &ConvoyRecord, subject: &Subject, source: SubjectDiscoverySource) -> Result<(), String> {
         let source = match source {
             SubjectDiscoverySource::Claim => LinkSource::Claim,
             SubjectDiscoverySource::Operator => LinkSource::Operator,
@@ -631,36 +622,36 @@ impl EngineConvoys for ConvoyEngine {
             SubjectDiscoverySource::Branch => LinkSource::Branch,
         };
         let address = subject_address(subject, &self.forges().await?)?;
-        let (name, by) = (convoy.name.clone(), operator(principal));
+        let name = convoy.name.clone();
         self.edit(convoy, move |current, world| {
             if current.spec().linked().contains(&&address) {
                 return Ok((Vec::new(), ()));
             }
             let authority = input(&name, "link");
             world.authority.put(&Ref::new(authority.as_str()), true);
-            Ok((vec![Link { subject: address.clone(), source, by: Some(by.clone()), authority: Ref::new(authority) }.into()], ()))
+            Ok((vec![Link { subject: address.clone(), source, authority: Ref::new(authority) }.into()], ()))
         })
         .await
     }
 
-    async fn unlink(&self, convoy: &ConvoyRecord, subject: &Subject, principal: &str) -> Result<(), String> {
+    async fn unlink(&self, convoy: &ConvoyRecord, subject: &Subject) -> Result<(), String> {
         let address = subject_address(subject, &self.forges().await?)?;
-        let (name, by) = (convoy.name.clone(), operator(principal));
+        let name = convoy.name.clone();
         self.edit(convoy, move |current, world| {
             if !current.spec().linked().contains(&&address) {
                 return Ok((Vec::new(), ()));
             }
             let authority = input(&name, "unlink");
             world.authority.put(&Ref::new(authority.as_str()), true);
-            Ok((vec![Unlink { subject: address.clone(), by: Some(by.clone()), authority: Ref::new(authority) }.into()], ()))
+            Ok((vec![Unlink { subject: address.clone(), authority: Ref::new(authority) }.into()], ()))
         })
         .await
     }
 
-    async fn rename(&self, convoy: &ConvoyRecord, title: &str, principal: &str) -> Result<(), String> {
-        let (name, by, title) = (convoy.name.clone(), operator(principal), title.trim().to_owned());
+    async fn rename(&self, convoy: &ConvoyRecord, title: &str) -> Result<(), String> {
+        let (name, title) = (convoy.name.clone(), title.trim().to_owned());
         self.edit(convoy, move |current, world| {
-            let rename = Rename { title: title.clone(), by: Some(by.clone()), authority: Ref::new(input(&name, "rename")) };
+            let rename = Rename { title: title.clone(), authority: Ref::new(input(&name, "rename")) };
             // Renaming to the title it has writes nothing, so a repeat is done again.
             if current.spec().title == rename.titled() {
                 return Ok((Vec::new(), ()));
@@ -736,7 +727,6 @@ impl EngineConvoys for ConvoyEngine {
             .map(|repository| HeldBranch { repository: repository.to_string().into(), branch: branch.as_str().into() });
         let request = ConvoyRequest {
             title: declared.title.clone().filter(|title| !title.is_empty()),
-            started_by: None,
             branches: branches.collect(),
             launch_of: launch_of.clone(),
             role: role.clone(),
@@ -752,13 +742,14 @@ impl EngineConvoys for ConvoyEngine {
             features: BTreeMap::new(),
         };
         let name = self.reserve(&launch_of).await?;
-        self.create(
+        // Git declares the role: whoever's command had it read did not ask for the convoy.
+        let created = self.create(
             &name,
             request,
             |request| Uniqueness { address: flotilla_resources::convoy_address::convoy_address(role, project), ..Uniqueness::of(request) },
             LaunchBindings::default(),
-        )
-        .await?;
+        );
+        asking(By::Nobody, created).await?;
         Ok(name)
     }
 
@@ -799,7 +790,7 @@ impl EngineConvoys for ConvoyEngine {
     }
 
     async fn withdraw(&self, convoy: &ConvoyRecord, reason: &str) -> Result<BTreeSet<String>, String> {
-        self.end(convoy, "standing", reason, AbandonCause::NotDeclared).await?;
+        self.end(convoy, reason, AbandonCause::NotDeclared).await?;
         self.convoys.withdraw(&convoy.name);
         Ok(self.retire(convoy).await)
     }

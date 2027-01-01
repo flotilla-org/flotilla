@@ -330,6 +330,8 @@ state_window_frame(RD_WindowState *ws)
 // critic, is arranged by its Suggested Layout.
 // Set: the template declares no inbox section, as an older build's didn't.
 global B32 state_without_inbox;
+// Templates its configuration adds.
+global String8 state_changed_template;
 
 internal String8
 state_config(Arena *arena)
@@ -349,8 +351,8 @@ state_config(Arena *arena)
   if(at >= daily.size || layout_at >= daily.size) { return daily; }
   at += kind.size; layout_at += layout.size;
   return push_str8f(arena, "%S  slot \"shell\" role=\"shell\" kind=\"command\" command=\"exec \\\"$SHELL\\\" -l\"\n%S"
-    "    when { match \"action.primary.facet\" value=\"terminal\"; };\n    hide { slots role=\"shell\"; };\n%S",
-    str8_prefix(daily, at), str8_substr(daily, r1u64(at, layout_at)), str8_skip(daily, layout_at));
+    "    when { match \"action.primary.facet\" value=\"terminal\"; };\n    hide { slots role=\"shell\"; };\n%S\n%S",
+    str8_prefix(daily, at), str8_substr(daily, r1u64(at, layout_at)), str8_skip(daily, layout_at), state_changed_template);
 }
 
 internal RD_WindowState *
@@ -579,9 +581,11 @@ state_flotillad_stop(pid_t pid)
   waitpid(pid, 0, 0);
 }
 
+// Tables whose server went away are asked for again after waits that double
+// from a second, so the last of several can be over ten seconds coming back.
 #define StateWaitFor(ws, cond) do \
 { \
-  U64 deadline_ = wheelhouse_ingress_now_ms() + 10000; \
+  U64 deadline_ = wheelhouse_ingress_now_ms() + 30000; \
   for(;;) \
   { \
     uishell_sidebar_poll_live(); \
@@ -856,6 +860,16 @@ state_terminal_release(void *data)
   uishell_terminal_runtime_release(data);
 }
 
+// Runs `command` in this process, in the View's terminal.
+internal void
+state_terminal_start(UIShell_TerminalViewState *tv, String8 command)
+{
+  cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
+    .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size};
+  UIShell_CleatAttachment *attachment = uishell_cleat_session_start((UIShell_CleatRoute){.in_process = 1}, sd);
+  tv->shared = attachment ? uishell_cleat_view_acquire(attachment, 80, 24, 8, 16) : 0;
+}
+
 internal UIShell_TerminalViewState *
 state_terminal(CFG_Node *view)
 {
@@ -876,12 +890,7 @@ state_terminal(CFG_Node *view)
     }
     else
     {
-      cleat_provider_desc pd = {.abi_version = CLEAT_PROVIDER_ABI_VERSION, .backend = CLEAT_PROVIDER_BACKEND_IN_PROCESS};
-      tv->provider = cleat_provider_open(&pd);
-      String8 command = str8_lit("/bin/sh -c 'sleep 60'");
-      cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
-        .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
-      tv->session = tv->provider ? cleat_session_create(tv->provider, &sd) : 0;
+      state_terminal_start(tv, str8_lit("/bin/sh -c 'sleep 60'"));
     }
   }
   scratch_end(scratch);
@@ -893,7 +902,7 @@ internal B32
 state_terminal_running(UIShell_TerminalViewState *tv)
 {
   cleat_str hosting = {0};
-  return tv->session != 0 && cleat_session_hosting(tv->session, &hosting) &&
+  return uishell_terminal_session(tv) != 0 && cleat_session_hosting(uishell_terminal_session(tv), &hosting) &&
     str8_match(str8((U8 *)hosting.ptr, hosting.len), str8_lit("in_process"), 0);
 }
 
@@ -976,6 +985,51 @@ state_shows(CFG_Node *workspace, String8 key, char *text)
 {
   String8 markdown = uishell_store_setting(state_slot_view(workspace, key), str8_lit("markdown"));
   return str8_find_needle(markdown, 0, str8_cstring(text), 0) < markdown.size;
+}
+
+internal void
+state_press(RD_WindowState *ws, Vec2F32 at)
+{
+  wm_stub_focused = 1;
+  wm_stub_mouse = at;
+  state_window_frame(ws);
+  UI_EventKind kinds[] = {UI_EventKind_Press, UI_EventKind_Release};
+  for EachElement(i, kinds)
+  {
+    ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = kinds[i], .key = WM_Key_LeftMouseButton, .pos = at});
+    state_window_frame(ws);
+    MemoryZeroStruct(&ws->ui_events);
+  }
+  wm_stub_focused = 0;
+  wm_stub_mouse = v2f32(0, 0);
+}
+
+// The first box drawn with `label`, or nil.
+internal UI_Box *
+state_box_labelled(RD_WindowState *ws, String8 label)
+{
+  ui_select_state(ws->ui);
+  UI_Box *root = ui_root_from_state(ws->ui);
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  { if(str8_match(ui_box_display_string(box), label, 0)) { return box; } }
+  return &ui_nil_box;
+}
+
+// Shows beside `view` what is chosen in it: the key of what shows it, the
+// newest of its workspace's own.
+internal String8
+state_follow_beside(Arena *arena, RD_WindowState *ws, RD_ViewAddress view)
+{
+  uishell_cmd("follow_selection", .window = ws->cfg_id, .view = view);
+  state_window_frame(ws);
+  CFG_Node *workspace = uishell_follow_slot(view).owner;
+  String8 newest = str8_zero();
+  for(U64 i = 0; i < 16; i += 1)
+  {
+    String8 key = push_str8f(arena, "u:%I64u", i);
+    if(state_slot_view(workspace, key) != &cfg_nil_node) { newest = key; }
+  }
+  return newest;
 }
 
 internal void
@@ -1138,6 +1192,62 @@ state_follow_phase(CmdLine *cmdline, UI_Theme *theme)
   FollowWaitFor(state_shows(workspace, key, "Tidal"));
   StateCheck(state_tab_count(workspace) == tabs);
 
+  // Two panels beside a View that is no table show the cell pressed in it.
+  CFG_Node *cells = uishell_new_workspace_in(window, str8_lit("Cells"), str8_zero(), str8_zero());
+  a = rd_arrangement_from_panel_owner(scratch.arena, uishell_store_owner(cells));
+  RD_ViewAddress grid = rd_new_view_tab(a, rd_fixture_leaf(uishell_store_owner(cells)).id, str8_lit("scroll_region_fixture"), str8_zero());
+  rd_arrangement_set(a);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  grid = rd_arrangement_panel_from_id(rd_arrangement_live(uishell_store_owner(cells)), rd_fixture_leaf(uishell_store_owner(cells)).id)->last_tab->view;
+  String8 beside[] = {state_follow_beside(scratch.arena, ws, grid), state_follow_beside(scratch.arena, ws, grid)};
+  state_window_frame(ws);
+  String8 cell = str8_lit("Column 1 / Row 2");
+  state_press(ws, center_2f32(state_box_labelled(ws, cell)->rect));
+  for EachElement(i, beside)
+  {
+    FollowWaitFor(state_shows(cells, beside[i], "Column 1 / Row 2"));
+    StateCheck(str8_match(rd_view_label_from_cfg(state_slot_view(cells, beside[i])), cell, 0));
+  }
+  state_check_committed(ws);
+
+  // A harbour's berths, and the berth chosen of them: the second View is
+  // narrowed by what the first sets, and sets what the third shows.
+  CFG_Node *docks = uishell_new_workspace_in(window, str8_lit("Docks"), str8_zero(), str8_zero());
+  RD_PanelOwner docks_owner = uishell_store_owner(docks);
+  RD_PanelID leaf = rd_fixture_leaf(docks_owner).id;
+  String8 tables = push_str8f(scratch.arena, "http+unix://%S/tables", str8_list_join(scratch.arena, &socket_parts, &percent));
+  a = rd_arrangement_from_panel_owner(scratch.arena, docks_owner);
+  rd_new_view_tab(a, leaf, str8_lit("table"), push_str8f(scratch.arena, "%S/harbours?namespace=flotilla", tables));
+  rd_arrangement_set(a);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  RD_ViewAddress harbours = rd_arrangement_panel_from_id(rd_arrangement_live(docks_owner), leaf)->last_tab->view;
+  state_follow_beside(scratch.arena, ws, harbours);
+  a = rd_arrangement_from_panel_owner(scratch.arena, docks_owner);
+  RD_PanelID below = rd_arrangement_split(a, leaf, Dir2_Down);
+  rd_new_view_tab(a, below, str8_lit("table"), push_str8f(scratch.arena, "%S/berths?namespace=flotilla&scope=harbour+==+bind.selection", tables));
+  rd_arrangement_set(a);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  RD_ViewAddress berths = rd_arrangement_panel_from_id(rd_arrangement_live(docks_owner), below)->last_tab->view;
+  String8 berth = state_follow_beside(scratch.arena, ws, berths);
+#define StateRows(view, count) FollowWaitFor((total = max_U64, wheelhouse_table_lines(uishell_table_from_view(view), 0, 0, 0, &total), total == (count)))
+  U64 total = 0;
+  StateRows(harbours, 2);
+  StateRows(berths, 3);
+  wheelhouse_table_select(uishell_table_from_view(harbours), uishell_sidebar_text(str8_lit("harbour:leith")));
+  StateRows(berths, 2);
+  wheelhouse_table_select(uishell_table_from_view(berths), uishell_sidebar_text(str8_lit("berth:2")));
+  FollowWaitFor(state_shows(docks, berth, "The long one"));
+  // Another harbour chosen changes the berths listed, and not the one chosen.
+  wheelhouse_table_select(uishell_table_from_view(harbours), uishell_sidebar_text(str8_lit("harbour:troon")));
+  StateRows(berths, 1);
+  StateCheck(state_shows(docks, berth, "The long one"));
+  state_check_committed(ws);
+  uishell_cmd("select_workspace", .window = window->id, .cfg = workspace->id);
+  state_window_frame(ws);
+
   // Its list closed, it keeps the item and follows nothing.
   table = rd_view_address_from_cfg(state_slot_view(workspace, list_key));
   uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_view(table), .tab = table);
@@ -1197,11 +1307,11 @@ state_inbox_of(RD_WindowState *ws, char *role, UIShell_FollowState **beside)
   Temp scratch = scratch_begin(0, 0);
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   String8 address = push_str8f(scratch.arena, "project:fleet/convoy:c1%%231/role:%s", role), name = push_str8f(scratch.arena, "Inbox of %s", role);
-  uishell_inbox_open(window, address, name, str8_zero());
+  uishell_template_open(window, str8_lit("inbox-of"), address, name, str8_zero());
+  RD_ViewAddress opened = rd_view_address_from_cfg(state_slot_view(state_workspace_labelled(window, name), str8_lit("t:list")));
+  StateCheck(rd_panel_presentation(rd_panel_from_view(opened)).focused);
   state_window_frame(ws);
-  char *link = wheelhouse_inbox_link(uishell_sidebar_text(address));
-  RD_ViewAddress list = uishell_inbox_list(state_workspace_labelled(window, name), str8_cstring(link));
-  wheelhouse_string_free(link);
+  RD_ViewAddress list = rd_view_address_from_cfg(state_slot_view(state_workspace_labelled(window, name), str8_lit("t:list")));
   UIShell_FollowSlot slot = uishell_follow_slot(list);
   *beside = uishell_follow_state(uishell_follow_follower(&slot));
   UIShell_TableState *shown = rd_view_state_from_view(list)->user_data;
@@ -1236,23 +1346,6 @@ state_inbox_rows(Arena *arena, RD_WindowState *ws, Rng2F32 *first)
   return str8_list_join(arena, &names, 0);
 }
 
-internal void
-state_press(RD_WindowState *ws, Vec2F32 at)
-{
-  wm_stub_focused = 1;
-  wm_stub_mouse = at;
-  state_window_frame(ws);
-  UI_EventKind kinds[] = {UI_EventKind_Press, UI_EventKind_Release};
-  for EachElement(i, kinds)
-  {
-    ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = kinds[i], .key = WM_Key_LeftMouseButton, .pos = at});
-    state_window_frame(ws);
-    MemoryZeroStruct(&ws->ui_events);
-  }
-  wm_stub_focused = 0;
-  wm_stub_mouse = v2f32(0, 0);
-}
-
 // Scrolls what is at `at` by `down` pixels, at once.
 internal void
 state_scroll(RD_WindowState *ws, Vec2F32 at, F32 down)
@@ -1284,17 +1377,6 @@ state_title_rect(RD_WindowState *ws, String8 key)
 {
   ui_select_state(ws->ui);
   return ui_box_from_key(uishell_sidebar_header_entry_key(state_heading_key(key), uishell_sidebar_region_view(cfg_node_from_id(ws->cfg_id), key)))->rect;
-}
-
-// The first box drawn with `label`, or nil.
-internal UI_Box *
-state_box_labelled(RD_WindowState *ws, String8 label)
-{
-  ui_select_state(ws->ui);
-  UI_Box *root = ui_root_from_state(ws->ui);
-  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
-  { if(str8_match(ui_box_display_string(box), label, 0)) { return box; } }
-  return &ui_nil_box;
 }
 
 // The keys of each of the sidebar's panels, from the top.
@@ -1453,10 +1535,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   state_window_frame(ws);
   CFG_Node *workspace = state_workspace_labelled(window, str8_lit("Inbox"));
   StateCheck(workspace != &cfg_nil_node && state_workspace_count(window) == workspaces + 1 && state_tab_count(workspace) == 2);
-  char *made = wheelhouse_inbox_link((WheelhouseText){0});
-  String8 link = push_str8_copy(scratch.arena, str8_cstring(made));
-  wheelhouse_string_free(made);
-  RD_ViewAddress list = uishell_inbox_list(workspace, link);
+  RD_ViewAddress list = rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:list")));
   UIShell_FollowSlot slot = uishell_follow_slot(list);
   RD_ViewAddress follower = uishell_follow_follower(&slot);
   StateCheck(!rd_view_address_is_nil(list) && !rd_view_address_is_nil(follower));
@@ -1464,7 +1543,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   InboxWaitFor(state_shows(workspace, key, "The rest of ropes"));
 
   // Another is shown in the same workspace.
-  uishell_section_table_open(window, WHEELHOUSE_OPENS_INBOX, str8_lit("message:paint"));
+  uishell_section_table_open(window, str8_lit("inbox"), str8_lit("message:paint"));
   InboxWaitFor(state_shows(workspace, key, "The rest of paint"));
   StateCheck(state_workspace_count(window) == workspaces + 1 && state_tab_count(workspace) == 2);
 
@@ -1515,19 +1594,17 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   s = uishell_subscriptions.first;
   workspace = state_workspace_labelled(window, str8_lit("Inbox"));
   WheelhouseEntity session = uishell_sidebar_entity(s->id, str8_lit("session"), str8_lit("host:feta/convoy:c1/role:coder/session:s1"));
-  uishell_inbox_open_of(ws->sidebar, window, session, str8_lit("coder"));
+  uishell_template_open_inbox_of(ws->sidebar, window, session, str8_lit("coder"));
   state_window_frame(ws);
   CFG_Node *theirs = state_workspace_labelled(window, str8_lit("Inbox of coder"));
   StateCheck(theirs != &cfg_nil_node && theirs != workspace);
-  made = wheelhouse_inbox_link(uishell_sidebar_text(str8_lit("project:fleet/convoy:c1%231/role:coder")));
-  list = uishell_inbox_list(theirs, str8_cstring(made));
+  list = rd_view_address_from_cfg(state_slot_view(theirs, str8_lit("t:list")));
   slot = uishell_follow_slot(list);
   key = push_str8_copy(scratch.arena, uishell_store_setting(rd_cfg_from_view(uishell_follow_follower(&slot)), str8_lit("slot")));
   UIShell_TableState *shown = rd_view_state_from_view(list)->user_data;
   InboxWaitFor(shown->table != 0);
   wheelhouse_table_select(shown->table, uishell_sidebar_text(str8_lit("message:charts")));
   InboxWaitFor(state_shows(theirs, key, "The rest of charts"));
-  wheelhouse_string_free(made);
 
   // A box there sends them a message, with nothing in the inbox and by the
   // keys alone: Enter goes to it from the list, and sends what is written.
@@ -1570,9 +1647,67 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   // There is none where they take no messages, nor in one's own.
   shown = state_inbox_of(ws, "pilot", &beside);
   StateCheck(!StateOffered(shown));
-  shown = rd_view_state_from_view(uishell_inbox_list(workspace, link))->user_data;
+  shown = rd_view_state_from_view(rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:list"))))->user_data;
   StateCheck(shown->table != 0 && !StateOffered(shown));
   wm_stub_focused = 0;
+  state_check_committed(ws);
+
+  // A template changed while Wheelhouse was away reaches the open inbox, and
+  // the sizes the person gave its panels are kept.
+  RD_Arrangement *sized = rd_arrangement_from_panel_owner(scratch.arena, uishell_store_owner(workspace));
+  sized->root->first->weight = .6f;
+  sized->root->last->weight = .4f;
+  rd_arrangement_set(sized);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  state_changed_template = str8_lit(
+    "workspace kind=\"inbox\" name=\"Inbox\" {\n"
+    "  slot \"list\" kind=\"table\" link=\"flotilla:/tables/inbox?namespace=flotilla&rows=list&reader=to\" { sets \"message\" from=\"row\"; }\n"
+    "  slot \"crew\" kind=\"table\" link=\"flotilla:/tables/crew?namespace=flotilla\"\n"
+    "  slot \"item\" show=\"message\"\n"
+    "  layout \"beside\" {\n"
+    "    split axis=\"row\" {\n"
+    "      tabs id=\"list\" weight=42 { slots key=\"t:list\"; slots key=\"t:crew\"; };\n"
+    "      tabs id=\"item\" weight=58 { slots rest=true; };\n"
+    "    };\n"
+    "  }\n"
+    "}\n");
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  workspace = state_workspace_labelled(window, str8_lit("Inbox"));
+  InboxWaitFor(state_tab_count(workspace) == 3);
+  RD_ViewAddress crew = rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:crew")));
+  list = rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:list")));
+  StateCheck(rd_panel_address_match(rd_panel_from_view(crew), rd_panel_from_view(list)));
+  sized = rd_arrangement_live(uishell_store_owner(workspace));
+  StateCheck(abs_f32(sized->root->first->weight - .6f) < .01f);
+  // The template back as it was takes its slot away again.
+  state_changed_template = str8_zero();
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  workspace = state_workspace_labelled(window, str8_lit("Inbox"));
+  InboxWaitFor(state_tab_count(workspace) == 2);
+
+  // Closed with one of its own panels closed, it opens again without that
+  // panel, at the message chosen, after a restart too.
+  RD_ViewAddress item = rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:item")));
+  uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_view(item), .tab = item);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  StateCheck(state_tab_count(workspace) == 1);
+  UIShell_WorkspaceId kept_id = uishell_workspace_id_from_cfg(workspace);
+  StateCheck(uishell_workspace_close(window, kept_id, 1));
+  state_window_frame(ws);
+  StateCheck(state_workspace_labelled(window, str8_lit("Inbox")) == &cfg_nil_node);
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  uishell_template_open(window, str8_lit("inbox"), str8_zero(), str8_zero(), str8_lit("message:crew"));
+  state_window_frame(ws);
+  workspace = state_workspace_labelled(window, str8_lit("Inbox"));
+  StateCheck(workspace != &cfg_nil_node && state_tab_count(workspace) == 1);
+  StateCheck(uishell_workspace_id_match(uishell_workspace_id_from_cfg(workspace), kept_id));
+  list = rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:list")));
+  InboxWaitFor(str8_match(uishell_store_setting(rd_cfg_from_view(list), str8_lit("selected")), str8_lit("message:crew"), 0));
   state_check_committed(ws);
 
   state_flotillad_stop(daemon);
@@ -4446,7 +4581,7 @@ entry_point(CmdLine *cmdline)
     state_attached = str8_zero();
     UIShell_TerminalViewState *tvs[3] = {0};
     for(U64 i = 0; i < ArrayCount(terminals); i++) { tvs[i] = state_terminal(terminals[i]); }
-    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && tvs[0]->session == 0);
+    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && uishell_terminal_session(tvs[0]) == 0);
     for(U64 i = 1; i < ArrayCount(tvs); i++) { StateCheck(state_terminal_running(tvs[i])); }
 
     // A terminal's shell, and a command the app starts, have the default
@@ -4458,7 +4593,7 @@ entry_point(CmdLine *cmdline)
       String8 command = push_str8f(scratch.arena, script, paths[0]);
       cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
         .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
-      cleat_session *session = cleat_session_create(tvs[1]->provider, &sd);
+      cleat_session *session = cleat_session_create(tvs[1]->shared->attachment->connection->provider, &sd);
       StateCheck(session != 0);
       char *argv[] = {"/bin/sh", "-c", (char *)push_str8f(scratch.arena, script, paths[1]).str, 0};
       pid_t pid = 0;
@@ -4509,7 +4644,7 @@ entry_point(CmdLine *cmdline)
       StateCheck(cfg_node_from_id(terminals[i]->id) == terminals[i] && !state_has_view_state(rd_view_address_from_cfg(terminals[i])));
       tvs[i] = state_terminal(terminals[i]);
     }
-    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && tvs[0]->session == 0);
+    StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && uishell_terminal_session(tvs[0]) == 0);
     for(U64 i = 1; i < ArrayCount(tvs); i++) { StateCheck(state_terminal_running(tvs[i])); }
 
     // Closing a tab releases its runtime; closing the workspace, the rest.
@@ -4527,10 +4662,8 @@ entry_point(CmdLine *cmdline)
     uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_view(attached_address), .tab = attached_address);
     String8 stop = push_str8f(scratch.arena, "%S/stop_terminal", dir);
     String8 command = push_str8f(scratch.arena, "/bin/sh -c 'until [ -e \"%S\" ]; do sleep 0.05; done'", stop);
-    cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
-      .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
-    cleat_session_destroy(tvs[2]->session);
-    tvs[2]->session = cleat_session_create(tvs[2]->provider, &sd);
+    uishell_cleat_view_release(tvs[2]->shared);
+    state_terminal_start(tvs[2], command);
     state_multi_state = "Landed";
     state_producer(ws->sidebar);
     uishell_cmd("select_workspace", .window = window->id, .cfg = other);

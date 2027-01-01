@@ -13,12 +13,13 @@ typedef enum UIShell_ConnectShot
   UIShell_ConnectShot_Ready,
   UIShell_ConnectShot_NoRoute,
   UIShell_ConnectShot_NotAdmitted,
+  UIShell_ConnectShot_Misnamed,
   UIShell_ConnectShot_Connected,
   UIShell_ConnectShot_COUNT,
 }
 UIShell_ConnectShot;
 
-global char *uishell_connect_shot_names[] = {"preparing", "approval", "failed", "ready", "no-route", "no-permission", "connected"};
+global char *uishell_connect_shot_names[] = {"preparing", "approval", "failed", "ready", "no-route", "no-permission", "wrong-name", "connected"};
 StaticAssert(ArrayCount(uishell_connect_shot_names) == UIShell_ConnectShot_COUNT, uishell_connect_shot_names_check);
 
 #define ConnectDiagKey "5f0c2ab1d9e84776a3b0c1f2e3d4a5b6978897a6b5c4d3e2f10a1b2c3d4e5f60"
@@ -101,6 +102,12 @@ uishell_connect_diag_state(UIShell_ConnectDiag *d, UIShell_ConnectShot shot)
   {
     d->fleet.standing = WHEELHOUSE_STANDING_NOT_ADMITTED;
     d->fleet.status = str8_lit("failed: the fleet refused this machine: 403");
+  }
+  if(shot == UIShell_ConnectShot_Misnamed)
+  {
+    d->fleet.name = str8_lit("tender/9d1e77aa40c25be8130fd6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281:flotilla/http/deef2f57d95974e019692ce4a2ebc857");
+    d->fleet.standing = WHEELHOUSE_STANDING_MISNAMED;
+    d->fleet.status = str8_lit("waiting: its host offers this machine no such publication, but does offer " ConnectDiagFleet ": check the name");
   }
   d->fleet.connected = shot == UIShell_ConnectShot_Connected;
   d->shown.fleets = &d->fleet;
@@ -198,6 +205,9 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   uishell_connect_diag_state(d, UIShell_ConnectShot_NotAdmitted);
   ConnectCheck(uishell_connect_diag_says(str8_lit("No permission yet")) && !uishell_connect_diag_says(str8_lit("No route yet")) &&
                uishell_connect_diag_says(str8_lit(ConnectDiagPrint)), "without permission it says that instead");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_Misnamed);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("Wrong publication")) && !uishell_connect_diag_says(str8_lit("No permission yet")) &&
+               uishell_connect_diag_says(str8_lit("does offer")), "a wrong name isn't a missing permission, and the right one is given");
   uishell_connect_diag_state(d, UIShell_ConnectShot_Ready);
   d->fleet.status = str8_lit("failed: \"fleet\" isn't a Tender publication, <scope>:<name>");
   d->shown.fleet_count = 1;

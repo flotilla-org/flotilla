@@ -31,7 +31,8 @@ fn as_the_build_before(dir: &Path) -> std::path::PathBuf {
 }
 
 /// Every record of the store under `state`, as `flotilla store show` prints it. A change is told by
-/// who made it, when and from what: its number is not kept with another home's record.
+/// what wrote it, when and from what: its number is not kept with another home's record, and the
+/// build before kept no one who asked for it.
 fn shown(state: &Path) -> BTreeSet<String> {
     let mut printed = Vec::new();
     StoreInspection::open(state).expect("opens").show(None, &mut printed).expect("prints");
@@ -39,7 +40,9 @@ fn shown(state: &Path) -> BTreeSet<String> {
         let mut record: serde_json::Value = serde_json::from_str(line).expect("JSON");
         if let Some(why) = record["why"].as_object_mut() {
             why.remove("change");
+            why.remove("by");
         }
+        record.as_object_mut().expect("a record").remove("made_by");
         record.to_string()
     };
     String::from_utf8(printed).expect("UTF-8").lines().map(record).collect()

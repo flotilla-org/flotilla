@@ -12,15 +12,16 @@ uishell_managed_set(CFG_Node *node, String8 key, String8 value)
 }
 
 // A terminal update's new in-process session, started before the update's
-// token is checked so the current one is untouched until it commits. Nothing
-// to prepare (0 out) when the View hasn't started its terminal yet: it starts
-// from its config, which committing rewrites. Returns 0 when it couldn't
-// start one.
+// token is checked so the current one is untouched until it commits; one that
+// isn't installed ends with the frame. Nothing to prepare (0 out) when the
+// View hasn't started its terminal yet: it starts from its config, which
+// committing rewrites. Returns 0 when it couldn't start one.
 typedef struct UIShell_ManagedPrepared UIShell_ManagedPrepared;
 struct UIShell_ManagedPrepared
 {
-  cleat_provider *provider;
-  cleat_session *session;
+  UIShell_CleatAttachment *attachment;
+  U16 cols, rows;
+  F32 cell_width_px, cell_height_px;
   cleat_session_colors colors;
 };
 
@@ -28,33 +29,17 @@ internal B32
 uishell_managed_prepare(UIShell_TerminalViewState *tv, String8 command, B32 has_cwd, String8 cwd, UIShell_ManagedPrepared *out)
 {
   MemoryZeroStruct(out);
-  out->colors = tv ? tv->session_colors : (cleat_session_colors){0};
   if(!tv || !tv->initialized) { return 1; }
-  cleat_provider_desc desc = {.abi_version = CLEAT_PROVIDER_ABI_VERSION,
-    .requested_features = CLEAT_PROVIDER_FEATURE_CELL_SNAPSHOTS|CLEAT_PROVIDER_FEATURE_STRUCTURED_MOUSE_INPUT|
-                          CLEAT_PROVIDER_FEATURE_RENDER_UPDATES|CLEAT_PROVIDER_FEATURE_IMAGE_STATE,
-    .backend = CLEAT_PROVIDER_BACKEND_IN_PROCESS};
-  out->provider = cleat_provider_open(&desc);
-  cleat_session_desc target = {.cols = Max(tv->cols, 1), .rows = Max(tv->rows, 1),
-    .cell_width_px = tv->cell_width_px, .cell_height_px = tv->cell_height_px,
+  out->colors = tv->session_colors;
+  out->cols = Max(tv->cols, 1);
+  out->rows = Max(tv->rows, 1);
+  out->cell_width_px = tv->cell_width_px;
+  out->cell_height_px = tv->cell_height_px;
+  out->attachment = uishell_cleat_session_start((UIShell_CleatRoute){.in_process = 1}, (cleat_session_desc){.cols = out->cols, .rows = out->rows,
+    .cell_width_px = out->cell_width_px, .cell_height_px = out->cell_height_px,
     .colors = &out->colors, .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size,
-    .cwd = has_cwd ? cwd.str : 0, .cwd_len = has_cwd ? cwd.size : 0};
-  if(out->provider) { out->session = cleat_session_create(out->provider, &target); }
-  if(!out->session)
-  {
-    if(out->provider) { cleat_provider_close(out->provider); }
-    MemoryZeroStruct(out);
-    return 0;
-  }
-  return 1;
-}
-
-internal void
-uishell_managed_discard(UIShell_ManagedPrepared *prepared)
-{
-  if(prepared->session) { cleat_session_destroy(prepared->session); }
-  if(prepared->provider) { cleat_provider_close(prepared->provider); }
-  MemoryZeroStruct(prepared);
+    .cwd = has_cwd ? cwd.str : 0, .cwd_len = has_cwd ? cwd.size : 0});
+  return out->attachment != 0;
 }
 
 // Commits a prepared update: the View's config runs `command` in `cwd`, its
@@ -76,16 +61,14 @@ uishell_managed_install(CFG_Node *view, UIShell_ManagedPrepared *prepared, Strin
   if(has_cwd) { uishell_managed_set(view, str8_lit("cwd"), cwd); }
   // The target this device applied is a machine-local Target Resolution.
   if(has_target) { rd_view_setting_set(rd_view_address_from_cfg(view), str8_lit("managed_target"), target); }
-  if(prepared->session)
+  if(prepared->attachment)
   {
     tv->session_colors = prepared->colors;
     tv->initialized = 1;
-    tv->provider = prepared->provider;
-    tv->session = prepared->session;
+    tv->shared = uishell_cleat_view_acquire(prepared->attachment, prepared->cols, prepared->rows, prepared->cell_width_px, prepared->cell_height_px);
     uishell_terminal_automation_touch();
     uishell_terminal_clipboard_register(tv, rd_view_address_from_cfg(view), uishell_regs()->window);
     vs->release_user_data = uishell_terminal_runtime_release;
-    cleat_provider_set_wake_callback(prepared->provider, uishell_terminal_provider_wake, tv);
   }
   MemoryZeroStruct(prepared);
   rd_request_frame();

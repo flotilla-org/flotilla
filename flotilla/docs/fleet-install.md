@@ -193,8 +193,8 @@ output tail are appended to the status (`after-install passed:` or
 Each platform's `manifest.json` and its `generation.json` platform entry record
 `components`: per component, the SHA-256 over its files' sorted
 `path, sha256, size` lines, and the number of files. The components are
-`flotilla` (flotilla, flotillad, flotilla-vessel, flotilla-tui and
-flotilla-table, which must match), `tender`, `fearnought`, `cleat` (with libghostty-vt and its
+`flotilla` (flotilla, flotillad, flotilla-vessel and every sibling binary,
+which must match), `tender`, `fearnought`, `cleat` (with libghostty-vt and its
 terminfo), `drydock-agent`, `drydockd`, `drydock-host` (with the TypeScript host's tree),
 `skills`, `codex-home`, `guest-tools`, `installer` (install.sh, the validator and
 the canary) and `other`. A validator refuses a release whose recorded components
@@ -272,10 +272,13 @@ allowlisted sibling whose crate has landed:
 | --- | --- | --- |
 | `flotilla-table` | `flotilla table` | shipped |
 | `flotilla-mcp` | `flotilla mcp` | shipped |
+| `flotilla-people` | `flotilla people` | shipped |
 | `flotilla-tui` | `flotilla` with no subcommand, `flotilla view` (and the hidden `flotilla tui` the checks below run) | shipped |
 
 The candidate build reads the allowlist from that file, builds the siblings with
 the generation's build id, and refuses a bundle whose siblings differ from it.
+`//flotilla:sibling-builds` checks in a pull request, on macOS, that each reports
+that build.
 They are verified like `flotilla`, and signed with it on macOS. On Linux they
 sit in the generation directory, where the `current` symlink resolves; on macOS
 they are copied beside `flotilla` into `tcc/bin/` (below). A rollback restores
@@ -289,7 +292,8 @@ A failure names the sibling and leaves the generation active; reinstall it.
 
 Vessels and the crew image get `flotilla-table` and `flotilla-mcp` beside their
 CLI through the `table` and `mcp` members of the guest tool composition
-(`stdlib/guest-layers`), and never `flotilla-tui`.
+(`stdlib/guest-layers`), and never `flotilla-tui` or
+`flotilla-people`: a person acts from a device of theirs.
 
 The first generation carrying a sibling was a payload-boundary crossing: an
 installed validator older than it refused `bin/flotilla-table` as an unexpected
@@ -488,11 +492,13 @@ with no generation switched. A start makes the same checks before it opens the
 store, so a start refused on its configuration leaves the store as the previous
 generation wrote it, and rollback can start that generation over it.
 
-A charter needing attention never rolls a host back. `flotilla fleet check`
-exits 3, not 1, when the daemon serves the host and only its charter is refused,
-and names the document or the source's error; a charter whose source could not
-be fetched it names and exits 0, since what was last applied stands.
-Confirmation takes either as a running build: it prints each as
+A charter needing attention never rolls a host back, and nor does a missing
+program. `flotilla fleet check` exits 3, not 1, when the daemon serves the host
+and only its charter is refused, or a program that the host's projects need
+(`git`, or `gh` for GitHub) is not installed. It names the document, the
+source's error or the program. A charter whose source could not be fetched it
+names and exits 0, since what was last applied stands.
+Confirmation takes each as a running build: it prints each as
 `fleet-install: ATTENTION: …`, keeps the new generation and goes on. It prints
 what the daemon has recorded by then; run `flotilla fleet check` later for a
 refusal the new build makes after it. The follower's `HEALTHY` status carries
@@ -1072,7 +1078,9 @@ relaunch those vessels to acquire the generation parent mount.
 
 Vessels are turned over eight at a time, so one that does not answer does not hold up
 the others. A vessel released meanwhile is reported as gone, not as a failed
-handover. The command waits for the report however long the vessels take.
+handover. The command waits for the report however long the vessels take. Cleat tries
+a terminal again whose move was held up, and within two minutes reports which ones have
+not moved; those are named here with the reason.
 
 After each post-install, local pruning checks host kernel file identities across
 process executables, mapped libraries, and open descriptors for the host UID

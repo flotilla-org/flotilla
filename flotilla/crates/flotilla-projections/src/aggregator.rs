@@ -49,7 +49,7 @@ use flotilla_store::{recover_view, ViewSource as AggregatorReplicaWatchSource};
 use futures::{stream::BoxStream, StreamExt};
 use rigging_alloc::held::{Figure, HeapBytes, Table};
 use tokio::{
-    sync::broadcast,
+    sync::{broadcast, watch},
     time::{Duration, Instant},
 };
 use tracing::debug;
@@ -149,6 +149,11 @@ pub struct Aggregator {
     #[builder(skip)]
     engine_checkout_home: Option<String>,
     bootstrapping: bool,
+    /// How an address is said to a person.
+    #[builder(skip = Arc::new(str::to_owned))]
+    shown: crate::Shown,
+    /// Counts up as [`Self::shown`] may say otherwise.
+    names: Option<watch::Receiver<u64>>,
     /// The namespace the engine's records are named in.
     engine_namespace: String,
     #[builder(skip)]
@@ -206,6 +211,8 @@ impl Aggregator {
         lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     ) -> Self {
         Self {
+            shown: Arc::new(str::to_owned),
+            names: None,
             #[cfg(test)]
             whole_projections: Default::default(),
             #[cfg(test)]
@@ -245,6 +252,13 @@ impl Aggregator {
             clock: Arc::new(flotilla_resources::SystemClock),
             event_sink,
         }
+    }
+
+    /// Says who made what through `shown`, and says it again as `names` counts up.
+    pub fn with_shown(mut self, shown: crate::Shown, names: watch::Receiver<u64>) -> Self {
+        self.shown = shown;
+        self.names = Some(names);
+        self
     }
 
     /// Judges times against `clock`, the daemon's, rather than the system's.
@@ -338,6 +352,8 @@ impl Aggregator {
         // reconciler plugs into this same initial/change path.
         let mut demand_rx = self.state.subscribe_demand();
         let mut fetch_more_rx = self.state.subscribe_fetch_more();
+        // Followed before the first row is made: the fleet's charter may be read after it.
+        let mut names = self.names.take();
         let initial_demand = demand_rx.borrow_and_update().clone();
         if let Some(materializer) = &mut self.issue_materializer {
             materializer.reconcile(initial_demand);
@@ -468,7 +484,17 @@ impl Aggregator {
                     None => futures::future::pending().await,
                 }
             };
+            let renamed = async {
+                match names.as_mut() {
+                    Some(names) => names.changed().await,
+                    None => futures::future::pending().await,
+                }
+            };
             tokio::select! {
+                renamed = renamed => match renamed {
+                    Ok(()) => self.rebuild_local_projection().await,
+                    Err(_) => names = None,
+                },
                 update = agent_session_update => match update {
                     Some(update) => self.agent_sessions_changed(update).await,
                     None => {
@@ -1752,7 +1778,7 @@ impl Aggregator {
             .name(name)
             .generation(launch.launch)
             .workflow_ref(launch.workflow_ref.as_deref().unwrap_or_default())
-            .maybe_dispatching_principal_ref(launch.dispatching_principal().cloned())
+            .maybe_made_by(launch.made_by.shown().map(|by| (self.shown)(by)))
             .phase(convoy_phase(phase))
             .maybe_placement_decision(launch.placement().cloned())
             .maybe_message(
@@ -2132,7 +2158,7 @@ mod tests {
     use async_trait::async_trait;
     use chrono::Utc;
     use flotilla_engine_convoys_testkit::EngineHome;
-    use flotilla_protocol::{result_set::Rows, LifecycleReading, PrincipalRef, Subject};
+    use flotilla_protocol::{result_set::Rows, By, LifecycleReading, Subject};
     use flotilla_provisioning_testkit::TerminalsFixture;
     use flotilla_resources::checkout_records::{CheckoutLaunch, CheckoutRecord, CheckoutsFound};
     use flotilla_resources::{
@@ -3067,19 +3093,18 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn convoy_projection_carries_dispatching_principal_ref() {
-        let principal = PrincipalRef::implicit_for_namespace("people");
+    async fn convoy_projection_carries_who_made_it() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission_mut().expect("started").dispatching_principal_ref = Some(principal.clone());
+        convoy.launch.made_by = By::person("ada");
 
         hold_convoy(&mut aggregator, convoy).await;
 
         let result_set = state.result_set().await;
         let row = result_set.rows.as_convoys().expect("convoy rows").first().expect("convoy row");
-        assert_eq!(row.dispatching_principal_ref, Some(principal));
+        assert_eq!(row.made_by.as_deref(), Some("person:ada"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3332,15 +3357,14 @@ mod tests {
         let summarized = aggregator.summarized_convoys.load(Ordering::Relaxed);
         for index in 0..20 {
             first.launch.title = Some(format!("progress-{index:02}"));
-            first.launch.admission_mut().expect("started").dispatching_principal_ref =
-                Some(PrincipalRef::implicit_for_namespace(format!("principal-{index:02}")));
+            first.launch.made_by = By::person(&format!("person-{index:02}"));
             hold_convoy(&mut aggregator, first.clone()).await;
         }
         let result = state.result_set().await;
         let rows = result.rows.as_convoys().unwrap();
         assert_eq!(rows.len(), 32);
         let row = rows.iter().find(|row| row.resource.name == "remote-0").expect("the changed row");
-        assert_eq!(row.dispatching_principal_ref, Some(PrincipalRef::implicit_for_namespace("principal-19")));
+        assert_eq!(row.made_by.as_deref(), Some("person:person-19"));
         assert_eq!(aggregator.whole_projections.load(Ordering::Relaxed), whole);
         assert_eq!(aggregator.summarized_convoys.load(Ordering::Relaxed) - summarized, 20, "summarize only the changed convoy");
     }
@@ -3938,7 +3962,7 @@ mod tests {
                 assert!(removed.is_empty());
 
                 let gone = home.convoys.convoy("convoy-a#1").launch;
-                home.convoys.path().delete(&gone, "operator").await.expect("reap");
+                home.convoys.path().delete(&gone).await.expect("reap");
                 let removed = recv_query_event(&mut event_rx, QueryId::Convoys { scope: None }, "convoy removal delta").await;
                 let DaemonEvent::ResultDelta(removed) = removed else { panic!("expected removal delta") };
                 let QueryChanges::Convoys { changed, removed, .. } = &removed.changes else { panic!("expected convoy changes") };
@@ -5267,6 +5291,7 @@ mod project_parent_tests {
                     image_cache: None,
                     homes: vec!["0".repeat(64)],
                     people: Vec::new(),
+                    ..Default::default()
                 },
             )
             .await

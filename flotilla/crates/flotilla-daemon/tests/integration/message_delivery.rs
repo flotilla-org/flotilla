@@ -35,7 +35,6 @@ async fn a_message_to_a_crew_is_typed_confirmed_and_received_without_a_timer() {
             "inbox": inbox.to_string(),
             "relation": "supervisor",
             "body": "Carry on.",
-            "principal": "alice",
         },
     });
     let admitted = tokio::time::Instant::now();
@@ -72,7 +71,6 @@ pub(crate) fn operator_message(name: &str, inbox: &str) -> serde_json::Value {
             "inbox": inbox,
             "relation": "supervisor",
             "body": "Carry on.",
-            "principal": "alice",
         },
     })
 }
@@ -223,6 +221,7 @@ async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin
         image_cache: None,
         homes: vec!["0".repeat(64)],
         people: Vec::new(),
+        ..Default::default()
     };
     fleet.apply::<flotilla_resources::FleetDesignation>(flotilla_resources::FLEET_DESIGNATION_NAME, designation).await;
     tokio::time::timeout(REFUSED_BACKOFF_CAP, async {

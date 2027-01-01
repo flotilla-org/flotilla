@@ -76,10 +76,10 @@ fn told_role(stall: &StalledCondition) -> Option<String> {
     stalled_source_actor(stall).map(|(_, role)| role.to_owned())
 }
 
-/// The person `target` names, by their principal.
+/// The person `target` names, by their address.
 pub(super) fn named_person(target: &SupervisionTarget) -> Option<&str> {
     match target {
-        SupervisionTarget::Address { address } if address.starts_with("principal:") => Some(address),
+        SupervisionTarget::Address { address } if flotilla_resources::person_name(address).is_some() => Some(address),
         _ => None,
     }
 }
@@ -2638,7 +2638,7 @@ impl super::LeafSubscriptionTable {
         has_it
     }
 
-    /// The principal who hears a question of `convoy` when the session that started it does not: the
+    /// The person who hears a question of `convoy` when the session that started it does not: the
     /// person the session says it works for, else whoever holds the project's operator role. None
     /// for a convoy no such session started.
     async fn session_person(&self, namespace: &str, convoy: &ConvoyRead) -> Option<String> {
@@ -2648,17 +2648,17 @@ impl super::LeafSubscriptionTable {
             None
         });
         if let Some(person) = session.and_then(|session| session.on_behalf_of) {
-            return Some(format!("principal:{}", person.name()));
+            return Some(person.to_string());
         }
-        let operator = flotilla_protocol::PrincipalRef::OPERATOR_ROLE;
+        let operator = flotilla_resources::OPERATOR_ROLE;
         let project = self.inner.reads.projects.get_read(namespace, &convoy.launch.project).await.inspect_err(|error| {
             tracing::warn!(convoy = %convoy.name(), %error, "who holds the project's operator role does not read");
         });
         let holder = project.ok().and_then(|project| project.object.spec.role_definitions.get(operator)?.holder().map(Cow::into_owned));
-        Some(holder.unwrap_or_else(|| format!("principal:{operator}")))
+        Some(holder.unwrap_or_else(|| format!("person:{operator}")))
     }
 
-    /// Tells `person`, or without one the convoy's dispatching principal, of the stall
+    /// Tells `person`, or without one whoever dispatched the convoy, of the stall
     /// `condition`; whether it was told.
     async fn tell_operator(&self, namespace: &str, convoy: &ConvoyRead, condition: &StalledCondition, person: Option<&str>) -> bool {
         // Message delivery tells a person of a crew that refuses its turns, once for each row of
@@ -2666,8 +2666,8 @@ impl super::LeafSubscriptionTable {
         if stall_evidence::refused(&condition.evidence).is_some() {
             return true;
         }
-        // A list of what waits on a person shows a message's first line: why the crew stopped.
-        let reason = format!("{}\n\n{}", condition.evidence.trim(), stall_supervision_brief(convoy, condition));
+        // Why the crew stopped, first; that no supervisor took it is in the request below.
+        let reason = format!("{}\n\n{}", stall_evidence::in_words(&condition.evidence), stall_supervision_brief(convoy, condition));
         let told = self.tell_person(namespace, convoy, condition, person, reason).await;
         if let Err(error) = &told {
             tracing::warn!(convoy = %convoy.name(), seat = ?condition.seat(), %error, "a stall could not be told to a person");
@@ -2883,7 +2883,11 @@ impl super::LeafSubscriptionTable {
             });
             // A prompt is what the crew's hooks told of, not its own report: its answer ends it (#6005).
             let (evidence, source) = match stall_evidence::asked(&attention.reason) {
-                Some(asked) => (stall_evidence::needs_input(asked), StallEvidenceSource::Hook),
+                // Whole, as the request gives it: judged again, it is told in the same message.
+                Some(asked) => {
+                    let evidence = stall_evidence::requested(&attention.reason);
+                    (evidence.map_or_else(|| stall_evidence::needs_input(asked), str::to_owned), StallEvidenceSource::Hook)
+                }
                 None => (attention.reason, StallEvidenceSource::Crew),
             };
             let condition = StalledCondition {
@@ -2969,7 +2973,7 @@ impl super::LeafSubscriptionTable {
     }
 
     /// Raises the one attention about the stall `condition` of `convoy`, saying `reason`, to
-    /// `person`, a principal, or without one to the convoy's dispatching principal. Raised again
+    /// `person`, or without one to whoever dispatched the convoy. Raised again
     /// for another reason it is replaced, and once acknowledged it waits for the next stall. A convoy
     /// that ended since `convoy` was read has no stall to tell of.
     pub(super) async fn tell_person(

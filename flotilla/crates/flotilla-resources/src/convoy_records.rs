@@ -32,7 +32,36 @@ use crate::convoy::{
     WorkflowSnapshot,
 };
 use crate::standing::{configuration_changes, standing_branch, StandingConfiguration};
-use flotilla_protocol::{CanonicalHostId, PlacementDecision, PrincipalRef};
+use flotilla_address::{Address, Kind};
+use flotilla_protocol::{CanonicalHostId, PlacementDecision};
+use flotilla_schema::By;
+
+/// What people call a convoy: its title, else the role it was started as. A message to a person names
+/// it so, and not by its record's name, which says nothing to them.
+pub fn called<'a>(title: Option<&'a str>, role: Option<&'a str>) -> Option<&'a str> {
+    title.into_iter().chain(role).map(str::trim).find(|name| !name.is_empty())
+}
+
+/// How much of a convoy's name a sentence gives: a title may be the first words of its brief, and what
+/// happened, which follows it, is to be read where only the start of a line is shown.
+const NAME_CHARS: usize = 60;
+
+/// What a sentence calls crew member `role` of the convoy it calls `convoy`, which has `seats`.
+pub fn crew_called(convoy: &str, role: &str, seats: usize) -> String {
+    let convoy = in_sentence(convoy);
+    if seats > 1 {
+        format!("{role} in {convoy}")
+    } else {
+        convoy
+    }
+}
+
+fn in_sentence(name: &str) -> String {
+    match name.char_indices().nth(NAME_CHARS) {
+        Some((end, _)) => format!("{}…", name[..end].trim_end()),
+        None => name.to_owned(),
+    }
+}
 
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,8 +174,9 @@ pub struct ConvoyRecord {
     pub features: Vec<crate::ConvoyFeature>,
     /// What people call it, as renamed in place (#4959).
     pub title: Option<String>,
-    /// The session and thread that started it (#4959).
-    pub started_by: Option<flotilla_protocol::StartedBy>,
+    /// Who started it: a person, or the session of the agent that did. Nobody where flotilla did,
+    /// as for a standing convoy, or its record does not say.
+    pub made_by: By,
 }
 
 /// A launch whose record could not be read (its admission document does not decode, say): what
@@ -366,7 +396,7 @@ impl ConvoyRecord {
             unlinked: Vec::new(),
             features: spec.features,
             title: spec.title,
-            started_by: spec.started_by,
+            made_by: By::current(),
         })
     }
 
@@ -442,15 +472,20 @@ impl ConvoyRecord {
         }
     }
 
-    /// Who asked for it, where admission recorded it.
-    pub fn dispatching_principal(&self) -> Option<&PrincipalRef> {
-        self.admission.as_deref()?.dispatching_principal_ref.as_ref()
+    /// The person who started it, by name, to whom what waits on its dispatcher is sent; without
+    /// one, that reaches the operator role. Shim `admission-dispatching-principal`: an earlier
+    /// build's launch names them in its document, `implicit` or `operator` where it knew nobody.
+    pub fn dispatcher(&self) -> Option<String> {
+        if let Some(person) = self.made_by.address().filter(|address| address.kind() == Kind::Person) {
+            return Some(person.name().to_owned());
+        }
+        let earlier = self.admission.as_deref()?.dispatching_principal_ref.as_ref()?;
+        Some(earlier.name.clone()).filter(|name| !["implicit", "operator"].contains(&name.as_str()))
     }
 
-    /// The name what waits on its dispatcher is sent to: who asked for it, else nobody's name,
-    /// which reaches the operator role.
-    pub fn dispatcher_name(&self) -> &str {
-        self.dispatching_principal().map_or(PrincipalRef::IMPLICIT_NAME, |principal| &principal.name)
+    /// The session of the agent that started it.
+    pub fn starter(&self) -> Option<Address> {
+        self.made_by.address().filter(|address| address.kind() == Kind::Session)
     }
 
     /// The document its crew was admitted with, to change before it is written.
@@ -458,9 +493,20 @@ impl ConvoyRecord {
         self.admission.as_mut().map(Arc::make_mut)
     }
 
-    /// What people call it: its title, else its name.
-    pub fn called(&self) -> &str {
-        self.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&self.name)
+    /// What a sentence to a person calls it ([`called`]), a standing role's convoy with its project,
+    /// as each project may have that role. Never its record's name.
+    pub fn called(&self) -> String {
+        match (called(self.title.as_deref(), None), called(None, Some(self.role()))) {
+            (Some(title), _) => in_sentence(title),
+            (None, Some(role)) if self.standing() => format!("the {} {role}", self.project),
+            (None, Some(role)) => role.to_owned(),
+            (None, None) => format!("a convoy of {}", self.project),
+        }
+    }
+
+    /// What a sentence to a person calls its crew member `role`: the convoy, where that is its only one.
+    pub fn crew_called(&self, role: &str) -> String {
+        crew_called(&self.called(), role, self.seats.values().map(BTreeMap::len).sum())
     }
 
     /// The configuration its crew was started with: a standing convoy's, where its admission recorded it.
@@ -756,8 +802,8 @@ pub struct ListedRecord {
     pub open: bool,
     pub project: String,
     pub title: Option<String>,
-    /// The address of the session that started it, when one did.
-    pub started_by: Option<String>,
+    /// Who started it.
+    pub made_by: By,
 }
 
 impl ListedConvoy {
@@ -774,7 +820,7 @@ impl From<&ConvoyRecord> for ListedConvoy {
             open: record.ended.is_none(),
             project: record.project.clone(),
             title: record.title.clone(),
-            started_by: record.started_by.as_ref().map(|starter| starter.session.clone()),
+            made_by: record.made_by.clone(),
         };
         Self { name: record.name.clone(), home: record.home.clone(), read: Some(read) }
     }

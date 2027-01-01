@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use futures::stream::BoxStream;
 
-use crate::lifecycle_reads::{RecordChange, Told};
+use crate::lifecycle_reads::RecordChange;
 use crate::{
     vessel_records::{HostCap, LeaseRealisation},
     HostConnection, HostStatus,
@@ -77,10 +77,12 @@ pub struct ObserverHost {
 pub trait ObserverHosts: Send + Sync {
     /// Every home's daemon Hosts that this build can read.
     fn observers(&self) -> Result<Vec<ObserverHost>, String>;
-    /// Counts each write of a Host or of a declaration an election reads (Forge, Project,
-    /// Repository and what they are made of), and each home heard from again after it had gone
-    /// silent, which writes nothing.
-    fn told(&self) -> Result<Told, String>;
+    /// Moves with each write that changes who may observe (a daemon's Host appearing or going, its
+    /// first observation, a condition that withdraws it), with each write of a declaration an
+    /// election reads (Forge, Project, Repository and what they are made of), and with each home
+    /// heard from again after it had gone silent, which writes nothing. Every write made here
+    /// before the call is in it. A Host's other writes leave it as it is.
+    fn told(&self) -> Result<u64, String>;
     /// One item each time the Hosts may have changed.
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String>;
 }
