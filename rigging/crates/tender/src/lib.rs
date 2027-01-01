@@ -105,7 +105,8 @@ pub struct Incoming {
 
 /// Changes include full filtered snapshots, including Unavailable and
 /// Withdrawn records. Transport implementations may coalesce intermediate
-/// snapshots but must preserve the latest generation and state.
+/// snapshots but must preserve the latest generation and state. It closes once
+/// the caller may no longer browse.
 pub type Watch = mpsc::UnboundedReceiver<Vec<Publication>>;
 
 #[async_trait]

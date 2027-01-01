@@ -510,13 +510,13 @@ async fn serve(
                 loop {
                     tokio::select! {
                         publications = watch.recv() => {
-                            let Some(publications) = publications else { break };
+                            // The caller may no longer browse: the answer a watch refused at first gets.
+                            let Some(publications) = publications else { break Response::Error(Error::Denied) };
                             write_control(&mut stream, &Response::Publications(publications)).await?;
                         }
-                        _ = stream.read(&mut byte) => break,
+                        _ = stream.read(&mut byte) => return Ok(()),
                     }
                 }
-                return Ok(());
             }
             Err(error) => Response::Error(error),
         },
@@ -1141,6 +1141,8 @@ impl Tender for SshTender {
                                 remembered = publications.clone();
                                 if sender.send(publications).is_err() { break }
                             }
+                            // As when the request itself is refused, below.
+                            Ok(Response::Error(Error::Denied | Error::UntrustedIntermediary)) => return,
                             _ => {
                                 for publication in &mut remembered {
                                     if publication.availability == crate::Availability::Available {
@@ -1429,6 +1431,68 @@ mod tests {
             }
             drop(client);
             let _ = timeout(Duration::from_secs(1), pending).await.expect("host closes");
+        }
+    }
+
+    // A caller taken off the list is told so on its open watch, which then ends:
+    // one whose list was empty already, and one whose list keeps a withdrawn
+    // publication, so that neither list changes.
+    #[tokio::test]
+    async fn an_open_watch_ends_refused_when_its_caller_may_no_longer_browse() {
+        for withdrawn in [false, true] {
+            let (host, caller) = (Identity::from_secret([1; 32]), Identity::from_secret([2; 32]));
+            let own = Session { caller: host.fingerprint(), pinned_host: host.fingerprint(), via: None };
+            let group = || BTreeSet::from([host.fingerprint(), caller.fingerprint()]);
+            let policy = MemoryTender::new(host.fingerprint());
+            policy.set_access(group()).expect("host policy");
+            policy.set_trusted_group(group()).expect("host policy");
+            if withdrawn {
+                let id = PublicationId::new("vessel/7", "http");
+                let request = PublishRequest { id, label: Label::default(), display: String::new(), audience: None };
+                let published = policy.publish(&own, request).await.expect("published");
+                policy.withdraw(&own, &published.lease).await.expect("withdrawn");
+            }
+            let (mut client, server) = duplex(64 * 1024);
+            let links = Links::new(host.clone(), mpsc::unbounded_channel().0);
+            let serving = spawn(serve(Box::new(server), None, host.clone(), policy.clone(), Registrations::default(), None, links));
+            client_handshake(&mut client, &caller, &host.fingerprint()).await.expect("authenticate");
+            write_control(&mut client, &Request::Watch).await.expect("watch");
+            let Response::Publications(first) = read_control(&mut client).await.expect("the list") else { panic!("no list") };
+            assert_eq!(first.len(), usize::from(withdrawn));
+
+            policy.set_access(BTreeSet::from([host.fingerprint()])).expect("host policy");
+            policy.set_trusted_group(BTreeSet::from([host.fingerprint()])).expect("host policy");
+            let told = read_control(&mut client).await.expect("told");
+            assert!(matches!(told, Response::Error(Error::Denied)), "{told:?}");
+            serving.await.expect("served").expect("the watch ends");
+            assert_eq!(client.read(&mut [0]).await.expect("closed"), 0);
+        }
+    }
+
+    // A watch ends once its caller is refused, whether on the open watch or when
+    // it asks again after losing its route: it does not keep asking.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_watch_does_not_ask_again() {
+        for route_lost in [false, true] {
+            let (host, caller) = (Identity::from_secret([1; 32]), Identity::from_secret([2; 32]));
+            let session = Session { caller: caller.fingerprint(), pinned_host: host.fingerprint(), via: None };
+            let policy = MemoryTender::new(host.fingerprint());
+            policy.allow_browse(caller.fingerprint()).expect("host policy");
+            let serve = || Server::in_process(host.clone(), policy.clone()).expect("server");
+            let mut server = serve();
+            let client = SshTender::with_dial(server.dialer(), host.fingerprint(), vec![caller.clone()]).expect("client");
+            let mut watch = client.watch(&session).await.expect("watch");
+            assert!(watch.recv().await.expect("the list").is_empty());
+            if route_lost {
+                drop(server);
+                assert!(watch.recv().await.expect("route lost").is_empty());
+            }
+            policy.set_access(BTreeSet::new()).expect("host policy");
+            if route_lost {
+                server = serve();
+                client.replace_dial(server.dialer());
+            }
+            assert_eq!(timeout(RETRY_LONGEST, watch.recv()).await.expect("ends"), None, "route lost: {route_lost}");
         }
     }
 
