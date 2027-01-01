@@ -1889,7 +1889,7 @@ impl InProcessDaemon {
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
             ),
-            sides_heard: SidesHeard::default(),
+            sides_heard: SidesHeard::new(flotilla_resources::clock::now()),
             linked_homes: tokio::sync::watch::Sender::new(Default::default()),
             fleet_homes,
             own_instance: std::sync::Mutex::default(),

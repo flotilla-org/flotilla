@@ -14,6 +14,7 @@ flotilla-protocol = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-transport = {workspace = true}
 flotilla-tracing = {workspace = true}
+rigging-old-names = {workspace = true}
 rigging-process = {workspace = true}
 rigging-stream = {workspace = true}
 tender-client = {workspace = true}

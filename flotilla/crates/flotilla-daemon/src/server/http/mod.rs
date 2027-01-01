@@ -359,7 +359,7 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
 
 /// Notes what a caller of a verb or a table, which it names, says it speaks.
 async fn heard(State(daemon): State<Option<Arc<InProcessDaemon>>>, request: Request, next: Next) -> Response {
-    let named = ["/verbs", "/tables"].iter().any(|path| request.uri().path().starts_with(path));
+    let named = ["/verbs", "/tables", surface::PATH].iter().any(|path| request.uri().path().starts_with(path));
     if let Some((daemon, caller)) = daemon.filter(|_| named).zip(request.extensions().get::<CallerAuth>()) {
         let stated = request.headers().get(HEADER).and_then(|stated| stated.to_str().ok());
         if let Some((side, interface)) = caller.side(stated.is_some()) {
@@ -474,13 +474,13 @@ fn nanos(at: chrono::DateTime<chrono::Utc>) -> i64 {
 }
 
 /// The daemon's build identity and the version range of each interface it serves.
-async fn hello(Extension(caller): Extension<CallerAuth>) -> Response {
+async fn hello(State(RouterState(state)): State<RouterState>, Extension(caller): Extension<CallerAuth>) -> Response {
     if let Some(refused) = caller.refusal_unless_authenticated() {
         return refused;
     }
     Json(serde_json::json!({
         "build_id": flotilla_daemon_api::build_info::build_id(),
-        "versions": flotilla_protocol::versions::all(),
+        "versions": state.daemon.as_ref().map_or(Versions::BUILD, |daemon| daemon.versions()).by_name(),
     }))
     .into_response()
 }

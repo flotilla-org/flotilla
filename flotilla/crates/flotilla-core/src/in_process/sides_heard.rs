@@ -30,12 +30,20 @@ pub struct Heard {
 
 /// Each side heard from, with the oldest build it ran: two programs of different builds may run in
 /// one vessel, and the older needs the old names whichever called last.
-#[derive(Debug, Default)]
-pub struct SidesHeard(Mutex<BTreeMap<Side, Heard>>);
+#[derive(Debug)]
+pub struct SidesHeard {
+    /// When this daemon started listening.
+    pub since: DateTime<Utc>,
+    sides: Mutex<BTreeMap<Side, Heard>>,
+}
 
 impl SidesHeard {
+    pub fn new(since: DateTime<Utc>) -> Self {
+        Self { since, sides: Mutex::default() }
+    }
+
     fn sides(&self) -> MutexGuard<'_, BTreeMap<Side, Heard>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.sides.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn heard(&self, side: Side, speaks: Option<VersionRange>, at: DateTime<Utc>) {
@@ -60,7 +68,7 @@ mod tests {
     // often a newer one calls after it, and by one that says nothing before either.
     #[test]
     fn a_side_is_known_by_the_oldest_build_it_ran() {
-        let sides = SidesHeard::default();
+        let sides = SidesHeard::new(DateTime::UNIX_EPOCH);
         let vessel = || Side::Vessel("work".into());
         let at = |second| DateTime::from_timestamp(second, 0).expect("a time");
         let range = |current| Some(VersionRange::new(1, current));

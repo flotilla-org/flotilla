@@ -3,7 +3,7 @@
 //! naming both ranges. Raising an interface's `current` is a new version beside the old one;
 //! raising its `oldest` retires shims that only the versions below it needed.
 
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use rigging_old_names::{speaking, Since};
 use serde::Serialize;
@@ -183,6 +183,11 @@ impl Versions {
         self
     }
 
+    /// Each range by its interface's name, as the HTTP API's hello states them.
+    pub fn by_name(&self) -> BTreeMap<&'static str, VersionRange> {
+        Interface::ALL.iter().map(|interface| (interface.name(), self.range(*interface))).collect()
+    }
+
     pub const fn range(&self, interface: Interface) -> VersionRange {
         self.0[interface as usize]
     }
@@ -217,9 +222,9 @@ impl fmt::Display for Versions {
     }
 }
 
-/// Every interface's range by name, as the HTTP API's hello and root document state them.
-pub fn all() -> std::collections::BTreeMap<&'static str, VersionRange> {
-    Interface::ALL.iter().map(|interface| (interface.name(), interface.range())).collect()
+/// Every interface's range by name, as the HTTP API's root document states them.
+pub fn all() -> BTreeMap<&'static str, VersionRange> {
+    Versions::BUILD.by_name()
 }
 
 /// Every interface's range this build speaks, as [`Versions`] writes them.

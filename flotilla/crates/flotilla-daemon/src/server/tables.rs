@@ -480,7 +480,13 @@ impl Query {
     fn respell(&self, cursor: &mut Cursor) {
         if let Some(filter) = &mut cursor.filter {
             let read = Condition::parse_lenient(filter).ok().and_then(|condition| {
-                let mut condition = filter::renamed(condition, &self.shape, &mut BTreeSet::new())?;
+                let mut old = BTreeSet::new();
+                let mut condition = filter::renamed(condition, &self.shape, &mut old)?;
+                // Without a removed column's term it matches rows from before the cursor, which
+                // going on from it would pass over: its text stays, and the table starts again.
+                if old.iter().any(|name| matches!(self.shape.called(name), Called::Removed)) {
+                    return None;
+                }
                 filter::respell_conditions(&mut condition, &self.shape.table, &self.shape.fields);
                 Checked::new(condition, self.shape.fields.schema()).ok()
             });

@@ -144,7 +144,11 @@ fn name_now(condition: &mut Condition, shape: &Shape, old: &mut BTreeSet<String>
     let path = match condition {
         // Every term is renamed, whether or not one before it is of a removed column.
         Condition::And(terms) | Condition::Or(terms) => {
-            return terms.iter_mut().fold(true, |kept, term| name_now(term, shape, old) && kept);
+            let mut kept = true;
+            for term in terms {
+                kept &= name_now(term, shape, old);
+            }
+            return kept;
         }
         Condition::Not(term) => return name_now(term, shape, old),
         Condition::Has(path) => path,

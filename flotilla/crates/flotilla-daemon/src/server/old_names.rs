@@ -2,12 +2,9 @@
 //! is needed by every host, vessel and client installed with the fleet whose versions are from
 //! before the name it has now, and by each of them that has not said what it speaks.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use chrono::{DateTime, Utc};
 use flotilla_core::{
     in_process::sides_heard::{Heard, Side},
     owner_calls::Called,
@@ -66,21 +63,37 @@ fn heard_side(side: &str, name: &str, host: &str, heard: Option<&Heard>, silent:
     }
 }
 
+/// Where crews run now: the vessels, and whether a crew of each, or of the host itself, started before
+/// this daemon did. Such a crew may still run the programs of the build before, whatever newer ones
+/// beside it say, until it ends.
+#[derive(Default)]
+struct Running {
+    vessels: BTreeMap<String, bool>,
+    earlier_on_the_host: bool,
+}
+
 /// The vessels, and the clients a fleet update replaces, as `heard`; and the clients it does not
 /// reach. A vessel that is gone needs nothing, whatever it said.
-fn of_this_host(host: &str, vessels: &BTreeSet<String>, heard: &BTreeMap<Side, Heard>) -> (Vec<Known>, Vec<OldNameSide>) {
-    let mut known: Vec<Known> = vessels
-        .iter()
-        .map(|vessel| {
-            let heard = heard.get(&Side::Vessel(vessel.clone()));
-            let silent = "it has not called since the daemon started";
-            Known {
-                interface: Interface::Vessel,
-                speaks: heard.and_then(|heard| heard.speaks),
-                side: heard_side("vessel", vessel, host, heard, silent),
-            }
-        })
-        .collect();
+fn of_this_host(host: &str, running: &Running, heard: &BTreeMap<Side, Heard>) -> (Vec<Known>, Vec<OldNameSide>) {
+    const EARLIER: &str = "a crew there started before the daemon did, and may run older programs";
+    let mut known = Vec::new();
+    for (vessel, earlier) in &running.vessels {
+        let heard = heard.get(&Side::Vessel(vessel.clone()));
+        let mut side = Known {
+            interface: Interface::Vessel,
+            speaks: heard.and_then(|heard| heard.speaks),
+            side: heard_side("vessel", vessel, host, heard, "it has not called since the daemon started"),
+        };
+        if *earlier {
+            side.speaks = None;
+            side.side.why = Some(EARLIER.to_owned());
+        }
+        known.push(side);
+    }
+    if running.earlier_on_the_host {
+        let side = heard_side("client", "crews on the host itself", host, None, EARLIER);
+        known.push(Known { interface: Interface::ClientSocket, speaks: None, side });
+    }
     let mut outside = Vec::new();
     for (side, heard) in heard {
         match side {
@@ -108,11 +121,21 @@ fn row(name: &OldName, sides: &[Known]) -> OldNameRow {
     }
 }
 
-/// The environments of this home's running crews, but the host itself, whose programs are its clients.
-fn vessels(reads: &dyn LifecycleReads, host: Option<&str>) -> Result<BTreeSet<String>, String> {
+/// Where this home's crews run, its daemon having started at `since`. A crew on the host itself uses
+/// the host's own programs, which are its clients.
+fn running(reads: &dyn LifecycleReads, host: Option<&str>, since: DateTime<Utc>) -> Result<Running, String> {
     let itself = host.map(host_direct_environment_name);
-    let launches = crew_sessions::live_launches(reads)?.into_iter().filter(|launch| launch.is_agent() && launch.is_running());
-    Ok(launches.map(|launch| launch.environment().to_owned()).filter(|environment| Some(environment) != itself.as_ref()).collect())
+    let mut running = Running::default();
+    for launch in crew_sessions::live_launches(reads)?.into_iter().filter(|launch| launch.is_agent()) {
+        let Some(started) = launch.started_at() else { continue };
+        let earlier = if itself.as_deref() == Some(launch.environment()) {
+            &mut running.earlier_on_the_host
+        } else {
+            running.vessels.entry(launch.environment().to_owned()).or_default()
+        };
+        *earlier |= started < since;
+    }
+    Ok(running)
 }
 
 /// The vessels and clients of a home that did not say who they are.
@@ -169,8 +192,9 @@ impl RemoteCommandRouter {
     /// The old names this daemon reads, with who needs them here, and every host of the fleet that does.
     async fn old_names_here(&self, hosts: &[Known], more: Vec<Known>) -> Result<OldNamesResponse, String> {
         let daemon = self.daemon();
-        let vessels = vessels(daemon.lifecycle_reads().as_ref(), daemon.local_host_id().as_ref().map(|host| host.as_str()))?;
-        let (here, outside) = of_this_host(daemon.host_name().as_str(), &vessels, &daemon.sides_heard().all());
+        let (heard, host) = (daemon.sides_heard(), daemon.local_host_id());
+        let running = running(daemon.lifecycle_reads().as_ref(), host.as_ref().map(|host| host.as_str()), heard.since)?;
+        let (here, outside) = of_this_host(daemon.host_name().as_str(), &running, &heard.all());
         let names = self.old_names_read().await?;
         let rows = names.iter().map(|name| {
             let mut row = row(name, hosts);
@@ -242,7 +266,8 @@ mod tests {
     use super::*;
 
     // Behaviour (#6004): a name is held up by each running vessel and each of the fleet's own clients
-    // that speaks a version from before its new name, or has not said; not by a vessel that is gone,
+    // that speaks a version from before its new name, or has not said, or runs a crew from before the
+    // daemon started, whatever a newer program beside it said; not by a vessel that is gone,
     // by one that is up to date, or by a client no fleet update reaches, which is told apart.
     #[test]
     fn a_name_is_held_up_by_the_vessels_and_clients_that_know_no_other() {
@@ -252,17 +277,19 @@ mod tests {
         let heard = BTreeMap::from([
             (vessel("old"), speaks(4)),
             (vessel("current"), speaks(5)),
+            (vessel("mixed"), speaks(5)),
             (vessel("gone"), speaks(4)),
             (Side::Client("build old".into()), speaks(8)),
             (Side::Client("build current".into()), speaks(9)),
             (Side::Outside("a browser".into()), Heard { speaks: None, at }),
         ]);
-        let running = ["old", "current", "silent"].map(str::to_owned).into();
+        let vessels = [("old", false), ("current", false), ("mixed", true), ("silent", false)];
+        let running = Running { vessels: vessels.map(|(name, earlier)| (name.to_owned(), earlier)).into(), earlier_on_the_host: true };
         let (known, outside) = of_this_host("here", &running, &heard);
         let name = |since| OldName { kind: Kind::Verb, of: String::new(), name: "was", now: Some("is".into()), since };
         let needed_by = |since| row(&name(since), &known).needed_by.into_iter().map(|side| side.name).collect::<Vec<_>>();
-        assert_eq!(needed_by(&[("vessel", 5), ("client", 9)]), ["old", "silent", "build old"]);
-        assert_eq!(needed_by(&[("client", 9)]), ["build old"]);
+        assert_eq!(needed_by(&[("vessel", 5), ("client", 9)]), ["mixed", "old", "silent", "crews on the host itself", "build old"]);
+        assert_eq!(needed_by(&[("client", 9)]), ["crews on the host itself", "build old"]);
         assert!(needed_by(&[("hosts", 9)]).is_empty());
         assert_eq!(outside.into_iter().map(|side| side.name).collect::<Vec<_>>(), ["a browser"]);
     }

@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_protocol::commands::CrewPromiseOperation;
-use flotilla_protocol::versions::SETTLE_AND_RESOLVE;
+use flotilla_protocol::verbs::{PROMISE_VERDICT, RULING, SUPERVISE};
 use flotilla_protocol::{CallerCrew, CommandValue, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason};
 use flotilla_resources::convoy_reads;
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
@@ -409,7 +409,7 @@ impl SubjectVerb for Contacts {
 
 /// Resolves a stalled crew member of the convoy: resume it, fail its work, or escalate.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.resolve_stall", was("convoy.supervise", SETTLE_AND_RESOLVE), subject = "convoy", effect = "write", crew(supervised))]
+#[verb(name = "convoy.resolve_stall", was(SUPERVISE), subject = "convoy", effect = "write", crew(supervised))]
 struct ResolveStall {
     /// The stalled member's vessel, as its address or its name in the convoy; inferred when exactly
     /// one open stall is about the role.
@@ -476,11 +476,11 @@ async fn stalled_vessel(host: &dyn ConvoyCommands, name: &str, role: &str) -> Re
 
 /// Settles a promise of the convoy in its crew's place: keep it as met, or retract it.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.settle_promise", was("convoy.promise_verdict", SETTLE_AND_RESOLVE), subject = "convoy", effect = "write")]
+#[verb(name = "convoy.settle_promise", was(PROMISE_VERDICT), subject = "convoy", effect = "write")]
 struct SettlePromise {
     /// The promise, by the name the convoy lists it under.
     promise: String,
-    #[param(options("keep", "retract"), was("ruling", SETTLE_AND_RESOLVE))]
+    #[param(options("keep", "retract"), was(RULING))]
     outcome: String,
     #[param(text)]
     reason: String,

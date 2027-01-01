@@ -16,7 +16,7 @@ This project is the `flotilla/` directory of the flotilla-org tree (see the root
 - **A break is a new interface version beside the old**: when a change cannot be additive, raise that interface's current version and serve the new shape beside the old one until the oldest version moves past it. Never change a shape in place.
 - **Renaming something** that travels (a command, a field, a verb, a parameter, a column) is one change, and both names work until nothing needs the old one:
   1. In `versions.rs`, raise `current` of each interface it travels on, and name that version: `const IT_IS_Y: Since = &[("client", 26), ("hosts", 29), ("vessel", 25)];`.
-  2. Rename it, and put the old name beside the definition: `#[shape(was("x", IT_IS_Y))]` on a command type's variant or field, `was("x", IT_IS_Y)` in `#[verb(..)]` or `#[param(..)]`, `Described::Renamed { column: "y", was: Was { name: "x", since: IT_IS_Y } }` on a table, or `Described::Removed(..)` for a column that is gone.
+  2. Rename it, and put the old name beside the definition: `#[shape(was("x", IT_IS_Y))]` on a command type's variant or field, `was("x", IT_IS_Y)` in `#[verb(..)]` or `#[param(..)]` (or `was(CONST)` of a `Was` beside `SUPERVISE` in `flotilla-protocol`'s `verbs.rs`, where `crew_verbs.rs` calls it too), `Described::Renamed { column: "y", was: Was { name: "x", since: IT_IS_Y } }` on a table, or `Described::Removed(..)` for a column that is gone.
   3. Nothing else: either name is read, each side is sent the name its version knows, and a caller by the old name is told the new one. Do not add a serde `alias`, a second verb or a row in the shims list.
   4. `flotilla fleet old-names` says who still needs each old name, and which can go. A cleanup batch deletes those and raises `oldest`.
 

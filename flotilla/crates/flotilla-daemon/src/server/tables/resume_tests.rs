@@ -343,6 +343,38 @@ fn a_watch_naming_a_removed_column_keeps_the_rest_of_its_table_across_a_restart(
     });
 }
 
+// Behaviour (#6004): a reader pages on across a restart that renamed a column it filters and sorts
+// by. One whose condition named a removed column starts again from the first page, for rows before its
+// place may match now.
+#[test]
+fn a_page_cursor_outlives_a_rename_and_starts_again_after_a_removal() {
+    runtime().block_on(async {
+        for (condition, kept) in [(r#"team != "z""#, true), (r#"colour == "red" && team != "z""#, false), (r#"colour == "red""#, false)] {
+            let mut homes = Homes::described(ITEM_BEFORE);
+            homes.write(false, &[item("i0", "o0", "a"), item("i1", "o0", "b")]);
+            let wanted = [("columns", "team"), ("where", condition), ("sort", "team"), ("limit", "1")];
+            let mut wanted: Vec<_> = wanted.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+            let page = |answer: &[Message]| {
+                let resync = answer.iter().any(|message| matches!(message, Message::Resync { .. }));
+                let (rows, cursor) = answer
+                    .iter()
+                    .find_map(|message| match message {
+                        Message::Rows { rows, cursor, .. } => Some((rows.clone(), cursor.clone())),
+                        _ => None,
+                    })
+                    .expect("a page");
+                (resync, rows.iter().map(|row| row["team"].clone()).collect::<Vec<_>>(), cursor)
+            };
+            let (_, first, cursor) = page(&read(&homes.table("watched_item"), &wanted).await);
+            assert_eq!(first, ["a"]);
+            homes.update(ITEM_AFTER);
+            wanted.push(("cursor".into(), cursor.expect("another page")));
+            let (resync, next, _) = page(&read(&homes.table("watched_item"), &wanted).await);
+            assert_eq!((resync, next), if kept { (false, vec![json!("b")]) } else { (true, vec![json!("a")]) }, "{condition}");
+        }
+    });
+}
+
 /// The old names a read's answer says it was asked for.
 fn told(answer: &[Message]) -> Value {
     let Some(Message::Table { schema, .. }) = answer.first() else { panic!("a table first: {answer:?}") };

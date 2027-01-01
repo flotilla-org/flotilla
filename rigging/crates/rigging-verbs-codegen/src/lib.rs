@@ -42,10 +42,14 @@ struct VerbAttrs {
     was: Vec<TokenStream>,
 }
 
-/// `was("name", SINCE)`.
+/// `was("name", SINCE)`, or `was(CONST)` of a `Was` that a caller of the verb also reads.
 fn was(meta: &ParseNestedMeta<'_>, root: &TokenStream) -> syn::Result<TokenStream> {
     let content;
     syn::parenthesized!(content in meta.input);
+    if !content.peek(LitStr) {
+        let declared = content.parse::<syn::Path>()?;
+        return Ok(quote!(#declared));
+    }
     let name = content.parse::<LitStr>()?;
     content.parse::<syn::Token![,]>()?;
     let since = content.parse::<syn::Path>()?;
