@@ -66,6 +66,7 @@ struct LNX_WM_Window
   Vec2S32 configured_size;
   B32 maximized;
   B32 minimized;
+  B32 covered; // wholly, which X11 reports only without a compositor
   B32 fullscreen;
   B32 custom_border;
   F32 custom_title_bar_thickness;

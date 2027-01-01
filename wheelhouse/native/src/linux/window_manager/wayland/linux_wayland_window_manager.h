@@ -151,10 +151,12 @@ struct WAY_WM_Window
   B32 configure_maximized;
   B32 configure_fullscreen;
   B32 configure_activated;
+  B32 configure_suspended;
   B32 configured;
   B32 maximized;
   B32 fullscreen;
   B32 activated;
+  B32 suspended; // the compositor says nobody can see it
   B32 server_decorated;
 
   B32 custom_border;

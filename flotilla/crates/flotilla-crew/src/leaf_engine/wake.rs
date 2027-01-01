@@ -324,6 +324,10 @@ impl ReconcilerWake {
                     if changed {
                         schedule.charter_changed(change.convoy());
                     }
+                    // A vessel that fails or a session that starts may be all a stall waits for.
+                    if let Some(convoy) = change.convoy().filter(|_| !matches!(change, CrewChange::Observed { .. })) {
+                        schedule.launch_changed(convoy);
+                    }
                     match change {
                         // An ended convoy that reads as it did has no rows, and was judged when it ended.
                         CrewChange::Convoy(convoy) if !changed && convoys.get(&convoy).is_some_and(|convoy| convoy.is_over()) => {}
@@ -347,7 +351,6 @@ impl ReconcilerWake {
                             if changed {
                                 self.sync_rows_selected(&namespace, &convoys, Some(&selected)).await?;
                             }
-                            selected.iter().for_each(|convoy| schedule.seated(convoy));
                             self.seats_changed(&mut schedule, Some(selected)).await;
                         }
                         CrewChange::Observed { convoy, .. } => {

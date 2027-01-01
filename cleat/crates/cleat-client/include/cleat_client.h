@@ -667,6 +667,13 @@ uint32_t cleat_session_size_vote(const cleat_session *session);
 /* Whether the connection's limit is why the view may do no more, and not
  * another client. */
 bool cleat_session_limited(const cleat_session *session);
+/* The newest protocol of the process that has the session, 0 while that is not
+ * known. From CLEAT_PROTOCOL_SIZE_RIGHT a view gives up its say in the size
+ * (CLEAT_ROLE_TYPIST) and keeps control throughout; before it the view is
+ * closed and opened again, which a session records as a detach and an attach.
+ * Additive export; no ABI version change. */
+#define CLEAT_PROTOCOL_SIZE_RIGHT 17u
+uint32_t cleat_session_protocol(const cleat_session *session);
 /* Why the daemon closed the attachment: CLEAT_REFUSAL_*. */
 uint32_t cleat_session_refusal(const cleat_session *session);
 /* Needs a view with a say in the size. Set fixed shared geometry; zero/zero restores controller-intersection sizing. */
@@ -801,6 +808,9 @@ bool cleat_view_close_reason(cleat_view *view, cleat_str *out);
 uint32_t cleat_view_role(const cleat_view *view);
 uint32_t cleat_view_size_vote(const cleat_view *view);
 bool cleat_view_limited(const cleat_view *view);
+/* Whether the view has exclusive control. A role request without take gives it
+ * up. Additive export; no ABI version change. */
+bool cleat_view_exclusive(const cleat_view *view);
 bool cleat_view_set_role(cleat_view *view, uint32_t role, bool take);
 bool cleat_view_take_control(cleat_view *view);
 /* The view's window: a controller view votes with it on the grid size. */
