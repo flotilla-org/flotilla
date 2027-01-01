@@ -359,7 +359,7 @@ async fn controllers_reach_the_docker_activated_since_the_start() {
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
     let profile = own_host_profile(&daemon, false);
     let startup = Arc::new(ProviderRegistry::new());
-    let host = LocalHost::published(Arc::clone(&startup), profile.clone(), None);
+    let host = LocalHost::published(Arc::clone(&startup), profile.clone(), None, Default::default());
     let state = ControllerRuntimeState::new(daemon, config, startup, None, "local".into(), "env".into()).with_local_host(host.subscribe());
     let address = "host:local/provider:docker".parse().expect("address");
     assert!(state.environment_providers().get(&address).is_err());
@@ -368,7 +368,7 @@ async fn controllers_reach_the_docker_activated_since_the_start() {
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let registry = flotilla_discovery::registry::command_provider_registry(&[EnvironmentInput::Docker], runner);
     let images = Some(flotilla_environment::environment::docker_image::HostImages::dummy());
-    host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images }));
+    host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images, away: Default::default() }));
     state.environment_providers().get(&address).expect("the provider found since the start");
     tokio::time::timeout(Duration::from_secs(1), builder).await.expect("the builder found since the start");
 }
