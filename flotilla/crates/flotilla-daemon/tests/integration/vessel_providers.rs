@@ -730,7 +730,9 @@ async fn a_crew_that_ends_in_a_stopped_vessel_is_settled_once_it_runs_again() {
         let kept = unpushed && !keeper;
         assert_eq!(counts.live_environments, u64::from(kept), "{case}, now {counts:?}");
         assert_eq!(counts.checkouts_saved - before.checkouts_saved, u64::from(keeper), "{case}, now {counts:?}");
-        assert_eq!(told(&daemon, "could not be removed").await.len(), usize::from(kept), "{case}");
+        let asked = told(&daemon, "could not be removed").await;
+        assert_eq!(asked.len(), usize::from(kept), "{case}: {asked:?}");
+        assert!(asked.iter().all(|one| one.contains("holds work that exists nowhere else")), "{case}: {asked:?}");
     }
 }
 

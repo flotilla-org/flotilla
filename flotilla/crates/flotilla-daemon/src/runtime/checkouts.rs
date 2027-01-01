@@ -35,7 +35,7 @@ use flotilla_vcs::{
 use tracing::{debug, info, warn};
 
 use super::{
-    environments::{kept_stopped, stopped_now},
+    environments::not_removed,
     ports::{finish_clone_delivery, unauthorised_clone, RoutingCheckoutRuntime},
     role_consumer::{Handled, RoleRequests},
 };
@@ -138,12 +138,10 @@ impl CheckoutProvider for EngineCheckoutProvider {
     }
 
     async fn remove(&self, environment: &str, removal: &CheckoutRemoval, owner: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String> {
-        let removed = self.routing.remove_checkout_in(environment, removal, owner).await;
-        let Err(error) = removed else { return removed };
-        Err(match stopped_now(&self.routing.state, environment).await {
-            Some(stopped) => kept_stopped(&stopped, &error),
-            None => error,
-        })
+        match self.routing.remove_checkout_in(environment, removal, owner).await {
+            Ok(removed) => Ok(removed),
+            Err(error) => Err(not_removed(&self.routing.state, environment, error).await),
+        }
     }
 
     async fn protect(&self, environment: &str, clone_path: &str, target: &str, reason: &str) -> Result<(), String> {

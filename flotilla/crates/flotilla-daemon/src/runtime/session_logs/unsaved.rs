@@ -168,17 +168,31 @@ pub(super) enum Saved {
     Start(Option<chrono::DateTime<chrono::Utc>>),
 }
 
-/// What a person reads once a crew's vessel was lost with the end of its conversation, of which
+/// Where the unsaved end of a conversation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Left {
+    /// It went with its vessel.
+    Lost,
+    /// In its vessel, which is stopped and kept.
+    InStopped,
+}
+
+/// What a person reads once a crew's vessel was lost, or stopped, with the end of its conversation, of which
 /// `saved` is held.
-pub(super) fn end_lost(saved: Saved, gone: &str) -> String {
+pub(super) fn end_lost(saved: Saved, left: Left, why: &str) -> String {
     let kept = match saved {
         Saved::Start(Some(at)) => {
-            format!("What it said and did up to {} is saved; what came after is lost.", at.format("%Y-%m-%d %H:%M:%S UTC"))
+            format!("What it said and did up to {} is saved; what came after is not.", at.format("%Y-%m-%d %H:%M:%S UTC"))
         }
         Saved::Start(None) => "What it said and did before that is saved.".to_owned(),
         Saved::Nothing => "None of it was saved.".to_owned(),
     };
-    format!("The end of this crew's conversation was lost with its vessel: {gone}.\n{kept}")
+    match left {
+        Left::Lost => format!("The end of this crew's conversation was lost with its vessel: {why}.\n{kept}"),
+        Left::InStopped => format!(
+            "The end of this crew's conversation was not saved before its vessel stopped: {why}.\n{kept} The rest is in the stopped vessel, and goes when that is removed."
+        ),
+    }
 }
 
 /// What a person reads: the host, then a line a cause with how many crews it hits and which.

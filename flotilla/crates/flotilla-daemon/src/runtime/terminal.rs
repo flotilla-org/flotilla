@@ -51,7 +51,7 @@ use super::agent_exit::{exited_at_every_launch, gave_up};
 use super::crew_launch::{
     added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
 };
-use super::environments::{backing_gone_now, kept_stopped, stopped_now};
+use super::environments::{backing_gone_now, not_removed};
 use super::last_output::last_output;
 use super::launch_asks::{after_failure, connection, SessionAsk};
 use super::restore::{rebuild_home, Launching};
@@ -998,17 +998,6 @@ impl TerminalControllerRuntime {
     }
 }
 
-impl TerminalControllerRuntime {
-    /// What ending `launch`'s session came to, its failure told as its vessel's being stopped where it is.
-    async fn or_stopped(&self, launch: &TerminalRecord, ended: Result<(), String>) -> Result<(), String> {
-        let Err(error) = ended else { return Ok(()) };
-        Err(match stopped_now(&self.state, &launch.environment).await {
-            Some(stopped) => kept_stopped(&stopped, &error),
-            None => error,
-        })
-    }
-}
-
 #[async_trait]
 impl TerminalProvider for TerminalControllerRuntime {
     async fn launch_waits_for(&self, launch: &TerminalRecord) -> Result<Option<String>, String> {
@@ -1102,15 +1091,24 @@ impl TerminalProvider for TerminalControllerRuntime {
     }
 
     async fn kill(&self, launch: &TerminalRecord, session_id: &str) -> Result<(), String> {
-        self.or_stopped(launch, self.kill_session(session_id, launch).await).await
+        match self.kill_session(session_id, launch).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &launch.environment, error).await),
+        }
     }
 
     async fn remove_exit_receipt(&self, launch: &TerminalRecord) -> Result<(), String> {
-        self.or_stopped(launch, TerminalControllerRuntime::remove_exit_receipt(self, launch).await).await
+        match TerminalControllerRuntime::remove_exit_receipt(self, launch).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &launch.environment, error).await),
+        }
     }
 
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String> {
-        self.or_stopped(launch, self.cleanup_session_artifacts(launch, &self.start_of(launch)?).await).await
+        match self.cleanup_session_artifacts(launch, &self.start_of(launch)?).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &launch.environment, error).await),
+        }
     }
 
     fn forget(&self, name: &str) {

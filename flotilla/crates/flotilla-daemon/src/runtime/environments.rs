@@ -8,7 +8,7 @@ use std::{
 
 use flotilla_environment::environment::{EnvironmentHandle, ObservationState};
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
-use flotilla_provisioning::engine::controller::Backing;
+use flotilla_provisioning::engine::controller::{Backing, NOT_LOOKED_AT};
 use flotilla_resources::{checkout_records::CheckoutHolder, convoy_reads, environment_records::EnvironmentRecord, DockerEnvironmentSpec};
 use tracing::{debug, info, warn};
 
@@ -694,11 +694,13 @@ pub(super) async fn stopped_now(state: &Arc<ControllerRuntimeState>, env_ref: &s
     (Ended::of(&observed) == Some(Ended::Stopped)).then(|| how_it_ended(state, handle.id(), &observed))
 }
 
-/// Why what an ended crew left in a vessel that `stopped` could not be removed, which failed with `error`.
-pub(super) fn kept_stopped(stopped: &str, error: &str) -> String {
-    format!(
-        "{stopped}. Its files are kept. Whether they hold work that was not pushed is not known: they are looked at once it runs again. ({error})"
-    )
+/// Why what a crew left in environment `env_ref` could not be removed, which failed with `error`: that
+/// its vessel is stopped, where it is.
+pub(super) async fn not_removed(state: &Arc<ControllerRuntimeState>, env_ref: &str, error: String) -> String {
+    match stopped_now(state, env_ref).await {
+        Some(stopped) => format!("{stopped}. Its files are kept. {NOT_LOOKED_AT}. ({error})"),
+        None => error,
+    }
 }
 
 /// How a backing that does not run was found.

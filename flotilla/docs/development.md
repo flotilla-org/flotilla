@@ -294,7 +294,8 @@ and any session-log store the host ships to has their conversation. One that hel
 a checkout of its own, or conversation lines no store is known to have, is left
 for the 10 minutes, since neither can be saved while it is stopped: start the
 container by hand in that time to recover them. It is then left alone while it
-runs, and for 10 minutes more once it stops. On a host that ships session
+runs, and for 10 minutes more once it stops, until its record is archived a week
+after it ended. On a host that ships session
 logs nowhere, a crew's conversation goes with its container, as at any teardown.
 
 Whether a vessel stopped, is gone, or cannot be asked are told apart:
