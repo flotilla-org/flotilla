@@ -53,7 +53,7 @@ struct Searches {
 pub(super) async fn discover_branches(daemon: Arc<InProcessDaemon>, namespace: String) {
     let reads = daemon.lifecycle_reads();
     // Both are followed before the convoys are listed, so a change between the two is not missed.
-    let mut convoys = crew_changes::changes(Arc::clone(&reads)).ready_chunks(64);
+    let mut convoys = crew_changes::recorded_changes(Arc::clone(&reads)).ready_chunks(64);
     let mut records = match daemon.change_request_record_changes().await {
         Ok(changes) => Some(changes),
         Err(error) => {

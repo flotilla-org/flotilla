@@ -34,12 +34,22 @@ use super::sources::{change_request_sources, freshest_change_requests};
 use super::stalls::{
     declared_stall, is_active_change_request_probe, is_merged_settlement_probe, launch_underway, submitted_change_requests,
 };
+use super::supervision::Offer;
 use super::{EpisodeKeyFields, LeafSubscriptionRow, LeafSubscriptionTable, LeafWatcher, UnableEvidenceKey};
 use flotilla_resources::{queued_message_evidence, queued_session_evidence, queued_turn_session};
 
 #[derive(Clone)]
 pub(super) struct ReconcilerWake {
     pub(super) subscriptions: LeafSubscriptionTable,
+}
+
+/// What reading a changed convoy again found.
+#[derive(Default)]
+struct Reread {
+    /// It reads differently than it did.
+    differs: bool,
+    /// It offers others' stalls something else than it did, or nothing now.
+    offers_else: bool,
 }
 
 #[derive(Default)]
@@ -125,24 +135,36 @@ impl ReconcilerWake {
         Ok(listed.iter().filter(|convoy| convoy.here).map(|convoy| (convoy.name().to_owned(), Arc::clone(convoy))).collect())
     }
 
-    /// Reads convoy `name` again into `held`, the convoys of this home a pass judges; whether it
-    /// reads differently than it did. One no longer listed is heard gone. Another home's is held
-    /// by none, so its change always tells.
+    /// Reads convoy `name` again into `held`, the convoys of this home a pass judges, and `offers`;
+    /// whether it reads differently than it did, and whether it offers others' stalls something else.
+    /// One no longer listed is heard gone. Another home's is not in `held`, so it always reads
+    /// differently.
     async fn read_again(
         &self,
         namespace: &str,
         name: &str,
         held: &mut HashMap<String, Arc<ConvoyRead>>,
+        offers: &mut HashMap<String, Vec<Offer>>,
         schedule: &mut StallSchedule,
-    ) -> bool {
-        let read = match self.subscriptions.listed_convoys() {
-            Ok(listed) => listed.iter().find(|convoy| convoy.here && convoy.name() == name).cloned(),
+    ) -> Reread {
+        let copies: Vec<_> = match self.subscriptions.listed_convoys() {
+            Ok(listed) => listed.iter().filter(|convoy| convoy.name() == name).cloned().collect(),
             Err(error) => {
                 tracing::warn!(namespace, convoy = name, %error, "a convoy that changed cannot be read; it is judged as last read");
-                return false;
+                return Reread::default();
             }
         };
-        match read {
+        let offered: Vec<_> = copies.iter().map(|convoy| Offer::of(convoy)).collect();
+        let offers_else = match offered.is_empty() {
+            true => offers.remove(name).is_some(),
+            false => {
+                offers.get(name) != Some(&offered) && {
+                    offers.insert(name.to_owned(), offered);
+                    true
+                }
+            }
+        };
+        let differs = match copies.into_iter().find(|convoy| convoy.here) {
             Some(convoy) => {
                 let differs = held.get(name) != Some(&convoy);
                 held.insert(name.to_owned(), convoy);
@@ -154,7 +176,17 @@ impl ReconcilerWake {
                 }
                 true
             }
+        };
+        Reread { differs, offers_else }
+    }
+
+    /// What every convoy listed now, at every home, offers the stalls of others, by its name.
+    fn offers(&self) -> Result<HashMap<String, Vec<Offer>>, String> {
+        let mut offers = HashMap::<String, Vec<Offer>>::new();
+        for convoy in self.subscriptions.listed_convoys()?.iter() {
+            offers.entry(convoy.name().to_owned()).or_default().push(Offer::of(convoy));
         }
+        Ok(offers)
     }
 
     /// Writes `patch` to this home's notes on `convoy`, as it reads now.
@@ -262,6 +294,7 @@ impl ReconcilerWake {
         // So are checkouts: a convoy's rows read the checkouts held for it.
         let mut checkout_changes = self.subscriptions.inner.lifecycle_reads.checkouts().ok().map(|checkouts| checkouts.changes());
         let mut convoys = self.local_convoys()?;
+        let mut offers = self.offers()?;
         let mut wake_rx = self.subscriptions.inner.reconciler_tx.subscribe();
         // What the stall judge reads besides the rows' inputs: the seats' messages and their agents'
         // sessions; and the supervision and delivery declarations.
@@ -281,9 +314,12 @@ impl ReconcilerWake {
             tokio::select! {
                 () = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {}
                 Some(change) = crew_watch.next() => {
-                    let changed = match change.convoy() {
-                        Some(convoy) => self.read_again(&namespace, convoy, &mut convoys, &mut schedule).await,
-                        None => false,
+                    // What is only observed of a session changes no convoy's reading.
+                    let Reread { differs: changed, offers_else } = match change.convoy() {
+                        Some(convoy) if !matches!(change, CrewChange::Observed { .. }) => {
+                            self.read_again(&namespace, convoy, &mut convoys, &mut offers, &mut schedule).await
+                        }
+                        _ => Reread::default(),
                     };
                     if changed {
                         schedule.charter_changed(change.convoy());
@@ -311,9 +347,13 @@ impl ReconcilerWake {
                             if changed {
                                 self.sync_rows_selected(&namespace, &convoys, Some(&selected)).await?;
                             }
-                            self.seats_changed(&mut schedule, &convoys, Some(selected)).await;
+                            self.seats_changed(&mut schedule, Some(selected)).await;
+                        }
+                        CrewChange::Observed { convoy, .. } => {
+                            self.seats_changed(&mut schedule, Some(convoy.into_iter().collect())).await;
                         }
                         CrewChange::Every => {
+                            offers = self.offers()?;
                             let held = std::mem::replace(&mut convoys, self.local_convoys()?);
                             for name in held.keys().filter(|name| !convoys.contains_key(*name)) {
                                 self.heard_gone(&namespace, name, clock.now(), &mut schedule).await;
@@ -322,7 +362,7 @@ impl ReconcilerWake {
                             schedule.charter_changed(None);
                         }
                     }
-                    if changed {
+                    if offers_else {
                         // Any launch, another home's included, may be a stalled seat's supervisor.
                         schedule.changed(Some(&stalled(&convoys)));
                     }
@@ -350,7 +390,7 @@ impl ReconcilerWake {
                         // A session no crew runs in may be the one a waiting crew asked: its end
                         // ends the wait.
                         let selected = selected.map(|selected| if selected.is_empty() { waiting(&convoys) } else { selected });
-                        self.seats_changed(&mut schedule, &convoys, selected).await;
+                        self.seats_changed(&mut schedule, selected).await;
                     }
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Heard { origin }) => schedule.heard(&origin),
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Rescanned) => schedule.sessions_rescanned(),
@@ -475,28 +515,14 @@ impl ReconcilerWake {
         Ok(())
     }
 
-    /// The crew sessions of `selected` convoys changed, or any convoy's for `None`: those convoys
-    /// are judged again, with each convoy one of them supervises and each stall awaiting a
-    /// supervisor.
-    async fn seats_changed(
-        &self,
-        schedule: &mut StallSchedule,
-        convoys: &HashMap<String, Arc<ConvoyRead>>,
-        selected: Option<HashSet<String>>,
-    ) {
-        let Some(selected) = selected else {
+    /// What the crews of `selected` convoys are doing changed, or any convoy's for `None`: those
+    /// convoys are judged again, with each convoy one of them supervises. No other stall turns on it.
+    async fn seats_changed(&self, schedule: &mut StallSchedule, selected: Option<HashSet<String>>) {
+        let Some(mut judged) = selected else {
             schedule.changed(None);
             return;
         };
-        let supervised = self.subscriptions.rows().await.into_iter().filter_map(|row| match (&row.maker, row.watcher) {
-            (LeafMaker::Supervisor { convoy, .. }, LeafWatcher::ReconcilerWake { convoy: supervised }) if selected.contains(convoy) => {
-                Some(supervised)
-            }
-            _ => None,
-        });
-        let mut judged: HashSet<String> = supervised.collect();
-        judged.extend(stalled(convoys));
-        judged.extend(selected);
+        judged.extend(self.subscriptions.supervised_by(&judged).await);
         schedule.changed(Some(&judged));
     }
 
