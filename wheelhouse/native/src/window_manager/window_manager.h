@@ -121,7 +121,9 @@ struct WM_WindowFacts
   B32 maximized;
   B32 minimized; // never under Wayland, which doesn't tell a client
   B32 shown;     // has been put on screen and not hidden
-  B32 visible;   // some part may be seen; where covering isn't reported, shown and not minimized
+  // Some part may be seen: not while the window is covered, or the screen is
+  // locked or asleep, where the system says so (docs/design/remote-terminals.md).
+  B32 visible;
   B32 live_resize;
 };
 

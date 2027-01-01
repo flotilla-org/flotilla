@@ -39,9 +39,10 @@ use flotilla_provider_runtime::{
     ChannelLabel, CommandLines, CommandOutput, CommandRunner,
 };
 use flotilla_resources::{crew_sessions, lifecycle_reads::LifecycleReads, unreadable};
+use rigging_pinned_file::PinnedFile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 use super::discovery::SshHostProfile;
@@ -415,8 +416,8 @@ pub(super) trait VesselAgents: Send + Sync {
     ) -> Result<Arc<ProviderRegistry>, String>;
 }
 
-/// Finds the controller's agent build for a host platform.
-type AgentBuild = Box<dyn Fn(&flotilla_environment::platform::Platform) -> Result<PathBuf, String> + Send + Sync>;
+/// Finds the controller's agent build for a host platform: the same one each time, so it is read once.
+type AgentBuild = Box<dyn Fn(&flotilla_environment::platform::Platform) -> Result<PinnedFile, String> + Send + Sync>;
 
 /// Drydock's SSH transport to agents copied from this generation.
 pub(super) struct SshVesselAgents {
@@ -425,22 +426,20 @@ pub(super) struct SshVesselAgents {
     /// change under a running controller, so a transient probe failure keeps
     /// the known value instead of flapping readiness.
     platforms: StdMutex<HashMap<EnvironmentId, HostPlatform>>,
-    /// One read of each agent build, shared by its hosts' vessels.
-    builds: StdMutex<HashMap<PathBuf, Arc<OnceCell<Vec<u8>>>>>,
 }
 
 impl Default for SshVesselAgents {
     /// Resolve the agent from the complete verified guest catalog.
     fn default() -> Self {
         Self::with_agent_build(Box::new(|platform| {
-            flotilla_environment::guest_tools::GuestTools::installed(platform).map(|tools| tools.agent())
+            flotilla_environment::guest_tools::GuestTools::installed(platform).map(|tools| tools.agent().clone())
         }))
     }
 }
 
 impl SshVesselAgents {
     pub(super) fn with_agent_build(agent_build: AgentBuild) -> Self {
-        Self { agent_build, platforms: StdMutex::default(), builds: StdMutex::default() }
+        Self { agent_build, platforms: StdMutex::default() }
     }
 
     async fn platform(&self, profile: &SshHostProfile) -> Result<HostPlatform, String> {
@@ -454,7 +453,7 @@ impl SshVesselAgents {
     }
 
     /// Admit the observed guest target before selecting its complete catalog build.
-    fn supported(&self, platform: &HostPlatform) -> Result<PathBuf, (&'static str, String)> {
+    fn supported(&self, platform: &HostPlatform) -> Result<PinnedFile, (&'static str, String)> {
         if platform.drydock() != flotilla_environment::guest_tools::linux_amd64() {
             return Err(("NoPlatformBuild", format!("unsupported guest platform {platform}; only linux/amd64 is admitted")));
         }
@@ -507,7 +506,6 @@ impl VesselAgents for SshVesselAgents {
     ) -> Result<Arc<dyn VesselHandle>, String> {
         let reach = profile.vessel_agent.clone()?;
         let build = self.supported(platform).map_err(|(_, message)| message)?;
-        let cache = self.builds.lock().expect("builds").entry(build.clone()).or_default().clone();
         let connector = HostAgentConnector::new(
             profile.runner.clone(),
             Arc::new(SshAgentTransport::new(reach, Duration::from_secs(30))),
@@ -517,7 +515,6 @@ impl VesselAgents for SshVesselAgents {
             Duration::from_secs(60),
             &vessel_base(profile, paths)?,
         )
-        .with_executable_cache(cache)
         .with_store(paths.store.clone())
         .with_vessel(format!("{}/{}", vessel.environment, vessel.vessel));
         let runner = AgentRunner::new(Arc::new(connector), local.into()).with_writable_bases(WritableBases::Host);

@@ -19,7 +19,7 @@ for a fresh lens, skipping captures the scene doesn't need.
 | `facing` | Opt in with `casts_facing` for vehicle flanks. Use the supplied pair, lane and projection, forward depth and alpha `4 * (1 - fragment depth)`. |
 | `planar` | Water reflection then refraction, single sample. Clip original positions with `capture.clip_plane()`. Mirror Y and the eye for reflection, write opaque alpha. For refraction write `level - world_y` in alpha. |
 | `world` | Draw after stock solids into linear HDR and depth. Bind `lens.lit` for the [frame](crates/world/src/shaders/frame.slang), sun map and comparison sampler. Stock sky and glass follow. Return `fills_sky() == true` only if you fill every background sample. |
-| `resolve` | Return true from `resolves()`. Read the single-sample lit image or the previous resolve's output. Write a **complete** replacement to the other target. Prism swaps the two after each layer. |
+| `resolve` | Read the single-sample lit image or the previous resolve's output. Write a **complete** replacement to the other target. Prism swaps the two after each layer. |
 | [Develop](crates/world/src/world.slang) | Prism finishes the last image for presentation. Only the last active resolve can request `display_linear_output()` to bypass stock effects, grade and tone mapping. Crop, aperture and output encoding still apply. |
 
 Use `lens.size` for scratch images. A budget can shrink the internal image.
@@ -89,7 +89,14 @@ write zero, or negative reciprocal W for submerged or contour depth.
 Preserve alpha through colour edits. A private object mask in alpha requires
 control over every consumer, including develop.
 
-For scene depth return true from `axial_depth()` and read `lens.samples.axial`
+A geometry layer can omit `Layer::resolver`. For a custom image pass,
+implement `Resolve` and return `Some(self)` from `Layer::resolver` as in
+[Loom’s air](crates/loom/src/air.rs), or [delegate to an existing
+pass](crates/fathom/src/optics.rs). Return `None` to skip the pass.
+Prism queries the stack before compute to plan attachment storage. Keep
+the same pass available through the draw.
+
+For scene depth return true from `Resolve::axial_depth` and read `lens.samples.axial`
 in `resolve`. This RG16Float image stores reciprocal axial distance, nearest
 in red and mean across samples in green. Clear contributes zero. Fragments
 without depth writes contribute nothing. For original multisample colour

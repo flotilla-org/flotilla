@@ -92,7 +92,7 @@ impl Greeting {
     pub fn prove(self, key: &Key, host: &Fingerprint, challenge: &[u8]) -> Result<Vec<u8>, NotProven> {
         let to_sign = self.check(host, challenge)?;
         let signature = key.sign(to_sign.message());
-        Ok(to_sign.signed(key.public(), signature)?)
+        Ok(to_sign.signed(key.public_bytes(), signature)?)
     }
 }
 
@@ -123,8 +123,8 @@ impl Challenge {
     /// Answers a caller's greeting with the frame that proves `key`. `nonce` is
     /// random, and never used again.
     pub fn new(key: &Key, nonce: [u8; 32], greeting: &[u8]) -> Result<(Vec<u8>, Self), NotAFrame> {
-        let transcript = transcript(&decode(greeting)?, &nonce, &key.public());
-        let proof = Proof { key: key.public(), nonce, signature: key.sign(&transcript).to_vec() };
+        let transcript = transcript(&decode(greeting)?, &nonce, &key.public_bytes());
+        let proof = Proof { key: key.public_bytes(), nonce, signature: key.sign(&transcript).to_vec() };
         Ok((encode(&proof)?, Self { transcript }))
     }
 

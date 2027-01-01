@@ -58,7 +58,7 @@ impl Model<'_> {
         };
         let (a, b, d) = (points[0], points[1], points[N - 1]);
         let n = self.axes * (b - a).cross(d - a).normalize_or_zero();
-        let i = self.mesh.vertices.len() as u32;
+        let i = self.mesh.geometry.vertices.len() as u32;
         for p in points {
             self.mesh.vertex(
                 self.origin + self.axes * p,
@@ -69,9 +69,15 @@ impl Model<'_> {
                 kind,
             );
         }
-        self.mesh.indices.extend_from_slice(&[i, i + 1, i + 2]);
+        self.mesh
+            .geometry
+            .indices
+            .extend_from_slice(&[i, i + 1, i + 2]);
         if N == 4 {
-            self.mesh.indices.extend_from_slice(&[i, i + 2, i + 3]);
+            self.mesh
+                .geometry
+                .indices
+                .extend_from_slice(&[i, i + 2, i + 3]);
         }
     }
     // Profiles run counterclockwise in XY, from tail towards nose.
@@ -202,10 +208,10 @@ fn gantry(m: &mut Model<'_>, foot: Vec3, s: f32, light: Finish, upper: bool) {
 }
 #[cfg(feature = "racing")]
 pub(crate) fn track(input: &crate::Input, _: &crate::Publications, mesh: &mut Mesh) {
-    let base = mesh.vertices.len();
+    let base = mesh.geometry.vertices.len();
     course(mesh, &input.ground, input.state[0]);
     // Trackside geometry passes the shutter at course speed.
-    for vertex in &mut mesh.vertices[base..] {
+    for vertex in &mut mesh.geometry.vertices[base..] {
         vertex.position[3] = 5.;
     }
 }
@@ -289,15 +295,15 @@ fn race_mesh_has_valid_faces() {
     let mut mesh = output.mesh;
     crate::COUPES.geometry.unwrap()(&input, &output.published, &mut mesh);
     mesh.bake_rigid();
-    assert!(!mesh.indices.is_empty());
+    assert!(!mesh.geometry.indices.is_empty());
     super::spray(&mut mesh, &[[0., 1., 2., 0.025]]);
-    for vertex in &mesh.vertices {
+    for vertex in &mesh.geometry.vertices {
         let [x, y, z, _] = vertex.normal;
         assert!((v(x, y, z).length_squared() - 1.).abs() < 1e-4);
     }
-    for triangle in mesh.indices.as_chunks::<3>().0 {
+    for triangle in mesh.geometry.indices.as_chunks::<3>().0 {
         let [a, b, c] = [0, 1, 2].map(|j| {
-            let p = mesh.vertices[triangle[j] as usize].position;
+            let p = mesh.geometry.vertices[triangle[j] as usize].position;
             v(p[0], p[1], p[2])
         });
         assert!((b - a).cross(c - a).length_squared() > 0.);
@@ -321,7 +327,7 @@ fn lights_travel_with_the_diffusers() {
             );
             mesh.bake_rigid();
             let mut corners = [0; 6];
-            for vertex in mesh.vertices.iter().filter(|v| v.color[3] == 8.) {
+            for vertex in mesh.geometry.vertices.iter().filter(|v| v.color[3] == 8.) {
                 let p = Vec3::from_slice(&vertex.position);
                 if (p.y - LAMP_Y).abs() > 0.001 {
                     continue;

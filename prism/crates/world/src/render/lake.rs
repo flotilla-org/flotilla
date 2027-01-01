@@ -16,12 +16,12 @@ impl Lake {
     pub fn new(d: &Device, source: &'static Mesh) -> Self {
         let vertices = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Lake grid"),
-            contents: bytemuck::cast_slice(&source.vertices),
+            contents: bytemuck::cast_slice(&source.geometry.vertices),
             usage: BufferUsages::VERTEX | BufferUsages::STORAGE,
         });
         let indices = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Lake topology"),
-            contents: bytemuck::cast_slice(&source.indices),
+            contents: bytemuck::cast_slice(&source.geometry.indices),
             usage: BufferUsages::INDEX,
         });
         let wake = buffer(d, 16, BufferUsages::UNIFORM);
@@ -49,7 +49,11 @@ impl Lake {
         });
         Self {
             #[cfg(feature = "lakeside-shaders")]
-            uniform_lake: source.vertices.iter().all(|v| v.position[3] == 1.4),
+            uniform_lake: source
+                .geometry
+                .vertices
+                .iter()
+                .all(|v| v.position[3] == 1.4),
             source,
             pipeline,
             group,
@@ -71,12 +75,16 @@ impl Lake {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
-        pass.dispatch_workgroups((self.source.vertices.len() as u32).div_ceil(128), 1, 1);
+        pass.dispatch_workgroups(
+            (self.source.geometry.vertices.len() as u32).div_ceil(128),
+            1,
+            1,
+        );
     }
 
     pub fn draw(&self, pass: &mut RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
-        pass.draw_indexed(0..self.source.indices.len() as u32, 0, 0..1);
+        pass.draw_indexed(0..self.source.geometry.indices.len() as u32, 0, 0..1);
     }
 }

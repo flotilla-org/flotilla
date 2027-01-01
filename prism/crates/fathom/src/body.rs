@@ -51,10 +51,10 @@ pub struct Skin {
 }
 
 fn normals(mesh: &mut Mesh, first: usize, start: usize, seam: Option<(usize, usize)>) {
-    let mut sum = vec![Vec3::ZERO; mesh.vertices.len() - first];
-    for tri in mesh.indices[start..].as_chunks::<3>().0 {
-        let [a, b, c] =
-            [tri[0], tri[1], tri[2]].map(|i| Vec3::from_slice(&mesh.vertices[i as usize].position));
+    let mut sum = vec![Vec3::ZERO; mesh.geometry.vertices.len() - first];
+    for tri in mesh.geometry.indices[start..].as_chunks::<3>().0 {
+        let [a, b, c] = [tri[0], tri[1], tri[2]]
+            .map(|i| Vec3::from_slice(&mesh.geometry.vertices[i as usize].position));
         let n = (b - a).cross(c - a);
         for &i in tri {
             sum[i as usize - first] += n;
@@ -67,7 +67,7 @@ fn normals(mesh: &mut Mesh, first: usize, start: usize, seam: Option<(usize, usi
             (sum[a], sum[b]) = (n, n);
         }
     }
-    for (v, n) in mesh.vertices[first..].iter_mut().zip(sum) {
+    for (v, n) in mesh.geometry.vertices[first..].iter_mut().zip(sum) {
         let n = n.normalize_or(Vec3::Y);
         v.normal[..3].copy_from_slice(&n.to_array());
     }
@@ -81,7 +81,7 @@ fn loft(
     columns: usize,
     skin: impl Fn(f32, f32, Vec3) -> Skin,
 ) {
-    let (first, start) = (mesh.vertices.len(), mesh.indices.len());
+    let (first, start) = (mesh.geometry.vertices.len(), mesh.geometry.indices.len());
     let place = |s: f32, a: f32| {
         let q = ring(along(table, s), a);
         Vec3::new(q.x, q.y, length * (0.5 - s))
@@ -111,7 +111,8 @@ fn loft(
     for i in 0..rows as u32 {
         for j in 0..columns as u32 {
             let a = first as u32 + i * w + j;
-            mesh.indices
+            mesh.geometry
+                .indices
                 .extend([a, a + w, a + 1, a + 1, a + w, a + w + 1]);
         }
     }
@@ -119,10 +120,10 @@ fn loft(
     for (row, flip) in [(0, false), (rows as u32, true)] {
         let base = first as u32 + row * w;
         let c = (0..columns as u32)
-            .map(|j| Vec3::from_slice(&mesh.vertices[(base + j) as usize].position))
+            .map(|j| Vec3::from_slice(&mesh.geometry.vertices[(base + j) as usize].position))
             .sum::<Vec3>()
             / columns as f32;
-        let sample = mesh.vertices[base as usize];
+        let sample = mesh.geometry.vertices[base as usize];
         let hub = mesh.push_vertex(Vertex::local(
             c,
             Vec3::Y,
@@ -133,7 +134,8 @@ fn loft(
         ));
         for j in 0..columns as u32 {
             let (a, b) = (base + j, base + j + 1);
-            mesh.indices
+            mesh.geometry
+                .indices
                 .extend(if flip { [hub, b, a] } else { [hub, a, b] });
         }
     }
@@ -158,7 +160,7 @@ fn fin(mesh: &mut Mesh, f: &Fin, detail: usize) {
     let across = if detail == 0 { 1 } else { detail.max(2) };
     let rows = (f.outline.len() - 1) * detail.max(1);
     for side in if detail == 0 { &[1f32][..] } else { &[1., -1.] } {
-        let (first, start) = (mesh.vertices.len(), mesh.indices.len());
+        let (first, start) = (mesh.geometry.vertices.len(), mesh.geometry.indices.len());
         for i in 0..=rows {
             let x = i as f32 / rows as f32 * (f.outline.len() - 1) as f32;
             let k = (x as usize).min(f.outline.len() - 2);
@@ -193,17 +195,17 @@ fn fin(mesh: &mut Mesh, f: &Fin, detail: usize) {
                 } else {
                     [a, a + 1, a + w, a + 1, a + w + 1, a + w]
                 };
-                mesh.indices.extend(quad);
+                mesh.geometry.indices.extend(quad);
             }
         }
         normals(mesh, first, start, None);
         // Orient towards the declared side whatever the outline's handedness.
-        let mean: Vec3 = mesh.vertices[first..]
+        let mean: Vec3 = mesh.geometry.vertices[first..]
             .iter()
             .map(|v| Vec3::from_slice(&v.normal))
             .sum();
         if mean.dot(normal * *side) < 0. {
-            for v in &mut mesh.vertices[first..] {
+            for v in &mut mesh.geometry.vertices[first..] {
                 for n in &mut v.normal[..3] {
                     *n = -*n;
                 }
@@ -423,8 +425,8 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
     };
     let mut m = Mesh::default();
     loft(&mut m, BODY, WHALE, rows, columns, skin);
-    let first = m.vertices.len();
-    let start = m.indices.len();
+    let first = m.geometry.vertices.len();
+    let start = m.geometry.indices.len();
     loft(&mut m, JAW, 2.9, 30, 16, |s, _, p| Skin {
         paint: Vec3::splat(0.21).lerp(
             Vec3::new(0.64, 0.60, 0.55),
@@ -435,7 +437,7 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
     });
     // Seat the lower jaw in the throat along its entire length. A straight
     // cantilever left daylight beneath the blunt end of the head.
-    for v in &mut m.vertices[first..] {
+    for v in &mut m.geometry.vertices[first..] {
         v.position[2] += 4.35;
         let s = 0.5 - v.position[2] / WHALE;
         v.position[1] += along(BODY, s)[3] - 0.018 + 0.13 * ease(0.18, 0.275, s);
@@ -477,11 +479,11 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
             paint: dark,
             rough: 0.55,
         };
-        let first = m.vertices.len();
+        let first = m.geometry.vertices.len();
         fin(&mut m, &fluke, 7);
         // Relax the tips and twist the outer foil. Transform the normals
         // with the inverse transpose of this shear on both sides.
-        for v in &mut m.vertices[first..] {
+        for v in &mut m.geometry.vertices[first..] {
             let u = v.position[0] / fluke.reach.x;
             let bend = -0.22 + 0.17 * (v.position[2] + 6.5);
             v.position[1] += u * u * bend;
@@ -542,12 +544,12 @@ fn coarse_index(index: usize) -> usize {
 
 fn morph(coarse: &Mesh, fine: &Mesh, t: f32) -> Mesh {
     let mut mesh = Mesh::default();
-    mesh.indices.clone_from(&fine.indices);
-    mesh.vertices.clone_from(&fine.vertices);
+    mesh.geometry.indices.clone_from(&fine.geometry.indices);
+    mesh.geometry.vertices.clone_from(&fine.geometry.vertices);
     let loft = (NEAR_GRID.0 + 1) * (NEAR_GRID.1 + 1) + 2;
     let blend = |a: [f32; 4], b: [f32; 4]| Vec4::from(a).lerp(Vec4::from(b), t).to_array();
-    for (i, v) in mesh.vertices[..loft].iter_mut().enumerate() {
-        let from = coarse.vertices[coarse_index(i)];
+    for (i, v) in mesh.geometry.vertices[..loft].iter_mut().enumerate() {
+        let from = coarse.geometry.vertices[coarse_index(i)];
         v.position = blend(from.position, v.position);
         v.color = blend(from.color, v.color);
         v.normal = blend(from.normal, v.normal);
@@ -563,6 +565,7 @@ fn collapsing_the_fine_whale_recovers_the_coarse_triangles() {
     let far = bodies.get(0);
     let near = bodies.get(FINE);
     let collapsed: Vec<_> = near
+        .geometry
         .indices
         .as_chunks::<3>()
         .0
@@ -573,8 +576,9 @@ fn collapsing_the_fine_whale_recovers_the_coarse_triangles() {
         })
         .flatten()
         .collect();
-    assert!(collapsed == far.indices);
+    assert!(collapsed == far.geometry.indices);
     let mut previous = far
+        .geometry
         .vertices
         .iter()
         .map(|v| Vec3::from_slice(&v.position))
@@ -585,12 +589,12 @@ fn collapsing_the_fine_whale_recovers_the_coarse_triangles() {
         let body = bodies.get(level);
         assert!(std::sync::Arc::ptr_eq(&body, &bodies.get(level)));
         let mut next = Vec::new();
-        for (i, v) in body.vertices.iter().enumerate() {
+        for (i, v) in body.geometry.vertices.iter().enumerate() {
             let p = Vec3::from_slice(&v.position);
             assert!(p.is_finite() && Vec3::from_slice(&v.normal).is_normalized());
             let old = coarse_index(i);
             largest_step = largest_step.max(p.distance(previous[if level == 1 { old } else { i }]));
-            jump = jump.max(p.distance(Vec3::from_slice(&far.vertices[old].position)));
+            jump = jump.max(p.distance(Vec3::from_slice(&far.geometry.vertices[old].position)));
             next.push(p);
         }
         previous = next;
@@ -712,12 +716,13 @@ fn bodies_are_closed_finite_and_face_outwards() {
         (shark(), SHARK),
     ] {
         assert!(mesh
+            .geometry
             .indices
             .iter()
-            .all(|&i| (i as usize) < mesh.vertices.len()));
+            .all(|&i| (i as usize) < mesh.geometry.vertices.len()));
         let mut z = [f32::INFINITY, f32::NEG_INFINITY];
         let mut outward = 0.;
-        for v in &mesh.vertices {
+        for v in &mesh.geometry.vertices {
             let (p, n) = (Vec3::from_slice(&v.position), Vec3::from_slice(&v.normal));
             assert!(p.is_finite() && (n.length() - 1.).abs() < 1e-3);
             z = [z[0].min(p.z), z[1].max(p.z)];
@@ -725,9 +730,9 @@ fn bodies_are_closed_finite_and_face_outwards() {
         }
         assert!((z[1] - z[0]) > 0.85 * length && (z[1] - z[0]) < 1.15 * length);
         assert!(
-            outward > 0.5 * mesh.vertices.len() as f32,
+            outward > 0.5 * mesh.geometry.vertices.len() as f32,
             "{outward} of {}",
-            mesh.vertices.len()
+            mesh.geometry.vertices.len()
         );
     }
 }
@@ -742,9 +747,10 @@ impl WhaleBodies {
         let mut count = 0;
         for mesh in self.0.iter().flatten() {
             count += 1;
-            capacity += mesh.vertices.capacity() * size_of::<Vertex>()
-                + mesh.indices.capacity() * size_of::<u32>();
-            used += size_of_val(mesh.vertices.as_slice()) + size_of_val(mesh.indices.as_slice());
+            capacity += mesh.geometry.vertices.capacity() * size_of::<Vertex>()
+                + mesh.geometry.indices.capacity() * size_of::<u32>();
+            used += size_of_val(mesh.geometry.vertices.as_slice())
+                + size_of_val(mesh.geometry.indices.as_slice());
         }
         (count, capacity, used)
     }

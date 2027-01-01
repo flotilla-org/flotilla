@@ -130,6 +130,17 @@ pub fn drydock_driver<'a>(
     flotilla_resources::drydock_driver(statuses, drydock)
 }
 
+/// Why `host`, whose daemon drives `drydock`, does not reach its drydockd now; none where it does, or
+/// drives another.
+pub(crate) fn drydockd_away<'a>(
+    host: &'a ResourceObject<ResourceHost>,
+    drydock: &flotilla_protocol::provider::PublicationId,
+) -> Option<&'a str> {
+    let away = flotilla_resources::drydockd_unreachable_condition_type(Some(drydock));
+    let condition = host.status.as_ref()?.conditions.iter().find(|condition| condition.condition_type == away)?;
+    Some(&condition.message)
+}
+
 pub async fn placement_target_host(
     hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
@@ -282,6 +293,40 @@ pub fn closed_host_refusals(hosts: &[ResourceObject<ResourceHost>], kinds: &[Res
 
 pub fn is_ssh_host(host: &ResourceObject<ResourceHost>) -> bool {
     matches!(host.spec.connection, flotilla_resources::HostConnection::SshHost { .. })
+}
+
+/// Why it is not known whether the provider that would realise `kind` on `host` is ready, where that
+/// is all that keeps it from being chosen: the host has yet to say which providers it has, or a
+/// container engine or a drydockd gave no answer when asked.
+pub(crate) fn provider_readiness_unknown(host: &ResourceObject<ResourceHost>, kind: &ResourceObject<FulfilmentKind>) -> Option<String> {
+    use flotilla_protocol::provider::{ProviderAdvertisement, ProviderReadiness};
+    let container = matches!(kind.spec.realisation, FulfilmentRealisation::DockerPerVessel { .. });
+    let local = container || kind.spec.realisation == FulfilmentRealisation::HostDirect;
+    if let FulfilmentRealisation::Drydock { drydock, .. } = &kind.spec.realisation {
+        if let Some(reason) = drydockd_away(host, drydock) {
+            return Some(reason.to_owned());
+        }
+    }
+    let drydock = matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. });
+    let advertised = host.status.as_ref()?.capabilities.get(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY)?;
+    let mut providers: Vec<ProviderAdvertisement> = serde_json::from_value(advertised.clone()).ok()?;
+    // Every host has one that runs crews on the host itself, once it has looked.
+    if local && providers.is_empty() && !is_ssh_host(host) {
+        return Some("it has not yet said which it has".to_owned());
+    }
+    if !container && !drydock {
+        return None;
+    }
+    let instance = kind.metadata.labels.get(flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL).map(String::as_str);
+    let matched = |providers: &[ProviderAdvertisement]| {
+        crate::provider_placement::match_provider(&host.spec.display_name, &kind.spec.realisation, instance, providers)
+            .map(|provider| provider.instance.clone())
+    };
+    let refused = matched(&providers).err()?;
+    for provider in providers.iter_mut().filter(|provider| matches!(provider.readiness, ProviderReadiness::Unknown { .. })) {
+        provider.readiness = ProviderReadiness::Ready;
+    }
+    matched(&providers).ok().map(|_| refused)
 }
 
 /// Validate and freeze one provider for this vessel's placement: a drydock kind's guest root and

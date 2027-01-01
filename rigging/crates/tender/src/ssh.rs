@@ -122,6 +122,10 @@ impl Identity {
         self.0.public_key()
     }
 
+    pub fn key_bytes(&self) -> [u8; 32] {
+        self.0.public_bytes()
+    }
+
     /// Signs what [`Unsigned::of_device`] read. A DSSE message starts with `DSSEv1`, which none of
     /// Tender's own do, so this signature stands for nothing between Tenders.
     pub(crate) fn sign_device(&self, draft: &Unsigned) -> [u8; 64] {

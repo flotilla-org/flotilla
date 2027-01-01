@@ -200,7 +200,7 @@ fn glider(mesh: &mut Mesh, at: Vec3, axes: Mat3, fold: f32, ink: f32) {
         let n = (b - a).cross(c - a).normalize();
         for (normal, points) in [(n, [a, b, c]), (-n, [a, c, b])] {
             for p in points {
-                mesh.indices.push(mesh.vertices.len() as u32);
+                mesh.geometry.indices.push(mesh.geometry.vertices.len() as u32);
                 mesh.vertex(
                     at + axes * p * (0.88 * MM),
                     axes * normal,
@@ -255,10 +255,10 @@ mod tests {
         let render = |r: &mut Relationship, sample| {
             let mut mesh = Mesh::default();
             r.append("published", sample, mount, &mut mesh);
-            assert!(mesh.vertices.is_empty());
+            assert!(mesh.geometry.vertices.is_empty());
             r.append("orbiting", sample, mount, &mut mesh);
-            assert!(!mesh.vertices.is_empty());
-            mesh.vertices
+            assert!(!mesh.geometry.vertices.is_empty());
+            mesh.geometry.vertices
         };
         let first = render(&mut direct, source);
         assert_ne!(first, render(&mut direct, signal(138)));

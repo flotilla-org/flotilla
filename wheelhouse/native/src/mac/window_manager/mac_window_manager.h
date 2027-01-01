@@ -12,6 +12,7 @@
 #define FileInfo MACOS_SDK_FileInfo
 #import <Foundation/NSArray.h>
 #import <Foundation/NSDate.h>
+#import <Foundation/NSDistributedNotificationCenter.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSRunLoop.h>
 #import <Foundation/NSURL.h>
@@ -141,6 +142,12 @@ struct MAC_WM_Finger
 - (void)menuItemSelected:(id)sender;
 - (void)finishMenuTracking;
 - (void)handleQuitEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply;
+- (void)screenDidLock:(NSNotification *)notification;
+- (void)screenDidUnlock:(NSNotification *)notification;
+- (void)screensDidSleep:(NSNotification *)notification;
+- (void)screensDidWake:(NSNotification *)notification;
+- (void)sessionDidResignActive:(NSNotification *)notification;
+- (void)sessionDidBecomeActive:(NSNotification *)notification;
 @end
 
 #define MAC_WM_TITLE_BAR_CLIENT_AREA_CAP 128
@@ -226,6 +233,10 @@ struct MAC_WM_State
   B32 suppress_reentrant_frame; // set during toggleFullScreen: - its synchronous notifications must not re-enter the frame hook
   NSAppleEventManagerSuspensionID quit_suspension; // the quit Apple Event, answered once teardown is done
   B32 popup_pointer_monitored;
+  // Each keeps every window from being seen.
+  B32 screen_locked;
+  B32 screens_asleep;
+  B32 session_inactive; // another user's is on the screen
 };
 
 global MAC_WM_State *mac_wm_state = 0;

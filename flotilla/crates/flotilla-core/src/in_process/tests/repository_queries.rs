@@ -242,7 +242,7 @@ async fn cli_checkout_rows_follow_engine_checkouts() {
                 target_path: "/work".into(),
                 clone_ref: "source".into(),
             }),
-            Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy_name.clone())),
+            Some(&flotilla_resources::checkout_records::CheckoutHolder::named(convoy_name.clone())),
         );
         let rows = daemon.list_cli_items_internal(CliListKind::Checkout).await.expect("progress");
         assert_eq!(rows.items.iter().find(|row| row.reference == name).expect("row").status, "pending");

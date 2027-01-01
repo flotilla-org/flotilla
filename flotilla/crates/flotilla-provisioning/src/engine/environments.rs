@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use flotilla_engine_store::store::StoreHandle;
 use flotilla_protocol::{ConfiguredResourceLimits, LifecycleReading};
 use flotilla_resources::{
+    checkout_path::environment_carries_home,
     environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts, ROOM_WAIT},
     lifecycle_reads::RecordChange,
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselPower,
@@ -16,7 +17,9 @@ use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{
     controller::Backing,
-    reads::{backing_of, ended_of, indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    reads::{
+        backing_of, ended_of, indexed, keyed, ready_of, realised_identity, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View,
+    },
     record_feed::{RecordFeed, EACH_CREW},
     Lifecycles, LiveKind,
 };
@@ -358,9 +361,19 @@ impl EnvironmentRecords for EngineEnvironments {
             .map_err(|error| format!("engine Environment/{name}: {error}"))
     }
 
-    fn archived(&self, name: &str) -> Result<bool, String> {
+    fn made(&self, name: &str, backing: &str) -> Result<bool, String> {
         let identity = Identity { kind: <Resource<Environment> as Kind>::CODE, name: name.to_owned(), home: self.home().to_owned() };
-        self.reads.read(|read| read.archived(&identity)).map_err(|error| format!("engine Environment/{name}'s archive: {error}"))
+        self.reads
+            .read(|read| {
+                let held = read.in_place().get::<EnvironmentRequest>(name, &identity.home)?.is_some();
+                if !held && !read.archived(&identity)? {
+                    return Ok(false);
+                }
+                // Shim `environment-name-without-home`.
+                Ok(environment_carries_home(name, &identity.home)
+                    || read.history(&identity, realised_identity::<EnvironmentKind>)?.as_deref() == Some(backing))
+            })
+            .map_err(|error| format!("whether environment {name} was made here: {error}"))
     }
 
     fn vessel_of(&self, name: &str) -> Result<Option<String>, String> {

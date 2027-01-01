@@ -1,5 +1,6 @@
 //! Shared controller state and standing-convoy backing inspection.
 
+use super::drydock_instances::Away;
 use super::local_host::LocalHostReads;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -486,6 +487,11 @@ impl ControllerRuntimeState {
         }
     }
 
+    /// The drydockds this host drives that do not answer now.
+    pub(super) fn drydockds_away(&self) -> Away {
+        self.local_host.as_ref().map(|host| host.borrow().away.clone()).unwrap_or_default()
+    }
+
     /// The environment providers of this host and of the SSH hosts it drives, as they are now.
     pub(super) fn environment_providers(&self) -> EnvironmentProviderRegistry {
         let mut providers = self.environment_providers.clone();
@@ -773,16 +779,18 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
         // torn down or observed gone.
         let vessels = &convoy.workflow().vessels;
         let works = vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
-        let convoy_name = convoy.name.clone();
+        let (convoy_name, convoy_home) = (convoy.name.clone(), convoy.home.clone());
         let reads = self.daemon.lifecycle_reads();
         let (launched, environments) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let environments = reads.environments()?;
             let vessels = reads.vessels()?.of_convoy(&convoy_name)?;
             let mut launched = false;
             let mut held = Vec::new();
-            for vessel in vessels.iter().filter(|vessel| works.contains(vessel.work())).map(|vessel| &vessel.name) {
+            // Another home's convoy, or vessel, may have the same name.
+            for vessel in vessels.iter().filter(|vessel| vessel.convoy_home == convoy_home && works.contains(vessel.work())) {
                 launched = true;
-                held.extend(environments.held(vessel)?.into_iter().filter(|environment| !environment.reading.ended()));
+                let environments = environments.held(&vessel.name)?.into_iter();
+                held.extend(environments.filter(|environment| environment.home == vessel.home && !environment.reading.ended()));
             }
             Ok::<_, String>((launched, held))
         }))

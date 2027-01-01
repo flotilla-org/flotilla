@@ -47,7 +47,7 @@ impl Globe {
     /// Opaque body inset below the page chords. Match the native graticule
     /// spacing so page edges meet the same horizon in both observers.
     pub fn body(self, mesh: &mut Mesh) {
-        let base = mesh.vertices.len() as u32;
+        let base = mesh.geometry.vertices.len() as u32;
         let (cols, rows) = (192, 96);
         for y in 0..=rows {
             let (h, r) = ((y as f32 / rows as f32 - 0.5) * std::f32::consts::PI).sin_cos();
@@ -59,7 +59,7 @@ impl Globe {
                 mesh.vertex(self.center + normal * (0.985 * self.radius), normal, paint, 0.89, 0.17, 0.);
                 if x < cols && y < rows {
                     let i = base + y * (cols + 1) + x;
-                    mesh.indices.extend([i, i + 1, i + cols + 1, i + 1, i + cols + 2, i + cols + 1]);
+                    mesh.geometry.indices.extend([i, i + 1, i + cols + 1, i + 1, i + cols + 2, i + cols + 1]);
                 }
             }
         }
@@ -68,7 +68,7 @@ impl Globe {
     /// Append once per placement change. Source pixels may change independently.
     /// Atlas bounds are normalized and run from top left to bottom right.
     pub fn append(self, mesh: &mut Mesh, page: Page, [l, t, r, b]: [f32; 4]) {
-        let first = mesh.vertices.len() as u32;
+        let first = mesh.geometry.vertices.len() as u32;
         let basis = page.slot.page(Mat4::IDENTITY, 0.);
         let [nx, ny] = page.steps;
         for y in 0..=ny {
@@ -81,7 +81,7 @@ impl Globe {
         for y in 0..ny {
             for x in 0..nx {
                 for tri in cell_triangles(y * (nx + 1) + x, nx) {
-                    mesh.indices.extend(tri.map(|i| first + i as u32));
+                    mesh.geometry.indices.extend(tri.map(|i| first + i as u32));
                 }
             }
         }
@@ -95,13 +95,14 @@ pub(crate) struct Occluders(Vec<[glam::Vec4; 3]>);
 impl Occluders {
     pub(crate) fn project(mesh: &Mesh, camera: Mat4) -> Self {
         Self(
-            mesh.indices
+            mesh.geometry
+                .indices
                 .as_chunks::<3>()
                 .0
                 .iter()
                 .map(|indices| {
                     std::array::from_fn(|i| {
-                        let [x, y, z, _] = mesh.vertices[indices[i] as usize].position;
+                        let [x, y, z, _] = mesh.geometry.vertices[indices[i] as usize].position;
                         camera * glam::vec4(x, y, z, 1.)
                     })
                 })

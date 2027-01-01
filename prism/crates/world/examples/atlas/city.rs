@@ -16,12 +16,14 @@ fn radial(t: f32) -> Vec3 {
     v(x, 0., z)
 }
 fn quad(m: &mut Mesh, p: [Vec3; 4], c: Vec3, e: f32) {
-    let i = m.vertices.len() as u32;
+    let i = m.geometry.vertices.len() as u32;
     let n = (p[1] - p[0]).cross(p[3] - p[0]).normalize_or_zero();
     for a in p {
         m.vertex(a * SCALE, n, c, 0.73, e, 0.);
     }
-    m.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    m.geometry
+        .indices
+        .extend([i, i + 1, i + 2, i, i + 2, i + 3]);
 }
 fn ring(m: &mut Mesh, p: Vec3, r: f32, w: f32, c: Vec3, e: f32, count: usize) {
     for j in 0..count {
@@ -81,7 +83,7 @@ pub struct City {
 // renderer can then update all active bands and packets in one queue write.
 fn pack(mesh: &mut Mesh, nodes: &mut [Node], routes: &mut [Route]) -> usize {
     let mut moving = Vec::new();
-    let mut remap = vec![None; mesh.vertices.len()];
+    let mut remap = vec![None; mesh.geometry.vertices.len()];
     let mut ranges: Vec<_> = nodes
         .iter_mut()
         .map(|n| &mut n.lights)
@@ -91,11 +93,11 @@ fn pack(mesh: &mut Mesh, nodes: &mut [Node], routes: &mut [Route]) -> usize {
         let first = moving.len();
         for index in (**r).clone() {
             remap[index] = Some(moving.len());
-            moving.push(mesh.vertices[index]);
+            moving.push(mesh.geometry.vertices[index]);
         }
         **r = first..moving.len();
     }
-    let base = mesh.vertices.len() - moving.len();
+    let base = mesh.geometry.vertices.len() - moving.len();
     for r in ranges {
         r.start += base;
         r.end += base;
@@ -105,13 +107,13 @@ fn pack(mesh: &mut Mesh, nodes: &mut [Node], routes: &mut [Route]) -> usize {
         *slot = Some(if let Some(offset) = *slot {
             base + offset
         } else {
-            mesh.vertices[fixed] = mesh.vertices[i];
+            mesh.geometry.vertices[fixed] = mesh.geometry.vertices[i];
             fixed += 1;
             fixed - 1
         });
     }
-    mesh.vertices[base..].copy_from_slice(&moving);
-    for index in &mut mesh.indices {
+    mesh.geometry.vertices[base..].copy_from_slice(&moving);
+    for index in &mut mesh.geometry.indices {
         *index = remap[*index as usize].unwrap() as u32;
     }
     base
@@ -166,7 +168,7 @@ impl City {
                     let tip = a + Y * (floors as f32 * 0.105);
                     let col = if id == selected { v(1., 0.75, 0.23) } else { c };
                     wall(m, a, 0.239, tip.y - a.y, INK + c * 0.055, 0., 6);
-                    let start = m.vertices.len();
+                    let start = m.geometry.vertices.len();
                     ring(m, tip, 0.239, 0.239, col * 0.12, 0., 6);
                     ring(m, tip + Y * 0.004, 0.225, 0.028, col, 0.4, 6);
                     for floor in 0..floors {
@@ -185,7 +187,7 @@ impl City {
                         id,
                         accent: c,
                         tip,
-                        lights: start..m.vertices.len(),
+                        lights: start..m.geometry.vertices.len(),
                     });
                 }
             }
@@ -208,13 +210,13 @@ impl City {
                         0.65,
                     );
                 }
-                let start = m.vertices.len();
+                let start = m.geometry.vertices.len();
                 ring(m, a, 0.065, 0.065, c + Vec3::splat(0.35), 4., 8);
                 routes.push(Route {
                     a,
                     b,
-                    dot: start..m.vertices.len(),
-                    offsets: m.vertices[start..]
+                    dot: start..m.geometry.vertices.len(),
+                    offsets: m.geometry.vertices[start..]
                         .iter()
                         .map(|v| Vec3::from_slice(&v.position) - a * SCALE)
                         .collect(),
@@ -237,7 +239,7 @@ impl City {
             } else {
                 n.accent
             };
-            let mut bands = self.mesh.vertices[n.lights.clone()]
+            let mut bands = self.mesh.geometry.vertices[n.lights.clone()]
                 .chunks_mut(24)
                 .peekable();
             for i in 0..n.lights.len() / 24 {
@@ -258,7 +260,8 @@ impl City {
     pub fn tick(&mut self, time: f32) {
         for node in &self.nodes {
             let id = node.id;
-            for (floor, band) in self.mesh.vertices[node.lights.start + 48..node.lights.end]
+            for (floor, band) in self.mesh.geometry.vertices
+                [node.lights.start + 48..node.lights.end]
                 .chunks_mut(24)
                 .enumerate()
             {
@@ -270,7 +273,10 @@ impl City {
         }
         for (i, r) in self.routes.iter_mut().enumerate() {
             let next = point(r.a, r.b, (time * 0.52 + i as f32 * 0.373).fract());
-            for (vertex, offset) in self.mesh.vertices[r.dot.clone()].iter_mut().zip(&r.offsets) {
+            for (vertex, offset) in self.mesh.geometry.vertices[r.dot.clone()]
+                .iter_mut()
+                .zip(&r.offsets)
+            {
                 vertex.position[..3].copy_from_slice(&(next * SCALE + offset).to_array());
             }
         }
@@ -318,25 +324,28 @@ fn traffic_keeps_bindings_and_the_return_camera() {
     let mut sink = std::io::sink();
     let first = city.update(0, &mut sink).unwrap();
     let lights = city.nodes[0].lights.clone();
-    let brightness = city.mesh.vertices[lights.start + 48].color[3];
-    let packet = city.mesh.vertices[city.routes[0].dot.start].position;
-    let layout = city.mesh.indices.clone();
-    let storage = city.mesh.vertices.as_ptr();
+    let brightness = city.mesh.geometry.vertices[lights.start + 48].color[3];
+    let packet = city.mesh.geometry.vertices[city.routes[0].dot.start].position;
+    let layout = city.mesh.geometry.indices.clone();
+    let storage = city.mesh.geometry.vertices.as_ptr();
     let tip = city.nodes[0].tip;
     let close = city.update(180, &mut sink).unwrap();
-    assert_ne!(brightness, city.mesh.vertices[lights.start + 48].color[3]);
+    assert_ne!(
+        brightness,
+        city.mesh.geometry.vertices[lights.start + 48].color[3]
+    );
     assert_ne!(
         packet,
-        city.mesh.vertices[city.routes[0].dot.start].position
+        city.mesh.geometry.vertices[city.routes[0].dot.start].position
     );
     assert!(close.matrix(16. / 9.).project_point3(tip * SCALE).x.abs() < 0.01);
     assert_eq!(first, city.update(287, &mut sink).unwrap());
     assert_eq!(tip, city.nodes[0].tip);
-    assert_eq!(storage, city.mesh.vertices.as_ptr());
-    assert_eq!(layout, city.mesh.indices);
+    assert_eq!(storage, city.mesh.geometry.vertices.as_ptr());
+    assert_eq!(layout, city.mesh.geometry.indices);
     city.tick(0.);
     assert_eq!(
         packet,
-        city.mesh.vertices[city.routes[0].dot.start].position
+        city.mesh.geometry.vertices[city.routes[0].dot.start].position
     );
 }

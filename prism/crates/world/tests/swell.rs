@@ -17,12 +17,12 @@ fn posed_boats_stay_inside_their_camera_boxes_and_append_to_an_occupied_mesh() {
         let mut mesh = Mesh::default();
         mesh.vertex(Vec3::splat(99.), Vec3::Y, Vec3::ZERO, 0., 0., 0.);
         let fleet = swell::fleet(world.pool.as_ref().unwrap(), &mut mesh, state);
-        assert_eq!(mesh.vertices.len(), 1);
+        assert_eq!(mesh.geometry.vertices.len(), 1);
         mesh.bake_rigid();
         let mut counts = [0; 2];
-        for tri in mesh.indices.as_chunks::<3>().0 {
+        for tri in mesh.geometry.indices.as_chunks::<3>().0 {
             let positions = tri.map(|id| {
-                let vertex = mesh.vertices[id as usize];
+                let vertex = mesh.geometry.vertices[id as usize];
                 assert!(Vec3::from_slice(&vertex.normal).is_normalized());
                 Vec3::from_slice(&vertex.position)
             });

@@ -25,7 +25,7 @@ async fn agent_serves_hello_and_outward_connections_through_a_local_forward() {
             match Client::connect_current(
                 || ssh::connect(config.clone()),
                 &drydock_agent::Platform::current(),
-                &binary,
+                &binary[..],
                 Duration::from_secs(5),
             )
             .await

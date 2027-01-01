@@ -130,8 +130,8 @@ pub enum Fact {
     /// An ended convoy's checkout, by its record name at the host that held it, went with its vessel
     /// before it was removed. Nothing brings it back, so it stands until a person acknowledges it.
     CheckoutLost { convoy: String, host: String, checkout: String },
-    /// An ended convoy's checkout, by its record name at the host that holds it, is kept with the vessel
-    /// that stopped under its crew: nobody could look at it, or it holds work that exists nowhere else.
+    /// A convoy's checkout, by its launch's record name at the host that holds it, is kept with the vessel
+    /// that stopped under its crew, and no crew can be told: nobody could look at it, or it holds work that exists nowhere else.
     CheckoutKept { convoy: String, host: String, checkout: String },
 }
 

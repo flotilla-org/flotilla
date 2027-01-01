@@ -261,4 +261,4 @@ path = "lib.rs"
 "xa11y-windows" = {version = "=0.17.2", default-features = false}
 
 [patch.crates-io]
-"crossterm" = {path = "crossterm"}
+"crossterm" = {git = "https://github.com/flotilla-org/crossterm", rev = "145d75ef1883717b02e83ba6f57ca208c1e0b56d"}

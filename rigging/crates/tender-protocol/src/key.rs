@@ -16,11 +16,11 @@ impl Key {
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
-        fingerprint(&self.public())
+        fingerprint(&self.public_bytes())
     }
 
     pub fn public_key(&self) -> PublicKey {
-        PublicKey::from_bytes(&self.public())
+        PublicKey::from_bytes(&self.public_bytes())
     }
 
     /// Signs `message` as it is. The handshake signs messages that start with
@@ -29,7 +29,8 @@ impl Key {
         self.0.sign(message).to_bytes()
     }
 
-    pub(crate) fn public(&self) -> [u8; 32] {
+    /// The Ed25519 public key as it is, for a message that carries it so.
+    pub fn public_bytes(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }
 }

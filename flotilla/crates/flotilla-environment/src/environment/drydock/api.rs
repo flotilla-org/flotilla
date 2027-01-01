@@ -16,6 +16,8 @@ pub use rigging_stream::ByteStream;
 #[async_trait]
 pub trait ProviderApi: Send + Sync {
     async fn hello(&self) -> ApiResult<Hello>;
+    /// The instances it serves.
+    async fn providers(&self) -> ApiResult<Vec<Instance>>;
     async fn provider(&self, provider: &str) -> ApiResult<ProviderDeclaration>;
     async fn prepare(&self, provider: &str, request: &PrepareRequest) -> ApiResult<Prepared>;
     async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned, ProvisionError>;
@@ -172,6 +174,12 @@ pub struct LoadableModule {
     pub version: String,
 }
 
+/// An instance a drydockd serves, and the module that serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instance {
+    pub name: String,
+    pub module: String,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderDeclaration {
     pub module: String,

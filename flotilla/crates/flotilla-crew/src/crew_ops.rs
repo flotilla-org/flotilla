@@ -2278,7 +2278,7 @@ impl CrewService {
     /// longer runs: a reminder starts none, so nothing would take it up before the convoy lands.
     async fn takes_reminders(&self, name: &str, selected: &ResumeSelection) -> Result<(), String> {
         let ResumeSelection { vessel, role, .. } = selected;
-        self.ensure_vessel_backing_available(name, vessel).await?;
+        self.ensure_vessel_backing_available(&selected.convoy, vessel).await?;
         let session = self.resumed_seat(name, vessel, role)?;
         let gone = match &session {
             None => "it has no session".to_owned(),
@@ -2326,7 +2326,7 @@ impl CrewService {
     /// boundary; refused when its vessel's backing is gone.
     async fn resume_session(&self, name: &str, selected: &ResumeSelection, sender: &str) -> Result<ResumeSession, String> {
         let (vessel, role) = (&selected.vessel, &selected.role);
-        self.ensure_vessel_backing_available(name, vessel).await?;
+        self.ensure_vessel_backing_available(&selected.convoy, vessel).await?;
         let crew_phase = selected.convoy.seat(vessel, role).map(|state| state.phase).expect("selected candidate has crew work");
         let session = self.resumed_seat(name, vessel, role);
         let queue_until_boundary = self.resume_decision(name, sender, vessel, role, crew_phase, &session);
@@ -2708,15 +2708,15 @@ impl CrewService {
         self.publish_message_intent(&request.namespace, &name, &intent).await.map(|_| ())
     }
 
-    async fn ensure_vessel_backing_available(&self, convoy: &str, vessel: &str) -> Result<(), String> {
+    async fn ensure_vessel_backing_available(&self, convoy: &ConvoyRead, vessel: &str) -> Result<(), String> {
         // The work's newest launch, at whichever home it runs: a work never launched has no
         // backing to have lost.
         let Some(launch) = self
             .lifecycle_reads
             .vessels()?
-            .of_convoy(convoy)?
+            .of_convoy(convoy.name())?
             .into_iter()
-            .filter(|launch| launch.work() == vessel)
+            .filter(|launch| launch.convoy_home == convoy.launch.home && launch.work() == vessel)
             .max_by_key(|launch| (launch.requested_at, launch.launch_number()))
         else {
             return Ok(());
@@ -2729,7 +2729,13 @@ impl CrewService {
         }
         let backing = match launch.environment() {
             Some(environment) => self.lifecycle_reads.environments()?.find(environment)?,
-            None => self.lifecycle_reads.environments()?.held(&launch.name)?.into_iter().find(|environment| !environment.reading.ended()),
+            // Its environment is at its own home: another home's launch may have the same name.
+            None => self
+                .lifecycle_reads
+                .environments()?
+                .held(&launch.name)?
+                .into_iter()
+                .find(|environment| environment.home == launch.home && !environment.reading.ended()),
         };
         if let Some(environment) = backing {
             // Missing backing alone is not an observed loss: the resume path stays open
@@ -2773,6 +2779,32 @@ impl CrewService {
         off_frame(|| self.publish_crew_turn(request, *turn).instrument(tracing::info_span!("crew_turn.publish"))).await
     }
 
+    /// Delivers `request` to a crew, whose vessel is resumed first where it is suspended.
+    pub async fn tell_crew(&self, request: &CrewTurnIntent) -> Result<CrewTurnAdmission, String> {
+        self.leaf_subscriptions.deliver(request).await
+    }
+
+    /// Whether the turn `request` was sent before, whether or not its convoy has ended since.
+    pub async fn crew_was_told(&self, request: &CrewTurnIntent) -> Result<bool, String> {
+        let convoy = self.convoy(&request.convoy)?;
+        let (intent, name) = self.named_turn(request, convoy.launch.project.as_str()).await?;
+        Ok(self.admitted_message(&intent, &name).await.map_err(|error| error.to_string())?.is_some())
+    }
+
+    /// What a turn to a crew member of `project` is sent as, and its message's name.
+    async fn named_turn(&self, request: &CrewTurnIntent, project: &str) -> Result<(Intent, String), String> {
+        let seat = Party::Seat { project: project.to_owned(), convoy: request.convoy.clone(), role: request.role.clone() };
+        let inbox =
+            self.party_inbox(&request.namespace, &seat, project).instrument(tracing::info_span!("crew_turn.receiver_inbox")).await?;
+        let sender = self
+            .party_inbox(&request.namespace, &request.sender, project)
+            .instrument(tracing::info_span!("crew_turn.sender_inbox"))
+            .await?;
+        let intent = turn_intent(request, sender, inbox);
+        let name = turn_record_name(request, &intent);
+        Ok((intent, name))
+    }
+
     /// Who a turn addresses: a receiver taken as addressed, a managed subscriber's crew member,
     /// or the request's own convoy crew member.
     async fn turn_receiver(&self, request: &CrewTurnIntent) -> Result<TurnReceiver, String> {
@@ -2810,20 +2842,10 @@ impl CrewService {
         if convoy.is_over() {
             return Ok(PreparedTurn::Undeliverable(terminal_convoy_refusal(&request.convoy, "is terminal")));
         }
-        self.ensure_vessel_backing_available(&request.convoy, &request.vessel)
-            .instrument(tracing::info_span!("crew_turn.vessel_backing"))
-            .await?;
+        self.ensure_vessel_backing_available(convoy, &request.vessel).instrument(tracing::info_span!("crew_turn.vessel_backing")).await?;
         let project = convoy.launch.project.as_str();
         let receiver = crew_role_address(project, &request.convoy, &request.vessel, &request.role);
-        let seat = Party::Seat { project: project.to_owned(), convoy: request.convoy.clone(), role: request.role.clone() };
-        let inbox =
-            self.party_inbox(&request.namespace, &seat, project).instrument(tracing::info_span!("crew_turn.receiver_inbox")).await?;
-        let sender = self
-            .party_inbox(&request.namespace, &request.sender, project)
-            .instrument(tracing::info_span!("crew_turn.sender_inbox"))
-            .await?;
-        let intent = turn_intent(request, sender, inbox);
-        let name = turn_record_name(request, &intent);
+        let (intent, name) = self.named_turn(request, project).await?;
         let (holder, rung) =
             off_frame(|| self.turn_receiver_session(&receiver).instrument(tracing::info_span!("crew_turn.receiver_session"))).await?;
         if let Some(reason) = no_holder_will_come(convoy, request, holder.as_ref()) {

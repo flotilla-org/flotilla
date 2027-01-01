@@ -324,6 +324,10 @@ impl ReconcilerWake {
                     if changed {
                         schedule.charter_changed(change.convoy());
                     }
+                    // A vessel that fails or a session that starts may be all a stall waits for.
+                    if let Some(convoy) = change.convoy().filter(|_| !matches!(change, CrewChange::Observed { .. })) {
+                        schedule.launch_changed(convoy);
+                    }
                     match change {
                         // An ended convoy that reads as it did has no rows, and was judged when it ended.
                         CrewChange::Convoy(convoy) if !changed && convoys.get(&convoy).is_some_and(|convoy| convoy.is_over()) => {}
@@ -347,7 +351,6 @@ impl ReconcilerWake {
                             if changed {
                                 self.sync_rows_selected(&namespace, &convoys, Some(&selected)).await?;
                             }
-                            selected.iter().for_each(|convoy| schedule.seated(convoy));
                             self.seats_changed(&mut schedule, Some(selected)).await;
                         }
                         CrewChange::Observed { convoy, .. } => {
@@ -913,12 +916,13 @@ impl ReconcilerWake {
             let exit = instantiate_exit(convoy, &forges);
             let mut settlement_makers = Vec::new();
             // The launch's vessel records, whose ends discharge an unread checkout.
-            let launch_vessels = {
+            let mut launch_vessels = {
                 let (reads, name) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), convoy.name().to_owned());
                 tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
                     .await
                     .map_err(|error| format!("vessel readings: {error}"))??
             };
+            launch_vessels.retain(|launch| launch.convoy_home == convoy.launch.home);
             // Use the same evaluator as the controller. Reuse the child
             // selections above without cloning their resource bodies again.
             let settlement = flotilla_resources::evaluate_landing_settlement(

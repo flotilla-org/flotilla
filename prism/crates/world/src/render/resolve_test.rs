@@ -56,7 +56,7 @@ fn compare_transitions(
             20.,
         );
     }
-    mesh.indices.extend([0, 1, 2, 2, 3, 0]);
+    mesh.geometry.indices.extend([0, 1, 2, 2, 3, 0]);
     if discs {
         // Partial tiles and changing split widths exercise reuse of lens scratch.
         mesh.discs.samples.push(crate::Disc {

@@ -1,18 +1,12 @@
 //! Camera-independent scene extraction. Metres, +Y up, +Z down the course.
 use glam::Vec3;
+pub mod handoff;
 mod material;
 #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
 pub mod rehearsal;
-pub use material::Material;
+pub use prism_core::geometry::{Geometry, Material, Vertex};
 #[cfg(feature = "equipment")]
 pub mod contact;
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct Vertex {
-    pub position: [f32; 4], // xyz, material (0 opaque, 1 water, 2 droplet)
-    pub normal: [f32; 4],   // xyz, roughness (water aeration, rigid lighting codes ≤ -128)
-    pub color: [f32; 4],    // linear rgb, emissive multiplier
-}
 /// Contact footprints in the receiver material's local XZ plane, in mm.
 /// A zero extent disables the corresponding caster.
 #[repr(C)]
@@ -230,18 +224,11 @@ pub struct ShallowWater {
     pub crest: f32,
 }
 
+/// A shared static source and a moving range of the submitting mesh.
+/// Translation indices stay stable across lenses and all passes of a lens.
 #[derive(Default, Debug, PartialEq)]
-pub struct Mesh {
-    pub shallow: Option<ShallowWater>,
-    refraction_crest: f32,
-    reflection_reach: f32,
-    pub lake: Option<LakeWake>,
-    pub discs: DiscSet,
-    pub gravel: GravelPatch,
-    pub assemblies: Assemblies,
-    pub articulation: Option<std::sync::Arc<Articulation>>,
-    pub palette: Vec<JointPose>,
-    pub resident: Option<std::sync::Arc<Mesh>>,
+pub struct PlacedGeometry {
+    pub source: Option<std::sync::Arc<Mesh>>,
     /// The resident shell and this moving index range share each placement.
     pub posed: std::ops::Range<u32>,
     /// Last indices of the posed mesh, visible only in the colour pass.
@@ -249,6 +236,167 @@ pub struct Mesh {
     /// Vertices touched by posed indices. Leave empty to disable instance culling.
     pub posed_vertices: std::ops::Range<usize>,
     pub placements: Vec<[f32; 3]>,
+    pub selection: PlacementSelection,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum PlacementSelection {
+    #[default]
+    All,
+    NearestTarget,
+}
+
+impl PlacementSelection {
+    fn select(self, placements: &[Vec3], target: Vec3) -> Option<u32> {
+        if self == Self::All || placements.len() < 2 {
+            return None;
+        }
+        placements
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                a.distance_squared(target)
+                    .total_cmp(&b.distance_squared(target))
+            })
+            .map(|(i, _)| i as u32)
+    }
+}
+
+#[test]
+fn selection_is_per_lens_and_ties_keep_the_first_placement() {
+    use PlacementSelection::*;
+    let offsets = [-Vec3::X, Vec3::X];
+    assert_eq!(All.select(&offsets, Vec3::X), None);
+    assert_eq!(NearestTarget.select(&[], Vec3::X), None);
+    assert_eq!(NearestTarget.select(&offsets[..1], Vec3::X), None);
+    assert_eq!(NearestTarget.select(&offsets, Vec3::ZERO), Some(0));
+    assert_eq!(NearestTarget.select(&offsets, Vec3::X), Some(1));
+    assert_eq!(NearestTarget.select(&offsets, -Vec3::X), Some(0));
+}
+
+/// Environmental inputs for one extraction. Retained landscapes own their
+/// sky and capture plane across ticks. A fresh performance clears both.
+#[derive(Default, Debug, PartialEq)]
+pub struct Environment {
+    pub sky: Sky,
+    pub shallow: Option<ShallowWater>,
+    pub lake: Option<LakeWake>,
+    pub gravel: GravelPatch,
+    /// XZ centre, front radius and radiance of each travelling light.
+    pub rings: [[f32; 4]; 4],
+}
+
+impl Environment {
+    /// Release transient effects and keep the terrain allocation.
+    pub fn clear_effects(&mut self) {
+        self.lake = None;
+        self.gravel.anchors.clear();
+        self.gravel.eye = [0.; 2];
+        self.rings = Default::default();
+    }
+
+    #[cfg(any(feature = "water", test))]
+    fn reset(&mut self) {
+        self.clear_effects();
+        self.sky = Sky::Clear;
+        self.shallow = None;
+    }
+}
+
+#[cfg(any(feature = "water", test))]
+impl PlacedGeometry {
+    fn reset(&mut self) {
+        let mut placements = std::mem::take(&mut self.placements);
+        placements.clear();
+        *self = Self {
+            placements,
+            ..Self::default()
+        };
+    }
+}
+
+#[test]
+fn switching_worlds_clears_effects_and_selection_without_freeing_storage() {
+    let mut b = PlacedGeometry {
+        selection: PlacementSelection::NearestTarget,
+        placements: vec![[1.; 3]],
+        posed: 4..9,
+        ..PlacedGeometry::default()
+    };
+    let capacity = b.placements.capacity();
+    b.reset();
+    assert_eq!(b, PlacedGeometry::default());
+    assert_eq!(capacity, b.placements.capacity());
+
+    let mut env = Environment {
+        sky: Sky::Alpine,
+        shallow: Some(ShallowWater {
+            level: 0.6,
+            crest: 0.01,
+        }),
+        ..Environment::default()
+    };
+    env.rings[0] = [1.; 4];
+    env.gravel.anchors.reserve(8);
+    let capacity = env.gravel.anchors.capacity();
+    env.clear_effects();
+    assert_eq!(env.sky, Sky::Alpine);
+    assert_eq!(env.shallow.unwrap().level, 0.6);
+    assert_eq!(env.rings[0], [0.; 4]);
+    env.reset();
+    assert_eq!(env, Environment::default());
+    assert_eq!(env.gravel.anchors.capacity(), capacity);
+}
+
+#[test]
+fn geometry_moves_into_a_scene_without_copying_or_inheriting_effects() {
+    let mut geometry = Geometry::default();
+    for position in [Vec3::ZERO, Vec3::X, Vec3::Z] {
+        geometry.push_vertex(Vertex {
+            position: position.extend(0.).to_array(),
+            normal: Vec3::Y.extend(0.5).to_array(),
+            color: Vec3::ONE.extend(0.).to_array(),
+        });
+    }
+    let vertices = geometry.vertices.as_ptr();
+    geometry.indices.extend([0, 1, 2]);
+    geometry.glazing.extend([2, 1, 0]);
+    let buffers = (geometry.indices.as_ptr(), geometry.glazing.as_ptr());
+    let mut scene = Mesh::from(geometry);
+    assert_eq!(scene.environment, Environment::default());
+    scene.environment.sky = Sky::Alpine;
+    scene.geometry.clear();
+    assert_eq!(scene.environment.sky, Sky::Alpine);
+    assert_eq!(scene.geometry, Geometry::default());
+    assert_eq!(vertices, scene.geometry.vertices.as_ptr());
+    assert_eq!(
+        buffers,
+        (
+            scene.geometry.indices.as_ptr(),
+            scene.geometry.glazing.as_ptr()
+        )
+    );
+}
+
+impl From<Geometry> for Mesh {
+    fn from(geometry: Geometry) -> Self {
+        Self {
+            geometry,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct Mesh {
+    pub environment: Environment,
+    refraction_crest: f32,
+    reflection_reach: f32,
+    pub discs: DiscSet,
+    pub assemblies: Assemblies,
+    pub articulation: Option<std::sync::Arc<Articulation>>,
+    pub palette: Vec<JointPose>,
+    pub batch: PlacedGeometry,
     pub panel_contacts: PanelContacts,
     #[cfg(feature = "equipment")]
     surface_contacts: Vec<PanelContacts>,
@@ -257,15 +405,7 @@ pub struct Mesh {
     #[cfg(feature = "equipment")]
     mounted_materials:
         std::collections::HashMap<prism_core::instances::InstanceId, contact::MaterialTable>,
-    /// XZ centre, front radius and radiance of each travelling light.
-    pub rings: [[f32; 4]; 4],
-    /// Alternate stations for one instrument. Draw only the placement closest
-    /// to the lens target across colour, water and shadow passes.
-    pub alternate_stations: bool,
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
-    /// Convex tinted shells, sharing vertex storage with the opaque body.
-    pub glazing: Vec<u32>,
+    pub geometry: Geometry,
     rigid: Vec<Rigid>,
     trackside: Vec<Rigid>,
     #[cfg(feature = "water")]
@@ -273,7 +413,6 @@ pub struct Mesh {
     #[cfg(feature = "water")]
     sheets: Vec<Sheet>,
     water_indices: std::ops::Range<u32>,
-    pub sky: Sky,
     road_vehicles: Vec<RoadVehicle>,
     pairs: Vec<FacingPair>,
     study: Option<Study>,
@@ -346,11 +485,11 @@ impl Mesh {
     #[cfg(feature = "opaque-terrain")]
     pub fn opaque_terrain(&self) -> bool {
         self.articulation.is_none()
-            && !self.indices.is_empty()
-            && self.indices.len().is_multiple_of(3)
-            && self.indices.as_chunks::<3>().0.iter().all(|tri| {
+            && !self.geometry.indices.is_empty()
+            && self.geometry.indices.len().is_multiple_of(3)
+            && self.geometry.indices.as_chunks::<3>().0.iter().all(|tri| {
                 let [Some(a), Some(b), Some(c)] =
-                    [tri[0], tri[1], tri[2]].map(|i| self.vertices.get(i as usize))
+                    [tri[0], tri[1], tri[2]].map(|i| self.geometry.vertices.get(i as usize))
                 else {
                     return false;
                 };
@@ -385,8 +524,12 @@ impl Mesh {
 
     /// Dynamic mesh triangles, counting both opaque and glazed faces once.
     pub fn triangle_count(&self) -> usize {
-        (self.indices.len() + self.glazing.len()) / 3
-            + self.lake.as_ref().map_or(0, |l| l.grid.indices.len() / 3)
+        (self.geometry.indices.len() + self.geometry.glazing.len()) / 3
+            + self
+                .environment
+                .lake
+                .as_ref()
+                .map_or(0, |l| l.grid.geometry.indices.len() / 3)
             + self
                 .rigid
                 .iter()
@@ -444,8 +587,8 @@ impl Mesh {
         let mut rigid = std::mem::take(&mut self.rigid);
         for (index, part) in rigid.drain(start..).enumerate() {
             let index = index + start;
-            let first = self.indices.len() as u32;
-            let pane = self.glazing.len() as u32;
+            let first = self.geometry.indices.len() as u32;
+            let pane = self.geometry.glazing.len() as u32;
             self.expand(part);
             if let Some(pair) = self
                 .pairs
@@ -456,8 +599,8 @@ impl Mesh {
                     pair.spans[1][0] = first;
                     pair.glass[0] = pane;
                 }
-                pair.spans[1][1] = self.indices.len() as u32;
-                pair.glass[1] = self.glazing.len() as u32;
+                pair.spans[1][1] = self.geometry.indices.len() as u32;
+                pair.glass[1] = self.geometry.glazing.len() as u32;
                 if index + 1 == pair.rigid[1] {
                     pair.rigid = [0; 2];
                 }
@@ -467,29 +610,33 @@ impl Mesh {
     }
 
     fn expand(&mut self, part: Rigid) {
-        let base = self.vertices.len() as u32;
-        self.vertices.extend(part.source.vertices.iter().map(|a| {
-            let mut p = part.axes * Vec3::from_slice(&a.position);
-            let mut n = part.axes * Vec3::from_slice(&a.normal);
-            let (shape, material) = deformation::Deformation::decode(a.position[3]);
-            shape.apply(&mut p, &mut n, part.axes.x_axis, a.position[0]);
-            let p = part.origin + p;
-            let kind = material
-                + if part.world_space {
-                    material::WORLD_OFFSET
-                } else {
-                    0.
-                };
-            Vertex {
-                position: p.extend(kind).to_array(),
-                normal: n.extend(a.normal[3]).to_array(),
-                color: a.color,
-            }
-        }));
-        self.glazing
-            .extend(part.source.glazing.iter().map(|i| base + i));
-        self.indices
-            .extend(part.source.indices.iter().map(|i| base + i));
+        let base = self.geometry.vertices.len() as u32;
+        self.geometry
+            .vertices
+            .extend(part.source.geometry.vertices.iter().map(|a| {
+                let mut p = part.axes * Vec3::from_slice(&a.position);
+                let mut n = part.axes * Vec3::from_slice(&a.normal);
+                let (shape, material) = deformation::Deformation::decode(a.position[3]);
+                shape.apply(&mut p, &mut n, part.axes.x_axis, a.position[0]);
+                let p = part.origin + p;
+                let kind = material
+                    + if part.world_space {
+                        material::WORLD_OFFSET
+                    } else {
+                        0.
+                    };
+                Vertex {
+                    position: p.extend(kind).to_array(),
+                    normal: n.extend(a.normal[3]).to_array(),
+                    color: a.color,
+                }
+            }));
+        self.geometry
+            .glazing
+            .extend(part.source.geometry.glazing.iter().map(|i| base + i));
+        self.geometry
+            .indices
+            .extend(part.source.geometry.indices.iter().map(|i| base + i));
     }
 
     /// Sample the renderer's shared 2D surface. UVs run from the top left.
@@ -623,7 +770,7 @@ pub use render::{
 };
 pub use render::{
     FacingCapture, GravelLayer, Layer, LayerEncoder, LayerFormats, LayerGeneration, LayerLayouts,
-    Lens, PlanarCapture, SampleInputs, ShadowVolume, Solid, WorldSamples, LAYER_FORMATS,
+    Lens, PlanarCapture, Resolve, SampleInputs, ShadowVolume, Solid, WorldSamples, LAYER_FORMATS,
 };
 
 /// Shared by the sun disc, specular highlights and the shadow projector.
@@ -812,22 +959,22 @@ fn opaque_terrain_requires_static_uniform_mineral_faces() {
         normal: [0., 1., 0., 0.8],
         color: [0.; 4],
     };
-    mesh.vertices = vec![ground; 6];
-    mesh.indices = (0..6).collect();
-    for v in &mut mesh.vertices[3..] {
+    mesh.geometry.vertices = vec![ground; 6];
+    mesh.geometry.indices = (0..6).collect();
+    for v in &mut mesh.geometry.vertices[3..] {
         v.position[3] = 25.;
     }
     assert!(mesh.opaque_terrain());
     for tag in [1., 25., f32::NAN] {
-        mesh.vertices[0].position[3] = tag;
+        mesh.geometry.vertices[0].position[3] = tag;
         assert!(!mesh.opaque_terrain());
     }
-    mesh.vertices[0] = ground;
+    mesh.geometry.vertices[0] = ground;
     for y in [0., -1., f32::NAN] {
-        mesh.vertices[0].normal[1] = y;
+        mesh.geometry.vertices[0].normal[1] = y;
         assert!(!mesh.opaque_terrain());
     }
-    mesh.vertices[0] = ground;
+    mesh.geometry.vertices[0] = ground;
     mesh.articulation = Some(Default::default());
     assert!(!mesh.opaque_terrain());
 }

@@ -123,7 +123,7 @@ def cache_table(logs):
 # A build that left the cache (buck2/cache_guard.py) ran them without that set, so
 # Buck's own word, `allows_cache_upload`, says no for each. Others, Clippy's among
 # them, are never stored.
-STORABLE = ("rustc", "deps", "buildscript", "http_archive")
+STORABLE = ("rustc", "deps", "buildscript", "http_archive", "git_fetch")
 
 
 def stored(lines):

@@ -249,6 +249,17 @@ pub unsafe extern "C" fn cleat_session_refusal(session: *const CleatSession) -> 
     refusal_code(refusal.flatten())
 }
 
+/// The newest protocol of the process that has the session, 0 while that is
+/// not known.
+/// # Safety
+/// `session` must be a valid session pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_session_protocol(session: *const CleatSession) -> u32 {
+    let protocol =
+        unsafe { session.as_ref() }.map(|session| session.attached.view.read(|client, channel, _| client.session_protocol(channel)));
+    protocol.flatten().map_or(0, u32::from)
+}
+
 /// Request shared driving, watching, or exclusive control (`take=true`).
 /// The grant is asynchronous. Releasing exclusivity uses Controller/false.
 /// # Safety

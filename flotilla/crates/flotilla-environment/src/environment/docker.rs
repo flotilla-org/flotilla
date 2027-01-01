@@ -14,6 +14,8 @@ use super::agent::{
     AgentConnector, AgentRunner, UnixAgentConnector,
 };
 #[cfg(unix)]
+use rigging_pinned_file::PinnedFile;
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -633,8 +635,6 @@ pub(super) struct DockerEnvironmentProviderInner {
     #[cfg(unix)]
     link: Option<Arc<dyn AgentLink>>,
     #[cfg(unix)]
-    agent_bytes: Arc<tokio::sync::OnceCell<Vec<u8>>>,
-    #[cfg(unix)]
     agents: tokio::sync::Mutex<HashMap<String, AgentCell>>,
     /// See [`EnvironmentProvider::changes`].
     changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
@@ -660,8 +660,6 @@ impl DockerEnvironmentProviderInner {
             link: None,
             #[cfg(unix)]
             agents: Default::default(),
-            #[cfg(unix)]
-            agent_bytes: Default::default(),
             changes: tokio::sync::broadcast::Sender::new(CHANGES_CAPACITY),
             containers: Default::default(),
         }
@@ -973,6 +971,18 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
     }
     fn fallback_runner(&self) -> Option<Arc<dyn CommandRunner>> {
         Some(Arc::new(DockerEnvironmentRunner::new(self.container_name.clone(), self.inner.runner.clone())))
+    }
+
+    async fn start(&self) -> Result<(), String> {
+        look(self.inner.runner.as_ref(), &["start", &self.backing_id]).await.map(drop)
+    }
+
+    async fn stop(&self) -> Result<(), String> {
+        look(self.inner.runner.as_ref(), &["stop", &self.backing_id]).await.map(drop)
+    }
+
+    fn removal_command(&self) -> Option<String> {
+        Some(format!("docker rm -f {}", self.container_name))
     }
 
     async fn destroy(&self) -> Result<(), String> {
@@ -1414,8 +1424,8 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
         binary: &str,
         args: &[&str],
         scratch: &Path,
-    ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-        let image = image.ok_or("detection requires an image reference")?;
+    ) -> Result<flotilla_provider_runtime::CommandOutput, VesselError> {
+        let image = image.ok_or_else(|| VesselError::Refused("detection requires an image reference".into()))?;
         // An image declares its own base layer; the probe renders it under the
         // same isolation as any other target.
         let context = context.with_base(self.image_base(image, context.accounts()).await?);
@@ -1428,7 +1438,7 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
                 .map(str::to_string);
         command.extend(options);
         command.extend(super::detection::observation_args("/tmp/flotilla-observation", &context, binary, args));
-        super::detection::run_with_cleanup(
+        let output = super::detection::run_with_cleanup(
             self.inner.runner.clone(),
             "docker",
             command,
@@ -1437,7 +1447,14 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
             vec!["rm".into(), "--force".into(), name],
             false,
         )
-        .await
+        .await?;
+        // Docker's own failure to start the container, which says nothing of what is in it. That the
+        // host has no device it was to be lent is an answer, about the device.
+        let unstarted = output.exit_code == Some(125) && !super::runner::docker_lacks_device(&output.stderr, devices);
+        if unstarted || super::runner::docker_unreached(&output.stderr) {
+            return Err(VesselError::Unanswered(super::runner::docker_said(&output.stderr).to_owned()));
+        }
+        Ok(output)
     }
 
     /// `--rm` removes a container when it ends, so one that a stopping daemon's `docker run` had
@@ -1474,24 +1491,28 @@ impl DockerEnvironmentProvider {
         &self,
         image: &str,
         accounts: &flotilla_provider_runtime::execution_context::AccountVariables,
-    ) -> Result<flotilla_provider_runtime::execution_context::BaseLayer, String> {
+    ) -> Result<flotilla_provider_runtime::execution_context::BaseLayer, VesselError> {
         let output = self
             .inner
             .runner
             .run_output("docker", &["image", "inspect", "--format", "{{json .Config.Env}}", image], Path::new("/"), &ChannelLabel::Default)
             .await
-            .map_err(|error| format!("inspect image {image} environment: {error}"))?;
+            .map_err(|error| VesselError::Unanswered(format!("inspect image {image} environment: {error}")))?;
         if !output.success() {
-            return Err(format!("inspect image {image} environment exited {:?}", output.exit_code));
+            let failure = format!("inspect image {image} environment exited {:?}", output.exit_code);
+            return Err(match super::runner::docker_has_no_image(&output.stderr) {
+                true => VesselError::Refused(failure),
+                false => VesselError::Unanswered(format!("{failure}: {}", super::runner::docker_said(&output.stderr))),
+            });
         }
         let entries: Option<Vec<String>> = serde_json::from_str(output.stdout.trim())
-            .map_err(|error| format!("docker returned invalid environment for image {image}: {error}"))?;
+            .map_err(|error| VesselError::Refused(format!("docker returned invalid environment for image {image}: {error}")))?;
         let environment = entries
             .unwrap_or_default()
             .into_iter()
             .filter_map(|entry| entry.split_once('=').map(|(name, value)| (name.to_string(), value.to_string())));
         flotilla_provider_runtime::execution_context::BaseLayer::declared(environment, accounts)
-            .map_err(|error| format!("image {image}: {error}"))
+            .map_err(|error| VesselError::Refused(format!("image {image}: {error}")))
     }
 
     fn capability_declaration() -> super::ProviderCapabilities {
@@ -1725,24 +1746,21 @@ impl DockerEnvironmentProviderInner {
                         .run("docker", &["inspect", "--format", "{{.Image}}", container], Path::new("/"), &ChannelLabel::Default)
                         .await?;
                     self.verify_image_platform(image.trim()).await?;
-                    tools.agent()
+                    tools.agent().clone()
                 } else {
-                    self.agent_settings.executable.clone()
+                    PinnedFile::new(self.agent_settings.executable.clone())
                 };
                 Self::start_agent(self.runner.as_ref(), container).await?;
                 let socket = directory.join("guest/agent.sock");
                 let connector = match &self.connector {
                     Some(factory) => factory(&socket),
-                    None => Arc::new(
-                        UnixAgentConnector::new(
-                            self.link()?,
-                            socket,
-                            executable,
-                            crate::guest_tools::linux_amd64(),
-                            Duration::from_secs(30),
-                        )
-                        .with_executable_cache(self.agent_bytes.clone()),
-                    ),
+                    None => Arc::new(UnixAgentConnector::new(
+                        self.link()?,
+                        socket,
+                        executable,
+                        crate::guest_tools::linux_amd64(),
+                        Duration::from_secs(30),
+                    )),
                 };
                 let root = ContainerRoot { runner: Arc::clone(&self.runner), container: container.to_owned() };
                 let agent = Arc::new(AgentRunner::new(connector, directory.join("host")).with_directory_owner(Arc::new(root)));

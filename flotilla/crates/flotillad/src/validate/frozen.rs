@@ -918,7 +918,7 @@ mod tests {
             let local = self.local.expect("exact digest validation must not probe local tags");
             Ok(flotilla_provider_runtime::CommandOutput {
                 stdout: serde_json::json!([{"Id": format!("sha256:{}", "a".repeat(64))}]).to_string(),
-                stderr: "image absent".into(),
+                stderr: "Error: No such image: absent".into(),
                 exit_code: Some(i32::from(!local)),
             })
         }

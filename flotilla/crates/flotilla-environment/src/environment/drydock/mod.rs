@@ -26,6 +26,7 @@ use api::{self as wire, ApiError};
 use flotilla_protocol::provider::{AgentConnectionReport, Room, RoomAsk, VesselAsk};
 use flotilla_resources::HostImageAction;
 use futures::StreamExt;
+pub use observations::{Connection, Listing};
 use power::DrydockPower;
 use std::{collections::BTreeMap, sync::RwLock, time::Duration};
 
@@ -51,6 +52,8 @@ const CONTROLLER_HOSTNAME: &str = "flotillad.internal";
 const HOME: &str = "HOME";
 /// How long one agent connection may take, the vessel's boot included.
 const AGENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the stream is waited for to report what drydockd already answered that it did.
+const REPORTED_WITHIN: Duration = Duration::from_secs(30);
 
 /// How much of a device's memory a look at it asks for: enough to list what the card can do.
 const LOOK_BYTES: u64 = 256 << 20;
@@ -77,7 +80,7 @@ pub struct DrydockEnvironmentProvider {
     owner: Arc<()>,
     declared: RwLock<Option<Declared>>,
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    observations: std::sync::OnceLock<Arc<observations::Hub>>,
+    observations: std::sync::OnceLock<observations::Hub>,
     room: std::sync::OnceLock<room::Reports>,
     active: tokio::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<DrydockEnvironment>>>,
     resume_tokens: power::ResumeTokens,
@@ -92,8 +95,8 @@ fn ticks<T: Send + Sync + 'static>(mut watched: tokio::sync::watch::Receiver<T>)
 }
 impl DrydockEnvironmentProvider {
     /// The instance's events, followed from the first use.
-    fn observations(&self) -> &Arc<observations::Hub> {
-        self.observations.get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()))
+    fn observations(&self) -> &observations::Hub {
+        self.observations.get_or_init(|| observations::Hub::of(Connection::start(self.api.clone()), &self.instance))
     }
     /// An instance served by `api`, whose vessels' agents are reached through `link`.
     pub fn new(api: Arc<dyn ProviderApi>, link: Arc<dyn AgentLink>, instance: String, module: String) -> Self {
@@ -116,6 +119,12 @@ impl DrydockEnvironmentProvider {
             resume_tokens: Default::default(),
             looking: Default::default(),
         }
+    }
+    /// Hears of the instance on `connection`, which is to the drydockd that serves it, in place of one
+    /// of its own.
+    pub fn with_connection(mut self, connection: Arc<Connection>) -> Self {
+        self.observations = observations::Hub::of(connection, &self.instance).into();
+        self
     }
     /// Where the guest's agent listens, for a stand-in vessel that is not a
     /// drydock guest.
@@ -202,15 +211,14 @@ impl DrydockEnvironmentProvider {
             // Attach sockets are drydock's exposures, never this runner's forwards.
             Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)))
         });
-        let power = DrydockPower::new(
+        let switch = Arc::new(power::Switch::new(
             self.api.clone(),
             self.instance.clone(),
             environment.id.clone(),
             &declared.declaration.capabilities,
             self.resume_tokens.clone(),
-            agent.clone(),
-        )
-        .map(Arc::new);
+        ));
+        let power = DrydockPower::new(Arc::clone(&switch), &declared.declaration.capabilities, agent.clone()).map(Arc::new);
         let watched = id.clone();
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
@@ -234,6 +242,7 @@ impl DrydockEnvironmentProvider {
             exposures,
             created_for_setup: std::sync::atomic::AtomicBool::new(false),
             agent,
+            switch,
             power,
             report,
             resources_unstated: Default::default(),
@@ -465,7 +474,8 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
             Ok(p) => readiness(p.readiness),
-            Err(error) => ProviderReadiness::Unknown { reason: api_error(error) },
+            Err(error) if unanswered(&error) => ProviderReadiness::Unknown { reason: api_error(error) },
+            Err(error) => ProviderReadiness::MissingTool { reason: api_error(error) },
         }
     }
     async fn prepare(
@@ -738,9 +748,9 @@ fn room(told: wire::CanTake) -> Room {
 fn readiness(r: wire::Readiness) -> ProviderReadiness {
     match r {
         wire::Readiness::Ready => ProviderReadiness::Ready,
-        wire::Readiness::MissingTool { reason } => ProviderReadiness::MissingTool { reason },
+        wire::Readiness::MissingTool { reason } | wire::Readiness::VersionMismatch { reason } => ProviderReadiness::MissingTool { reason },
         wire::Readiness::MissingCredential { reason } => ProviderReadiness::MissingCredential { reason },
-        wire::Readiness::Unknown { reason } | wire::Readiness::VersionMismatch { reason } => ProviderReadiness::Unknown { reason },
+        wire::Readiness::Unknown { reason } => ProviderReadiness::Unknown { reason },
         wire::Readiness::ParentNotReady { parent, reason } => {
             ProviderReadiness::Unknown { reason: format!("parent {parent} not ready: {reason}") }
         }
@@ -790,6 +800,8 @@ struct DrydockEnvironment {
     exposures: exposures::Exposures,
     /// The vessel's agent, for a handle provisioned or adopted.
     agent: Option<Arc<AgentRunner>>,
+    /// Stops and starts it, where the module does.
+    switch: Arc<power::Switch>,
     /// Suspend and resume, where the module keeps memory.
     power: Option<Arc<DrydockPower>>,
     /// Where the agent's latest connection went: recorded and shown, never decided on.
@@ -807,6 +819,15 @@ impl DrydockEnvironment {
         *self.resources_unstated.lock().expect("resources lock") != Some(connection)
     }
 }
+impl DrydockEnvironment {
+    /// Waits until the stream reports a state that `is` so, or reports none: what reads it would take one from
+    /// before the vessel was stopped or started for how it is now.
+    async fn reported_as(&self, is: impl Fn(&ObservationState) -> bool) {
+        let told = || async { self.watch.reported().as_ref().is_none_or(&is) };
+        let _ = tokio::time::timeout(REPORTED_WITHIN, super::until_ended(self.watch.changes(), &self.id, told)).await;
+    }
+}
+
 #[async_trait]
 impl ProvisionedEnvironment for DrydockEnvironment {
     async fn detect_readiness(&self) -> ProviderReadiness {
@@ -944,6 +965,23 @@ impl ProvisionedEnvironment for DrydockEnvironment {
             (false, Some(error)) => Err(exposures::not_ready(&error).within("egress capture is not working")),
             (false, None) => Err(VesselError::Unanswered("egress capture is not working yet".into())),
         }
+    }
+    async fn start(&self) -> Result<(), String> {
+        self.switch.resume().await?;
+        self.reported_as(|state| *state == ObservationState::Running).await;
+        Ok(())
+    }
+    async fn stop(&self) -> Result<(), String> {
+        self.switch.suspend().await?;
+        // The connection does not outlive the stop; the next use connects again.
+        if let Some(agent) = &self.agent {
+            agent.disconnect().await;
+        }
+        self.reported_as(|state| *state != ObservationState::Running).await;
+        Ok(())
+    }
+    fn removal_command(&self) -> Option<String> {
+        Some(format!("drydock destroy {} {}", self.instance, self.backing))
     }
     async fn destroy(&self) -> Result<(), String> {
         destroyed(self.api.destroy(&self.instance, &self.backing).await)?;

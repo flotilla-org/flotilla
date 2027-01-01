@@ -2,7 +2,7 @@
 //! CBOR under `/v1` on the account's control socket.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -17,6 +17,11 @@ pub const WITHDRAW: &str = "/v1/withdraw";
 pub const AUDIENCE: &str = "/v1/audience";
 pub const TRUSTED: &str = "/v1/trusted";
 pub const UNTRUST: &str = "/v1/trusted/remove";
+pub const INVITES: &str = "/v1/invites";
+pub const OPEN_INVITE: &str = "/v1/invites/open";
+pub const CONFIRM_INVITE: &str = "/v1/invites/confirm";
+pub const READ_REPLY: &str = "/v1/replies/read";
+pub const APPROVE_REPLY: &str = "/v1/replies/approve";
 pub const DIAGNOSTICS: &str = "/v1/diagnostics";
 pub const BINDINGS: &str = "/v1/bindings";
 pub const SIGN_DEVICE: &str = "/v1/identity/sign-device";
@@ -186,6 +191,106 @@ pub struct TrustedMember {
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct Untrust {
     pub fingerprint: Fingerprint,
+}
+
+/// What a program built on Tender adds to an invite or a reply: printable text
+/// of its own, under a name of `a-z` and `-`. Tender carries it, and the check
+/// number covers it, but nothing here reads it.
+///
+/// Whoever sent the message wrote it. A program that shows it beside a check
+/// number must keep the two apart, or it can pass for another number.
+pub type Parts = BTreeMap<String, String>;
+
+/// `POST /v1/invites`: make an [`Invite`] to this instance.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct MakeInvite {
+    /// Where the new machine reaches this one's sshd: a host, with a port if
+    /// it isn't 22, and `user@` if it isn't this account by its own name.
+    pub address: String,
+    /// What this machine is called.
+    pub name: String,
+    /// This machine's public SSH host key. Default: the one in `/etc/ssh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: Parts,
+}
+
+/// What an invite says. Nothing in it is secret, and nothing in it is proved:
+/// the check number is what shows that it came unaltered.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct Invite {
+    /// The message itself, `tender://invite/1/…`.
+    pub link: String,
+    pub name: String,
+    /// `user@host:port`.
+    pub address: String,
+    /// The inviting machine's public SSH host key.
+    pub host_key: String,
+    pub key: PublicKey,
+    pub fingerprint: Fingerprint,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: Parts,
+}
+
+/// `POST /v1/invites/open`: make this machine's [`Reply`] to an invite, and
+/// its SSH key if it has none. It trusts nobody until [`ConfirmInvite`].
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct OpenInvite {
+    pub invite: String,
+    /// Whose machine this is, for the person who approves.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: Parts,
+}
+
+/// `POST /v1/invites/confirm`: a person has compared the check number with the
+/// one the inviting machine shows. The machine that invited is then trusted,
+/// with its route, and answered as a [`TrustedMember`].
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct ConfirmInvite {
+    /// The number the inviting machine shows. Only its digits count.
+    pub check: String,
+}
+
+/// What a reply says, read on either machine. As in [`Invite`], nothing in it
+/// is proved until a person has compared `check`.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct Reply {
+    /// The message itself, `tender://reply/1/…`.
+    pub link: String,
+    /// Whose machine it says it is.
+    pub name: String,
+    pub key: PublicKey,
+    pub fingerprint: Fingerprint,
+    /// The machine's public SSH key, for this route alone.
+    pub ssh_key: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: Parts,
+    /// Six groups of four digits, made from the whole of both messages. The
+    /// other machine shows the same if neither was altered.
+    pub check: String,
+    /// The invite it answers, as this machine has it.
+    pub invite: Invite,
+}
+
+/// `POST /v1/replies/read`: the [`Reply`] a link holds, on the machine that
+/// made the invite. Changes nothing.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct ReadReply {
+    pub reply: String,
+}
+
+/// `POST /v1/replies/approve`: trust the reply's instance and let its SSH key
+/// open this Tender, or do neither. Answers the [`TrustedMember`].
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct ApproveReply {
+    pub reply: String,
+    /// The number a person compared with the new machine's.
+    pub check: String,
+    /// The `tender` sshd runs. Default: the one on the daemon's PATH.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tender: Option<PathBuf>,
 }
 
 /// One of this machine's Bindings. Its Local Endpoint is

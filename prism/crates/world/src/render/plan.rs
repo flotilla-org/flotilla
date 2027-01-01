@@ -38,9 +38,9 @@ impl Needs {
 /// A changed pose or geometry outside this stream needs its own proof.
 pub(super) fn water_bounds(mesh: &Mesh, bend: crate::Bend) -> Option<Bounds> {
     if !bend.is_straight()
-        || mesh.lake.is_some()
+        || mesh.environment.lake.is_some()
         || mesh.study.is_some()
-        || !mesh.placements.is_empty()
+        || !mesh.batch.placements.is_empty()
         || !mesh.assemblies.is_empty()
         || !mesh.rigid.is_empty()
         || !mesh.trackside.is_empty()
@@ -52,11 +52,11 @@ pub(super) fn water_bounds(mesh: &Mesh, bend: crate::Bend) -> Option<Bounds> {
         lo: Vec3::splat(f32::INFINITY),
         hi: Vec3::splat(f32::NEG_INFINITY),
     };
-    for face in mesh.indices.as_chunks::<3>().0 {
+    for face in mesh.geometry.indices.as_chunks::<3>().0 {
         let mut min = f32::INFINITY;
         let mut max = f32::NEG_INFINITY;
         for &i in face {
-            let mut tag = mesh.vertices.get(i as usize)?.position[3];
+            let mut tag = mesh.geometry.vertices.get(i as usize)?.position[3];
             if !tag.is_finite() {
                 return None;
             }
@@ -70,7 +70,7 @@ pub(super) fn water_bounds(mesh: &Mesh, bend: crate::Bend) -> Option<Bounds> {
         // when neither endpoint does. Include the whole triangle.
         if min <= 1.5 && max >= 0.5 {
             for &i in face {
-                let p = Vec3::from_slice(&mesh.vertices[i as usize].position);
+                let p = Vec3::from_slice(&mesh.geometry.vertices[i as usize].position);
                 if !p.is_finite() {
                     return None;
                 }
@@ -86,13 +86,13 @@ pub(super) fn water_bounds(mesh: &Mesh, bend: crate::Bend) -> Option<Bounds> {
 fn water_culling_is_specific_to_each_lens_and_keeps_grazing_edges() {
     let mut mesh = Mesh::default();
     for [x, y, tag] in [[2., 0., 33.], [3., 0., 33.], [3., 1., 33.]] {
-        mesh.vertices.push(Vertex {
+        mesh.geometry.vertices.push(Vertex {
             position: [x, y, 0.5, tag],
             normal: [0.; 4],
             color: [0.; 4],
         });
     }
-    mesh.indices.extend([0, 1, 2]);
+    mesh.geometry.indices.extend([0, 1, 2]);
     let bounds = water_bounds(&mesh, crate::Bend::default()).unwrap();
     let visible = |x| {
         let view = glam::Mat4::from_translation(Vec3::X * x);
@@ -102,7 +102,7 @@ fn water_culling_is_specific_to_each_lens_and_keeps_grazing_edges() {
     assert!(visible(-1.));
     assert!(visible(-2.));
     assert!(water_bounds(&mesh, crate::Bend::at(0.)).is_none());
-    mesh.vertices[0].position[0] = f32::NAN;
+    mesh.geometry.vertices[0].position[0] = f32::NAN;
     assert!(water_bounds(&mesh, crate::Bend::default()).is_none());
 }
 
@@ -114,9 +114,10 @@ pub(super) fn water_vertex(v: &Vertex) -> bool {
 }
 
 pub(super) fn uses_water(mesh: &Mesh) -> bool {
-    mesh.lake.is_some()
+    mesh.environment.lake.is_some()
         || !mesh.water_indices.is_empty()
         || mesh
+            .geometry
             .vertices
             .iter()
             .chain(mesh.articulation.iter().flat_map(|a| &a.vertices))
@@ -130,7 +131,7 @@ fn frame_uses_water(
     resident_water: bool,
     mut assemblies: impl Iterator<Item = bool>,
 ) -> bool {
-    (resident_water && mesh.resident.is_some() && !mesh.placements.is_empty())
+    (resident_water && mesh.batch.source.is_some() && !mesh.batch.placements.is_empty())
         || uses_water(mesh)
         || assemblies.any(|wet| wet)
 }
@@ -149,7 +150,10 @@ impl Renderer {
 fn wet_resident_requests_water_only_while_placed() {
     use Step::*;
     let mut mesh = Mesh {
-        resident: Some(Default::default()),
+        batch: crate::PlacedGeometry {
+            source: Some(Default::default()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let steps = |mesh: &Mesh| {
@@ -160,13 +164,13 @@ fn wet_resident_requests_water_only_while_placed() {
         .steps(false)
     };
     assert!(steps(&mesh).eq([World, Develop]));
-    mesh.placements.push([0.; 3]);
+    mesh.batch.placements.push([0.; 3]);
     assert!(steps(&mesh).eq([Reflection, Refraction, World, Develop]));
-    mesh.placements.clear();
+    mesh.batch.placements.clear();
     assert!(steps(&mesh).eq([World, Develop]));
 
     assert!(frame_uses_water(&mesh, true, [false, true].into_iter()));
-    mesh.vertices.push(Vertex {
+    mesh.geometry.vertices.push(Vertex {
         position: [0., 0., 0., 33.],
         normal: [0.; 4],
         color: [0.; 4],
@@ -257,13 +261,13 @@ fn dry_wet_dry_on_one_renderer() -> Result<(), Box<dyn std::error::Error>> {
     let target = texture(&d, 128, 80, format);
     let mut mesh = Mesh::default();
     for [x, z] in [[-1., -1.], [0., 1.], [1., -1.]] {
-        mesh.vertices.push(Vertex {
+        mesh.geometry.vertices.push(Vertex {
             position: [x, 0., z, 0.],
             normal: [0., 1., 0., 0.5],
             color: [1., 1., 1., 0.],
         });
     }
-    mesh.indices.extend([0, 1, 2]);
+    mesh.geometry.indices.extend([0, 1, 2]);
     let sun = Sun {
         bend: Default::default(),
         direction: Vec3::Y,
@@ -280,22 +284,26 @@ fn dry_wet_dry_on_one_renderer() -> Result<(), Box<dyn std::error::Error>> {
         let mut e = d.create_command_encoder(&Default::default());
         if i == 4 {
             mesh = Mesh {
-                resident: Some(std::sync::Arc::new(mesh)),
+                batch: crate::PlacedGeometry {
+                    source: Some(std::sync::Arc::new(mesh)),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
         }
         if i >= 4 {
-            mesh.placements.clear();
+            mesh.batch.placements.clear();
             if wet {
-                mesh.placements.push([0.; 3]);
+                mesh.batch.placements.push([0.; 3]);
             }
         } else {
-            mesh.vertices
+            mesh.geometry
+                .vertices
                 .iter_mut()
                 .for_each(|v| v.position[3] = wet as u8 as f32);
         }
         if i == 1 {
-            assert!(renderer.refresh_vertices(&q, 0, &mesh.vertices));
+            assert!(renderer.refresh_vertices(&q, 0, &mesh.geometry.vertices));
             assert!(renderer.redraw(&d, &q, &mut e, &target, [128, 80], camera(0), false));
         } else {
             renderer.draw(&d, &q, &mut e, &target, 128, 80, &mesh, camera(0), sun);
@@ -351,13 +359,13 @@ fn visible_water_matches_full_captures() -> Result<(), Box<dyn std::error::Error
     let read = buffer(&d, 6 * bytes, BufferUsages::MAP_READ);
     let mut mesh = Mesh::default();
     for [x, z] in [[-3., -2.], [-3., 2.], [3., 2.], [3., -2.]] {
-        mesh.vertices.push(Vertex {
+        mesh.geometry.vertices.push(Vertex {
             position: [x, 0., z, 1.],
             normal: [0., 1., 0., 0.5],
             color: [0., 0.5, 1., 0.],
         });
     }
-    mesh.indices.extend([0, 1, 2, 2, 3, 0]);
+    mesh.geometry.indices.extend([0, 1, 2, 2, 3, 0]);
     let sun = Sun {
         bend: Default::default(),
         direction: Vec3::Y,

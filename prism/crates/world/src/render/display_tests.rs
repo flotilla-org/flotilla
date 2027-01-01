@@ -43,7 +43,7 @@ fn stationary_observers_receive_surface_changes_without_mesh_uploads(
             [u, v],
         );
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3]);
     let sun = crate::Sun {
         direction: Vec3::new(-0.5, 0.9, 0.35).normalize(),
         time: 0.,

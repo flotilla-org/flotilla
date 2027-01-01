@@ -79,6 +79,8 @@ impl ProviderObservation {
 /// after cancellation. `scratch` identifies the caller workspace, never the
 /// harness home or CWD. `devices` are the host's, by CDI name, that an
 /// environment with none of its own is given; a host-direct one already has them.
+/// A command that did not run to its end is [`VesselError::Unanswered`](super::VesselError), never
+/// an exit: it says nothing of whether the binary is there.
 #[async_trait]
 pub trait EnvironmentDetection: Send + Sync {
     async fn detect(
@@ -89,7 +91,7 @@ pub trait EnvironmentDetection: Send + Sync {
         binary: &str,
         args: &[&str],
         scratch: &std::path::Path,
-    ) -> Result<flotilla_provider_runtime::CommandOutput, String>;
+    ) -> Result<flotilla_provider_runtime::CommandOutput, super::VesselError>;
 
     /// Makes this instance's detections from now on those of `owner`, the host whose daemon this
     /// is, and removes what `owner`'s detections in an earlier run of its daemon left behind. What

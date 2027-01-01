@@ -64,7 +64,7 @@ async fn a_busy_stream_puts_off_no_asking_again_of_a_drydockd_that_does_not_tell
             Some((Ok(record), ()))
         });
         assert!(streams.send(Box::pin(records)).await.is_ok());
-        let hub = observations::Hub::start(api, "memory".into());
+        let hub = observations::Hub::of(observations::Connection::start(api), "memory");
         let mut declarations = hub.declarations();
         tokio::time::sleep(Duration::from_millis(500)).await;
         declarations.borrow_and_update();
@@ -96,7 +96,7 @@ async fn readiness_and_capabilities_follow_the_declaration() {
     assert_eq!(capabilities.egress_enforcement, EgressEnforcement::Advisory);
     let absent =
         DrydockEnvironmentProvider::new(fixture.api.clone(), Arc::new(MemoryLink(fixture.agent.clone())), "other".into(), "other".into());
-    assert!(matches!(absent.detect_readiness().await, ProviderReadiness::Unknown { reason } if reason.contains("absent")));
+    assert!(matches!(absent.detect_readiness().await, ProviderReadiness::MissingTool { reason } if reason.contains("absent")));
 }
 
 // An inventory handle describes its provider as drydock declares it, even from an instance that
@@ -394,6 +394,34 @@ async fn an_unanswering_agent_is_unknown() {
     assert!(matches!(handle.observe().await.state, ObservationState::Unknown { .. }));
     fixture.agent.restart();
     assert_eq!(handle.observe().await.state, ObservationState::Running);
+}
+
+// A vessel is stopped and started as its module suspends and resumes, with memory kept or not. One
+// stopped before this daemon started is started only where its id is its token.
+#[tokio::test]
+async fn a_vessel_is_stopped_and_started_where_its_module_can() {
+    for (suspends, token_is_id) in [(false, false), (true, false), (true, true)] {
+        let fixture = Fixture::new();
+        {
+            let mut declaration = fixture.api.declaration.lock().unwrap();
+            declaration.capabilities.suspend_resume = suspends;
+            declaration.capabilities.semantics.token_is_id = token_is_id;
+        }
+        let provider = fixture.provider();
+        let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+        let handle = provider.provision(EnvironmentId::new("lost"), &prepared, Default::default()).await.unwrap();
+        let id = handle.backing_id().to_owned();
+        assert!(handle.power().is_none(), "nothing says that memory is kept");
+        assert!(handle.removal_command().is_some_and(|command| command.ends_with(&format!(" {id}"))));
+
+        assert_eq!(handle.start().await.is_ok(), token_is_id, "suspends {suspends}: no token is held");
+        assert_eq!(handle.stop().await.is_ok(), suspends);
+        assert_eq!(handle.start().await.is_ok(), suspends);
+        let mut expected = Vec::new();
+        expected.extend(token_is_id.then(|| format!("resume {id} {id}")));
+        expected.extend(suspends.then(|| [format!("suspend {id}"), format!("resume {id} token-of-{id}")]).into_iter().flatten());
+        assert_eq!(*fixture.api.power.lock().unwrap(), expected, "suspends {suspends}, token is id {token_is_id}");
+    }
 }
 
 // A refusal to adopt a backing this label already names keeps that backing

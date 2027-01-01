@@ -15,7 +15,7 @@ use flotilla_credentials::CredentialStore;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_environment::environment::EnvironmentInput;
-use flotilla_environment::environment::EnvironmentProvider;
+use flotilla_environment::environment::{EnvironmentProvider, LocalImageCache, VesselError};
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::EnvironmentId;
@@ -37,14 +37,16 @@ use flotilla_store::{
     Listed,
 };
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
+use tokio_util::task::AbortOnDropHandle;
 use tracing::{debug, warn};
 
-use crate::fulfilment_probe::{capability_finding, look, probe_kind, DetectionTarget};
+use crate::fulfilment_probe::{capability_finding, look, nothing_known, probe_kind, DetectionTarget, Known, UNFINISHED};
 use crate::stdlib_image_layers::harness_session_environment;
 
-use super::capability_images::{CapabilityImages, AWAITING_IMAGE};
+use super::capability_images::CapabilityImages;
 use super::device_probes::lent_findings;
+use super::drydock_instances::{Drydockds, Found};
 use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environment_exists, kind_belongs_to_host};
 use super::ssh_host_vessels::SshHostVessels;
 use flotilla_drydock::host::SshAgentReach;
@@ -428,19 +430,21 @@ impl LocalProvisioningProfile {
     }
 }
 
-/// This host's providers, with the conditions saying which of the drydock instances `daemon.toml`
-/// names could not be registered.
+/// This host's providers, with what kept an instance of `drydockds` from being one.
 pub(super) async fn probe_local_provider_registry(
     daemon: &Arc<InProcessDaemon>,
     config: &ConfigStore,
-    drydock: Option<super::DrydockSettings<'_>>,
-) -> Result<(Arc<ProviderRegistry>, Vec<HostCondition>), String> {
+    drydockds: Option<&Drydockds>,
+) -> Result<(Arc<ProviderRegistry>, Found), String> {
     let local_bag = daemon.local_environment_bag().ok_or_else(|| "local environment bag unavailable".to_string())?;
     let runner = daemon.local_command_runner().ok_or_else(|| "local command runner unavailable".to_string())?;
     let probe_root = provider_probe_root(daemon).await;
     let mut registry = daemon.discovery_runtime().factories.probe_all(&local_bag, config, &probe_root, runner).await;
-    let conditions = super::compose_drydock(drydock, &mut registry).await;
-    Ok((Arc::new(registry), conditions))
+    let found = match drydockds {
+        Some(drydockds) => drydockds.register(&mut registry).await,
+        None => Found::default(),
+    };
+    Ok((Arc::new(registry), found))
 }
 
 /// Where this host's providers are probed from.
@@ -535,7 +539,7 @@ static NO_PINNED_HARNESSES: BTreeMap<String, String> = BTreeMap::new();
 pub(super) struct FulfilmentProbeContext<'a> {
     pub(super) providers: &'a ProviderRegistry,
     /// The host's local image store; `None` for a host without Docker.
-    pub(super) images: Option<&'a dyn flotilla_environment::environment::LocalImageCache>,
+    pub(super) images: Option<&'a Arc<dyn LocalImageCache>>,
     /// Where a kind that composes its image has a capability looked for; `None` where none does.
     pub(super) capability_images: Option<&'a CapabilityImages>,
     pub(super) runner: &'a dyn CommandRunner,
@@ -563,6 +567,50 @@ pub(super) struct ProbeListings {
     passes: usize,
     /// What the last pass leaves to wait for.
     pub(super) probed: Probed,
+    store: SilentStore,
+}
+
+impl ProbeListings {
+    /// Those of a probe whose next pass `wake` begins.
+    pub(super) fn waking(wake: Arc<Notify>) -> Self {
+        Self { store: SilentStore { wake, waiting: None }, ..Self::default() }
+    }
+
+    /// Has the next pass made as soon as `images` answers, where it gives no answer now.
+    pub(super) fn wake_when_answered(&mut self, images: &Arc<dyn LocalImageCache>) {
+        self.store.follow(images);
+    }
+}
+
+/// The wait for a host's image store that does not answer: a busy engine tells nobody when it is
+/// back, but it then answers what it was asked meanwhile.
+#[derive(Default)]
+struct SilentStore {
+    wake: Arc<Notify>,
+    waiting: Option<AbortOnDropHandle<()>>,
+}
+
+impl SilentStore {
+    /// A store that ends the question within this was not silent, so it was not what the pass waited
+    /// for, and waking the next would only make the same one again.
+    const AT_ONCE: Duration = Duration::from_secs(2);
+
+    /// Asks `images` once, and has the next pass made as that question ends after a silence.
+    fn follow(&mut self, images: &Arc<dyn LocalImageCache>) {
+        if self.waiting.as_ref().is_some_and(|waiting| !waiting.is_finished()) {
+            return;
+        }
+        let (images, wake) = (Arc::clone(images), Arc::clone(&self.wake));
+        let waiting = async move {
+            let asked = tokio::time::Instant::now();
+            // An engine that restarts ends it with an error: it may answer now.
+            let _ = images.inventory().await;
+            if asked.elapsed() > Self::AT_ONCE {
+                wake.notify_one();
+            }
+        };
+        self.waiting = Some(AbortOnDropHandle::new(tokio::spawn(flotilla_schema::reads::inherit(waiting))));
+    }
 }
 
 /// What a fulfilment probe's pass leaves to wait for beside the changes it is told of.
@@ -658,7 +706,7 @@ async fn composed_findings(
             let target = DetectionTarget {
                 image: Some(&image),
                 provider,
-                images: probe.images,
+                images: probe.images.map(Arc::as_ref),
                 context: probe.observation,
                 harnesses: probe.harnesses,
                 pinned_harnesses: &NO_PINNED_HARNESSES,
@@ -684,8 +732,10 @@ pub(super) async fn observe_fulfilment_facts(
     *model_probes = ModelProbeState::default();
     let listings = &mut *probe.listings;
     // Until this pass has an answer it has none.
-    listings.probed = Probed { unsettled: true, stands_until: None };
+    listings.probed = Probed { unsettled: true, ..Probed::default() };
     let mut leaves = Probed::default();
+    // Whether a look at a kind gave no answer.
+    let mut silent = false;
     let hosts = listings.hosts.read(&*reads.hosts, namespace).await.map_err(|error| error.to_string())?;
     let all_kinds = listings.kinds.read(&*reads.kinds, namespace).await.map_err(|error| error.to_string())?;
     let mut kinds = Vec::new();
@@ -740,13 +790,23 @@ pub(super) async fn observe_fulfilment_facts(
             // launches. Publish their capacity facts, and what the kind's host was found to have.
             FulfilmentRealisation::DockerPerVessel { image: None } | FulfilmentRealisation::Drydock { .. } => {
                 let composed = matches!(kind.spec.realisation, FulfilmentRealisation::DockerPerVessel { .. });
-                let prior = previous.get(&kind.metadata.name).filter(|prior| {
-                    recent(prior.observed_at) && !prior.capabilities.values().any(|finding| finding.reason == AWAITING_IMAGE)
-                });
+                let prior = previous
+                    .get(&kind.metadata.name)
+                    .filter(|prior| recent(prior.observed_at) && !prior.capabilities.values().any(CapabilityFinding::is_awaited));
+                let known = Known(previous.get(&kind.metadata.name));
+                let mut unanswered = false;
                 let (observed_at, capabilities) = match (prior, provider, probe.capability_images) {
                     (Some(prior), ..) if composed => (prior.observed_at, prior.capabilities.clone()),
                     (_, Some(provider), Some(images)) if composed => {
-                        (flotilla_resources::clock::now(), composed_findings(&probe, provider.as_ref(), images, host_ref).await)
+                        let mut found = composed_findings(&probe, provider.as_ref(), images, host_ref).await;
+                        for (capability, finding) in &mut found {
+                            if finding.reason == CapabilityFinding::UNANSWERED {
+                                // What was found before stands; the look is made again all the same.
+                                unanswered = true;
+                                *finding = known.finding(capability).unwrap_or_else(|| finding.clone());
+                            }
+                        }
+                        (if unanswered { UNFINISHED } else { flotilla_resources::clock::now() }, found)
                     }
                     (_, Some(provider), Some(images)) => {
                         // What this host last published, which a restart of its daemon keeps.
@@ -759,7 +819,9 @@ pub(super) async fn observe_fulfilment_facts(
                     }
                     _ => (flotilla_resources::clock::now(), BTreeMap::new()),
                 };
-                if !capabilities.is_empty() {
+                unanswered |= capabilities.values().any(|finding| finding.reason == CapabilityFinding::UNANSWERED);
+                silent |= unanswered;
+                if !capabilities.is_empty() && !unanswered {
                     leaves.seen(observed_at);
                 }
                 facts.insert(
@@ -771,13 +833,20 @@ pub(super) async fn observe_fulfilment_facts(
             FulfilmentRealisation::HostDirect => None,
             FulfilmentRealisation::RetiredCloudSandbox => continue,
         };
+        // A host-direct crew runs the pin; an image's crews run what it carries.
+        let pinned_harnesses =
+            if kind.spec.realisation == FulfilmentRealisation::HostDirect { probe.pinned_harnesses } else { &NO_PINNED_HARNESSES };
         // What a kind publishes when nothing could be observed of it. Unknown is not an observation,
         // so the kind's grants stay as they are.
-        let unknown_facts = |observed_at| FulfilmentFacts {
-            image: image.clone().map(Into::into),
-            observed_at,
-            crew_pool_missing: Some(!pool_available),
-            ..Default::default()
+        let unknown_facts = |observed_at, error: VesselError| {
+            let sought = probe.harnesses.iter().filter(|harness| !pinned_harnesses.contains_key(harness.adapter));
+            FulfilmentFacts {
+                image: image.clone().map(Into::into),
+                observed_at,
+                crew_pool_missing: Some(!pool_available),
+                capabilities: nothing_known(&kind.spec, sought, probe.capabilities, &error),
+                ..Default::default()
+            }
         };
         let Some(provider) = provider else {
             debug!(kind = %kind.metadata.name, "cannot observe fulfilment facts without an unambiguous environment provider");
@@ -785,7 +854,8 @@ pub(super) async fn observe_fulfilment_facts(
             // stale affirmative evidence with a fresh unknown observation.
             // Unknown is not an observation, so the kind's grants stay as
             // they are.
-            facts.insert(kind.metadata.name.clone(), unknown_facts(flotilla_resources::clock::now()));
+            let error = VesselError::Refused("its host has no one environment provider to look with".into());
+            facts.insert(kind.metadata.name.clone(), unknown_facts(flotilla_resources::clock::now(), error));
             continue;
         };
         let name = kind.metadata.name.clone();
@@ -793,6 +863,8 @@ pub(super) async fn observe_fulfilment_facts(
             .get(&name)
             .filter(|prior| prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref() && recent(prior.observed_at))
             .cloned();
+        let known = Known::of(previous.get(&name), image.as_deref());
+        let silences = std::sync::Mutex::default();
         let observed = match current {
             Some(current) => Some(current),
             None => match tokio::time::timeout_at(
@@ -802,18 +874,14 @@ pub(super) async fn observe_fulfilment_facts(
                     DetectionTarget {
                         image: image.as_deref(),
                         provider: provider.as_ref(),
-                        images: probe.images,
+                        images: probe.images.map(Arc::as_ref),
                         context: probe.observation,
                         harnesses: probe.harnesses,
-                        // A host-direct crew runs the pin; an image's crews run what it carries.
-                        pinned_harnesses: if kind.spec.realisation == FulfilmentRealisation::HostDirect {
-                            probe.pinned_harnesses
-                        } else {
-                            &NO_PINNED_HARNESSES
-                        },
+                        pinned_harnesses,
                         capabilities: probe.capabilities,
-                        unanswered: &Default::default(),
+                        unanswered: &silences,
                     },
+                    known,
                     pool_available,
                     probe.runner,
                     probe.env,
@@ -834,11 +902,19 @@ pub(super) async fn observe_fulfilment_facts(
                 }
             },
         };
+        let silences = silences.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let observed = observed.map(|mut observed| {
+            if !silences.is_empty() || observed.capabilities.values().any(|finding| finding.reason == CapabilityFinding::UNANSWERED) {
+                debug!(kind = %name, ?silences, "looks at a fulfilment kind gave no answer and will be made again");
+                observed.observed_at = UNFINISHED;
+            }
+            observed
+        });
         match &observed {
-            Some(observed) => leaves.seen(observed.observed_at),
-            None => leaves.unsettled = true,
+            Some(observed) if observed.observed_at != UNFINISHED => leaves.seen(observed.observed_at),
+            _ => silent = true,
         }
-        if let Some(mut observed) = observed.or_else(|| previous.get(&name).cloned()) {
+        if let Some(mut observed) = observed.or_else(|| known.0.cloned()) {
             for harness in observed.harnesses.values_mut() {
                 harness.models.clear();
             }
@@ -849,8 +925,12 @@ pub(super) async fn observe_fulfilment_facts(
             // kind's first facts (#4899) ends its wait on the pass, not on a timer; the answer is
             // dated at the epoch so the next pass's reuse check probes again rather than
             // keeping it as a fresh observation.
-            facts.insert(name, unknown_facts(chrono::DateTime::UNIX_EPOCH));
+            facts.insert(name, unknown_facts(UNFINISHED, VesselError::Unanswered("its host has not finished looking".into())));
         }
+    }
+    leaves.unsettled |= silent;
+    if let Some(images) = probe.images.filter(|_| silent) {
+        probe.listings.wake_when_answered(images);
     }
     probe.listings.probed = leaves;
     Ok(facts)

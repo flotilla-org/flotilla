@@ -85,6 +85,8 @@ wm_window_focus(WM_Window window)
 
 // Whether the windows have the keys, for a test that types.
 global B32 wm_stub_focused;
+// Whether nobody can see the windows.
+global B32 wm_stub_hidden;
 // How big the windows are.
 global Vec2F32 wm_stub_size = {500, 500};
 // Where the pointer is in a focused one.
@@ -100,7 +102,8 @@ wm_window_facts(WM_Window window)
   facts.client_rect = facts.window_rect = r2f32(v2f32(0, 0), wm_stub_size);
   facts.monitor.u64[0] = 1;
   facts.focused = wm_stub_focused;
-  facts.shown = facts.visible = 1;
+  facts.shown = 1;
+  facts.visible = !wm_stub_hidden;
   return &facts;
 }
 
