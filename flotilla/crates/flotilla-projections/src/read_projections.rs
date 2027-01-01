@@ -753,7 +753,9 @@ impl ReadProjections<'_> {
                 grants,
                 harnesses,
                 toolchains: facts.map(|facts| facts.toolchains.clone()).unwrap_or_default(),
-                gui_session_logged_in: facts.map(|facts| facts.gui_session_logged_in),
+                gui_session_logged_in: facts
+                    .filter(|facts| facts.unknown(&flotilla_resources::FulfilmentGrant::gui_session().0).is_none())
+                    .map(|facts| facts.gui_session_logged_in),
                 free_vessel_slots,
                 crew_pool_missing: facts.and_then(|facts| facts.crew_pool_missing),
                 max_vessels,

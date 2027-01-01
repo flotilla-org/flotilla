@@ -1951,7 +1951,7 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
         binary: &str,
         _args: &[&str],
         _scratch: &Path,
-    ) -> Result<CommandOutput, String> {
+    ) -> Result<CommandOutput, super::VesselError> {
         Ok(match binary {
             // The version the dummy connector declares its session log at.
             DUMMY_CREW_BINARY => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),

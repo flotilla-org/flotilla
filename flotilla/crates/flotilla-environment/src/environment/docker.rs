@@ -1414,8 +1414,8 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
         binary: &str,
         args: &[&str],
         scratch: &Path,
-    ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-        let image = image.ok_or("detection requires an image reference")?;
+    ) -> Result<flotilla_provider_runtime::CommandOutput, VesselError> {
+        let image = image.ok_or_else(|| VesselError::Refused("detection requires an image reference".into()))?;
         // An image declares its own base layer; the probe renders it under the
         // same isolation as any other target.
         let context = context.with_base(self.image_base(image, context.accounts()).await?);
@@ -1428,7 +1428,7 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
                 .map(str::to_string);
         command.extend(options);
         command.extend(super::detection::observation_args("/tmp/flotilla-observation", &context, binary, args));
-        super::detection::run_with_cleanup(
+        let output = super::detection::run_with_cleanup(
             self.inner.runner.clone(),
             "docker",
             command,
@@ -1437,7 +1437,14 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
             vec!["rm".into(), "--force".into(), name],
             false,
         )
-        .await
+        .await?;
+        // Docker's own failure to start the container, which says nothing of what is in it. That the
+        // host has no device it was to be lent is an answer, about the device.
+        let unstarted = output.exit_code == Some(125) && !super::runner::docker_lacks_device(&output.stderr, devices);
+        if unstarted || super::runner::docker_unreached(&output.stderr) {
+            return Err(VesselError::Unanswered(super::runner::docker_said(&output.stderr).to_owned()));
+        }
+        Ok(output)
     }
 
     /// `--rm` removes a container when it ends, so one that a stopping daemon's `docker run` had
@@ -1474,24 +1481,28 @@ impl DockerEnvironmentProvider {
         &self,
         image: &str,
         accounts: &flotilla_provider_runtime::execution_context::AccountVariables,
-    ) -> Result<flotilla_provider_runtime::execution_context::BaseLayer, String> {
+    ) -> Result<flotilla_provider_runtime::execution_context::BaseLayer, VesselError> {
         let output = self
             .inner
             .runner
             .run_output("docker", &["image", "inspect", "--format", "{{json .Config.Env}}", image], Path::new("/"), &ChannelLabel::Default)
             .await
-            .map_err(|error| format!("inspect image {image} environment: {error}"))?;
+            .map_err(|error| VesselError::Unanswered(format!("inspect image {image} environment: {error}")))?;
         if !output.success() {
-            return Err(format!("inspect image {image} environment exited {:?}", output.exit_code));
+            let failure = format!("inspect image {image} environment exited {:?}", output.exit_code);
+            return Err(match super::runner::docker_has_no_image(&output.stderr) {
+                true => VesselError::Refused(failure),
+                false => VesselError::Unanswered(format!("{failure}: {}", super::runner::docker_said(&output.stderr))),
+            });
         }
         let entries: Option<Vec<String>> = serde_json::from_str(output.stdout.trim())
-            .map_err(|error| format!("docker returned invalid environment for image {image}: {error}"))?;
+            .map_err(|error| VesselError::Refused(format!("docker returned invalid environment for image {image}: {error}")))?;
         let environment = entries
             .unwrap_or_default()
             .into_iter()
             .filter_map(|entry| entry.split_once('=').map(|(name, value)| (name.to_string(), value.to_string())));
         flotilla_provider_runtime::execution_context::BaseLayer::declared(environment, accounts)
-            .map_err(|error| format!("image {image}: {error}"))
+            .map_err(|error| VesselError::Refused(format!("image {image}: {error}")))
     }
 
     fn capability_declaration() -> super::ProviderCapabilities {
