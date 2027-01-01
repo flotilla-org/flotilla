@@ -742,6 +742,8 @@ internal UI_Signal rd_chrome_build_reveal_workspace(CFG_Node *owner_cfg);
 internal UI_BOX_CUSTOM_DRAW(rd_workspace_detach_icon_draw);
 internal UI_Signal rd_chrome_build_sidebar_collapse(CFG_Node *owner_cfg);
 internal UI_Signal rd_chrome_build_menu_button(RD_WindowState *ws);
+internal UI_Key rd_app_menus_list_key(UI_Key button);
+internal void rd_app_menus_ui(RD_WindowState *ws, UI_Key list_key);
 internal String8 rd_path_fit(Arena *arena, FNT_Tag font, F32 size, String8Array parts, F32 width);
 
 typedef struct UIShell_SidebarState UIShell_SidebarState;
@@ -839,7 +841,6 @@ struct RD_WindowState
   RD_PanelAddress panel_menu_request;
   B32 panel_menu_requested;
   B32 menu_bar_focused_on_press;
-  B32 menu_bar_key_held;
   B32 menu_bar_focus_press_started;
 
   // Page ownership belongs to the native window through matching release.
@@ -1000,6 +1001,12 @@ struct RD_FrameReplay
   B32 inject_input;
   Vec2F32 mouse;
   UI_EventList events;
+  // `mouse` alone: the events are the window's.
+  B32 inject_pointer;
+  // Builds in the window, before its title bar.
+  void (*build_window)(RD_WindowState *ws);
+  // What the title says, outermost first, in place of where the workspace is.
+  String8Array title_path;
   // Come after the window manager's own, for one frame.
   WM_EventList wm_events;
   // No window has a drawable or one coming, as when each is covered or its

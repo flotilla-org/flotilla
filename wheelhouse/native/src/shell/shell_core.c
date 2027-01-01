@@ -8406,6 +8406,7 @@ rd_chrome_build_workspace_path(CFG_Node *owner_cfg, F32 width_px)
   String8Array parts = {0};
   if(workspace) { parts = uishell_sidebar_workspace_path_parts(scratch.arena, sidebar, workspace->id, workspace->display_name); }
   else { parts.v = push_array(scratch.arena, String8, 1); parts.v[parts.count++] = str8_lit("Workspace"); }
+  if(rd_state->frame_replay.title_path.count) { parts = rd_state->frame_replay.title_path; }
   // The box is as wide as what it says, so the rest of the bar moves the window.
   FNT_Tag font = rd_font_from_slot(RD_FontSlot_Main);
   F32 padding = 8.f, font_size = ui_top_font_size();
@@ -8513,7 +8514,7 @@ internal F32
 rd_app_menu_width(RD_AppMenuSpec *spec)
 {
   FNT_Tag font = rd_font_from_slot(RD_FontSlot_Main);
-  F32 em = ui_top_font_size(), widest = em*12.f;
+  F32 em = ui_top_font_size(), widest = em*20.f;
   for EachIndex(i, spec->item_count)
   {
     if(spec->items[i].separator) { continue; }
@@ -8542,35 +8543,48 @@ rd_app_menu_entry(RD_AppMenuSpec *spec, UI_Key key)
   return ui_signal_from_box(box);
 }
 
-// The main menus (docs/design/menus.md): a button for a list of them, each
-// beside its entry.
+// The main menus' list, each menu beside its entry, where the button has it
+// open. Apart from the button, whose bar has a style of its own.
+internal void
+rd_app_menus_ui(RD_WindowState *ws, UI_Key list_key)
+{
+  if(!ui_ctx_menu_is_open(list_key))
+  {
+    if(!ui_state->menus[0].next_open) { ws->menu_requested = 0; }
+    return;
+  }
+  RD_AppMenuSpecList menus = rd_app_menu_specs();
+  UI_CtxMenu(list_key) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_em(20.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+    for EachIndex(i, menus.count)
+  {
+    UI_Signal entry = rd_app_menu_entry(&menus.v[i], ui_key_from_stringf(list_key, "entry_%I64u", i));
+    ui_submenu(entry, ui_key_from_stringf(list_key, "menu_%I64u", i), ws->menu_requested == i+1);
+  }
+  ws->menu_requested = 0;
+  for EachIndex(i, menus.count)
+  {
+    UI_Key menu_key = ui_key_from_stringf(list_key, "menu_%I64u", i);
+    if(!ui_ctx_menu_is_open(menu_key)) { continue; }
+    UI_CtxMenu(menu_key) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_px(rd_app_menu_width(&menus.v[i]), 1)) UI_PrefHeight(ui_em(2.25f, 1))
+    { rd_app_menu_spec_content(&menus.v[i]); }
+  }
+}
+
+internal UI_Key
+rd_app_menus_list_key(UI_Key button)
+{
+  return ui_key_from_string(button, str8_lit("list"));
+}
+
+// The button for the main menus (docs/adr/0006-chrome-placement-system.md).
 internal UI_Signal
 rd_chrome_build_menu_button(RD_WindowState *ws)
 {
   String8 name = str8_lit("###menu_button");
   UI_Key key = ui_key_from_string(ui_active_seed_key(), name);
-  UI_Key list_key = ui_key_from_string(key, str8_lit("list"));
+  UI_Key list_key = rd_app_menus_list_key(key);
   RD_AppMenuSpecList menus = rd_app_menu_specs();
   B32 open = ui_ctx_menu_is_open(list_key);
-  if(!open && !ui_state->menus[0].next_open) { ws->menu_requested = 0; }
-  F32 row_h = floor_f32(ui_top_font_size()*2.25f);
-  if(open)
-  {
-    UI_CtxMenuCompact(list_key) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_em(14.f, 1)) UI_PrefHeight(ui_px(row_h, 1))
-      for EachIndex(i, menus.count)
-    {
-      UI_Signal entry = rd_app_menu_entry(&menus.v[i], ui_key_from_stringf(list_key, "entry_%I64u", i));
-      ui_submenu(entry, ui_key_from_stringf(list_key, "menu_%I64u", i), ws->menu_requested == i+1);
-    }
-    ws->menu_requested = 0;
-    for EachIndex(i, menus.count)
-    {
-      UI_Key menu_key = ui_key_from_stringf(list_key, "menu_%I64u", i);
-      if(!ui_ctx_menu_is_open(menu_key)) { continue; }
-      UI_CtxMenuCompact(menu_key) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_px(rd_app_menu_width(&menus.v[i]), 1)) UI_PrefHeight(ui_px(row_h, 1))
-      { rd_app_menu_spec_content(&menus.v[i]); }
-    }
-  }
   UI_Signal sig = {0};
   UI_TagF(open ? "" : "weak")
   {
@@ -8691,7 +8705,6 @@ rd_window_frame(void)
   B32 query_is_open       = (ws->query_is_active);
   if(!window_is_focused || popup_is_open)
   {
-    ws->menu_bar_key_held = 0;
   }
   ws->window_temporarily_focused_ipc = 0;
   ws->text_input_claimed = 0;
@@ -8975,7 +8988,8 @@ rd_window_frame(void)
       }
       if(ws->touch_pointing) { ui_state->mouse = ws->touch_pointer; }
       if(rd_state->frame_replay.suppress_input) { ui_state->mouse = v2f32(-10000, -10000); }
-      if(rd_state->frame_replay.inject_input) { ui_state->mouse = rd_state->frame_replay.mouse; }
+      if(rd_state->frame_replay.inject_input || rd_state->frame_replay.inject_pointer) { ui_state->mouse = rd_state->frame_replay.mouse; }
+      ui_menus_track_pointer();
       ui_push_font(rd_font_from_slot(RD_FontSlot_Main));
       ui_push_font_size(top_level_font_size);
       ui_push_text_padding(floor_f32(ui_top_font_size()*0.3f));
@@ -9831,16 +9845,17 @@ rd_window_frame(void)
           count_w + icon_button_w + gap;
         if(ws->chrome_niche[RD_ChromeElementKind_WorkspacePath] == RD_ChromeNiche_TitleBarLeading)
         {
-          // Up to the tabs, which start at the sidebar's edge, or to the
+          // Up to the tabs, which start where the workspace does, or to the
           // trailing buttons.
           F32 end = dim_2f32(top_bar_rect).x - ws->chrome_trailing_px;
-          if(tabs_in_title_bar) { end = Min(end, content_rect.x0 + uishell_controlled_split_control_width_px(&root_controlled_split, content_rect) - top_bar_rect.x0); }
+          if(tabs_in_title_bar) { end = Min(end, uishell_controlled_split_workspace_rect(&root_controlled_split, content_rect).x0 - gap - top_bar_rect.x0); }
           workspace_path_w = Max(workspace_path_w, floor_f32(end - ws->chrome_leading_px));
           ws->chrome_leading_px += workspace_path_w;
         }
         ws->chrome_leading_px += gap;
       }
 
+      if(rd_state->frame_replay.build_window) { rd_state->frame_replay.build_window(ws); }
       wm_window_clear_custom_border_data(ws->os);
       wm_window_push_custom_edges(ws->os, window_edge_px);
       wm_window_push_custom_title_bar(ws->os, dim_2f32(top_bar_rect).y);
@@ -9884,9 +9899,11 @@ rd_window_frame(void)
               wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
             }
             if(ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarLeading)
-              UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
             {
-              UI_Signal sig = rd_chrome_build_menu_button(ws);
+              UI_Signal sig = {0};
+              UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
+              { sig = rd_chrome_build_menu_button(ws); }
+              rd_app_menus_ui(ws, rd_app_menus_list_key(sig.box->key));
               wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
             }
             if(ws->chrome_niche[RD_ChromeElementKind_WorkspacePath] == RD_ChromeNiche_TitleBarLeading)
@@ -13427,14 +13444,12 @@ rd_frame_build(RD_Turn *turn)
           take = 1;
           rd_request_frame();
           ws->menu_bar_focused_on_press = ws->menu_bar_focused;
-          ws->menu_bar_key_held = 1;
           ws->menu_bar_focus_press_started = 1;
         }
         if(!take && event->kind == WM_EventKind_Release && event->key == WM_Key_Alt && event->modifiers == 0 && event->is_repeat == 0)
         {
           take = 1;
           rd_request_frame();
-          ws->menu_bar_key_held = 0;
         }
         if(ws->menu_bar_focused && event->kind == WM_EventKind_Press && event->key == WM_Key_Alt && event->modifiers == 0 && event->is_repeat == 0)
         {

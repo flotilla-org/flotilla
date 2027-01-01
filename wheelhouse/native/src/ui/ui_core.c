@@ -1380,7 +1380,6 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
     ui_menus_close_from(top);
     ui_state->menu_pointer_leads = 0;
   }
-  ui_menus_track_pointer();
 }
 
 internal void
