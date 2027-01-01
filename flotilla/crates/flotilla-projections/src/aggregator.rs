@@ -159,6 +159,7 @@ pub struct Aggregator {
     #[builder(skip)]
     projection_full: bool,
     /// Whether the next flush works out salience again.
+    #[builder(skip)]
     salience_due: bool,
     #[builder(skip)]
     projection_keys: HashSet<ConvoyKey>,

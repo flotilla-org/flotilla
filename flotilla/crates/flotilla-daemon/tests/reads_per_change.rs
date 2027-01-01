@@ -90,8 +90,8 @@ async fn agent(fleet: &TestDaemon, session: &str, hook: &str, event: AgentEventT
 }
 
 // Behaviour (#6148): a change to one agent is read for by what depends on that agent alone, so it costs
-// the same however many crews run and however many of them wait for a person; and a tool that prints a
-// line each second costs nothing, in a fleet of either size.
+// the same however many crews run and however many of them wait for a person. So does a convoy's own
+// change that no other's stall turns on. A tool that prints each second costs nothing.
 #[tokio::test(start_paused = true)]
 async fn one_terminals_change_costs_the_same_however_many_crews_run() {
     let mut costs = Vec::new();
@@ -103,15 +103,23 @@ async fn one_terminals_change_costs_the_same_however_many_crews_run() {
         let session = text(&agents, "launch_of");
         let asks = reads_for(&fleet, agent(&fleet, session, "PermissionRequest", AgentEventType::WaitingForPermission)).await;
         let works = reads_for(&fleet, agent(&fleet, session, "UserPromptSubmit", AgentEventType::Active)).await;
-        println!("{crews}: asks {asks:?}\n{crews}: works {works:?}");
-        costs.push((asks, works));
+        // What judges the stalls is all this asks of a convoy's own change: others probe every branch.
+        let mut renamed = reads_for(&fleet, async {
+            let (namespace, name) = (Some(NAMESPACE.to_owned()), text(&agents, "convoy").to_owned());
+            let renamed = fleet.execute(CommandAction::ConvoyRename { namespace, name, title: "Still asking".into() }).await;
+            assert!(!matches!(renamed, CommandValue::Error { .. }), "{renamed:?}");
+        })
+        .await;
+        renamed.retain(|reader, _| reader == "Convoy controller");
+        println!("{crews}: asks {asks:?}\n{crews}: works {works:?}\n{crews}: renamed {renamed:?}");
+        costs.push([asks, works, renamed]);
     }
     let [few, many] = &costs[..] else { unreachable!("two fleets") };
-    assert!(!few.0.is_empty() && !few.1.is_empty(), "an agent's change is read: {few:?}");
+    assert!(few.iter().all(|reads| !reads.is_empty()), "each change is read for: {few:?}");
     let total = |reads: &BTreeMap<String, BTreeMap<String, u64>>| reads.values().flat_map(BTreeMap::values).sum::<u64>();
     // A commit may be read for once or twice, as it falls with the one before; one crew more judged
     // is over 20 reads.
-    for (few, many) in [(&few.0, &many.0), (&few.1, &many.1)] {
+    for (few, many) in few.iter().zip(many) {
         assert!(total(many).abs_diff(total(few)) <= 10, "the reads grow with the crews: {few:#?}\n{many:#?}");
     }
 }
