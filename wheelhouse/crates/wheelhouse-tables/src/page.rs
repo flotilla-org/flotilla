@@ -36,9 +36,6 @@ pub struct PageButton {
     pub runs: bool,
 }
 
-/// How many acts a row offers at most.
-const BUTTONS: usize = 3;
-
 /// The rows as last read, for which data, catalogue and subjects.
 #[derive(Debug, Default)]
 pub(crate) struct Page {
@@ -48,17 +45,21 @@ pub(crate) struct Page {
 }
 
 impl Table {
-    /// The rows a page shows, the first `limit` of them, read again only when
+    /// The rows a page shows, the first `limit` of them or all, read again only when
     /// the table, its catalogue or `provider`'s subjects changed.
     pub fn page(&mut self, provider: Option<&Provider>) -> &[PageRow] {
-        let limit = match &self.kind {
-            Kind::Described(d) => d.list.as_ref().map_or(0, |list| list.limit),
-            _ => 0,
-        };
         let catalogue = if let Kind::Described(d) = &self.kind { d.feed.served.server.catalogue } else { 0 };
         let of = Some((self.revision, catalogue, provider.map_or(0, |provider| provider.acts_revision().1)));
         if self.page.of != of {
-            let keys = self.shown(Axis::Rows, 0..limit as u64);
+            let count = match &mut self.kind {
+                Kind::Described(d) => match &d.list {
+                    Some(list) if list.limit != 0 => list.limit as u64,
+                    Some(list) if list.cards => d.source.count(Axis::Rows),
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            let keys = self.shown(Axis::Rows, 0..count);
             let rows = match &mut self.kind {
                 Kind::Described(d) => keys.iter().map(|&row| d.page_row(row, provider)).collect(),
                 _ => Vec::new(),
@@ -85,7 +86,7 @@ impl Table {
         idle(acting(grid, row))?;
         let Kind::Described(d) = &mut self.kind else { return Err("nothing can be done with it".into()) };
         let acts = d.acts(row);
-        let (act, given) = acts.pressed(acts.buttons.len().saturating_sub(BUTTONS) + button, "")?;
+        let (act, given) = acts.pressed(button, "")?;
         let act = &acts.acts[act];
         let values: Vec<(String, ParamValue)> = act.values(&given)?;
         d.invoke(grid, &act.verb, &[row], &values).then_some(()).ok_or_else(|| "its server no longer offers it".to_owned())
@@ -97,8 +98,7 @@ impl Described {
         let mut page = PageRow::default();
         if !self.list.as_ref().is_some_and(|list| list.cards) {
             let acts = self.acts(row);
-            let offered = &acts.buttons[acts.buttons.len().saturating_sub(BUTTONS)..];
-            page.buttons = (offered.iter())
+            page.buttons = (acts.buttons.iter())
                 .map(|button| PageButton { label: button.label.clone(), runs: button.text.is_none() && !button.asks })
                 .collect();
         }

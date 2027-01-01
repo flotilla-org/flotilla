@@ -164,6 +164,7 @@ struct UIShell_TableState
   B32 page_enter;
 };
 
+internal B32 uishell_table_page_link(String8 link);
 internal void uishell_table_page(WH_ViewContext *ctx, UIShell_TableState *state, F32 line);
 internal void uishell_table_page_waiting(WH_ViewContext *ctx, UIShell_TableState *state, String8 link);
 
@@ -1525,7 +1526,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
     }
   }
 
-  if(!state->table && !state->abi_mismatch && uishell_table_waits(name))
+  if(!state->table && !state->abi_mismatch && uishell_table_waits(name) && uishell_table_page_link(name))
   {
     uishell_table_page_waiting(ctx, state, name);
     scratch_end(scratch);
@@ -1552,6 +1553,12 @@ WH_VIEW_UI_FUNCTION_DEF(table)
       if(state->abi_mismatch)
       {
         ui_labelf("binnacle ABI %u is required; this library has ABI %u", BINNACLE_ABI_VERSION, binnacle_abi_version());
+      }
+      else if(uishell_table_waits(name))
+      {
+        ui_labelf("Connecting…");
+        scratch_end(scratch);
+        return;
       }
       else if(name.size != 0)
       {

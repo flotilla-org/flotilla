@@ -106,7 +106,7 @@ class ServedApp(unittest.TestCase):
 
     def serve(self, tables, answers=()):
         """A server of `tables`, answering each of `answers`' verbs; returns
-        its socket. `step` changes what it serves."""
+        its socket."""
         root = Path(self.dir.name)
         arguments = [argument for answer in answers for argument in ('--answer', answer)]
         for name, (schema, rows) in tables.items():
@@ -114,20 +114,17 @@ class ServedApp(unittest.TestCase):
             path.write_text(json.dumps({'type': 'table', 'schema': schema}) + '\n' + json.dumps({'type': 'rows', 'rows': rows}) + '\n')
             arguments += ['--fixture', str(path)]
         daemon = root / 'd.sock'
-        self.server = self.run_process([os.environ['FAKE_TABLES'], '--stdin', '--person', 'person:me', '--socket', str(daemon), *arguments],
-                                       root / 'fake.log', stdin=subprocess.PIPE)
+        self.run_process([os.environ['FAKE_TABLES'], '--person', 'person:me', '--socket', str(daemon), *arguments], root / 'fake.log')
         return daemon
 
-    def step(self, kind, table, **what):
-        self.server.stdin.write((json.dumps({'step': kind, 'table': table, **what}) + '\n').encode())
-        self.server.stdin.flush()
-
-    def open(self, daemon, user='', size=(1200, 760)):
-        """Wheelhouse following the server at `daemon`, if any."""
+    def open(self, daemon, user='', size=(1200, 760), restores=True):
+        """Wheelhouse following the server at `daemon`, if any; with a workspace
+        named Desk to restore, or nothing."""
         root = self.root = Path(self.dir.name)
         text = {'content': {'Local': {'Url': {'url': 'wheelhouse:text'}}}, 'presentation': 'text'}
-        workspace_seed.seed(root / 'dashboard', root / 'presentation' / 'tables.wheelhouse', [text], size=size, label='Desk')
-        (root / 'dashboard/id').write_text('tables')
+        if restores:
+            workspace_seed.seed(root / 'dashboard', root / 'presentation' / 'tables.wheelhouse', [text], size=size, label='Desk')
+            (root / 'dashboard/id').write_text('tables')
         (root / 'user').write_text('// uishell 0.1.0 user file\n\n' + user)
         self.path = str(root / 'w.sock')
         self.app = self.run_process([os.environ['WHEELHOUSE_TEST_BINARY'], '--user:%s/user' % root, '--dashboard:%s/dashboard' % root,
@@ -138,9 +135,9 @@ class ServedApp(unittest.TestCase):
         if daemon:
             self.invoke('add_flotilla_subscription', string='default')
 
-    def run_process(self, argv, log, env={}, **more):
+    def run_process(self, argv, log, env={}):
         with open(log, 'wb') as out:
-            process = subprocess.Popen(argv, stdout=out, stderr=out, env={**os.environ, **env}, **more)
+            process = subprocess.Popen(argv, stdout=out, stderr=out, env={**os.environ, **env})
 
         def stop():
             if process.poll() is None:

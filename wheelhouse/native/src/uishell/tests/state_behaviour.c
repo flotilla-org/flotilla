@@ -2200,6 +2200,8 @@ state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
   abort_self(state_failures ? 1 : 0);
 }
 
+#include "uishell/tests/home.c"
+
 internal void
 entry_point(CmdLine *cmdline)
 {
@@ -2265,6 +2267,7 @@ entry_point(CmdLine *cmdline)
   if(str8_match(phase, str8_lit("follow"), 0)) { state_follow_phase(cmdline, &theme); }
   if(str8_match(phase, str8_lit("inbox"), 0)) { state_inbox_phase(cmdline, &theme); }
   if(str8_match(phase, str8_lit("row_menu"), 0)) { state_row_menu_phase(cmdline, &theme); }
+  if(str8_match(phase, str8_lit("home"), 0)) { state_home_phase(cmdline, &theme); }
 
   //- First launch: rd_init queued the initial load of the (new) --user file.
   state_pump();

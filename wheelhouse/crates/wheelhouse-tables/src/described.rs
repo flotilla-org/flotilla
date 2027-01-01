@@ -24,8 +24,6 @@ use crate::{Align, Random};
 const RELATIVE_DATES: Duration = Duration::from_secs(1);
 /// As that, for one that is part of a page: a minute is the least they say.
 const PAGE_DATES: Duration = Duration::from_secs(60);
-/// How many cards there are at most, where a link doesn't say.
-const CARDS: usize = 60;
 
 /// A table's link, taken apart from its server: the table and the rows'
 /// scope.
@@ -88,7 +86,7 @@ impl Link {
     /// as a list, with a `tab={field}:{label}:{value}` for each view of it
     /// and a `sort` of its fields, `-` before one that descends, and what to
     /// say when it is `empty`. A `limit` makes it part of a page, of that many
-    /// rows, and `rows=cards` one of cards, with a `title` and what it `opens`
+    /// rows, and `rows=cards` one of cards, all of them without a limit, with a `title` and what it `opens`
     /// ([`Table::page`](crate::Table::page)).
     pub fn read(link: &str, reader: Option<&str>) -> Option<Link> {
         let (link, query) = link.split_once('?').unwrap_or((link, ""));
@@ -131,9 +129,6 @@ impl Link {
                 // Anything else is the server's business, not the scope's.
                 _ => {}
             }
-        }
-        if list.cards && list.limit == 0 {
-            list.limit = CARDS;
         }
         let namespace = namespace.unwrap_or_else(|| "default".into());
         Some(Link { table, namespace, wheres, narrowed_by, list: listed.then_some(list), own, source: None, listing: Arc::default() })
@@ -243,7 +238,7 @@ impl Described {
         let redraws = match &self.list {
             // Cards say no time.
             Some(list) if list.cards => None,
-            Some(list) if list.limit != 0 => Some(PAGE_DATES),
+            Some(list) if list.is_page() => Some(PAGE_DATES),
             _ => Some(RELATIVE_DATES),
         };
         (redraws.filter(|_| relative && self.source.row_count() != 0), changed)

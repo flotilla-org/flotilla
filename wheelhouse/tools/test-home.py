@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Home, as a person meets it (wheelhouse#1015), over a served test fleet: a
-message and a crew that come and go each change their own part, a row's button
-runs its owner's verb, and the app opens to it with nothing to restore.
+"""Home in the app itself (docs/design/home.md), over a served test fleet: what
+it opens to, and its two layouts as the tool strip switches them. What its parts
+say and do as the fleet changes is in native/src/uishell/tests/home.c.
 
 Run with WHEELHOUSE_TEST_BINARY set to the native binary and FAKE_TABLES to
 binnacle-testkit's fake-tables, under X. With PICTURES set to a directory, it
-also writes both layouts there, wide and narrow, dark and light.
+also writes pictures there: both layouts, wide and dark, narrow and light; with
+an empty part; and with no fleet.
 """
 import json
 import os
@@ -100,26 +101,52 @@ CONVOYS = [
 REQUESTS = [request('mast', 41), request('mast', 42), request('charts', 7)]
 
 
+PARTS = ('start', 'waiting', 'running')
+
+
 class Home(ServedApp):
-    def start(self, tables, **how):
+    def start(self, tables, opens=True, **how):
         bin = Path(self.dir.name) / 'bin'
         bin.mkdir()
         (bin / 'flotilla').write_text(FLOTILLA if tables is not None else "#!/bin/sh\necho 'error: no fleet is set up' >&2\nexit 1\n")
         (bin / 'flotilla').chmod(0o755)
-        os.environ['PATH'] = f'{bin}:{os.environ["PATH"]}'
-        self.open(self.serve(tables, ['message.answer:', 'message.set-aside:']) if tables is not None else None, **how)
-        self.invoke('open_home')
+        path = os.environ['PATH']
+        self.addCleanup(os.environ.__setitem__, 'PATH', path)
+        os.environ['PATH'] = f'{bin}:{path}'
+        self.open(self.serve(tables) if tables is not None else None, **how)
+        if opens:
+            self.invoke('open_home')
+
+    def shown(self):
+        """The name of the workspace shown, and where each part of it is."""
+        nodes = self.nodes()
+        views = {n['id'].rsplit('/view/t:', 1)[1]: n['bounds'] for n in nodes if '/view/t:' in n['id']}
+        return next((n['name'] for n in nodes if n['kind'] == 'workspace'), None), views
+
+    def parts(self, what, holds):
+        """The parts once Home shows all three and `holds` of them."""
+        def found():
+            name, views = self.shown()
+            return name == 'Home' and set(views) == set(PARTS) and holds(*(views[part] for part in PARTS)) and views
+        return self.until(what, found)
+
+    def reading(self):
+        return self.parts('one column', lambda start, waiting, running: start['x'] == waiting['x'] == running['x'] and
+                          start['y'] < waiting['y'] < running['y'])
 
     def look(self, width, theme):
-        """Both layouts, switched by the tool strip."""
         self.start(fleet(MESSAGES, CONVOYS, REQUESTS), size=(width, 950), user='theme: "Default (%s)"\n' % theme.title())
-        self.screen.move(width - 20, 900)
         name = '%s-%s' % ('wide' if width > 1000 else 'narrow', theme)
+        start = self.reading()['start']
+        self.screen.move(width - 20, 900)
         self.pictures('reading-' + name)
-        pane = next(n for n in self.nodes() if n['id'].endswith('/view/t:start'))['bounds']
-        self.screen.click(pane['x'] - 22, pane['y'] + 73)
+        self.screen.click(start['x'] - 22, start['y'] + 73)
+        self.parts('the cards large, the rest beside them', lambda start, waiting, running: running['x'] < start['x'] == waiting['x'] and
+                   running['width'] > start['width'] and start['y'] < waiting['y'])
         self.screen.move(width - 20, 900)
         self.pictures('running-' + name)
+        self.screen.click(start['x'] - 22, start['y'] + 46)
+        self.reading()
 
     def test_wide_dark(self):
         self.look(1500, 'dark')
@@ -127,13 +154,26 @@ class Home(ServedApp):
     def test_narrow_light(self):
         self.look(900, 'light')
 
+    def test_it_is_what_opens_with_nothing_to_restore(self):
+        self.start(None, opens=False, restores=False)
+        self.reading()
+        rows = [n['name'] for n in self.nodes() if n['kind'] == 'row']
+        self.assertEqual(rows, ['Home'], 'the only workspace')
+
+    def test_what_was_left_open_is_what_opens_again(self):
+        self.start(None, opens=False)
+        self.until('the workspace left open', lambda: self.shown()[0] == 'Desk')
+        self.assertNotIn('Home', [n.get('name') for n in self.nodes()])
+
+    def test_an_empty_part_takes_less_room(self):
+        self.start(fleet([], CONVOYS[:1]), size=(1100, 800))
+        self.parts('the card', lambda start, waiting, running: waiting['height'] < running['height'] < start['height'])
+        self.pictures('empty')
+
     def test_no_fleet(self):
         self.start(None, size=(1100, 800))
+        self.reading()
         self.pictures('no-fleet')
-
-    def test_empty(self):
-        self.start(fleet([], CONVOYS[:1]), size=(1100, 800))
-        self.pictures('empty')
 
 
 if __name__ == '__main__':

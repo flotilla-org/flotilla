@@ -152,6 +152,13 @@ def native_checks(build):
                 "crates/wheelhouse-tables-http/tests/data/flotilla-tables.json"],
         env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
     )
+    _run(
+        "home",
+        _on_display(["{python}", "tools/test-home.py"]),
+        LINUX,
+        srcs = ["tools/test-home.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
+        env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
+    )
     _run("table-startup", _on_display(["{python}", "tools/test-table-startup.py"]), UNIX + WINDOWS,
          srcs = ["tools/test-table-startup.py"], env = app_env)
     _run("fresh-sidebar", _on_display(["{python}", "tools/test-fresh-sidebar.py"]), UNIX + WINDOWS,

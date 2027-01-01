@@ -21,6 +21,18 @@ struct UIShell_TablePage
   B32 all;
 };
 
+// Whether `link` asks for part of a page, as wheelhouse_table_is_page says once
+// its table has opened.
+internal B32
+uishell_table_page_link(String8 link)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8 rows = uishell_store_page_param(scratch.arena, link, str8_lit("rows")), limit = uishell_store_page_param(scratch.arena, link, str8_lit("limit"));
+  B32 page = str8_match(rows, str8_lit("cards"), 0) || (str8_match(rows, str8_lit("list"), 0) && limit.size && !str8_match(limit, str8_lit("0"), 0));
+  scratch_end(scratch);
+  return page;
+}
+
 // The link of `table`, without what makes it part of a page.
 internal String8
 uishell_table_page_whole(Arena *arena, String8 link)
@@ -111,9 +123,9 @@ uishell_table_page_ask(UIShell_TablePage *p, const WheelhouseTablePageRow *row, 
   WheelhouseTableActs acts = {0};
   state->page_acts.item = hash;
   uishell_acts_open(&state->page_acts, sidebar->core, item, 0);
-  if(wheelhouse_table_acts(state->table, &acts) && acts.buttons_len >= row->buttons_len)
+  if(wheelhouse_table_acts(state->table, &acts) && at < acts.buttons_len)
   {
-    const WheelhouseActButton *button = &acts.buttons[acts.buttons_len - row->buttons_len + at];
+    const WheelhouseActButton *button = &acts.buttons[at];
     if(button->asks) { uishell_acts_open(&state->page_acts, sidebar->core, item, &acts.acts[button->act]); }
   }
   rd_request_frame();
@@ -135,7 +147,7 @@ uishell_table_page_row(UIShell_TablePage *p, UI_Box *card, F32 *y, const Wheelho
   F32 in = l->space_m - l->space_xs, top = pad - l->space_xs/2, in_x1 = text_w - 2*l->space_xs;
   uishell_table_page_text(l, box, r2f32p(in, top, in_x1, top + l->line), uishell_sidebar_string(row->title), l->font_strong, l->text, "title");
   uishell_table_page_text(l, box, r2f32p(in, top + l->line, in_x1, top + 2*l->line), detail, l->font, l->muted, "detail");
-  F32 x = under ? l->space_m : w - l->space_m + l->space_xs - buttons_w, button_y = under ? *y + h - pad : *y + floor_f32((h - l->control_h)/2);
+  F32 x0 = under ? l->space_m : w - l->space_m + l->space_xs - buttons_w, x = x0, button_y = under ? *y + h - pad : *y + floor_f32((h - l->control_h)/2);
   if(row->acting == WHEELHOUSE_ACTING_PENDING)
   {
     uishell_table_page_text(l, card, r2f32p(x, button_y, x + buttons_w, button_y + l->control_h), str8_lit("Sending…"), l->font, l->muted, "sending");
@@ -144,6 +156,7 @@ uishell_table_page_row(UIShell_TablePage *p, UI_Box *card, F32 *y, const Wheelho
   {
     String8 label = uishell_sidebar_string(row->buttons[i].label);
     F32 one = uishell_button_width(l, label);
+    if(under && x > x0 && x + one > w - l->space_m) { x = x0; button_y += l->control_h + l->space_xs; }
     B32 pressed = 0;
     UI_Parent(card)
     { pressed = uishell_button_plain(l, r2f32p(x, button_y, x + one, button_y + l->control_h), label, push_str8f(p->scratch, "table_%llu_%S", (unsigned long long)i, uishell_sidebar_string(row->address)), 0, 0); }
@@ -157,7 +170,7 @@ uishell_table_page_row(UIShell_TablePage *p, UI_Box *card, F32 *y, const Wheelho
     }
     else { uishell_table_page_ask(p, row, i); }
   }
-  if(under) { h += l->control_h + l->space_xs; }
+  if(under) { h = button_y - *y + l->control_h + l->space_xs + pad; }
   U64 hash = u64_hash_from_str8(uishell_sidebar_string(row->address));
   B32 asking = state->page_asking == hash;
   String8 said = row->acting == WHEELHOUSE_ACTING_FAILED ? uishell_sidebar_string(row->reason) :

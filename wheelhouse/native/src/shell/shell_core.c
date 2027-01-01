@@ -4024,6 +4024,8 @@ rd_view_setting_f32_from_view(RD_ViewAddress view, String8 name)
   return rd_view_setting_read(view, name, WHEELHOUSE_SETTING_AMOUNT).amount;
 }
 
+internal String8 uishell_store_page_param(Arena *arena, String8 url, String8 name);
+
 internal String8
 rd_view_label_from_cfg(CFG_Node *view)
 {
@@ -4035,8 +4037,14 @@ rd_view_label_from_cfg(CFG_Node *view)
   // more than a Rich Text View's blank title.
   String8 live = uishell_jackstay_title(address);
   if(live.size) { return live; }
+  // A part of a page is named for what it is, not for the page.
+  if(str8_match(view->string, str8_lit("table"), 0))
+  {
+    String8 titled = uishell_store_page_param(rd_frame_arena(), rd_expr_from_cfg(view), str8_lit("title"));
+    if(titled.size) { return titled; }
+  }
   String8 entity = cfg_node_child_from_string(view, str8_lit("entity_label"))->first->string;
-  if(entity.size) { return entity; }
+  if(entity.size) { return str8_match(view->string, str8_lit("picker"), 0) ? str8_lit("Start something") : entity; }
   String8 own = rd_label_from_cfg(view);
   if(own.size) { return own; }
   // A state document's or a task output's View says which it shows (#700).

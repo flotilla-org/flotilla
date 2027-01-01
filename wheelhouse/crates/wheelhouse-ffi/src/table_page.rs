@@ -107,7 +107,7 @@ impl PageView {
 }
 
 fn list(table: &WheelhouseTable) -> Option<&List> {
-    table.table.as_list().filter(|list| list.limit != 0)
+    table.table.as_list().filter(|list| list.is_page())
 }
 
 /// Whether the table's link makes it part of a page.

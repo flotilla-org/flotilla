@@ -39,8 +39,7 @@ pub struct List {
     pub empty: String,
     /// It is cards, not rows.
     pub cards: bool,
-    /// It is part of a page, of this many rows at most; 0 for one that
-    /// scrolls through them all.
+    /// How many rows it has as part of a page; 0 for all of them.
     pub limit: usize,
     /// What it is called there.
     pub title: String,
@@ -50,6 +49,11 @@ pub struct List {
 }
 
 impl List {
+    /// Whether it is part of a page, not one that scrolls by itself.
+    pub fn is_page(&self) -> bool {
+        self.cards || self.limit != 0
+    }
+
     /// The View Spec it starts with: its first tab, its sort, and only the
     /// field `shown` as a column.
     pub(crate) fn spec<'a>(&self, columns: impl Iterator<Item = &'a str>, shown: Option<&str>) -> ViewSpec<JsonId, JsonId> {
