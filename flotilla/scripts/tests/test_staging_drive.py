@@ -53,6 +53,21 @@ class FourBatches(Rehearsed):
         [run] = self.lane.actions.all_runs(MAIN)
         self.assertEqual((run["conclusion"], run["tested"]), ("success", {"1": ["root//alpha:check"]}))
 
+    # A pull request whose review has blocking findings stays out of the batch, and out of main when the
+    # review came during the trial. Only taking the label off lets it in, not a new head.
+    def test_a_review_with_blocking_findings(self):
+        merged, lane = [], self.lane.lane
+
+        def passed(meanwhile=None):
+            record = lane(meanwhile)
+            merged.append(set(self.lane.merged))
+            return record
+
+        with patch.object(self.lane, "lane", passed):
+            staging_rehearsal.review_blocks(self.lane)
+        self.assertEqual(merged, [{3}, {3}, {1, 2, 3}])
+        self.assertIn("its review has blocking findings", self.comments(2)[0])
+
     # A real failure fails twice, holds the one pull request that can cause it, and the rest merge in
     # the next batch, whose Test still covers what the failed batch carried.
     def test_a_batch_with_a_real_failure(self):

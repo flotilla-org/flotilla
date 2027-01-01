@@ -114,8 +114,10 @@ build host (udder) runs a pass ten minutes after the last one ends. A pass:
    it (and the ready layers of each stack, [below](#stacks)) whose head's required checks (those `main`'s rulesets require: Format, Clippy
    and Test; every check run if none are required) are complete and green, merged
    in pull request order. Test counts when it passed or was
-   [skipped on purpose](#the-linux-tests). A pull request that conflicts with the batch so far is
-   left out and named. When the batch's tree differs from `staging`'s, the driver
+   [skipped on purpose](#the-linux-tests). A pull request that conflicts with the batch so far, or that
+   carries the label `review: blocking`, is left out and named. The shared reviewer puts that label on when its
+   review has blocking findings and takes it off when a later review has none; removing it by hand lets the
+   pull request in. When the batch's tree differs from `staging`'s, the driver
    pushes a merge commit to `staging` whose first parent is the old `staging` and
    whose second is the batch, with the batch's tree. `staging` only moves forward,
    so each host's installer finds that the new commit descends from the one it runs,
@@ -249,7 +251,7 @@ With `"promote": true` a batch that passed its trial and its tests promotes itse
 of its pull requests is squash-merged into `main`, in batch order, naming the head
 the batch tested (`gh pr merge --squash --match-head-commit`), so the forge refuses a
 head that moved as well. A pull request is skipped, with a comment saying why, if it
-is no longer open, is a draft, has a new head, or its checks are no longer green;
+is no longer open, is a draft, has a new head, its review has blocking findings, or its checks are no longer green;
 the rest still merge.
 
 A failing batch merges nothing. Failed tests hold the pull requests that can affect
