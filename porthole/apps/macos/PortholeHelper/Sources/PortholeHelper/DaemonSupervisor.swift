@@ -35,7 +35,8 @@ final class DaemonSupervisor {
     private let cliURL: URL
     private let pollInterval: TimeInterval
     private let probeLiveness: @Sendable (URL) -> Bool
-    private let registerAgent: @Sendable () -> DaemonAgentRegistrar.RegistrationResult
+    /// Told whether the daemon answered the last poll.
+    private let registerAgent: @Sendable (Bool) -> DaemonAgentRegistrar.RegistrationResult
     private let restartService: @Sendable (String) -> Bool
     private let onStateChange: (State) -> Void
 
@@ -49,7 +50,7 @@ final class DaemonSupervisor {
         label: String = DaemonAgentRegistrar.label,
         pollInterval: TimeInterval = 2,
         probeLiveness: @escaping @Sendable (URL) -> Bool = DaemonSupervisor.daemonIsResponding,
-        registerAgent: @escaping @Sendable () -> DaemonAgentRegistrar.RegistrationResult = { DaemonAgentRegistrar().registerIfNeeded() },
+        registerAgent: (@Sendable (Bool) -> DaemonAgentRegistrar.RegistrationResult)? = nil,
         restartService: @escaping @Sendable (String) -> Bool = DaemonSupervisor.kickstart,
         onStateChange: @escaping (State) -> Void
     ) {
@@ -57,7 +58,8 @@ final class DaemonSupervisor {
         self.label = label
         self.pollInterval = pollInterval
         self.probeLiveness = probeLiveness
-        self.registerAgent = registerAgent
+        let registrar = DaemonAgentRegistrar()
+        self.registerAgent = registerAgent ?? { registrar.registerIfNeeded(daemonAnswers: $0) }
         self.restartService = restartService
         self.onStateChange = onStateChange
     }
@@ -108,9 +110,10 @@ final class DaemonSupervisor {
         pollInFlight = true
 
         let registerAgent = registerAgent
+        let answered = currentState == .running
         let probeLiveness = probeLiveness
         DispatchQueue.global(qos: .utility).async { [cliURL] in
-            let registration = registerAgent()
+            let registration = registerAgent(answered)
             // Only probe the socket once the agent is actually registered;
             // there is no point probing while approval is pending.
             let alive: Bool
