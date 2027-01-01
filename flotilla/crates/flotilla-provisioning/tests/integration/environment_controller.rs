@@ -354,6 +354,7 @@ impl World {
             source: Source::FreshClone { url: "https://example/repo".into() },
             clone: None,
             holder: Some(Holder::convoy("convoy")),
+            convoy_home: None,
         };
         self.checkouts.request(name, request, now()).expect("checkout");
     }

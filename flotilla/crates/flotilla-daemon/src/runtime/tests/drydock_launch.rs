@@ -834,7 +834,8 @@ async fn a_drydock_container_vessel_running_as_its_images_user_starts_its_crews_
 // #4703: a vessel's environment that drydock made but the adapter refused a handle for (here, a
 // drydock that records no platform) is kept, failed, rather than given up. Abandoning its convoy
 // ends the vessel, and the environment's own release destroys what drydock made by provider and
-// name alone; the record ends only once the reference module no longer holds the environment.
+// name alone; the record ends only once the reference module no longer holds the environment. One an
+// earlier build named, without its home, may be another home's on the same drydock, and is left.
 #[tokio::test(start_paused = true)]
 async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_convoy_is_abandoned() {
     use flotilla_admission::reconcilers::vessel_requests::{EngineConvoyWorks, VesselRequests};
@@ -843,14 +844,22 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     let daemon = &stand_in.state.daemon;
     let name = stand_in.env_id.as_str();
     let environments = engine_environments(daemon);
+    let earlier = "env-earlier-work-1";
+    environments.request(earlier, &stand_in.spec, Some(stand_in.vessel.as_str()));
     let (running, _backings) = controlling_environments(&stand_in);
-    let reading = || environments.environments.get(name, None).expect("read").map(|record| record.reading);
-    let backings = || async { held(stand_in.provider.list_backings()).await.expect("drydock's inventory") };
+    let reading = |name: &str| environments.environments.get(name, None).expect("read").map(|record| record.reading);
+    let backings = || async {
+        let backings = held(stand_in.provider.list_backings()).await.expect("drydock's inventory");
+        backings.into_iter().map(|backing| backing.environment_id.to_string()).collect::<BTreeSet<_>>()
+    };
 
-    settled("the launch failed", || async { matches!(reading(), Some(LifecycleReading::Exhausted { .. })) }).await;
-    let Some(LifecycleReading::Exhausted { cause }) = reading() else { unreachable!() };
-    assert!(cause.contains("guest platform unknown"), "{cause}");
-    assert_eq!(backings().await.len(), 1, "drydock made the environment before its handle was refused");
+    for name in [name, earlier] {
+        settled("the launch failed", || async { matches!(reading(name), Some(LifecycleReading::Exhausted { .. })) }).await;
+        let Some(LifecycleReading::Exhausted { cause }) = reading(name) else { unreachable!() };
+        assert!(cause.contains("guest platform unknown"), "{cause}");
+    }
+    let made = BTreeSet::from([name.to_owned(), earlier.to_owned()]);
+    assert_eq!(backings().await, made, "drydock made each environment before its handle was refused");
 
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &stand_in.convoy).expect("convoy");
     daemon.convoy_engine_path().abandon(&convoy.launch, "abandoned").await.expect("abandoned");
@@ -862,8 +871,10 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("the vessel requester's pass");
     assert_eq!(pass.released, std::slice::from_ref(&stand_in.vessel), "the abandoned convoy's vessel is released");
 
-    settled("the environment released", || async { reading() == Some(LifecycleReading::Released) }).await;
-    assert!(backings().await.is_empty(), "the environment drydock made is destroyed");
+    for name in [name, earlier] {
+        settled("the environment released", || async { reading(name) == Some(LifecycleReading::Released) }).await;
+    }
+    assert_eq!(backings().await, BTreeSet::from([earlier.to_owned()]), "only the one known for this home's is destroyed");
     running.abort();
 }
 
@@ -2324,7 +2335,6 @@ async fn stand_in_built(
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).expect("private root");
     }
     let convoy = format!("drydock-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    let env_id = EnvironmentId::new(format!("env-{convoy}"));
 
     let socket = root.join("host.sock");
     let serving = socket.clone();
@@ -2453,6 +2463,8 @@ async fn stand_in_built(
     };
     let source = LocalSkillSource::new(root, "research");
     let (convoy, vessel) = freeze_crew(&daemon, &convoy, "coder", "claude-code", vec![source.selected.clone()]).await;
+    let home = daemon.lifecycle_reads().home().expect("this home").to_owned();
+    let env_id = EnvironmentId::new(flotilla_resources::checkout_path::environment_name(&vessel, &home));
     engine_environments(&daemon).request(env_id.as_str(), &spec, Some(vessel.as_str()));
     bind_account(&daemon, &convoy, "coder", "claude-max", "test@example.com").await;
 
