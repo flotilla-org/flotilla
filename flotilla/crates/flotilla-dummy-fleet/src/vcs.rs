@@ -291,6 +291,13 @@ impl Vcs for DummyVcs {
         self.remove_materialised_checkout("", target, context).await
     }
 
+    async fn clone_holds_unsaved(&self, target: &str, _merged_head: Option<&str>) -> Result<bool, String> {
+        let path = Path::new(target);
+        let holds = self.recorded(path) && (self.dirty(path) || self.unpushed(path));
+        // Asked of the vessel, as Git is: one that does not run answers nothing.
+        Ok(self.runner.path_exists(path).await? && holds)
+    }
+
     async fn is_clean(&self) -> VcsCheck {
         self.status(&self.root)
     }

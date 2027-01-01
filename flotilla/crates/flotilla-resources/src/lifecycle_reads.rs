@@ -13,6 +13,32 @@ pub enum RecordChange {
     Rescanned,
 }
 
+/// Why a request for a launch was not taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestError {
+    /// A record it was judged on moved before it was written, as an environment that ends while a
+    /// checkout is requested in it. Nothing is wrong with the request: whoever asks reads that
+    /// record again, and the change that moved it tells them to.
+    Moved(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Moved(why) | Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+impl From<String> for RequestError {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
 /// The changes of some records, written here or replicated in, since the cursor's last pass,
 /// read from the decided log on the caller's thread: a pass sees every commit made before it, so
 /// a reader that passes before it reads reads its own and its peers' writes.

@@ -1882,7 +1882,12 @@ mod tests {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(self.launches.lock().expect("launches").iter().filter(|launch| launch.holder.as_ref() == Some(holder)).cloned().collect())
         }
-        fn request(&self, _: &str, _: &flotilla_resources::CheckoutSpec, _: Option<&CheckoutHolder>) -> Result<String, String> {
+        fn request(
+            &self,
+            _: &str,
+            _: &flotilla_resources::CheckoutSpec,
+            _: Option<&CheckoutHolder>,
+        ) -> Result<String, flotilla_resources::lifecycle_reads::RequestError> {
             unreachable!("the observer writes no checkouts")
         }
         fn inspected(&self, _: &str, _: flotilla_resources::checkout_records::Inspection) -> Result<bool, String> {

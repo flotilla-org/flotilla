@@ -849,6 +849,12 @@ pub trait Vcs: Send + Sync {
         Err("clone removal is unavailable".into())
     }
 
+    /// Whether the clone at `target` holds work [`Vcs::remove_clone`] would save, judged as it judges
+    /// it, and changing nothing.
+    async fn clone_holds_unsaved(&self, _target: &str, _merged_head: Option<&str>) -> Result<bool, String> {
+        Err("clone inspection is unavailable".into())
+    }
+
     async fn materialise_local_clone(&self, _request: LocalCloneRequest<'_>) -> Result<(CheckoutMaterialisation, Option<String>), String> {
         Err("local clone materialisation is unavailable".into())
     }
@@ -1622,40 +1628,10 @@ impl Vcs for FlotillaVcs {
             .is_ok_and(|entries| entries.trim().is_empty());
         let mut saved = None;
         if !empty {
-            let local = GitCliBackend::checkout_root(path, &*self.runner);
-            let listing = local.run(&["worktree", "list", "--porcelain", "-z"]).await?;
-            // Every local ref, stashes and tags among them, and each worktree's HEAD, detached or
-            // not; never work an earlier removal saved.
-            let refs = local.run(&["for-each-ref", "--format=%(refname)"]).await?;
-            let mut tips = refs
-                .lines()
-                .filter(|reference| !reference.is_empty())
-                .filter(|reference| !reference.starts_with("refs/remotes/") && !reference.starts_with(abandoned::ABANDONED_REFS))
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            tips.extend(listing.split('\0').filter_map(|field| field.strip_prefix("HEAD ")).map(str::to_owned));
-            let physical = |at: &str| {
-                let args = ["-P"];
-                let runner = Arc::clone(&self.runner);
-                let at = at.to_owned();
-                async move {
-                    runner.run("pwd", &args, Path::new(&at), &command_channel_label("pwd", &args)).await.map(|path| path.trim().to_owned())
-                }
-            };
-            let root = physical(target).await?;
-            // Other worktrees inside it go with it, judged on their own: a subagent's (#3090).
-            let mut nested = Vec::new();
-            for worktree in listing.split('\0').filter_map(|field| field.strip_prefix("worktree ")) {
-                let worktree = physical(worktree).await?;
-                if let Ok(relative) = Path::new(&worktree).strip_prefix(&root) {
-                    if !relative.as_os_str().is_empty() {
-                        nested.push(relative.to_string_lossy().into_owned());
-                    }
-                }
-            }
+            let CloneHoldings { tips, nested } = self.clone_holdings(path).await?;
             let mut unsaved = abandoned::unsaved(&*self.runner, path, &tips, context.merged_head, &nested).await?;
             for at in &nested {
-                let within = nested.iter().filter_map(|other| other.strip_prefix(&format!("{at}/"))).map(str::to_owned).collect::<Vec<_>>();
+                let within = within(&nested, at);
                 let worktree = path.join(at);
                 let theirs = abandoned::unsaved(&*self.runner, &worktree, &[], context.merged_head, &within).await?;
                 if theirs.any() {
@@ -1690,6 +1666,23 @@ impl Vcs for FlotillaVcs {
             Some(reference) => CheckoutRemoval::SavedAndRemoved { reference },
             None => CheckoutRemoval::Removed,
         })
+    }
+
+    async fn clone_holds_unsaved(&self, target: &str, merged_head: Option<&str>) -> Result<bool, String> {
+        let path = Path::new(target);
+        if !self.runner.path_exists(path).await? {
+            return Ok(false);
+        }
+        let CloneHoldings { tips, nested } = self.clone_holdings(path).await?;
+        if abandoned::unsaved(&*self.runner, path, &tips, merged_head, &nested).await?.any() {
+            return Ok(true);
+        }
+        for at in &nested {
+            if abandoned::unsaved(&*self.runner, &path.join(at), &[], merged_head, &within(&nested, at)).await?.any() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn materialise_local_clone(&self, request: LocalCloneRequest<'_>) -> Result<(CheckoutMaterialisation, Option<String>), String> {
@@ -2618,7 +2611,50 @@ impl VcsBackend for GitCliBackend<'_> {
     }
 }
 
+/// What a clone holds that its removal judges.
+struct CloneHoldings {
+    /// Every local ref, stashes and tags among them, and each worktree's HEAD, detached or not;
+    /// never work an earlier removal saved.
+    tips: Vec<String>,
+    /// The other worktrees inside it, relative to it, as a subagent's: they go with it, each
+    /// judged on its own.
+    nested: Vec<String>,
+}
+
+/// Those of a clone's `nested` worktrees inside the one at `at`, relative to that.
+fn within(nested: &[String], at: &str) -> Vec<String> {
+    nested.iter().filter_map(|other| other.strip_prefix(&format!("{at}/"))).map(str::to_owned).collect()
+}
+
 impl FlotillaVcs {
+    async fn clone_holdings(&self, clone: &Path) -> Result<CloneHoldings, String> {
+        let local = GitCliBackend::checkout_root(clone, &*self.runner);
+        let listing = local.run(&["worktree", "list", "--porcelain", "-z"]).await?;
+        let refs = local.run(&["for-each-ref", "--format=%(refname)"]).await?;
+        let mut tips = refs
+            .lines()
+            .filter(|reference| !reference.is_empty())
+            .filter(|reference| !reference.starts_with("refs/remotes/") && !reference.starts_with(abandoned::ABANDONED_REFS))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        tips.extend(listing.split('\0').filter_map(|field| field.strip_prefix("HEAD ")).map(str::to_owned));
+        let physical = |at: PathBuf| async move {
+            let args = ["-P"];
+            self.runner.run("pwd", &args, &at, &command_channel_label("pwd", &args)).await.map(|path| path.trim().to_owned())
+        };
+        let root = physical(clone.to_path_buf()).await?;
+        let mut nested = Vec::new();
+        for worktree in listing.split('\0').filter_map(|field| field.strip_prefix("worktree ")) {
+            let worktree = physical(PathBuf::from(worktree)).await?;
+            if let Ok(relative) = Path::new(&worktree).strip_prefix(&root) {
+                if !relative.as_os_str().is_empty() {
+                    nested.push(relative.to_string_lossy().into_owned());
+                }
+            }
+        }
+        Ok(CloneHoldings { tips, nested })
+    }
+
     async fn unpushed_without_upstream(&self) -> VcsCheck {
         match self.cli().remote_branches_containing_head().await {
             Ok(output) if output.success() && !output.stdout.trim().is_empty() => VcsCheck::True(Vec::new()),
@@ -3932,6 +3968,7 @@ mod tests {
         let detached = git_text(&agent, &["rev-parse", "HEAD"]);
 
         let alone = test_fl(&root, Arc::clone(&runner), true);
+        assert_eq!(alone.clone_holds_unsaved(target.to_str().unwrap(), None).await, Ok(true));
         assert!(alone.remove_clone(target.to_str().unwrap(), &TEARDOWN).await.is_err(), "nothing outlives it to hold its work");
         assert!(target.join("draft").exists(), "it stays");
 
@@ -3966,6 +4003,15 @@ mod tests {
         let published = root.join("published");
         git(&root, &["clone", remote.to_str().unwrap(), published.to_str().unwrap()]);
         std::fs::create_dir(published.join("target")).unwrap();
+        // A branch never pushed holds nothing until it has a commit; a stash holds work no branch does.
+        git(&published, &["switch", "-c", "unpushed"]);
+        let unsaved = || alone.clone_holds_unsaved(published.to_str().unwrap(), None);
+        assert_eq!(unsaved().await, Ok(false));
+        std::fs::write(published.join(".gitignore"), "target/\n").unwrap();
+        git(&published, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "stash"]);
+        assert_eq!(unsaved().await, Ok(true));
+        git(&published, &["stash", "drop"]);
+        assert_eq!(unsaved().await, Ok(false));
         assert_eq!(alone.remove_clone(published.to_str().unwrap(), &TEARDOWN).await, Ok(CheckoutRemoval::Removed));
         assert!(!published.exists());
     }

@@ -74,7 +74,7 @@ mod tests {
     use flotilla_provider_runtime::{CommandRunner, ProcessCommandRunner};
     use flotilla_resources::{
         clone_records::{CloneRecords, CloneRenewal},
-        lifecycle_reads::{LateLifecycleReads, ProvisioningKind},
+        lifecycle_reads::{LateLifecycleReads, ProvisioningKind, RequestError},
         CloneSpec, RepositorySpec,
     };
     use flotilla_vcs::{
@@ -120,8 +120,8 @@ mod tests {
         fn every(&self) -> Result<Vec<CloneRecord>, String> {
             Ok(self.0.clone())
         }
-        fn request(&self, _: &RepositorySpec, _: &CloneSpec, _: bool) -> Result<String, String> {
-            Err("read only".into())
+        fn request(&self, _: &RepositorySpec, _: &CloneSpec, _: bool) -> Result<String, RequestError> {
+            Err("read only".to_owned().into())
         }
         fn renew(&self, _: &str) -> Result<CloneRenewal, String> {
             Err("read only".into())

@@ -21,6 +21,7 @@ use flotilla_environment::environment::docker_image::HostImages;
 use flotilla_environment::environment::{host_direct::HostVesselAgent, vessel_ops::RunnerVesselAgent, EnvironmentHandle, VesselAgent};
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId};
+use flotilla_provisioning::engine::checkout_actuator::LeftBehind;
 use flotilla_provisioning::engine::controller::BackingEvent;
 use flotilla_provisioning::reconcilers::clone::runtime::CloneFlights;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
@@ -150,6 +151,8 @@ pub(super) struct RuntimeFields {
     pub(super) environment_recheck_events: StdMutex<Option<tokio::sync::mpsc::Receiver<String>>>,
     pub(super) checkout_rechecks: tokio::sync::mpsc::Sender<String>,
     pub(super) checkout_recheck_events: StdMutex<Option<tokio::sync::mpsc::Receiver<String>>>,
+    /// What looks found in the checkouts that crews left here while their convoys go on.
+    pub(super) left_behind: Arc<LeftBehind>,
     /// The vessel launches to plan again, as their convoys, crews' bindings or seats change: the
     /// sender the wakes and seats use, and the receiver the Vessel controller takes once.
     pub(super) vessel_rechecks: tokio::sync::mpsc::Sender<String>,
@@ -604,6 +607,7 @@ impl ControllerRuntimeState {
             environment_recheck_events: StdMutex::new(Some(environment_recheck_events)),
             checkout_rechecks,
             checkout_recheck_events: StdMutex::new(Some(checkout_recheck_events)),
+            left_behind: Arc::default(),
             vessel_rechecks,
             vessel_recheck_events: StdMutex::new(Some(vessel_recheck_events)),
             remote_reachability: Arc::new(RemoteProbe::new(super::health::RuntimeHealth::default())),

@@ -18,6 +18,7 @@ use crate::{
     host_direct_kind,
     inbox_view::{invoke, offered, verbs},
     standing_roles::{self, holds, role_row},
+    vessel_providers::{ended as ended_by_hand, told, LOST_ITS_CHECKOUT, MINUTE},
 };
 
 /// The role, as an operator addresses its convoy.
@@ -282,34 +283,93 @@ async fn a_roll_of_a_finished_crew_launches_it_again_in_its_convoy() {
     standing.one_open_convoy(&convoy).await;
 }
 
+/// A standing role whose crew was rolled at work, its dummy clones configured as `vcs`: the role, its convoy,
+/// and the earlier vessel's environment, kept for the clone in it.
+async fn rolled(vcs: &str) -> (Standing, String, String) {
+    let fleet = TestDaemon::builder().vcs(vcs).agent("turn_delay_ms = 86400000").tender(true).start().await;
+    let standing = Standing::over(fleet, catalog::DUMMY_CLOUD_FULFILMENT_KIND.to_owned()).await;
+    standing.declare(vec![standing.repository.key()], TERMINAL).await;
+    let convoy = standing.active_convoy().await;
+    standing.crew_started(&convoy).await;
+    let vessel = |row: &Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
+    let earlier = text(&standing.fleet.wait_row("its vessel", "environment", "", vessel).await, "resource.name").to_owned();
+    standing.declare(vec![standing.repository.key()], "coding=dummy:tui").await;
+    standing.roll().await;
+    let next = |row: &Row| vessel(row) && text(row, "resource.name") != earlier;
+    standing.fleet.wait_row("its next vessel", "environment", "", next).await;
+    tokio::time::sleep(MINUTE).await;
+    assert_eq!(standing.fleet.counts().live_environments, 2, "the earlier vessel is kept for its clone");
+    (standing, convoy, earlier)
+}
+
+const UNPUSHED: &str = "unpushed_rate = 1.0";
+
 // Behaviour: a rolled crew's earlier vessel, kept for the clone in it, is lost behind flotilla's back
-// after its own launch ended. Its clone goes with it, so when the convoy ends nothing holds up the
-// vessel the crew runs in now.
+// after its own launch ended: it is gone, or stopped with nothing unpushed in it. It is removed while the
+// convoy goes on, with nobody told, and when the convoy ends nothing holds up the vessel the crew runs in.
 #[tokio::test(start_paused = true)]
 async fn a_rolled_crews_earlier_vessel_that_is_lost_holds_up_nothing_when_its_convoy_ends() {
     for stopped in [false, true] {
-        let fleet = TestDaemon::builder().tender(true).start().await;
-        let standing = Standing::over(fleet, catalog::DUMMY_CLOUD_FULFILMENT_KIND.to_owned()).await;
-        standing.declare(vec![standing.repository.key()], TERMINAL).await;
-        let convoy = standing.active_convoy().await;
-        standing.finished(&convoy).await;
+        let (standing, convoy, earlier) = rolled("").await;
         let fleet = &standing.fleet;
-        let vessel = |row: &Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
-        let earlier = text(&fleet.wait_row("its vessel", "environment", "", vessel).await, "resource.name").to_owned();
-        standing.declare_with_a_second_repository(TERMINAL).await;
-        standing.roll().await;
-        let next = |row: &Row| vessel(row) && text(row, "resource.name") != earlier;
-        fleet.wait_row("its next vessel", "environment", "", next).await;
-        assert_eq!(fleet.counts().live_environments, 2, "the earlier vessel is kept for its clone");
-
         assert!(if stopped { fleet.vendor().stop(&earlier) } else { fleet.vendor().vanish(&earlier) });
         let ended = |row: &Row| text(row, "resource.name") == earlier && text(row, "state") == "Gone";
         fleet.wait_row("the earlier vessel's end", "environment", "", ended).await;
-        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
-        assert!(matches!(fleet.execute(abandon).await, CommandValue::ConvoyAbandoned { .. }));
         // Past the grace a stopped vessel with a checkout of its own is left for.
-        tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+        tokio::time::sleep(15 * MINUTE).await;
+        assert_eq!(fleet.counts().live_environments, 1, "stopped {stopped}");
+        assert_eq!(told(fleet, LOST_ITS_CHECKOUT).await, [""; 0], "stopped {stopped}: nothing was lost");
+        ended_by_hand(fleet, &convoy).await;
+        tokio::time::sleep(15 * MINUTE).await;
         assert_eq!(fleet.counts().live_environments, 0, "stopped {stopped}");
+    }
+}
+
+// Behaviour: a rolled crew's earlier vessel that stops with unpushed work in its clone is kept past every
+// sweep while the convoy goes on, across a daemon restart too. Once the convoy ends, a person is asked
+// about it.
+#[tokio::test(start_paused = true)]
+async fn a_rolled_crews_earlier_vessel_that_stops_keeps_its_unpushed_work() {
+    for restarted in [false, true] {
+        let (mut standing, convoy, earlier) = rolled(UNPUSHED).await;
+        assert!(standing.fleet.vendor().stop(&earlier));
+        for _ in 0..2 {
+            tokio::time::sleep(30 * MINUTE).await;
+            let counts = standing.fleet.counts();
+            assert_eq!((counts.environments_destroyed, counts.live_environments), (0, 2), "restarted {restarted}: {counts:?}");
+            assert_eq!(told(&standing.fleet, LOST_ITS_CHECKOUT).await, [""; 0], "restarted {restarted}: nothing is lost");
+            if restarted {
+                standing.fleet = standing.fleet.restart().await;
+            }
+        }
+        ended_by_hand(&standing.fleet, &convoy).await;
+        tokio::time::sleep(30 * MINUTE).await;
+        let asked = told(&standing.fleet, "could not be removed").await;
+        assert_eq!(asked.iter().filter(|one| one.contains(&earlier)).count(), 1, "restarted {restarted}: {asked:?}");
+        assert_eq!(standing.fleet.counts().environments_destroyed, 0, "restarted {restarted}");
+    }
+}
+
+// Behaviour: a rolled crew's earlier vessel that is gone took the unpushed work in its clone along. A person
+// is told once, while the convoy goes on, whether its vendor removed it running or stopped, and by a
+// restarted daemon too.
+#[tokio::test(start_paused = true)]
+async fn a_rolled_crews_work_that_went_with_its_earlier_vessel_is_told_to_a_person_once() {
+    for stopped in [false, true] {
+        let (standing, convoy, earlier) = rolled(UNPUSHED).await;
+        if stopped {
+            assert!(standing.fleet.vendor().stop(&earlier));
+            tokio::time::sleep(5 * MINUTE).await;
+        }
+        assert!(standing.fleet.vendor().vanish(&earlier));
+        tokio::time::sleep(30 * MINUTE).await;
+        let lost = told(&standing.fleet, LOST_ITS_CHECKOUT).await;
+        let says = |one: &String| one.contains(&earlier) && one.contains("It held work that was not pushed");
+        assert!(matches!(lost.as_slice(), [one] if says(one)), "stopped {stopped}: {lost:?}");
+        standing.one_open_convoy(&convoy).await;
+        let fleet = standing.fleet.restart().await;
+        tokio::time::sleep(30 * MINUTE).await;
+        assert_eq!(told(&fleet, LOST_ITS_CHECKOUT).await, lost, "stopped {stopped}: told once");
     }
 }
 

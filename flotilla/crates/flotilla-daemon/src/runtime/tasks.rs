@@ -1283,7 +1283,7 @@ pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon
 
 /// One item for each message of `messages` that `counts`, and for each gap in them, which may have
 /// held one.
-fn told<T: Clone + Send + 'static>(
+pub(super) fn told<T: Clone + Send + 'static>(
     messages: broadcast::Receiver<T>,
     counts: impl Fn(&T) -> bool + Send + 'static,
 ) -> BoxStream<'static, ()> {

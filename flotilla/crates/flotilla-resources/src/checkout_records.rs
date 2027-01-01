@@ -10,7 +10,7 @@
 
 use std::borrow::Borrow;
 
-use crate::lifecycle_reads::RecordChange;
+use crate::lifecycle_reads::{RecordChange, RequestError};
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 use rigging_alloc::held::HeapBytes;
@@ -312,7 +312,7 @@ pub trait CheckoutRecords: Send + Sync {
     /// The launch that serves a request for checkout `name` with `spec`, held for `holder`, at
     /// this home: the latest launch of `name` when that has not ended, else its next launch,
     /// requested now. A live launch requested otherwise is refused: one name is one checkout.
-    fn request(&self, name: &str, spec: &CheckoutSpec, holder: Option<&CheckoutHolder>) -> Result<String, String>;
+    fn request(&self, name: &str, spec: &CheckoutSpec, holder: Option<&CheckoutHolder>) -> Result<String, RequestError>;
     /// Writes launch `launch`'s inspection, latched onto the held one, if it changed anything:
     /// the inspections are succeeding again. Returns whether it wrote.
     fn inspected(&self, launch: &str, inspection: Inspection) -> Result<bool, String>;
