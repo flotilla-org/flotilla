@@ -239,7 +239,7 @@ uishell_connect_copy(UIShell_ConnectPage *p, String8 text)
   rd_request_frame();
 }
 
-// A machine's fingerprint, by which a fleet's charter lists its people.
+// A machine's fingerprint, by which a charter lists a fleet's people.
 internal void
 uishell_connect_fingerprint(UIShell_ConnectPage *p, WheelhouseText text, String8 id)
 {
@@ -310,7 +310,7 @@ uishell_connect_opened(UIShell_ConnectPage *p, WheelhouseOpenedView *o)
     case WHEELHOUSE_OPENED_APPROVED:
     {
       uishell_connect_title(p, push_str8f(arena, "%S's computer can connect", person), title);
-      uishell_connect_say(p, push_str8f(arena, "It reaches this one by itself from now on. If %S lists its people in its charter, add this computer to them there: it gets in once it is listed.", fleet),
+      uishell_connect_say(p, push_str8f(arena, "It reaches this one by itself from now on. It gets into %S once it is added to the fleet's people: in its charter by this fingerprint, or with flotilla people where the fleet has a roster.", fleet),
                           l->text, str8_lit("connect_note"));
       uishell_connect_fingerprint(p, o->fingerprint, str8_lit("connect_theirs"));
       if(uishell_connect_buttons(p, &close_label, &close, 1, 0, 0) == 0) { p->asked.act = UIShell_ConnectAct_Close; }
@@ -376,7 +376,7 @@ uishell_connect_join(UIShell_ConnectPage *p, WheelhouseJoinView *join, UIShell_C
       uishell_connect_title(p, push_str8f(arena, join->reached ? "Almost in %S" : "Waiting to get into %S", fleet), title);
       if(join->reached)
       {
-        uishell_connect_say(p, push_str8f(arena, "%S's computer lets this one connect, and the fleet hasn't let it in yet. If the fleet lists its people in its charter, %S adds this computer there:",
+        uishell_connect_say(p, push_str8f(arena, "%S's computer lets this one connect, and the fleet hasn't let it in yet. %S adds this computer to the fleet's people: in its charter by this fingerprint, or with flotilla people where the fleet has a roster.",
                                           inviter, inviter), l->text, note);
         uishell_connect_fingerprint(p, join->fingerprint, push_str8f(arena, "%S_own", id));
       }

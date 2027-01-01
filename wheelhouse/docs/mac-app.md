@@ -86,7 +86,7 @@ What Wheelhouse puts in the messages' `parts`:
 | `person` | invite, reply | the invited person's short name, and in the reply the one they chose |
 | `invited` | invite | the day it was made, `2026-12-31` |
 
-**Until a fleet's people live in Muster** (flotilla-org/flotilla#5370), two steps are still by hand:
+Two steps are not on the page yet (flotilla-org/flotilla#5371):
 
 - **An invite is made in a terminal**, on a home of the fleet:
 
@@ -94,8 +94,10 @@ What Wheelhouse puts in the messages' `parts`:
   tender invite home.example --part fleet=lab --part inviter=ada --part person=grace --part invited=$(date +%F)
   ```
 
-- **The fleet's charter has to list the new computer.** Approving lets it reach the home
-  and no more. Both pages give the fingerprint to list.
+- **The new computer is added to the fleet's people.** Approving lets it reach the home
+  and no more. A charter with a `people` list takes the fingerprint both pages give. A
+  fleet with a `roster` takes [`flotilla people`](../../flotilla/docs/configuration.md#people-in-muster):
+  `offer` on the new computer, then `add` on one already in the fleet.
 
 The same from a terminal is `tender join '<invite>' --name "Grace's Studio" --part person=grace`
 and `tender approve '<reply>'`.
@@ -108,6 +110,7 @@ The page also lists each fleet the Dashboard subscribes to. A fleet's publicatio
 - **No route yet**: this computer hasn't joined, or the other can't be reached.
 - **No permission yet**: it is reached, and the publication isn't offered to this
   computer, or flotillad refused it. The owner adds the identity the page shows.
+- **Wrong publication**: it is reached, and offers this computer another one, which the page names.
 
 `flotilla` finds the fleet through this machine's Tender, in Wheelhouse's terminals
 and in any other. Among several, `--fleet` chooses one and `flotilla fleet use` sets
