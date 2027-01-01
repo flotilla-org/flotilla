@@ -282,7 +282,7 @@ display server. The differences:
   Each takes the admitted connection rather than opening its own. Their
   per-form `describe` and `attach` calls lose their standalone forms once the
   ported consumers no longer use them.
-- `JS_ABI_VERSION_MINOR` moves (from 21 today).
+- `JS_ABI_VERSION_MINOR` moves (from 23 today).
 
 ## Users to move
 
