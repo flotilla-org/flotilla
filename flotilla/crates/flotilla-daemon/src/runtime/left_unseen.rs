@@ -6,11 +6,12 @@
 
 use std::{
     collections::BTreeMap,
+    future::Future,
     sync::{Arc, PoisonError},
 };
 
 use flotilla_crew::leaf_engine::{CrewTurnIntent, Party};
-use flotilla_environment::environment::{EnvironmentBacking, EnvironmentHandle, EnvironmentProvider, ObservationState, StoppedCause};
+use flotilla_environment::environment::{EnvironmentBacking, EnvironmentHandle, EnvironmentProvider, ObservationState};
 use flotilla_provisioning::{
     checkout_runtime::RemovalOwner,
     engine::{
@@ -22,14 +23,10 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     attentions::{Attention, Fact, Sender},
     clone_records::launched,
-    convoy_reads,
     lifecycle_reads::LifecycleReads,
     relaunches::{self, LeftUnseen, LostCheckout},
 };
 use tracing::{info, warn};
-
-/// The looks that fail before what a vessel holds is said to be not known.
-const LOOKS: u32 = 3;
 
 use super::{
     checkouts::ConvoyHolderInputs,
@@ -50,8 +47,8 @@ struct Unseen {
     found: Option<Left>,
     /// The paths of the checkouts that the look which found work found it in.
     unsaved: Vec<String>,
-    /// The looks that failed since one last said what it holds.
-    failed: u32,
+    /// Whether it was started to be looked at: it is once, and again only after someone else starts it.
+    looked: bool,
     /// Why it still runs, where it should have been stopped.
     runs_on: Option<String>,
     /// What was told of what it holds: none while nobody looked.
@@ -63,7 +60,7 @@ struct Unseen {
 pub(super) struct Settled {
     /// One was found to hold nothing more: it may go now.
     pub(super) freed: bool,
-    /// One could not be looked at or told of: to be tried again.
+    /// One could not be told of: to be tried again.
     pub(super) again: bool,
 }
 
@@ -86,7 +83,7 @@ impl UnseenVessels {
     pub(super) fn leftover(&self, reads: &dyn LifecycleReads, environment: &str, saved: bool) -> Result<Option<Leftover>, String> {
         let Some(left) = relaunches::left_unseen(reads, environment)? else { return Ok(None) };
         Ok(Some(match left.abandoned() && self.holds_nothing(environment) {
-            true if saved || left.went_on.is_none() => Leftover::Nothing,
+            true if saved || left.went_on.is_none() => Leftover::Emptied,
             true => Leftover::Grace,
             false => Leftover::Unseen,
         }))
@@ -119,14 +116,7 @@ impl UnseenVessels {
             let mut unseen = self.held().get(environment).cloned().unwrap_or_default();
             let before = unseen.found;
             if let Err(error) = unseen.look(state, provider.as_ref(), &backing, &left).await {
-                let again = unseen.failed < LOOKS;
-                settled.again |= again;
-                warn!(%environment, %error, again, "what a lost vessel's crew left in it could not be looked at");
-                // Nobody is told that it is not known until then.
-                if again {
-                    self.held().insert(environment.to_owned(), unseen);
-                    continue;
-                }
+                warn!(%environment, %error, "what a lost vessel's crew left in it could not be looked at");
             }
             settled.freed |= unseen.found != before && unseen.found == Some(Left::Nothing);
             if let Err(error) = unseen.tell(state, &backing, &left).await {
@@ -140,26 +130,10 @@ impl UnseenVessels {
 }
 
 impl Unseen {
-    /// Looks into the vessel, started for it where it is stopped and nobody has looked. It is stopped again
-    /// after, as is one its crew went on from that was found running, unless it was started for what it is
-    /// known to hold. One that cannot be looked at keeps what was last found in it.
+    /// Looks into the vessel. One that is stopped is started for it, and stopped again after, and only then
+    /// is it said to hold nothing: nobody works in it from then on. One that runs is stopped first, unless
+    /// someone runs it for what it holds. One that cannot be looked at keeps what was last found in it.
     async fn look(
-        &mut self,
-        state: &Arc<ControllerRuntimeState>,
-        provider: &dyn EnvironmentProvider,
-        backing: &EnvironmentBacking,
-        left: &LeftUnseen,
-    ) -> Result<(), String> {
-        match self.try_look(state, provider, backing, left).await {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                self.failed += 1;
-                Err(error)
-            }
-        }
-    }
-
-    async fn try_look(
         &mut self,
         state: &Arc<ControllerRuntimeState>,
         provider: &dyn EnvironmentProvider,
@@ -168,52 +142,53 @@ impl Unseen {
     ) -> Result<(), String> {
         let handle = match &self.handle {
             Some(handle) => Arc::clone(handle),
-            None => provider.inspect(&backing.environment_id).await?.ok_or("its provider does not hold it")?,
+            None => within(provider.inspect(&backing.environment_id)).await?.ok_or("its provider does not hold it")?,
         };
         self.handle = Some(Arc::clone(&handle));
-        let woke = match observe(handle.as_ref()).await.state {
-            ObservationState::Running => true,
+        match observe(handle.as_ref()).await.state {
             ObservationState::Gone { .. } => return Ok(()),
-            // Where its provider keeps a paused one's memory its crew would work on in it, once started.
-            ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) } if handle.power().is_some() => return Ok(()),
-            ObservationState::Stopped { .. } if self.found.is_some() || self.failed >= LOOKS => return Ok(()),
-            ObservationState::Stopped { .. } => false,
-            // A drydock says so of a running one whose agent does not answer.
-            ObservationState::Unknown { reason } => {
-                if self.failed + 1 >= LOOKS && left.went_on.is_some() {
-                    self.runs_on = handle.stop().await.err();
+            ObservationState::Stopped { .. } if self.looked || self.knows_it_holds_work(state, backing, left).await? => return Ok(()),
+            ObservationState::Stopped { .. } => {}
+            // A drydock says that it is not known of a running one whose agent does not answer.
+            ObservationState::Running | ObservationState::Unknown { .. } => {
+                // Whoever works in it may leave something there yet.
+                self.found = self.found.filter(|found| *found != Left::Nothing);
+                if left.went_on.is_none() || self.knows_it_holds_work(state, backing, left).await? {
+                    self.unsaved = self.look_inside(state, provider, backing, &handle, left).await?;
+                    if !self.unsaved.is_empty() {
+                        self.found = Some(Left::Unsaved);
+                        return Ok(());
+                    }
                 }
-                return Err(format!("its provider does not say: {reason:?}"));
+                self.stop(&handle).await?;
             }
-        };
-        if woke {
-            // Whoever works in it may leave something there yet.
-            self.found = self.found.filter(|found| *found != Left::Nothing);
-        } else {
-            handle.start().await?;
         }
-        let looked = tokio::time::timeout(ENVIRONMENT_ADOPTION_TIMEOUT, self.look_inside(state, provider, backing, &handle, left)).await;
-        state.daemon.remove_provisioned_environment(&backing.environment_id);
-        let looked = looked.unwrap_or_else(|_| Err("it does not answer".to_owned()));
-        let found_unsaved = matches!(&looked, Ok(Some(unsaved)) if !unsaved.is_empty());
-        let wanted = woke && (left.went_on.is_none() || found_unsaved && self.knows_it_holds_work(state, backing, left).await?);
-        self.runs_on = if wanted { None } else { handle.stop().await.err() };
-        if let Some(error) = &self.runs_on {
-            warn!(environment = %backing.environment_id, %error, "a vessel that no crew works in any more could not be stopped; it runs on");
+        // Where its provider keeps a stopped one's memory its crew would work on in it, once started.
+        if handle.power().is_some() {
+            return Ok(());
         }
-        // It ended as it was looked at.
-        let Some(unsaved) = looked? else { return Err("it stopped as it was looked at".into()) };
-        self.failed = 0;
-        self.found = Some(if unsaved.is_empty() { Left::Nothing } else { Left::Unsaved });
-        self.unsaved = unsaved;
-        if self.found == Some(Left::Nothing) {
-            info!(environment = %backing.environment_id, "a lost vessel holds no work that exists nowhere else; it is no longer kept");
+        self.looked = true;
+        within(handle.start()).await?;
+        let unsaved = self.look_inside(state, provider, backing, &handle, left).await;
+        let stopped = self.stop(&handle).await;
+        self.unsaved = unsaved?;
+        if !self.unsaved.is_empty() {
+            self.found = Some(Left::Unsaved);
+            return Ok(());
         }
+        stopped?;
+        self.found = Some(Left::Nothing);
+        info!(environment = %backing.environment_id, "a lost vessel holds no work that exists nowhere else; it is no longer kept");
         Ok(())
     }
 
-    /// The paths of the checkouts in the vessel `handle` runs that hold work that exists nowhere else; none
-    /// where it ends meanwhile.
+    async fn stop(&mut self, handle: &EnvironmentHandle) -> Result<(), String> {
+        let stopped = within(handle.stop()).await;
+        self.runs_on = stopped.clone().err();
+        stopped.map_err(|error| format!("it could not be stopped, and runs on: {error}"))
+    }
+
+    /// The paths of the checkouts in the vessel `handle` runs that hold work that exists nowhere else.
     async fn look_inside(
         &self,
         state: &Arc<ControllerRuntimeState>,
@@ -221,7 +196,7 @@ impl Unseen {
         backing: &EnvironmentBacking,
         handle: &EnvironmentHandle,
         left: &LeftUnseen,
-    ) -> Result<Option<Vec<String>>, String> {
+    ) -> Result<Vec<String>, String> {
         let id = &backing.environment_id;
         let looks = async {
             let record = state.daemon.lifecycle_reads().environments()?.get(id.as_str(), None)?;
@@ -245,7 +220,11 @@ impl Unseen {
             }
             Ok(unsaved)
         };
-        unless_ended(handle.as_ref(), looks).await.transpose()
+        let looks =
+            async { unless_ended(handle.as_ref(), looks).await.unwrap_or_else(|| Err("it stopped as it was looked at".to_owned())) };
+        let looked = within(looks).await;
+        state.daemon.remove_provisioned_environment(id);
+        looked
     }
 
     /// Whether anyone was told that the vessel holds work, before this daemon started too: one that runs
@@ -291,7 +270,13 @@ impl Unseen {
                 self.told = Some(self.found);
                 return Ok(());
             }
-            if !left.over() {
+            // A person was, where the crew could not be told before this daemon started.
+            let mut person_has_it = false;
+            for checkout in &left.checkouts {
+                let told = person_was_told(state, backing, checkout, left).await?;
+                person_has_it |= told.is_some_and(|told| self.found.is_none() || !told.contains(NOT_LOOKED_AT));
+            }
+            if !left.over() && !person_has_it {
                 match state.daemon.crew().tell_crew(&turn).await {
                     Ok(_) => {
                         self.told = Some(self.found);
@@ -309,7 +294,7 @@ impl Unseen {
     }
 
     /// The turn that tells the crew that went on that the vessel is kept as `found`; none where it went on
-    /// in no other.
+    /// in no other, or no message finds it.
     fn turn(
         &self,
         state: &ControllerRuntimeState,
@@ -319,7 +304,7 @@ impl Unseen {
     ) -> Result<Option<CrewTurnIntent>, String> {
         let Some(vessel) = &left.went_on else { return Ok(None) };
         let reads = state.daemon.lifecycle_reads();
-        let Some(convoy) = convoy_reads::get(reads.as_ref(), &vessel.convoy)? else { return Ok(None) };
+        let Some(convoy) = left.told_in(reads.as_ref())? else { return Ok(None) };
         // One of those that worked in it, the first its workflow names.
         let crew = convoy.workflow().vessels.iter().find(|requirement| requirement.name == vessel.work());
         let named = crew.and_then(|work| work.crew.iter().map(|crew| &crew.role).find(|role| left.crew.contains(*role)));
@@ -406,6 +391,11 @@ impl Unseen {
         }
         Ok(())
     }
+}
+
+/// What a provider's answer comes to, which is waited for no longer than one that adopts a vessel.
+async fn within<T>(asked: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::time::timeout(ENVIRONMENT_ADOPTION_TIMEOUT, asked).await.unwrap_or_else(|_| Err("it does not answer".to_owned()))
 }
 
 /// The fact that `checkout` is kept. Each launch of a checkout was in a vessel of its own.

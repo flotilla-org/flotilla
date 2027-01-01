@@ -2787,13 +2787,22 @@ impl CrewService {
     /// Whether the turn `request` was sent before, whether or not its convoy has ended since.
     pub async fn crew_was_told(&self, request: &CrewTurnIntent) -> Result<bool, String> {
         let convoy = self.convoy(&request.convoy)?;
-        let project = convoy.launch.project.as_str();
+        let (intent, name) = self.named_turn(request, convoy.launch.project.as_str()).await?;
+        Ok(self.admitted_message(&intent, &name).await.map_err(|error| error.to_string())?.is_some())
+    }
+
+    /// What a turn to a crew member of `project` is sent as, and its message's name.
+    async fn named_turn(&self, request: &CrewTurnIntent, project: &str) -> Result<(Intent, String), String> {
         let seat = Party::Seat { project: project.to_owned(), convoy: request.convoy.clone(), role: request.role.clone() };
-        let inbox = self.party_inbox(&request.namespace, &seat, project).await?;
-        let sender = self.party_inbox(&request.namespace, &request.sender, project).await?;
+        let inbox =
+            self.party_inbox(&request.namespace, &seat, project).instrument(tracing::info_span!("crew_turn.receiver_inbox")).await?;
+        let sender = self
+            .party_inbox(&request.namespace, &request.sender, project)
+            .instrument(tracing::info_span!("crew_turn.sender_inbox"))
+            .await?;
         let intent = turn_intent(request, sender, inbox);
         let name = turn_record_name(request, &intent);
-        Ok(self.admitted_message(&intent, &name).await.map_err(|error| error.to_string())?.is_some())
+        Ok((intent, name))
     }
 
     /// Who a turn addresses: a receiver taken as addressed, a managed subscriber's crew member,
@@ -2836,15 +2845,7 @@ impl CrewService {
         self.ensure_vessel_backing_available(convoy, &request.vessel).instrument(tracing::info_span!("crew_turn.vessel_backing")).await?;
         let project = convoy.launch.project.as_str();
         let receiver = crew_role_address(project, &request.convoy, &request.vessel, &request.role);
-        let seat = Party::Seat { project: project.to_owned(), convoy: request.convoy.clone(), role: request.role.clone() };
-        let inbox =
-            self.party_inbox(&request.namespace, &seat, project).instrument(tracing::info_span!("crew_turn.receiver_inbox")).await?;
-        let sender = self
-            .party_inbox(&request.namespace, &request.sender, project)
-            .instrument(tracing::info_span!("crew_turn.sender_inbox"))
-            .await?;
-        let intent = turn_intent(request, sender, inbox);
-        let name = turn_record_name(request, &intent);
+        let (intent, name) = self.named_turn(request, project).await?;
         let (holder, rung) =
             off_frame(|| self.turn_receiver_session(&receiver).instrument(tracing::info_span!("crew_turn.receiver_session"))).await?;
         if let Some(reason) = no_holder_will_come(convoy, request, holder.as_ref()) {

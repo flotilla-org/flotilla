@@ -42,9 +42,11 @@ pub const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 pub enum Leftover {
     /// Nothing its records tell of: it goes after its grace.
     Grace,
-    /// Nothing at all: it was replaced and holds nothing its crew still needs, or a look found nothing in
-    /// it. It goes at once.
+    /// Nothing at all: it was replaced and holds nothing its crew still needs. It goes at once.
     Nothing,
+    /// Nothing that a look found, and nobody works in it while it is stopped: it goes at once, unless it
+    /// runs again.
+    Emptied,
     /// Work that exists nowhere else, or that nobody could look at: it is kept.
     Unseen,
 }
@@ -239,7 +241,7 @@ impl EnvironmentOrphanSweep {
                     continue;
                 }
             };
-            if leftover != Leftover::Nothing && now.duration_since(since) < ORPHAN_GRACE {
+            if matches!(leftover, Leftover::Grace | Leftover::Unseen) && now.duration_since(since) < ORPHAN_GRACE {
                 continue;
             }
             if leftover == Leftover::Unseen {
@@ -248,7 +250,7 @@ impl EnvironmentOrphanSweep {
                 self.absent_since.insert(backing, now);
                 continue;
             }
-            if leftover == Leftover::Grace {
+            if matches!(leftover, Leftover::Grace | Leftover::Emptied) {
                 match runs_again(environments, provider, &backing).await {
                     Ok(false) => {}
                     Ok(true) => {

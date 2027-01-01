@@ -303,8 +303,9 @@ went on in another or its convoy ended. The daemon starts it, looks at each
 checkout for work that exists nowhere else, and stops it again:
 
 - **None**: it is reclaimed as above, and nobody is told.
-- **Some, or three looks failed**: it is kept. The crew that went on is told once
-  where it is and what it holds, or a person where no crew can be told. A drydock
+- **Some, or it could not be looked at**: it is kept. The crew that went on is told
+  once where it is and what it holds, or a person where no crew can be told. It is
+  looked at again once someone starts it, or flotillad restarts. A drydock
   vessel that cannot be suspended and resumed, or that keeps its crew's processes
   while it is suspended, is not started, and is kept as one nobody could look at.
 
@@ -312,7 +313,9 @@ The message names the command that drops the vessel with all it holds: `docker r
 <container>`, or `drydock destroy <instance> <id>`. To save the work instead, start
 the vessel and push it: a later look finds nothing left and the vessel is
 reclaimed. A vessel whose crew went on, found running before anyone was told that it
-holds work, is stopped once it was looked at. Any vessel still kept is reclaimed
+holds work, is stopped first, then looked at in the same way: to take anything else
+from it, such as conversation lines, use `docker cp` on the stopped container. Where
+another home's live vessel may have the same name, neither is touched. Any vessel still kept is reclaimed
 once its record is archived, a week after it ended.
 
 Whether a vessel stopped, is gone, or cannot be asked are told apart:

@@ -51,6 +51,8 @@ const CONTROLLER_HOSTNAME: &str = "flotillad.internal";
 const HOME: &str = "HOME";
 /// How long one agent connection may take, the vessel's boot included.
 const AGENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the stream is waited for to report what drydockd already answered that it did.
+const REPORTED_WITHIN: Duration = Duration::from_secs(30);
 
 /// How much of a device's memory a look at it asks for: enough to list what the card can do.
 const LOOK_BYTES: u64 = 256 << 20;
@@ -809,6 +811,15 @@ impl DrydockEnvironment {
         *self.resources_unstated.lock().expect("resources lock") != Some(connection)
     }
 }
+impl DrydockEnvironment {
+    /// Waits until the stream reports a state that `is` so, or reports none: what reads it would take one from
+    /// before the vessel was stopped or started for how it is now.
+    async fn reported_as(&self, is: impl Fn(&ObservationState) -> bool) {
+        let told = || async { self.watch.reported().as_ref().is_none_or(&is) };
+        let _ = tokio::time::timeout(REPORTED_WITHIN, super::until_ended(self.watch.changes(), &self.id, told)).await;
+    }
+}
+
 #[async_trait]
 impl ProvisionedEnvironment for DrydockEnvironment {
     async fn detect_readiness(&self) -> ProviderReadiness {
@@ -948,7 +959,9 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         }
     }
     async fn start(&self) -> Result<(), String> {
-        self.switch.resume().await
+        self.switch.resume().await?;
+        self.reported_as(|state| *state == ObservationState::Running).await;
+        Ok(())
     }
     async fn stop(&self) -> Result<(), String> {
         self.switch.suspend().await?;
@@ -956,6 +969,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         if let Some(agent) = &self.agent {
             agent.disconnect().await;
         }
+        self.reported_as(|state| *state != ObservationState::Running).await;
         Ok(())
     }
     fn removal_command(&self) -> Option<String> {

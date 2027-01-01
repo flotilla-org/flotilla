@@ -798,6 +798,25 @@ async fn a_replaced_vessel_nobody_can_look_at_is_kept_until_it_wakes() {
     }
 }
 
+// One that someone was told to start for what it holds is left to run though a look at it fails.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_started_for_what_it_holds_is_not_stopped_by_a_look_that_fails() {
+    let mut daemon = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 86400000").start().await;
+    let (convoy, left) = went_on_from_its_own_clone(&daemon, true).await;
+    tokio::time::sleep(15 * MINUTE).await;
+    let says = "holds work that exists nowhere else";
+    kept_and_crew_told_once(&daemon, &convoy, &left, says, "stopped").await;
+    assert!(daemon.vendor().hang_commands(&left, ""));
+    assert!(daemon.vendor().start(&left));
+    for case in ["started", "restarted"] {
+        tokio::time::sleep(30 * MINUTE).await;
+        kept_and_crew_told_once(&daemon, &convoy, &left, says, case).await;
+        assert!(!daemon.vendor().start(&left), "{case}: it still runs");
+        daemon = daemon.restart().await;
+        assert!(daemon.vendor().hang_commands(&left, ""));
+    }
+}
+
 // A replaced vessel that wakes before anyone looked into it is stopped, and told of as any other is.
 #[tokio::test(start_paused = true)]
 async fn a_replaced_vessel_that_wakes_is_stopped() {

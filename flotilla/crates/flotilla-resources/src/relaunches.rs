@@ -25,7 +25,7 @@ use flotilla_protocol::LifecycleReading;
 use crate::{
     checkout_path::environment_carries_home,
     checkout_records::{latest_launches, CheckoutHolder, CheckoutRecord},
-    convoy_reads,
+    convoy_reads::{self, ConvoyRead},
     crew_sessions::launches_in,
     lifecycle_reads::LifecycleReads,
     vessel_records::VesselRecord,
@@ -220,6 +220,8 @@ pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, S
 pub struct LeftUnseen {
     /// The latest vessel launch of its work its crew went on in; none where it has gone on in no other.
     pub went_on: Option<VesselRecord>,
+    /// Whether a live vessel at another home may be the one meant: neither is touched.
+    pub namesake: bool,
     /// The roles of the crew that ran in it.
     pub crew: BTreeSet<String>,
     pub checkouts: Vec<LostCheckout>,
@@ -233,9 +235,17 @@ impl LeftUnseen {
         self.checkouts.iter().all(|checkout| checkout.over)
     }
 
-    /// Whether no crew comes back to it: it went on in another vessel, or its convoy has ended.
+    /// Whether no crew comes back to it, nor works in its namesake: it went on in another vessel, or its
+    /// convoy has ended.
     pub fn abandoned(&self) -> bool {
-        self.went_on.is_some() || self.over()
+        !self.namesake && (self.went_on.is_some() || self.over())
+    }
+
+    /// The convoy its crew went on in, where a message finds it: one names a convoy by its name alone, which
+    /// may find another home's first.
+    pub fn told_in(&self, reads: &dyn LifecycleReads) -> Result<Option<ConvoyRead>, String> {
+        let Some(vessel) = &self.went_on else { return Ok(None) };
+        Ok(convoy_reads::get(reads, &vessel.convoy)?.filter(|convoy| convoy.launch.home == vessel.convoy_home))
     }
 }
 
@@ -265,6 +275,8 @@ pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Opti
     if crew.is_empty() {
         return Ok(None);
     }
+    // Another home's convoy of the same name numbers its vessels alike too.
+    let namesake = namesake(environment, &launch, &reads.vessels()?.of_convoy(&launch.convoy)?);
     let mut later = work_launches(reads, &launch)?;
     later.retain(|other| requested(other) > requested(&launch));
     later.sort_by_key(requested);
@@ -293,17 +305,22 @@ pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Opti
         checkouts.push(LostCheckout { convoy, over, record });
     }
     let loss = VesselLoss { at: launch.since, reason };
-    Ok((!checkouts.is_empty()).then_some(LeftUnseen { went_on, crew, checkouts, loss }))
+    Ok((!checkouts.is_empty()).then_some(LeftUnseen { went_on, namesake, crew, checkouts, loss }))
+}
+
+/// Whether a live one of `launches` at another home has `launch`'s name, as each home numbers its own, and
+/// `launch`'s environment `environment`, as an earlier build named it, the same label at a provider both
+/// homes use: which of the two a backing is cannot be told.
+fn namesake(environment: &str, launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
+    !environment_carries_home(environment, &launch.home)
+        && launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended())
 }
 
 /// Whether a later one of its work's `launches` runs in the place of `launch`, whose environment is
-/// `environment`. Each home numbers its own launches, so a live one at another home may have
-/// `launch`'s name, and its environment, as an earlier build named it, the same label at a provider
-/// both homes use: then no.
+/// `environment`, and it has no live namesake.
 fn succeeded(environment: &str, launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
-    let namesake = !environment_carries_home(environment, &launch.home)
-        && launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended());
-    !namesake && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())
+    !namesake(environment, launch, launches)
+        && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())
 }
 
 /// Whether a vessel launch that reads `reading` ended and closed its crew launch: any end but Lost,
