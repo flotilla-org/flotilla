@@ -524,6 +524,11 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.stop(environment))
     }
 
+    /// Start `environment`'s stopped backing again. False when no vendor holds it stopped.
+    pub fn start(&self, environment: &str) -> bool {
+        self.each().any(|vendor| vendor.start(environment))
+    }
+
     /// Kill `environment`'s processes for memory, as its engine's kernel does, so its backing
     /// stops. False when no vendor holds it running.
     pub fn kill_for_memory(&self, environment: &str) -> bool {

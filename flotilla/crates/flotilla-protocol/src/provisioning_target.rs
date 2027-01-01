@@ -1,10 +1,11 @@
 use std::{fmt, str::FromStr};
 
+use serde::{Deserialize, Serialize};
+
 use crate::HostName;
 
 /// Where a checkout (or other provisioning action) should be created: a host, written `@host`.
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProvisioningTarget {
     /// A bare host with no environment layer.

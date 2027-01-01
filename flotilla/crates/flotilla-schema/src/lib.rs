@@ -83,7 +83,6 @@ pub mod read;
 mod records;
 mod reference;
 mod registry;
-pub mod shape;
 mod state;
 pub mod text;
 mod time;
@@ -113,7 +112,7 @@ pub use event::{
 };
 pub use filter::{condition_type, where_operators, Filterable};
 pub use flotilla_address::{respell, Address, Kind as AddressKind};
-pub use flotilla_schema_derive::{Describe, Shaped, Stored};
+pub use flotilla_schema_derive::{Describe, Stored};
 pub use frozen::{Freezable, Frozen};
 pub use history::{EdgeEvent, Labelled};
 pub use inline::{Cbor, INLINE_LIMITS};

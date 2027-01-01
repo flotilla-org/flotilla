@@ -222,6 +222,28 @@ async fn a_vessel_lost_mid_conversation_is_told_as_that_crews_lost_end() {
     assert!(lost.sender.ends_with("/role:vessels"), "{lost:?}");
 }
 
+// Behaviour: a crew whose vessel stops as it ends, and is kept, has the rest of its conversation in
+// there still, so no one is told that it is lost until the vessel is gone, and then once. Its link drops
+// first, so that its session does not end, and its log is not saved whole, before the stop.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_in_a_stopped_vessel_is_lost_only_once_the_vessel_is_gone() {
+    let agent = "turn_delay_ms = 3_600_000\n";
+    let daemon = TestDaemon::builder().agent(agent).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    let environment = environment_of(&daemon, &convoy).await;
+    assert!(daemon.vendor().drop_link(&environment, true));
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
+    assert!(matches!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { .. }));
+    assert!(daemon.vendor().stop(&environment));
+    assert_eq!(told_during(&daemon, 10 * MINUTE).await, [], "its files are still there");
+    assert!(daemon.vendor().vanish(&environment));
+    let seen = told_during(&daemon, 10 * MINUTE).await;
+    let [lost] = seen.as_slice() else { panic!("told once: {seen:?}") };
+    assert!(lost.body.contains("was lost with its vessel"), "{}", lost.body);
+}
+
 // Behaviour: the lost end of a conversation an earlier daemon had been shipping says that its start is
 // saved, though this daemon shipped none of it.
 #[tokio::test(start_paused = true)]

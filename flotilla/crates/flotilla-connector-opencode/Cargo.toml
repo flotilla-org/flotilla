@@ -1,4 +1,4 @@
-# The OpenCode connector (#5758): its segments, its one shape, and how that launches.
+# The OpenCode connector (#5758): its segments, its one shape, how that launches, and its session log (#6072).
 [package]
 name = "flotilla-connector-opencode"
 version = "0.1.0"
@@ -6,7 +6,10 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+chrono = {workspace = true}
+conversation-events = {workspace = true}
 flotilla-agent-connector = {workspace = true}
+serde_json = {workspace = true}
 
 [lints.rust.unexpected_cfgs]
 level = "warn"
@@ -19,3 +22,8 @@ absolute_paths = "warn"
 flotilla-build-features = {workspace = true}
 flotilla-build-features-base = {workspace = true}
 flotilla-build-features-types = {workspace = true}
+
+[dev-dependencies]
+flotilla-session-log-testkit = {workspace = true}
+# As in flotilla-connector-codex: the build graph wants tokio's test features the same in every dev build.
+tokio = {workspace = true, features = ["full", "test-util"]}

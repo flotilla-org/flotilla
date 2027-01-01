@@ -1082,6 +1082,9 @@ fn classify_provider_state(status: &str, runtime: &flotilla_protocol::Environmen
         "running" => ObservationState::Running,
         "created" | "restarting" => ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive },
         "paused" => ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) },
+        // Its container and files are still there, and it can be started again.
+        "exited" if runtime.termination.is_some() => ObservationState::Stopped { cause: Some(StoppedCause::GuestHalted) },
+        // Docker began to remove it and could not finish: it never runs again, and can only be removed.
         "exited" | "dead" => {
             let cause = match runtime.termination.as_ref() {
                 Some(exit) => match exit.cause {
@@ -1526,7 +1529,8 @@ mod seam_tests {
             "running" => assert_eq!(actual, ObservationState::Running),
             "created" | "restarting" => assert_eq!(actual, ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive }),
             "paused" => assert_eq!(actual, ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) }),
-            "exited" | "dead" => assert_eq!(actual, ObservationState::Gone { cause: Some(expected.clone()) }),
+            "exited" => assert_eq!(actual, ObservationState::Stopped { cause: Some(StoppedCause::GuestHalted) }),
+            "dead" => assert_eq!(actual, ObservationState::Gone { cause: Some(expected.clone()) }),
             _ => assert!(matches!(actual, ObservationState::Unknown { reason: UnknownReason::ProviderApiError { .. } })),
         }
     }

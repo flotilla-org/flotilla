@@ -30,7 +30,7 @@ pub fn decision_key(launch: &str) -> String {
 }
 
 /// One launch's decisions.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DecisionDocument {
     pub format: u32,
     /// The launch's name, as its convoy is named.
@@ -68,7 +68,7 @@ impl DecisionDocument {
 }
 
 /// How one role's agent and account were chosen.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoleDecision {
     /// The convoy's features, each with where it came from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,21 +87,21 @@ pub struct RoleDecision {
 }
 
 /// A convoy feature and where it came from: an issue's label, or the dispatcher's `--feature`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecidedFeature {
     pub name: String,
     pub source: String,
 }
 
 /// A setting fixed before the draw, and where it was fixed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecidedPin {
     pub value: String,
     pub from: String,
 }
 
 /// One drawn choice.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Drawn {
     pub harness: String,
     /// The model family drawn.
@@ -123,7 +123,7 @@ pub struct Drawn {
 
 /// The accounts one role could use on one harness for this start (#5044): those granted to the
 /// project for the harness's account access, less any at a reported usage limit (#4906).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountsFor {
     /// The access the harness's account must supply, such as `claude:subscription`.
     pub access: String,
@@ -151,14 +151,14 @@ pub struct AccountsFor {
 }
 
 /// Why a harness or model was dropped before the draw.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dropped {
     pub name: String,
     pub reason: String,
 }
 
 /// The agent draw's working, logged on the `dispatch.draw` span and kept in the decision document.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Working {
     pub capability: String,
     pub surface: String,
@@ -197,7 +197,7 @@ pub struct Working {
 }
 
 /// One usage window as an account's judgement used it (#5046).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowJudged {
     pub window: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,7 +223,7 @@ pub struct WindowJudged {
 }
 
 /// One account's judgement (#5046).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountPace {
     /// The tightest window's pace in points; 0 (on pace) with no window that has one.
     #[serde(default)]
@@ -242,7 +242,7 @@ pub struct AccountPace {
 
 /// One requester's account draw at its placement, logged on the `dispatch.account` span and kept
 /// in the decision document.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountWorking {
     /// The access the requirement names, such as `claude:subscription`.
     pub requirement: String,

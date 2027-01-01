@@ -615,11 +615,24 @@ struct Requeued {
     displaced: Option<Timestamp>,
 }
 
+/// What a person is told of a release that keeps failing, between what it is of and its cause.
+const TRIED_AGAIN: &str = "could not be removed, and is tried again: ";
+
+/// What a failed release says of a stopped vessel's files: nobody has looked, so once one has, a person is
+/// told what was found in its place.
+pub const NOT_LOOKED_AT: &str =
+    "Whether they hold work that was not pushed is not known: they are looked at once it runs again, and go if it is removed";
+
+/// The cause in what a person was told of a release that kept failing.
+pub(super) fn cause_told(reason: &str) -> &str {
+    reason.split_once(TRIED_AGAIN).map_or(reason, |(_, cause)| cause)
+}
+
 /// Where a release that keeps failing is told to a person.
 #[derive(Clone)]
-struct Told {
-    attentions: Arc<dyn Attentions>,
-    namespace: String,
+pub(super) struct Told {
+    pub(super) attentions: Arc<dyn Attentions>,
+    pub(super) namespace: String,
 }
 
 /// What reaches a lifecycle controller from outside the log.
@@ -1451,6 +1464,7 @@ where
     async fn until_gone(self, told_before: bool) -> Done {
         let mut failures = 0;
         let mut failing_since = None;
+        let mut looked_at = true;
         loop {
             match self.actuator.release(&self.name, &self.request, self.identity.as_deref()).await {
                 Ok(()) => {
@@ -1462,6 +1476,11 @@ where
                 Err(cause) => {
                     failures += 1;
                     warn!(kind = K::NAME, name = self.name, failures, cause = %cause.detail, "release failed; tried again");
+                    // What is found once a stopped vessel runs again is another failure than its being
+                    // stopped, which a person may have answered by starting it.
+                    if !std::mem::replace(&mut looked_at, !cause.detail.contains(NOT_LOOKED_AT)) && looked_at {
+                        failing_since = None;
+                    }
                     if failures >= RELEASE_TOLD_AFTER {
                         let since = *failing_since.get_or_insert_with(flotilla_resources::clock::now);
                         self.tell(Some((&cause, since))).await;
@@ -1500,9 +1519,15 @@ where
             Some((cause, since)) => {
                 let subject = fact.subject();
                 match told.attentions.open(&told.namespace, Some(fact.sender()), Some(&subject)).await {
-                    Ok(open) if open.iter().any(|open| open.subject == subject) => return,
+                    Ok(open)
+                        if open.iter().any(|open| {
+                            open.subject == subject && (!open.reason.contains(NOT_LOOKED_AT) || cause.detail.contains(NOT_LOOKED_AT))
+                        }) =>
+                    {
+                        return
+                    }
                     Ok(_) => {
-                        let reason = format!("{} {} could not be removed, and is tried again: {}", K::NAME, self.name, cause.detail);
+                        let reason = format!("{} {} {TRIED_AGAIN}{}", K::NAME, self.name, cause.detail);
                         told.attentions.raise(&told.namespace, &Attention::new(fact, reason, since)).await
                     }
                     Err(error) => Err(error),

@@ -1,11 +1,11 @@
 //! `flotilla image check` (ADR 0062): build and probe a branch's composed
 //! image before merge. The daemon resolves the composition and get-or-creates
 //! its ImageBuild; these are the request and the reports it returns.
+use serde::{Deserialize, Serialize};
 
 /// What to check: the project's composition with its primary repository's
 /// `.flotilla/image/` read at `git_ref`.
-#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct ImageCheckRequest {
     pub project: String,
     /// A branch of the project's primary repository.
@@ -26,8 +26,7 @@ pub struct ImageCheckRequest {
 
 /// The outcome of one check request. A refused check names its refusals and
 /// creates no build.
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageCheckReport {
     pub project: String,
     pub git_ref: String,
@@ -64,8 +63,7 @@ impl ImageCheckReport {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageCheckAgentSource {
     /// `--agent`.
@@ -74,8 +72,7 @@ pub enum ImageCheckAgentSource {
     DefaultWorkflow,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageCheckRefusal {
     /// The layers (or the layer directory) the refusal names; empty when it
     /// names none (an unresolvable `--need`).
@@ -84,8 +81,7 @@ pub struct ImageCheckRefusal {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageCheckShadow {
     pub name: String,
     pub source: String,
@@ -93,8 +89,7 @@ pub struct ImageCheckShadow {
     pub versions: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageBuildReportPhase {
     Queued,
@@ -115,8 +110,7 @@ impl ImageBuildReportPhase {
 }
 
 /// One image build as a check reports it.
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageBuildReport {
     pub name: String,
     /// The newest launch at the builder, `<name>#<n>`; none while only demanded.
@@ -144,8 +138,7 @@ pub struct ImageBuildReport {
     pub log_ref: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageLayerReport {
     pub layer: String,
     pub source: String,
@@ -154,8 +147,7 @@ pub struct ImageLayerReport {
     pub probe: ImageProbeReport,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ImageProbeReport {
     /// The build has not tried this layer's probe yet.
@@ -164,8 +156,7 @@ pub enum ImageProbeReport {
     InBuildLog,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageBuildFailureReport {
     /// `recipe` for a build that gave up, `infrastructure` while retrying or once exhausted, and
     /// `lifecycle` for a launch that ended otherwise.

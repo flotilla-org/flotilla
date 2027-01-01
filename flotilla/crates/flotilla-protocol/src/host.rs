@@ -4,7 +4,7 @@ use std::{fmt, path::PathBuf, sync::OnceLock};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, flotilla_schema::Shaped)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
 #[derive(flotilla_schema::Describe, HeapBytes)]
 pub struct HostName(String);
@@ -137,8 +137,7 @@ pub mod host_path_map {
     }
 }
 
-#[derive(Clone, Debug, Hash, Eq, PartialEq, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RepoIdentity {
     pub authority: String,
     pub path: String,

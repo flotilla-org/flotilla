@@ -93,6 +93,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `agent-hello-without-versions` | `drydock/crates/drydock-agent/src/lib.rs` at the repository root, `Hello::spoken` | A vessel agent whose hello states no `versions`, from a release before they were stated: version 1 if it lists `activity`, refused otherwise | No `drydockd` that `flotillad` uses installs such an agent, and no vessel runs one |
 | `container-without-tools-mount` | `crates/flotilla-daemon/src/runtime/environments.rs`, `reconcile_provisioned_environment` | A Docker container made before the host's tools were mounted (#5626), sent them through its agent instead | No host runs a container made by such a build |
 | `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
+| `opencode-unlogged-home` | `crates/flotilla-daemon/src/runtime/restore.rs`, `Home::unlogged` | The home of an OpenCode crew started by a build before #6072, which has its sessions and no log of them: it is resumed as it is, and its feeder writes the log | No host resumes an OpenCode crew that such a build started |
 
 ## Host-local config
 
