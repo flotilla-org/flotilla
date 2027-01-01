@@ -2,18 +2,12 @@
 //! the Checkout controller steps them, and read back through it.
 
 use flotilla_protocol::LifecycleReading;
-use flotilla_provisioning::{
-    engine::{checkouts::request_of, Gather, ReleaseEvidence, Step},
-    stored::checkout::CheckoutRequest,
-};
-use flotilla_provisioning_testkit::{checkouts::CheckoutFixture, Ending, OtherHome, VesselsFixture};
+use flotilla_provisioning::engine::{Gather, ReleaseEvidence, Step};
+use flotilla_provisioning_testkit::{checkouts::CheckoutFixture, Ending};
 use flotilla_resources::{
-    checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection, Landed, Launches},
-    vessel_records::{VesselRecords, VesselStep},
+    checkout_records::{launched, CheckoutRecords, Inspection, Landed, Launches},
     CheckoutSpec, CheckoutWorktreeSpec, ObservedCheckoutSpec, RepositoryKey,
 };
-use flotilla_schema::{ChangeItem, Identity, Kind, Timestamp};
-use flotilla_state_machines::{machines::convoy::Convoy, Resource};
 
 fn repository() -> RepositoryKey {
     RepositoryKey("github.com/owner/repo".into())
@@ -288,87 +282,5 @@ async fn an_unreadable_checkout_is_named_beside_those_that_read() {
     for held in [fixture.checkouts.of_repository(&repository()), fixture.checkouts.in_environment("host-direct-home", None)] {
         let held = held.expect("the rest");
         assert_eq!(both(held.found.into_iter().map(|record| record.name).collect(), held.unreadable), every);
-    }
-}
-
-// Behaviour (#6020): two homes each hold a convoy of one name, and both have work on this host. Each
-// convoy's checkouts are its own, so the vessel of the one that ended is released with the last of
-// them, while the other's are still held.
-#[tokio::test(start_paused = true)]
-async fn a_namesake_convoys_checkouts_are_not_this_ones() {
-    let world = TwoHomes::start();
-    let (ours, theirs) = (world.request("ours", &world.ours()), world.request("theirs", &world.theirs()));
-    let held = |holder: &CheckoutHolder| -> Vec<String> {
-        world.here.checkouts.held(holder).expect("held").into_iter().map(|record| record.name).collect()
-    };
-    assert_eq!((held(&world.ours()), held(&world.theirs())), (vec![ours.clone()], vec![theirs.clone()]));
-    let refused = world.here.checkouts.request("ours", &worktree("ours"), Some(&world.theirs())).expect_err("held for the other");
-    assert!(refused.to_string().contains("held for another request"), "{refused}");
-
-    assert!(!world.released_vessel(), "its own checkout is still held");
-    world.here.finish(&ours, Ending::Released);
-    assert!(world.released_vessel(), "{theirs} is another convoy's");
-}
-
-// Behaviour (#6020): a checkout an earlier build requested stores no convoy home. This home reads whose
-// it is from its creation, so it holds only its own convoy; a request by this build is served by it.
-#[tokio::test(start_paused = true)]
-async fn a_checkout_stored_without_its_convoys_home_is_still_told_apart_at_its_own() {
-    let world = TwoHomes::start();
-    let earlier = |name: &str, home: &str| {
-        let holder = CheckoutHolder::convoy(world.convoy.as_str(), home);
-        let request = CheckoutRequest { convoy_home: None, ..request_of(name, &worktree(name), Some(&holder), "alpha").expect("request") };
-        let convoy = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: world.convoy.clone(), home: home.to_owned() };
-        world.here.inputs.stage(name, vec![ChangeItem::new(convoy, Some("1".into()))]);
-        world.here.lifecycles.request(name, request, Timestamp(1)).expect("requested").name().to_owned()
-    };
-    let (ours, _theirs) = (earlier("ours", "alpha"), earlier("theirs", "beta"));
-    assert_eq!(world.here.record(&ours).holder, Some(CheckoutHolder::named(world.convoy.as_str())));
-    assert_eq!(world.request("ours", &world.ours()), ours, "the launch an earlier build requested serves it");
-    assert!(world.here.checkouts.request("ours", &worktree("ours"), Some(&world.theirs())).is_err(), "and not its namesake");
-
-    assert!(!world.released_vessel(), "its own checkout is still held");
-    world.here.finish(&ours, Ending::Released);
-    assert!(world.released_vessel());
-}
-
-/// Home `alpha`, where the work of two convoys of one name runs: its own and `beta`'s.
-struct TwoHomes {
-    here: CheckoutFixture,
-    vessels: VesselsFixture,
-    /// The name both convoys have.
-    convoy: String,
-    /// The vessel of `alpha`'s own.
-    vessel: String,
-    _homes: [OtherHome; 2],
-}
-
-impl TwoHomes {
-    fn start() -> Self {
-        let (alpha, beta) = (OtherHome::open("alpha"), OtherHome::open("beta"));
-        let convoy = CheckoutFixture::over("beta", beta.service().store()).open_convoy("c1");
-        let here = CheckoutFixture::over("alpha", alpha.service().store());
-        assert_eq!(here.open_convoy("c1"), convoy, "each home numbers its own convoys");
-        beta.replicate_to(alpha.service());
-        let vessels = VesselsFixture::over_service(alpha.service());
-        let vessel = vessels.request(&convoy, "work", "alpha");
-        Self { here, vessels, convoy, vessel, _homes: [alpha, beta] }
-    }
-
-    fn ours(&self) -> CheckoutHolder {
-        CheckoutHolder::convoy(self.convoy.as_str(), "alpha")
-    }
-
-    fn theirs(&self) -> CheckoutHolder {
-        CheckoutHolder::convoy(self.convoy.as_str(), "beta")
-    }
-
-    fn request(&self, name: &str, holder: &CheckoutHolder) -> String {
-        self.here.request(name, &worktree(name), Some(holder))
-    }
-
-    /// Whether the vessel is released, its convoy having ended.
-    fn released_vessel(&self) -> bool {
-        self.vessels.vessels.step(&self.vessel, &VesselStep::Released).expect("stepped").reading == LifecycleReading::Released
     }
 }

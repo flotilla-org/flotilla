@@ -76,15 +76,11 @@ pub trait EnvironmentRecords: Send + Sync {
     fn ended(&self, name: &str) -> Result<bool, String> {
         Ok(self.get(name, None)?.is_some_and(|environment| environment.reading.ended()))
     }
-    /// Whether `backing`, which a provider other homes also use lists under `name`, was made for this
-    /// home's environment of that name, held or since archived. Another home's may have the same name
-    /// unless the name carries its home ([`crate::checkout_path::environment_carries_home`]): one that
-    /// does not is this home's only where this home realised its environment as `backing`. It reads
-    /// the store's log, not only its views.
-    fn made(&self, name: &str, backing: &str) -> Result<bool, String>;
+    /// Whether this home held `name` and archived it: its record is gone, and the archive left its
+    /// tombstone. One this home never held was not. It reads the store's log, not only its views.
+    fn archived(&self, name: &str) -> Result<bool, String>;
     /// `name` at whichever home holds it. Environment names are fleet-unique by construction
-    /// (`host-direct-<host>`, `env-<vessel>-<home>`), but for those an earlier build named without their
-    /// home; when two homes hold one, this home's is preferred.
+    /// (`host-direct-<host>`, `env-<vessel>`); when two homes hold one, this home's is preferred.
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String>;
     /// The vessel the environment [`EnvironmentRecords::find`] finds is held for, read without the
     /// rest of it where the port can.

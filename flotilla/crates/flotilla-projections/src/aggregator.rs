@@ -737,7 +737,7 @@ impl Aggregator {
         }
         self.convoys
             .reads()
-            .filter(|(_, convoy)| !HolderId::any_of(&checkout_holder(convoy)).is_disjoint(holders))
+            .filter(|(_, convoy)| holders.contains(&HolderId::of(&checkout_holder(convoy))))
             .map(|(key, _)| key.clone())
             .collect()
     }
@@ -3654,7 +3654,7 @@ mod tests {
 
         // The engine adopted it for a convoy launch this host does not know.
         let mut record = adopted_record("local-home", &checkout);
-        record.holder = Some(flotilla_resources::checkout_records::CheckoutHolder::named("missing-convoy"));
+        record.holder = Some(flotilla_resources::checkout_records::CheckoutHolder::Convoy("missing-convoy".to_owned()));
         aggregator.engine_namespace = "flotilla".to_owned();
         hold_engine_checkouts(&mut aggregator, "local-home", vec![record]).await;
 
@@ -4266,7 +4266,7 @@ mod tests {
                         name: format!("{name}#1"),
                         home,
                         spec,
-                        holder: Some(flotilla_resources::checkout_records::CheckoutHolder::named("convoy-a")),
+                        holder: Some(flotilla_resources::checkout_records::CheckoutHolder::Convoy("convoy-a".into())),
                         requested_at: chrono::DateTime::UNIX_EPOCH,
                         reading,
                         degraded: None,
@@ -4293,7 +4293,7 @@ mod tests {
             "home"
         }
         fn every(&self) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
-            self.held(&flotilla_resources::checkout_records::CheckoutHolder::named(""))
+            self.held(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(String::new()))
         }
         fn request(
             &self,

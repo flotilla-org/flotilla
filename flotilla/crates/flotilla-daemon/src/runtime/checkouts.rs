@@ -216,11 +216,11 @@ impl ConvoyHolderInputs {
 #[async_trait]
 impl HolderInputs for ConvoyHolderInputs {
     async fn inputs(&self, holder: Option<&CheckoutHolder>, spec: &CheckoutSpec) -> Result<CheckoutInputs, String> {
-        let Some(CheckoutHolder::Convoy { name: launch, home }) = holder else { return Ok(CheckoutInputs::default()) };
+        let Some(CheckoutHolder::Convoy(launch)) = holder else { return Ok(CheckoutInputs::default()) };
         // The holder is a launch (`<launch_of>#<n>`).
         let owner = Some(flotilla_resources::checkout_records::launched(launch).to_owned());
         // A holder with no record supplies nothing but its name.
-        let Some(convoy) = convoy_reads::held_at(self.lifecycle_reads.as_ref(), launch, home.as_deref())? else {
+        let Some(convoy) = convoy_reads::get(self.lifecycle_reads.as_ref(), launch)? else {
             return Ok(CheckoutInputs { owner, ..CheckoutInputs::default() });
         };
         // The Forges its repositories, its change request or a subject it carries could name.

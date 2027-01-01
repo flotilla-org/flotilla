@@ -2278,7 +2278,7 @@ impl CrewService {
     /// longer runs: a reminder starts none, so nothing would take it up before the convoy lands.
     async fn takes_reminders(&self, name: &str, selected: &ResumeSelection) -> Result<(), String> {
         let ResumeSelection { vessel, role, .. } = selected;
-        self.ensure_vessel_backing_available(&selected.convoy, vessel).await?;
+        self.ensure_vessel_backing_available(name, vessel).await?;
         let session = self.resumed_seat(name, vessel, role)?;
         let gone = match &session {
             None => "it has no session".to_owned(),
@@ -2326,7 +2326,7 @@ impl CrewService {
     /// boundary; refused when its vessel's backing is gone.
     async fn resume_session(&self, name: &str, selected: &ResumeSelection, sender: &str) -> Result<ResumeSession, String> {
         let (vessel, role) = (&selected.vessel, &selected.role);
-        self.ensure_vessel_backing_available(&selected.convoy, vessel).await?;
+        self.ensure_vessel_backing_available(name, vessel).await?;
         let crew_phase = selected.convoy.seat(vessel, role).map(|state| state.phase).expect("selected candidate has crew work");
         let session = self.resumed_seat(name, vessel, role);
         let queue_until_boundary = self.resume_decision(name, sender, vessel, role, crew_phase, &session);
@@ -2708,15 +2708,15 @@ impl CrewService {
         self.publish_message_intent(&request.namespace, &name, &intent).await.map(|_| ())
     }
 
-    async fn ensure_vessel_backing_available(&self, convoy: &ConvoyRead, vessel: &str) -> Result<(), String> {
+    async fn ensure_vessel_backing_available(&self, convoy: &str, vessel: &str) -> Result<(), String> {
         // The work's newest launch, at whichever home it runs: a work never launched has no
         // backing to have lost.
         let Some(launch) = self
             .lifecycle_reads
             .vessels()?
-            .of_convoy(convoy.name())?
+            .of_convoy(convoy)?
             .into_iter()
-            .filter(|launch| launch.convoy_home == convoy.launch.home && launch.work() == vessel)
+            .filter(|launch| launch.work() == vessel)
             .max_by_key(|launch| (launch.requested_at, launch.launch_number()))
         else {
             return Ok(());
@@ -2729,13 +2729,7 @@ impl CrewService {
         }
         let backing = match launch.environment() {
             Some(environment) => self.lifecycle_reads.environments()?.find(environment)?,
-            // Its environment is at its own home: another home's launch may have the same name.
-            None => self
-                .lifecycle_reads
-                .environments()?
-                .held(&launch.name)?
-                .into_iter()
-                .find(|environment| environment.home == launch.home && !environment.reading.ended()),
+            None => self.lifecycle_reads.environments()?.held(&launch.name)?.into_iter().find(|environment| !environment.reading.ended()),
         };
         if let Some(environment) = backing {
             // Missing backing alone is not an observed loss: the resume path stays open
@@ -2816,7 +2810,9 @@ impl CrewService {
         if convoy.is_over() {
             return Ok(PreparedTurn::Undeliverable(terminal_convoy_refusal(&request.convoy, "is terminal")));
         }
-        self.ensure_vessel_backing_available(convoy, &request.vessel).instrument(tracing::info_span!("crew_turn.vessel_backing")).await?;
+        self.ensure_vessel_backing_available(&request.convoy, &request.vessel)
+            .instrument(tracing::info_span!("crew_turn.vessel_backing"))
+            .await?;
         let project = convoy.launch.project.as_str();
         let receiver = crew_role_address(project, &request.convoy, &request.vessel, &request.role);
         let seat = Party::Seat { project: project.to_owned(), convoy: request.convoy.clone(), role: request.role.clone() };

@@ -194,8 +194,7 @@ pub fn of_launches<'r>(
 /// The vessels of `convoy`'s works among `vessels`, one of each name: the one on the host its
 /// placement chose, else this home's, else another's.
 pub fn crewed<'a>(convoy: &ConvoyRead, vessels: impl IntoIterator<Item = &'a VesselRead>) -> BTreeMap<String, VesselRead> {
-    let of_convoy =
-        vessels.into_iter().filter(|vessel| vessel.launch.convoy == convoy.name() && vessel.launch.convoy_home == convoy.launch.home);
+    let of_convoy = vessels.into_iter().filter(|vessel| vessel.launch.convoy == convoy.name());
     chosen(convoy, of_convoy, |vessel| (vessel.name(), Some(&vessel.launch), vessel.here))
 }
 
@@ -318,11 +317,7 @@ fn join(reads: &dyn LifecycleReads, launch: VesselRecord, convoy: HeldConvoy) ->
         .environments()
         .and_then(|environments| match launch.environment() {
             Some(identity) => environments.get(identity, Some(&launch.home)),
-            // Its environment is at its own home: another home's launch may have the same name.
-            None => Ok(environments
-                .held(&launch.name)?
-                .into_iter()
-                .find(|environment| environment.home == launch.home && !environment.reading.ended())),
+            None => Ok(environments.held(&launch.name)?.into_iter().find(|environment| !environment.reading.ended())),
         })
         .inspect_err(|error| unknown("environment", error))
         .ok()
@@ -341,7 +336,7 @@ fn join(reads: &dyn LifecycleReads, launch: VesselRecord, convoy: HeldConvoy) ->
             None => convoy.repositories().iter().map(|repository| repository.repo_ref.clone()).collect(),
         };
         // A convoy's checkouts are held for its own launch.
-        let holder = CheckoutHolder::convoy(convoy.name.as_str(), convoy.home.as_str());
+        let holder = CheckoutHolder::Convoy(convoy.name.clone());
         let held = reads
             .checkouts()
             .and_then(|checkouts| checkouts.launches(Launches::Held(&holder)))

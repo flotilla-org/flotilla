@@ -345,7 +345,7 @@ pub fn deciding<'a>(path: &'a EngineConvoyPath, convoy: &ConvoyRead) -> Option<&
 
 /// The holder of `convoy`'s checkouts: its launch, never a predecessor's or successor's.
 pub fn checkout_holder(convoy: &ConvoyRead) -> crate::checkout_records::CheckoutHolder {
-    crate::checkout_records::CheckoutHolder::convoy(convoy.name(), convoy.launch.home.as_str())
+    crate::checkout_records::CheckoutHolder::Convoy(convoy.name().to_owned())
 }
 
 /// Stable engine identity of a standing role; independent of its old generation record.

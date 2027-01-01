@@ -194,7 +194,6 @@ fn each_kind_survives_the_codec() {
                 source: source.clone(),
                 clone: clone.clone(),
                 holder: holder.clone().or_else(|| Some(Holder::convoy("standing"))),
-                convoy_home: Some("alpha".into()),
             };
             round_trip::<CheckoutKind>(spec, state);
         }
@@ -352,7 +351,6 @@ fn policies_give_up_as_the_old_retries_did() {
         source: Source::FreshClone { url: "u".into() },
         clone: None,
         holder: Some(Holder::convoy("c")),
-        convoy_home: Some("alpha".into()),
     };
     assert_eq!(failures_before_give_up::<CheckoutKind>(checkout), Some(3));
 

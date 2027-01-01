@@ -229,7 +229,7 @@ pub async fn a_withdrawn_convoy_ends_while_its_checkout_is_live() {
     daemon.standing_pass().await.expect("initial admission");
     let convoy_ref = open_generation(&daemon).launch.name;
     // A checkout the convoy's launch holds on the engine, made for it and not yet removed.
-    let holder = flotilla_resources::checkout_records::CheckoutHolder::named(convoy_ref.clone());
+    let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy_ref.clone());
     engine(&daemon).checkouts.put_ready(
         "checkout-at-risk",
         &ResourceCheckoutSpec::Worktree(

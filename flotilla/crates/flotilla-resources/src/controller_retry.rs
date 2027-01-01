@@ -51,6 +51,10 @@ pub const LOCAL_RETRY_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::
 /// event alone.
 pub const LOCAL_RETRY_LIMIT: u32 = 10;
 
+/// A controller's tries at recording what it found while the store does not take it, as on a full
+/// disk: 2 s doubling to a minute, without end, since nobody tells it of the finding again.
+pub const UNWRITTEN_RETRY_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::from_secs(2), maximum: Duration::from_secs(60) };
+
 /// A release's tries while its teardown keeps failing (an IO error, a container runtime, a host
 /// out of reach): 2 s doubling to 5 min, without end, since its record ends only once the thing
 /// is gone.

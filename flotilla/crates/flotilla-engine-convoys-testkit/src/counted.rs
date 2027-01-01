@@ -429,9 +429,9 @@ impl EnvironmentRecords for CountedEnvironments {
         self.port().ready(name, home)
     }
 
-    fn made(&self, name: &str, backing: &str) -> Result<bool, String> {
+    fn archived(&self, name: &str) -> Result<bool, String> {
         Meter::count(&self.meter.environments);
-        self.port().made(name, backing)
+        self.port().archived(name)
     }
 
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String> {

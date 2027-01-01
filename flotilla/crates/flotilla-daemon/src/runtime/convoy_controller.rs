@@ -37,7 +37,6 @@ use flotilla_engine_convoys::convoys::Convoys;
 use flotilla_engine_store::follow::Followed;
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
 use flotilla_resources::{
-    checkout_records::CheckoutHolder,
     convoy_reads,
     convoy_records::{ConvoyMemory, ConvoyNotes},
     crew_sessions,
@@ -171,9 +170,7 @@ impl ConvoyPolicy {
             woken.extend(
                 checkout
                     .and_then(|checkout| checkout.holder)
-                    .map(|CheckoutHolder::Convoy { name, home }| (name, home))
-                    .filter(|(_, home)| home.as_deref().is_none_or(|home| home == here))
-                    .map(|(name, _)| name),
+                    .map(|flotilla_resources::checkout_records::CheckoutHolder::Convoy(launch)| launch),
             );
             return Ok(woken);
         }

@@ -267,9 +267,6 @@ pub fn provisioned_names(read: &impl EngineRead, identity: &Identity, home: &str
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     let named = if kind == CheckoutRequest::RECORDED {
         let Some(checkout) = read.get::<CheckoutRequest>(name, at)? else { return Ok(None) };
-        if checkout.get(CheckoutRequest::CONVOY_HOME)?.is_some_and(|convoy_home| convoy_home != home) {
-            return Ok(Some(Vec::new()));
-        }
         checkout.get(CheckoutRequest::HOLDER)?.and_then(|holder| holder.as_str().strip_prefix("convoy:")).map(str::to_owned)
     } else if kind == VesselSpec::RECORDED {
         return convoy_here(read, name, at, home);

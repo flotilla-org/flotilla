@@ -239,7 +239,7 @@ pub fn create_ready_checkout(
         (Some(_), Some(_)) => panic!("ready checkout fixture must provide exactly one checkout strategy"),
     };
     assert_eq!(spec.target_path(), Some(fixture.path.as_str()), "a checkout is realised at its target path");
-    let holder = flotilla_resources::checkout_records::CheckoutHolder::named(convoy.to_owned());
+    let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy.to_owned());
     let launch = checkouts.put_ready(&fixture.name, &spec, Some(&holder));
     checkouts.record(&launch)
 }

@@ -69,7 +69,7 @@ struct LiveSeats {
 impl LiveSeats {
     fn read(reads: &dyn LifecycleReads, engine: &dyn EngineConvoys, convoy: &ConvoyRead) -> Result<Self, String> {
         let mut sessions = crew_sessions::of_convoy(reads, convoy.name())?;
-        sessions.retain(|session| session.of(convoy) && matches!(session.state(), CrewState::Starting | CrewState::Running));
+        sessions.retain(|session| matches!(session.state(), CrewState::Starting | CrewState::Running));
         // Noted before their activity is read, so a turn that ends after the read wakes the convoy.
         let agents = sessions.iter().filter_map(|session| Some(session.agent_session()?.0)).collect();
         engine.memory().note_evidence(convoy.name(), AGENT_SESSIONS, agents);
@@ -343,13 +343,11 @@ impl ConvoyReconciler {
     /// Every vessel launch of `convoy`'s works, at any home, ended or not.
     async fn launch_vessels(&self, convoy: &ConvoyRead) -> Result<Vec<VesselRecord>, ResourceError> {
         let reads = Arc::clone(&self.lifecycle_reads);
-        let (name, home) = (convoy.name().to_owned(), convoy.launch.home.clone());
-        let mut launches = tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
+        let name = convoy.name().to_owned();
+        tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
             .await
             .map_err(|error| ResourceError::other(format!("read the convoy's vessels: {error}")))?
-            .map_err(ResourceError::other)?;
-        launches.retain(|launch| launch.convoy_home == home);
-        Ok(launches)
+            .map_err(ResourceError::other)
     }
 
     async fn room_waits(&self, convoy: &ConvoyRead, launches: &[VesselRecord]) -> Result<BTreeMap<String, String>, ResourceError> {

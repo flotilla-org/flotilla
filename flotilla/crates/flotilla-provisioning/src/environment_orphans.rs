@@ -9,10 +9,8 @@
 //! environment labels do not identify a config directory or daemon owner.
 //! A provider whose inventory is shared with other clients (a drydockd's, which also makes a
 //! person's own sandboxes) proves no more by a label, nor by its caller, which every process of the
-//! account shares. There only a backing made for an environment this home recorded, ended or since
-//! archived, is reclaimed: the record is written before the backing is made. Another home on the same
-//! inventory may have an environment of the same name, unless the name carries its home: one that does
-//! not is reclaimed only where this home's record realised that very backing, and is otherwise left.
+//! account shares. There only a backing whose environment this home recorded, ended or since
+//! archived, is reclaimed: the record is written before the backing is made.
 //! An ended environment's backing that was replaced, and holds nothing more its crew needs, is
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
 //! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
@@ -64,10 +62,10 @@ pub struct EnvironmentOrphanSweep {
     readiness: StoreReadiness,
     absent_since: BTreeMap<EnvironmentBacking, Instant>,
     pending_cleanup: BTreeSet<EnvironmentBacking>,
-    /// Whether each backing in a shared inventory was made here: kept once it was, and while this home
-    /// holds no record of its environment, as the answer cannot change then, and finding it reads
-    /// every tombstone in the home's log.
-    made: BTreeMap<EnvironmentBacking, bool>,
+    /// Whether this home archived the environment of each backing in a shared inventory it holds no
+    /// record for. The answer cannot change while there is none, and finding it reads every
+    /// tombstone in the home's log.
+    archived: BTreeMap<EnvironmentBacking, bool>,
 }
 
 /// Whether the lost vessel behind `backing` runs again. One whose record says it was released, or that
@@ -116,19 +114,20 @@ impl EnvironmentOrphanSweep {
         environments: &dyn EnvironmentRecords,
         backings: BTreeSet<EnvironmentBacking>,
     ) -> Result<BTreeSet<EnvironmentBacking>, String> {
-        self.made.retain(|backing, _| backings.contains(backing));
+        self.archived.retain(|backing, _| backings.contains(backing));
         let mut ours = BTreeSet::new();
         for backing in backings {
             let environment = backing.environment_id.as_str();
-            let made_here = match self.made.get(&backing) {
-                Some(true) => true,
-                Some(false) if environments.get(environment, None)?.is_none() => false,
-                _ => environments.made(environment, &backing.backing_id)?,
+            let made_here = if environments.get(environment, None)?.is_some() {
+                self.archived.remove(&backing);
+                true
+            } else if let Some(archived) = self.archived.get(&backing) {
+                *archived
+            } else {
+                let archived = environments.archived(environment)?;
+                self.archived.insert(backing.clone(), archived);
+                archived
             };
-            let judged = self.made.insert(backing.clone(), made_here);
-            if judged.is_none() && !made_here && environments.ended(environment)? {
-                tracing::warn!(%environment, backing = %backing.backing_id, "a vessel has an ended environment's name, and no record says it was made here; it is left");
-            }
             if made_here {
                 ours.insert(backing);
             }
@@ -362,8 +361,8 @@ mod tests {
             Ok(held.filter(|held| *held != Held::Archived).map(|_| Self::record(name)))
         }
 
-        fn made(&self, name: &str, _: &str) -> Result<bool, String> {
-            Ok(self.0.lock().expect("authority").contains_key(name))
+        fn archived(&self, name: &str) -> Result<bool, String> {
+            Ok(self.0.lock().expect("authority").get(name) == Some(&Held::Archived))
         }
 
         fn find(&self, _: &str) -> Result<Option<EnvironmentRecord>, String> {

@@ -639,8 +639,7 @@ fn ended_across_a_snapshot(write: impl FnOnce(&CheckoutFixture)) -> bool {
         host_ref: "alpha".into(),
         is_main: false,
     });
-    let request =
-        request_of("found", &spec, Some(&CheckoutHolder::convoy(convoy.name.as_str(), convoy.home.as_str())), "alpha").expect("request");
+    let request = request_of("found", &spec, Some(&CheckoutHolder::Convoy(convoy.name.clone())), "alpha").expect("request");
     alpha.inputs.stage("found", vec![ChangeItem::new(convoy.clone(), Some(read_at.to_string()))]);
     let found = alpha.lifecycles.request("found", request, Timestamp::from_datetime(&flotilla_resources::clock::now())).expect("requested");
 

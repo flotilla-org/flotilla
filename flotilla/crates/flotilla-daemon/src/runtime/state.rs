@@ -773,18 +773,16 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
         // torn down or observed gone.
         let vessels = &convoy.workflow().vessels;
         let works = vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
-        let (convoy_name, convoy_home) = (convoy.name.clone(), convoy.home.clone());
+        let convoy_name = convoy.name.clone();
         let reads = self.daemon.lifecycle_reads();
         let (launched, environments) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let environments = reads.environments()?;
             let vessels = reads.vessels()?.of_convoy(&convoy_name)?;
             let mut launched = false;
             let mut held = Vec::new();
-            // Another home's convoy, or vessel, may have the same name.
-            for vessel in vessels.iter().filter(|vessel| vessel.convoy_home == convoy_home && works.contains(vessel.work())) {
+            for vessel in vessels.iter().filter(|vessel| works.contains(vessel.work())).map(|vessel| &vessel.name) {
                 launched = true;
-                let environments = environments.held(&vessel.name)?.into_iter();
-                held.extend(environments.filter(|environment| environment.home == vessel.home && !environment.reading.ended()));
+                held.extend(environments.held(vessel)?.into_iter().filter(|environment| !environment.reading.ended()));
             }
             Ok::<_, String>((launched, held))
         }))

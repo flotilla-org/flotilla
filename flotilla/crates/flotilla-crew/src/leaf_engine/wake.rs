@@ -913,13 +913,12 @@ impl ReconcilerWake {
             let exit = instantiate_exit(convoy, &forges);
             let mut settlement_makers = Vec::new();
             // The launch's vessel records, whose ends discharge an unread checkout.
-            let mut launch_vessels = {
+            let launch_vessels = {
                 let (reads, name) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), convoy.name().to_owned());
                 tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
                     .await
                     .map_err(|error| format!("vessel readings: {error}"))??
             };
-            launch_vessels.retain(|launch| launch.convoy_home == convoy.launch.home);
             // Use the same evaluator as the controller. Reuse the child
             // selections above without cloning their resource bodies again.
             let settlement = flotilla_resources::evaluate_landing_settlement(

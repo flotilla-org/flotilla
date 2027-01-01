@@ -89,13 +89,8 @@ pub struct CheckoutRequest {
     /// A worktree's Clone; for a fresh clone, the local clone it seeds from, if any.
     pub clone: Option<Ref<Resource<clone::Clone>>>,
     /// Who it is held for: `convoy:<name>`. A finishing
-    /// holder finds its checkouts through this index, and by `convoy_home`, and releases them.
+    /// holder finds its checkouts through this index and releases them.
     pub holder: Option<Holder>,
-    /// The home of the convoy `holder` names: two homes may each hold a convoy of one name. Not the
-    /// Checkout's own home, which is the host it lives on. None on one held for no convoy, or
-    /// requested by a build that did not store it: its convoy's home is then not known from it.
-    #[store(intern = "hm")]
-    pub convoy_home: Option<Text>,
 }
 
 impl CheckoutRequest {

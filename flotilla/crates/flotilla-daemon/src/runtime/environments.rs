@@ -925,9 +925,9 @@ async fn wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> Resul
                 continue;
             }
             wanted = Wanted::Yes;
-            let Some(CheckoutHolder::Convoy { name: convoy, home }) = &checkout.holder else { continue };
+            let Some(CheckoutHolder::Convoy(convoy)) = &checkout.holder else { continue };
             // A convoy not held here is judged by its vessel.
-            if convoy_reads::held_at(reads.as_ref(), convoy, home.as_deref())?.map_or(!crewed, |convoy| convoy.phase.is_terminal()) {
+            if convoy_reads::get(reads.as_ref(), convoy)?.map_or(!crewed, |convoy| convoy.phase.is_terminal()) {
                 return Ok(Wanted::ForEndedCrew);
             }
             if closed && checkout.reading.is_ready() && left.found(&checkout.name) != Some(Left::Nothing) {

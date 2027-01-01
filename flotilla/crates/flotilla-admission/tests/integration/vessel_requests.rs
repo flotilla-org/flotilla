@@ -261,12 +261,12 @@ async fn a_pass_over_named_convoys_follows_them_as_a_full_pass_does() {
     let vessels = VesselsFixture::at("home");
     let convoy = vessels.checkouts.open_convoy("c");
     let held = Arc::new(HeldWorks::default());
-    *held.works.lock().expect("works") = vec![WorkNeedingVessel { convoy_home: "home".into(), ..placed(&convoy) }, placed("gone#1")];
-    for (name, home) in [(convoy.as_str(), "home"), ("gone#1", "kiwi")] {
-        held.standing.lock().expect("standing").insert((name.into(), home.into()), ConvoyStanding::Live);
+    *held.works.lock().expect("works") = vec![placed(&convoy), placed("gone#1")];
+    for name in [convoy.as_str(), "gone#1"] {
+        held.standing.lock().expect("standing").insert((name.into(), "kiwi".into()), ConvoyStanding::Live);
     }
     let requests = VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"));
-    let both = BTreeSet::from([(convoy.clone(), "home".to_owned()), ("gone#1".to_owned(), "kiwi".to_owned())]);
+    let both = BTreeSet::from([(convoy.clone(), "kiwi".to_owned()), ("gone#1".to_owned(), "kiwi".to_owned())]);
     let requested = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.requested;
     assert_eq!(requested.len(), 2);
     let launch_of = |convoy: &str| {
@@ -296,10 +296,10 @@ async fn a_pass_over_named_convoys_follows_them_as_a_full_pass_does() {
     assert!(pass.released.is_empty(), "{pass:?}");
     assert_eq!(vessels.vessels.get(&gone, None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
-    held.standing.lock().expect("standing").insert((convoy.clone(), "home".into()), ConvoyStanding::Ended);
+    held.standing.lock().expect("standing").insert((convoy.clone(), "kiwi".into()), ConvoyStanding::Ended);
     let waiting = requests.sync_convoys(&both, flotilla_resources::clock::now()).await;
     assert!(waiting.released.is_empty());
-    assert_eq!(waiting.waiting, BTreeSet::from([(convoy.clone(), "home".to_owned())]));
+    assert_eq!(waiting.waiting, BTreeSet::from([(convoy.clone(), "kiwi".to_owned())]));
     vessels.checkouts.finish(&checkout, flotilla_provisioning_testkit::Ending::Released);
     let pass = requests.sync_convoys(&both, flotilla_resources::clock::now()).await;
     assert_eq!(pass.released, vec![own]);

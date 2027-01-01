@@ -1192,61 +1192,167 @@ async fn an_unreadable_start_set_ends_the_controller_with_the_error() {
     assert!(world.actuator.script().released.is_empty(), "nothing is released without its start set");
 }
 
-/// The environments' records, whose store does not take the next so many findings of a loss.
-struct Unwritable(super::LifecycleRecords<EnvironmentKind>, std::sync::atomic::AtomicUsize);
+/// The environments' records, whose store takes no step while `full`, and how many it did not take.
+struct Unwritable {
+    records: super::LifecycleRecords<EnvironmentKind>,
+    full: std::sync::atomic::AtomicBool,
+    untaken: std::sync::atomic::AtomicUsize,
+}
 
 impl super::ControlledRecords<EnvironmentKind> for Unwritable {
     fn code(&self) -> KindCode {
-        self.0.code()
+        self.records.code()
     }
 
     fn home(&self) -> &str {
-        self.0.home()
+        self.records.home()
     }
 
     fn get(&self, name: &str) -> Result<Option<super::Controlled<EnvironmentRequest>>, String> {
-        self.0.get(name)
+        self.records.get(name)
     }
 
     fn live(&self) -> Result<Vec<String>, String> {
-        self.0.live()
+        self.records.live()
     }
 
     fn step(&self, name: &str, step: &Step, at: Timestamp) -> Result<(), crate::engine::EngineError> {
         use std::sync::atomic::Ordering::SeqCst;
-        if matches!(step, Step::Vanished { .. }) && self.1.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok() {
+        if self.full.load(SeqCst) {
+            self.untaken.fetch_add(1, SeqCst);
             return Err(crate::engine::EngineError::Failed("the disk is full".into()));
         }
-        self.0.step(name, step, at)
+        self.records.step(name, step, at)
     }
 
     fn finish_launch_request(&self, name: &str, at: Timestamp) -> Result<(), crate::engine::EngineError> {
-        self.0.finish_launch_request(name, at)
+        self.records.finish_launch_request(name, at)
     }
 }
 
-// Behaviour (#6027): a pushed absence the store did not take, told only once, is found again on the
-// backoff and recorded once the store takes it.
+/// A controller over a store that stops taking writes.
+struct Filling {
+    world: World,
+    records: Arc<Unwritable>,
+    backing: mpsc::Sender<BackingEvent>,
+    _running: tokio_util::task::AbortOnDropHandle<Result<(), ControllerError>>,
+}
+
+impl Filling {
+    /// Over `world`, whose store is `full` from the start or takes writes yet.
+    fn start(world: World, full: bool) -> Self {
+        let records = super::LifecycleRecords(Arc::clone(&world.environments) as Arc<dyn Lifecycles<EnvironmentKind>>);
+        let records = Arc::new(Unwritable { records, full: full.into(), untaken: 0.into() });
+        let controller = Controller::over(
+            Arc::clone(&records) as Arc<dyn super::ControlledRecords<EnvironmentKind>>,
+            Arc::clone(&world.actuator),
+            Arc::new(PausedClock::start()),
+            Arc::clone(&world.service),
+            &DoorChanges::default(),
+        )
+        .expect("controller");
+        let (backing, receiver) = mpsc::channel(8);
+        let _running = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(controller.run(receiver)));
+        Self { world, records, backing, _running }
+    }
+
+    fn fill(&self) {
+        self.records.full.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Leaves the store full for `full`, which costs a write a minute at most once the backoff is
+    /// reached, then has it take writes.
+    async fn empty_after(&self, full: Duration) {
+        use std::sync::atomic::Ordering::SeqCst;
+        tokio::time::sleep(full).await;
+        let (untaken, minutes) = (self.records.untaken.load(SeqCst), full.as_secs() as usize / 60);
+        assert!((1..=minutes + 6).contains(&untaken), "{untaken} writes refused in {minutes} minutes");
+        self.records.full.store(false, SeqCst);
+    }
+
+    /// Waits for `done`, no longer than the backoff's longest wait.
+    async fn until(&self, what: &str, done: impl Fn(&World) -> bool) {
+        self.world.until_within(Duration::from_secs(61), what, done).await;
+    }
+}
+
+/// Longer than [`LOCAL_RETRY_LIMIT`](flotilla_resources::LOCAL_RETRY_LIMIT) tries on their backoff.
+const FULL_FOR: Duration = Duration::from_secs(60 * 60);
+
+// Behaviour (#6191): a pushed loss the store did not take is recorded as it was told once the store
+// takes writes, however long that is, though observing finds the backing present: an environment's
+// observation reads its own record.
 #[tokio::test(start_paused = true)]
-async fn a_pushed_absence_that_was_not_written_is_found_again() {
+async fn a_pushed_loss_that_was_not_written_is_kept_until_it_is() {
+    let world = World::open();
+    world.actuator.script().present.insert("a".into(), "id-a".into());
+    world.request("a");
+    let filling = Filling::start(world, false);
+    filling.until("a realised", |world| world.state("a").realised()).await;
+    filling.fill();
+    let observed = Backing::Absent { reason: Some("container gone".into()) };
+    filling.backing.send(BackingEvent { name: "a".into(), observed }).await.expect("send");
+    filling.empty_after(FULL_FOR).await;
+    filling.until("a lost", |world| world.state("a").gone()).await;
+    let LifecycleState::Gone { ending } = filling.world.state("a") else { unreachable!() };
+    assert_eq!(ending, flotilla_state_machines::machines::lifecycle::Ending::Lost);
+}
+
+// Behaviour (#6191): a try's success the store did not take is not tried again at once, over and
+// over, and is recorded once the store takes writes; so is one after a failure that was recorded.
+#[tokio::test(start_paused = true)]
+async fn a_realisation_that_was_not_written_is_made_again_on_the_backoff() {
     let world = World::open();
     world.request("a");
-    let records = super::LifecycleRecords(Arc::clone(&world.environments) as Arc<dyn Lifecycles<EnvironmentKind>>);
-    let records = Arc::new(Unwritable(records, 3.into()));
-    let controller = Controller::over(
-        Arc::clone(&records) as Arc<dyn super::ControlledRecords<EnvironmentKind>>,
-        Arc::clone(&world.actuator),
-        Arc::new(PausedClock::start()),
-        Arc::clone(&world.service),
-        &DoorChanges::default(),
-    )
-    .expect("controller");
-    let (backing, receiver) = mpsc::channel(8);
-    let _running = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(controller.run(receiver)));
-    world.until("a realised", |world| world.state("a").realised()).await;
-    backing.send(BackingEvent { name: "a".into(), observed: Backing::Absent { reason: None } }).await.expect("send");
-    world.until_within(Duration::from_secs(60), "a lost", |world| world.state("a").gone()).await;
-    assert_eq!(records.1.load(std::sync::atomic::Ordering::SeqCst), 0, "the store refused it first");
+    let filling = Filling::start(world, true);
+    filling.empty_after(FULL_FOR).await;
+    filling.until("a realised", |world| world.state("a").realised()).await;
+}
+
+// Behaviour (#6191): a failure the store did not take is tried again on the backoff, not at once.
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_was_not_written_is_tried_again_on_the_backoff() {
+    let world = World::open();
+    world.actuator.script().realise.insert("a".into(), (0..1000).map(|_| Err(failure("refused", false))).collect());
+    world.request("a");
+    let filling = Filling::start(world, true);
+    filling.empty_after(FULL_FOR).await;
+    filling.until("a gave up", |world| matches!(world.state("a"), LifecycleState::GaveUp { .. })).await;
+}
+
+// Behaviour (#6191): a holder's end, told once, whose release the store did not take is released once
+// it does.
+#[tokio::test(start_paused = true)]
+async fn a_release_whose_decision_was_not_written_is_decided_again() {
+    let world = World::open();
+    world.record("holder-a");
+    world.request("a");
+    let filling = Filling::start(world, false);
+    filling.until("a realised", |world| world.state("a").realised()).await;
+    filling.fill();
+    filling.world.record_step("holder-a", Step::Released);
+    filling.empty_after(FULL_FOR).await;
+    filling.until("a released", |world| world.state("a").gone()).await;
+    assert_eq!(filling.world.actuator.script().released.len(), 1);
+}
+
+// Behaviour (#6191): a teardown done whose end the store did not take is done again on the backoff, and
+// its end recorded once the store takes writes.
+#[tokio::test(start_paused = true)]
+async fn a_release_whose_end_was_not_written_ends_once_it_is() {
+    let world = World::open();
+    let (releasing, permits) = (Arc::new(Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
+    world.actuator.script().release_gate = Some((Arc::clone(&releasing), Arc::clone(&permits)));
+    world.record("holder-a");
+    world.request("a");
+    let filling = Filling::start(world, false);
+    filling.until("a realised", |world| world.state("a").realised()).await;
+    filling.world.record_step("holder-a", Step::Released);
+    releasing.notified().await;
+    filling.fill();
+    permits.add_permits(1000);
+    filling.empty_after(FULL_FOR).await;
+    filling.until("a released", |world| world.state("a").gone()).await;
 }
 
 /// A try that waits on record `awaited`, such as a request another role has not answered.

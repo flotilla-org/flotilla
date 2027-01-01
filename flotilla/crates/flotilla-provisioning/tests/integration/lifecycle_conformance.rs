@@ -129,7 +129,6 @@ impl Sample for CheckoutKind {
             source: Source::Worktree,
             clone: Some(StoredRef::new("clone", HOME)),
             holder: Some(Holder::convoy("convoy")),
-            convoy_home: Some("alpha".into()),
         }
     }
 }

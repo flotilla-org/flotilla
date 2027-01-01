@@ -66,17 +66,16 @@ impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
     async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String> {
         // The convoy's environments are those held for its works' launches.
         let works = convoy.workflow().vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
-        let (convoy_name, convoy_home) = (convoy.name.clone(), convoy.home.clone());
+        let convoy_name = convoy.name.clone();
         let reads = Arc::clone(&self.lifecycle_reads);
         let (launched, environments) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let environments = reads.environments()?;
             let vessels = reads.vessels()?.of_convoy(&convoy_name)?;
             let mut launched = false;
             let mut held = Vec::new();
-            // Another home's convoy, or vessel, may have the same name.
-            for vessel in vessels.iter().filter(|vessel| vessel.convoy_home == convoy_home && works.contains(vessel.work())) {
+            for vessel in vessels.iter().filter(|vessel| works.contains(vessel.work())).map(|vessel| &vessel.name) {
                 launched = true;
-                held.extend(environments.held(&vessel.name)?.into_iter().filter(|environment| environment.home == vessel.home));
+                held.extend(environments.held(vessel)?);
             }
             Ok::<_, String>((launched, held))
         }))
@@ -125,13 +124,11 @@ mod tests {
                 vessels: vec![VesselRequirement::builder().name("work".into()).crew(Vec::new()).build()],
             };
             // The convoy as the engine hands it to teardown; the inspector reads only its launches.
-            let mut convoy = flotilla_engine_convoys_testkit::convoy(
+            let convoy = flotilla_engine_convoys_testkit::convoy(
                 "convoy#1",
                 ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build(),
                 snapshot,
             );
-            convoy.home = "home".into();
-            let namesake = ConvoyRecord { home: "elsewhere".into(), ..convoy.clone() };
             let engine = &home.engine;
             let fixture = &engine.environments;
             let inspector = ResourceStandingConvoyBackingInspector::new(engine.reads());
@@ -143,7 +140,6 @@ mod tests {
             // The work's launch holds its environment.
             let launch = engine.vessels.request("convoy#1", "work", "host");
             assert!(inspector.verify_backing_dead(&convoy).await.is_err(), "a provisioning convoy with no environment has no evidence");
-            assert!(inspector.verify_backing_dead(&namesake).await.is_ok(), "another home's convoy of the name launched none");
             fixture.request("env", &spec, Some(&launch));
             assert!(inspector.verify_backing_dead(&convoy).await.is_err());
             fixture.finish("env", ending);

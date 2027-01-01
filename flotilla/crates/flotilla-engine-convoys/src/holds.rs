@@ -7,7 +7,7 @@
 //! | an unsettled Message to a seat | its inbox, the seat's address | Message `by_inbox`, Pending and Awaiting |
 //! | an open AwaitingReply or stall | its subject, the convoy's or a seat's address | AwaitingReply `open_by_subject` |
 //! | an open change request it promised | its own pr promise, Submitted until the merge keeps it or the close returns it to Pending | none: the convoy's own record |
-//! | a live Checkout it holds | its holder, `convoy:<name>`, and that convoy's home | Checkout `by_holder` |
+//! | a live Checkout it holds | its holder, `convoy:<name>` | Checkout `by_holder` |
 //! | a live Vessel of its work | its convoy and work | Vessel `by_launch` |
 //! | a live Environment held for one of those vessels, at the vessel's home | its holder, `vessel:<name>` | Environment `by_holder` |
 //! | an AccessDelivery to its crew, where a vessel of its work runs | its access, a crew member's role address | AccessDelivery `by_access` |
@@ -34,15 +34,11 @@ use std::collections::BTreeSet;
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::session_inbox::owes_its_end;
-use flotilla_engine_store::stream::Service;
-use flotilla_provisioning::{
-    engine::{checkout_actuator::created_under, reads::StoreReads},
-    stored::{
-        account::{BindingLabel, BindingSpec},
-        checkout::CheckoutRequest,
-        environment::EnvironmentRequest,
-        Holder,
-    },
+use flotilla_provisioning::stored::{
+    account::{BindingLabel, BindingSpec},
+    checkout::CheckoutRequest,
+    environment::EnvironmentRequest,
+    Holder,
 };
 use flotilla_resources::{
     access_delivery::access_key,
@@ -57,7 +53,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::{
     read::{thaw, EngineRead, HeldRecord, Record, Recorded, RefIn},
-    CreatedAt, Identity, IndexQuery, ReadError, Timestamp,
+    CreatedAt, IndexQuery, ReadError, Timestamp,
 };
 use flotilla_state_machines::machines::{
     awaiting_reply::AwaitingReplySpec,
@@ -65,8 +61,6 @@ use flotilla_state_machines::machines::{
     message::{MessageLabel, MessageSpec},
     vessel::VesselSpec,
 };
-
-use crate::reads::in_place;
 
 /// What a standing role's hold on its convoy is named by, with the role.
 pub(crate) const STANDING_ROLE: &str = "standing-role:";
@@ -81,47 +75,8 @@ pub enum HoldsError {
     Convoy { convoy: String, reason: String },
 }
 
-/// The checkouts held for another home's convoy of the name `name` that do not store its home, as their
-/// creation in the log says (Shim `checkout-unstored-convoy-home`), for [`holds`] to pass over. It reads
-/// the log only where a live checkout stores none. Blocking.
-pub(crate) fn namesakes(service: &Service, name: &str, home: &str) -> Result<BTreeSet<Identity>, String> {
-    let unstored = in_place(service, |read| {
-        let mut unstored = Vec::new();
-        for checkout in read.walk(CheckoutRequest::by_holder(&Holder::convoy(name)))? {
-            let checkout = checkout?;
-            if checkout.get(CheckoutRequest::CONVOY_HOME)?.is_none() && checkout.get(CheckoutRequest::STATE)?.live() {
-                unstored.push(checkout_identity(checkout.name(), checkout.home()));
-            }
-        }
-        Ok::<_, ReadError>(unstored)
-    })?
-    .map_err(|error| format!("the checkouts held for {name}: {error}"))?;
-    if unstored.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let theirs = StoreReads::new(service.store()).read(|read| {
-        let mut theirs = BTreeSet::new();
-        for checkout in unstored {
-            if created_under(read, &checkout.name, &checkout.home)?.is_some_and(|convoy| convoy.record.home != home) {
-                theirs.insert(checkout);
-            }
-        }
-        Ok(theirs)
-    });
-    theirs.map_err(|error| format!("whom the checkouts held for {name} were made for: {error}"))
-}
-
-fn checkout_identity(name: &str, home: &str) -> Identity {
-    Identity { kind: CheckoutRequest::RECORDED, name: name.to_owned(), home: home.to_owned() }
-}
-
-/// What holds `convoy`: empty when nothing does. `namesakes` are checkouts known to be held for another
-/// home's convoy of its name though their records do not say so.
-pub fn holds(
-    read: &impl EngineRead,
-    convoy: &Record<ConvoySpec, impl HeldRecord>,
-    namesakes: &BTreeSet<Identity>,
-) -> Result<BTreeSet<String>, HoldsError> {
+/// What holds `convoy`: empty when nothing does.
+pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<BTreeSet<String>, HoldsError> {
     let name = convoy.name();
     let refused = |reason: String| HoldsError::Convoy { convoy: name.to_owned(), reason };
     let project: Address = convoy.get(ConvoySpec::PROJECT)?.as_str().parse().map_err(|error| refused(format!("its project: {error}")))?;
@@ -166,12 +121,7 @@ pub fn holds(
     let launch_of_convoy = launch_of(name);
     for checkout in read.walk(CheckoutRequest::by_holder(&Holder::convoy(name)))? {
         let checkout = checkout?;
-        // Another home's convoy of the same name holds its own. One not known to be its may be this one's.
-        let theirs = match checkout.get(CheckoutRequest::CONVOY_HOME)? {
-            Some(home) => home != convoy.home(),
-            None => !namesakes.is_empty() && namesakes.contains(&checkout_identity(checkout.name(), checkout.home())),
-        };
-        if !theirs && checkout.get(CheckoutRequest::STATE)?.live() {
+        if checkout.get(CheckoutRequest::STATE)?.live() {
             holds.insert(format!("checkout:{}", checkout.name()));
         }
     }

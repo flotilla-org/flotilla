@@ -43,7 +43,6 @@ fn checkout(name: &str, environment: &str, convoy: &str) -> CheckoutRequest {
         source: Source::Worktree,
         clone: Some(Ref::new("clone-a", HOME)),
         holder: Some(Holder::convoy(convoy)),
-        convoy_home: None,
     }
 }
 

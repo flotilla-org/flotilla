@@ -239,7 +239,7 @@ impl Move {
     /// The environment crew launch `launch` runs in at `daemon`.
     async fn environment(&self, daemon: &TestDaemon, launch: &str) -> String {
         let crew = daemon.rows("agent_session", "").await.into_iter().find(|row| text(row, "resource.name") == launch);
-        flotilla_resources::checkout_path::environment_name(text(&crew.expect("the crew's session"), "vessel"), &daemon.home())
+        format!("env-{}", text(&crew.expect("the crew's session"), "vessel").replace([':', '/', '#'], "-"))
     }
 
     /// Sends the crew message `name`, as its operator at `old`.

@@ -152,7 +152,7 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
             target_path: temp.path().join("checkout").display().to_string(),
             clone_ref: launch.clone(),
         }),
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::named(convoy.clone())),
+        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy.clone())),
     );
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {

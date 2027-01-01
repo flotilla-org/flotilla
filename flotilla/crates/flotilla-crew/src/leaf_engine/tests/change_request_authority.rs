@@ -41,7 +41,7 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
             host_ref: "remote".to_string(),
             is_main: false,
         }),
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::named(cross_host.clone())),
+        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(cross_host.clone())),
     );
     let inspection =
         flotilla_resources::checkout_records::Inspection { landed: Some(false), change_request: Some(1364), ..Default::default() };

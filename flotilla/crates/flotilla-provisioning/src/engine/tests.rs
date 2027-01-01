@@ -52,7 +52,6 @@ fn the_checkout_writer_refuses_a_worktree_without_its_clone() {
         source: Source::Worktree,
         clone: Some(Ref::new("clone-a".to_owned(), HOME)),
         holder: Some(Holder::convoy("convoy-a")),
-        convoy_home: None,
     };
     let orphan = CheckoutRequest { clone: None, ..valid.clone() };
     assert!(orphan.validate().expect_err("no clone").contains("names its clone"));

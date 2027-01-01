@@ -423,7 +423,7 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
         ..Default::default()
     };
     let lifecycle = &held.engine.fixture().environments;
-    let launch = &crew.convoy(&held.launch).expect("the convoy");
+    let launch = held.launch.as_str();
     lifecycle.request("resume-env", &env, None);
     crew.ensure_vessel_backing_available(launch, "work").await.expect("requested may resume");
     lifecycle.finish("resume-env", Ending::Ready("/work"));

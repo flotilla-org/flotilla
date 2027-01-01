@@ -40,9 +40,13 @@
 //! failures in a row a person is told, once, what could not be removed and why
 //! ([`Actuator::told_about`]).
 //!
-//! A resource whose read fails, whose flight's finding cannot be recorded, or whose observation
-//! fails is looked at again on [`LOCAL_RETRY_BACKOFF`], at most [`LOCAL_RETRY_LIMIT`] times in a
-//! row; then it waits for its next event.
+//! A resource whose read or observation fails is looked at again on [`LOCAL_RETRY_BACKOFF`], at
+//! most [`LOCAL_RETRY_LIMIT`] times in a row; then it waits for its next event.
+//!
+//! What the store does not take, as on a full disk, is written again on
+//! [`UNWRITTEN_RETRY_BACKOFF`], without end, and sooner at an event of its resource: a loss as it was
+//! found, since a provider may tell of it only once, and any other step by deciding or trying it
+//! again.
 //!
 //! Who writes what: the holder's controller requests a resource (`Lifecycles::request`, or
 //! `replace_launch` for a successor launch); this controller writes every edge after that,
@@ -57,6 +61,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::ControlFlow,
     sync::Arc,
+    time::Duration,
 };
 
 use crate::stored::{
@@ -70,7 +75,7 @@ use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming},
     unreadable::named_in,
-    Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
+    Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER, UNWRITTEN_RETRY_BACKOFF,
 };
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
 use flotilla_state_machines::{
@@ -567,6 +572,10 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     /// Each resource's failed reads in a row, and its failed observations in a row.
     read_failures: BTreeMap<String, u32>,
     flight_failures: BTreeMap<String, u32>,
+    /// How often in a row the store has not taken each resource's step.
+    unwritten: BTreeMap<String, u32>,
+    /// The backings found gone or broken whose loss is not recorded yet.
+    unrecorded: BTreeMap<String, Backing>,
     /// Each release under way, woken from its backoff when a record it depends on changes, or as a
     /// host probe saw what it lacked arrive: a
     /// release refused while its Clone is not yet realised tries again once it is (#4853 D10).
@@ -604,8 +613,8 @@ enum Landed {
     /// it holds once realised; or a realised resource whose backing was found gone or broken after
     /// its holder ended, whose release owns the ending, so the finding ends nothing.
     Again,
-    /// Its next try waits for the time just scheduled, or for the entry of a record that does not
-    /// read.
+    /// Its next try waits for the time just scheduled, as where the store did not take what was
+    /// found, or for the entry of a record that does not read.
     Waits,
 }
 
@@ -698,6 +707,8 @@ where
                 refused: BTreeMap::new(),
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
+                unwritten: BTreeMap::new(),
+                unrecorded: BTreeMap::new(),
                 release_wakes: BTreeMap::new(),
                 awaiting_room: BTreeSet::new(),
                 room_opened: 0,
@@ -955,10 +966,20 @@ where
                         wake.notify_one();
                     }
                 }
+                if self.unrecorded.contains_key(&name) {
+                    self.rechecked_after_flight.insert(name.clone());
+                }
                 if self.holding.contains(&name) && trigger == Trigger::Dependency {
                     self.stale_holdings.insert(name);
                 }
                 continue;
+            }
+            // Not on its own news, which the failed write's own landing is.
+            if trigger > Trigger::Own {
+                if let Some(backing) = self.unrecorded.remove(&name) {
+                    runner.spawn(&name, std::future::ready(Done::Observed(Ok(backing), None)));
+                    continue;
+                }
             }
             let state = resource.state();
             // A holding of a realised resource changed: it is observed again, as a lost
@@ -969,7 +990,10 @@ where
                 trigger
             };
             if matches!(state, LifecycleState::Requested { .. }) && K::launch(resource.spec()).is_some() {
-                self.end_predecessor(runner, &name).await;
+                // It is tried once its predecessor's end is recorded.
+                if !self.end_predecessor(runner, &name).await {
+                    continue;
+                }
             }
             let judgement = judge::<K>(state);
             let spent = self.spent(resource.spec());
@@ -991,17 +1015,22 @@ where
         }
     }
 
-    /// A successor launch `name` is requested: its predecessor, if still realised, is gone.
-    async fn end_predecessor(&self, runner: &Runner<Done>, name: &str) {
+    /// A successor launch `name` is requested: its predecessor, if still realised, is gone. False
+    /// while the store does not take that.
+    async fn end_predecessor(&mut self, runner: &mut Runner<Done>, name: &str) -> bool {
         let records = Arc::clone(&self.records);
         let owned = name.to_owned();
         let at = runner.now();
         let written = tokio::task::spawn_blocking(carry(move || records.finish_launch_request(&owned, at)))
             .await
             .unwrap_or_else(|error| Err(EngineError::Failed(format!("lifecycle write did not finish: {error}"))));
-        if let Err(error) = written {
-            warn!(kind = K::NAME, name, %error, "the predecessor launch was not ended");
+        let Err(error) = written else { return true };
+        warn!(kind = K::NAME, name, %error, "the predecessor launch was not ended");
+        let untaken = is_untaken(&error);
+        if untaken {
+            self.untaken(runner, name);
         }
+        !untaken
     }
 
     async fn perform(&mut self, runner: &mut Runner<Done>, name: &str, request: K::Request, action: Action) {
@@ -1011,7 +1040,7 @@ where
         match action {
             Action::Nothing => {}
             Action::GiveUp { cause, retryable } => {
-                self.write(runner, name, Step::Attempted(Outcome::Failed { cause, retryable })).await;
+                self.record(runner, name, Step::Attempted(Outcome::Failed { cause, retryable })).await;
             }
             Action::Hold => {
                 self.holding.insert(owned.clone());
@@ -1073,8 +1102,9 @@ where
 
     /// Writes `name`'s release decision, its holders and blockers read for the step itself; true
     /// once it is releasing. A refusal, as its gate finds a holder live or a blocker, or its log a
-    /// record read since moved, waits for the change that wakes it: it is no failure.
-    async fn begin_release(&self, runner: &Runner<Done>, name: &str, request: K::Request) -> bool {
+    /// record read since moved, waits for the change that wakes it: it is no failure. One the store
+    /// does not take is decided again.
+    async fn begin_release(&mut self, runner: &mut Runner<Done>, name: &str, request: K::Request) -> bool {
         let (records, actuator, reads) = (Arc::clone(&self.records), Arc::clone(&self.actuator), self.reads.clone());
         let (owned, home, at) = (name.to_owned(), self.records.home().to_owned(), runner.now());
         let written = tokio::task::spawn_blocking(carry(move || {
@@ -1086,13 +1116,19 @@ where
         .await
         .unwrap_or_else(|error| Err(EngineError::Failed(format!("lifecycle write did not finish: {error}"))));
         match written {
-            Ok(()) => true,
+            Ok(()) => {
+                self.unwritten.remove(name);
+                true
+            }
             Err(error @ (EngineError::Refused(_) | EngineError::Moved(_))) => {
                 debug!(kind = K::NAME, name, %error, "release not decided yet");
                 false
             }
             Err(error) => {
                 warn!(kind = K::NAME, name, %error, "release decision not written");
+                if is_untaken(&error) {
+                    self.untaken(runner, name);
+                }
                 false
             }
         }
@@ -1114,9 +1150,12 @@ where
         let resource = match self.records.get(name) {
             Ok(Some(resource)) => resource,
             Ok(None) => return Landed::Judge,
-            // Observed again: what the flight found is found again.
+            // Observed again: what the flight found is found again, but a loss, which is kept.
             Err(error) => {
                 warn!(kind = K::NAME, name, %error, "controller read failed; what the flight found is not recorded");
+                if let Done::Observed(Ok(backing @ (Backing::Absent { .. } | Backing::Failed { .. })), _) = done {
+                    self.unrecorded.insert(name.to_owned(), backing);
+                }
                 self.read_failed(runner, name, Trigger::Start);
                 return Landed::Judge;
             }
@@ -1141,7 +1180,8 @@ where
             // A realised resource's holdings read again: its observation, not this read, ends it.
             (Done::Held(Err(failure)), _) => warn!(kind = K::NAME, name, cause = ?failure.cause, "holdings could not be read"),
             (Done::Realised(Ok(identity)), _) => {
-                let refused = self.write(runner, name, Step::Realised { identity: identity.clone() }).await;
+                let refused = self.record(runner, name, Step::Realised { identity: identity.clone() }).await;
+                waits = refused.as_ref().is_some_and(is_untaken);
                 if refused.is_none() && self.actuator.holds() {
                     again = self
                         .records
@@ -1168,11 +1208,13 @@ where
             }
             (Done::Realised(Err(failure)), _) => waits = self.failed(runner, &resource, failure, scheduled, kept).await,
             (Done::Released, state) if state.live() => {
-                self.write(runner, name, Step::Released).await;
-                self.withdraw_ended(name).await;
+                waits = self.record(runner, name, Step::Released).await.as_ref().is_some_and(is_untaken);
+                if !waits {
+                    self.withdraw_ended(name).await;
+                }
             }
             (Done::Observed(Ok(Backing::Present { identity }), _), LifecycleState::Requested { .. }) => {
-                self.write(runner, name, Step::Realised { identity }).await;
+                waits = self.record(runner, name, Step::Realised { identity }).await.as_ref().is_some_and(is_untaken);
             }
             // Not found to adopt, or not found out: a requested resource is realised, on its
             // backoff after a failed try. Observing it again would learn no more than realising.
@@ -1194,11 +1236,8 @@ where
             }
             // Its release is decided: a backing gone or broken is what releasing it does, not a loss.
             (Done::Observed(Ok(Backing::Absent { .. } | Backing::Failed { .. }), _), LifecycleState::Releasing { .. }) => again = true,
-            (Done::Observed(Ok(Backing::Absent { reason }), _), LifecycleState::Realised { .. }) => {
-                again = self.vanish(runner, name, resource.spec(), VanishCause::Lost { reason }).await;
-            }
-            (Done::Observed(Ok(Backing::Failed { reason }), _), LifecycleState::Realised { .. }) => {
-                again = self.vanish(runner, name, resource.spec(), VanishCause::Failed { reason }).await;
+            (Done::Observed(Ok(backing @ (Backing::Absent { .. } | Backing::Failed { .. })), _), LifecycleState::Realised { .. }) => {
+                again = self.vanish(runner, name, resource.spec(), backing).await;
             }
             (Done::Observed(Err(cause), _), _) => {
                 warn!(kind = K::NAME, name, ?cause, "observation failed");
@@ -1206,8 +1245,7 @@ where
             }
             _ => {}
         }
-        // One whose finding was not recorded is looked at again, and counts as failed.
-        if observed && !self.requeued.contains_key(name) {
+        if observed {
             self.flight_failures.remove(name);
         }
         match (again, waits) {
@@ -1217,13 +1255,19 @@ where
         }
     }
 
-    /// Ends realised `name` vanished for `cause`, unless its holder has ended: then a release is
-    /// due, running, or failed and to be tried again, and a backing gone or broken is what
+    /// Ends realised `name`, its `backing` found gone or broken, unless its holder has ended: then a
+    /// release is due, running, or failed and to be tried again, and a backing gone or broken is what
     /// releasing it does, not a loss. One whose release waits for what its backing held is lost all
-    /// the same: only its end says that those are gone too. Read from the store, not from what this controller holds in
-    /// memory, so a failed release try does not hand the ending back to the next finding. True
-    /// when the ending was left to the release.
-    async fn vanish(&mut self, runner: &mut Runner<Done>, name: &str, request: &K::Request, cause: VanishCause) -> bool {
+    /// the same: only its end says that those are gone too. Read from the store, not from what this
+    /// controller holds in memory, so a failed release try does not hand the ending back to the next finding. True
+    /// when the ending was left to the release. A finding that could not be recorded is kept until it
+    /// is: a provider may tell of it only once, and observing would not find it again.
+    async fn vanish(&mut self, runner: &mut Runner<Done>, name: &str, request: &K::Request, backing: Backing) -> bool {
+        let cause = match &backing {
+            Backing::Absent { reason } => VanishCause::Lost { reason: reason.clone() },
+            Backing::Failed { reason } => VanishCause::Failed { reason: reason.clone() },
+            Backing::Present { .. } | Backing::Unseen => return false,
+        };
         match self.reads.read(|read| Ok(self.actuator.holder(read, name, request)?.ended && !self.actuator.holds_its_blockers(read, name)?))
         {
             Ok(true) => {
@@ -1236,13 +1280,15 @@ where
                     None => self.actuator.vanished(name),
                     // It has ended already.
                     Some(EngineError::Refused(_) | EngineError::Unknown) => {}
-                    // Observed again: the finding is found again.
-                    Some(_) => self.flight_failed(runner, name, Trigger::Start),
+                    Some(_) => {
+                        self.unrecorded.insert(name.to_owned(), backing);
+                        self.untaken(runner, name);
+                    }
                 }
                 false
             }
-            // Observed again: the finding is found again.
             Err(error) => {
+                self.unrecorded.insert(name.to_owned(), backing);
                 self.read_refused(runner, name, Trigger::Start, request, error);
                 false
             }
@@ -1254,8 +1300,9 @@ where
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
     /// how often something woke the resource. True when the next try waits: a request that never
     /// reached its home is tried again once that home's front door changes or another home is the
-    /// one to ask, not at once. A request `kept`, for its release or because it stands, is not given
-    /// up when its attempts are spent.
+    /// one to ask, not at once, and one whose failure the store did not take is tried again on that
+    /// write's backoff. A request `kept`, for its release or because it stands, is not given up when
+    /// its attempts are spent.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,
@@ -1310,7 +1357,10 @@ where
             }
             _ => {
                 let outcome = Outcome::Failed { cause, retryable };
-                self.write(runner, name, if kept { Step::Kept(outcome) } else { Step::Attempted(outcome) }).await;
+                let step = if kept { Step::Kept(outcome) } else { Step::Attempted(outcome) };
+                if self.record(runner, name, step).await.as_ref().is_some_and(is_untaken) {
+                    return true;
+                }
                 self.schedule(runner, name, retry_at);
             }
         }
@@ -1341,6 +1391,24 @@ where
         let error = written.err()?;
         warn!(kind = K::NAME, name, %error, "lifecycle step not taken");
         Some(error)
+    }
+
+    /// Applies `step` to `name` as [`Self::write`] does. One the store does not take is decided again.
+    async fn record(&mut self, runner: &mut Runner<Done>, name: &str, step: Step) -> Option<EngineError> {
+        let error = self.write(runner, name, step).await;
+        match &error {
+            Some(error) if is_untaken(error) => self.untaken(runner, name),
+            _ => drop(self.unwritten.remove(name)),
+        }
+        error
+    }
+
+    /// The store did not take a step of `name`: it is looked at again on [`UNWRITTEN_RETRY_BACKOFF`].
+    fn untaken(&mut self, runner: &mut Runner<Done>, name: &str) {
+        let failures = self.unwritten.entry(name.to_owned()).or_default();
+        *failures += 1;
+        let delay = UNWRITTEN_RETRY_BACKOFF.delay(*failures);
+        self.requeue_in(runner, name, Trigger::Retry, delay);
     }
 
     fn remember(&mut self, runner: &mut Runner<Done>, name: &str, request: &K::Request, found: &Found) {
@@ -1406,14 +1474,19 @@ where
     }
 
     /// Looks at `name` again for `trigger` after its `failures`-th failure in a row, on
-    /// [`LOCAL_RETRY_BACKOFF`], unless those passed [`LOCAL_RETRY_LIMIT`]. A try already due later
-    /// is kept for its own time.
+    /// [`LOCAL_RETRY_BACKOFF`], unless those passed [`LOCAL_RETRY_LIMIT`].
     fn requeue(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger, failures: u32) {
         if failures > LOCAL_RETRY_LIMIT {
             warn!(kind = K::NAME, name, failures, "keeps failing; looked at again at its next event");
             return;
         }
-        let delay = i64::try_from(LOCAL_RETRY_BACKOFF.delay(failures).as_micros()).unwrap_or(i64::MAX);
+        self.requeue_in(runner, name, trigger, LOCAL_RETRY_BACKOFF.delay(failures));
+    }
+
+    /// Looks at `name` again for `trigger` after `delay`. A try already due later is kept for its own
+    /// time.
+    fn requeue_in(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger, delay: Duration) {
+        let delay = i64::try_from(delay.as_micros()).unwrap_or(i64::MAX);
         let at = runner.now().saturating_add(delay);
         let displaced = runner.unschedule(name);
         let requeued = self.requeued.entry(name.to_owned()).or_insert(Requeued { trigger, displaced: None });
@@ -1427,6 +1500,8 @@ where
         self.refused.remove(name);
         self.read_failures.remove(name);
         self.flight_failures.remove(name);
+        self.unwritten.remove(name);
+        self.unrecorded.remove(name);
         self.usable.remove(name);
         self.holdings.remove(name);
         self.stale_holdings.remove(name);
@@ -1437,6 +1512,11 @@ where
         self.missed_room.remove(name);
         runner.forget(name);
     }
+}
+
+/// Whether the store failed to take a step, rather than refused it for what it holds.
+fn is_untaken(error: &EngineError) -> bool {
+    matches!(error, EngineError::Failed(_))
 }
 
 /// One release's teardown, tried until the thing is gone.

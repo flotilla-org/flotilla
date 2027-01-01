@@ -58,7 +58,7 @@ use flotilla_state_machines::{
 use super::{
     convoy_map as map,
     convoys::newest_launch,
-    holds::{holds, namesakes, HoldsError},
+    holds::{holds, HoldsError},
     reads::{self, in_place, Holding},
 };
 use flotilla_engine_messages::awaiting::OpenAwaiting;
@@ -307,12 +307,11 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn holds(&self, name: &str, home: Option<&str>) -> Result<Option<LaunchHolds>, String> {
         let home = home.unwrap_or(&self.home);
-        let namesakes = namesakes(&self.service, name, home)?;
         let held = in_place(&self.service, |read| {
             let Some(launch) = read.get::<ConvoySpec>(name, home)? else { return Ok(None) };
             Ok(Some(match launch.get(ConvoySpec::STATE)? {
-                ConvoyLabel::Open => LaunchHolds::Open(holds(read, &launch, &namesakes)?),
-                ConvoyLabel::Delivered | ConvoyLabel::Abandoned => LaunchHolds::Ended(holds(read, &launch, &namesakes)?),
+                ConvoyLabel::Open => LaunchHolds::Open(holds(read, &launch)?),
+                ConvoyLabel::Delivered | ConvoyLabel::Abandoned => LaunchHolds::Ended(holds(read, &launch)?),
                 ConvoyLabel::Retired => LaunchHolds::Retired,
             }))
         })?;

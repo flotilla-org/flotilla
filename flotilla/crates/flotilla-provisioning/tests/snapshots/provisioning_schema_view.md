@@ -5,7 +5,7 @@ Kind tables only; the shared tables are in `provisioning.sql`.
 | Table | Role | Columns | From enum expansion | Child tables | Indexes |
 |---|---|--:|---|---|---|
 | `clone_facts` | root | 3 | – | – | – |
-| `checkout` | root | 26 | 4: `source` 2, `ending` 2 | – | `live` (state_since), `by_environment` (environment), `by_clone` (clone), `by_holder` (holder), `by_repository` (repository), `by_launch` (launch_of, launch) |
+| `checkout` | root | 25 | 4: `source` 2, `ending` 2 | – | `live` (state_since), `by_environment` (environment), `by_clone` (clone), `by_holder` (holder), `by_repository` (repository), `by_launch` (launch_of, launch) |
 | `clone` | root | 21 | 2: `ending` 2 | – | `live` (state_since), `by_environment` (environment, repository), `by_repository` (repository), `by_launch` (launch_of, launch) |
 | `environment_launch_facts` | root | 10 | – | – | – |
 | `environment_power` | root | 4 | – | – | – |
@@ -31,7 +31,6 @@ Interned column domains:
 | `checkout` | `launch_of` | `ln` |
 | `checkout` | `repository` | `rk` |
 | `checkout` | `holder` | `hl` |
-| `checkout` | `convoy_home` | `hm` |
 | `clone` | `launch_of` | `ln` |
 | `clone` | `repository` | `rk` |
 | `environment` | `provider` | `ad` |

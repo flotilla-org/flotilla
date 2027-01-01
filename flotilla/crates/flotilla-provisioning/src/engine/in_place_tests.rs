@@ -128,7 +128,6 @@ fn checkout(launch: u64, branch: &str, source: Source) -> CheckoutRequest {
         source,
         clone: Some(Ref::new("clone".to_owned(), HERE)),
         holder: Some(Holder::convoy("c#1")),
-        convoy_home: None,
     }
 }
 
@@ -226,13 +225,10 @@ fn a_branchs_checkouts_are_told_from_their_records() {
         assert_eq!(newest(HERE), Ok(Some(LifecycleLabel::Realised)), "{backend}");
         assert_eq!(newest(THERE), Ok(Some(LifecycleLabel::Requested)), "{backend}");
         assert_eq!(latest_label_of::<CheckoutKind>(read, "none", HERE), Ok(None), "{backend}");
-        let cloned = |name: &str, branch: &str| {
-            let launches = cloned_already(read, &holder, name, &checkout(9, branch, clone()))?;
-            Ok::<_, ReadError>(launches.into_iter().map(|(launch, _)| launch).collect::<Vec<_>>())
-        };
-        assert_eq!(cloned("k#9", "feature"), Ok(vec!["k#2".to_owned()]), "{backend}");
-        assert_eq!(cloned("k#2", "feature"), Ok(vec![]), "itself: {backend}");
-        assert_eq!(cloned("k#9", "other"), Ok(vec![]), "a worktree is no clone: {backend}");
+        let cloned = |name: &str, branch: &str| cloned_already(read, &holder, name, &checkout(9, branch, clone()));
+        assert_eq!(cloned("k#9", "feature"), Ok(true), "{backend}");
+        assert_eq!(cloned("k#2", "feature"), Ok(false), "itself: {backend}");
+        assert_eq!(cloned("k#9", "other"), Ok(false), "a worktree is no clone: {backend}");
     });
     on_both_states!(&mut held().later("checkout", "k#2", "state", Cell::Text("zz")).states(), |backend, read| {
         refused(on_branch(read, "github.com/org/repo", "feature"), "state");

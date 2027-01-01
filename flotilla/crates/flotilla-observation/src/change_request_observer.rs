@@ -515,7 +515,7 @@ impl ChangeRequestRefresher {
     /// where no engine is installed, and an error where its checkouts do not read.
     async fn unreleased_launches(&self, convoy: &str) -> Result<BTreeSet<String>, String> {
         let Some(reads) = self.inner.lifecycle.get().cloned() else { return Ok(BTreeSet::new()) };
-        let holder = CheckoutHolder::named(convoy);
+        let holder = CheckoutHolder::Convoy(convoy.to_owned());
         tokio::task::spawn_blocking(carry(move || {
             Ok(reads
                 .checkouts()?
@@ -1828,7 +1828,7 @@ mod tests {
                     host_ref: "node-host".into(),
                     is_main: false,
                 }),
-                holder: Some(CheckoutHolder::named(convoy)),
+                holder: Some(CheckoutHolder::Convoy(convoy.into())),
                 requested_at: flotilla_resources::clock::now(),
                 reading,
                 degraded: None,

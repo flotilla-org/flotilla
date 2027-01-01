@@ -330,11 +330,11 @@ async fn access_deliveries_go_when_their_convoy_or_place_ends_and_the_convoy_ret
         .as_str()
         .expect("its name")
         .to_owned();
-    // `env-<convoy>-<work>-<n>-<home>`: the coder's work, whose crew the access is delivered to.
+    // `env-<convoy>-<work>-<n>`: the coder's work, whose crew the access is delivered to.
     let work = environment
         .strip_prefix(&format!("env-{launch_of}-"))
-        .and_then(|rest| rest.rsplitn(3, '-').nth(2))
-        .map(str::to_owned)
+        .and_then(|rest| rest.rsplit_once('-'))
+        .map(|(work, _)| work.to_owned())
         .expect("the environment names its work");
     let local = fleet.list::<Host>().await.into_iter().next().expect("local host").metadata.name;
     let delivery = |access: String, place: String| AccessDeliverySpec {

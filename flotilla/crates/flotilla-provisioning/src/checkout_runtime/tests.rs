@@ -318,7 +318,7 @@ impl EnvironmentRecords for LiveEnvironments {
         unreachable!("the sweep reads live environments only")
     }
 
-    fn made(&self, _: &str, _: &str) -> Result<bool, String> {
+    fn archived(&self, _: &str) -> Result<bool, String> {
         unreachable!("the sweep reads live environments only")
     }
 

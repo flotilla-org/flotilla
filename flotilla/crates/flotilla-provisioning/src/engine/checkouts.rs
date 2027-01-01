@@ -62,21 +62,17 @@ fn is_main_branch(branch: &str) -> bool {
 /// The stored holder of `holder`.
 pub fn holder_of(holder: &CheckoutHolder) -> Holder {
     match holder {
-        CheckoutHolder::Convoy { name, .. } => Holder::convoy(name),
+        CheckoutHolder::Convoy(convoy) => Holder::convoy(convoy),
     }
 }
 
-/// The engine Convoy `name`, `home`'s where it is known, a checkout held for it is requested under:
-/// the one that is open, with the version read. A convoy not held here, or one that has ended,
-/// holds no new checkout.
-fn open_convoy(read: &Reading, name: &str, home: Option<&str>) -> Result<Result<(Identity, u64), String>, ReadError> {
+/// The engine Convoy `name` a checkout held for it is requested under: the one that is open, with
+/// the version read. A convoy not held here, or one that has ended, holds no new checkout.
+fn open_convoy(read: &Reading, name: &str) -> Result<Result<(Identity, u64), String>, ReadError> {
     let code = <Resource<EngineConvoy> as Kind>::CODE;
     let mut ended = false;
     for convoy in read.views().in_place().named::<ConvoySpec>(name)? {
         let convoy = convoy?;
-        if home.is_some_and(|home| convoy.home() != home) {
-            continue;
-        }
         if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open {
             return Ok(Ok((Identity { kind: code, name: name.to_owned(), home: convoy.home().to_owned() }, convoy.version()?)));
         }
@@ -85,11 +81,11 @@ fn open_convoy(read: &Reading, name: &str, home: Option<&str>) -> Result<Result<
     Ok(Err(if ended { format!("convoy {name} {HOLDER_ENDED}") } else { format!("convoy {name} {HOLDER_NOT_OPEN}") }))
 }
 
-/// Who `request` is held for, as it names them.
-pub(crate) fn checkout_holder(request: &CheckoutRequest) -> Option<CheckoutHolder> {
-    let (kind, name) = request.holder.as_ref()?.0.split_once(':')?;
+/// The holder a stored `holder` names, if it is a checkout's.
+pub(crate) fn checkout_holder(holder: &Holder) -> Option<CheckoutHolder> {
+    let (kind, name) = holder.0.split_once(':')?;
     match kind {
-        "convoy" => Some(CheckoutHolder::Convoy { name: name.to_owned(), home: request.convoy_home.as_deref().map(str::to_owned) }),
+        "convoy" => Some(CheckoutHolder::Convoy(name.to_owned())),
         _ => None,
     }
 }
@@ -100,7 +96,6 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
     fn local<K>(name: &str, home: &str) -> Ref<K> {
         Ref::new(name.to_owned(), home)
     }
-    let convoy_home = holder.and_then(|CheckoutHolder::Convoy { home, .. }| home.as_deref()).map(Text::from);
     let holder = holder.map(holder_of);
     let request = match spec {
         CheckoutSpec::Worktree(spec) => CheckoutRequest {
@@ -114,7 +109,6 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
             source: Source::Worktree,
             clone: Some(local(&spec.clone_ref, home)),
             holder,
-            convoy_home,
         },
         CheckoutSpec::FreshClone(spec) => CheckoutRequest {
             launch_of: checkout.into(),
@@ -127,7 +121,6 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
             source: Source::FreshClone { url: spec.url.as_str().into() },
             clone: spec.source_clone_ref.as_deref().map(|name| local(name, home)),
             holder,
-            convoy_home,
         },
         CheckoutSpec::Observed(spec) => CheckoutRequest {
             launch_of: checkout.into(),
@@ -140,7 +133,6 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
             source: Source::Adopted,
             clone: None,
             holder,
-            convoy_home,
         },
     };
     request.validate()?;
@@ -302,7 +294,7 @@ impl EngineCheckouts {
             requested_at: view.created,
             reading: view.judgement.reading(),
             spec: spec_of(&view.request),
-            holder: checkout_holder(&view.request),
+            holder: view.request.holder.as_ref().and_then(checkout_holder),
             name: view.name,
             home: view.home,
             degraded: degraded.map(String::from),
@@ -389,11 +381,7 @@ impl EngineCheckouts {
                         keyed::<CheckoutKind>(read, name, &homes[0])?.into_iter().collect()
                     }
                     Launches::Named { name, .. } => latest::<CheckoutKind>(read, name, &homes[0])?.into_iter().collect(),
-                    Launches::Held(holder) => {
-                        let mut views = indexed(read, &CheckoutRequest::by_holder(&holder_of(holder)))?;
-                        views.retain(|view: &View<CheckoutKind>| checkout_holder(&view.request).is_some_and(|held| held.may_be(holder)));
-                        views
-                    }
+                    Launches::Held(holder) => indexed(read, &CheckoutRequest::by_holder(&holder_of(holder)))?,
                     Launches::Live => {
                         let live = read.views().select_at::<_, Resource<Checkout>>(&CheckoutKind::live(), self.home())?;
                         let mut records = Vec::with_capacity(live.found.len());
@@ -443,7 +431,7 @@ impl EngineCheckouts {
             created
         };
         match self.lifecycles.newest_launch(checkout)? {
-            Some(held) if held.state().live() && !self.serves(held.name(), held.spec(), request)? => {
+            Some(held) if held.state().live() && CheckoutRequest { launch: request.launch, ..held.spec().clone() } != *request => {
                 Err(EngineError::Failed(format!("checkout {checkout} is held for another request ({})", held.name())))
             }
             Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
@@ -453,23 +441,12 @@ impl EngineCheckouts {
         }
     }
 
-    /// Whether live launch `name`, requested as `held`, is what `request` asks for.
-    fn serves(&self, name: &str, held: &CheckoutRequest, request: &CheckoutRequest) -> Result<bool, EngineError> {
-        let convoy_home = self
-            .reads
-            .read(|read| checkout_actuator::convoy_home(read, name, self.home(), held))
-            .map_err(|error| EngineError::Failed(format!("read checkout {name}: {error}")))?;
-        let same_convoy = convoy_home.zip(request.convoy_home.as_deref()).is_none_or(|(held, asked)| held == asked);
-        let asked = CheckoutRequest { launch: held.launch, convoy_home: held.convoy_home.clone(), ..request.clone() };
-        Ok(same_convoy && asked == *held)
-    }
-
     /// What a launch held for `holder` is created under: a convoy's open engine Convoy at the
     /// version read now. A launch held for no one carries no item.
     fn holder_items(&self, holder: Option<&CheckoutHolder>) -> Result<Vec<ChangeItem>, String> {
-        let Some(CheckoutHolder::Convoy { name, home }) = holder else { return Ok(Vec::new()) };
+        let Some(CheckoutHolder::Convoy(convoy)) = holder else { return Ok(Vec::new()) };
         let (record, version) =
-            self.reads.read(|read| open_convoy(read, name, home.as_deref())).map_err(|error| format!("read convoy {name}: {error}"))??;
+            self.reads.read(|read| open_convoy(read, convoy)).map_err(|error| format!("read convoy {convoy}: {error}"))??;
         Ok(vec![ChangeItem::new(record, Some(version.to_string()))])
     }
 
@@ -614,7 +591,7 @@ mod tests {
     #[test]
     fn an_adopted_checkout_is_its_hosts_and_derives_is_main() {
         for branch in ["main", "feature"] {
-            let request = request_of(branch, &observed(branch), Some(&CheckoutHolder::convoy("c", "strawberry")), "kiwi").expect("request");
+            let request = request_of(branch, &observed(branch), Some(&CheckoutHolder::Convoy("c".into())), "kiwi").expect("request");
             assert_eq!(request.source, Source::Adopted);
             assert_eq!(request.environment.name, "host-direct-kiwi");
             assert_eq!(request.holder, Some(Holder::convoy("c")));
@@ -624,10 +601,8 @@ mod tests {
 
     #[test]
     fn a_holder_reads_back_as_it_was_given() {
-        for holder in [CheckoutHolder::convoy("a:b", "kiwi"), CheckoutHolder::named("a:b")] {
-            let request = request_of("found", &observed("feature"), Some(&holder), "kiwi").expect("request");
-            assert_eq!(checkout_holder(&request), Some(holder));
-            assert_eq!(checkout_holder(&CheckoutRequest { holder: Some(Holder::vessel("v")), ..request }), None);
-        }
+        let holder = CheckoutHolder::Convoy("a:b".into());
+        assert_eq!(checkout_holder(&holder_of(&holder)), Some(holder));
+        assert_eq!(checkout_holder(&Holder::vessel("v")), None);
     }
 }

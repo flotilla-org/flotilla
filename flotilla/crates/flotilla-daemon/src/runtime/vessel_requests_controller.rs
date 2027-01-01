@@ -88,10 +88,7 @@ impl VesselRequestsPolicy {
         let holder = self.reads.checkouts().and_then(|checkouts| checkouts.get(&identity.name, Some(&identity.home)));
         match holder {
             Ok(Some(record)) => match record.holder {
-                Some(held) => {
-                    let holds = |(name, home): &&ConvoyKey| held.may_be(&CheckoutHolder::convoy(name.as_str(), home.as_str()));
-                    self.waiting.iter().filter(holds).cloned().collect()
-                }
+                Some(CheckoutHolder::Convoy(convoy)) => self.waiting.iter().filter(|(name, _)| *name == convoy).cloned().collect(),
                 None => self.waiting.iter().cloned().collect(),
             },
             Ok(None) => self.waiting.iter().cloned().collect(),
