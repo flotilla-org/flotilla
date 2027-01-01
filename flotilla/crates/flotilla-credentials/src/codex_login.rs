@@ -40,7 +40,7 @@ const DEFAULT_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 /// Same OAuth client id codex-rs's login manager uses for a login that records none.
 const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
-/// The first retry after a transient refresh failure, doubling to the cap.
+/// The first retry after a transient refresh failure or a failed read, doubling to the cap.
 const RETRY_INITIAL: std::time::Duration = std::time::Duration::from_secs(30);
 const RETRY_MAXIMUM: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// Mirrors `codex-rs`'s `classify_refresh_token_failure` dead-token codes,
@@ -60,15 +60,16 @@ struct CodexRefreshResponse {
 /// the file needs a fresh login.
 #[derive(Debug)]
 enum CodexRefreshFailure {
-    /// Local problem with the `auth.json` itself (missing, invalid,
-    /// no refresh token, or a write failure) — not the token endpoint's fault.
+    /// Local problem with the `auth.json` itself (invalid, no refresh
+    /// token, or a write failure) — not the token endpoint's fault.
     Local(String),
     /// The refresh token is dead (expired, already rotated by another
     /// refresher, or revoked); an operator must log in again.
     DeadRefreshToken(String),
     /// A network or server hiccup; safe to retry.
     Transient(String),
-    /// The file no longer held the login that fell due, so nothing was exchanged.
+    /// The file could not be read, or no longer held the login that fell due, so nothing was
+    /// exchanged.
     Changed,
     /// A new login was written while this one was being refreshed: the new one is kept.
     Superseded,
@@ -80,7 +81,7 @@ impl std::fmt::Display for CodexRefreshFailure {
             Self::Local(message) => write!(formatter, "local: {message}"),
             Self::DeadRefreshToken(message) => write!(formatter, "dead refresh token: {message}"),
             Self::Transient(message) => write!(formatter, "transient: {message}"),
-            Self::Changed => write!(formatter, "the file changed before its login was refreshed"),
+            Self::Changed => write!(formatter, "the file changed or could not be read before its login was refreshed"),
             Self::Superseded => write!(formatter, "a new login replaced the one being refreshed"),
         }
     }
@@ -285,13 +286,14 @@ struct CodexLoginRefresher {
 
 impl CodexLoginRefresher {
     /// Exchanges the refresh token of `due`, the login that fell due, once and writes what came
-    /// back, naming what it rotated. A file that holds anything else by now is left alone: `due`
-    /// may have been read half written, and when the login that followed is due is not known yet.
-    async fn refresh_once(&self, due: Option<&Held>) -> Result<Vec<&'static str>, CodexRefreshFailure> {
-        let raw = read_auth(&self.auth_path).await?;
-        if due.map(|due| due.digest) != Some(Held::of(&raw).digest) {
-            return Err(CodexRefreshFailure::Changed);
-        }
+    /// back, giving what it wrote and naming what it rotated. A file that holds anything else by
+    /// now is left alone: `due` may have been read half written, and when the login that followed
+    /// is due is not known yet.
+    async fn refresh_once(&self, due: Option<&Held>) -> Result<(Held, Vec<&'static str>), CodexRefreshFailure> {
+        let raw = match tokio::fs::read(&self.auth_path).await {
+            Ok(raw) if due.map(|due| due.digest) == Some(Held::of(&raw).digest) => raw,
+            _ => return Err(CodexRefreshFailure::Changed),
+        };
         let mut auth: Value = serde_json::from_slice(&raw)
             .map_err(|error| CodexRefreshFailure::Local(format!("auth.json at {} is not valid JSON: {error}", self.auth_path.display())))?;
         let refresh_token = extract_refresh_token(&auth)?;
@@ -309,8 +311,8 @@ impl CodexLoginRefresher {
         if tokio::fs::read(&self.auth_path).await.is_ok_and(|now| now != raw) {
             return Err(CodexRefreshFailure::Superseded);
         }
-        write_auth_atomic(&self.auth_path, &auth).await?;
-        Ok(rotated_fields)
+        let written = write_auth_atomic(&self.auth_path, &auth).await?;
+        Ok((written, rotated_fields))
     }
 
     /// Keeps the file fresh as its sole writer until `stopped` resolves, which it looks at only
@@ -318,59 +320,103 @@ impl CodexLoginRefresher {
     ///
     /// A refresh falls due halfway through the access token's remaining life, so a failed one
     /// has the other half to be retried in before crews' copies expire. A transient failure is
-    /// retried at a backoff until the token expires. A dead refresh token, a local fault, an
-    /// expired token or a missing file waits for the file to change, as an operator's new login
-    /// changes it. `rotated` is called whenever the file has a new live login.
+    /// retried at a backoff until the token expires. A dead refresh token, a local fault or an
+    /// expired token waits for the file to hold another login, as an operator's new one. `rotated`
+    /// is called whenever the file has a new live login, or a live one after it could not be read.
+    ///
+    /// A failed read says nothing of the login: the one held, and when it is due, are kept until
+    /// the file is read again, so a good login stays due. One whose refresh token is spent is never
+    /// due again, whatever the file held meanwhile.
     async fn run(self, mut stopped: oneshot::Receiver<()>, rotated: impl Fn() + Send) {
         let (changes, mut changed) = mpsc::unbounded_channel();
-        // Watched before it is read, so no change after the read is missed.
-        let mut _watcher = self.watch(&changes);
-        let mut held = read_held(&self.auth_path).await;
-        let mut next = held.as_ref().map(|held| due(held, self.clock.now()));
+        // The first read is made as a change would bring it.
+        let _ = changes.send(());
+        let mut _watcher = None;
+        let mut held: Option<Held> = None;
+        let mut next = None;
+        // The digest of the last login whose refresh token was used, or cannot be.
+        let mut spent = None;
         let mut failures = 0u32;
+        let mut reading = Reading::First;
         loop {
-            tokio::select! {
+            let wake = match reading {
+                Reading::First => None,
+                Reading::Done => next,
+                Reading::Failed { retry_at, .. } => retry_at,
+            };
+            let due = tokio::select! {
                 biased;
                 _ = &mut stopped => return,
                 Some(()) = changed.recv() => {
                     while changed.try_recv().is_ok() {}
-                    _watcher = self.watch(&changes);
-                    let seen = read_held(&self.auth_path).await;
-                    // This refresher's own write, or a change that left the tokens as they were.
-                    if seen.as_ref().map(|seen| seen.digest) == held.as_ref().map(|held| held.digest) {
+                    false
+                }
+                () = sleep_until(wake, &*self.clock) => matches!(reading, Reading::Done),
+            };
+            if !due {
+                // Watched before it is read, so no change after the read is missed.
+                _watcher = self.watch(&changes);
+                let seen = match read_held(&self.auth_path).await {
+                    Ok(seen) => seen,
+                    Err(error) => {
+                        let attempts = match reading {
+                            Reading::Failed { attempts, .. } => attempts.saturating_add(1),
+                            Reading::First | Reading::Done => 1,
+                        };
+                        // A watched file that is missing raises an event as it comes back. Nothing
+                        // is sure to follow any other failure, such as too many open files.
+                        let awaited = error.kind() == std::io::ErrorKind::NotFound && _watcher.is_some();
+                        let retry_at = (!awaited).then(|| self.clock.now() + backoff(attempts));
+                        reading = Reading::Failed { attempts, retry_at };
+                        warn!(path = %self.auth_path.display(), %error, attempts, ?retry_at, "cannot read a Codex login");
                         continue;
                     }
-                    info!(path = %self.auth_path.display(), present = seen.is_some(), "a Codex login changed on disk");
-                    held = seen;
+                };
+                let before = std::mem::replace(&mut reading, Reading::Done);
+                // The same bytes are this refresher's own write, or a change that left them as they were.
+                let new = held.as_ref().map(|held| held.digest) != Some(seen.digest);
+                if new {
+                    next = (spent != Some(seen.digest)).then(|| due_at(&seen, self.clock.now()));
                     failures = 0;
-                    next = held.as_ref().map(|held| due(held, self.clock.now()));
-                    if held.as_ref().is_some_and(|held| held.live(self.clock.now())) {
+                }
+                let announced = match before {
+                    Reading::First => false,
+                    Reading::Done => new,
+                    Reading::Failed { .. } => true,
+                };
+                if announced {
+                    info!(path = %self.auth_path.display(), new, "read a Codex login from disk");
+                    if seen.live(self.clock.now()) {
                         rotated();
                     }
-                    continue;
                 }
-                () = sleep_until(next, &*self.clock) => {}
+                held = Some(seen);
+                continue;
             }
             let expired_at = held.as_ref().and_then(|held| held.expires_at);
-            match self.refresh_once(held.as_ref()).await {
-                Ok(rotated_fields) => {
-                    held = read_held(&self.auth_path).await;
-                    let expires_at = held.as_ref().and_then(|held| held.expires_at);
+            let refreshed = self.refresh_once(held.as_ref()).await;
+            if !matches!(refreshed, Err(CodexRefreshFailure::Changed | CodexRefreshFailure::Transient(_))) {
+                spent = held.as_ref().map(|held| held.digest);
+            }
+            match refreshed {
+                Ok((written, rotated_fields)) => {
+                    let (expires_at, live) = (written.expires_at, written.live(self.clock.now()));
                     info!(path = %self.auth_path.display(), rotated = ?rotated_fields, access_token_expires_at = ?expires_at, "refreshed a Codex login");
-                    if expires_at > expired_at && held.as_ref().is_some_and(|held| held.live(self.clock.now())) {
+                    if expires_at > expired_at && live {
                         failures = 0;
-                        next = held.as_ref().map(|held| due(held, self.clock.now()));
+                        next = Some(due_at(&written, self.clock.now()));
                     } else {
                         // The login lives no longer for it: asking again at once would ask without end.
                         failures = failures.saturating_add(1);
                         next = retry_at(failures, expires_at, self.clock.now());
                     }
-                    if held.as_ref().is_some_and(|held| held.live(self.clock.now())) {
+                    held = Some(written);
+                    if live {
                         rotated();
                     }
                 }
                 Err(CodexRefreshFailure::Changed) => {
-                    // Read again before anything else. Still due if the file is back as it was.
+                    // Read again before anything else. Still due if the file holds the same login.
                     let _ = changes.send(());
                 }
                 Err(CodexRefreshFailure::Superseded) => {
@@ -427,6 +473,19 @@ impl CodexLoginRefresher {
     }
 }
 
+/// How the last read of the file went.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// Not read yet.
+    First,
+    Done,
+    /// It failed, `attempts` times in a row. Read again at `retry_at`; with none, an event follows.
+    Failed {
+        attempts: u32,
+        retry_at: Option<DateTime<Utc>>,
+    },
+}
+
 /// What the refresher last saw in the file: a digest of its bytes, never the tokens, and when
 /// its access token expires, if that can be read.
 #[derive(Clone, Debug, PartialEq)]
@@ -449,14 +508,14 @@ impl Held {
     }
 }
 
-/// The file as it is now; none while it is missing or unreadable.
-async fn read_held(path: &Path) -> Option<Held> {
-    Some(Held::of(&tokio::fs::read(path).await.ok()?))
+/// The file as it is now.
+async fn read_held(path: &Path) -> std::io::Result<Held> {
+    Ok(Held::of(&tokio::fs::read(path).await?))
 }
 
 /// Whether the file at `path` has a login a crew could use at `now`.
 pub(crate) async fn is_live(path: &Path, now: DateTime<Utc>) -> bool {
-    read_held(path).await.is_some_and(|held| held.live(now))
+    read_held(path).await.is_ok_and(|held| held.live(now))
 }
 
 /// A crew's copy of the login at `path`: its `auth.json` with the refresh token blanked, so this
@@ -494,16 +553,21 @@ pub(crate) fn api_key_login(key: &str) -> String {
 
 /// Halfway through the access token's remaining life; now once it has expired, or when its expiry
 /// cannot be read.
-fn due(held: &Held, now: DateTime<Utc>) -> DateTime<Utc> {
+fn due_at(held: &Held, now: DateTime<Utc>) -> DateTime<Utc> {
     let left = held.expires_at.map_or(chrono::TimeDelta::zero(), |expires_at| expires_at - now);
     now + left.max(chrono::TimeDelta::zero()) / 2
+}
+
+/// How long to wait after `failures` failures in a row.
+fn backoff(failures: u32) -> chrono::TimeDelta {
+    let delay = RETRY_INITIAL.saturating_mul(1 << failures.saturating_sub(1).min(8)).min(RETRY_MAXIMUM);
+    chrono::TimeDelta::from_std(delay).unwrap_or_default()
 }
 
 /// When to retry after `failures` transient failures in a row: at the backoff, while that is
 /// before the access token expires.
 fn retry_at(failures: u32, expires_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let delay = RETRY_INITIAL.saturating_mul(1 << failures.saturating_sub(1).min(8)).min(RETRY_MAXIMUM);
-    let at = now + chrono::TimeDelta::from_std(delay).unwrap_or_default();
+    let at = now + backoff(failures);
     expires_at.is_some_and(|expires_at| at < expires_at).then_some(at)
 }
 
@@ -512,10 +576,6 @@ async fn sleep_until(at: Option<DateTime<Utc>>, clock: &dyn Clock) {
         Some(at) => tokio::time::sleep((at - clock.now()).to_std().unwrap_or_default()).await,
         None => std::future::pending().await,
     }
-}
-
-async fn read_auth(path: &Path) -> Result<Vec<u8>, CodexRefreshFailure> {
-    tokio::fs::read(path).await.map_err(|error| CodexRefreshFailure::Local(format!("read auth.json at {}: {error}", path.display())))
 }
 
 fn extract_refresh_token(auth: &Value) -> Result<String, CodexRefreshFailure> {
@@ -550,13 +610,16 @@ fn apply_refresh(auth: &mut Value, response: &CodexRefreshResponse, now: DateTim
     Ok(rotated)
 }
 
-async fn write_auth_atomic(path: &Path, auth: &Value) -> Result<(), CodexRefreshFailure> {
+/// Writes `auth`, giving the login the file then holds.
+async fn write_auth_atomic(path: &Path, auth: &Value) -> Result<Held, CodexRefreshFailure> {
     let mut contents = serde_json::to_vec_pretty(auth).map_err(|error| CodexRefreshFailure::Local(format!("encode auth.json: {error}")))?;
     contents.push(b'\n');
+    let written = Held::of(&contents);
     // Never group or other readable, even briefly: the file holds the freshly rotated OAuth tokens.
     write_atomic_async(path, contents, Some(0o600), Durability::File)
         .await
-        .map_err(|error| CodexRefreshFailure::Local(format!("write auth.json at {}: {error}", path.display())))
+        .map_err(|error| CodexRefreshFailure::Local(format!("write auth.json at {}: {error}", path.display())))?;
+    Ok(written)
 }
 
 /// The token's `exp` claim, if it can be read.
@@ -579,6 +642,7 @@ mod tests {
     use std::{collections::VecDeque, os::unix::fs::PermissionsExt, sync::Mutex as StdMutex};
 
     use chrono::Duration;
+    use flotilla_provider_runtime::busy::busy;
     use flotilla_store_testkit::PausedClock;
     use tempfile::TempDir;
 
@@ -651,12 +715,12 @@ mod tests {
         });
         let login = refresher_of(path.clone(), &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
 
-        let rotated_fields = login.refresh_once(read_held(&path).await.as_ref()).await.expect("refresh succeeds");
+        let (_, rotated_fields) = login.refresh_once(read_held(&path).await.ok().as_ref()).await.expect("refresh succeeds");
 
         let default = TokenEndpoint { url: DEFAULT_TOKEN_URL.to_string(), client_id: DEFAULT_CLIENT_ID.to_string() };
         assert_eq!(refresher.requests.lock().expect("requests lock").as_slice(), [(default, "refresh-token-one".to_string())]);
         assert_eq!(rotated_fields, vec!["access_token", "refresh_token"]);
-        assert_eq!(read_held(&path).await.and_then(|held| held.expires_at).expect("expiry").timestamp(), new_expiry.timestamp());
+        assert_eq!(read_held(&path).await.expect("login").expires_at.expect("expiry").timestamp(), new_expiry.timestamp());
 
         let rotated: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read rotated auth")).expect("parse rotated auth");
         assert_eq!(rotated["tokens"]["refresh_token"], "refresh-token-two");
@@ -684,7 +748,7 @@ mod tests {
         let env = TestEnv(&[("CODEX_APP_SERVER_LOGIN_CLIENT_ID", "app_configured")]);
         let login = refresher_of(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
 
-        login.refresh_once(read_held(&path).await.as_ref()).await.expect("refresh succeeds");
+        login.refresh_once(read_held(&path).await.ok().as_ref()).await.expect("refresh succeeds");
 
         let recorded = TokenEndpoint { url: "https://issuer.example/oauth/token".to_string(), client_id: "app_recorded".to_string() };
         assert_eq!(refresher.requests.lock().expect("requests lock")[0].0, recorded);
@@ -701,7 +765,7 @@ mod tests {
         let env = TestEnv(&[("CODEX_REFRESH_TOKEN_URL_OVERRIDE", "https://override.example/token")]);
         let login = refresher_of(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
 
-        login.refresh_once(read_held(&path).await.as_ref()).await.expect("refresh succeeds");
+        login.refresh_once(read_held(&path).await.ok().as_ref()).await.expect("refresh succeeds");
 
         let overridden = TokenEndpoint { url: "https://override.example/token".to_string(), client_id: "app_recorded".to_string() };
         assert_eq!(refresher.requests.lock().expect("requests lock")[0].0, overridden);
@@ -719,7 +783,7 @@ mod tests {
         });
         let login = refresher_of(path.clone(), &NO_ENV, refresher, Arc::new(PausedClock::start()));
 
-        let failure = login.refresh_once(read_held(&path).await.as_ref()).await.expect_err("refresh fails");
+        let failure = login.refresh_once(read_held(&path).await.ok().as_ref()).await.expect_err("refresh fails");
 
         assert!(matches!(failure, CodexRefreshFailure::DeadRefreshToken(_)));
         let untouched: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read auth")).expect("parse auth");
@@ -727,16 +791,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn refresh_once_reports_a_missing_auth_file_as_local() {
+    async fn refresh_once_exchanges_nothing_for_a_missing_auth_file() {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("missing").join("auth.json");
         let refresher =
             Arc::new(FakeCodexTokenRefresher { responses: StdMutex::new(VecDeque::new()), requests: StdMutex::new(Vec::new()) });
         let login = refresher_of(path.clone(), &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
 
-        let failure = login.refresh_once(read_held(&path).await.as_ref()).await.expect_err("refresh fails");
+        let failure = login.refresh_once(read_held(&path).await.ok().as_ref()).await.expect_err("refresh fails");
 
-        assert!(matches!(failure, CodexRefreshFailure::Local(_)));
+        assert!(matches!(failure, CodexRefreshFailure::Changed));
         assert!(refresher.requests.lock().expect("requests lock").is_empty(), "a missing local file must never reach the token endpoint");
     }
 
@@ -761,7 +825,7 @@ mod tests {
     /// [`run`] on `clock`, for a test that writes a login's expiry after time has moved.
     fn run_on(
         path: PathBuf,
-        refresher: Arc<FakeCodexTokenRefresher>,
+        refresher: Arc<dyn CodexTokenRefresher>,
         clock: Arc<dyn Clock>,
     ) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedReceiver<()>) {
         let (rotations, rotated) = mpsc::unbounded_channel();
@@ -798,8 +862,7 @@ mod tests {
         task.abort();
     }
 
-    // Real time: a paused clock would jump to the next refresh while the watch's thread reports.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_login_written_in_place_after_a_refresh_replaced_the_file_is_seen() {
         let dir = TempDir::new().expect("tempdir");
         let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::seconds(2)));
@@ -807,27 +870,37 @@ mod tests {
         let (task, mut rotated) = run(path, refresher.clone());
         rotated.recv().await.expect("the refresh is announced");
 
+        // The watch's thread is work the runtime cannot see: time must not jump to the next refresh.
+        let _watching = busy();
         write_auth_file(&dir, "refresh-token-new", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
 
-        tokio::time::timeout(std::time::Duration::from_secs(10), rotated.recv())
-            .await
-            .expect("a login written in place is announced")
-            .expect("the refresher runs");
+        rotated.recv().await.expect("a login written in place is announced");
         assert_eq!(requests(&refresher), 1, "the refresher's own replacement is not a new login");
         task.abort();
     }
 
-    /// A clock that ends an operator's login as it is first asked the time, which the refresher
-    /// does once it has read the file.
-    struct LoginEndsAtFirstAsk {
+    /// A clock that runs `then` as it is next asked the time. The refresher asks once it has read
+    /// the file, and as it puts off a read that failed.
+    struct AsksOnce {
         clock: PausedClock,
-        rest: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
+        then: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
-    impl Clock for LoginEndsAtFirstAsk {
+    impl AsksOnce {
+        fn start() -> Arc<Self> {
+            Arc::new(Self { clock: PausedClock::start(), then: StdMutex::new(None) })
+        }
+
+        fn arm(&self, then: impl FnOnce() + Send + 'static) {
+            *self.then.lock().expect("then lock") = Some(Box::new(then));
+        }
+    }
+
+    impl Clock for AsksOnce {
         fn now(&self) -> DateTime<Utc> {
-            if let Some(rest) = self.rest.lock().expect("rest lock").take() {
-                rest();
+            let then = self.then.lock().expect("then lock").take();
+            if let Some(then) = then {
+                then();
             }
             self.clock.now()
         }
@@ -854,15 +927,154 @@ mod tests {
                 std::os::unix::fs::symlink(whole, &home).expect("link");
             }
         };
-        let clock = LoginEndsAtFirstAsk { clock: PausedClock::start(), rest: StdMutex::new(Some(Box::new(rest))) };
+        let clock = AsksOnce::start();
+        clock.arm(rest);
         let refresher = fake(vec![]);
-        let (task, mut rotated) = run_on(path.clone(), refresher.clone(), Arc::new(clock));
+        let (task, mut rotated) = run_on(path.clone(), refresher.clone(), clock);
 
         rotated.recv().await.expect("the whole login is announced");
         tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
 
         assert_eq!(requests(&refresher), 0, "a login with eight hours to live is not due");
         assert_eq!(std::fs::read(&path).expect("login"), login, "the operator's login is kept");
+        task.abort();
+    }
+
+    /// A login reached through a link, so that it comes and goes by pointing the link elsewhere. A
+    /// watch on the directory it pointed to sees nothing of that.
+    struct LinkedLogin {
+        dir: TempDir,
+        link: PathBuf,
+    }
+
+    impl LinkedLogin {
+        fn new(expires_at: DateTime<Utc>) -> Self {
+            let dir = TempDir::new().expect("tempdir");
+            write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(expires_at));
+            // Reading a directory fails, though it is there.
+            std::fs::create_dir_all(dir.path().join("unreadable/auth.json")).expect("directory");
+            std::fs::create_dir(dir.path().join("links")).expect("directory");
+            let link = dir.path().join("links/codex");
+            let linked = Self { dir, link };
+            linked.restore();
+            linked
+        }
+
+        fn path(&self) -> PathBuf {
+            self.link.join("auth.json")
+        }
+
+        fn restore(&self) {
+            let _ = std::fs::remove_file(&self.link);
+            std::os::unix::fs::symlink(self.dir.path(), &self.link).expect("link");
+        }
+
+        /// What makes the login missing.
+        fn remove(&self) -> impl FnOnce() + Send + 'static {
+            let link = self.link.clone();
+            move || std::fs::remove_file(link).expect("unlink")
+        }
+
+        /// What makes reading the login fail, with no event as it can be read again.
+        fn make_unreadable(&self) -> impl FnOnce() + Send + 'static {
+            let (remove, link, unreadable) = (self.remove(), self.link.clone(), self.dir.path().join("unreadable"));
+            move || {
+                remove();
+                std::os::unix::fs::symlink(unreadable, link).expect("link");
+            }
+        }
+    }
+
+    // Behaviour: a login that is missing as it falls due is still due, and is refreshed once as it
+    // comes back.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_missing_as_it_falls_due_is_refreshed_once_back() {
+        let now = flotilla_resources::clock::now();
+        let login = LinkedLogin::new(now + Duration::hours(1));
+        let clock = AsksOnce::start();
+        clock.arm(login.remove());
+        let refresher = fake(vec![rotated_to(now + Duration::hours(8))]);
+        let (task, mut rotated) = run_on(login.path(), refresher.clone(), clock);
+        tokio::time::sleep(std::time::Duration::from_secs(45 * 60)).await;
+        assert!(rotated.try_recv().is_err());
+
+        login.restore();
+
+        rotated.recv().await.expect("the login's return is announced");
+        rotated.recv().await.expect("the refresh is announced");
+        tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+        assert_eq!(requests(&refresher), 1);
+        assert!(std::fs::read_to_string(login.path()).expect("login").contains("refresh-token-two"));
+        task.abort();
+    }
+
+    // Behaviour: a login that cannot be read as it falls due is still due, and is read again at the
+    // backoff, as no event says when it can be.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_unreadable_as_it_falls_due_is_refreshed_once_readable() {
+        let now = flotilla_resources::clock::now();
+        let login = LinkedLogin::new(now + Duration::hours(1));
+        let clock = AsksOnce::start();
+        clock.arm(login.make_unreadable());
+        let refresher = fake(vec![rotated_to(now + Duration::hours(8))]);
+        let (task, mut rotated) = run_on(login.path(), refresher.clone(), clock);
+        // Past its expiry, which ends the access token and not the refresh token.
+        tokio::time::sleep(std::time::Duration::from_secs(2 * 60 * 60)).await;
+        assert!(rotated.try_recv().is_err());
+
+        login.restore();
+        let readable = tokio::time::Instant::now();
+
+        rotated.recv().await.expect("the refresh is announced");
+        assert!(readable.elapsed() <= RETRY_MAXIMUM, "read again after {:?}", readable.elapsed());
+        tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+        assert_eq!(requests(&refresher), 1);
+        task.abort();
+    }
+
+    // Behaviour: a login that cannot be read as its refresher starts is found once it can be.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_unreadable_at_the_start_is_found_once_readable() {
+        let login = LinkedLogin::new(flotilla_resources::clock::now() + Duration::hours(8));
+        login.make_unreadable()();
+        let refresher = fake(vec![]);
+        let (task, mut rotated) = run(login.path(), refresher.clone());
+        tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+        assert!(rotated.try_recv().is_err());
+
+        login.restore();
+
+        rotated.recv().await.expect("the login is announced");
+        assert_eq!(requests(&refresher), 0);
+        task.abort();
+    }
+
+    // Behaviour: a refused refresh token is not sent again because its file could not be read for a
+    // while. The file is put back as the refresher puts off the read that failed.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_login_is_not_sent_again_after_a_failed_read() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
+        let refresher = fake(vec![Err(CodexRefreshFailure::DeadRefreshToken("refresh_token_reused".into()))]);
+        let clock = AsksOnce::start();
+        let (task, mut rotated) = run_on(path.clone(), refresher.clone(), clock.clone());
+        tokio::time::sleep(std::time::Duration::from_secs(5 * 60 * 60)).await;
+        assert_eq!(requests(&refresher), 1);
+
+        let aside = dir.path().join("aside");
+        clock.arm({
+            let (path, aside) = (path.clone(), aside.clone());
+            move || {
+                std::fs::remove_dir(&path).expect("remove directory");
+                std::fs::rename(aside, path).expect("put back");
+            }
+        });
+        std::fs::rename(&path, &aside).expect("move away");
+        std::fs::create_dir(&path).expect("directory");
+
+        rotated.recv().await.expect("the login's return is announced");
+        tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
+        assert_eq!(requests(&refresher), 1);
         task.abort();
     }
 
@@ -1001,11 +1213,38 @@ mod tests {
             endpoint.answer.notify_one();
         };
 
-        let due = read_held(&path).await;
+        let due = read_held(&path).await.ok();
         let (refreshed, ()) = tokio::join!(login.refresh_once(due.as_ref()), operator);
 
         assert!(matches!(refreshed, Err(CodexRefreshFailure::Superseded)));
         assert!(std::fs::read_to_string(&path).expect("login").contains("refresh-operator"));
+    }
+
+    // Behaviour: a login moved away while it is refreshed, and then back over what the refresh wrote,
+    // is not sent again: its refresh token is spent.
+    #[tokio::test(start_paused = true)]
+    async fn a_spent_login_moved_back_is_not_sent_again() {
+        let dir = TempDir::new().expect("tempdir");
+        let now = flotilla_resources::clock::now();
+        let path = write_auth_file(&dir, "refresh-one", &jwt_with_exp(now + Duration::hours(8)));
+        let aside = dir.path().join("aside");
+        let response = rotated_to(now + Duration::hours(48)).ok();
+        let endpoint = Arc::new(HeldRefresher { asked: Default::default(), answer: Default::default(), response: StdMutex::new(response) });
+        let (task, mut rotated) = run_on(path.clone(), endpoint.clone(), Arc::new(PausedClock::start()));
+        endpoint.asked.notified().await;
+        std::fs::rename(&path, &aside).expect("move away");
+        endpoint.answer.notify_one();
+        rotated.recv().await.expect("the refresh is announced");
+
+        // Time must not jump to the next refresh while the watch's thread reports.
+        let watching = busy();
+        std::fs::rename(&aside, &path).expect("move back");
+        rotated.recv().await.expect("the spent login, still live, is announced");
+        drop(watching);
+
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(24 * 60 * 60), endpoint.asked.notified()).await;
+        assert!(asked.is_err(), "the endpoint was asked again");
+        task.abort();
     }
 
     // Behaviour: a refresh that brings no longer-lived token is retried at the backoff, not at once.
