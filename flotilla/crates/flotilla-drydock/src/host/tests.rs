@@ -12,6 +12,8 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
+use sha2::{Digest, Sha256};
+
 use super::*;
 use crate::agent::tests::{SocketAgent, Sshd};
 use flotilla_environment::environment::{agent::AgentRunner, VesselAgent, VesselError};
@@ -149,8 +151,8 @@ struct Fixture {
 fn fixture(transport: Arc<dyn AgentTransport>) -> Fixture {
     let root = tempfile::Builder::new().prefix("fva-").tempdir_in("/tmp").unwrap();
     let directory = root.path().join("run/flotilla/v/vessel");
-    let executable = root.path().join("drydock-agent-build");
-    std::fs::write(&executable, STUB_AGENT).unwrap();
+    let executable = PinnedFile::new(root.path().join("drydock-agent-build"));
+    std::fs::write(executable.path(), STUB_AGENT).unwrap();
     let host = FakeHost::new();
     let base = BaseLayer::declared(
         [("PATH".to_string(), "/opt/supplied/bin:/usr/bin:/bin".to_string()), ("TOOL_HOME".to_string(), "/opt/supplied".to_string())],
@@ -332,10 +334,9 @@ struct SharedHost {
 fn shared_host() -> SharedHost {
     let root = tempfile::Builder::new().prefix("fvc-").tempdir_in("/tmp").unwrap();
     let store = root.path().join("state/flotilla/content-store");
-    let executable = root.path().join("drydock-agent-build");
-    std::fs::write(&executable, STUB_AGENT).unwrap();
+    let executable = PinnedFile::new(root.path().join("drydock-agent-build"));
+    std::fs::write(executable.path(), STUB_AGENT).unwrap();
     let host = FakeHost::new();
-    let build = Arc::new(OnceCell::new());
     let base = BaseLayer::declared([("PATH".to_string(), "/usr/bin:/bin".to_string())], &Default::default()).unwrap();
     let vessels = ["a", "b"]
         .into_iter()
@@ -351,7 +352,6 @@ fn shared_host() -> SharedHost {
                 Duration::from_secs(10),
                 &base,
             )
-            .with_executable_cache(build.clone())
             .with_store(store.clone());
             let controller = root.path().join("controller").join(vessel);
             std::fs::create_dir_all(&controller).unwrap();
@@ -469,7 +469,7 @@ async fn a_stopped_controller_leaves_nothing_forwarding() {
         impl AgentConnector for Direct {
             async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
                 let connected = connect_current(|| self.0.open(&self.1), &platform_of(&self.2), b"current", Duration::from_secs(10)).await;
-                Ok(connected.map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>).map_err(|e| e.to_string())?)
+                Ok(connected.map(|client| Arc::new(DrydockClient::new(client)) as Arc<dyn AgentClient>).map_err(|e| e.to_string())?)
             }
         }
         Arc::new(Direct(transport, socket, platform))
@@ -581,8 +581,8 @@ async fn a_connect_dropped_partway_through_an_upgrade_logs_it_abandoned() {
     let directory = root.path().join("vessel");
     std::fs::create_dir(&directory).unwrap();
     let build = (0..2 * 1024 * 1024).map(|byte: u32| byte as u8).collect::<Vec<_>>();
-    let executable = root.path().join("drydock-agent-build");
-    std::fs::write(&executable, &build).unwrap();
+    let executable = PinnedFile::new(root.path().join("drydock-agent-build"));
+    std::fs::write(executable.path(), &build).unwrap();
     let _agent = SocketAgent::start(directory.join(AGENT_SOCKET), &build, true);
     let held = Arc::new(tokio::sync::Notify::new());
     let transport = Arc::new(HeldTransport { limit: 512 * 1024, held: Arc::clone(&held), opened: AtomicUsize::new(0) });
@@ -644,8 +644,8 @@ impl AgentTransport for Unreachable {
 #[tokio::test]
 async fn a_connect_that_never_reached_the_agent_asks_nothing_after_failing() {
     let root = tempfile::Builder::new().prefix("fvn-").tempdir_in("/tmp").unwrap();
-    let executable = root.path().join("drydock-agent-build");
-    std::fs::write(&executable, STUB_AGENT).unwrap();
+    let executable = PinnedFile::new(root.path().join("drydock-agent-build"));
+    std::fs::write(executable.path(), STUB_AGENT).unwrap();
     let transport = Arc::new(Unreachable::default());
     let connector = HostAgentConnector::new(
         FakeHost::new(),
@@ -676,4 +676,32 @@ fn uname_names_map_to_drydock_platforms() {
     assert_eq!(platform_from_uname("Linux\n", "x86_64\n"), Platform::new("linux", "amd64"));
     assert_eq!(platform_from_uname("Darwin", "arm64"), Platform::new("darwin", "arm64"));
     assert_eq!(platform_from_uname("Linux", "aarch64"), Platform::new("linux", "arm64"));
+}
+
+// #6202: a build whose file was replaced since it was first read fails the connect and says so. The
+// agent there keeps running: one started afresh would be sent the same file.
+#[tokio::test]
+async fn a_replaced_build_fails_the_connect_without_a_bootstrap() {
+    let root = tempfile::Builder::new().prefix("fvp-").tempdir_in("/tmp").unwrap();
+    let directory = root.path().join("vessel");
+    std::fs::create_dir(&directory).unwrap();
+    let executable = PinnedFile::new(root.path().join("drydock-agent-build"));
+    std::fs::write(executable.path(), STUB_AGENT).unwrap();
+    let digest = executable.contents().await.unwrap().sha256().to_owned();
+    std::fs::write(executable.path(), b"another build").unwrap();
+    let _agent = SocketAgent::start(directory.join(AGENT_SOCKET), STUB_AGENT, true);
+    let host = FakeHost::new();
+    let connector = HostAgentConnector::new(
+        host.clone(),
+        Arc::new(LocalTransport),
+        directory.clone(),
+        Platform::current(),
+        executable.clone(),
+        Duration::from_secs(30),
+        &BaseLayer::default(),
+    );
+    let error = connector.connect().await.err().unwrap().to_string();
+    assert!(error.contains(&digest) && error.contains(&executable.path().display().to_string()), "{error}");
+    assert_eq!(host.starts.load(Ordering::SeqCst), 0);
+    assert!(!directory.join(AGENT_EXECUTABLE).exists(), "nothing is installed");
 }

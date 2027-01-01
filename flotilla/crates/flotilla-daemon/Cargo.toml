@@ -113,6 +113,7 @@ libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
 flotilla-people = {workspace = true}
+rigging-pinned-file = {workspace = true}
 rigging-stream = {workspace = true}
 flotilla-cli = {workspace = true}
 flotilla-relay-store-testkit = {workspace = true}

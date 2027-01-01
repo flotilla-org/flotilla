@@ -4,11 +4,18 @@
 //! build by the current client, so a change that breaks the path fails here.
 mod support;
 use drydock_agent::{Agent, ArtifactSource, Client, Configuration, ErrorKind, Exec, Fetch, Platform, ProcessState, Unpack};
+use drydock_transport::ByteStream;
+use rigging_pinned_file::{Changed, PinnedFile};
 use std::{
+    io,
     path::{Path, PathBuf},
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, ready},
     time::{Duration, Instant},
 };
 use support::*;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// The released agent named by `tests/fixtures/previous-agent.json` for this
 /// platform, fetched from its tools image layer through an in-process agent's
@@ -225,6 +232,125 @@ async fn the_next_contact_resumes_a_partial_upload() {
     let upgraded = Client::connect_current(|| dial(&socket), &Platform::current(), &current, Duration::from_secs(30)).await.unwrap();
     assert_eq!(upgraded.hello().fingerprint, digest);
     assert_eq!(std::fs::read(&executable).unwrap(), current);
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+}
+
+/// A connection that counts what is written to it, keeping its start, and breaks once `limit` bytes
+/// have been.
+struct Cut {
+    stream: tokio::net::UnixStream,
+    limit: usize,
+    written: Arc<Mutex<Written>>,
+}
+#[derive(Default)]
+struct Written {
+    bytes: usize,
+    start: Vec<u8>,
+}
+impl AsyncRead for Cut {
+    fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(context, buffer)
+    }
+}
+impl AsyncWrite for Cut {
+    fn poll_write(mut self: Pin<&mut Self>, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        let left = self.limit - self.written.lock().unwrap().bytes;
+        if left == 0 {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        let wrote = ready!(Pin::new(&mut self.stream).poll_write(context, &bytes[..bytes.len().min(left)]))?;
+        let mut written = self.written.lock().unwrap();
+        written.bytes += wrote;
+        if written.start.len() < 4096 {
+            written.start.extend_from_slice(&bytes[..wrote]);
+        }
+        Poll::Ready(Ok(wrote))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
+    }
+}
+
+// A build sent from its file: an upload whose connection breaks partway is continued from what the
+// agent holds, sending only the rest, and states its length as every released agent has been sent it.
+#[tokio::test]
+async fn an_upload_from_a_file_continues_where_its_connection_broke() {
+    let current = agent_binary();
+    let older = [current.as_slice(), b"older agent"].concat();
+    let dir = tempfile::tempdir().unwrap();
+    let build = PinnedFile::new(dir.path().join("build"));
+    std::fs::write(build.path(), &current).unwrap();
+    let (executable, socket, mut child) = vessel(dir.path(), &older);
+    drop(connect(&socket, "").await);
+    let attempt = async |limit| {
+        let written = Arc::new(Mutex::new(Written::default()));
+        let open = async || {
+            let stream = tokio::net::UnixStream::connect(&socket).await?;
+            Ok(Box::new(Cut { stream, limit, written: written.clone() }) as ByteStream)
+        };
+        let connected = Client::connect_current(open, &Platform::current(), &build, Duration::from_secs(30)).await;
+        let written = std::mem::take(&mut *written.lock().unwrap());
+        (connected, written.bytes, String::from_utf8_lossy(&written.start).to_lowercase())
+    };
+    let (broken, _, start) = attempt(current.len() / 2).await;
+    assert!(broken.is_err());
+    assert!(start.contains(&format!("\r\ncontent-length: {}\r\n", current.len())) && !start.contains("transfer-encoding"), "{start}");
+    let held = connect(&socket, "").await.upload_offset(&sha256(&current)).await.unwrap();
+    assert!(!held.1 && held.0 > current.len() as u64 / 4, "{held:?}");
+
+    let rest = current.len() - held.0 as usize;
+    let (connected, sent, start) = attempt(usize::MAX).await;
+    assert_eq!(connected.unwrap().hello().fingerprint, sha256(&current));
+    assert!(start.contains(&format!("\r\ncontent-length: {rest}\r\n")) && !start.contains("transfer-encoding"), "{start}");
+    assert!((rest..rest + 16_384).contains(&sent), "{sent} bytes sent for the {rest} the agent did not hold");
+    assert!(std::fs::read(&executable).unwrap() == current);
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+}
+
+// A build whose file changes under the host: the upload fails naming the file, having sent only bytes
+// that were the build's, and the agent stays as it was. The file put back, the upload goes on from there.
+#[tokio::test]
+async fn a_build_whose_file_changed_is_never_sent() {
+    let current = agent_binary();
+    let older = [current.as_slice(), b"older agent"].concat();
+    let dir = tempfile::tempdir().unwrap();
+    let build = PinnedFile::new(dir.path().join("build"));
+    std::fs::write(build.path(), &current).unwrap();
+    build.contents().await.unwrap();
+    let (executable, socket, mut child) = vessel(dir.path(), &older);
+    drop(connect(&socket, "").await);
+    let upgrade = async || Client::connect_current(|| dial(&socket), &Platform::current(), &build, Duration::from_secs(30)).await;
+    let replace = |contents: &[u8]| {
+        let other = dir.path().join("other");
+        std::fs::write(&other, contents).unwrap();
+        std::fs::rename(other, build.path()).unwrap();
+    };
+    let held = async || connect(&socket, "").await.upload_offset(&sha256(&current)).await.unwrap();
+
+    replace(&older);
+    let error = upgrade().await.err().unwrap();
+    assert!(Changed::is(&error) && error.to_string().contains(&build.path().display().to_string()), "{error}");
+    assert_eq!(held().await, (0, false));
+
+    let mut edited = current.clone();
+    let half = current.len() / 2;
+    edited[half] ^= 1;
+    replace(&edited);
+    let error = upgrade().await.err().unwrap();
+    assert!(Changed::is(&error), "{error}");
+    let (sent, complete) = held().await;
+    assert!(!complete && sent <= half as u64, "{sent} of {half} unchanged bytes");
+    assert_eq!(connect(&socket, "").await.hello().fingerprint, sha256(&older));
+    assert!(std::fs::read(&executable).unwrap() == older);
+
+    replace(&current);
+    assert_eq!(upgrade().await.unwrap().hello().fingerprint, sha256(&current));
+    assert!(std::fs::read(&executable).unwrap() == current);
     child.kill().await.unwrap();
     child.wait().await.unwrap();
 }

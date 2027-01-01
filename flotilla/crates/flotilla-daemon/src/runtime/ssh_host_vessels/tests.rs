@@ -210,7 +210,7 @@ impl AgentConnector for LocalConnector {
             Duration::from_secs(5),
         )
         .await
-        .map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>)
+        .map(|client| Arc::new(DrydockClient::new(client)) as Arc<dyn AgentClient>)
         .map_err(VesselError::from)
     }
 }

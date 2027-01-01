@@ -1,13 +1,21 @@
 //! Drydock's vessel agent client behind flotilla's [`AgentClient`], and the
 //! [`AgentLink`] that connects it.
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use async_trait::async_trait;
+use drydock_agent::Executable;
 use flotilla_environment::environment::{
     agent::client::{self as flotilla, AgentClient, AgentLink, ByteStream, Open, Output},
     DirEntry, EntryKind, FileFollow, VesselError,
 };
 use flotilla_environment::guest_tools::GuestTools;
+use rigging_alloc::held::{Claim, Figure};
+use rigging_pinned_file::PinnedFile;
 
 /// Drydock's own link to vessel agents.
 pub struct DrydockLink;
@@ -23,11 +31,11 @@ impl AgentLink for DrydockLink {
         &self,
         open: &mut Open<'a>,
         platform: &flotilla::Platform,
-        executable: &[u8],
+        executable: &PinnedFile,
         timeout: Duration,
     ) -> io::Result<Arc<dyn AgentClient>> {
         let client = connect_current(transports(open), &platform_of(platform), executable, timeout).await?;
-        Ok(Arc::new(DrydockClient(client)))
+        Ok(Arc::new(DrydockClient::new(client)))
     }
     async fn connect_running<'a>(
         &self,
@@ -36,7 +44,7 @@ impl AgentLink for DrydockLink {
         timeout: Duration,
     ) -> io::Result<Arc<dyn AgentClient>> {
         let client = connect_until(transports(open), &platform_of(platform), None, timeout).await?;
-        Ok(Arc::new(DrydockClient(client)))
+        Ok(Arc::new(DrydockClient::new(client)))
     }
     fn tools_image(&self) -> Result<String, String> {
         let compiled = || drydock::launch::build_tools_digest().map(str::to_owned).map_err(|error| error.to_string());
@@ -174,17 +182,14 @@ fn store_full(error: io::Error) -> io::Error {
 pub async fn connect_current<F, Fut>(
     open: F,
     platform: &drydock_protocol::Platform,
-    executable: &[u8],
+    executable: impl Into<Executable<'_>>,
     timeout: Duration,
 ) -> io::Result<drydock_agent::Client>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = io::Result<drydock_transport::ByteStream>>,
 {
-    if executable.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "current agent executable is empty"));
-    }
-    connect_until(open, platform, Some(executable), timeout).await
+    connect_until(open, platform, Some(executable.into()), timeout).await
 }
 
 /// [`connect_current`] to `executable`, or without one to the agent the vessel
@@ -192,7 +197,7 @@ where
 async fn connect_until<F, Fut>(
     mut open: F,
     platform: &drydock_protocol::Platform,
-    executable: Option<&[u8]>,
+    executable: Option<Executable<'_>>,
     timeout: Duration,
 ) -> io::Result<drydock_agent::Client>
 where
@@ -258,8 +263,21 @@ fn no_such_program(error: &io::Error) -> Option<Output> {
         .then(|| (Vec::new(), refusal.to_string().into_bytes(), flotilla::ExitStatus { code: Some(127) }))
 }
 
+/// What a connection to an agent holds when nothing is under way: the HTTP/2 connection's read and
+/// write buffers (8 and 16 KiB), its tables, and the tasks that drive it. Most of it is hyper's and
+/// h2's, which cannot be asked; `tests/upgrading_agents.rs` holds this to what is measured. h2 also
+/// keeps room for the most frames that ever waited to be read, which this leaves out.
+pub const CONNECTION_BYTES: usize = 48 << 10;
+
 /// One connection to a vessel's drydock agent.
-pub struct DrydockClient(pub drydock_agent::Client);
+pub struct DrydockClient(drydock_agent::Client, Claim);
+
+impl DrydockClient {
+    pub fn new(client: drydock_agent::Client) -> Self {
+        static HELD: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("vessel agent connections"));
+        Self(client, HELD.claim(CONNECTION_BYTES, 1))
+    }
+}
 
 fn exec(exec: flotilla::Exec) -> drydock_agent::Exec {
     let user = exec.user.map(|user| drydock_protocol::User { uid: user.uid, gid: user.gid });

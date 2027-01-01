@@ -100,7 +100,7 @@ async fn binary_upgrade_preserves_children_and_gates_mismatched_client() {
     assert_mismatch(mismatch.remove_outward_forward("x").await);
     assert_mismatch(mismatch.register_host_endpoint("x".into(), Endpoint::Unix(file.clone())));
     assert!(!file.exists());
-    mismatch.upgrade(new_binary).await.unwrap();
+    mismatch.upgrade(&new_binary).await.unwrap();
     drop(mismatch);
     let upgraded = connect_compatible(&socket, &new).await;
     assert_eq!(child.id(), Some(pid));
@@ -130,7 +130,7 @@ async fn binary_upgrade_preserves_children_and_gates_mismatched_client() {
     .expect("inherited child must be reaped after exiting");
     // An executable rejected by exec(2) must restore and re-run the previous
     // generation, rather than leaving a vessel without its control agent.
-    upgraded.upgrade(b"not an executable".to_vec()).await.unwrap();
+    upgraded.upgrade(b"not an executable").await.unwrap();
     drop(upgraded);
     tokio::time::timeout(Duration::from_secs(10), async {
         while executable.with_extension("prev").exists() {
@@ -202,7 +202,7 @@ async fn failed_file_write_never_publishes_a_partial_file_or_upgrade() {
     assert_eq!(detail.operation, "file.write");
     assert_eq!(detail.subject, path.display().to_string());
     assert_eq!(std::fs::read(&path).unwrap(), b"original");
-    let error = client.upgrade(vec![7; 8192]).await.unwrap_err();
+    let error = client.upgrade(&[7; 8192]).await.unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::FileTooLarge, "{error}");
     assert!(error.to_string().contains("upload.append"), "{error}");
     assert!(!executable.with_extension("upgrade").exists());
@@ -226,7 +226,7 @@ async fn candidate_that_dies_before_confirmation_rolls_back_on_next_start() {
     let client = connect(&socket, &fingerprint).await;
     assert_eq!(std::fs::metadata(&run).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
-    client.upgrade(b"#!/bin/sh\nexit 42\n".to_vec()).await.unwrap();
+    client.upgrade(b"#!/bin/sh\nexit 42\n").await.unwrap();
     drop(client);
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await.unwrap().unwrap();
     assert_eq!(status.code(), Some(42));
@@ -427,7 +427,7 @@ async fn unconfirmed_candidate_rolls_back_even_after_serving_hello() {
     let mut candidate = binary.clone();
     candidate.extend_from_slice(b"unconfirmed candidate");
     let new = sha256(&candidate);
-    client.upgrade(candidate).await.unwrap();
+    client.upgrade(&candidate).await.unwrap();
     drop(client);
     let probe = connect_compatible(&socket, &new).await;
     for _ in 0..5 {
@@ -508,7 +508,7 @@ async fn upgrade_resumes_a_partial_upload_of_the_same_digest() {
     let half = candidate.len() / 2;
     let _ = client.upload(&new, length, std::io::Cursor::new(candidate[..half].to_vec())).await;
     assert_eq!(client.upload_offset(&new).await.unwrap(), (half as u64, false), "the cut-off upload is left incomplete");
-    client.upgrade(candidate.clone()).await.unwrap();
+    client.upgrade(&candidate).await.unwrap();
     drop(client);
     let candidate_client = connect_compatible(&socket, &new).await;
     candidate_client.confirm_upgrade().await.unwrap();

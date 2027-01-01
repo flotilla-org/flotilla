@@ -52,7 +52,7 @@ pub mod upgrade;
 mod watch;
 #[cfg(unix)]
 pub use artifacts::{Collected, collect};
-pub use client::{Client, Download, ExecOutput, Process};
+pub use client::{Client, Download, ExecOutput, Executable, Process};
 pub use devices::Device;
 pub use drydock_protocol::service::{ExitStatus, Service, ServiceInfo, ServiceOutput, ServiceState};
 pub use drydock_protocol::{DiskReport, DiskWatch, Filesystem, Holding, ReservedSpace};

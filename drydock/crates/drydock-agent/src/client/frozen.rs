@@ -6,6 +6,10 @@
 use super::*;
 use hyper::client::conn::http1;
 
+/// The most of an upload the connection gathers before it writes; hyper's default is some 400 KiB. One
+/// host upgrades all its vessels at once.
+const BUFFER: usize = 64 << 10;
+
 pub(super) struct UpgradePath {
     sender: http1::SendRequest<RequestBody>,
     driver: tokio::task::JoinHandle<()>,
@@ -19,8 +23,11 @@ impl Drop for UpgradePath {
 impl UpgradePath {
     /// HTTP/1.1 on a fresh connection to the agent, and its hello.
     pub(super) async fn connect(stream: ByteStream) -> io::Result<Self> {
-        let (sender, connection) =
-            http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|e| link_error("HTTP/1.1 handshake", e))?;
+        let (sender, connection) = http1::Builder::new()
+            .max_buf_size(BUFFER)
+            .handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .map_err(|e| link_error("HTTP/1.1 handshake", e))?;
         let driver = tokio::spawn(async move {
             let _ = connection.with_upgrades().await;
         });
@@ -96,26 +103,24 @@ impl UpgradePath {
         }
     }
     /// Upload `executable` as a blob unless the agent holds it, continuing
-    /// any upload of it an earlier attempt left. Returns its digest.
-    pub(super) async fn put(&mut self, executable: &[u8]) -> io::Result<String> {
-        let sha256 = format!("{:x}", Sha256::digest(executable));
-        let length = executable.len() as u64;
-        let (uri, headers, rest) = match self.state(&sha256).await? {
-            Some((_, true)) => return Ok(sha256),
+    /// any upload of it an earlier attempt left.
+    pub(super) async fn put(&mut self, executable: Executable<'_>, build: &Build) -> io::Result<()> {
+        let Build { sha256, length } = build;
+        let (uri, headers, start) = match self.state(sha256).await? {
+            Some((_, true)) => return Ok(()),
             None => {
                 let mut headers = upload_headers(true, "application/octet-stream");
                 headers.push(("upload-length", length.to_string()));
-                (format!("/blobs/{sha256}"), headers, executable)
+                (format!("/blobs/{sha256}"), headers, 0)
             }
             Some((offset, false)) => {
                 let mut headers = upload_headers(true, "application/partial-upload");
                 headers.push(("upload-offset", offset.to_string()));
-                (format!("/uploads/{sha256}"), headers, &executable[offset.min(length) as usize..])
+                (format!("/uploads/{sha256}"), headers, offset.min(*length))
             }
         };
         let method = if uri.starts_with("/blobs/") { "PUT" } else { "PATCH" };
-        self.exchange(method, &uri, &headers, full(Bytes::copy_from_slice(rest))).await?;
-        Ok(sha256)
+        executable.send_from(start, true, |body| self.exchange(method, &uri, &headers, body)).await.map(drop)
     }
     /// Activate the completed upload of `sha256`; the agent drains for up to
     /// `drain`, then re-execs. An agent from before the drain sends no body.

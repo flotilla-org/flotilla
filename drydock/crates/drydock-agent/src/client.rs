@@ -8,7 +8,6 @@ use crate::{
 use bytes::Bytes;
 use drydock_transport::http::{self as link, BYTE_STREAM};
 use http_body_util::{BodyExt, Empty, Full, StreamBody, combinators::UnsyncBoxBody};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
@@ -19,7 +18,11 @@ use std::{
 };
 use tokio::{io::AsyncRead, task::JoinSet};
 
+mod executable;
 mod frozen;
+
+use executable::Build;
+pub use executable::Executable;
 
 /// SIGKILL in the guest, whose signal numbers Linux and macOS share.
 const SIGKILL: i32 = 9;
@@ -396,14 +399,16 @@ impl Client {
     pub async fn connect_current<F, Fut>(
         mut open: F,
         platform: &Platform,
-        executable: &[u8],
+        executable: impl Into<Executable<'_>>,
         timeout: std::time::Duration,
     ) -> io::Result<Self>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = io::Result<ByteStream>>,
     {
-        if executable.is_empty() {
+        let executable = executable.into();
+        let build = executable.build().await?;
+        if build.length == 0 {
             return Err(io::Error::new(io::ErrorKind::Unsupported, format!("agent build for platform {platform} is empty")));
         }
         let mut observed = Observed::default();
@@ -411,20 +416,20 @@ impl Client {
             let mut path = frozen::UpgradePath::connect(open().await?).await?;
             observed.hello(&path.hello);
             path.check_platform(platform)?;
-            let expected = format!("{:x}", Sha256::digest(executable));
+            let expected = &build.sha256;
             // Only the build this host wants is confirmed. Another candidate
             // on probation is replaced below by activating the wanted one,
             // and was never installed.
-            if path.hello.fingerprint == expected {
+            if path.hello.fingerprint == *expected {
                 if path.hello.probation {
                     path.confirm().await?;
                 }
-                return path.into_client(&expected).await;
+                return path.into_client(expected).await;
             }
-            let digest = path.put(executable).await?;
+            path.put(executable, &build).await?;
             // Activation acknowledgement is advisory: re-exec can close the
             // stream before the response arrives. Only the next hello decides.
-            match path.activate(&digest, UPGRADE_DRAIN.min(timeout / 2)).await {
+            match path.activate(expected, UPGRADE_DRAIN.min(timeout / 2)).await {
                 Ok(activated) if !activated.running.is_empty() => {
                     let running: Vec<_> = activated.running.iter().map(|p| format!("{} ({})", p.id, p.program)).collect();
                     tracing::warn!(running = %running.join(", "), "agent processes outlived the upgrade drain and lost their handles");
@@ -439,11 +444,11 @@ impl Client {
             loop {
                 match open().await {
                     Ok(stream) => match frozen::UpgradePath::connect(stream).await {
-                        Ok(mut path) if path.hello.fingerprint == expected => {
+                        Ok(mut path) if path.hello.fingerprint == *expected => {
                             if path.hello.probation {
                                 path.confirm().await?;
                             }
-                            return path.into_client(&expected).await;
+                            return path.into_client(expected).await;
                         }
                         Ok(path) => observed.hello(&path.hello),
                         Err(error) => observed.failure = Some(format!("last hello error: {error}")),
@@ -824,10 +829,13 @@ impl Client {
         content: impl AsyncRead + Send + 'static,
         complete: bool,
     ) -> io::Result<(u64, bool)> {
+        self.send_creation(sha256, length, streamed(content), complete).await
+    }
+    async fn send_creation(&self, sha256: &str, length: Option<u64>, body: RequestBody, complete: bool) -> io::Result<(u64, bool)> {
         let uri = format!("/blobs/{}", digest(sha256)?);
         let mut headers = upload_headers(complete, "application/octet-stream");
         headers.extend(length.map(|length| ("upload-length", length.to_string())));
-        Ok(progress(&self.link.send("PUT", &uri, &headers, streamed(content)).await?))
+        Ok(progress(&self.link.send("PUT", &uri, &headers, body).await?))
     }
     /// Upload append: continue the upload at exactly `offset` with `content`,
     /// which with `complete` is the rest of the blob.
@@ -838,10 +846,13 @@ impl Client {
         content: impl AsyncRead + Send + 'static,
         complete: bool,
     ) -> io::Result<(u64, bool)> {
+        self.send_append(sha256, offset, streamed(content), complete).await
+    }
+    async fn send_append(&self, sha256: &str, offset: u64, body: RequestBody, complete: bool) -> io::Result<(u64, bool)> {
         let uri = format!("/uploads/{}", digest(sha256)?);
         let mut headers = upload_headers(complete, "application/partial-upload");
         headers.push(("upload-offset", offset.to_string()));
-        Ok(progress(&self.link.send("PATCH", &uri, &headers, streamed(content)).await?))
+        Ok(progress(&self.link.send("PATCH", &uri, &headers, body).await?))
     }
     /// How many bytes of the upload named by `sha256` the agent holds, and
     /// whether it is complete; (0, false) when there is no such upload.
@@ -942,7 +953,7 @@ impl Client {
 
     /// Upload then activate. Reconnect afterwards and verify the new hello
     /// fingerprint, then confirm, before using any generation-specific routes.
-    pub async fn upgrade(&self, executable: impl Into<Bytes>) -> io::Result<()> {
+    pub async fn upgrade(&self, executable: impl Into<Executable<'_>>) -> io::Result<()> {
         let digest = self.put_upgrade(executable.into()).await?;
         self.activate_upgrade(&digest).await
     }
@@ -952,18 +963,27 @@ impl Client {
     /// into published tools images) take it whole through `PUT /upgrade`.
     /// That legacy path can go once no published tools image bakes such an
     /// agent.
-    async fn put_upgrade(&self, executable: Bytes) -> io::Result<String> {
-        let digest = format!("{:x}", Sha256::digest(&executable));
+    async fn put_upgrade(&self, executable: Executable<'_>) -> io::Result<String> {
+        let Build { sha256, length } = executable.build().await?;
         if !self.hello.features.iter().any(|feature| feature == "uploads") {
-            let response =
-                self.link.send("PUT", "/upgrade", &[("content-type", "application/octet-stream".into())], full(executable)).await?;
+            let headers = [("content-type", "application/octet-stream".to_owned())];
+            let response = executable.send_from(0, true, |body| self.link.send("PUT", "/upgrade", &headers, body)).await?;
             response.into_body().collect().await.map_err(|e| link_error("PUT /upgrade", e))?;
-        } else if self.blob_size(&digest).await?.is_none() {
+        } else if self.blob_size(&sha256).await?.is_none() {
             // An earlier attempt may have left an incomplete upload of this
             // digest, which a fresh upload would be refused over (409 Conflict, "resume it").
-            self.resume_upload(&digest, executable.len() as u64, std::io::Cursor::new(executable)).await?;
+            match self.upload_state(&sha256).await? {
+                Some((_, true)) => {}
+                None => {
+                    executable.send_from(0, false, |body| self.send_creation(&sha256, Some(length), body, true)).await?;
+                }
+                Some((offset, false)) => {
+                    let start = offset.min(length);
+                    executable.send_from(start, false, |body| self.send_append(&sha256, offset, body, true)).await?;
+                }
+            }
         }
-        Ok(digest)
+        Ok(sha256)
     }
     /// Activate the completed upload named by `sha256` as the next agent,
     /// without waiting for running processes.

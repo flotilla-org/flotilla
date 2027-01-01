@@ -5,6 +5,7 @@ use super::client::*;
 use super::{AgentConnector, DirEntry, EntryKind, FileFollow, HostVesselAgent, VesselAgent, VesselError};
 use async_trait::async_trait;
 use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
+use rigging_pinned_file::PinnedFile;
 use std::{
     collections::BTreeMap,
     io,
@@ -132,7 +133,13 @@ pub(crate) struct MemoryLink(pub Arc<MemoryAgent>);
 
 #[async_trait]
 impl AgentLink for MemoryLink {
-    async fn connect<'a>(&self, open: &mut Open<'a>, platform: &Platform, _: &[u8], timeout: Duration) -> io::Result<Arc<dyn AgentClient>> {
+    async fn connect<'a>(
+        &self,
+        open: &mut Open<'a>,
+        platform: &Platform,
+        _: &PinnedFile,
+        timeout: Duration,
+    ) -> io::Result<Arc<dyn AgentClient>> {
         self.connect_running(open, platform, timeout).await
     }
     async fn connect_running<'a>(&self, _: &mut Open<'a>, _: &Platform, timeout: Duration) -> io::Result<Arc<dyn AgentClient>> {

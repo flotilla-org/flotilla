@@ -16,6 +16,7 @@ use flotilla_environment::environment::{
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_resources::PinUnpack;
+use rigging_pinned_file::PinnedFile;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -31,7 +32,7 @@ use tokio::{
 
 /// A connected client, as flotilla's handle holds one.
 fn client(connected: io::Result<Client>) -> Result<Arc<dyn AgentClient>, VesselError> {
-    Ok(Arc::new(DrydockClient(connected?)))
+    Ok(Arc::new(DrydockClient::new(connected?)))
 }
 
 /// Real drydock agent and client, with only their byte transport in memory.
@@ -847,23 +848,24 @@ async fn failed_forward_registration_cleans_path_and_can_retry() {
     drop(viewer);
 }
 
-// Reconnects within one daemon generation use the same pinned executable bytes,
-// even if the source file is later removed (e.g. fleet launcher cleanup).
+// Reconnects within one daemon generation want the same build, even if its file is later removed
+// (e.g. fleet launcher cleanup): only an upload reads it again.
 #[tokio::test]
-async fn connector_caches_generation_bytes_after_first_read() {
+async fn connector_knows_its_build_after_the_first_read() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("agent");
     std::fs::write(&file, b"agent").unwrap();
     let connector = UnixAgentConnector::new(
         link(),
         directory.path().join("absent.sock"),
-        file.clone(),
+        PinnedFile::new(&file),
         flotilla_environment::guest_tools::linux_amd64(),
         Duration::from_millis(20),
     );
     assert!(connector.connect().await.is_err());
-    std::fs::remove_file(file).unwrap();
-    assert!(!connector.connect().await.err().unwrap().to_string().contains("read current drydock agent"));
+    std::fs::remove_file(&file).unwrap();
+    let error = connector.connect().await.err().unwrap().to_string();
+    assert!(!error.contains(&file.display().to_string()), "{error}");
 }
 
 // #3792: a guest forward is how a crew reaches its daemon. Guest connections
