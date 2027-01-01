@@ -153,7 +153,7 @@ fn texts(value: Option<&MetadataValue>) -> Vec<Value> {
 }
 
 impl<'a> SubjectRead<'a> {
-    fn value(&self, key: &str) -> Option<&'a MetadataValue> {
+    pub(crate) fn value(&self, key: &str) -> Option<&'a MetadataValue> {
         self.facts.get(key).map(|entry| &entry.value)
     }
 

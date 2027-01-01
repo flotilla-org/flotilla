@@ -69,7 +69,7 @@ pub(crate) struct States {
 }
 
 impl States {
-    /// Whether `slot` is one of a read's.
+    /// Whether `slot` is one of a read's, or past them.
     pub(crate) fn holds(slot: Slot) -> bool {
         slot >= FIRST
     }

@@ -21,6 +21,7 @@ extern crate self as wheelhouse_core;
 pub mod arrange;
 pub mod arrangement;
 pub mod automation;
+pub mod card;
 pub mod detail;
 pub mod dock;
 mod facts;

@@ -11,6 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::card::Cards;
 use crate::item_actions::{Best, Offers, Opening};
 use crate::picker::{self, ConvoyStart};
 use crate::wait::{SlotWait, WaitReason};
@@ -537,6 +538,7 @@ pub struct Sidebar {
     start_refusals: BTreeMap<WorkspaceId, String>,
     /// What the picker remembers, kept in the dashboard record.
     picker: picker::Memory,
+    pub(crate) cards: Cards,
     finished: Finished,
 }
 

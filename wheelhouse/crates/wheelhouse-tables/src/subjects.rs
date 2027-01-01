@@ -635,6 +635,44 @@ impl Subjects {
         distinct(requests.filter_map(|request| Some(format!("#{}", number(request)?))))
     }
 
+    /// The rows that name `subject`, in the tables' order.
+    pub(crate) fn rows(&self, subject: &Subject) -> Vec<(&str, &DescribedSource, Key)> {
+        let rows = self.rows_of.get(subject);
+        let of = |table: &'_ Table| (rows.into_iter().flatten().filter(|(id, _)| *id == table.id)).map(|(_, key)| *key).collect::<Vec<_>>();
+        self.tables.iter().flat_map(|table| of(table).into_iter().map(|key| (table.name.as_str(), &table.source, key))).collect()
+    }
+
+    /// The rows of other things that open `subject`.
+    pub(crate) fn openings(&self, subject: &Subject) -> Vec<(&DescribedSource, Key)> {
+        let rows = self.opens_of.get(subject).into_iter().flatten();
+        let others = rows.filter(|row| self.read_of(**row).is_some_and(|read| read.subject.as_ref() != Some(subject)));
+        others.filter_map(|(id, key)| Some((&self.tables.iter().find(|table| table.id == *id)?.source, *key))).collect()
+    }
+
+    pub(crate) fn parents(&self, subject: &Subject) -> Vec<Subject> {
+        let rows = self.rows_of.get(subject).into_iter().flatten();
+        distinct(rows.filter_map(|row| self.read_of(*row)?.parent.clone()))
+    }
+
+    /// Its agents, one for each seat in the seats' order, then its other
+    /// children by their labels.
+    pub(crate) fn children(&self, subject: &Subject) -> Vec<Subject> {
+        let agents = self.seats(subject, |_| true).into_values().filter_map(|(_, read)| read.subject.clone());
+        let rows = self.children_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row));
+        let mut others: Vec<(&Option<String>, &Subject)> = rows.filter_map(|read| Some((&read.label, read.subject.as_ref()?))).collect();
+        others.retain(|(_, child)| default_primary_role(&child.kind) != Some(AGENT_ROLE));
+        others.sort();
+        distinct(agents.chain(others.into_iter().map(|(_, child)| child.clone())))
+    }
+
+    pub(crate) fn readiness(&self, subject: &Subject) -> Option<&'static str> {
+        self.rows_of.get(subject)?.iter().find_map(|row| self.read_of(*row)?.readiness)
+    }
+
+    pub(crate) fn source(&self, table: &str) -> Option<&DescribedSource> {
+        self.tables.iter().find(|held| held.name == table).map(|held| &held.source)
+    }
+
     fn read_of(&self, (id, key): RowId) -> Option<&Read> {
         self.tables.iter().find(|t| t.id == id)?.read.get(&key)
     }
