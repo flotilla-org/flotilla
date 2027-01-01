@@ -44,12 +44,12 @@ static js_status write_block(track *t, uint8_t n) {
 }
 
 static js_track_offer offer(uint64_t id, const track *t, const char *label) {
-  js_track_offer o = {id, JS_TRACK_KIND_PLAYBACK, label, NULL, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}};
+  js_track_offer o = {.id = id, .kind = JS_TRACK_KIND_PLAYBACK, .label = label, .direction = JS_TRACK_FROM_SOURCE};
   js_playback_writer_descriptor(t->writer, &o.audio);
   return o;
 }
 
-static js_track_selection selected(uint64_t id) { return (js_track_selection){id, 1, 0}; }
+static js_track_selection selected(uint64_t id) { return (js_track_selection){.id = id, .required = 1}; }
 
 typedef struct host {
   js_local_connection *connection;
@@ -175,7 +175,7 @@ static int offer_carries_the_descriptor_and_settings_floor_the_depth(js_local_co
   h.tracks[0].descriptor = NULL, h.tracks[0].descriptor_len = 0;
   /* Playback flows only from the source. */
   viewer v;
-  js_track_selection writing = {7, 0, 1};
+  js_track_selection writing = {.id = 7, .write = 1};
   CHECK(!attach(&h, b, &writing, 1, &v));
   CHECK(v.admissions[0].result == JS_TRACK_REFUSED_NOT_WRITABLE && !v.rings[0] && !v.doorbell);
   detach(&h, &v);
@@ -388,7 +388,7 @@ static int a_track_added_after_attach_is_selected_late(js_local_connection *a, j
   CHECK(js_tracks_next(v.tracks, 0, &notice) == JS_STATUS_EMPTY);
   /* A ring belongs only with a playback track, and playback needs one. */
   js_track_offer track_a = offer(1, &ta, "default"), track_b = offer(2, &tb, "cue");
-  js_track_offer app = {3, "org.example.cue", "cue", (const uint8_t *)"\1", 1, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}};
+  js_track_offer app = {.id = 3, .kind = "org.example.cue", .label = "cue", .descriptor = (const uint8_t *)"\1", .descriptor_len = 1, .direction = JS_TRACK_FROM_SOURCE};
   CHECK(js_track_notices_add(h.notices, &track_a, NULL) == JS_STATUS_INVALID_ARGUMENT);
   CHECK(js_track_notices_add(h.notices, &app, ta.playback) == JS_STATUS_INVALID_ARGUMENT);
   OK(js_track_notices_add(h.notices, &track_a, ta.playback));
@@ -415,7 +415,7 @@ static int a_track_added_after_attach_is_selected_late(js_local_connection *a, j
   /* An app-kind track is selected late without a ring; writing a
    * source-bound track is refused. */
   OK(js_track_notices_add(h.notices, &app, NULL));
-  js_track_selection writing = {3, 0, 1};
+  js_track_selection writing = {.id = 3, .write = 1};
   OK(select_late(&h, &v, writing, &admission, &position, &none, &again));
   CHECK(admission.result == JS_TRACK_REFUSED_NOT_WRITABLE);
   OK(select_late(&h, &v, selected(3), &admission, &position, &none, &again));
@@ -533,7 +533,7 @@ static js_status publish_frame(js_cpu_producer *producer) {
 static int one_doorbell_wakes_for_video_and_playback(js_local_connection *a, js_local_connection *b) {
   track t;
   OK(create(1, &t));
-  js_track_offer video = {9, JS_TRACK_KIND_VIDEO, "screen", NULL, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}};
+  js_track_offer video = {.id = 9, .kind = JS_TRACK_KIND_VIDEO, .label = "screen", .direction = JS_TRACK_FROM_SOURCE};
   host h = {a, {video, offer(1, &t, "default")}, {t.playback}, 2, NULL, 0};
   viewer v;
   /* Video is selection position 0 and playback position 1. */

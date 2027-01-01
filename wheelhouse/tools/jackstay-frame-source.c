@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
   }
   // The v3 track handshake: video only.
   js_local_connection *connection = 0;
-  js_track_offer video = {1, JS_TRACK_KIND_VIDEO, "default", 0, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}};
+  js_track_offer video = {.id = 1, .kind = JS_TRACK_KIND_VIDEO, .label = "default", .direction = JS_TRACK_FROM_SOURCE};
   js_track_admission admission;
   size_t admitted = 0;
   js_affordances_producer *affordances = 0;

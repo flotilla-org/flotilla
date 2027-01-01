@@ -23,9 +23,9 @@ int main(int argc, char **argv) {
   puts("ready"); fflush(stdout);
   check(js_local_listener_accept(listener, &local));
   /* Video 1, input 2 (refused: no target), and affordances 3 when offered. */
-  js_track_offer tracks[3] = {{1, JS_TRACK_KIND_VIDEO, "default", NULL, 0, JS_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}},
-                              {2, JS_TRACK_KIND_INPUT, "default", NULL, 0, JS_TRACK_TO_SOURCE, 0, {{0}, 0, 0}},
-                              {3, JS_TRACK_KIND_AFFORDANCES, "default", NULL, 0, JS_TRACK_BOTH, 0, {{0}, 0, 0}}};
+  js_track_offer tracks[3] = {{.id = 1, .kind = JS_TRACK_KIND_VIDEO, .label = "default", .direction = JS_TRACK_FROM_SOURCE},
+                              {.id = 2, .kind = JS_TRACK_KIND_INPUT, .label = "default", .direction = JS_TRACK_TO_SOURCE},
+                              {.id = 3, .kind = JS_TRACK_KIND_AFFORDANCES, .label = "default", .direction = JS_TRACK_BOTH}};
   js_track_admission admissions[3]; size_t count = 0;
   js_status handshake = js_handshake_accept_local(&local, "C fixture", JS_CLOCK_DOMAIN_HOST_TIME, tracks,
                                                   strcmp(argv[2], "offered") ? 2 : 3, NULL, 0, NULL, admissions,
