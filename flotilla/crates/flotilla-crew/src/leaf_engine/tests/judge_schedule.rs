@@ -365,7 +365,10 @@ async fn a_supervisor_that_starts_takes_the_stall_that_waited_for_it() {
 #[tokio::test(start_paused = true)]
 async fn a_supervisor_whose_session_starts_takes_the_stall_that_waited_for_it() {
     let mut workflow = supervised_workflow();
-    workflow.supervision = Some(vec![SupervisionTarget::Address { address: "wheelhouse/governor".into() }]);
+    workflow.supervision = Some(vec![
+        SupervisionTarget::ConvoyCrew { vessel: "work".into(), role: "bosun".into() },
+        SupervisionTarget::Address { address: "wheelhouse/governor".into() },
+    ]);
     let case = supervised_case(workflow, &[]).await;
     let (governor, vessel) = unseated_governor_at(&case.home, "governor", true, 1).await;
     let (wake, _) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
