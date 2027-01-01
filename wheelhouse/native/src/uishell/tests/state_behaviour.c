@@ -1853,7 +1853,7 @@ state_menu_shows(Arena *arena, RD_WindowState *ws)
 {
   ui_select_state(ws->ui);
   String8List names = {0};
-  UI_Box *root = ws->ui->ctx_menu_root;
+  UI_Box *root = ws->ui->menus[0].root;
   for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
   {
     if(box->parent->parent == root && box->flags & UI_BoxFlag_DrawBackground && ui_key_match(box->key, ui_key_zero())) { str8_list_pushf(arena, &names, "- "); }
@@ -1866,7 +1866,7 @@ internal void
 state_menu_choose(RD_WindowState *ws, char *label)
 {
   ui_select_state(ws->ui);
-  UI_Box *root = ws->ui->ctx_menu_root, *item = &ui_nil_box;
+  UI_Box *root = ws->ui->menus[0].root, *item = &ui_nil_box;
   for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
   { if(box->flags & UI_BoxFlag_Clickable && str8_match(ui_box_display_string(box), str8_cstring(label), 0)) { item = box; } }
   StateCheck(!ui_box_is_nil(item));
@@ -1880,7 +1880,7 @@ internal B32
 state_menu_says(RD_WindowState *ws, char *text)
 {
   ui_select_state(ws->ui);
-  UI_Box *root = ws->ui->ctx_menu_root;
+  UI_Box *root = ws->ui->menus[0].root;
   for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
   { if(str8_find_needle(ui_box_display_string(box), 0, str8_cstring(text), 0) < ui_box_display_string(box).size) { return 1; } }
   return 0;
@@ -1891,7 +1891,7 @@ internal Vec4F32
 state_menu_run_fill(RD_WindowState *ws)
 {
   ui_select_state(ws->ui);
-  UI_Box *root = ws->ui->ctx_menu_root;
+  UI_Box *root = ws->ui->menus[0].root;
   for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
   { if(str8_find_needle(box->string, 0, str8_lit("###acts_run_button"), 0) < box->string.size) { return box->background_color; } }
   StateCheck(!"a button that runs it");
@@ -2100,7 +2100,7 @@ state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
     state_table_row_menu(ws, other, 1);
     MenuShows("Open;- Answer…;Shred;");
     // Right-aligned to its ⋯.
-    StateCheck(abs_f32(ws->ui->ctx_menu_root->rect.x1 - state_table_row_box(ws, "more", other)->rect.x1) <= 1.f);
+    StateCheck(abs_f32(ws->ui->menus[0].root->rect.x1 - state_table_row_box(ws, "more", other)->rect.x1) <= 1.f);
     state_event(ws, (UI_Event){.kind = UI_EventKind_Press, .slot = UI_EventActionSlot_Cancel, .key = WM_Key_Esc});
     MenuClosed();
     StateCheck(ws->root_controlled_split_selected_workspace_id == home);

@@ -1651,7 +1651,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         }
         if(settled && frame == 12)
         {
-          for(UI_Box *b = test->ctx_menu_root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, test->ctx_menu_root).next)
+          for(UI_Box *b = test->menus[0].root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, test->menus[0].root).next)
           { if(str8_match(ui_box_display_string(b), str8_lit("Remove pin"), 0)) { item_at = center_2f32(b->rect); } }
         }
         if(settled && frame == 9) { hover_offered = uishell_sidebar_card_entity_match(fixture.cards[0].candidate, uishell_sidebar_card_entity(entity)) ||

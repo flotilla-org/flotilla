@@ -49,7 +49,7 @@ uishell_touch_under(RD_WindowState *ws, Vec2F32 pos)
   // What floats over the window has its own content where a boundary is under it.
   UI_State *saved = ui_state;
   ui_select_state(ws->ui);
-  B32 covered = ui_state->ctx_menu_open && contains_2f32(ui_state->ctx_menu_root->rect, pos);
+  B32 covered = ui_menu_contains(ui_state, -1, pos);
   covered |= !ui_box_is_nil(ui_state->root) && ui_hover_card_blocks_pointer(ui_state->root, pos);
   if(!covered && !ui_box_is_nil(ui_state->root))
   {

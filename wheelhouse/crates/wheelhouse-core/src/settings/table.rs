@@ -28,6 +28,7 @@ pub static REMOVED: &[&str] = &[
     "tool_strip_layouts_size",
     "tool_strip_views_size",
     "tool_strip_related_size",
+    "compact_menu_bar",
 ];
 
 pub static SCOPES: &[Scope] = &[
@@ -58,8 +59,7 @@ Scope { name: "user", inherits: None, settings: &[
 
     switch("animations", true).on(Window, "Window").label("Animations").about("Off, everything moves at once. The system's reduce motion stops the flights between workspaces too."),
     switch("mac_window_decorations", true).on(Window, "Window").on_device().label("Mac window buttons").about("Shows the Mac's own close, minimize and zoom buttons in the title bar."),
-    switch("mac_native_menu_bar", false).on(Window, "Window").on_device().label("Mac menu bar").about("Uses the Mac's menu bar instead of the one in the window."),
-    switch("compact_menu_bar", false).on(Window, "Window").label("Compact menu bar").about("One button that drops the menus down, which frees the title bar's row."),
+    switch("mac_native_menu_bar", true).on(Window, "Window").on_device().label("Mac menu bar").about("Has the menus in the Mac's own menu bar. Off, a button in the title bar opens them."),
     switch("popup_windows", true).on(Window, "Window").label("Menus past the window's edge").about("Shows menus, tooltips and cards in windows of their own, where the system can."),
     switch("overlay_scrollbars", true).on(Window, "Window").label("Thin scroll bars").about("They float over what they scroll and fade when idle."),
     switch("use_native_file_system_dialog", false).on(Window, "Window").label("The system's file dialog").about("Opens and saves files with it, instead of Wheelhouse's own."),
@@ -89,7 +89,7 @@ Scope { name: "user", inherits: None, settings: &[
 
     runs("keyboard_shortcuts", "open_palette", "Open commands").on(Keys, "Shortcuts").label("Keyboard shortcuts").about("Each command is listed with its keys, which are changed there."),
     runs("default_shortcuts", "reset_to_default_bindings", "Put back").on(Keys, "Shortcuts").label("Default shortcuts").about("Takes back every shortcut you changed, added or removed."),
-    switch("focus_menu_bar_with_alt", true).on(Keys, "Menus").label("Alt goes to the menu bar").about("Pressing and releasing Alt moves the keyboard there, as on Windows."),
+    switch("focus_menu_bar_with_alt", true).on(Keys, "Menus").label("Alt goes to the menus").about("Pressing and releasing Alt moves the keyboard to their button, and Alt with a menu's letter opens it."),
 
     text("overview_view_mode", Some("rows")).on(Overview, "Layout").label("Overview layout").about("How it lays out the workspaces of a group.")
         .choices(&[("rows", "A row that slides"), ("grid", "A block of tiles")]),

@@ -692,7 +692,6 @@ typedef struct RD_WindowState RD_WindowState;
 typedef enum RD_ChromeNiche
 {
   RD_ChromeNiche_Hidden,
-  RD_ChromeNiche_TitleBarMenu,      // owner-drawn menu bar
   RD_ChromeNiche_TitleBarLeading,   // leading buttons ("a")
   RD_ChromeNiche_TitleBarTrailing,  // trailing buttons ("b")
   RD_ChromeNiche_SidebarActions,    // the control surface's action row (relocation fallback)
@@ -703,7 +702,7 @@ RD_ChromeNiche;
 
 typedef enum RD_ChromeElementKind
 {
-  RD_ChromeElementKind_Menu,
+  RD_ChromeElementKind_Menu,         // the main menus' button, where the system has no menu bar of its own
   RD_ChromeElementKind_SidebarCollapse,
   RD_ChromeElementKind_NewWorkspace,
   RD_ChromeElementKind_WorkspacePath,
@@ -742,6 +741,8 @@ internal UI_Signal rd_chrome_build_reveal_workspace(CFG_Node *owner_cfg);
 // the detach glyph: a plug pulled apart, drawn in the box's text colour
 internal UI_BOX_CUSTOM_DRAW(rd_workspace_detach_icon_draw);
 internal UI_Signal rd_chrome_build_sidebar_collapse(CFG_Node *owner_cfg);
+internal UI_Signal rd_chrome_build_menu_button(RD_WindowState *ws);
+internal String8 rd_path_fit(Arena *arena, FNT_Tag font, F32 size, String8Array parts, F32 width);
 
 typedef struct UIShell_SidebarState UIShell_SidebarState;
 
@@ -805,6 +806,9 @@ struct RD_WindowState
   // rjf: menu bar state
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
   B32 menu_bar_focused;
+  B32 menu_button_had_keys;
+  // The main menu to open once their list is: one past its index, or 0.
+  U64 menu_requested;
 
   // What the system's text input writes in, and whether it asked again this
   // frame (rd_claim_text_input).

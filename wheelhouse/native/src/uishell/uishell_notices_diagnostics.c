@@ -266,7 +266,7 @@ uishell_notices_diagnostics(void)
   wheelhouse_notices_hold(uishell_notices()->store, uishell_notice_text(str8_lit("diagnostic")), &held, 1, uishell_notices_now());
   uishell_notices_diag_wait(d, 120*1000000);
   uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
-  UI_Box *menu = ws->ui->ctx_menu_root;
+  UI_Box *menu = ws->ui->menus[0].root;
   String8 joined = uishell_notices_diag_words(scratch.arena, menu);
   U32 cut = 0;
   if(uishell_notices_list_is_open())
@@ -289,19 +289,19 @@ uishell_notices_diagnostics(void)
     rd_fixture_view(other, str8_lit("text"), str8_zero(), 1);
     rd_panel_focus_mark(other);
     uishell_arrange_diag_frames(&d->a, 3);
-    uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->ctx_menu_root, str8_lit("Go there")));
+    uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->menus[0].root, str8_lit("Go there")));
     RD_PanelTree tree = rd_panel_tree_from_arrangement(scratch.arena, panel.owner, rd_arrangement_live(panel.owner));
     NoticesCheck(rd_view_address_match(tree.focused->selected_tab, text) && !uishell_notices_list_is_open(), "Go there shows the View a notice is about, and closes the list");
   }
   uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
-  for(U32 i = 0; i < 2; i += 1) { uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->ctx_menu_root, str8_lit("Dismiss"))); }
+  for(U32 i = 0; i < 2; i += 1) { uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->menus[0].root, str8_lit("Dismiss"))); }
   NoticesCheck(ui_box_is_nil(uishell_notices_diag_root(d, "###notices_count")) && !uishell_notices_list_is_open(), "dismissing each takes the count and the list away");
 
   //- More than fits scrolls, and is still inside the window.
   for(U32 i = 0; i < 40; i += 1) { uishell_notice_post(ws->cfg_id, str8_lit("Tools"), (UIShell_NoticePlace){0}, push_str8f(scratch.arena, "Problem number %u.", i), 0); }
   uishell_arrange_diag_frames(&d->a, 2);
   uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
-  NoticesCheck(uishell_notices_list_is_open() && dim_2f32(ws->ui->ctx_menu_root->rect).y < dim_2f32(client).y*0.8f && !ui_box_is_nil(uishell_notices_diag_text(d, ws->ui->ctx_menu_root, str8_lit("Problem number 39."))),
+  NoticesCheck(uishell_notices_list_is_open() && dim_2f32(ws->ui->menus[0].root->rect).y < dim_2f32(client).y*0.8f && !ui_box_is_nil(uishell_notices_diag_text(d, ws->ui->menus[0].root, str8_lit("Problem number 39."))),
                "a long list is shorter than the window");
   uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
   NoticesCheck(!uishell_notices_list_is_open(), "the count closes the list it opened");
@@ -313,7 +313,7 @@ uishell_notices_diagnostics(void)
   count = uishell_notices_diag_root(d, "###notices_count");
   NoticesCheck(!ui_box_is_nil(count) && count->rect.y1 < ui_top_font_size()*4 && center_2f32(count->rect).x > center_2f32(client).x, "with the sidebar hidden the count is at the title bar's right");
   uishell_notices_diag_click(d, count);
-  NoticesCheck(uishell_notices_list_is_open() && ws->ui->ctx_menu_root->rect.y0 >= count->rect.y1 - 1, "and its list opens under it");
+  NoticesCheck(uishell_notices_list_is_open() && ws->ui->menus[0].root->rect.y0 >= count->rect.y1 - 1, "and its list opens under it");
   uishell_notices_diag_click(d, count);
   uishell_notices_diag_sidebar(d, 1);
   uishell_notices_dismiss_all();
@@ -383,8 +383,8 @@ uishell_notices_diagnostics(void)
     uishell_notices_diag_click(d, uishell_notices_diag_text(d, failure, str8_lit("Try again")));
     NoticesCheck(uishell_subscriptions.retries == retries + 1 && !uishell_notices_list_is_open() && !ui_box_is_nil(Failure()), "Try again reads the fleet again, and it stays until that is followed (%s)", where);
     uishell_notices_diag_click(d, uishell_notices_diag_text(d, Failure(), str8_lit("Details")));
-    Rng2F32 list = ws->ui->ctx_menu_root->rect;
-    said = uishell_notices_diag_words(scratch.arena, ws->ui->ctx_menu_root);
+    Rng2F32 list = ws->ui->menus[0].root->rect;
+    said = uishell_notices_diag_words(scratch.arena, ws->ui->menus[0].root);
     NoticesCheck(uishell_notices_list_is_open() && str8_find_needle(said, 0, str8_lit("flotillad refused its convoys table (HTTP 400: no column started_by_name). From feta Try again"), 0) == 0 && dim_2f32(intersect_2f32(list, Failure()->rect)).y <= 0,
                  "Details opens the list beside it, why first (%s: %.*s)", where, str8_varg(said));
     uishell_notices_dismiss_all();
@@ -417,7 +417,7 @@ uishell_notices_diagnostics(void)
   {
     footer = uishell_notices_diag_footer(d);
     uishell_notices_diag_click(d, uishell_notices_diag_text(d, footer, str8_lit("+ Add shortcut")));
-    uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->ctx_menu_root, rd_display_from_code_name(str8_lit("connect"))));
+    uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->menus[0].root, rd_display_from_code_name(str8_lit("connect"))));
     UI_Box *added = uishell_notices_diag_in(d, uishell_notices_diag_footer(d), "shortcut_connect");
     NoticesCheck(uishell_shortcut_count() == 2 && !ui_box_is_nil(added), "a shortcut can be added");
     NoticesCheck(ui_box_is_nil(uishell_notices_diag_in(d, footer, "###remove_shortcut_user_settings")), "Settings has no ×");
