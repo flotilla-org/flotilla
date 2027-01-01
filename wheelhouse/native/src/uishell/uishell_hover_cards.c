@@ -705,7 +705,19 @@ uishell_sidebar_card_preview(RD_WindowState *ws, U64 slot, UIShell_SidebarNode n
   {
     rd_workspace_preview_demand_push(ws, workspace, width);
     RD_SurfaceCacheNode *mini = rd_window_surface_node_lookup(ws, rd_workspace_preview_surface_key(workspace));
-    UI_PrefHeight(ui_px(width*0.625f, 1))
+    // The frame is the picture's own, and inside what scrolls the card, which
+    // is as wide as `width` and would cut it off.
+    Vec2F32 area = v2f32(width, floor_f32(width*0.625f)), size = v2f32(Max(0.f, area.x-4.f), Max(0.f, area.y-4.f));
+    if(mini && mini->size.x > 0 && mini->size.y > 0)
+    {
+      F32 aspect = (F32)mini->size.x/(F32)mini->size.y;
+      size = v2f32(floor_f32(Min(size.x, size.y*aspect)), floor_f32(Min(size.y, size.x/aspect)));
+    }
+    UI_Box *area_box;
+    UI_PrefWidth(ui_px(area.x, 1)) UI_PrefHeight(ui_px(area.y, 1))
+    { area_box = ui_build_box_from_key(0, ui_key_zero()); }
+    UI_Parent(area_box) UI_FixedX(floor_f32((area.x-size.x)/2)) UI_FixedY(floor_f32((area.y-size.y)/2))
+    UI_PrefWidth(ui_px(size.x, 1)) UI_PrefHeight(ui_px(size.y, 1)) UI_CornerRadius(0)
     {
       UI_Box *preview_box = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder, "###hover_preview_%I64u_%I64u", slot, workspace);
       if(mini)
@@ -936,34 +948,80 @@ uishell_sidebar_card_cap(UIShell_SidebarState *state, UIShell_HoverCard *card, U
   return action;
 }
 
+// How far in from a card's side its rounded corner starts, `y` rows from its
+// top or bottom.
+internal F32
+uishell_card_corner_inset(F32 radius, F32 y)
+{
+  F32 up = radius-(y+0.5f);
+  return up <= 0 ? 0 : ceil_f32(radius-sqrt_f32(radius*radius-up*up));
+}
+
+// The shadow a lifted card casts, drawn only outside the card: round its
+// corners too, where the card's rounding leaves the square's own corner bare.
+internal void
+uishell_card_lift_draw_clipped(Rng2F32 clip, Rng2F32 shadow, F32 radius, Vec4F32 color)
+{
+  // A clip is in the target's pixels: a popup's drawing is offset to it, and a
+  // picture's is scaled too.
+  Mat3x3F32 xform = dr_top_xform2d();
+  clip = r2f32p(clip.x0*xform.v[0][0] + xform.v[2][0], clip.y0*xform.v[1][1] + xform.v[2][1],
+                clip.x1*xform.v[0][0] + xform.v[2][0], clip.y1*xform.v[1][1] + xform.v[2][1]);
+  Rng2F32 top = dr_top_clip();
+  if(top.x1 != 0 || top.y1 != 0) { clip = intersect_2f32(clip, top); }
+  if(clip.x1 <= clip.x0 || clip.y1 <= clip.y0) { return; }
+  DR_ClipScope(clip) { dr_rect(shadow, color, radius, 0, 8.f); }
+}
+
+// The rect a lift's shadow is cast from, and its corners as that card's are drawn.
+internal Rng2F32
+uishell_card_lift_card(UI_Box *lift, F32 *radius_out)
+{
+  Rng2F32 card = pad_2f32(shift_2f32(lift->rect, v2f32(-4, -4)), -8);
+  *radius_out = ui_corner_radius_fit(card, lift->corner_radii[Corner_00]*rd_setting_f32_from_name(str8_lit("rounded_corner_amount")));
+  return card;
+}
+
+internal UI_BOX_CUSTOM_DRAW(uishell_card_lift_draw)
+{
+  Vec4F32 color = *(Vec4F32 *)user_data;
+  F32 radius = 0;
+  Rng2F32 shadow = box->rect, card = uishell_card_lift_card(box, &radius);
+  uishell_card_lift_draw_clipped(r2f32p(shadow.x0, shadow.y0, shadow.x1, card.y0), shadow, radius, color);
+  uishell_card_lift_draw_clipped(r2f32p(shadow.x0, card.y1, shadow.x1, shadow.y1), shadow, radius, color);
+  uishell_card_lift_draw_clipped(r2f32p(shadow.x0, card.y0, card.x0, card.y1), shadow, radius, color);
+  uishell_card_lift_draw_clipped(r2f32p(card.x1, card.y0, shadow.x1, card.y1), shadow, radius, color);
+  // Rows of one inset are drawn together.
+  F32 rows = Min(ceil_f32(radius), floor_f32(dim_2f32(card).y/2));
+  for(F32 y = 0; y < rows;)
+  {
+    F32 inset = uishell_card_corner_inset(radius, y), y1 = y+1;
+    for(; y1 < rows && uishell_card_corner_inset(radius, y1) == inset; y1 += 1) {}
+    uishell_card_lift_draw_clipped(r2f32p(card.x0, card.y0+y, card.x0+inset, card.y0+y1), shadow, radius, color);
+    uishell_card_lift_draw_clipped(r2f32p(card.x1-inset, card.y0+y, card.x1, card.y0+y1), shadow, radius, color);
+    uishell_card_lift_draw_clipped(r2f32p(card.x0, card.y1-y1, card.x0+inset, card.y1-y), shadow, radius, color);
+    uishell_card_lift_draw_clipped(r2f32p(card.x1-inset, card.y1-y1, card.x1, card.y1-y), shadow, radius, color);
+    y = y1;
+  }
+}
+
 // Lifts a card above what it overlaps (#269): a shadow cast from `rect`, the
 // card with its cap, drawn only outside it, so it reads through neither a
 // translucent card nor the docked card it lifts.
-internal void
+internal UI_Box *
 uishell_sidebar_card_lift(UI_Key seed, Rng2F32 rect, F32 radius)
 {
-  if(dim_2f32(rect).x <= 0 || dim_2f32(rect).y <= 0) { return; }
+  if(dim_2f32(rect).x <= 0 || dim_2f32(rect).y <= 0 || !rd_setting_b32_from_name(str8_lit("drop_shadows"))) { return &ui_nil_box; }
   Rng2F32 shadow = shift_2f32(pad_2f32(rect, 8), v2f32(4, 4));
-  Rng2F32 strips[4] =
-  {
-    r2f32p(shadow.x0, shadow.y0, shadow.x1, rect.y0),
-    r2f32p(shadow.x0, rect.y1, shadow.x1, shadow.y1),
-    r2f32p(shadow.x0, rect.y0, rect.x0, rect.y1),
-    r2f32p(rect.x1, rect.y0, shadow.x1, rect.y1),
-  };
   Vec2F32 origin = ui_state->root->fixed_position;
-  for(U64 i = 0; i < ArrayCount(strips); i++)
-  {
-    Rng2F32 strip = strips[i];
-    if(dim_2f32(strip).x <= 0 || dim_2f32(strip).y <= 0) { continue; }
-    UI_Box *clip;
-    UI_Parent(ui_state->root) UI_FixedX(strip.x0-origin.x) UI_FixedY(strip.y0-origin.y)
-    UI_PrefWidth(ui_px(dim_2f32(strip).x, 1)) UI_PrefHeight(ui_px(dim_2f32(strip).y, 1))
-    { clip = ui_build_box_from_key(UI_BoxFlag_Clip|UI_BoxFlag_ClipToRect, ui_key_from_stringf(seed, "lift_%I64u", i)); }
-    UI_Parent(clip) UI_FixedX(rect.x0-strip.x0) UI_FixedY(rect.y0-strip.y0) UI_CornerRadius(radius)
-    UI_PrefWidth(ui_px(dim_2f32(rect).x, 1)) UI_PrefHeight(ui_px(dim_2f32(rect).y, 1))
-    { ui_build_box_from_key(UI_BoxFlag_DrawDropShadow, ui_key_zero()); }
-  }
+  Vec4F32 *color = push_array(ui_build_arena(), Vec4F32, 1);
+  *color = ui_color_from_name(str8_lit("drop_shadow"));
+  UI_Box *lift;
+  UI_Parent(ui_state->root) UI_FixedX(shadow.x0-origin.x) UI_FixedY(shadow.y0-origin.y) UI_CornerRadius(radius)
+  UI_PrefWidth(ui_px(dim_2f32(shadow).x, 1)) UI_PrefHeight(ui_px(dim_2f32(shadow).y, 1))
+  { lift = ui_build_box_from_key(0, ui_key_from_stringf(seed, "lift")); }
+  ui_box_equip_custom_draw(lift, uishell_card_lift_draw, color);
+  return lift;
 }
 
 // Leave the source row clear for horizontal scanning in Near placement. The
@@ -1273,10 +1331,11 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
       }
     }
     if(action == WHEELHOUSE_NONE) { action = cap_action; }
+    UI_Box *lift = &ui_nil_box;
     if(cap)
     {
       uishell_sidebar_card_outline_end(outline, union_2f32(card->rect, card->cap.rect), card->rect.p0, radius);
-      uishell_sidebar_card_lift(key, union_2f32(card->rect, card->cap.rect), radius);
+      lift = uishell_sidebar_card_lift(key, union_2f32(card->rect, card->cap.rect), radius);
     }
     // The card, its outline and its shadow share a popup.
     if(in_popups)
@@ -1286,8 +1345,7 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
       if(cap)
       {
         ui_popup_part(key, WM_PopupLayer_Card, outline, extent);
-        for(U64 i = 0; i < 4; i++)
-        { ui_popup_part(key, WM_PopupLayer_Card, ui_box_from_key(ui_key_from_stringf(key, "lift_%I64u", i)), extent); }
+        if(!ui_box_is_nil(lift)) { ui_popup_part(key, WM_PopupLayer_Card, lift, extent); }
       }
     }
     // Its masks cover the card and its cap, which is the root's child.
