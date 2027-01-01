@@ -152,6 +152,16 @@ impl MessageReceiverSnapshot {
         }
     }
 
+    /// The convoy whose crew `address` names: a convoy's own by its name, a project role's by the
+    /// convoy that holds the role. None for a role nobody holds, or an address of no crew.
+    pub fn convoy_addressed(&self, address: &str) -> Option<String> {
+        match address.split('/').collect::<Vec<_>>().as_slice() {
+            [_, segment, _, _] => Some(flotilla_resources::convoy_of_segment(segment)),
+            [project, role] => self.standing.get(&((*project).to_owned(), (*role).to_owned())).cloned(),
+            _ => None,
+        }
+    }
+
     pub fn resolve(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
         validate_message_address(address)?;
         self.resolve_validated(address)
@@ -160,31 +170,16 @@ impl MessageReceiverSnapshot {
     fn resolve_validated(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
         let parts: Vec<_> = address.split('/').collect();
         let convoys = &self.convoys;
-        let launch = match parts.as_slice() {
-            [_, segment, _, _] => Some(flotilla_resources::convoy_of_segment(segment)),
-            _ => None,
-        };
-        let (project, convoy, vessel, role) = match parts.as_slice() {
-            [project, _, vessel, role] => (*project, launch.as_deref(), Some(*vessel), *role),
-            [project, role] => (*project, None, None, *role),
+        let (project, vessel, role) = match parts.as_slice() {
+            [project, _, vessel, role] => (*project, Some(*vessel), *role),
+            [project, role] => (*project, None, *role),
             // Principal and system addresses never guess an agent session.
             _ => return Ok(None),
         };
-        let declared_convoy = if convoy.is_none() {
-            // A role with no open convoy has no holder.
-            let Some(name) = self.standing.get(&(project.to_string(), role.to_string())) else { return Ok(None) };
-            Some(name.clone())
-        } else {
-            None
-        };
-        let mut candidates: Vec<_> = convoys
-            .iter()
-            .filter(|held| {
-                held.launch.project == project
-                    && !held.is_over()
-                    && convoy.map_or_else(|| declared_convoy.as_deref() == Some(held.name()), |name| held.name() == name)
-            })
-            .collect();
+        // A role with no open convoy has no holder.
+        let Some(convoy) = self.convoy_addressed(address) else { return Ok(None) };
+        let mut candidates: Vec<_> =
+            convoys.iter().filter(|held| held.launch.project == project && !held.is_over() && held.name() == convoy).collect();
         candidates.sort_by_key(|source| std::cmp::Reverse(source.launch.launch));
         let Some(convoy) = candidates.first() else {
             return Ok(None);

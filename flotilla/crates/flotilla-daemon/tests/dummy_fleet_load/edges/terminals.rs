@@ -4,11 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
-    },
-    time::Duration,
+    sync::{atomic::Ordering, Arc, Mutex},
 };
 
 use async_trait::async_trait;
@@ -74,31 +70,6 @@ impl Factory for Pools {
     }
 }
 
-/// The command of a tool that prints a line a second, as `while sleep 1; do date; done` does.
-pub(crate) const PRINTS: &str = "print a line a second";
-
-/// How long after its last output Cleat calls a screen stable, and how much later than that the next
-/// line of a program that sleeps for a second comes.
-const STABLE_AFTER: Duration = Duration::from_secs(1);
-const LATE: Duration = Duration::from_millis(2);
-
-/// How many more of the tools that print may: the rest say nothing.
-static MAY_PRINT: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-pub(crate) fn let_print(tools: usize) {
-    MAY_PRINT.store(tools, Ordering::Relaxed);
-}
-
-/// Shows `session` as Cleat does while its tool prints.
-async fn print(daemon: Arc<CleatConnect>, session: String) {
-    loop {
-        daemon.show(printing(&session));
-        tokio::time::sleep(STABLE_AFTER).await;
-        daemon.show(observation(&session));
-        tokio::time::sleep(LATE).await;
-    }
-}
-
 /// What `cleat` was told of a session at its launch and since.
 #[derive(Clone, Default)]
 struct Launched {
@@ -111,9 +82,6 @@ struct Launched {
 struct Cleat {
     sessions: Arc<dyn TerminalPool>,
     launched: Arc<Mutex<HashMap<String, Launched>>>,
-    daemon: Arc<CleatConnect>,
-    /// The tools that print, by session.
-    printing: Mutex<HashMap<String, AbortOnDropHandle<()>>>,
     did: Did,
     runtime_root: tempfile::TempDir,
     /// The daemon, telling what the dummy's sessions show.
@@ -131,9 +99,10 @@ async fn tell(daemon: Arc<CleatConnect>, launched: Arc<Mutex<HashMap<String, Lau
         for (session, sight) in &seen {
             if told.get(session) != Some(sight) {
                 let read = launched.lock().expect("launched").get(session).is_some_and(|launched| !launched.recognizer.is_empty());
-                daemon.show(match read {
-                    true => crew(session, "codex", sight.agent == AgentSight::Working),
-                    false => observation(session),
+                daemon.show(match (read, sight.agent == AgentSight::Working) {
+                    (true, working) => crew(session, "codex", working),
+                    (false, true) => printing(session),
+                    (false, false) => observation(session),
                 });
             }
         }
@@ -174,8 +143,8 @@ impl Cleat {
         let in_process = Arc::new(|| Box::pin(async { Err("told in this process".to_owned()) }) as _);
         let feed = sessions.follow(in_process).await;
         let (daemon, launched) = (Arc::new(CleatConnect::listen(&directory.join("socket"))), Arc::default());
-        let told = AbortOnDropHandle::new(tokio::spawn(tell(Arc::clone(&daemon), Arc::clone(&launched), feed)));
-        Arc::new(Self { sessions, launched, daemon, printing: Mutex::default(), did, runtime_root, _told: told })
+        let told = AbortOnDropHandle::new(tokio::spawn(tell(daemon, Arc::clone(&launched), feed)));
+        Arc::new(Self { sessions, launched, did, runtime_root, _told: told })
     }
 
     fn root(&self) -> std::path::Display<'_> {
@@ -204,7 +173,6 @@ impl Cleat {
                 Ok(printed(String::new()))
             }
             ["kill", session] => {
-                self.printing.lock().expect("printing").remove(*session);
                 self.sessions.kill_session(session).await?;
                 self.launched.lock().expect("launched").remove(*session);
                 Ok(printed(String::new()))
@@ -247,11 +215,6 @@ impl Cleat {
         };
         self.launched.lock().expect("launched").insert(session.to_owned(), launched);
         self.sessions.ensure_session(session, command, &cwd, &environment, &[]).await?;
-        let may_print = || MAY_PRINT.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok();
-        if args.join(" ").contains(PRINTS) && may_print() {
-            let prints = tokio::spawn(print(Arc::clone(&self.daemon), session.to_owned()));
-            self.printing.lock().expect("printing").insert(session.to_owned(), AbortOnDropHandle::new(prints));
-        }
         Ok(printed(json!({ "id": session, "cwd": cwd.as_path(), "status": "Detached" }).to_string()))
     }
 
