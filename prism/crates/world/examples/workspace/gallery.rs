@@ -20,11 +20,12 @@ fn rect(m: &mut Mesh, center: Vec3, x: Vec3, y: Vec3, color: Vec3, e: f32) {
     let x = x * 0.5;
     let y = y * 0.5;
     let n = x.cross(y).normalize();
-    let i = m.vertices.len() as u32;
+    let i = m.geometry.vertices.len() as u32;
     for p in [-x - y, x - y, x + y, -x + y] {
         m.vertex(center + p, n, color, 0.42, e, 0.);
     }
-    m.indices
+    m.geometry
+        .indices
         .extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
 }
 
@@ -46,7 +47,7 @@ struct Screen {
 }
 impl Screen {
     fn build(m: &mut Mesh, origin: Vec3, accent: Vec3, detail: bool) -> Self {
-        let start = m.vertices.len();
+        let start = m.geometry.vertices.len();
         block(m, origin, v(2.64, 1.46, 0.16), FRAME);
         block(m, origin - v(0., 0., 0.055), v(2.55, 1.37, 0.1), INK);
         let front = origin - v(0., 0., 0.11);
@@ -60,7 +61,7 @@ impl Screen {
                 0.8,
             );
         }
-        let led = m.vertices.len();
+        let led = m.geometry.vertices.len();
         rect(
             m,
             front + v(0.43, 0.59, 0.),
@@ -69,7 +70,7 @@ impl Screen {
             accent,
             0.1,
         );
-        let dots = m.vertices.len();
+        let dots = m.geometry.vertices.len();
         let (w, h) = if detail { (W, H) } else { (W / 3, H / 3) };
         for y in 0..h {
             for x in 0..w {
@@ -90,7 +91,7 @@ impl Screen {
                 );
             }
         }
-        let end = m.vertices.len();
+        let end = m.geometry.vertices.len();
         Self {
             origin,
             body: start..end,
@@ -102,7 +103,7 @@ impl Screen {
         if self.origin == to {
             return;
         }
-        for vertex in &mut m.vertices[self.body.clone()] {
+        for vertex in &mut m.geometry.vertices[self.body.clone()] {
             for (axis, shift) in vertex
                 .position
                 .iter_mut()
@@ -115,11 +116,11 @@ impl Screen {
     }
     fn paint(&self, m: &mut Mesh, live: &Raster, activity: u8) {
         let gain = activity as f32 / 255.;
-        for v in &mut m.vertices[self.activity.clone()] {
+        for v in &mut m.geometry.vertices[self.activity.clone()] {
             v.color[3] = gain * 2.5;
         }
         let scale = if self.dots.len() == W * H * 4 { 1 } else { 3 };
-        for (i, quad) in m.vertices[self.dots.clone()]
+        for (i, quad) in m.geometry.vertices[self.dots.clone()]
             .as_chunks_mut::<4>()
             .0
             .iter_mut()

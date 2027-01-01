@@ -67,13 +67,13 @@ fn fixed_edit_keeps_geometry_and_invalidates_rigid_selection(
         RendererStartup::default().build_with_rigid_surface(&device, TextureFormat::Rgba8UnormSrgb);
     let mut mesh = Mesh::default();
     for position in [[0., 0., 0., 0.], [1., 0., 0., 0.], [0., 0., 1., 0.]] {
-        mesh.vertices.push(Vertex {
+        mesh.geometry.vertices.push(Vertex {
             position,
             normal: [0., 1., 0., 0.5],
             color: [1., 1., 1., 0.],
         });
     }
-    mesh.indices.extend([0, 2, 1]);
+    mesh.geometry.indices.extend([0, 2, 1]);
     let sun = crate::Sun {
         direction: Vec3::Y,
         time: 0.,
@@ -92,7 +92,7 @@ fn fixed_edit_keeps_geometry_and_invalidates_rigid_selection(
         SurfaceRequirements::Rigid
     );
     let bytes = renderer.dynamic_mesh_bytes();
-    mesh.vertices[1].color[0] = 0.25;
+    mesh.geometry.vertices[1].color[0] = 0.25;
     submit(
         &mut renderer,
         &mesh,

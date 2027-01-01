@@ -27,7 +27,7 @@ impl Renderer {
             if self.accepts_update(mesh, sun, ranges) {
                 self.select_surface(SurfaceRequirements::Full);
                 for range in ranges {
-                    self.write_vertices(q, range.start, &mesh.vertices[range.clone()]);
+                    self.write_vertices(q, range.start, &mesh.geometry.vertices[range.clone()]);
                 }
                 #[cfg(feature = "equipment")]
                 self.refresh_materials(d, q, mesh);
@@ -55,8 +55,8 @@ impl Renderer {
                 .iter()
                 .zip(mesh.assemblies.iter())
                 .all(|(old, new)| old.unchanged_placement(new))
-            && frame.end as usize == mesh.indices.len()
-            && self.vertex_count == mesh.vertices.len()
+            && frame.end as usize == mesh.geometry.indices.len()
+            && self.vertex_count == mesh.geometry.vertices.len()
             && (ranges.is_empty() || self.accepts_vertices())
             && ranges
                 .iter()

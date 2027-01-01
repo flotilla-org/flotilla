@@ -51,7 +51,7 @@ fn rolling_tread_supports_both_ends_of_a_flat_footprint() {
         let sole = world.output.contacts[7].sole;
         world.output.mesh.bake_rigid();
         let mut ends = [false; 2];
-        for v in &world.output.mesh.vertices {
+        for v in &world.output.mesh.geometry.vertices {
             if v.position[3] != RUBBER {
                 continue;
             }

@@ -67,6 +67,7 @@ impl Model<'_> {
                 if i > 0 && j > 0 {
                     let a = k - nu - 2;
                     self.mesh
+                        .geometry
                         .indices
                         .extend_from_slice(&[a, a + 1, k, a, k, k - 1]);
                 }
@@ -122,11 +123,11 @@ fn shading_is_independent_of_finish_values() {
             };
             model.face([Vec3::ZERO, X, Y], finish);
             model.skin(1, 1, finish, |u, t| v(u, t, 0.));
-            for vertex in &mesh.vertices[..3] {
+            for vertex in &mesh.geometry.vertices[..3] {
                 assert_eq!(vertex.position[3], flat);
                 assert_eq!(vertex.color, color.extend(0.25).to_array());
             }
-            for vertex in &mesh.vertices[3..] {
+            for vertex in &mesh.geometry.vertices[3..] {
                 assert_eq!(vertex.position[3], skin);
                 assert_eq!(vertex.normal[3], 0.5);
                 assert_eq!(vertex.color[3], 0.25);
@@ -182,6 +183,7 @@ fn loaded_skins_restore_each_material_before_course_or_world_placement() {
         mesh.bake_rigid();
         let offset = if world_space { 32. } else { 0. };
         for (pair, tag) in mesh
+            .geometry
             .vertices
             .as_chunks::<8>()
             .0

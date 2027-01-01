@@ -247,65 +247,71 @@ impl LayerGeneration {
     }
 }
 
+#[derive(Default)]
 struct Entry {
     // Retaining the allocation prevents address reuse after a layer is dropped.
-    identity: std::sync::Arc<()>,
-    revision: u64,
-    resolves: bool,
-    display_linear: bool,
-    samples: SampleInputs,
-    axial: bool,
+    generation: Option<(std::sync::Arc<()>, u64)>,
+    resolve: Option<ResolvePlan>,
     sky: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ResolvePlan {
+    pub display_linear: bool,
+    pub samples: SampleInputs,
+    pub axial: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
-    entries: Vec<Option<Entry>>,
+    entries: Vec<Entry>,
 }
 
 impl Cache {
-    // One ordered stack owns all views and their shared shadow maps. Update
-    // in place so steady draws need neither allocation nor reference counting.
-    pub fn update(&mut self, layers: &[&mut dyn Layer]) -> bool {
+    // Freeze attachment requests even for unversioned layers. A later compute
+    // or draw must not change which images are read or swapped this lens.
+    pub fn update(&mut self, layers: &mut [&mut dyn Layer]) -> bool {
         let mut changed = self.entries.len() != layers.len();
-        self.entries.resize_with(layers.len(), || None);
+        self.entries.resize_with(layers.len(), Entry::default);
         for (slot, layer) in self.entries.iter_mut().zip(layers) {
+            let resolve = layer.resolver().map(|pass| ResolvePlan {
+                display_linear: pass.display_linear_output(),
+                samples: pass.sample_inputs(),
+                axial: pass.axial_depth(),
+            });
+            let sky = layer.fills_sky();
+            changed |= slot.resolve != resolve || slot.sky != sky;
+            slot.resolve = resolve;
+            slot.sky = sky;
             let Some(generation) = layer.generation() else {
-                changed |= slot.take().is_some();
+                changed |= slot.generation.take().is_some();
                 continue;
             };
-            let resolves = layer.resolves();
-            let display_linear = resolves && layer.display_linear_output();
-            let samples = layer.sample_inputs();
-            let axial = layer.axial_depth();
-            let sky = layer.fills_sky();
-            if slot.as_ref().is_some_and(|old| {
-                std::sync::Arc::ptr_eq(&old.identity, &generation.identity)
-                    && old.revision == generation.revision
-                    && old.resolves == resolves
-                    && old.display_linear == display_linear
-                    && old.samples == samples
-                    && old.axial == axial
-                    && old.sky == sky
-            }) {
+            if slot
+                .generation
+                .as_ref()
+                .is_some_and(|(identity, revision)| {
+                    std::sync::Arc::ptr_eq(identity, &generation.identity)
+                        && *revision == generation.revision
+                })
+            {
                 continue;
             }
-            *slot = Some(Entry {
-                identity: generation.identity.clone(),
-                revision: generation.revision,
-                resolves,
-                display_linear,
-                samples,
-                axial,
-                sky,
-            });
+            slot.generation = Some((generation.identity.clone(), generation.revision));
             changed = true;
         }
         changed
     }
 
+    pub fn resolves(&self) -> impl Iterator<Item = (usize, ResolvePlan)> + '_ {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.resolve.map(|plan| (i, plan)))
+    }
+
     pub fn cacheable(&self) -> bool {
-        self.entries.iter().all(Option::is_some)
+        self.entries.iter().all(|slot| slot.generation.is_some())
     }
 }
 
@@ -403,10 +409,17 @@ pub trait Layer {
     fn fills_sky(&self) -> bool {
         false
     }
-    /// True when [Layer::resolve] will write its target this frame.
-    fn resolves(&self) -> bool {
-        false
+    /// Supply a complete image replacement for this lens. Return `Some(self)`
+    /// for a layer implementing [Resolve], or delegate to a contained pass.
+    /// This query must be side-effect free and stable through the draw.
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        None
     }
+}
+
+/// Optional final pass supplied by [Layer::resolver]. Prism plans attachment
+/// storage before drawing and swaps the lit image after each active pass.
+pub trait Resolve {
     /// The last active resolve may supply finished, display-linear RGB.
     /// This bypasses lighting effects, grading and tone mapping in develop.
     /// Crop, aperture, MSAA resolve and target encoding still apply. An
@@ -427,12 +440,11 @@ pub trait Layer {
     /// Read the lit image, write a complete replacement.
     fn resolve(
         &mut self,
-        _lens: &Lens<'_>,
-        _e: &mut LayerEncoder<'_>,
-        _source: &TextureView,
-        _target: &TextureView,
-    ) {
-    }
+        lens: &Lens<'_>,
+        e: &mut LayerEncoder<'_>,
+        source: &TextureView,
+        target: &TextureView,
+    );
 }
 
 /// Bindings that live as long as the renderer's frame and primary sun map.
@@ -643,10 +655,10 @@ pub(super) struct Builtins {
 
 impl Builtins {
     pub fn prepare(&mut self, d: &Device, q: &Queue, mesh: &Mesh) {
-        if !mesh.gravel.anchors.is_empty() || self.gravel.is_some() {
+        if !mesh.environment.gravel.anchors.is_empty() || self.gravel.is_some() {
             self.gravel
                 .get_or_insert_with(|| grit::GravelLayer::new(d, q))
-                .prepare(q, &mesh.gravel);
+                .prepare(q, &mesh.environment.gravel);
         }
     }
 

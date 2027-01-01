@@ -1,7 +1,7 @@
 //! An independently drawn opaque cover is invisible to the host's cap and rail test.
 mod pearl;
 use super::*;
-use prism_world::{gpu, Layer, LayerEncoder, Lens, Solid};
+use prism_world::{gpu, Layer, LayerEncoder, Lens, Resolve, Solid};
 
 pub(super) struct Cover {
     vertices: Buffer,
@@ -26,7 +26,7 @@ impl Cover {
                 device,
                 "Cover",
                 BufferUsages::VERTEX,
-                bytemuck::cast_slice(&mesh.vertices),
+                bytemuck::cast_slice(&mesh.geometry.vertices),
             ),
             indices: gpu::filled(
                 device,
@@ -105,9 +105,12 @@ impl Probe {
 }
 
 impl Layer for Probe {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
+
+impl Resolve for Probe {
     fn display_linear_output(&self) -> bool {
         true
     }

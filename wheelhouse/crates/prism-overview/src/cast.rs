@@ -32,12 +32,12 @@ fn shell(mesh: &mut Mesh, p: Vec3, w: f32, d: f32, cut: f32, bands: &[(f32, f32,
         lower = upper;
     }
     let &(_, _, color, light) = bands.last().unwrap();
-    let base = mesh.vertices.len() as u32;
+    let base = mesh.geometry.vertices.len() as u32;
     for point in lower {
         mesh.vertex(point, Vec3::Y, color, 0.52, light, 0.);
     }
     for i in 1..7 {
-        mesh.indices.extend([base, base + i, base + i + 1]);
+        mesh.geometry.indices.extend([base, base + i, base + i + 1]);
     }
 }
 
@@ -47,7 +47,7 @@ fn orient(mesh: &mut Mesh, start: usize, pivot: Vec3, rotation: Quat) {
     if rotation == Quat::IDENTITY {
         return;
     }
-    for vertex in &mut mesh.vertices[start..] {
+    for vertex in &mut mesh.geometry.vertices[start..] {
         let p = pivot + rotation * (Vec3::from_slice(&vertex.position) - pivot);
         let n = rotation * Vec3::from_slice(&vertex.normal);
         vertex.position[..3].copy_from_slice(&p.to_array());
@@ -56,7 +56,7 @@ fn orient(mesh: &mut Mesh, start: usize, pivot: Vec3, rotation: Quat) {
 }
 
 fn dome(mesh: &mut Mesh, deck: Deck, radius: f32, hue: Vec3) {
-    let start = mesh.vertices.len();
+    let start = mesh.geometry.vertices.len();
     let mut rings = [(0., 0., Vec3::ZERO, 0.); 8];
     for (i, ring) in rings.iter_mut().enumerate() {
         let (y, r) = ((i + 1) as f32 * 1.51 / 8.).sin_cos();
@@ -253,10 +253,10 @@ impl Platform {
             placement.source = models.source(tiles[0].group, current);
             return true;
         }
-        patch.vertices.clear();
-        patch.indices.clear();
+        patch.geometry.vertices.clear();
+        patch.geometry.indices.clear();
         platform(patch, self.origin, tiles[0].group, current);
-        vertices[self.vertices.clone()].copy_from_slice(&patch.vertices);
+        vertices[self.vertices.clone()].copy_from_slice(&patch.geometry.vertices);
         true
     }
 }
@@ -310,8 +310,8 @@ impl Beacon {
     // Beacon topology is fixed. Keep the exact authored origin (recovering
     // it from min/max loses precision for small nested placements).
     pub fn refresh(&self, tile: &Tile, mesh: &mut Mesh, patch: &mut Mesh, accent: &mut Option<Accent>) -> Option<(usize, f32)> {
-        patch.vertices.clear();
-        patch.indices.clear();
+        patch.geometry.vertices.clear();
+        patch.geometry.indices.clear();
         let color = tint(tile.cluster);
         let h = if self.hit.is_some() {
             beacon(patch, self.center, self.size, tile, color, accent)
@@ -319,7 +319,7 @@ impl Beacon {
             stack(patch, self.center, self.size, tile, color)
         };
         orient(patch, 0, self.center, self.rotation);
-        mesh.vertices[self.vertices.clone()].copy_from_slice(&patch.vertices);
+        mesh.geometry.vertices[self.vertices.clone()].copy_from_slice(&patch.geometry.vertices);
         self.hit.map(|i| (i, self.center.y + h))
     }
 }
@@ -330,7 +330,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
     let Some(first) = tiles.first() else { return };
     let group = first.group;
     let Some(root) = branches.iter().position(|b| b.group == group && b.id == group && b.parent == 0) else { return };
-    let start = mesh.vertices.len();
+    let start = mesh.geometry.vertices.len();
     let current = tiles.iter().any(|t| t.current != 0);
     if let Some(models) = &mut scratch.models {
         models.place(&mut mesh.assemblies, group, current, origin);
@@ -340,7 +340,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
     if let Some(m) = &mut scratch.motion {
         m.attach(boxes.len(), None, mesh, start);
     }
-    scratch.platform = Some(Platform { origin, current, vertices: start..mesh.vertices.len(), tiles: 0..tiles.len() });
+    scratch.platform = Some(Platform { origin, current, vertices: start..mesh.geometry.vertices.len(), tiles: 0..tiles.len() });
     boxes.push(bounds(origin, 1.79, 1.3, 0.204, group, 0, 0));
 
     let decks = &mut scratch.decks;
@@ -371,7 +371,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
         let (width, depth) = if child_count == 0 { (deck.width * 0.85, deck.depth * 0.82) } else { (deck.width, deck.depth) };
         if branch.layout == 3 {
             boxes[deck.hit].cap_radius = width.min(depth) * 0.47;
-            let before = mesh.vertices.len();
+            let before = mesh.geometry.vertices.len();
             dome(mesh, deck, boxes[deck.hit].cap_radius, tint(branch.id));
             if let Some(m) = &mut scratch.motion {
                 m.attach(deck.hit, None, mesh, before);
@@ -381,7 +381,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
             .map(|(offset, w, d, q)| (deck.top + deck.rotation * offset, w, d, (deck.rotation * q).normalize()));
         for ((index, child), (p, w, d, rotation)) in children.zip(&mut slots) {
             let color = tint(child.id);
-            let before = mesh.vertices.len();
+            let before = mesh.geometry.vertices.len();
             // A chain of single-child decks gains height without continually
             // reducing the usable area of its last tier.
             let (w, d) = if count == 1 && deck.branch != root { (w, d) } else { (w * 0.94, d * 0.91) };
@@ -397,7 +397,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
         let color = tint(branch.id);
         let parent = deck.hit;
         for (i, (tile, (center, width, depth, rotation))) in members.zip(slots).enumerate() {
-            let before = mesh.vertices.len();
+            let before = mesh.geometry.vertices.len();
             let size = width.min(depth).min(0.67) * 0.79;
             let hit = if tile.summary_count != 0 {
                 // Keep closed stacks pickable as a single cluster.
@@ -408,7 +408,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
                 boxes.push(HitBox { rotation, ..bounds(center, size, size, height, group, branch.id, tile.item) });
                 Some(boxes.len() - 1)
             };
-            scratch.beacons.push(Beacon { tile: start + i, hit, center, rotation, vertices: before..mesh.vertices.len(), size });
+            scratch.beacons.push(Beacon { tile: start + i, hit, center, rotation, vertices: before..mesh.geometry.vertices.len(), size });
             orient(mesh, before, center, rotation);
             if let Some(m) = &mut scratch.motion {
                 m.attach(hit.unwrap_or(parent), Some(parent), mesh, before);
@@ -474,8 +474,8 @@ mod tests {
         for changed in [false, true] {
             let allocated = allocations(|| {
                 for i in 0..64 {
-                    mesh.vertices.clear();
-                    mesh.indices.clear();
+                    mesh.geometry.vertices.clear();
+                    mesh.geometry.indices.clear();
                     boxes.clear();
                     if changed {
                         tiles[i].status = (i % 3 + 1) as u32;
@@ -502,7 +502,7 @@ mod tests {
             assert!(hit.min.cmplt(hit.max).all());
         }
         assert!(boxes[3].max.x < boxes[4].min.x || boxes[3].max.z < boxes[4].min.z);
-        for vertex in &mesh.vertices {
+        for vertex in &mesh.geometry.vertices {
             let q = Vec3::from_slice(&vertex.position);
             let local = q - p;
             assert!(local.abs().cmple(v(0.9, 1.1, 0.675)).all() && local.y >= 0.);

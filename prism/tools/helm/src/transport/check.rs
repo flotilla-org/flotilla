@@ -51,11 +51,11 @@ fn run_at(hz: u64) -> io::Result<()> {
             mesh.rewind_geometry(mark);
             map.append("orbiting", input, mount, mesh);
         }
-        assert!(!meshes[0].vertices.is_empty());
-        assert_eq!(meshes[0].indices, meshes[1].indices);
+        assert!(!meshes[0].geometry.vertices.is_empty());
+        assert_eq!(meshes[0].geometry.indices, meshes[1].geometry.indices);
         assert!(
-            bytemuck::cast_slice::<_, u8>(&meshes[0].vertices)
-                == bytemuck::cast_slice::<_, u8>(&meshes[1].vertices)
+            bytemuck::cast_slice::<_, u8>(&meshes[0].geometry.vertices)
+                == bytemuck::cast_slice::<_, u8>(&meshes[1].geometry.vertices)
         );
     }
     times.sort();

@@ -350,7 +350,7 @@ mod tests {
         let mut mesh = Mesh::default();
         for (z, color) in [(80., [1., 0., 0., 2.]), (80.001, [0., 1., 0., 2.])] {
             for [x, y] in [[-30., -30.], [30., -30.], [0., 30.]] {
-                mesh.vertices.push(Vertex {
+                mesh.geometry.vertices.push(Vertex {
                     position: [x, y, z, 0.],
                     normal: [0., 0., -1., 0.5],
                     color,
@@ -369,7 +369,7 @@ mod tests {
             vec![0, 1, 2, 3, 4, 5],
             vec![3, 4, 5, 0, 1, 2],
         ] {
-            mesh.indices = indices;
+            mesh.geometry.indices = indices;
             let mut e = d.create_command_encoder(&Default::default());
             // Revisit primary without a prepare. Its upload is secondary,
             // but the depth convention must still be primary.

@@ -97,7 +97,7 @@ None of Prism's materials, sky or effects appear. No engine crate changed.
 ## Display-linear follow-up
 
 The creator notes below describe the original take. The press now declares
-`Layer::display_linear_output` and writes paper and ink directly. The
+`Resolve::display_linear_output` and writes paper and ink directly. The
 [resolve contract](../LAYERS.md#one-snapshot-then-one-or-more-lenses) keeps the output transfer in
 Prism. The press no longer contains any film-curve constants.
 

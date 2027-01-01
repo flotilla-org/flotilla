@@ -26,7 +26,7 @@ fn shaft_radius(dx: f32, dz: f32) -> f32 {
 
 /// Each cut gives two normalized shaft positions and pressure.
 pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
-    let start = mesh.vertices.len();
+    let start = mesh.geometry.vertices.len();
     let mut rim = Vec::with_capacity(4 * N);
     let glow = state[5].clamp(0., 1.);
     let mut envelope = Vec::with_capacity(cuts.len().min(16));
@@ -99,12 +99,13 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
             );
             if i > 0 && j > 0 {
                 let k = id - STRIDE as u32;
-                mesh.indices
+                mesh.geometry
+                    .indices
                     .extend_from_slice(&[k - 1, id - 1, k, k, id - 1, id]);
             }
         }
     }
-    let point = |idx: usize| Vec3::from_slice(&mesh.vertices[start + idx].position);
+    let point = |idx: usize| Vec3::from_slice(&mesh.geometry.vertices[start + idx].position);
     let mut normals = Vec::with_capacity(STRIDE * STRIDE);
     for j in 0..=N {
         for i in 0..=N {
@@ -115,7 +116,7 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
             normals.push(dz.cross(dx).normalize());
         }
     }
-    for (vert, n) in mesh.vertices[start..].iter_mut().zip(normals) {
+    for (vert, n) in mesh.geometry.vertices[start..].iter_mut().zip(normals) {
         vert.normal[..3].copy_from_slice(&n.to_array());
     }
     rim.extend(0..N);
@@ -131,7 +132,7 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
         let blend = ring as f32 / 5.;
         let mut next = Vec::with_capacity(prev.len());
         for &idx in &crown {
-            let p = Vec3::from_slice(&mesh.vertices[idx as usize].position);
+            let p = Vec3::from_slice(&mesh.geometry.vertices[idx as usize].position);
             let q = v(p.x.clamp(-1.42, 1.42), 0.77, p.z.clamp(-1.47, 1.47));
             // The upper grid already wraps down the shoulder. Continue
             // from its actual normal, including the steeper corners.
@@ -146,7 +147,7 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
     let floor = prev
         .iter()
         .map(|&id| {
-            let p = mesh.vertices[id as usize];
+            let p = mesh.geometry.vertices[id as usize];
             mesh.vertex(
                 Vec3::from_slice(&p.position).with_y(-0.1),
                 Vec3::from_slice(&p.normal),
@@ -163,7 +164,8 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
 fn connect(mesh: &mut Mesh, a: &[u32], b: &[u32]) {
     for i in 0..a.len() {
         let j = (i + 1) % a.len();
-        mesh.indices
+        mesh.geometry
+            .indices
             .extend_from_slice(&[a[i], a[j], b[i], b[i], a[j], b[j]]);
     }
 }
@@ -222,15 +224,15 @@ impl StudyDrive {
             glow,
             tension,
         } = self;
-        let first_vertex = mesh.vertices.len();
-        let proxy_start = mesh.indices.len() as u32;
+        let first_vertex = mesh.geometry.vertices.len();
+        let proxy_start = mesh.geometry.indices.len() as u32;
         if lattice {
             jewels(mesh, t, swell, glow, tension)
         } else {
             porcelain(mesh, t, swell, glow, tension)
         }
         // Mirror the Metal coordinates for the auxiliary passes just as in study.slang.
-        for vertex in &mut mesh.vertices[first_vertex..] {
+        for vertex in &mut mesh.geometry.vertices[first_vertex..] {
             vertex.position[2] *= -1.;
             vertex.normal[2] *= -1.;
         }
@@ -238,7 +240,7 @@ impl StudyDrive {
             controls: [t, swell, glow, tension],
             lattice,
             proxy_start,
-            proxy_end: mesh.indices.len() as u32,
+            proxy_end: mesh.geometry.indices.len() as u32,
         });
     }
 }
@@ -337,9 +339,9 @@ fn porcelain(mesh: &mut Mesh, t: f32, swell: f32, glow: f32, tension: f32) {
                     let w = axis[(j + 2) % 3];
                     let [b, c, e] = [u, u + w, w].map(|off| ids[(i - off) % (2 * S)]);
                     if d[0] < 0. {
-                        mesh.indices.extend_from_slice(&[a, e, c, a, c, b])
+                        mesh.geometry.indices.extend_from_slice(&[a, e, c, a, c, b])
                     } else {
-                        mesh.indices.extend_from_slice(&[a, b, c, a, c, e])
+                        mesh.geometry.indices.extend_from_slice(&[a, b, c, a, c, e])
                     }
                 }
             }
@@ -379,11 +381,12 @@ fn jewels(mesh: &mut Mesh, t: f32, swell: f32, glow: f32, tension: f32) {
                     let a = points[j];
                     let b = points[(j + 1) % 4];
                     let n = sign * (b - top).cross(a - top).normalize();
-                    let index = mesh.vertices.len() as u32;
+                    let index = mesh.geometry.vertices.len() as u32;
                     for p in [top, a, b] {
                         mesh.vertex(center + p, n, tint(p), 0.19, 0.21 + 0.8 * glow, 0.);
                     }
-                    mesh.indices
+                    mesh.geometry
+                        .indices
                         .extend_from_slice(&[index, index + 1, index + 2]);
                 }
             }
@@ -424,12 +427,13 @@ mod tests {
     use super::*;
 
     fn check(mesh: &Mesh) {
-        assert!(mesh.indices.len() > 300);
+        assert!(mesh.geometry.indices.len() > 300);
         assert!(mesh
+            .geometry
             .indices
             .iter()
-            .all(|&index| (index as usize) < mesh.vertices.len()));
-        for vert in &mesh.vertices {
+            .all(|&index| (index as usize) < mesh.geometry.vertices.len()));
+        for vert in &mesh.geometry.vertices {
             assert!(Vec3::from_slice(&vert.normal).is_normalized());
             assert!(Vec3::from_slice(&vert.position).is_finite());
         }
@@ -458,7 +462,8 @@ mod tests {
         let deep = render(&[touch]);
         let mixed = render(&[partial, touch]);
         let centre = |mesh: &Mesh| {
-            mesh.vertices
+            mesh.geometry
+                .vertices
                 .iter()
                 .find(|v| v.position[0] == 0. && v.position[2] == 0.)
                 .unwrap()
@@ -476,8 +481,8 @@ mod tests {
     fn press_shoulder_faces_outwards_on_every_side_and_corner() {
         let mut mesh = Mesh::default();
         press(&mut mesh, [0.; 8], &[]);
-        for tri in mesh.indices[6 * N * N..].chunks_exact(3) {
-            let point = |id: u32| Vec3::from_slice(&mesh.vertices[id as usize].position);
+        for tri in mesh.geometry.indices[6 * N * N..].chunks_exact(3) {
+            let point = |id: u32| Vec3::from_slice(&mesh.geometry.vertices[id as usize].position);
             let a = point(tri[0]);
             let face = (point(tri[1]) - a).cross(point(tri[2]) - a);
             assert!(face.dot(a.with_y(0.)) > 0., "{a:?} {face:?}");
@@ -488,7 +493,7 @@ mod tests {
     fn ribs_are_confined_to_the_swept_path() {
         let mut mesh = Mesh::default();
         press(&mut mesh, [0.; 8], &[[0.25, 0.75, 1.]]);
-        let height = |i: usize, j: usize| mesh.vertices[j * STRIDE + i].position[1];
+        let height = |i: usize, j: usize| mesh.geometry.vertices[j * STRIDE + i].position[1];
         let m = N / 2;
         assert!(height(m, m) + 0.05 < height(m + 4, m));
         assert!(height(m + 4, m) < 0.83);
@@ -507,7 +512,12 @@ mod tests {
         assert_eq!(motion, reverse);
         let mut raised = false;
         let mut carved = false;
-        for (before, after) in original.vertices.iter().zip(motion.vertices.iter()) {
+        for (before, after) in original
+            .geometry
+            .vertices
+            .iter()
+            .zip(motion.geometry.vertices.iter())
+        {
             let [x, y, z, _] = after.position;
             if x.abs() < 0.34 && z.abs() < 0.8 {
                 carved = true;
@@ -536,7 +546,7 @@ mod tests {
                 check(&mesh);
                 if !lattice {
                     let mut edges = std::collections::HashMap::new();
-                    for tri in mesh.indices.as_chunks::<3>().0 {
+                    for tri in mesh.geometry.indices.as_chunks::<3>().0 {
                         for j in 0..3 {
                             let a = tri[j];
                             let b = tri[(j + 1) % 3];

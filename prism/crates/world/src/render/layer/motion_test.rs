@@ -23,10 +23,12 @@ struct Probe {
 }
 
 impl Layer for Probe {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
 
+impl Resolve for Probe {
     fn axial_depth(&self) -> bool {
         true
     }
@@ -105,7 +107,7 @@ fn motion_respects_visibility_and_independent_lens_cuts() {
     for (z, w) in [(2., 0.875), (4., 10.)] {
         let [a, b, c, d] = [(-w, -6.), (-w, 6.), (w, 6.), (w, -6.)]
             .map(|(x, y)| mesh.vertex(Vec3::new(x, y, z), -Vec3::Z, Vec3::ONE, 0.5, 0., 0.));
-        mesh.indices.extend([a, b, c, c, d, a]);
+        mesh.geometry.indices.extend([a, b, c, c, d, a]);
     }
     let sun = crate::Sun {
         direction: Vec3::Y,
@@ -293,20 +295,20 @@ fn independent_meshes_cross_behind_a_post() {
             probe.actors.clear();
             // The same world vertices and indices feed colour and shutter passes.
             let mut quad = |z: f32, x: f32, w: f32, color: Vec3, dx: f32, isolation: f32| {
-                let base = mesh.vertices.len() as u32;
+                let base = mesh.geometry.vertices.len() as u32;
                 let ids = [(-w, -6.), (-w, 6.), (w, 6.), (w, -6.)].map(|(u, y)| {
                     mesh.vertex(Vec3::new(u - x, y, z), -Vec3::Z, color, 0.5, 0., 0.)
                 });
                 let [a, b, c, f] = ids;
                 let indices = [a, b, c, c, f, a];
-                mesh.indices.extend(indices);
+                mesh.geometry.indices.extend(indices);
                 if isolation > 0. {
                     probe.actors.push(Actor {
                         vertices: crate::gpu::filled(
                             &d,
                             "actor",
                             BufferUsages::VERTEX,
-                            bytemuck::cast_slice(&mesh.vertices[base as usize..]),
+                            bytemuck::cast_slice(&mesh.geometry.vertices[base as usize..]),
                         ),
                         indices: crate::gpu::filled(
                             &d,

@@ -4,7 +4,7 @@ use crate::{
     gpu::{self, Slot, Stage},
     Shared,
 };
-use prism_world::{Layer, LayerEncoder, LayerLayouts, Lens};
+use prism_world::{Layer, LayerEncoder, LayerLayouts, Lens, Resolve};
 use wgpu::*;
 
 struct Targets {
@@ -166,15 +166,17 @@ impl Medium {
 }
 
 impl Layer for Medium {
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
+    }
+}
+
+impl Resolve for Medium {
     fn sample_inputs(&self) -> prism_world::SampleInputs {
         prism_world::SampleInputs {
             color: self.mode != SampleLighting::Neighbours,
             depth: self.mode == SampleLighting::HardwareDepth,
         }
-    }
-
-    fn resolves(&self) -> bool {
-        true
     }
 
     fn resolve(

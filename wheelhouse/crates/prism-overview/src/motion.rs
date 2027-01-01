@@ -39,7 +39,7 @@ impl Motion {
     }
 
     pub fn background(&mut self, mesh: &Mesh) {
-        self.background = (mesh.vertices.len(), mesh.indices.len());
+        self.background = (mesh.geometry.vertices.len(), mesh.geometry.indices.len());
     }
 
     pub fn retain_coast(&mut self, coast: Arc<Mesh>) {
@@ -71,7 +71,7 @@ impl Motion {
             debug_assert!(parent.is_none_or(|p| p < hit));
             self.nodes.push(Node { parent, weight: 0., offset: Vec3::ZERO, dirty: false });
         }
-        let vertices = start..mesh.vertices.len();
+        let vertices = start..mesh.geometry.vertices.len();
         // Instanced roots still parent later nodes but own no vertex range.
         // An empty span would shadow a child starting at the same offset.
         if vertices.is_empty() {
@@ -79,7 +79,7 @@ impl Motion {
         }
         let bind = self.rest.len();
         if self.resident.is_none() {
-            self.rest.extend(mesh.vertices[vertices.clone()].iter().map(|v| Vec3::from_slice(&v.position)));
+            self.rest.extend(mesh.geometry.vertices[vertices.clone()].iter().map(|v| Vec3::from_slice(&v.position)));
         }
         self.spans.push(Span { node: hit, vertices, start: bind, replaced: false });
     }
@@ -91,7 +91,7 @@ impl Motion {
         let i = self.spans.partition_point(|s| s.vertices.start < range.start);
         let span = &mut self.spans[i];
         debug_assert_eq!(&span.vertices, range);
-        for (p, v) in self.rest[span.start..].iter_mut().zip(&mesh.vertices[range.clone()]) {
+        for (p, v) in self.rest[span.start..].iter_mut().zip(&mesh.geometry.vertices[range.clone()]) {
             *p = Vec3::from_slice(&v.position);
         }
         span.replaced = true;
@@ -164,7 +164,7 @@ impl Motion {
                     continue;
                 }
                 span.replaced = false;
-                for (v, p) in mesh.vertices[span.vertices.clone()].iter_mut().zip(&self.rest[span.start..]) {
+                for (v, p) in mesh.geometry.vertices[span.vertices.clone()].iter_mut().zip(&self.rest[span.start..]) {
                     v.position[..3].copy_from_slice(&(*p + node.offset).to_array());
                 }
             }
@@ -218,12 +218,12 @@ fn assemble(out: &mut Mesh, mesh: &Mesh, (vertices, indices): (usize, usize), sp
             .mount("coast", Assembly { source: coast.clone(), translation: Vec3::ZERO, palette: Vec::new(), contacts: Default::default() })
             .expect("reserved coast name");
     } else {
-        source.vertices.extend_from_slice(&mesh.vertices[vertices..]);
-        source.indices.extend(mesh.indices[indices..].iter().map(|&i| i - vertices as u32));
+        source.geometry.vertices.extend_from_slice(&mesh.geometry.vertices[vertices..]);
+        source.geometry.indices.extend(mesh.geometry.indices[indices..].iter().map(|&i| i - vertices as u32));
     }
     source.articulation = Some(Arc::new(Articulation {
-        vertices: mesh.vertices[..vertices].to_vec(),
-        indices: mesh.indices[..indices].to_vec(),
+        vertices: mesh.geometry.vertices[..vertices].to_vec(),
+        indices: mesh.geometry.indices[..indices].to_vec(),
         joints,
         joint_count,
         ..Default::default()

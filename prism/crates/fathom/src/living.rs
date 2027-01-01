@@ -5,7 +5,7 @@ use crate::{
     Shared,
 };
 use glam::Vec3;
-use prism_world::{Layer, LayerEncoder, LayerLayouts, Lens};
+use prism_world::{Layer, LayerEncoder, LayerLayouts, Lens, Resolve};
 use wgpu::*;
 
 const SNOW: u32 = 60_000;
@@ -156,11 +156,13 @@ impl Living {
 }
 
 impl Layer for Living {
-    fn resolves(&self) -> bool {
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
         let c = self.cast;
-        c.snow || c.bubbles || c.medusae || c.colony
+        (c.snow || c.bubbles || c.medusae || c.colony).then_some(self)
     }
+}
 
+impl Resolve for Living {
     fn resolve(
         &mut self,
         lens: &Lens<'_>,
