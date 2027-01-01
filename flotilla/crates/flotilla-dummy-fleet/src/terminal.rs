@@ -38,6 +38,9 @@ use crate::{
 /// Registry key of the dummy terminal pool; placement policies name it.
 pub const DUMMY_TERMINAL_POOL: &str = "dummy";
 
+/// The command of a tool whose screen changes each second, and is still between.
+pub const DUMMY_PRINTS: &str = "dummy-prints";
+
 pub(crate) struct DummySession {
     pub(crate) name: String,
     role: String,
@@ -142,6 +145,21 @@ impl DummySession {
         let crew = Crew::new(Arc::clone(fleet), Arc::clone(self), CrewIdentity::from(launched), receiver, replay);
         *self.crew.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tokio::spawn(crew.run(script)));
         Ok(())
+    }
+
+    /// Runs [`DUMMY_PRINTS`], where that is the session's command, until it is stopped.
+    fn print(self: &Arc<Self>) {
+        if self.launched.is_some() || !self.command.contains(DUMMY_PRINTS) {
+            return;
+        }
+        let session = Arc::clone(self);
+        let printing = async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                session.set_working(!session.working());
+            }
+        };
+        *self.crew.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tokio::spawn(printing));
     }
 
     /// Where the session's command runs.
@@ -460,7 +478,7 @@ impl DummyTerminalPool {
                 Some(identity.launched(script))
             }
             (Some(_), None) => return Err(format!("session {name} was not launched by the dummy agent adapter")),
-            // Tool sessions have no crew; they stay idle until killed.
+            // Tool sessions have no crew; they stay idle until killed, but for one that prints.
             (None, _) => None,
         };
         self.fleet.record(&Event::Launched {
@@ -483,6 +501,7 @@ impl DummyTerminalPool {
             session.leave_exit_receipt(&self.fleet, 1);
         } else {
             session.show();
+            session.print();
             session.run_crew(&self.fleet)?;
         }
         self.fleet.count(Counter::SessionsLaunched);

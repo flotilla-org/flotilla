@@ -307,7 +307,9 @@ impl Eyes {
             let seen = match &sight {
                 Some(PoolSight::Connecting) => PoolSightOf::Connecting,
                 None | Some(PoolSight::Unseen(_)) => PoolSightOf::Unseen,
-                Some(PoolSight::Seen(sessions)) => sessions.get(session).cloned().map_or(PoolSightOf::Gone, PoolSightOf::Seen),
+                Some(PoolSight::Seen(sessions)) => {
+                    sessions.get(session).map_or(PoolSightOf::Gone, |sight| PoolSightOf::Seen(of_program(record, sight)))
+                }
             };
             let reads = self.provider.state.daemon.lifecycle_reads();
             let stands = || {
@@ -370,6 +372,16 @@ async fn until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
+    }
+}
+
+/// `sight` less what says nothing of `record`'s program. Whether a tool's screen changes is not
+/// read by anyone: one that prints is not an agent at work, nor one that is quiet an agent between
+/// turns. So what it prints is no change (#6148).
+fn of_program(record: &TerminalRecord, sight: &SessionSight) -> SessionSight {
+    match record.is_agent() || sight.of_agent {
+        true => sight.clone(),
+        false => SessionSight { agent: AgentSight::Unknown, output_changed_at: None, ..sight.clone() },
     }
 }
 

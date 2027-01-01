@@ -3,10 +3,13 @@ use flotilla_messaging::MessageReceiverSnapshot;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
-    Project, ReadResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
+    ConvoyPhase, Project, ReadResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
 };
 use flotilla_store::CascadeDeclarations;
-use std::{borrow::Borrow, collections::BTreeSet};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// What supervision routing reads, read once for a pass over many convoys: the declared
 /// cascades and the current receivers.
@@ -14,6 +17,35 @@ use std::{borrow::Borrow, collections::BTreeSet};
 pub(super) struct SupervisionRoutes<'a> {
     pub(super) declarations: &'a CascadeDeclarations,
     pub(super) receivers: &'a MessageReceiverSnapshot,
+}
+
+/// What a convoy offers the stalls of others: all that [`resolve_target`] asks of it, so one that
+/// offers what it did can hold no rung it could not before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Offer {
+    home: String,
+    project: String,
+    role: String,
+    launch: u64,
+    phase: ConvoyPhase,
+    standing: bool,
+    /// The roles seated on each of its works.
+    seats: Vec<(String, Vec<String>)>,
+}
+
+impl Offer {
+    pub(super) fn of(convoy: &ConvoyRead) -> Self {
+        let roles = |crew: &BTreeMap<String, _>| crew.keys().cloned().collect();
+        Self {
+            home: convoy.launch.home.clone(),
+            project: convoy.launch.project.clone(),
+            role: convoy.role().to_owned(),
+            launch: convoy.launch.launch,
+            phase: convoy.phase,
+            standing: convoy.launch.standing(),
+            seats: convoy.crew.iter().map(|(work, crew)| (work.clone(), roles(crew))).collect(),
+        }
+    }
 }
 
 /// The supervision ladder of a stall about `seat` in `convoy`: routed from the seat, or from the

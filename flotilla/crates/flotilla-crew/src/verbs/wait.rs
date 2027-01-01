@@ -227,7 +227,7 @@ impl NativeVerb for WaitConvoys {
             .to_owned();
         let deadline = tokio::time::Instant::now() + timeout;
         // Followed from before the first read, so no change between them is missed.
-        let mut changes = crew_changes::changes(Arc::clone(&reads.convoys));
+        let mut changes = crew_changes::recorded_changes(Arc::clone(&reads.convoys));
         let mut messages = reads.questions.changes();
         let mut watched = Vec::new();
         for subject in call.subjects {

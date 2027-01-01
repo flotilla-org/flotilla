@@ -2160,11 +2160,7 @@ impl ReconcilerWake {
                     available_convoys
                         .iter()
                         .filter(|candidate| candidate.name() != convoy.name() && candidate.launch.project == convoy.launch.project)
-                        .map(|candidate| {
-                            let seats =
-                                candidate.crew.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>();
-                            (candidate.name(), (candidate.role(), candidate.launch.launch, candidate.phase, seats))
-                        })
+                        .map(|candidate| (candidate.name(), super::supervision::Offer::of(candidate)))
                         .collect::<BTreeMap<_, _>>(),
                     // Every standing role's holder: an address target may name another project's role.
                     flotilla_store::open_standing_convoys(available_convoys.iter().map(Arc::as_ref))
