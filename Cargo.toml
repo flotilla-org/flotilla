@@ -156,8 +156,14 @@ members = [
     "wheelhouse/crates/wheelhouse-wasm",
 ]
 exclude = [
+    "third-party/crossterm",
     "flotilla/crates/flotilla-manifest/fixtures/generator",
 ]
+
+# crossterm 0.29.0, the newest release, never returns from a poll once its terminal is gone
+# (third-party/crossterm/README.md).
+[patch.crates-io]
+crossterm = {path = "third-party/crossterm"}
 
 [workspace.dependencies]
 accesskit = "0.25.2"

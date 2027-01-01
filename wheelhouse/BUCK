@@ -7089,7 +7089,7 @@ rust_binary(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
-        "//third-party:crossterm-0_28",
+        "//third-party:crossterm",
         "//third-party:serde_json",
         "//wheelhouse:wheelhouse-core",
         "//wheelhouse:wheelhouse-terminal",
@@ -7137,7 +7137,7 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
-        "//third-party:crossterm-0_28",
+        "//third-party:crossterm",
         "//third-party:serde_json",
         "//wheelhouse:wheelhouse-core",
         "//wheelhouse:wheelhouse-terminal",
