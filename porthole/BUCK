@@ -1793,6 +1793,7 @@ rust_library(
     ],
     deps = [
         "//porthole:porthole-core",
+        "//porthole:porthole-elements",
         "//third-party:async-trait",
         "//third-party:image",
         "//third-party:regex",
@@ -1801,7 +1802,11 @@ rust_library(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
             "//third-party:windows-sys",
+            "//third-party:xa11y-core",
+            "//third-party:xa11y-windows",
         ],
         "DEFAULT": [],
     }),
@@ -1843,6 +1848,7 @@ rust_test(
     ],
     deps = [
         "//porthole:porthole-core",
+        "//porthole:porthole-elements",
         "//third-party:async-trait",
         "//third-party:image",
         "//third-party:regex",
@@ -1851,7 +1857,11 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
             "//third-party:windows-sys",
+            "//third-party:xa11y-core",
+            "//third-party:xa11y-windows",
         ],
         "DEFAULT": [],
     }),
@@ -1899,6 +1909,7 @@ rust_binary(
     ],
     deps = [
         "//porthole:porthole-core",
+        "//porthole:porthole-elements",
         "//third-party:async-trait",
         "//third-party:image",
         "//third-party:regex",
@@ -1908,7 +1919,11 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
             "//third-party:windows-sys",
+            "//third-party:xa11y-core",
+            "//third-party:xa11y-windows",
         ],
         "DEFAULT": [],
     }),
@@ -1950,6 +1965,7 @@ rust_binary(
     ],
     deps = [
         "//porthole:porthole-core",
+        "//porthole:porthole-elements",
         "//third-party:async-trait",
         "//third-party:image",
         "//third-party:regex",
@@ -1959,7 +1975,11 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
             "//third-party:windows-sys",
+            "//third-party:xa11y-core",
+            "//third-party:xa11y-windows",
         ],
         "DEFAULT": [],
     }),

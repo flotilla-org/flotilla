@@ -5,7 +5,7 @@ use std::{
     os::windows::io::{AsHandle, AsRawHandle, FromRawHandle},
     process::{Command, Stdio},
     ptr::null_mut,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,6 +16,7 @@ use porthole_core::{
     attention::AttentionInfo,
     content_rect::ContentRectInfo,
     display::DisplayInfo,
+    element::{Delivery, ElementAction, ElementTarget, ElementTree, Stopped},
     input::*,
     permission::*,
     placement::GeometrySnapshot,
@@ -23,6 +24,7 @@ use porthole_core::{
     surface::*,
     wait::*,
 };
+use porthole_elements::Elements;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -30,6 +32,8 @@ use windows_sys::Win32::{
     System::{Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId, StationsAndDesktops::*, Threading::*},
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+
+use crate::elements;
 
 type Result<T> = std::result::Result<T, PortholeError>;
 fn unsupported(operation: &str) -> PortholeError {
@@ -53,6 +57,8 @@ pub struct WindowsAdapter {
     input: tokio::sync::Mutex<()>,
     held: Mutex<HashMap<(SurfaceId, ClickButton), HeldButton>>,
     capture_slot: Arc<tokio::sync::Semaphore>,
+    /// Started by the first read of a window's elements.
+    pub(crate) elements: Arc<OnceLock<Elements>>,
 }
 
 impl Default for WindowsAdapter {
@@ -68,10 +74,11 @@ impl WindowsAdapter {
             input: tokio::sync::Mutex::new(()),
             held: Mutex::new(HashMap::new()),
             capture_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            elements: Arc::new(OnceLock::new()),
         }
     }
 
-    fn desktop(&self) -> Result<()> {
+    pub(crate) fn desktop(&self) -> Result<()> {
         // Verify this process belongs to a non-service session and can access
         // the current input desktop. This does not create or switch desktops.
         unsafe {
@@ -136,7 +143,7 @@ impl WindowsAdapter {
         }
     }
 
-    fn resolve(&self, surface: &SurfaceInfo) -> Result<HWND> {
+    pub(crate) fn resolve(&self, surface: &SurfaceInfo) -> Result<HWND> {
         let Some(PlatformSurfaceRef::Windows { hwnd, window_cookie }) = surface.platform_ref else {
             return Err(unsupported("non-Windows surface"));
         };
@@ -442,15 +449,23 @@ fn button_flags(button: ClickButton) -> (u32, u32) {
 
 /// A screen point in physical pixels, the frame screenshots are taken in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ScreenPoint {
+pub(crate) struct ScreenPoint {
     x: i32,
     y: i32,
+}
+
+/// Physical pixels to a logical point, for `hwnd`.
+pub(crate) fn window_scale(hwnd: HWND) -> Result<f64> {
+    match unsafe { GetDpiForWindow(hwnd) } {
+        0 => Err(PortholeError::new(ErrorCode::SurfaceDead, "window disappeared")),
+        dpi => Ok(f64::from(dpi) / 96.0),
+    }
 }
 
 /// Window-local logical points to a physical screen point. The origin is the
 /// window rect's top-left and the scale the window's DPI, as for screenshots,
 /// so a point read off a screenshot and divided by its scale lands where shown.
-fn screen_point(hwnd: HWND, x: f64, y: f64) -> Result<ScreenPoint> {
+pub(crate) fn screen_point(hwnd: HWND, x: f64, y: f64) -> Result<ScreenPoint> {
     unsafe {
         let _dpi = DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
         let mut rect: RECT = zeroed();
@@ -475,6 +490,16 @@ fn window_point(rect: RECT, scale: f64, x: f64, y: f64) -> Result<ScreenPoint> {
         x: rect.left + (x * scale).round() as i32,
         y: rect.top + (y * scale).round() as i32,
     })
+}
+
+/// Whether `hwnd`'s rect holds `point`.
+#[cfg(test)]
+pub(crate) fn covers(hwnd: HWND, point: ScreenPoint) -> bool {
+    unsafe {
+        let _dpi = DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+        let mut rect: RECT = zeroed();
+        GetWindowRect(hwnd, &mut rect) != 0 && PtInRect(&rect, POINT { x: point.x, y: point.y }) != 0
+    }
 }
 
 /// An absolute move to `point`. SendInput takes 0..=65535 across the virtual
@@ -961,6 +986,20 @@ impl Adapter for WindowsAdapter {
         }
         send_releases(&inputs)
     }
+    async fn elements(&self, surface: &SurfaceInfo) -> std::result::Result<ElementTree, Stopped> {
+        elements::tree(self, surface).await
+    }
+    fn check_selector(&self, selector: &str) -> std::result::Result<(), Stopped> {
+        porthole_elements::check_selector(selector)
+    }
+    async fn act_on_element(
+        &self,
+        surface: &SurfaceInfo,
+        target: &ElementTarget,
+        action: &ElementAction,
+    ) -> std::result::Result<Delivery, Stopped> {
+        elements::act(self, surface, target, action).await
+    }
     async fn attention(&self) -> Result<AttentionInfo> {
         Err(unsupported("attention"))
     }
@@ -991,6 +1030,9 @@ impl Adapter for WindowsAdapter {
         condition: &WaitCondition,
         deadline: Instant,
     ) -> std::result::Result<WaitOutcome, WaitTimeout> {
+        if let WaitCondition::Element { selector } = condition {
+            return until_present(|| elements::present(self, surface, selector), deadline).await;
+        }
         let start = Instant::now();
         let title_regex = match condition {
             WaitCondition::TitleMatches { pattern } => regex::Regex::new(pattern).ok(),
@@ -1042,6 +1084,7 @@ impl Adapter for WindowsAdapter {
             "input_pointer_move",
             "screenshot",
             "close",
+            "elements",
         ]
     }
 }
