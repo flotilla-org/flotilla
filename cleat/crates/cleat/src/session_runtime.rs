@@ -319,6 +319,7 @@ impl SessionRuntime {
             self.vt_engine.feed(tail)?;
             let _ = self.vt_engine.drain_replies();
             let _ = self.vt_engine.drain_session_replies();
+            self.recognized_screen.output_fed(&mut *self.vt_engine)?;
         }
         if let Some(recorder) = &mut self.recorder {
             recorder.rebind_to_session_dir()?;
@@ -497,6 +498,7 @@ impl SessionRuntime {
         let (width_px, height_px) = self.pty_pixel_size(cols, rows);
         self.source.resize(cols, rows, width_px, height_px)?;
         self.vt_engine.resize(cols, rows)?;
+        self.recognized_screen.changed();
         if self.vt_engine.supports_replay() {
             self.vt_engine.replay_payload(capabilities)
         } else {
@@ -804,7 +806,7 @@ impl SessionRuntime {
     /// one. The selection tag changes with it, so recreation and host transfer
     /// keep the choice exactly as a launch-time `--recognizer` (#393). A file
     /// that fails to load changes nothing. The new engine evaluates the current
-    /// frame immediately.
+    /// frame immediately, or once the program has finished drawing it.
     pub(crate) fn set_recognizer(&mut self, id: &str) -> Result<Vec<String>, String> {
         let mut tags: Vec<String> = self.session.tags.iter().filter(|tag| !tag.starts_with("recognizer:")).cloned().collect();
         tags.push(format!("recognizer:{id}"));
@@ -1078,7 +1080,8 @@ impl SessionRuntime {
 
     #[cfg(unix)]
     pub(crate) fn recognition_deadline(&self) -> Option<Instant> {
-        self.recognizer.as_ref()?.deadline().map(|ms| self.epoch + Duration::from_millis(ms))
+        // A frame that is not complete is not read, and confirms nothing.
+        self.recognizer.as_ref().filter(|_| self.recognized_screen.is_read())?.deadline().map(|ms| self.epoch + Duration::from_millis(ms))
     }
 
     /// Validate source capabilities without consulting the current frame.
@@ -1095,15 +1098,19 @@ impl SessionRuntime {
     }
 
     /// `require_roles` also refuses `role-absent` when any referenced role is missing,
-    /// even if the selector matched (for example through a negation).
+    /// even if the selector matched (for example through a negation). Roles of an older
+    /// screen than the one shown match nothing.
     pub(crate) fn check_selector(
         &mut self,
         selector: &terminal_screen::Selector,
         require_roles: bool,
     ) -> Result<(), crate::host::submission::SendError> {
-        use crate::host::submission::{evaluate_selector, SendError};
+        use crate::host::submission::{evaluate_selector, selector_roles, SendError};
         if let Some(error) = self.recognizer.as_ref().and_then(|engine| engine.inspect.error.as_ref()) {
             return Err(SendError::new(500, "error", error.clone()));
+        }
+        if !self.recognized_screen.is_read() && !selector_roles(selector).is_empty() {
+            return Err(SendError::refused("not-matched", "the program has not finished drawing the current frame"));
         }
         let mut tree = self.vt_engine.recognition_tree(self.recognized_screen.generation()).map_err(SendError::from)?;
         if let Some(engine) = &self.recognizer {
@@ -1130,7 +1137,8 @@ impl SessionRuntime {
             return;
         };
         let screen = match self.recognized_screen.tree(&mut *self.vt_engine) {
-            Ok(tree) => tree,
+            Ok(Some(tree)) => tree,
+            Ok(None) => return,
             Err(error) => {
                 engine.observation_error(error);
                 if let Some(tracker) = self.vt_engine.program_status_tracker() {
