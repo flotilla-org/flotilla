@@ -3,12 +3,15 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
 };
 
 use chrono::{DateTime, Utc};
 use flotilla_address::Address;
 use flotilla_schema::shape::{read, read_field, write, Body, Cell, Document, Format, Meaning, Refused, Shape, Shaped};
 use flotilla_schema::Shaped;
+use rigging_verbs::wire::{Invocation, Invoked, Outcome, Status};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq, Shaped)]
@@ -269,4 +272,38 @@ fn an_authoring_surface_still_names_each_unknown_field() {
     assert_eq!(read.phase, Phase::Lost { attempts: 2 });
     unknown.sort();
     assert_eq!(unknown, ["phase.lost.atempts", "typo"]);
+}
+
+// The verb route's types are described by hand and keep serde's derives for every other client, so
+// the two are held to each other: what either writes, and what it makes of each field left out,
+// null or of another type.
+#[test]
+fn the_verb_types_read_and_write_as_their_serde_derives_do() {
+    fn same<T: Shaped + Serialize + DeserializeOwned + PartialEq + Debug>(value: Value) {
+        let ours = |value: &Value| read::<T, _>(value.clone()).map_err(drop);
+        let theirs = |value: &Value| T::deserialize(value).map_err(drop);
+        let whole = theirs(&value).expect("a whole value");
+        assert_eq!(write(&whole, serde_json::value::Serializer).expect("ours"), serde_json::to_value(&whole).expect("theirs"));
+        let mut text = Vec::new();
+        write(&whole, &mut serde_json::Serializer::new(&mut text)).expect("our text");
+        assert_eq!(text, serde_json::to_vec(&whole).expect("their text"));
+        for name in value.as_object().expect("a record").keys().map(String::as_str).chain(["unknown"]) {
+            for given in [None, Some(Value::Null), Some(json!(true)), Some(json!([1]))] {
+                let mut value = value.clone();
+                let fields = value.as_object_mut().expect("a record");
+                fields.remove(name);
+                fields.extend(given.map(|given| (name.to_owned(), given)));
+                assert_eq!(ours(&value), theirs(&value), "{value}");
+            }
+        }
+        assert_eq!(ours(&value), Ok(whole));
+    }
+    let outcome = |status: &str| json!({"subject": "host:feta", "status": status, "condition": "c", "reason": "r", "error": "e", "result": {"a": [1]}});
+    for status in ["done", "not_applicable", "refused", "failed"] {
+        same::<Outcome>(outcome(status));
+    }
+    same::<Outcome>(json!({"subject": "", "status": "done"}));
+    same::<Invoked>(json!({"invocation": "i", "outcomes": [outcome("done"), {"subject": "s", "status": "failed"}]}));
+    same::<Invocation>(json!({"invocation": "i", "subjects": ["host:feta"], "params": {"to": "x"}}));
+    assert!(read::<Status, _>(json!("unheard")).is_err());
 }
